@@ -3011,9 +3011,9 @@ struct DrawItem {
 }
 
 impl DrawItem {
-	/// The point it sorts by among what blends, before PART_SORT_BACK. A FileMesh's is the middle of the box round its mesh, as
-	/// its Scale and Offset draw it, however far its part is, where opaque ones in one plane still go by their parts' cells
-	/// (recorded_mesh_sort_tests.rs).
+	/// The point it sorts by among what blends, before PART_SORT_BACK, and takes its far blur by. A FileMesh's is the middle of the
+	/// box round its mesh, as its Scale and Offset draw it, however far its part is, where opaque ones in one plane still go by
+	/// `center` (recorded_mesh_sort_tests.rs).
 	fn blend_point(&self) -> Vec3 {
 		if self.file_mesh { self.drawn_bounds.center_extent().0 } else { self.center }
 	}
