@@ -1743,10 +1743,9 @@ pub struct EmitterFill {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcclusionWork {
-	/// Objects in the view the culler tests against its depth buffer, each by its screen box.
+	/// Objects in the view the culler tests against its depth buffer, each by its screen box (a character's
+	/// and a skinned mesh's by its cluster's).
 	pub tested: u64,
-	/// Objects in the view it never tests (FastClusters: Humanoid models, skinned meshes).
-	pub untested: u64,
 	/// Parts able to occlude in the view (opaque, large enough, a mesh simple enough for its size).
 	pub candidates: u64,
 	/// Of them, meshes, and their triangles.
@@ -2182,27 +2181,23 @@ impl Analysis {
 				}
 				continue;
 			}
-			let clustered = matches!(item.cluster, Cluster::Character(..) | Cluster::Skinned(..));
-			let tested = !item.always && !clustered;
-			if !item.always {
-				if clustered {
-					occlusion.untested += 1;
-				} else {
-					occlusion.tested += 1;
-				}
-			}
+			// a FastCluster hides whole, once nothing of its box shows (client 0.751: a character of blocks behind a wall came
+			// back with all its triangles as its box passed the wall's edge)
+			let box_tested = item.cluster_bounds.unwrap_or(item.bounds);
+			let tested = !item.always;
+			occlusion.tested += u64::from(tested);
 			let (level, triangles) = item_level(item, camera.eye, camera.fov);
 			let beam = (item.kind == Kind::Beam).then(|| self.beams.get(&index)).flatten().map(|beam| 2 * u64::from(beam_segments(beam, camera.eye)));
 			let triangles = in_front.or(beam).unwrap_or(triangles);
 			if tested && !options.no_occlusion {
 				let group = tested_groups.entry(self.tested_groups[index].get_or_init(|| tested_group(&item.path)).as_str()).or_default();
 				group.0 += 1;
-				let pixels = culler.screen_extent(item.bounds).0 as f64;
+				let pixels = culler.screen_extent(box_tested).0 as f64;
 				occlusion.tested_pixels += pixels;
-				if !culler.visible(item.bounds) {
+				if !culler.visible(box_tested) {
 					occlusion.hidden_pixels += pixels;
 					group.1 += 1;
-					if let Some(owner) = culler.hidden_by(item.bounds).and_then(|owner| occlusion.used.get_mut(owner as usize)) {
+					if let Some(owner) = culler.hidden_by(box_tested).and_then(|owner| occlusion.used.get_mut(owner as usize)) {
 						owner.hidden += 1;
 						owner.hidden_triangles += triangles;
 					}
@@ -2447,7 +2442,7 @@ impl Analysis {
 				for &(index, triangles) in &shown {
 					// not what lies inside the part itself
 					let item = &self.items[index];
-					if item.path != entry.path && !trial.visible(item.bounds) {
+					if item.path != entry.path && !trial.visible(item.cluster_bounds.unwrap_or(item.bounds)) {
 						entry.would_hide += 1;
 						entry.would_hide_triangles += triangles;
 					}
@@ -2931,6 +2926,26 @@ mod tests {
 	fn view_north(analysis: &Analysis) -> ViewCost {
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
 		analysis.view("north", &camera, 1920.0 / 1080.0, &CostOptions::default())
+	}
+
+	/// A rig of blocks 40 studs away behind a wall at 10, moved to the right, as client 0.751 drew it: a character comes out from
+	/// behind the wall as a whole, the same blocks without a Humanoid one by one.
+	#[test]
+	fn a_character_behind_a_wall_hides_and_shows_as_a_whole() {
+		let pieces = [(Vec3::new(2.0, 2.0, 1.0), Vec3::ZERO), (Vec3::ONE, Vec3::new(0.0, 1.5, 0.0)), (Vec3::new(1.0, 2.0, 1.0), Vec3::new(-1.5, 0.0, 0.0)), (Vec3::new(1.0, 2.0, 1.0), Vec3::new(1.5, 0.0, 0.0)), (Vec3::new(1.0, 2.0, 1.0), Vec3::new(-0.5, -2.0, 0.0)), (Vec3::new(1.0, 2.0, 1.0), Vec3::new(0.5, -2.0, 0.0))];
+		for (humanoid, right, drawn) in [(true, 13.5, 0), (true, 14.0, 6), (false, 13.5, 0), (false, 14.0, 1), (false, 15.0, 3), (false, 17.0, 6)] {
+			let mut model = ModelBuilder::new("World");
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), size: Vec3::new(8.0, 10.0, 0.2), ..Default::default() });
+			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+			if humanoid {
+				model.child(rig, InstanceBuilder::new("Humanoid"));
+			}
+			for (size, at) in pieces {
+				let part = model.part(&PartSpec { cframe: Affine3A::from_translation(at + Vec3::new(right, 0.0, -40.0)), size, ..Default::default() });
+				model.dom.transfer_within(part, rig);
+			}
+			assert_eq!(opaque(&view_north(&analyze(model).0)).triangles, 12 + 12 * drawn, "humanoid {humanoid}, {right} studs to the right");
+		}
 	}
 
 	/// How far past the view's right edge the middle of a part 100 studs away still drew in client 0.751: by the box of the mesh its
