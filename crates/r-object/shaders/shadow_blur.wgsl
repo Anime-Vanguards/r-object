@@ -24,11 +24,18 @@ struct SunBlur {
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
+// The steps of the client's 16-bit shadow map in each unit of `warped_moments`' depth: 65,535 from -1 to 1
+const SUN_DEPTH_STEPS: f32 = 32767.5;
+
 // The warped moments of a depth (0..1 over the depth pass's range): 1 at the far side of the cascade's sphere
 // and where nothing is drawn, -1 at its near side and 64 studs (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
 // (Studio's "pancaking").
+// The client's map keeps that depth in 16 bits, -1 to 1 in 65,535 equal steps, each depth at its nearest: 0.0016 studs a step in a first map of 104.
+// It is read here, before the warp and the blur; the depth pass itself keeps more (studio-automation 3d-light/lane-grain-a, -c: with the steps 87 and 89 %
+// of a close-up's pixels have the recorded light, 76 and 81 % without; steps over half or twice that range, a half later or rounded down all do worse).
 fn warped_moments(depth: f32) -> vec4<f32> {
-	let z = select(clamp((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0, 1.0), 1.0, depth >= 1.0);
+	let exact = select(clamp((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0, 1.0), 1.0, depth >= 1.0);
+	let z = floor((exact + 1.0) * SUN_DEPTH_STEPS + 0.5) / SUN_DEPTH_STEPS - 1.0;
 	let positive = exp(blur.params.z * z);
 	let negative = -exp(-blur.params.z * z);
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);

@@ -1116,22 +1116,49 @@ fn shadow_edges_have_the_grain_of_the_clients_16_bit_moments() {
 		(1173, 1386, 41.0), (1532, 1387, 91.0), (1724, 1387, 88.0), (1261, 1388, 103.0), (1347, 1413, 64.0), (1458, 1427, 64.0), (1605, 1445, 46.0), (1713, 1471, 44.0),
 		(1273, 1476, 66.0), (1351, 1490, 103.0), (1168, 1494, 120.0), (1580, 1529, 60.0), (1742, 1534, 41.0), (1491, 1541, 62.0), (1206, 1558, 76.0), (1379, 1588, 99.0),
 	];
+	let parts = POLES.map(|([x, z], [deep, wide])| (Vec3::new(x, 1.125, z), Vec3::new(deep, 2.25, wide)));
+	let (off, sorted) = levels_off(&parts, 0.2, CameraSpec::LookAt { eye: [0.01, 14.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
+	assert!(sorted[23] <= 1.2 && sorted[31] <= 1.6, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// How many levels each of `pixels` (x, y, the recorded level) is off in a 2880 x 1620 view of `parts` (middle, size) on a grey floor at half past four, and the
+/// same without signs, sorted.
+fn levels_off(parts: &[(Vec3, Vec3)], softness: f32, camera: CameraSpec, pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
 	let mut model = ModelBuilder::new("Recorded");
-	model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(80.0, 1.0, 80.0), color: [180; 3], material: 272, ..Default::default() });
-	for ([x, z], [deep, wide]) in POLES {
-		model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, 1.125, z)), size: Vec3::new(deep, 2.25, wide), color: [180; 3], material: 272, ..Default::default() });
+	for &(middle, size) in [(Vec3::Y * -0.5, Vec3::new(80.0, 1.0, 80.0))].iter().chain(parts) {
+		model.part(&PartSpec { cframe: Affine3A::from_translation(middle), size, color: [180; 3], material: 272, ..Default::default() });
 	}
 	let root = model.dom.root_ref();
-	let sun: [(&str, Variant); 5] = [("Brightness", 3.0f32.into()), ("GeographicLatitude", 38.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 16.5f32.into()), ("ShadowSoftness", 0.2f32.into())];
+	let sun: [(&str, Variant); 5] = [("Brightness", 3.0f32.into()), ("GeographicLatitude", 38.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 16.5f32.into()), ("ShadowSoftness", softness.into())];
 	model.child(root, lighting(&sun, vec![]));
 	let scene = crate::scene::extract::extract(&model.into_document());
-	let view = ViewRequest { width: 2880, height: 1620, camera: CameraSpec::LookAt { eye: [0.01, 14.0, 0.0], target: [0.0; 3], fov: 50.0 }, quality: Some(21), ..Default::default() };
+	let view = ViewRequest { width: 2880, height: 1620, camera, quality: Some(21), ..Default::default() };
 	let views = Views::new();
 	let one = one_at_a_time();
-	let pixels = views.draw(&scene, &view);
+	let picture = views.draw(&scene, &view);
 	drop(one);
-	let off: Vec<f32> = PIXELS.iter().map(|&(x, y, level)| pixels[y * 2880 + x].iter().take(3).sum::<f32>() / 3.0 - level).collect();
+	let off: Vec<f32> = pixels.iter().map(|&(x, y, level)| picture[y * 2880 + x].iter().take(3).sum::<f32>() / 3.0 - level).collect();
 	let mut sorted: Vec<f32> = off.iter().map(|off| off.abs()).collect();
 	sorted.sort_by(f32::total_cmp);
-	assert!(sorted[23] <= 1.2 && sorted[31] <= 1.6, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	(off, sorted)
+}
+
+/// The client's sun shadow map keeps its depth in 16 bits (shadow_blur.wgsl `warped_moments`). On a hard edge seen from close above, where one texel of the map is
+/// 100 pixels and more, a step of that depth (0.0016 studs) shows as whole levels: (x, y, level) are 48 of the 2880 x 1620 pixels of studio-automation
+/// 3d-light/lane-grain-a, drawn at random from those the 16 bits move by 3 to 20 levels, 40 or brighter and none within 60 pixels of another. In a calculation of the
+/// map with them half are within 0.4 levels and two thirds within 0.5; with an exact depth half are 5.9 off or more and a third 10. The rest hang on one last bit.
+#[test]
+fn a_hard_shadow_edge_has_the_steps_of_the_clients_16_bit_depth() {
+	const BLOCKS: [(f32, f32, f32); 4] = [(0.5, 0.35, 0.5), (0.3, 1.0, 0.4), (0.0, 1.62, 0.5), (-0.4, 2.2, 0.35)];
+	const PIXELS: [(usize, usize, f32); 48] = [
+		(3, 12, 41.0), (2019, 18, 82.0), (1983, 84, 45.0), (2145, 84, 86.0), (27, 99, 42.0), (2073, 111, 99.0), (2199, 138, 66.0), (39, 180, 49.0),
+		(2076, 186, 76.0), (2148, 198, 104.0), (2037, 258, 42.0), (2184, 264, 97.0), (66, 288, 49.0), (2121, 312, 92.0), (2181, 327, 106.0), (2277, 336, 49.0),
+		(2055, 342, 42.0), (75, 348, 62.0), (2226, 375, 89.0), (2100, 387, 61.0), (2295, 396, 46.0), (96, 405, 52.0), (2166, 411, 101.0), (2238, 435, 92.0),
+		(2319, 456, 52.0), (2118, 468, 57.0), (2202, 486, 106.0), (108, 495, 66.0), (2142, 525, 64.0), (2289, 534, 78.0), (2286, 612, 89.0), (2184, 624, 70.0),
+		(2343, 663, 53.0), (2247, 678, 95.0), (2172, 708, 47.0), (2181, 777, 40.0), (2277, 777, 97.0), (2229, 816, 61.0), (2283, 885, 83.0), (2280, 993, 64.0),
+		(2343, 1020, 95.0), (2274, 1080, 41.0), (2304, 1155, 49.0), (2358, 1224, 72.0), (2403, 1341, 76.0), (2412, 1461, 57.0), (2406, 1533, 41.0), (2595, 1593, 64.0),
+	];
+	let parts = BLOCKS.map(|(x, z, side)| (Vec3::new(x, 1.0, z), Vec3::new(side, 2.0, side)));
+	let (off, sorted) = levels_off(&parts, 0.0, CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }, &PIXELS);
+	assert!(sorted[23] <= 1.0 && sorted[31] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
