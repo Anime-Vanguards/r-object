@@ -180,8 +180,11 @@ fn far_view_root(place: vec2<i32>) -> vec3<f32> {
 // render pixels of a view pixel.
 //
 // At half size a texel reads four columns and four rows, and not alike: two columns at a time read between them, which averages √x
-// (a bright line one pixel wide so gives half the light it has), the two pairs and the rows then averaged as light, the rows by
-// 1 3 3 1. At full size the light is the pixel's. Sharp pixels give theirs too
+// (a bright line one pixel wide so gives half the light it has), the two pairs and the rows then averaged as light. The rows are read
+// between them too, DOF_FAR_ROWS above and below the texel's middle, which weighs the four by 1 4 4 1. At full size the light is the
+// pixel's. Sharp pixels give theirs too
+const DOF_FAR_ROWS: f32 = 0.7;
+
 @fragment
 fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(input.clip.xy) * i32(post.texels.z);
@@ -199,7 +202,8 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let column = i32(floor(across));
 		for (var row = first; row < first + 4; row++) {
 			let root = mix(far_view_root(vec2<i32>(column, row)), far_view_root(vec2<i32>(column + 1, row)), across - floor(across));
-			light += vec4<f32>(root * root, 1.0) * max(2.0 - abs(f32(row) + 0.5 - middle.y), 0.0);
+			let away = abs(f32(row) + 0.5 - middle.y);
+			light += vec4<f32>(root * root, 1.0) * (max(1.0 - abs(away - DOF_FAR_ROWS), 0.0) + max(1.0 - away - DOF_FAR_ROWS, 0.0));
 		}
 	}
 	return half_stored(vec4<f32>(light.rgb / light.a, 1.0));
@@ -243,7 +247,7 @@ fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // units) instead of by its own focus. Roblox does so, whatever it is for: a bright white or red surface loses a quarter of a texel at
 // its left and bottom edges in every channel, a green or blue one nothing
 const DOF_FAR_FOCUS: f32 = 0.05;
-const DOF_FAR_BEHIND: f32 = 0.05;
+const DOF_FAR_BEHIND: f32 = 0.06;
 const DOF_FAR_RED: f32 = 1.9375;
 
 @fragment

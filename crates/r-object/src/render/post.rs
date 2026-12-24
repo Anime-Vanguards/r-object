@@ -72,9 +72,9 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
-/// The variance in view pixels squared of all but the disc at half size: 1 for how the level is made (1.25 across, 0.75 down), and in its
+/// The variance in view pixels squared of all but the disc at half size: 0.95 for how the level is made (1.25 across, 0.65 down), and in its
 /// texels squared 0.8 for the corners, a sixth for reading the disc's points between texels and a half for 1 2 1.
-const DOF_FAR_REST: f32 = 1.0 + 4.0 * (0.8 + 1.0 / 6.0 + 0.5);
+const DOF_FAR_REST: f32 = 0.95 + 4.0 * (0.8 + 1.0 / 6.0 + 0.5);
 const DOF_FAR_FINE_BELOW: f32 = 0.215;
 /// The half-size level's own disc (post.wgsl fs_post_far_ring): the texel and 5, 10, 13 and 17 points at 0.2803, 0.5418, 0.7906 and 1 of its outer
 /// radius, which is this share of the level's height for a size of 1 at FarIntensity 1. Read off dots of 2 and 4 pixels before black in a view drawn
@@ -1235,6 +1235,20 @@ mod tests {
 			let [_, _, left, right] = round_a_square(&renderer, 79.085, far);
 			let off = [left, right].as_flattened().iter().zip(levels.as_flattened()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 7.0, "FarIntensity {far}: {off} levels off, drawn {left:.1?} {right:.1?}");
+		}
+	}
+
+	/// The half-size level reads its rows by .1 .4 .4 .1, which shows in what the wall 1000 studs off takes from a square 17 studs off: the levels above
+	/// it as Studio shows them (simulator recordings, Roblox Studio 0.751, a view of 644 x 404).
+	#[test]
+	fn above_a_near_square_the_far_blur_falls_as_in_studio() {
+		let state = FixtureState::new("dof-rows");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		for (far, levels) in [(0.5, [242.9, 232.6, 212.8, 180.5, 138.0, 87.5]), (0.3, [244.0, 233.9, 212.8, 174.8, 122.8, 63.6])] {
+			let [above, ..] = round_a_square(&renderer, 16.967, far);
+			let off = above.iter().zip(levels).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < 5.0, "FarIntensity {far}: {off} levels off, drawn {above:.1?}");
 		}
 	}
 }
