@@ -1293,7 +1293,7 @@ mod tests {
 	use crate::testing::until;
 
 	/// What every test service's requests must prove ([`token`]): its nonce and the proof expected.
-	const TEST_NONCE: &str = "test";
+	static TEST_NONCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| token::nonce().expect("a random nonce"));
 	const TEST_PROOF: &str = "test-proof";
 
 	/// What comes on `stream` until its other end closes, however long a busy PC takes over it.
@@ -1660,7 +1660,7 @@ mod tests {
 			source: None,
 			idle: Duration::from_secs(60),
 			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
+			nonce: TEST_NONCE.clone(),
 			proof: TEST_PROOF.into(),
 		})
 	}
@@ -1984,8 +1984,8 @@ mod tests {
 		let (status, answer) = send_head(&job(""));
 		assert_eq!(status, 403, "{answer}");
 		assert!(answer["error"].as_str().unwrap().contains("so update it"), "{answer}");
-		assert_eq!(answer["nonce"], TEST_NONCE);
-		for wrong in [token::proof(&"ab".repeat(32), port, TEST_NONCE), "test-proo".to_string()] {
+		assert_eq!(answer["nonce"], TEST_NONCE.as_str());
+		for wrong in [token::proof(&"ab".repeat(32), port, &TEST_NONCE), "test-proo".to_string()] {
 			let (status, answer) = send_head(&job(&format!("{}: {wrong}\r\n", token::HEADER)));
 			assert_eq!(status, 403, "{answer}");
 			assert!(answer["error"].as_str().unwrap().contains("not this render service's"), "{answer}");
