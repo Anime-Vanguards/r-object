@@ -697,18 +697,36 @@
 			"page": "sky",
 			"cases": [
 				"Clouds.Cover 0.3",
-				"Clouds.Cover 0.6",
 				"Clouds.Cover 1",
-				"Clouds.Density 0.2",
-				"Clouds.Density 1",
-				"Clouds.Color red"
+				"Clouds.Density 1"
 			],
 			"board": {
 				"Clouds.Cover 0.3": "sky/clouds-0.3-0.5-clock-12",
 				"Clouds.Cover 1": "sky/clouds-1-1-clock-12",
 				"Clouds.Density 1": "sky/clouds-1-1-clock-12"
 			},
-			"scenes": 6
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/doc-clouds-cover-0-6",
+			"page": "sky",
+			"cases": [
+				"Clouds.Cover 0.6"
+			]
+		},
+		{
+			"probe": "3d-light/doc-clouds-density-0-2-cover-1",
+			"page": "sky",
+			"cases": [
+				"Clouds.Density 0.2"
+			]
+		},
+		{
+			"probe": "3d-light/doc-clouds-color-red-cover-1",
+			"page": "sky",
+			"cases": [
+				"Clouds.Color red"
+			]
 		},
 		{
 			"probe": "3d-light/audit-bloomeffect-*",
@@ -872,17 +890,13 @@
 			"cases": [
 				"Fire at defaults",
 				"Fire.Size 2",
-				"Fire.Size 10",
 				"Fire.Heat 0",
 				"Fire.Heat 25",
 				"Fire.Color and SecondaryColor",
-				"Smoke at defaults",
-				"Smoke.Size 5",
 				"Smoke.Opacity 0.5",
 				"Smoke.RiseVelocity 0",
 				"Smoke.Color red",
 				"Sparkles at defaults",
-				"Sparkles.SparkleColor red",
 				"ForceField.Visible true",
 				"Explosion.Visible true"
 			],
@@ -898,6 +912,34 @@
 				"Sparkles at defaults": "effects/sparkles",
 				"Explosion.Visible true": "explosions/age-9"
 			}
+		},
+		{
+			"probe": "3d-draw/doc-fire-size-10",
+			"page": "effects",
+			"cases": [
+				"Fire.Size 10"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-smoke-defaults",
+			"page": "effects",
+			"cases": [
+				"Smoke at defaults"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-smoke-size-5",
+			"page": "effects",
+			"cases": [
+				"Smoke.Size 5"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-sparkles-red",
+			"page": "effects",
+			"cases": [
+				"Sparkles.SparkleColor red"
+			]
 		},
 		{
 			"probe": "3d-draw/audit-terrain-materials",

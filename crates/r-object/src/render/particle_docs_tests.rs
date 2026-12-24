@@ -994,7 +994,7 @@ fn clear_removes_every_particle() {
 
 // The place holds the emitters frozen at TimeScale 0. Replay all eighteen bursts at birth,
 // including the eight shape cells and the smaller Squash burst, then clear only the last cell.
-fn particle_audit(clear: bool) -> Playback {
+pub(super) fn particle_audit(clear: bool) -> Playback {
 	let mut actions = Vec::new();
 	for cell in 1..=18 {
 		let part = if cell == 1 { "Part".to_owned() } else { format!("Part~{cell}") };

@@ -268,6 +268,12 @@ mod recorded_effects_tests;
 #[cfg(test)]
 mod recorded_far_tile_tests;
 #[cfg(test)]
+mod recorded_cells;
+#[cfg(test)]
+mod recorded_cells_tests;
+#[cfg(test)]
+mod recorded_effect_cells_tests;
+#[cfg(test)]
 mod recorded_faces;
 #[cfg(test)]
 mod recorded_gui_tests;
