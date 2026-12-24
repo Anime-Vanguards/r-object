@@ -2759,7 +2759,7 @@ mod tests {
 	/// only their draws are patched: a card 40 studs before its part goes from behind a block to before it and back.
 	#[test]
 	fn a_live_file_mesh_sorts_by_its_meshs_middle_as_it_moves() {
-		use crate::render::CameraSpec;
+		use crate::render::{Background, CameraSpec};
 		use crate::render::fixture_state::file_uri;
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
@@ -2774,7 +2774,7 @@ mod tests {
 		let (mesh, white) = (state.path().join("card.mesh"), state.path().join("white.png"));
 		std::fs::write(&mesh, crate::render::recorded_mesh_sort_tests::squares(&[(Vec3::Z * 40.0, 2.0)])).unwrap();
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 20.0], target: [0.0; 3], fov: 10.0 }, bloom: false, ..Default::default() }];
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 20.0], target: [0.0; 3], fov: 10.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
 		for decal in [false, true] {
 			let mut model = ModelBuilder::new("Sort");
 			let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::ONE, color: [255, 0, 0], transparency: if decal { 1.0 } else { 0.3 }, cast_shadow: false, ..Default::default() });
@@ -2790,6 +2790,7 @@ mod tests {
 				Arc::make_mut(&mut scene.parts[0]).cframe = Affine3A::from_translation(Vec3::Z * (depth - 40.0));
 				let (images, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
 				let rgb = &images[0].rgba[(16 * 32 + 16) * 4..][..3];
+				assert!(rgb[0].min(rgb[2]) > 20, "decal {decal}, frame {frame}: each shows through the other: {rgb:?}");
 				assert_eq!(rgb[0] > rgb[2], depth > 0.0, "decal {decal}, frame {frame}, {depth} studs before the block: {rgb:?}");
 			}
 		}

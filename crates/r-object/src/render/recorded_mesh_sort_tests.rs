@@ -95,9 +95,13 @@ impl Stage {
 	}
 }
 
-/// The colour on top in a pixel.
+/// The colour on top in a pixel: neither where none clearly leads, as where nothing is drawn.
 fn top(pixel: &[u8; 3]) -> &'static str {
-	if pixel[0] > pixel[2] { "red" } else { "blue" }
+	match i32::from(pixel[0]) - i32::from(pixel[2]) {
+		20.. => "red",
+		..=-20 => "blue",
+		_ => "neither",
+	}
 }
 
 /// A see-through SpecialMesh of type FileMesh sorts by the middle of its mesh's box, where the part's CFrame and the mesh's Offset and
@@ -177,12 +181,15 @@ fn a_depth_of_field_blurs_a_file_mesh_by_where_its_mesh_is() {
 			} else {
 				model.part(&PartSpec { name: "Block".into(), cframe: Affine3A::from_translation(middle), size: Vec3::new(side, side, 0.05), color: RED, transparency: 0.3, cast_shadow: false, ..Default::default() });
 			}
-			// the first pixel outside its left edge
+			// its middle, and the first pixel outside its left edge
+			points.push(middle);
 			points.push(middle - Vec3::X * (side * 0.5 + distance * 2.0 * 12.0f32.to_radians().tan() / Stage::SIZE.1 as f32));
 		}
 	}
 	let field = PostEffect::DepthOfField { far_intensity: 1.0, focus_distance: 20.0, in_focus_radius: 2.0, near_intensity: 0.0 };
-	let beside: Vec<u8> = stage.pixels(model, vec![field], EYE.into(), &points).iter().map(|pixel| pixel[0]).collect();
+	let pixels = stage.pixels(model, vec![field], EYE.into(), &points);
+	assert!(pixels.iter().step_by(2).all(|middle| top(middle) == "red"), "each is drawn: {pixels:?}");
+	let beside: Vec<u8> = pixels.iter().skip(1).step_by(2).map(|pixel| pixel[0]).collect();
 	assert!(beside[..3].iter().all(|&red| red < 3), "20 studs out nothing of them spreads past their edges: {beside:?}");
 	assert!(beside[3..].iter().all(|&red| red > 6), "80 studs out each spreads past its edge: {beside:?}");
 }
@@ -215,6 +222,7 @@ fn opaque_file_meshes_in_one_plane_go_by_their_parts_cells() {
 		}
 	}
 	let drawn: Vec<&str> = stage.pixels(model, vec![], [50.0, 0.0, 0.0], &points).iter().map(top).collect();
+	assert!(!drawn.contains(&"neither"), "one of them shows in each: {drawn:?}");
 	assert_eq!(drawn[..4], ["blue", "red", "blue", "red"], "both parts in one cell: the one made last");
 	assert_eq!(drawn[4], drawn[5], "the red one's part in the cell before the plane's: the same one, whichever was made first");
 	assert_eq!(drawn[6], drawn[7], "the red one's part in the cell after the plane's: the same one, whichever was made first");
