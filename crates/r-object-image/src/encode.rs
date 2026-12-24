@@ -1,11 +1,11 @@
-//! BC3 / BC4 / BC5 encoding of RGBA8 images: colour with its alpha (BC3: 4x smaller than RGBA8), and
+//! BC3 / BC4 / BC5 / BC7 encoding of RGBA8 images: colour with its alpha (BC3 and BC7: 4x smaller than RGBA8), and
 //! single- and two-channel data maps (roughness, metalness, normal maps) kept compressed on the GPU:
 //! 8x and 4x smaller than RGBA8 at an error of at most (max - min) / 14 per block, which smooth data
 //! maps barely show.
 //!
 //! Sequential on purpose: callers encode many textures in parallel already, often inside a cache's
 //! one-time initialiser, where nested work stealing could pick up a task waiting on that same
-//! initialiser. The one exception, [`LevelEncoder`]'s BC3 batches (its colour fit is ~30 x BC4's
+//! initialiser. The one exception, [`LevelEncoder`]'s BC3 and BC7 batches (a colour fit is ~30 x BC4's
 //! work), runs on scoped threads of its own, never the rayon pool.
 
 use std::sync::OnceLock;
@@ -472,10 +472,235 @@ pub fn encode_bc3(image: &Image) -> Option<Image> {
 	encode(image, PixelFormat::Bc3, encode_level_bc3)
 }
 
-/// One level encoded as its rows come: the blocks [`encode_bc3`], [`encode_bc4`] or [`encode_bc5`]
+/// How far each index of a BC7 block with 4-bit and with 2-bit indices stands from its first endpoint to its second, of 64.
+const WEIGHTS16: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+const WEIGHTS4: [u32; 4] = [0, 21, 43, 64];
+
+/// A BC7 block's bits, written from the lowest up.
+#[derive(Default)]
+struct BlockBits {
+	value: u128,
+	at: u32,
+}
+
+impl BlockBits {
+	fn push(&mut self, value: u32, count: u32) {
+		self.value |= (value as u128) << self.at;
+		self.at += count;
+	}
+}
+
+/// 16 texels drawn from a line's two endpoints (0-255 a channel) by the indices of `weights`: each texel's nearest index and the
+/// squared error of them all.
+fn line_fit<const N: usize>(texels: &[[f32; N]; 16], ends: [[f32; N]; 2], weights: &[u32]) -> (f32, [u8; 16]) {
+	let d: [f32; N] = std::array::from_fn(|c| ends[1][c] - ends[0][c]);
+	let dd: f32 = d.iter().map(|v| v * v).sum();
+	let last = weights.len() as f32 - 1.0;
+	let scale = if dd > 0.0 { last / dd } else { 0.0 };
+	let mut indices = [0u8; 16];
+	let mut error = 0.0;
+	for (texel, index) in texels.iter().zip(&mut indices) {
+		let along: f32 = (0..N).map(|c| (texel[c] - ends[0][c]) * d[c]).sum::<f32>() * scale;
+		// (the weights lie within an eighth of a step of even ones)
+		*index = (along.clamp(0.0, last) + 0.5) as u8;
+		let t = weights[*index as usize] as f32 / 64.0;
+		error += (0..N).map(|c| (texel[c] - ends[0][c] - d[c] * t).powi(2)).sum::<f32>();
+	}
+	(error, indices)
+}
+
+/// The endpoints of the line through 16 texels that `indices` of `weights` draw with the least squared error; `None` when every
+/// texel takes one index.
+fn best_ends<const N: usize>(texels: &[[f32; N]; 16], indices: &[u8; 16], weights: &[u32]) -> Option<[[f32; N]; 2]> {
+	let (mut aa, mut ab, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+	let (mut xa, mut xb) = ([0.0f32; N], [0.0f32; N]);
+	for (texel, &index) in texels.iter().zip(indices) {
+		let b = weights[index as usize] as f32 / 64.0;
+		let a = 1.0 - b;
+		aa += a * a;
+		ab += a * b;
+		bb += b * b;
+		for ((xa, xb), v) in xa.iter_mut().zip(&mut xb).zip(texel) {
+			*xa += a * v;
+			*xb += b * v;
+		}
+	}
+	let det = aa * bb - ab * ab;
+	(det.abs() >= 1e-3).then(|| [std::array::from_fn(|c| (bb * xa[c] - ab * xb[c]) / det), std::array::from_fn(|c| (aa * xb[c] - ab * xa[c]) / det)])
+}
+
+/// The two ends of 16 texels along their principal axis (the line through their mean).
+fn line_ends<const N: usize>(texels: &[[f32; N]; 16]) -> [[f32; N]; 2] {
+	let mean: [f32; N] = std::array::from_fn(|c| texels.iter().map(|texel| texel[c]).sum::<f32>() / 16.0);
+	let mut spread = [[0.0f32; N]; N];
+	for texel in texels {
+		for (i, row) in spread.iter_mut().enumerate() {
+			for (j, sum) in row.iter_mut().enumerate() {
+				*sum += (texel[i] - mean[i]) * (texel[j] - mean[j]);
+			}
+		}
+	}
+	// by power iteration, from the widest channel's column
+	let widest = (0..N).max_by(|&a, &b| spread[a][a].total_cmp(&spread[b][b])).unwrap_or(0);
+	let mut axis = spread[widest];
+	for _ in 0..8 {
+		let next: [f32; N] = std::array::from_fn(|i| (0..N).map(|j| spread[i][j] * axis[j]).sum());
+		let largest = next.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+		if largest <= f32::MIN_POSITIVE {
+			break;
+		}
+		axis = next.map(|v| v / largest);
+	}
+	let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+	if length <= 1e-6 {
+		return [mean; 2];
+	}
+	let axis = axis.map(|v| v / length);
+	let along = texels.map(|texel| (0..N).map(|c| (texel[c] - mean[c]) * axis[c]).sum::<f32>());
+	let (low, high) = along.iter().fold((f32::MAX, f32::MIN), |(low, high), &t| (low.min(t), high.max(t)));
+	[low, high].map(|t| std::array::from_fn(|c| mean[c] + axis[c] * t))
+}
+
+/// A line's endpoints as a mode stores them (`quantise`: the codes of an endpoint and what they draw), its indices and its squared
+/// error: from the texels' own ends ([`line_ends`]), then those that fit the indices best, while that lowers the error.
+fn fit_line<const N: usize, C: Copy>(texels: &[[f32; N]; 16], weights: &[u32], quantise: impl Fn([f32; N]) -> (C, [f32; N])) -> (f32, [C; 2], [u8; 16]) {
+	let draw = |ends: [[f32; N]; 2]| {
+		let [(c0, e0), (c1, e1)] = ends.map(&quantise);
+		let (error, indices) = line_fit(texels, [e0, e1], weights);
+		(error, [c0, c1], indices)
+	};
+	let mut best = draw(line_ends(texels));
+	for _ in 0..4 {
+		let Some(ends) = best_ends(texels, &best.2, weights) else { break };
+		let next = draw(ends);
+		if next.0 >= best.0 {
+			break;
+		}
+		best = next;
+	}
+	best
+}
+
+/// A BC7 block of one line of colour and alpha in 16 steps (mode 6): its two endpoints, 7 bits a channel and the lowest bit their
+/// channels share, and the texels' indices.
+fn pack_mode6(mut ends: [([u32; 4], u32); 2], mut indices: [u8; 16]) -> [u8; 16] {
+	// (the first index's top bit is not stored: 0)
+	if indices[0] >= 8 {
+		ends.swap(0, 1);
+		indices = indices.map(|index| 15 - index);
+	}
+	let mut bits = BlockBits::default();
+	bits.push(1 << 6, 7);
+	for channel in 0..4 {
+		ends.iter().for_each(|(codes, _)| bits.push(codes[channel], 7));
+	}
+	ends.iter().for_each(|&(_, bit)| bits.push(bit, 1));
+	indices.iter().enumerate().for_each(|(texel, &index)| bits.push(index as u32, if texel == 0 { 3 } else { 4 }));
+	bits.value.to_le_bytes()
+}
+
+/// A BC7 block of a line of colour and one of alpha in 4 steps each (mode 5): the colour's endpoints, 7 bits a channel, the
+/// alpha's, 8 bits, and the texels' indices of each.
+fn pack_mode5(mut ends: [[u32; 3]; 2], mut alphas: [u32; 2], mut indices: [u8; 16], mut alpha_indices: [u8; 16]) -> [u8; 16] {
+	// (the first indices' top bits are not stored: 0)
+	if indices[0] >= 2 {
+		ends.swap(0, 1);
+		indices = indices.map(|index| 3 - index);
+	}
+	if alpha_indices[0] >= 2 {
+		alphas.swap(0, 1);
+		alpha_indices = alpha_indices.map(|index| 3 - index);
+	}
+	let mut bits = BlockBits::default();
+	// (then 2 bits that would swap the alpha with a channel)
+	bits.push(1 << 5, 6);
+	bits.push(0, 2);
+	for channel in 0..3 {
+		ends.iter().for_each(|end| bits.push(end[channel], 7));
+	}
+	alphas.iter().for_each(|&alpha| bits.push(alpha, 8));
+	for indices in [indices, alpha_indices] {
+		indices.iter().enumerate().for_each(|(texel, &index)| bits.push(index as u32, if texel == 0 { 1 } else { 2 }));
+	}
+	bits.value.to_le_bytes()
+}
+
+/// The two 7-bit endpoints between which index 1 of 4 draws a value exactly: the value itself, or its neighbours.
+fn exact_ends(value: u8) -> [u32; 2] {
+	let low = (value as u32 - (value > 127) as u32) >> 1;
+	match value {
+		_ if (low << 1) | (low >> 6) == value as u32 => [low, low],
+		128 => [64, 63],
+		_ => [low, low + 1],
+	}
+}
+
+/// One BC7 block of 16 RGBA8 texels (row-major 4 x 4): one line of colour and alpha together in 16 steps (mode 6), or a line of
+/// each in 4 (mode 5), whichever is nearer. One colour is drawn exactly, and so are an alpha the whole block
+/// shares and the ends of a block that are clear or opaque.
+fn bc7_block(rgba: &[[u8; 4]; 16]) -> [u8; 16] {
+	if rgba.iter().all(|texel| texel == &rgba[0]) {
+		let [r, g, b, alpha] = rgba[0];
+		let [r, g, b] = [r, g, b].map(exact_ends);
+		return pack_mode5([[r[0], g[0], b[0]], [r[1], g[1], b[1]]], [alpha as u32; 2], [1; 16], [0; 16]);
+	}
+	let texels: [[f32; 4]; 16] = rgba.map(|texel| texel.map(|v| v as f32));
+	let (low, high) = rgba.iter().fold((u8::MAX, u8::MIN), |(low, high), texel| (low.min(texel[3]), high.max(texel[3])));
+	// (the lowest bit: the alpha's where the block shares one, or this end is clear or opaque; else the nearer)
+	let seven_and_one = |end: [f32; 4]| {
+		let coded = |bit: u32| {
+			let codes = end.map(|v| (((v - bit as f32) * 0.5 + 0.5).max(0.0) as u32).min(127));
+			(codes, codes.map(|code| ((code << 1) | bit) as f32))
+		};
+		let off = |drawn: &[f32; 4]| drawn.iter().zip(end).map(|(v, e)| (v - e).powi(2)).sum::<f32>();
+		let (even, odd) = (coded(0), coded(1));
+		let alpha = end[3].clamp(0.0, 255.0);
+		let kept = low == high || alpha <= 0.5 || alpha >= 254.5;
+		let bit = if kept { (alpha + 0.5) as u32 & 1 } else { (off(&odd.1) < off(&even.1)) as u32 };
+		let (codes, drawn) = if bit == 1 { odd } else { even };
+		((codes, bit), drawn)
+	};
+	let seven = |end: [f32; 3]| {
+		let codes = end.map(|v| ((v.clamp(0.0, 255.0) * (127.0 / 255.0) + 0.5) as u32).min(127));
+		(codes, codes.map(|code| ((code << 1) | (code >> 6)) as f32))
+	};
+	let (error, ends, indices) = fit_line(&texels, &WEIGHTS16, seven_and_one);
+	let (colour_error, colour_ends, colour_indices) = fit_line(&texels.map(|[r, g, b, _]| [r, g, b]), &WEIGHTS4, seven);
+	let (alpha_error, alpha_indices) = line_fit(&texels.map(|[_, _, _, a]| [a]), [[low as f32], [high as f32]], &WEIGHTS4);
+	if colour_error + alpha_error < error {
+		pack_mode5(colour_ends, [low as u32, high as u32], colour_indices, alpha_indices)
+	} else {
+		pack_mode6(ends, indices)
+	}
+}
+
+/// One level of RGBA8 texels as BC7 blocks ([`bc7_block`]). Edge blocks repeat the level's last column and row.
+fn encode_level_bc7(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+	let (w, h) = (width as usize, height as usize);
+	let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
+	let mut out = Vec::with_capacity(bw * bh * 16);
+	for by in 0..bh {
+		for bx in 0..bw {
+			let texels: [[u8; 4]; 16] = std::array::from_fn(|texel| {
+				let at = ((by * 4 + texel / 4).min(h - 1) * w + (bx * 4 + texel % 4).min(w - 1)) * 4;
+				[rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+			});
+			out.extend_from_slice(&bc7_block(&texels));
+		}
+	}
+	out
+}
+
+/// An RGBA8 image (all its levels) as BC7: its colour and alpha in the memory BC3 takes and several times nearer, or `None` as
+/// for [`encode_bc4`]. Keeps whether it is transparent and its colour space.
+pub fn encode_bc7(image: &Image) -> Option<Image> {
+	encode(image, PixelFormat::Bc7, encode_level_bc7)
+}
+
+/// One level encoded as its rows come: the blocks [`encode_bc3`], [`encode_bc4`], [`encode_bc5`] or [`encode_bc7`]
 /// make of the whole level, bit for bit (an edge block repeats the level's last row and column either
-/// way); RGBA8 as the rows come. BC4 and BC5 take four rows at a time; BC3 [`BC3_BATCH_ROWS`] at a
-/// time, their blocks made on up to [`BC3_THREADS`] threads (a 4096² colour map's first level in
+/// way); RGBA8 as the rows come. BC4 and BC5 take four rows at a time; BC3 and BC7 [`COLOUR_BATCH_ROWS`] at a
+/// time, their blocks made on up to [`COLOUR_THREADS`] threads (a 4096² colour map's first level in
 /// 0.4 s instead of 1.7).
 pub struct LevelEncoder {
 	format: PixelFormat,
@@ -487,19 +712,24 @@ pub struct LevelEncoder {
 	out: Vec<u8>,
 }
 
-/// Rows of a BC3 level held before their blocks are made (64 rows of blocks: 4 MB of a 4096-wide
+/// Whether a format's blocks are a colour fit, made in batches on threads.
+fn fits_colour(format: PixelFormat) -> bool {
+	matches!(format, PixelFormat::Bc3 | PixelFormat::Bc7)
+}
+
+/// Rows of a BC3 or BC7 level held before their blocks are made (64 rows of blocks: 4 MB of a 4096-wide
 /// level).
-const BC3_BATCH_ROWS: u32 = 256;
-/// The most threads a BC3 batch's blocks are made on.
-const BC3_THREADS: usize = 4;
+const COLOUR_BATCH_ROWS: u32 = 256;
+/// The most threads such a batch's blocks are made on.
+const COLOUR_THREADS: usize = 4;
 
 impl LevelEncoder {
-	/// A `width` x `height` level in `format` (RGBA8, BC3, BC4 or BC5).
+	/// A `width` x `height` level in `format` (RGBA8, BC3, BC4, BC5 or BC7).
 	pub fn new(format: PixelFormat, width: u32, height: u32) -> LevelEncoder {
 		let size = crate::layout::surface_bytes(format, width, height).unwrap_or(0);
 		let held = match format {
 			PixelFormat::Rgba8 => 0,
-			PixelFormat::Bc3 => width as usize * 4 * BC3_BATCH_ROWS.min(height) as usize,
+			_ if fits_colour(format) => width as usize * 4 * COLOUR_BATCH_ROWS.min(height) as usize,
 			_ => width as usize * 16,
 		};
 		LevelEncoder { format, width, height, rows: Vec::with_capacity(held), held: 0, received: 0, out: Vec::with_capacity(size) }
@@ -515,18 +745,18 @@ impl LevelEncoder {
 		}
 		self.rows.extend_from_slice(row);
 		self.held += 1;
-		let batch = if self.format == PixelFormat::Bc3 { BC3_BATCH_ROWS } else { 4 };
+		let batch = if fits_colour(self.format) { COLOUR_BATCH_ROWS } else { 4 };
 		if self.held == batch || self.received == self.height {
 			self.flush();
 		}
 	}
 
-	/// The blocks of the rows held, in order: a BC3 batch of 16 rows of blocks or more split by rows
+	/// The blocks of the rows held, in order: a BC3 or BC7 batch of 16 rows of blocks or more split by rows
 	/// of blocks over scoped threads (each block depends on its own texels alone: the same bytes).
 	fn flush(&mut self) {
 		let row_bytes = self.width as usize * 4;
 		let block_rows = self.held.div_ceil(4) as usize;
-		let threads = if self.format == PixelFormat::Bc3 { BC3_THREADS.min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(block_rows / 4).max(1) } else { 1 };
+		let threads = if fits_colour(self.format) { COLOUR_THREADS.min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(block_rows / 4).max(1) } else { 1 };
 		if threads == 1 {
 			self.out.extend(encode_rows(self.format, &self.rows, self.width, self.held));
 		} else {
@@ -551,11 +781,11 @@ impl LevelEncoder {
 }
 
 /// What `source` (RGBA8) encoded as `format` with `levels` is: BC4 and BC5 hold data (linear, no
-/// alpha), BC3 keeps the source's transparency and colour space, RGBA8 is the source.
+/// alpha), BC3 and BC7 keep the source's transparency and colour space, RGBA8 is the source.
 pub(crate) fn encoded_image(source: &Image, format: PixelFormat, levels: Vec<Vec<u8>>) -> Image {
 	let image = Image { format, levels, ..source.clone_without_levels() };
 	match format {
-		PixelFormat::Bc3 => Image { dxt5nm: false, ..image },
+		PixelFormat::Bc3 | PixelFormat::Bc7 => Image { dxt5nm: false, ..image },
 		PixelFormat::Rgba8 => image,
 		_ => Image { has_alpha: false, srgb: Some(false), dxt5nm: false, ..image },
 	}
@@ -573,7 +803,7 @@ pub fn encode_bc5(image: &Image) -> Option<Image> {
 	encode(image, PixelFormat::Bc5, encode_level_bc5)
 }
 
-/// Whether [`encode_bc3`] (and BC4, BC5) take an image of this size: whole blocks at level 0.
+/// Whether [`encode_bc3`] (and BC4, BC5, BC7) take an image of this size: whole blocks at level 0.
 pub(crate) fn encodable(width: u32, height: u32) -> bool {
 	width.is_multiple_of(4) && height.is_multiple_of(4)
 }
@@ -585,6 +815,7 @@ pub(crate) fn encode_rows(format: PixelFormat, rgba: &[u8], width: u32, rows: u3
 		PixelFormat::Bc3 => encode_level_bc3(rgba, width, rows),
 		PixelFormat::Bc4 => encode_level_bc4(rgba, width, rows),
 		PixelFormat::Bc5 => encode_level_bc5(rgba, width, rows),
+		PixelFormat::Bc7 => encode_level_bc7(rgba, width, rows),
 		_ => rgba.to_vec(),
 	}
 }
@@ -785,6 +1016,46 @@ mod tests {
 		assert!(encode_bc3(&Image::from_rgba8(6, 4, vec![0; 6 * 4 * 4])).is_none());
 	}
 
+	/// BC7 keeps what BC3 keeps (whether a block is opaque, one alpha a block shares) and draws a texture nearer: one
+	/// colour a block exactly, a line of colours within a level, a real-looking texture with half BC3's error at most, and noise in
+	/// all four channels about as far off as BC3.
+	#[test]
+	fn bc7_keeps_colour_and_alpha_nearer_than_bc3() {
+		let rms = |a: &[u8], b: &[u8]| (a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).powi(2)).sum::<f64>() / a.len() as f64).sqrt();
+		let drawn = |encoded: Option<Image>| crate::to_rgba8(&encoded.unwrap()).levels.remove(0);
+		// (every grey and a few colours, one a block, with one alpha a block)
+		let blocks: Vec<u8> = (0..64 * 64).flat_map(|i| {
+			let v = (i / 64 / 4 * 16 + i % 64 / 4) as u8;
+			[v, v.wrapping_mul(7), 255 - v, v.wrapping_mul(3)]
+		}).collect();
+		let image = Image::from_rgba8(64, 64, blocks.clone());
+		let encoded = encode_bc7(&image).unwrap();
+		assert_eq!((encoded.format, encoded.has_alpha, encoded.srgb), (PixelFormat::Bc7, image.has_alpha, image.srgb));
+		for (got, want) in crate::to_rgba8(&encoded).levels[0].chunks_exact(4).zip(blocks.chunks_exact(4)) {
+			assert_eq!(got, want);
+		}
+		let gradient: Vec<u8> = (0..64 * 64).flat_map(|i| [((i % 64 + i / 64) * 2) as u8, (i % 64 + i / 64 + 40) as u8, 66, 255]).collect();
+		let got = drawn(encode_bc7(&Image::from_rgba8(64, 64, gradient.clone())));
+		assert!(rms(&got, &gradient) < 0.7 && got.chunks_exact(4).all(|texel| texel[3] == 255), "gradient rms {}", rms(&got, &gradient));
+		let grain = noise(128 * 128, 5);
+		let texture: Vec<u8> = (0..128 * 128).flat_map(|i| {
+			let base = 120.0 + 60.0 * ((i % 128) as f32 * 0.11).sin() * ((i / 128) as f32 * 0.07).cos() + (grain[i] as f32 - 128.0) * 0.2;
+			[base as u8, (base * 0.8 + 20.0) as u8, (base * 0.55 + 30.0) as u8, 255]
+		}).collect();
+		let image = Image::from_rgba8(128, 128, texture.clone());
+		let (seven, three) = (rms(&drawn(encode_bc7(&image)), &texture), rms(&drawn(encode_bc3(&image)), &texture));
+		assert!(seven < three * 0.5, "texture rms {seven}, BC3's {three}");
+		// (a cut-out: opaque and clear texels of two colours side by side)
+		let cut: Vec<u8> = (0..64 * 64).flat_map(|i| if grain[i] > 128 { [200, 60, 40, 255] } else { [30, 90, 160, 0] }).collect();
+		let got = drawn(encode_bc7(&Image::from_rgba8(64, 64, cut.clone())));
+		assert!(rms(&got, &cut) < 1.0 && got.chunks_exact(4).zip(cut.chunks_exact(4)).all(|(got, want)| got[3] == want[3]), "cut-out rms {}", rms(&got, &cut));
+		let random = noise(64 * 64 * 4, 99);
+		let image = Image::from_rgba8(64, 64, random.clone());
+		let (seven, three) = (rms(&drawn(encode_bc7(&image)), &random), rms(&drawn(encode_bc3(&image)), &random));
+		assert!(seven < three * 1.15, "noise rms {seven}, BC3's {three}");
+		assert!(encode_bc7(&Image::from_rgba8(6, 4, vec![0; 6 * 4 * 4])).is_none());
+	}
+
 	/// The encoder beats a plain fit of the block's extremes (min / max a channel) on real-looking
 	/// texture: correlated colour with fine noise.
 	#[test]
@@ -830,7 +1101,7 @@ mod tests {
 	fn level_encoders_match_whole_levels() {
 		for (width, height) in [(16u32, 16u32), (8, 6), (4, 1), (2, 2), (1, 1), (12, 9), (24, 700), (8, 256), (8, 64), (36, 518)] {
 			let pixels = noise((width * height * 4) as usize, width * 31 + height);
-			for (format, level) in [(PixelFormat::Bc3, encode_level_bc3 as fn(&[u8], u32, u32) -> Vec<u8>), (PixelFormat::Bc4, encode_level_bc4), (PixelFormat::Bc5, encode_level_bc5)] {
+			for (format, level) in [(PixelFormat::Bc3, encode_level_bc3 as fn(&[u8], u32, u32) -> Vec<u8>), (PixelFormat::Bc4, encode_level_bc4), (PixelFormat::Bc5, encode_level_bc5), (PixelFormat::Bc7, encode_level_bc7)] {
 				let mut encoder = LevelEncoder::new(format, width, height);
 				for row in pixels.chunks_exact(width as usize * 4) {
 					encoder.push(row);
@@ -855,13 +1126,14 @@ mod tests {
 			pixels[3] = 100;
 			use crate::MipSpace;
 			for (filter, space) in [(crate::MipFilter::Triangle, MipSpace::Linear), (crate::MipFilter::Triangle, MipSpace::Gamma2), (crate::MipFilter::Triangle, MipSpace::Stored), (crate::MipFilter::Box, MipSpace::Stored), (crate::MipFilter::Box, MipSpace::Linear), (crate::MipFilter::Box, MipSpace::Gamma2)] {
-				for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4, PixelFormat::Bc5] {
+				for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4, PixelFormat::Bc5, PixelFormat::Bc7] {
 					let mut whole = Image::from_rgba8(width, height, pixels.clone());
 					crate::mips::generate(&mut whole, filter, space);
 					let expected = match format {
 						PixelFormat::Bc3 => encode_bc3(&whole),
 						PixelFormat::Bc4 => encode_bc4(&whole),
 						PixelFormat::Bc5 => encode_bc5(&whole),
+						PixelFormat::Bc7 => encode_bc7(&whole),
 						_ => None,
 					}
 					.unwrap_or(whole);

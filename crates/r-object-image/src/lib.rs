@@ -24,7 +24,7 @@ mod mips;
 mod pixel;
 mod raster;
 
-pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5};
+pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
 pub use mips::Space as MipSpace;
 pub use raster::{PngRows, png_rows};
 
@@ -312,10 +312,10 @@ pub fn generate_mips_with(image: &mut Image, filter: MipFilter, linear_light: bo
 
 /// The chain [`generate_mips_with`] makes of `image`'s first level (filtered in `space`, which also
 /// says how the levels are stored: [`MipSpace::Gamma2`] stores every level, the first too, as the
-/// square root of linear light), then [`encode_bc3`], [`encode_bc4`] or [`encode_bc5`] of it (`format`;
+/// square root of linear light), then [`encode_bc3`], [`encode_bc4`], [`encode_bc5`] or [`encode_bc7`] of it (`format`;
 /// RGBA8 keeps the levels as made), bit for bit, made a few rows at a time: each level is encoded as
 /// its rows are made, so no level below the first is held whole, nor the float copy of a level a
-/// chain is filtered through (a 4096² colour map in linear light: its 22 MB of BC3 and a few rows,
+/// chain is filtered through (a 4096² colour map in linear light: its 22 MB of blocks and a few rows,
 /// where the whole chain took 64 MB of floats for its second level, 128 MB while filtering it, and
 /// its 21 MB of levels before the 22 MB of blocks). Taken by value: its first level goes once
 /// encoded. A size BC does not take (not whole 4 x 4 blocks) keeps RGBA8; other images than one 2D
@@ -332,6 +332,7 @@ pub fn generate_mips_encoded(mut image: Image, filter: MipFilter, space: MipSpac
 			PixelFormat::Bc3 => encode_bc3(&image),
 			PixelFormat::Bc4 => encode_bc4(&image),
 			PixelFormat::Bc5 => encode_bc5(&image),
+			PixelFormat::Bc7 => encode_bc7(&image),
 			_ => None,
 		};
 		return encoded.unwrap_or(image);
@@ -429,7 +430,7 @@ mod tests {
 		let (width, height) = (32u32, 16u32);
 		let pixels: Vec<u8> = (0..width * height * 4).map(|i| (i * 97 % 251) as u8).collect();
 		for (filter, space) in [(MipFilter::Triangle, MipSpace::Linear), (MipFilter::Triangle, MipSpace::Gamma2), (MipFilter::Box, MipSpace::Stored)] {
-			for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4] {
+			for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4, PixelFormat::Bc7] {
 				let whole = generate_mips_encoded(Image::from_rgba8(width, height, pixels.clone()), filter, space, format);
 				let mut chain = ChainEncoder::new(width, height, filter, space, format, true).unwrap();
 				for row in pixels.chunks_exact(width as usize * 4) {

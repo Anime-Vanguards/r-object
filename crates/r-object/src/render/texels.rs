@@ -425,7 +425,8 @@ impl NormalChain {
 enum Colour {
 	/// An image file's (`r_object_image::generate_mips_client`)
 	ImageFile,
-	/// A downloaded asset's: a box in linear light, stored as sRGB, BC3 where the device takes it
+	/// A downloaded asset's: a box in linear light, stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
+	/// colour up to 2 levels of 255 off)
 	Asset,
 }
 
@@ -505,7 +506,7 @@ impl super::Renderer {
 		match usage {
 			TextureUse::Color => match colour {
 				Colour::ImageFile => Plan::Client,
-				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc3)),
+				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),
