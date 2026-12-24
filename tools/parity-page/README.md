@@ -36,7 +36,7 @@ for the tests. When the published data has another format than the code reads, i
   properties take, as `NormalId.Right`, only for the property it names too, and one with a case for each of several
   remarks, as `Material.Brick (pre-2022 materials)`, only where it writes the case's whole name) and for the sentences
   they quote (one the pages of several members share, only for the members it names). A member no test quotes
-  isn't measured ("No test case yet"), and neither is a scene of `probes.json` that no test decides ("No Roblox recording yet"). Once such
+  isn't measured ("No test yet"), and neither is a scene of `probes.json` that no test decides ("No recording yet"). Once such
   a scene is recorded, a test with the recorded value takes its case's place:
   its comment says `Decides "<case>"`, one case a test, and names the recording's folder. A recording r-object's
   constants were fitted on (`FITTED_ON`) decides nothing.
@@ -110,7 +110,7 @@ on that batch's own build and logs, and lands the record with the batch, so a ch
   (not `Shot::new`), and its comment says "Needs Roblox's default sky from an install." A scene with a sky of its own is compared
   in the public run like any other test.
 - `collect.mjs` counts a case from the record only where the public run did not compare it. A test that fails there keeps its failure.
-- The page marks each case from that PC ("our PC") and gives their number and the day.
+- A category's "How it's measured" says how many of its cases are from that PC, and the day.
 - A record is out of date once anything a case runs through has changed: the renderer's source and
   shaders, the crates that fetch and decode what it draws, the recorded scenes (`installed-sources.mjs`). Its cases aren't measured then
   ("The comparison needs a computer with Roblox Studio installed") until the command runs again: they count in the total and not as

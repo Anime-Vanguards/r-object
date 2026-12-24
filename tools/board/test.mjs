@@ -341,7 +341,7 @@ test('a rule held to a recording from a source that is not allowed is not measur
 	assert.deepEqual(validate(data), []);
 });
 
-test('every total is the matches, the ones that differ and the ones not measured, and the first page says since when', () => {
+test('every total is the matches, the ones that differ and the ones not measured, and the first page has the site\'s total', () => {
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: board([scene('shapes', 'block'), scene('shapes', 'ball', { status: 'uncaptured', takes: 0 })]) });
 	for (const g of data.categories.flatMap((c) => c.groups)) assert.equal(g.total, g.match + g.failing.length + (g.notMeasured?.length ?? 0), g.name);
 	const outside = data.categories.flatMap((c) => c.groups).flatMap((g) => g.notApplicable ?? []);
@@ -351,7 +351,8 @@ test('every total is the matches, the ones that differ and the ones not measured
 	assert.notDeepEqual(validate(wrong), []);
 	const site = renderSite(data);
 	const index = (Array.isArray(site) ? site : site.pages ?? []).find((p) => p.dir === '')?.html ?? '';
-	assert.match(index, /Since 23 December 2026, cases that aren(?:'|&#39;)t measured count in the total/);
+	assert.match(index, /<h1 class="name">r-object<\/h1>.*?<span class="share">[\d.]+%<\/span>/);
+	assert.doesNotMatch(index, /data-prose|Since /);
 	assert.match(renderSummarySvg(data), /Scenes 50(?:\.0)?% \(Matches 1, Differs 0, Not measured 1\)/);
 });
 
