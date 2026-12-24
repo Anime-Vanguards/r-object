@@ -1001,6 +1001,8 @@ mod tests {
 	/// wall, however much of it the board covers (field_depth.wgsl). Of the board's light over the wall's, pixels 0.4 to 0.9 covered keep 0.065 where
 	/// the board is the brighter and 0.075 where the wall is, as Studio draws them (simulator recordings, Roblox Studio 0.751: a window of
 	/// 1608 x 1238, drawn 1438 x 1107 and enlarged; in the window the same pixels hold 0.42 and 0.37, their neighbours' light mixed in).
+	/// Both were read from the recording fxprobe/20261224T1220Z-tall, its views tall-bright and tall-dim, sharp and f1, of engine version
+	/// 0.751.0.7511587. Fails this after an update of Roblox, record those views again first.
 	#[test]
 	fn a_pixel_an_outline_crosses_blurs_as_what_lies_behind_it() {
 		let state = FixtureState::new("dof-outline");
