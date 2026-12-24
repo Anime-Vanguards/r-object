@@ -2,6 +2,21 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: the last eight textured scenes that waited for a recording are scored
+
+488 match, 2,750 differ, 719 not measured → 488 match, 2,758 differ, 711 not measured. The share stays 12.33 % (488 of 3,957). All eight differ, and no
+other scene moves. It is the same r-object (c446bbfb), and the rules and limits are the same.
+
+- **What was missing.** Only an ordinary Studio showed these scenes' textures loaded, so they were recorded in Studio's Edit mode, in separate sessions, with
+  every texture proven.
+- **CorrodedMetal, CorrodedMetal-ball-red, -low-sun, -night-pointlight and fuzz-26** are judged by the rule for textures that move, from 22 recordings each. 105 of
+  Roblox's own 110 pictures pass it, and all 30 wrong ones are marked as different.
+- **RoofShingles-ball-red, RoofShingles-low-sun and Leather-ball-red** hold still and are judged by their pixels.
+- **Where the pattern lies.** On the three CorrodedMetal blocks the place is all that is wrong with the pattern, and CorrodedMetal-night-pointlight would match
+  with the place put right. Counted again with these, and with Brick and WoodPlanks let go from the places Roblox keeps them in, that makes 94 of the 168 scenes
+  whose textures move, and ten that would match. The entry for the 163 below says at least 85, and nine.
+- **Drawn again.** Five scenes on the same r-object, at the size of their new recordings.
+
 ## 2026-12-24: 181 textured scenes that nobody had recorded are scored
 
 428 match, 2,629 differ, 900 not measured → 488 match, 2,750 differ, 719 not measured. The share goes from 10.82 % to 12.33 % (488 of 3,957).

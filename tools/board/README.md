@@ -221,6 +221,10 @@ from other recorders, unmodified Studio's among them.
 Every scene was also given wrong pictures made from right ones: the texture flat, turned by 90 degrees, at 0.8 and 1.25 times its size, and moved
 0.6 studs right and 0.3 down (0.02 to 0.12 of a tile). 1,246 of the 1,265 are marked as different. The other 19 are all on two balls, below.
 
+Five scenes came later: CorrodedMetal's four and fuzz-26, whose textures only an ordinary Studio showed loaded. Each was built and recorded 22 times in
+Studio's Edit mode, in three sessions. The limits stayed as they were: 105 of the 110 pictures pass by the spread of the other take, and all 30 wrong ones
+are marked as different, also those with half a side moved.
+
 What the rule can't see:
 
 - **Two faint textures** (`FAINT`): on the red balls of Glacier and Sand a wrong texture can stay within the limits. A match there isn't counted, a miss is.
