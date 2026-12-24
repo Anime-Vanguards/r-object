@@ -2017,7 +2017,7 @@ class Loop(unittest.TestCase):
 		for k in [k for k in rows if k.startswith("fita-")][:12]:
 			rows[k]["status"] = "matches"
 		rows["window"], rows["far"], rows["apart"] = ({**rows["fita-9"], **x} for x in ({"how": "windows", "status": "matches", "tile": [15, 16.0]}, {"whole": "cameras far out"}, {"apart": 1.0}))
-		sample, near, named = loop.even(rows, 100, 5)
+		sample, near, named = loop.even(rows, 100, 5, 0)
 		wanted = sample + near
 		self.assertEqual((len(wanted), len(set(wanted)), named), (105, 105, []))
 		self.assertEqual(sum(rows[k]["half"] == "fit" for k in sample), 50)
@@ -2026,12 +2026,19 @@ class Loop(unittest.TestCase):
 		self.assertFalse({"window", "far", "apart"} & set(sample) | {"window"} & set(wanted))
 		guard = [k for k in rows if rows[k]["status"] == "matches" and rows[k]["how"] == "tiles" and k not in sample]
 		self.assertEqual(near, sorted(guard, key=lambda k: (-rows[k]["tile"][0], k))[:5])
-		self.assertEqual(loop.even(dict(reversed(rows.items())), 100, 5), (sample, near, []))
-		self.assertEqual([len(some) for some in loop.even({k: rows[k] for k in list(rows)[:6]}, 100, 5)], [6, 0, 0])
+		self.assertEqual(loop.even(dict(reversed(rows.items())), 100, 5, 0), (sample, near, []))
+		self.assertEqual([len(some) for some in loop.even({k: rows[k] for k in list(rows)[:6]}, 100, 5, 0)], [6, 0, 0])
 		steady = sorted((k for k in rows if k not in ("window", "far", "apart")), key=lambda k: (int(k.split("-")[1]), k))
-		of = loop.even(rows, 100, 5, {"Block": steady[:200], "ForceField": steady[190:240]})[2]
+		of = loop.even(rows, 100, 5, 0, {"Block": steady[:200], "ForceField": steady[190:240]})[2]
 		self.assertEqual((len(of), len(set(of))), (loop.NAMED, loop.NAMED))
 		self.assertGreaterEqual(len(set(of) & set(steady[190:240])), loop.NAMED // 2)
+		# (matching scenes far from their limit are watched when they set a name)
+		still = [k for k in rows if k.startswith(("checke-", "fite-"))]
+		for k in still:
+			rows[k]["status"], rows[k]["tile"] = "matches", [0, 16.0]
+		some, guard, besides = loop.even(rows, 100, 5, 8, {"ForceField": still})
+		self.assertEqual((len(guard), len(set(guard) & set(still)), set(guard) & set(some + besides)), (13, 8, set()))
+		self.assertEqual(guard[:5], loop.even(rows, 100, 5, 0)[1])
 
 	def test_the_changed_code_names_the_scenes_it_acts_on(self):
 		import loop

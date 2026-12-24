@@ -1326,16 +1326,18 @@ def chosen(rows, count, weights, group=None):
 	return [k for pair in itertools.zip_longest(*sides) for k in pair if k]
 
 
-# The small check (--small): so many scenes from the whole board, and so many of the matching ones that are nearest to not matching
-SMALL_CHECK = 100, 60
+# The small check (--small): so many scenes from the whole board, so many of the matching ones that are nearest to not matching, and so many of the
+# matching ones that set what the changed code names, wherever they stand: a change of ForceField loses scenes that match to the last pixel
+SMALL_CHECK = 100, 100, 30
 LEAST = 0.001  # a class that moves by a smaller share than this has not moved
 FEW = 10  # a change that shows in fewer scenes of the sample than this is one for other scenes
 
 
-def even(rows, count, near, named=None):
+def even(rows, count, near, watched, named=None):
 	"""The scenes of a small check: three lists. An even sample, the same for every change held to one baseline: each half of the board in the order of
 	group and recipe, every so-manieth scene, so that each kind has its share. The matching scenes whose fullest tile is nearest its limit, which a
-	change would lose first. And NAMED scenes of `named`, the ones that set what the changed code names: an even sample of each name's, the rarest first."""
+	change would lose first, and `watched` more of those that set what the changed code names (`named`). And NAMED scenes of `named`, matching or not: an
+	even sample of each name's, the rarest first."""
 	def spread(count, of):
 		some = []
 		for side in ("fit", "check"):
@@ -1348,7 +1350,12 @@ def even(rows, count, near, named=None):
 	besides, names = [], sorted(named or {}, key=lambda w: (len(named[w]), w))
 	for n, w in enumerate(names):
 		besides += spread(max(2, (NAMED - len(besides)) // (len(names) - n)), set(named[w]) - set(besides))
-	return some, guard[:near], besides[:NAMED]
+	guard, left = guard[:near], [k for k in guard[near:] if k not in besides]
+	for n, w in enumerate(names):
+		more = set(named[w])
+		more = [k for k in left if k in more][:max(1, watched // (len(names) - n))]
+		guard, left, watched = guard + more, [k for k in left if k not in more], max(0, watched - len(more))
+	return some, guard, besides[:NAMED]
 
 
 # What the small check looks at besides: up to NAMED scenes that set what the changed code names (a property, a class, a material), if few scenes set it

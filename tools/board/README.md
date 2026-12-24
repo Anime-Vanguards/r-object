@@ -338,9 +338,9 @@ scene what the rule needs that is not r-object's: the takes, the floor, every ti
 of a kind, and every scene that matches on main as a guard; the matching scenes whose textures the client places anew and the
 scenes with GUI are only in `--all`, which draws every scored scene but those judged by figures ("Textures that move").
 
-`check --small` gives a first answer in about 20 seconds, from some 200 scenes: 100 spread evenly over the whole board, half of
-them of each half and the same for every change; the 60 matching scenes whose fullest tile is nearest its limit, which a change would
-lose first; and up to 60 that set what the changed code names. For those it reads the source around a `--set` constant, or the edited
+`check --small` gives a first answer in about 20 seconds, from some 250 scenes: 100 spread evenly over the whole board, half of
+them of each half and the same for every change; the 100 matching scenes whose fullest tile is nearest its limit, which a change would
+lose first; and up to 60 that set what the changed code names, with 30 more of the matching ones that do. For those it reads the source around a `--set` constant, or the edited
 shader functions with their comments, and takes the scenes that set a property, class or material named there, if at most 15% of the
 scenes set it. `--with ShadowSoftness` names them by hand. Its last lines say of each class "better", "worse", "nothing moved", or
 "can't tell" when the scenes' steps come to less than 0.1% or less than their own standard error; the even sample goes first, the named
