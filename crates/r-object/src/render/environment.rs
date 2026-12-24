@@ -1162,6 +1162,25 @@ mod tests {
 		assert_eq!([Vec3::Y, Vec3::NEG_Y].map(|up| tint_at((Vec3::ZERO, Vec3::ONE), up).x), [0.0, 1.0]);
 	}
 
+	/// `Lighting:GetSunDirection()` in a Roblox 0.751 client (studio-automation ro-sky-1224 takeA and takeC): the season moves
+	/// with the clock, so the sun's circle tips by 0.003 degrees from midnight to midnight.
+	#[test]
+	fn the_suns_circle_tips_with_the_clock() {
+		for (clock, latitude, recorded) in [
+			(0.0, 41.733, [0.0, -0.949_792, 0.312_882]),
+			(6.0, 41.733, [0.949_790_8, 0.0, 0.312_885_6]),
+			(12.0, 41.733, [0.0, 0.949_787_3, 0.312_896_5]),
+			(18.5, 41.733, [-0.941_655_1, -0.123_971_5, 0.312_916_3]),
+			(23.5, 41.733, [-0.123_969_9, -0.941_648_4, 0.312_937_3]),
+			(22.0, 60.0, [-0.401_913, -0.696_134_3, 0.594_863_8]),
+			(22.0, -43.0, [-0.199_397_8, -0.345_367_4, -0.917_039_8]),
+			(9.0, -90.0, [-0.281_952_7, -0.281_952_7, -0.917_063_5]),
+		] {
+			let found = sun_direction(clock, latitude);
+			assert!((found - Vec3::from(recorded)).abs().max_element() < 1.5e-6, "{clock} at {latitude}: {found} for {recorded:?}");
+		}
+	}
+
 	/// Where the sky is drawn at T of its daytime light a surface mirrors T squared of it, per channel and at the height it
 	/// mirrors ([`CubeImage::mirrored`]).
 	#[test]
