@@ -2,6 +2,21 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: 175 scenes that waited for recordings with proven textures are scored
+
+405 match, 2,314 differ, 1,238 not measured → 428 match, 2,466 differ, 1,063 not measured. The share goes from 10.24 % to 10.82 % (428 of 3,957).
+No picture of r-object's was changed by this: it is the same r-object (c446bbfb), and the rules are the same. Only which recordings count has changed.
+23 of the 175 match and 152 differ. No scene that matched before stops matching.
+
+- **152 had both recordings since 12-21.** Their second takes came in after the list of takes with proven textures was last made, and the list was not
+  made again until now.
+- **17 waited for a texture they don't draw** (tricks/caster-*). The recorder had counted the empty terrain every place has as a Plastic part, so
+  their first takes asked for proof of a texture that isn't there. They have two new takes.
+- **1 draws Glass** (gui/surfacegui-on-glass) and has two new takes that show it loaded, with Roblox's top bar in the picture.
+- **5 are lit scenes under Soft lighting** (lighting-style/shiny-*), recorded on 12-23.
+
+18 of the 175 were drawn again, by the same r-object, at the size of their new recordings.
+
 ## 2026-12-23: a scene whose recordings can't judge it isn't measured
 
 405 match, 2,470 differ, 1,082 not measured → 405 match, 2,314 differ, 1,238 not measured. The share is 10.24 % before and after (405 of 3,957):
