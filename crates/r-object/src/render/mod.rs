@@ -4574,10 +4574,8 @@ impl Renderer {
 			}
 		}
 		let light = base.upright.as_ref().map_or(&base.light, |(_, light)| light);
-		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match tint {
-			Some(tint) => light.tinted_by_halves(tint).ambient_cube(),
-			None => light.ambient_cube(),
-		};
+		let untinted = light.ambient_cube();
+		let ambient_cube = |tint: Option<(Vec3, Vec3)>| tint.map_or(untinted, |tint| environment::tinted_light(untinted, tint));
 		let ambient = ambient_cube(tint);
 		let drawn_sky = tinted(&base.cube, tint);
 		let cube = drawn_sky.as_ref();

@@ -232,19 +232,6 @@ impl CubeImage {
 		})
 	}
 
-	/// Every texel times the time of day's tint as the sky's light takes it: the colour above the
-	/// horizon for every direction above it and the one below for every direction under it, not
-	/// blended as the drawn sky ([`tint_at`]; light-night-sky's sky runs, the default skybox lighting a
-	/// floor, a wall and tilted tiles by itself at ClockTime 0-22: Studio's light over r-object's with the
-	/// drawn sky's blend 0.47-0.85 on the floor at twilight and 1.11-1.53 at midnight, now 0.95-1.08,
-	/// midnight's walls 1.05-1.15).
-	pub fn tinted_by_halves(&self, (above, below): (Vec3, Vec3)) -> CubeImage {
-		cube_from(self.size, |face, index, direction| {
-			let shown = if direction.y > 0.0 { above } else { below };
-			self.faces[face][index] * shown * shown
-		})
-	}
-
 	/// Box-filtered half-size cube.
 	pub fn downsample(&self) -> CubeImage {
 		let size = (self.size / 2).max(1);
@@ -294,6 +281,16 @@ impl CubeImage {
 		}
 		std::array::from_fn(|index| light[index] / weights[index])
 	}
+}
+
+/// The sky's light along the six axes ([`CubeImage::ambient_cube`]) under the time of day's tint: a face up takes it at the square of
+/// the tint above the horizon, one down at the square of the tint below, and one sideways at the mean of the two squares, however
+/// much of its light comes from above.
+pub fn tinted_light(light: [Vec3; 6], (above, below): (Vec3, Vec3)) -> [Vec3; 6] {
+	let (above, below) = (above * above, below * below);
+	let sideways = (above + below) * 0.5;
+	let [right, left, up, down, back, front] = light;
+	[right * sideways, left * sideways, up * above, down * below, back * sideways, front * sideways]
 }
 
 fn hammersley(index: u32, count: u32) -> Vec2 {
@@ -728,14 +725,13 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 /// 6:30 to 17:30, orange at dusk and dawn, purple near the horizon early in the night. (ClockTime, above, below) as display (√)
 /// multipliers, straight lines between the rows, round the clock.
 ///
-/// Surfaces take the same tint: what lights a face is the sky above the horizon at the square of the one and the sky below it at
-/// the square of the other ([`CubeImage::tinted_by_halves`]). Both are read from one session of our own automation tool (a Roblox
-/// 0.751 client, studio-automation ro-sky-1224/takeA) over a white floor and a white box under the default sky, no sun and no
-/// ambient light, at 63 hours, as shares of the same session's noon. The sky as drawn is within 0.0007 of these rows in 95 % of
-/// 1,770 strips of it (by hour, height, channel and camera; the worst 0.0043, at 17:36), and the light on the floor and on four
-/// sides within 0.0015 of √ light (rms; the worst 0.0067), beside the same small amount at every hour (0.0031 up, 0.0024 sideways:
-/// the default fog and what the light grid closes off the sky). The rows are the hours where the lines bend. No scene of the board
-/// went into them.
+/// Surfaces take the same tint, by the squares of the two colours ([`tinted_light`]). Both are read from one session of our own
+/// automation tool (a Roblox 0.751 client, studio-automation ro-sky-1224/takeA) over a white floor and a white box under the
+/// default sky, no sun and no ambient light, at 63 hours, as shares of the same session's noon. The sky as drawn is within 0.0007
+/// of these rows in 95 % of 1,770 strips of it (by hour, height, channel and camera; the worst 0.0043, at 17:36), and the light on
+/// the floor and on four sides within 0.0015 of √ light (rms; the worst 0.0067), beside the same small amount at every hour (0.0031
+/// up, 0.0024 sideways: the default fog and what the light grid closes off the sky). The rows are the hours where the lines bend.
+/// No scene of the board went into them.
 const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 13] = [
 	(0.0, [0.2, 0.2, 0.2], [0.1, 0.1, 0.1]),
 	(3.0, [0.125, 0.125, 0.125], [0.2, 0.2, 0.2]),
@@ -1077,6 +1073,34 @@ mod tests {
 		}
 	}
 
+	/// What the hour leaves of the sky's light on a floor and on a wall, as shares of noon's in √ light, recorded in a Roblox 0.751
+	/// client over a white floor and a white box, less the little light that stays at every hour (ro-sky-1224 takeA). The box's four
+	/// sides are within 0.0016 of the mean given here, though they take 45 to 48 % of their light from above the horizon. The last
+	/// two rows, recorded after the rule was written down (takeG), are under a skybox that is white in its top picture alone: the
+	/// walls take the lower tint in with it all the same. White in the bottom picture alone gives the same to 0.0001.
+	#[test]
+	fn a_wall_takes_the_tints_above_and_below_alike() {
+		let recorded = [
+			(0.0f32, [0.201f32, 0.2, 0.2], [0.161f32, 0.159, 0.159]),
+			(3.0, [0.126, 0.125, 0.125], [0.169, 0.168, 0.168]),
+			(5.5, [0.3, 0.25, 0.111], [0.355, 0.276, 0.226]),
+			(18.0, [0.5, 0.3, 0.15], [0.452, 0.3, 0.178]),
+			(18.333, [0.103, 0.101, 0.1], [0.226, 0.159, 0.224]),
+			(19.0, [0.113, 0.112, 0.111], [0.229, 0.163, 0.227]),
+			(20.0, [0.132, 0.13, 0.13], [0.233, 0.169, 0.231]),
+			(22.0, [0.165, 0.164, 0.165], [0.168, 0.167, 0.167]),
+			(18.4, [0.101, 0.101, 0.101], [0.223, 0.157, 0.223]),
+			(0.0, [0.2, 0.2, 0.2], [0.156, 0.157, 0.157]),
+		];
+		for (clock, floor, wall) in recorded {
+			let [side, other, up, ..] = tinted_light([Vec3::ONE; 6], sky_tint(clock, 1.0).expect("a tint at night"));
+			assert_eq!(side, other);
+			for channel in 0..3 {
+				assert!((up[channel].sqrt() - floor[channel]).abs() < 0.0035, "floor at {clock} o'clock: {up}, recorded {floor:?} in √ light");
+				assert!((side[channel].sqrt() - wall[channel]).abs() < 0.0035, "wall at {clock} o'clock: {side}, recorded {wall:?} in √ light");
+			}
+		}
+	}
 
 	/// The moon's disc as recorded, as a share of its whole weight, 1.392: over a black sky at EnvironmentDiffuseScale 0
 	/// (studio-greys 3d-light/lane-discs-south), and at 1 and 0.5 where the sky behind it is dark (ro-sky-1224/takeA).

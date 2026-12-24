@@ -914,10 +914,8 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			}
 		}
 		let light_ref = upright.as_ref().map_or(&light, |(_, light)| light);
-		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match tint {
-			Some(tint) => light_ref.tinted_by_halves(tint).ambient_cube(),
-			None => light_ref.ambient_cube(),
-		};
+		let untinted = light_ref.ambient_cube();
+		let ambient_cube = |tint: Option<(Vec3, Vec3)>| tint.map_or(untinted, |tint| environment::tinted_light(untinted, tint));
 		let ambient = ambient_cube(tint);
 		let drawn_sky = tinted(&cube, tint);
 		let cube_ref = drawn_sky.as_ref();
