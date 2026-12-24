@@ -12,7 +12,8 @@ static AUDIT_SKY_SKY_SUNANGULARSIZE_21: Shot = Shot::installed("audit-sky-sky-su
 static AUDIT_SKY_SKY_SUNANGULARSIZE_60: Shot = Shot::installed("audit-sky-sky-sunangularsize-60", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_5: Shot = Shot::installed("audit-sky-sky-moonangularsize-5", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_11: Shot = Shot::installed("audit-sky-sky-moonangularsize-11", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_MOONANGULARSIZE_40: Shot = Shot::installed("audit-sky-sky-moonangularsize-40", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);static AUDIT_SKY_SKY_STARCOUNT_3000: Shot = Shot::installed("audit-sky-sky-starcount-3000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);static AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE: Shot = Shot::installed("audit-sky-sky-celestialbodiesshown-false", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
+static AUDIT_SKY_SKY_MOONANGULARSIZE_40: Shot = Shot::installed("audit-sky-sky-moonangularsize-40", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
+static AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE: Shot = Shot::installed("audit-sky-sky-celestialbodiesshown-false", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_3: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0-3", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_6: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0-6", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
