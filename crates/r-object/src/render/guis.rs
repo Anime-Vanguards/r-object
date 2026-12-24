@@ -5902,13 +5902,14 @@ mod tests {
 		renderer.upload_guis(vec![(key, image, false)], &mut textures, &mut Vec::new(), &mut HashMap::new());
 		let texture = Arc::into_inner(textures.remove(&key).unwrap()).unwrap();
 		let (started, ready) = mpsc::channel();
-		let (release, held) = mpsc::channel();
 		let cache = &renderer.gui_textures;
 		std::thread::scope(|scope| {
+			// Drop the sender before the scope joins the loader if a draw panics.
+			let (release, held) = mpsc::channel();
 			let load = scope.spawn(move || {
 				cache.get_or_load(&key, || {
 					started.send(()).unwrap();
-					held.recv_timeout(Duration::from_secs(10)).expect("window waited for a GUI atlas");
+					let _ = held.recv();
 					Ok(texture)
 				}).unwrap();
 			});

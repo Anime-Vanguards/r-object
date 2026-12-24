@@ -1,4 +1,4 @@
-//! Rules of surfaces as a Roblox client draws them, on a scene each that needs no Roblox content: how far a
+//! Rules of surfaces as a Roblox client draws them, on scenes built here: how far a
 //! texture's footprint on a tilted surface is read (notes/materials.md "Texture footprints"), what the ambient
 //! occlusion is on (notes/render.md "Ambient occlusion"), how large a classic head is ("Parts") and how opaque a
 //! ForceField is ("ForceField"). Held to recordings maintainers made with our own automation tool (studio-automation) of a
@@ -131,6 +131,7 @@ fn a_heads_texture_tiles_by_the_drawn_head_along_its_faces_own_axes() {
 		file_uri(&path)
 	};
 	let images = [ramp("across.png", false), ramp("down.png", true)];
+	let installed = super::fixture_state::compare_installed(&rules.renderer.assets, "avatar/heads/head.mesh", "the recorded Decal edge");
 	// the tiles' ends along the picture's middle row or column, inside the silhouette's rim
 	let ends = |face: u32, down: bool, tiled: bool| {
 		let mut model = ModelBuilder::new("Head");
@@ -145,6 +146,10 @@ fn a_heads_texture_tiles_by_the_drawn_head_along_its_faces_own_axes() {
 		// (0.8 x 1.198 x 2 studs across at 180 / (2 x tan(3 degrees) x 20) pixels a stud)
 		let reach = (0.94 * 0.958 * 180.0 / (2.0 * 3f32.to_radians().tan() * 20.0)) as usize;
 		let line: Vec<i32> = (0..=2 * reach).map(|step| if down { at(&picture, 160, 90 - reach + step) } else { at(&picture, 160 - reach + step, 90) }).collect();
+		// Our head wraps the image across the whole front half. Inside the rim the ramp must still rise, with no seam.
+		if !tiled && !installed {
+			assert!(line[2 * reach] - line[0] > 90, "the Decal ramp should span the front on face {face}: {line:?}");
+		}
 		let (mut count, mut from) = (0, 0);
 		while from + 3 < line.len() {
 			let end = (line[from + 3] - line[from]).abs() > 45;
@@ -155,8 +160,8 @@ fn a_heads_texture_tiles_by_the_drawn_head_along_its_faces_own_axes() {
 	};
 	for (face, across, down) in [(5, 2, 3), (2, 2, 3), (0, 1, 3), (3, 1, 3), (1, 2, 1), (4, 2, 1)] {
 		assert_eq!((ends(face, false, true), ends(face, true, true)), (across, down), "tiles ending across and down on face {face}");
-		// (the one end is the right edge of the Decal's image, just inside the silhouette)
-		assert_eq!(ends(face, false, false), 1, "a Decal shows its image once on face {face}");
+		// The installed head has the right edge of the Decal's image just inside the silhouette.
+		assert_eq!(ends(face, false, false), i32::from(installed), "a Decal shows its image once on face {face}");
 	}
 }
 

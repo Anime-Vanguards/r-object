@@ -281,9 +281,18 @@ fn a_textured_neon_ball_shines_as_wide_under_the_sun_as_recorded() {
 	(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (1.0, 1.0, true);
 	let request = ViewRequest { width: 640, height: 640, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 }, bloom: true, ..Default::default() };
 	let pixels = kit.render(&scene, &request);
+	// The sky changes the reflected colours. Under either sky the highlight still reaches farther than on SmoothPlastic.
+	let installed = super::fixture_state::compare_installed(&kit.renderer.assets, "textures/sky/sky512_up.tex", "the ball's recorded highlight");
+	Arc::make_mut(&mut scene.parts[0]).material = materials::SMOOTH_PLASTIC;
+	let smooth = kit.render(&scene, &request);
 	for ((x, y), studio) in [((258, 226), [162.0, 155.0, 127.0]), ((226, 258), [165.0, 158.0, 130.0]), ((320, 320), [127.0, 133.0, 103.0]), ((320, 230), [123.0, 127.0, 99.0]), ((390, 390), [127.0, 133.0, 104.0]), ((320, 420), [125.0, 131.0, 103.0])] {
 		let at = (y * 640 + x) * 3;
 		let drawn = &pixels[at..at + 3];
-		assert!(drawn.iter().zip(studio).all(|(a, b): (&f32, f32)| (a - b).abs() <= 5.0), "at {x}, {y}: {drawn:?}, recorded {studio:?}");
+		if installed {
+			assert!(drawn.iter().zip(studio).all(|(a, b): (&f32, f32)| (a - b).abs() <= 5.0), "at {x}, {y}: {drawn:?}, recorded {studio:?}");
+		}
+		let brighter = [drawn[0] - smooth[at], drawn[2] - smooth[at + 2]];
+		let expected = if matches!((x, y), (258, 226) | (226, 258)) { [8.0, 11.5] } else { [0.0, 0.0] };
+		assert!(brighter.into_iter().zip(expected).all(|(a, b)| (a - b).abs() <= 5.0), "at {x}, {y}: {brighter:?} over SmoothPlastic in red and blue, expected {expected:?}");
 	}
 }

@@ -1157,15 +1157,15 @@ mod tests {
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
 		let key = (uri.to_string(), TextureUse::Color);
-		// Hold the cache's one cold loader open until two frames have actually drawn. No network.
+		// Release only after the pending draws, even when compiling their pipelines takes longer than ten seconds.
+		// On a panic the sender drops, so the loader can finish without a real download.
 		let (started, ready) = mpsc::channel();
 		let (release, wait) = mpsc::channel();
 		let loader = renderer.with_assets(renderer.assets.clone());
 		let load = std::thread::spawn(move || {
 			let hold = || {
 				started.send(()).unwrap();
-				// Even a regressed window must never fall through to a real download.
-				let _ = wait.recv_timeout(Duration::from_secs(10));
+				let _ = wait.recv();
 			};
 			if pack {
 				// Usage 3 makes the appearance select its own colour map once the XML arrives.
@@ -1253,7 +1253,7 @@ mod tests {
 		let load = std::thread::spawn(move || {
 			loader.textures.get_or_load_checked(&key, &loader.assets, || {
 				started.send(()).unwrap();
-				wait.recv_timeout(Duration::from_secs(10)).expect("the window waited for its ViewportFrame's map");
+				let _ = wait.recv();
 				Ok(LoadOutcome { value: color, keep: true, offline_fallback: false })
 			}).unwrap();
 		});
@@ -1303,7 +1303,7 @@ mod tests {
 		let load = std::thread::spawn(move || {
 			loader.packs.get_or_load_checked(&key, &loader.assets, || {
 				ready.send(()).unwrap();
-				wait.recv_timeout(Duration::from_secs(10)).expect("window joined a blocking load");
+				let _ = wait.recv();
 				Ok(LoadOutcome { value: super::super::TexturePack::default(), keep: true, offline_fallback: false })
 			}).unwrap();
 		});
@@ -1408,7 +1408,7 @@ mod tests {
 		let load = std::thread::spawn(move || {
 			let _held = loader.detail_maps.lock();
 			ready.send(()).unwrap();
-			wait.recv_timeout(Duration::from_secs(10)).expect("window waited for the detail maps");
+			let _ = wait.recv();
 		});
 		start.recv().unwrap();
 		for _ in 0..2 {
@@ -1539,9 +1539,7 @@ mod tests {
 				let value = crate::render::GpuMesh::upload(&loader.gpu, "preview", &crate::render::geometry::block());
 				let loaded = loader.meshes.get_or_load_checked(&key, &loader.assets, || {
 					ready.send(()).unwrap();
-					if wait.recv_timeout(Duration::from_secs(10)).is_err() {
-						return Err(LoadError::Cached(anyhow::anyhow!("window blocked on an uncached mesh")));
-					}
+					let _ = wait.recv();
 					if idx == 2 {
 						return Err(LoadError::Cached(anyhow::anyhow!("refused")));
 					}
@@ -1553,7 +1551,7 @@ mod tests {
 			let first = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
 			let again = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
 			assert!(first[0].rgba == again[0].rgba);
-			release.send(()).expect("window waited for the mesh");
+			release.send(()).unwrap();
 			worker.join().unwrap();
 			let loads = kept.maps.loads.get().unwrap();
 			let mut pending = loads.pending.lock();

@@ -5,6 +5,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Absolute measurements that depend on a built-in file only apply with that file installed.
+/// The fixture still draws and checks the rules shared with the stand-in.
+pub(super) fn compare_installed(assets: &r_object_assets::Assets, path: &str, what: &str) -> bool {
+	if assets.studio_file(path).is_some() {
+		return true;
+	}
+	assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{what} needs an install with {path}");
+	eprintln!("not compared: {what} needs an install with {path}");
+	false
+}
+
 /// Escape a literal percent before adding escapes. A raw '#' starts a renderer key suffix.
 pub(super) fn file_uri(path: &Path) -> String {
 	let path = path.to_str().expect("a UTF-8 fixture path");
