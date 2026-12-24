@@ -510,7 +510,7 @@ fn recorded_bloomeffect_enabled_false() {
 /// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
 /// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-10/2026-12-17-233306-5c5bac (repeat 1).
-#[ignore = "known failing: 1 of 24 points differ: [12.96, 0, -60]: [62.5, 62.5, 62.5], Studio [65.5, 65.5, 65.5]"]
+#[ignore = "known failing: [39.16, 0, -110] reads 91.2, Studio 94.25; owner RO-FX"]
 #[test]
 fn recorded_depthoffieldeffect_focusdistance_10() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -683,76 +683,79 @@ fn recorded_depthoffieldeffect_nearintensity_1() {
 /// Decides "SunRaysEffect.Intensity 0.05". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from
 /// the sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
-/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-05/2026-12-18-160909-049da2
-/// (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-05/2026-12-24-091029-cff145 and
+/// 2026-12-24-095055-aa52a3 (studio-automation): the rays' noise is drawn once when a client starts, another one each
+/// time, so each level is the mean of the 64 x 64 pixels round its point, and of both recordings (a rule from after two
+/// earlier recordings, read by 4 x 4 pixels, were up to 5.8 apart).
 #[test]
 fn recorded_sunrayseffect_intensity_0_05() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
-	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.05f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
-		([12.016, 60.0, -2.883], [69.1875, 75.875, 102.0]),
-		([12.944, 60.0, -1.377], [47.0, 51.9375, 70.875]),
-		([7.984, 60.0, -9.432], [65.375, 71.625, 97.1875]),
-		([7.056, 60.0, -10.938], [44.1875, 48.8125, 67.0]),
-		([15.739, 60.0, -9.691], [50.9375, 55.5, 76.625]),
-		([20.644, 60.0, -12.711], [34.1875, 37.375, 51.1875]),
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.05f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows_in_patches(&[
+		([12.016, 60.0, -2.883], [70.5118, 77.234, 103.4982]),
+		([12.944, 60.0, -1.377], [48.0002, 52.5897, 72.209]),
+		([7.984, 60.0, -9.432], [65.8525, 72.1653, 97.2762]),
+		([7.056, 60.0, -10.938], [44.9163, 49.2383, 67.6102]),
+		([15.739, 60.0, -9.691], [50.8729, 55.756, 76.4581]),
+		([20.644, 60.0, -12.711], [34.13, 37.2548, 51.2164]),
 	]);
 }
 
 /// Decides "SunRaysEffect.Intensity 0.5". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from
 /// the sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
-/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-5/2026-12-18-160917-188aff
-/// (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-5/2026-12-24-091058-b32362 and
+/// 2026-12-24-094932-f358d8 (studio-automation): the rays' noise is drawn once when a client starts, another one each
+/// time, so each level is the mean of the 64 x 64 pixels round its point, and of both recordings (a rule from after two
+/// earlier recordings, read by 4 x 4 pixels, were up to 5.8 apart).
 #[test]
 fn recorded_sunrayseffect_intensity_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
-	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.5f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
-		([12.016, 60.0, -2.883], [219.6875, 225.1875, 240.1875]),
-		([12.944, 60.0, -1.377], [188.5, 197.125, 221.25]),
-		([7.984, 60.0, -9.432], [215.75, 221.9375, 238.0625]),
-		([7.056, 60.0, -10.938], [183.0, 191.4375, 217.0]),
-		([15.739, 60.0, -9.691], [195.1875, 203.4375, 225.25]),
-		([20.644, 60.0, -12.711], [156.1875, 165.3125, 195.125]),
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.5f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows_in_patches(&[
+		([12.016, 60.0, -2.883], [220.4883, 226.1725, 240.8246]),
+		([12.944, 60.0, -1.377], [189.9529, 198.2366, 222.0249]),
+		([7.984, 60.0, -9.432], [215.7438, 221.9711, 238.1539]),
+		([7.056, 60.0, -10.938], [183.7396, 192.358, 217.649]),
+		([15.739, 60.0, -9.691], [195.0647, 203.0039, 225.3867]),
+		([20.644, 60.0, -12.711], [155.7084, 165.2629, 195.344]),
 	]);
 }
 
 /// Decides "SunRaysEffect.Spread 0.1". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from the
 /// sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of the
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
-/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-0-1/2026-12-18-160925-b94b03 (studio-automation,
-/// take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 2 of 6 points differ: [7.056, 60, -10.938]: [137.8, 147.3, 179.2], Studio [135.6, 145.9, 178.2]; [20.644, 60, -12.711]: [126.2, 135.8, 168.2], Studio [128.4, 137.2, 169.8] (2.2 off where 2 is allowed, 3.1 before the one law; two Studio takes of the recorded ceilings differ by up to 2.5 over 5 x 5 pixels)"]
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-0-1/2026-12-24-091219-a88eaa and
+/// 2026-12-24-094918-da5de0 (studio-automation): the rays' noise is drawn once when a client starts, another one each
+/// time, so each level is the mean of the 64 x 64 pixels round its point, and of both recordings (a rule from after two
+/// earlier recordings, read by 4 x 4 pixels, were up to 5.8 apart).
 #[test]
 fn recorded_sunrayseffect_spread_0_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
-	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 0.1f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
-		([12.016, 60.0, -2.883], [229.875, 234.6875, 245.8125]),
-		([12.944, 60.0, -1.377], [143.0, 152.6875, 184.25]),
-		([7.984, 60.0, -9.432], [226.625, 231.75, 244.3125]),
-		([7.056, 60.0, -10.938], [135.5625, 145.9375, 178.25]),
-		([15.739, 60.0, -9.691], [227.6875, 232.625, 244.6875]),
-		([20.644, 60.0, -12.711], [128.375, 137.25, 169.8125]),
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 0.1f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows_in_patches(&[
+		([12.016, 60.0, -2.883], [230.0024, 234.5087, 245.5737]),
+		([12.944, 60.0, -1.377], [144.7822, 154.3483, 185.5514]),
+		([7.984, 60.0, -9.432], [225.7502, 230.79, 243.3848]),
+		([7.056, 60.0, -10.938], [137.5305, 147.0574, 178.8815]),
+		([15.739, 60.0, -9.691], [226.0812, 231.0425, 243.4977]),
+		([20.644, 60.0, -12.711], [127.8506, 137.2024, 169.3458]),
 	]);
 }
 
 /// Decides "SunRaysEffect.Spread 1". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from the
 /// sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of the
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
-/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-1/2026-12-18-160934-18cedb (studio-automation,
-/// take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-1/2026-12-24-091301-23dcd4 and
+/// 2026-12-24-094904-d262e9 (studio-automation): the rays' noise is drawn once when a client starts, another one each
+/// time, so each level is the mean of the 64 x 64 pixels round its point, and of both recordings (a rule from after two
+/// earlier recordings, read by 4 x 4 pixels, were up to 5.8 apart).
 #[test]
 fn recorded_sunrayseffect_spread_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
-	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 1.0f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
-		([12.016, 60.0, -2.883], [177.625, 186.1875, 212.9375]),
-		([12.944, 60.0, -1.377], [137.875, 147.875, 180.0]),
-		([7.984, 60.0, -9.432], [172.0, 181.1875, 208.375]),
-		([7.056, 60.0, -10.938], [132.0, 141.1875, 174.0]),
-		([15.739, 60.0, -9.691], [145.75, 155.625, 186.1875]),
-		([20.644, 60.0, -12.711], [105.75, 114.3125, 145.6875]),
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 1.0f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows_in_patches(&[
+		([12.016, 60.0, -2.883], [179.0818, 187.8444, 214.1707]),
+		([12.944, 60.0, -1.377], [139.7472, 149.3578, 181.3403]),
+		([7.984, 60.0, -9.432], [172.2345, 181.3339, 208.8879]),
+		([7.056, 60.0, -10.938], [132.9452, 142.485, 174.9038]),
+		([15.739, 60.0, -9.691], [145.6914, 155.2714, 186.6135]),
+		([20.644, 60.0, -12.711], [105.5104, 114.3098, 145.9934]),
 	]);
 }

@@ -77,15 +77,20 @@ impl Picture {
 	}
 
 	/// The mean of the 4 x 4 pixels round a point, per channel.
-	pub(super) fn level(&self, [x, y]: [usize; 2]) -> [f32; 3] {
+	pub(super) fn level(&self, at: [usize; 2]) -> [f32; 3] {
+		self.mean(at, 4)
+	}
+
+	/// The mean of the `side` x `side` pixels round a point, per channel.
+	pub(super) fn mean(&self, [x, y]: [usize; 2], side: usize) -> [f32; 3] {
 		let mut sums = [0.0f32; 3];
-		for index in 0..16 {
-			let pixel = self.at(x - 2 + index % 4, y - 2 + index / 4);
+		for index in 0..side * side {
+			let pixel = self.at(x - side / 2 + index % side, y - side / 2 + index / side);
 			for (sum, level) in sums.iter_mut().zip(pixel) {
 				*sum += level as f32;
 			}
 		}
-		sums.map(|sum| sum / 16.0)
+		sums.map(|sum| sum / (side * side) as f32)
 	}
 }
 

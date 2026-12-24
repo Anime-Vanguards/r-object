@@ -122,16 +122,21 @@ fn shows_at(eye: Vec3, target: Vec3, fov: f32, point: Vec3) -> [usize; 2] {
 /// Every point shows the level Studio recorded there.
 fn assert_levels(picture: &Picture, eye: Vec3, target: Vec3, fov: f32, points: impl Iterator<Item = (Vec3, [f32; 3])>) {
 	let points: Vec<(Vec3, [f32; 3])> = points.collect();
-	let count = points.len();
-	assert!(count >= 4);
 	// (a mean of 16 pixels is a whole number of sixteenths)
 	let rounded: Vec<f32> = points.iter().flat_map(|&(_, studio)| studio).filter(|level| (level * 16.0).fract() != 0.0).collect();
 	assert!(rounded.is_empty(), "rounded off the recording, so they can pass where its own levels would not: {rounded:?}");
+	assert_means(picture, 4, eye, target, fov, points);
+}
+
+/// Every point shows the level Studio recorded there, each the mean of the `side` x `side` pixels round it.
+fn assert_means(picture: &Picture, side: usize, eye: Vec3, target: Vec3, fov: f32, points: Vec<(Vec3, [f32; 3])>) {
+	let count = points.len();
+	assert!(count >= 4);
 	let mut misses = Vec::new();
 	// R_OBJECT_PRINT_LEVELS: every point's level beside Studio's, for fitting (the test decides as before)
 	let print = std::env::var_os("R_OBJECT_PRINT_LEVELS").is_some();
 	for (point, studio) in points {
-		let level = picture.level(shows_at(eye, target, fov, point));
+		let level = picture.mean(shows_at(eye, target, fov, point), side);
 		if print {
 			eprintln!("level {point} {level:?} studio {studio:?}");
 		}
@@ -169,6 +174,19 @@ pub(super) struct Case<'a> {
 impl Case<'_> {
 	/// Every point (of a surface, or far off for the sky) shows the level Studio recorded there.
 	pub(super) fn shows(self, points: &[([f32; 3], [f32; 3])]) {
+		let (picture, [eye, target], fov) = self.picture();
+		assert_levels(&picture, eye, target, fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)));
+	}
+
+	/// [`Case::shows`] for sun rays, whose noise a client draws once when it starts, another one each time: a point's level is the mean of the
+	/// 64 x 64 pixels round it, over which two clients agree.
+	pub(super) fn shows_in_patches(self, points: &[([f32; 3], [f32; 3])]) {
+		let (picture, [eye, target], fov) = self.picture();
+		assert_means(&picture, 64, eye, target, fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)).collect());
+	}
+
+	/// The scene as r-object draws it, and the camera's eye, target and field of view.
+	fn picture(self) -> (Picture, [Vec3; 2], f32) {
 		let mut model = ModelBuilder::new("Recorded");
 		for &(size, at, color, material) in self.parts {
 			model.part(&PartSpec { name: "Block".into(), cframe: Affine3A::from_translation(at.into()), size: size.into(), color, material, ..Default::default() });
@@ -195,8 +213,7 @@ impl Case<'_> {
 		let root = model.dom.root_ref();
 		model.child(root, InstanceBuilder::new("Lighting").with_properties(before).with_properties(self.lighting).with_children(self.children));
 		let (eye, target, fov) = (Vec3::from(self.camera.0), Vec3::from(self.camera.1), self.camera.2);
-		let picture = Picture::of(&picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky), VIEW.0);
-		assert_levels(&picture, eye, target, fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)));
+		(Picture::of(&picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky), VIEW.0), [eye, target], fov)
 	}
 }
 
