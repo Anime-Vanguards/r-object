@@ -33,7 +33,7 @@ ID without an extension. Choose a file of your own, or name one in the address:
 | `model=<path>` | the `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` to show, inside `models/` |
 | `assets=<path>` | the folder its assets are in, inside `assets/` (`assets/` itself by default) |
 | `quality=<1-21>` | the Roblox graphics quality level; without it, everything at full detail |
-| `scale=<number>` | canvas pixels per CSS pixel (the display's by default); lower is faster |
+| `scale=<number>` | canvas pixels per CSS pixel, above 0 and 8 at most (the display's by default); lower is faster |
 | `spin` | turns the camera |
 
 Drag turns the camera, Shift or the right button moves it, the wheel zooms.
@@ -60,17 +60,22 @@ frame();
 `page.js` is the demo page's loading, a plain module of one file. `openNamed` and `openFile` resolve to a `Map` of the assets the
 model goes without and why, or to `null` where a later choice took its place. A page that brings its files another way calls the
 viewer itself: `load(bytes)`; then `wanted()`, which gives the content URIs the model needs, and `provide(uri, bytes)` for each,
-again until `wanted()` is empty, as a texture pack names more; then `await viewer.ready`. Such a page has to keep what comes for
-an earlier model from a later one, and to limit what it downloads.
+again until `wanted()` is empty, as a texture pack names more; then `await viewer.ready`. `wanted()` gives an asset once, by one
+of its names where the model has several. Such a page has to keep what comes for an earlier model from a later one, and to limit
+what it downloads.
 
 `draw` returns false while the model's meshes and textures are still on their way to the GPU: a browser says what the GPU has
 finished only between a page's tasks, so past 256 MB of them the rest waits for the next call. Nothing new is shown until it
 returns true.
 
-`ready` settles once the browser has compiled the shaders. It starts on them as the viewer is made, side by side and without
-holding the page up, so make the viewer first and fetch the model meanwhile. A frame drawn before `ready` waits for all of them,
-one after another. `turn`, `zoom` and `pan` move the camera, `resize` follows the canvas and `set_quality` sets the quality level. `stats`
-is the last frame's `RenderStats` as JSON.
+`ready` resolves once the browser is through with compiling shaders ahead, which it starts as the viewer is made, side by side and
+without holding the page up: make the viewer first and fetch the model meanwhile. It is a best effort. It resolves too where a
+shader did not compile, and what every model needs is started on before the page has chosen a quality level, so `draw` may still
+need one that is not there. `draw` does not wait for `ready`: it has the browser compile whatever is missing, one after another,
+and holds the page up meanwhile.
+
+`turn`, `zoom` and `pan` move the camera, `resize` follows the canvas and `set_quality` sets the quality level. `stats` is the last
+frame's `RenderStats` as JSON, and `warnings` what of the model is not drawn as in Roblox, a line each.
 
 ## Assets
 
@@ -79,6 +84,11 @@ gives it (`provide`), so where assets come from is the page's to decide: normall
 given after a frame was drawn without it is in the next. `load` lets go of the model before and of its assets, and the next
 one's are all asked for again. A part whose asset is missing draws without it, and `stats` names it under `missing`. Files of a
 Roblox install (`rbxasset://`) are never there; r-object's own stand-ins draw in their place.
+
+The demo page has one file for an asset ID, and `asset_id(uri)` gives that ID. It gives none for an asset pinned to a version
+(`rbxassetid://42?version=1`) or for a thumbnail (`rbxthumb://`): those are other files than the asset's own, so the demo page
+lists them as missing rather than draw the wrong picture. The module takes them like any other asset, each version as its own,
+from a page that has files for them.
 
 ### How much a model may bring in
 
@@ -92,9 +102,29 @@ the model is drawn without it.
 | One asset | 64 MB | 128 MB |
 | All of a model's assets | 512 MB | 1 GB |
 
-An image counts with its levels, so 4096 x 4096 is 85 MB. `page.js` has 6 requests under way at most and gives each a minute.
-Uploads the GPU has not finished stay within 256 MB, and a `zstd` frame within 256 MB of output and a window no larger than
-its output or 8 MB.
+**The model.** The four formats above are read, told by their bytes and not by the file's name; a Roblox archive (`.rbx`) is
+refused, whatever it is called. A model has 200,000 instances at most, 64 MB of paths (every instance's is written out from the
+top of the file, so a long name counts again for all that is under it) and, as XML, 200 levels of instances in one another. The
+terrain of a recording is left out, and `warnings` says so. These are checked before the scene is made. They are no proof
+against a file made to break the parser: one that does ends the module, and the page has to be opened again.
+
+**Images.** An image counts as RGBA8 with every level down to 1 x 1, whatever its file has, since that is what a GPU without its
+format is given: 4096 x 4096 is 85 MB. Cube maps, arrays, volumes and sides past 8192 are refused before anything of them is decoded. A sky
+whose six images would take more than 256 MB once they are of one size gives way to the default sky, and `stats` says so under
+`missing`.
+
+**Requests.** `page.js` has 6 under way at most and gives each a minute. A model may name 20,000 assets and ask for 5,000 files,
+those that are not there and those a texture pack names included. A file is fetched once, whatever the model calls it, and all
+that comes counts towards the 512 MB, also of a file that turns out too large.
+
+**The GPU.** Uploads it has not finished stay within 256 MB: textures, meshes and all that r-object makes itself. What finds no
+room is loaded by a later call of `draw`.
+
+**The canvas.** A view is drawn at 8192 pixels a side at most, or what the GPU has if that is less, and at no more pixels than
+4096 x 4096. A larger one, in `Viewer.create` or `resize`, is made smaller in its own shape.
+
+**`zstd`.** A frame has 256 MB of output at most, and a window of no more than 8 MB or the room given for its output, whichever is
+larger.
 
 ## How it compares
 
