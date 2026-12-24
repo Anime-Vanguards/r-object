@@ -196,10 +196,18 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	// soft: opacity fades in over the particle's Size in front of the surface behind it, by view depth
 	// (particle-soft: 0.13 / 0.33 / 0.68 / 1 at 0.1 / 0.25 / 0.5 / 0.75 studs for Size 0.75;
 	// particle-soft-size: 0.25 and 0.5 at 0.5 and 1 for Size 2, 0.40 and 0.82 at 0.1 and 0.2 for 0.25)
-	let behind = textureLoad(scene_depth, vec2<i32>(input.clip.xy), 0);
+	let pixel = vec2<i32>(input.clip.xy);
 	let near = frame.camera_position.w;
 	let share = frame.planes.x;
-	let gap = near / max(near_over_distance(behind, share), 1e-9) - near / max(near_over_distance(input.clip.z, share), 1e-9);
+	let own = near / max(near_over_distance(input.clip.z, share), 1e-9);
+	var gap = near / max(near_over_distance(textureLoad(scene_depth, pixel, 0), share), 1e-9) - own;
+	// that surface's depth is the one at the pixel's first sample. In the scene board's flipbook scenes (animated-textures, Roblox
+	// 0.751: a 64 stud particle upright over a floor, 112 studs off) its opacity reads 0.0060 +- 0.0007 over what the floor at the
+	// pixels' middles gives, all the way down the fade; at the first samples it would be 0.0057 over. The pixels beside it are read
+	// only where the particle fades.
+	if (abs(gap) < 1.25 * input.soft_depth) {
+		gap = near / max(near_over_distance(first_sample_depth(scene_depth, pixel, frame.scene_samples), share), 1e-9) - own;
+	}
 	// by the distance to that surface either side of it: a particle behind a SurfaceAppearance in
 	// AlphaMode Transparency shows in the samples it leaves open, faded by how far behind it is
 	// (particle-sa-coverage: 0.5, 1 and 2 studs behind a quad covering 2-3 of the 4 samples, the panel

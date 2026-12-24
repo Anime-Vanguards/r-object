@@ -137,6 +137,8 @@ pub mod render {
     #[cfg(test)]
     mod local_light_tests;
     #[cfg(test)]
+    mod recorded_particle_fade_tests;
+    #[cfg(test)]
     mod mobile_tests;
     #[cfg(test)]
     mod neon_mesh_tests;

@@ -476,6 +476,28 @@ fn id_layer_clip(frame: Frame, instance: Instance, position: vec3<f32>) -> vec4<
 	return frame.view_proj * instance.model * vec4<f32>(position, 1.0);
 }
 
+// Where a pixel's first of 4 samples lies from its middle, in pixels left and up (Direct3D's standard pattern): what is drawn over the
+// opaque scene takes the depth behind it there, a ForceField's glow (mesh.wgsl `depth_gap`) and a particle's fade (particle.wgsl
+// `particle_light`) as SunRaysEffect does (render::post::SUN_RAYS_COVER_STEPS).
+const FIRST_SAMPLE: vec2<f32> = vec2<f32>(0.125, 0.375);
+
+// The depth of the opaque scene at the pixel's first sample, from `depth`, which holds it at the pixels' middles: on a flat surface it
+// changes evenly over the picture. At its edge one of the pixels to either side shows another surface: the one whose depth is nearer
+// this one's gives the slope.
+// In a view of one sample a pixel (graphics quality levels 1 to 16) that sample is the middle. Where the first of two lies (level 17) was
+// not measured: the middle too. (With R_OBJECT_SCENE_DEPTH_COPY=1, off by default, `depth` holds the first samples already, and this
+// goes as far again.)
+fn first_sample_depth(depth: texture_depth_2d, pixel: vec2<i32>, samples: u32) -> f32 {
+	let middle = textureLoad(depth, pixel, 0);
+	if (samples != 4u) {
+		return middle;
+	}
+	let last = vec2<i32>(textureDimensions(depth)) - vec2<i32>(1);
+	let before = vec2<f32>(textureLoad(depth, max(pixel - vec2<i32>(1, 0), vec2<i32>(0)), 0), textureLoad(depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0)) - middle;
+	let after = middle - vec2<f32>(textureLoad(depth, min(pixel + vec2<i32>(1, 0), last), 0), textureLoad(depth, min(pixel + vec2<i32>(0, 1), last), 0));
+	return middle + dot(FIRST_SAMPLE, select(after, before, abs(before) <= abs(after)));
+}
+
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 	let low = c / 12.92;
 	let high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
