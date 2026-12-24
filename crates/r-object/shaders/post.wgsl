@@ -196,15 +196,10 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return half_stored(vec4<f32>(light.rgb / light.a, size));
 }
 
-// How much of the light at a place reaches a texel whose size is `own`: by the size there, at most the texel's own. What is in focus gives no light
-// to what lies behind it, and what lies behind a surface no more than its own share to it
-fn far_share(there: f32, own: f32) -> f32 {
-	return select(there, min(there, own), own > 0.0);
-}
-
 // The half-size level's texels averaged with their neighbours at the four corners, before the disc. The upper right one is left out where
 // its red is over a light unit (of the scene's light, before the exposure). Roblox does so, whatever it is for: a bright white or red
-// surface loses a quarter of a texel at its left and bottom edges in every channel, a green or blue one nothing
+// surface loses a quarter of a texel at its left and bottom edges in every channel, a green or blue one nothing. Each counts by how much
+// of the blurred picture shows where it is: what is in focus gives no light here
 const DOF_FAR_BRIGHT: f32 = 1.9375;
 
 @fragment
@@ -212,22 +207,23 @@ fn fs_post_far_corners(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(source)) - 1;
 	let place = vec2<i32>(input.clip.xy);
 	let own = textureLoad(source, place, 0);
-	var sum = vec4<f32>(own.rgb, 1.0) * own.a;
+	var sum = vec4<f32>(own.rgb, 1.0) * min(own.a, 1.0);
 	for (var i = 0; i < 4; i++) {
 		let corner = vec2<i32>(2 * (i % 2) - 1, 2 * (i / 2) - 1);
 		let there = textureLoad(source, clamp(place + corner, vec2<i32>(0), last), 0);
 		if (i == 1 && there.r > DOF_FAR_BRIGHT) {
 			continue;
 		}
-		sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a);
+		sum += vec4<f32>(there.rgb, 1.0) * min(there.a, 1.0);
 	}
 	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
 }
 
-// The mean of the level over a disc of post.blur.x texels per unit of the texel's own size. Each point counts by the size read there
-// (far_share). The points lie on a sunflower's spiral, four at a time. Reading them between texels blurs by a variance of up to a sixth of a
-// texel more: Roblox's level of half the view has it (post.blur.y 0), its full one doesn't (1), so there it comes off the disc's (a quarter
-// of its radius squared)
+// The mean of the level over a disc of post.blur.x texels per unit of the texel's own size. On a level of half the view (post.blur.y 0) a point counts
+// where its own disc reaches back to the texel, fading over the texel past that: a floor a little out of focus gives the sky far behind it only
+// what lies close to its edge, and all of it where its disc is wide enough. On a full one (1) it counts by the size read there, at most the texel's own.
+// The points lie on a sunflower's spiral, four at a time. Reading them between texels blurs by a variance of up to a sixth of a texel more: Roblox's
+// half level has it, its full one doesn't, so there it comes off the disc's (a quarter of its radius squared)
 @fragment
 fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let own = textureLoad(source, vec2<i32>(input.clip.xy), 0);
@@ -246,7 +242,8 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		var offset = direction * radius * sqrt(i / rings);
 		for (var turn = 0; turn < 4; turn++) {
 			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + offset) * texel, 0.0);
-			sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a);
+			let reaches = saturate(there.a * post.blur.x - radius * sqrt(i / rings) + 1.0);
+			sum += vec4<f32>(there.rgb, 1.0) * select(reaches, min(there.a, own.a), post.blur.y > 0.5);
 			offset = vec2<f32>(-offset.y, offset.x);
 		}
 		// on by the golden angle
@@ -256,19 +253,18 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
 }
 
-// The half-size level after the disc: each texel averaged with its neighbours by 1 2 1 along the rows and down the columns
+// The half-size level after the disc: each texel averaged with its neighbours by 1 2 1 along the rows and down the columns, whatever their sizes. A sharp surface
+// so gives what is right beside it a little of its light
 @fragment
 fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(source)) - 1;
 	let place = vec2<i32>(input.clip.xy);
-	let own = textureLoad(source, place, 0);
 	var sum = vec4<f32>(0.0);
 	for (var i = 0; i < 9; i++) {
 		let step = vec2<i32>(i % 3 - 1, i / 3 - 1);
-		let there = textureLoad(source, clamp(place + step, vec2<i32>(0), last), 0);
-		sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a) * f32((2 - abs(step.x)) * (2 - abs(step.y)));
+		sum += textureLoad(source, clamp(place + step, vec2<i32>(0), last), 0) * f32((2 - abs(step.x)) * (2 - abs(step.y)));
 	}
-	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
+	return half_stored(sum / 16.0);
 }
 
 // The near layer: the picture's radiance blurred, laid over the sharp one by how near each pixel is. It is drawn on a level of 1,

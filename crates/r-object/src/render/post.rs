@@ -63,7 +63,8 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 ///
 /// The half-size level's steps are read off white dots, squares and fields of lines a pixel wide, 990 studs off in a view of 644 x 404
 /// (simulator recordings, Roblox Studio 0.751): with none of them fitted, dots of 2 and 4 pixels come out within 1 to 8 thousandths of
-/// their brightest pixel at FarIntensity 0.25, 0.47, 0.6 and 1, where one box and a second disc were up to 200 off.
+/// their brightest pixel at FarIntensity 0.25, 0.47, 0.6 and 1, where one box and a second disc were up to 200 off. How texels of other
+/// sizes count (the edge of a floor before the sky, a board in focus before a wall) is read off the scene board's worlds and the views above.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
