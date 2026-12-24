@@ -2755,6 +2755,46 @@ mod tests {
 		}
 	}
 
+	/// A moving see-through FileMesh, and a Decal drawn on one, sort by the middle of the mesh's box (DrawItem::blend_point) also when
+	/// only their draws are patched: a card 40 studs before its part goes from behind a block to before it and back.
+	#[test]
+	fn a_live_file_mesh_sorts_by_its_meshs_middle_as_it_moves() {
+		use crate::render::CameraSpec;
+		use crate::render::fixture_state::file_uri;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, ContentId, Enum};
+
+		if !gpu_scene::enabled() {
+			return;
+		}
+		let state = FixtureState::new("live-mesh-sort");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let (mesh, white) = (state.path().join("card.mesh"), state.path().join("white.png"));
+		std::fs::write(&mesh, crate::render::recorded_mesh_sort_tests::squares(&[(Vec3::Z * 40.0, 2.0)])).unwrap();
+		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 20.0], target: [0.0; 3], fov: 10.0 }, bloom: false, ..Default::default() }];
+		for decal in [false, true] {
+			let mut model = ModelBuilder::new("Sort");
+			let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::ONE, color: [255, 0, 0], transparency: if decal { 1.0 } else { 0.3 }, cast_shadow: false, ..Default::default() });
+			model.child(card, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::FILE_MESH)).with_property("MeshId", ContentId::from(file_uri(&mesh))));
+			if decal {
+				model.child(card, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(file_uri(&white))).with_property("Color3", Color3::new(1.0, 0.0, 0.0)).with_property("Transparency", 0.3f32));
+			}
+			model.part(&PartSpec { name: "Block".into(), size: Vec3::new(4.0, 4.0, 0.05), color: [0, 0, 255], transparency: 0.3, cast_shadow: false, ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.live = true;
+			let kept = ClipKept::live();
+			for (frame, depth) in [-1.0f32, 1.0, -1.0].into_iter().enumerate() {
+				Arc::make_mut(&mut scene.parts[0]).cframe = Affine3A::from_translation(Vec3::Z * (depth - 40.0));
+				let (images, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
+				let rgb = &images[0].rgba[(16 * 32 + 16) * 4..][..3];
+				assert_eq!(rgb[0] > rgb[2], depth > 0.0, "decal {decal}, frame {frame}, {depth} studs before the block: {rgb:?}");
+			}
+		}
+	}
+
 	#[test]
 	fn live_panels_crossing_a_draw_cell_match_fresh_offsets() {
 		use crate::render::CameraSpec;

@@ -286,6 +286,8 @@ mod recorded_camera_tests;
 #[cfg(test)]
 mod recorded_meshes_tests;
 #[cfg(test)]
+mod recorded_mesh_sort_tests;
+#[cfg(test)]
 mod recorded_mesh_uv_tests;
 #[cfg(test)]
 mod recorded_parts_tests;
@@ -953,7 +955,8 @@ pub(crate) const PART_SORT_BACK: f32 = 0.10;
 /// drawn 5 studs nearer or further than its part by its Offset sorts 0.1 behind where it is drawn, a red square
 /// 0.05 nearer than the plate drawn over it and 0.15 under it, one at the part's middle under or over it). A
 /// MeshPart sorts by its position whatever its mesh (a quad 5 studs before the middle of its box, its pivot 10
-/// studs off: "msort" mquad, masym, mpivot, mbox from either end).
+/// studs off: "msort" mquad, masym, mpivot, mbox from either end). A FileMesh sorts by its mesh instead
+/// ([`DrawItem::blend_point`]).
 fn sort_point(part: &Part) -> Vec3 {
 	match &part.geometry {
 		Geometry::Special { offset, .. } => part.cframe.transform_point3(*offset),
@@ -2943,7 +2946,7 @@ fn decal_shadows_on() -> bool {
 
 /// How far back a see-through part sorts: one drawn over the world comes after everything in it, a higher order after a lower.
 fn part_depth(camera: &camera::Camera, draw: &DrawItem) -> f32 {
-	let depth = camera.depth(draw.center) + PART_SORT_BACK;
+	let depth = camera.depth(draw.blend_point()) + PART_SORT_BACK;
 	draw.on_top.map_or(depth, |order| -1e6 * (order + 2) as f32 + depth.clamp(0.0, 1e5))
 }
 
@@ -2965,7 +2968,11 @@ struct DrawItem {
 	/// Its shadows (the sun's and local lights') only where its colour map's alpha times its opacity is
 	/// over the cut (a SurfaceAppearance in AlphaMode Transparency: `fs_shadow_cutout`)
 	shadow_cutout: bool,
+	/// Its part's place ([`sort_point`]): the world cell it draws in (`prepared::draw_order`) and, unless `file_mesh`, its depth
+	/// among what blends
 	center: Vec3,
+	/// A SpecialMesh's of type FileMesh or a Decal's on one: blends by where its mesh is ([`DrawItem::blend_point`])
+	file_mesh: bool,
 	/// A sphere round what it draws, in world space (which sun cascades it can shadow)
 	bound: (Vec3, f32),
 	/// The posed mesh vertices in world space, for clip-volume culling.
@@ -3004,6 +3011,13 @@ struct DrawItem {
 }
 
 impl DrawItem {
+	/// The point it sorts by among what blends, before PART_SORT_BACK. A FileMesh's is the middle of the box round its mesh, as
+	/// its Scale and Offset draw it, however far its part is, where opaque ones in one plane still go by their parts' cells
+	/// (recorded_mesh_sort_tests.rs).
+	fn blend_point(&self) -> Vec3 {
+		if self.file_mesh { self.drawn_bounds.center_extent().0 } else { self.center }
+	}
+
 	/// The same draw: the same mesh, material and decal runs, and every other field the same bits
 	/// (prepared::Layout::difference).
 	fn same(&self, other: &DrawItem) -> bool {
@@ -3022,6 +3036,7 @@ impl DrawItem {
 			&& self.with_glass == other.with_glass
 			&& self.on_top == other.on_top
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
+			&& self.file_mesh == other.file_mesh
 			&& self.bound.0.to_array().map(f32::to_bits) == other.bound.0.to_array().map(f32::to_bits)
 			&& self.bound.1.to_bits() == other.bound.1.to_bits()
 			&& self.drawn_bounds == other.drawn_bounds
@@ -7853,6 +7868,7 @@ impl Renderer {
 					shadow_cutout: decal_casts,
 					// with a posed skinned part, where its Bones put it (as the part sorts, below)
 					center: if mesh.bind.is_some() { world.transform_point3((mesh.drawn.0 + mesh.drawn.1) * 0.5) } else { sort_point(part) },
+					file_mesh: special_mesh == Some(crate::scene::extract::mesh_type::FILE_MESH),
 					bound,
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
 					line_handle: false,
@@ -8138,6 +8154,7 @@ impl Renderer {
 				casts_light_shadow: casts,
 				shadow_cutout,
 				center,
+				file_mesh: special_mesh == Some(crate::scene::extract::mesh_type::FILE_MESH),
 				bound: {
 					let (low, high) = mesh_bounds;
 					let scale = world.matrix3.x_axis.length().max(world.matrix3.y_axis.length()).max(world.matrix3.z_axis.length());
@@ -8235,6 +8252,7 @@ impl Renderer {
 					casts_light_shadow: false,
 					shadow_cutout: false,
 					center: world.translation.into(),
+					file_mesh: false,
 					bound: (world.translation.into(), 0.5 * length.max(diameter) * std::f32::consts::SQRT_2),
 					decal: false,
 					forcefield: false,
@@ -10424,7 +10442,7 @@ impl Renderer {
 			Some(focus) if scene_depth.is_some() => {
 				transparent.iter().map(|(_, item)| {
 					let center = match item {
-						Blended::Part(draw) | Blended::Decal(draw) => draw.center,
+						Blended::Part(draw) | Blended::Decal(draw) => draw.blend_point(),
 						Blended::Beam(draw) => draw.center,
 						Blended::Trail(draw) => draw.center,
 						Blended::Particles(draw) | Blended::Legacy(draw) => draw.center,
