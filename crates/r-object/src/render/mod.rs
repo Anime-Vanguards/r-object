@@ -1078,6 +1078,16 @@ const SUN_BLUR_HARD: [f32; 2] = [4.0, 1.0];
 const SUN_BLUR_REACH: f32 = 2.46;
 const SUN_BLUR_TAPS: usize = 8;
 
+/// The steps of a blur `texels` texels wide, the sun's or a local light's (SUN_BLUR_MOST).
+fn blur_steps(texels: f32) -> f32 {
+	(texels + 0.5).floor().min(SUN_BLUR_MOST)
+}
+
+/// How many texels each way a blur of `steps` steps goes along its map's rows (SUN_BLUR_REACH; 1 for SUN_BLUR_HARD).
+fn blur_reach(steps: f32) -> u32 {
+	if steps < 2.0 { 1 } else { ((SUN_BLUR_REACH * (0.5 * steps).sqrt()).round() as u32).min(SUN_BLUR_TAPS as u32) }
+}
+
 /// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR_WIDTH and SUN_BLUR_MOST in the blur, for fits: three numbers with commas between them.
 fn tuned_sun_blur() -> [f32; 3] {
 	static TUNED: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
@@ -1120,13 +1130,13 @@ impl SunCascade {
 	/// on a side the rows' reach. `texel` in studs.
 	fn kernel(texel: f32, softness: f32) -> ([[f32; 16]; 2], u32) {
 		let [hard, soft, most] = tuned_sun_blur();
-		let steps = ((hard + soft * softness.max(0.0)) / texel + 0.5).floor().min(most);
+		let steps = blur_steps((hard + soft * softness.max(0.0)) / texel).min(most);
 		let mut weights = [[0.0; 16]; 2];
 		if steps < 2.0 {
 			weights.iter_mut().for_each(|weights| weights[..2].copy_from_slice(&SUN_BLUR_HARD));
 			return (weights, 1);
 		}
-		let reach = ((SUN_BLUR_REACH * (0.5 * steps).sqrt()).round() as usize).min(SUN_BLUR_TAPS);
+		let reach = blur_reach(steps) as usize;
 		for (weights, reach) in weights.iter_mut().zip([reach, reach / 2 * 2]) {
 			// (row 2n of Pascal's triangle from its middle on, each number from the one before it)
 			weights[0] = 1.0;
@@ -3686,7 +3696,7 @@ fn voxel_reach(range: f32) -> f32 {
 /// its own slab), so past 16 lights their maps get fewer texels ([`point_shadow_side`]).
 const MAX_SHADOW_LIGHTS: usize = 64;
 /// How far from its middle to a side (the tangent of 50°) a light's face takes casters ([`light_face_cone`]): past the 45° where the
-/// next face begins and the texels its Gaussian reaches there.
+/// next face begins and the texels its blur reaches there.
 const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
 
 /// How far a PointLight's six shadow faces see from their middle to a side: the tangent of 46.5°.
@@ -3696,7 +3706,7 @@ const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
 /// counts rounded to whole texels along the face's two axes, a texel as wide as it is 1 stud from the light ([`light_shadow_matrices_at`]).
 /// So all but 2 of the 105 rows of edges in the first fall on the right texel; with the texels 0.03 % wider or narrower a third of them do not. A
 /// SpotLight's one face of up to 120° sees exactly its Angle, with the same texels and rounding (lane-spot-shadow-texels-160, Angles 30, 60,
-/// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`surface_shadow_blur`]).
+/// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`shadow_width`]).
 const POINT_SHADOW_ACROSS: f32 = 1.053_780_1;
 
 /// The texels a side of a light's map, by the light's size on the picture ([`light_shadow_side`])
@@ -3802,7 +3812,7 @@ pub(crate) struct ShadowLight {
 	range: f32,
 	/// The texels a side of its own map ([`light_shadow_side`])
 	side: u32,
-	/// How much wider than a PointLight's its Gaussian is ([`point_shadow_blur`])
+	/// How wide the blur of its shadows is, in the tangent of its faces ([`shadow_width`])
 	blur: f32,
 	/// How far its maps see from their middle to a side, in the tangent of its faces ([`lay_out_light_shadows`])
 	across: f32,
@@ -3814,15 +3824,14 @@ impl ShadowLight {
 		2.0 * if self.aim.w > 0.0 { self.aim.w } else { POINT_SHADOW_ACROSS } / self.side as f32
 	}
 
-	/// The sigma of its Gaussian, in its texels: 1.6, 2.25 and 2.775 measured for PointLights' maps of 128, 256 and
-	/// 384 texels ([`POINT_SHADOW_ACROSS`]), the root of a fiftieth of them
-	fn sigma(&self) -> f32 {
-		self.blur * (self.side as f32 / 50.0).sqrt()
+	/// The steps of its blur ([`blur_steps`])
+	fn steps(&self) -> f32 {
+		blur_steps(self.blur / self.texel())
 	}
 
-	/// How far each way that Gaussian reaches, in its texels (shadow_blur.wgsl and point_shadow_moments.wgsl `point_shadow_reach`)
+	/// How far each way that blur reaches, in its texels (shadow_blur.wgsl and point_shadow_moments.wgsl `point_shadow_reach`)
 	fn reach_texels(&self) -> u32 {
-		(2.4 * self.sigma()).round() as u32
+		blur_reach(self.steps())
 	}
 
 	/// The faces its maps have: one aimed, or six about it
@@ -3845,7 +3854,7 @@ const SHADOWS_FINISHED_APART: usize = 128;
 /// A light's shadow faces' directions, in their layers' order ([`light_shadow_matrices_at`]).
 const LIGHT_FACE_AXES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
 
-/// The longest reach each way, in moment texels, of a light's Gaussian the fused compute pass takes
+/// The longest reach each way, in moment texels, of a light's blur the fused compute pass takes
 /// (point_shadow_moments.wgsl `POINT_SHADOW_MAX_REACH`)
 const POINT_SHADOW_MAX_REACH: u32 = 8;
 
@@ -3884,7 +3893,7 @@ fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
 
 /// [`light_shadow_matrices_at`] as far out as the maps are read, by which a light's casters are chosen: a light's maps are drawn
 /// as wide as the array is ([`lay_out_light_shadows`]), up to three times their own width, of which only their own texels
-/// and those its Gaussian reaches past them count.
+/// and those its blur reaches past them count.
 fn light_shadow_matrices_read(light: &ShadowLight) -> [Mat4; 6] {
 	let read = (0.5 * light.side as f32 + light.reach_texels() as f32 + 1.0) * light.texel();
 	light_shadow_matrices_at(&ShadowLight { across: light.across.min(read), ..*light })
@@ -3993,7 +4002,7 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		let angle = if light.angle > 120.0 { 90.0 } else { light.angle.max(10.0) };
 		apex = right[3].max(up[3]) / (angle * 0.5).to_radians().tan();
 		// up to 120 degrees what it lights lies in that frustum: one face aimed down it, exactly as wide
-		// (surface_shadow_blur), keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60), where six
+		// (shadow_width), keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60), where six
 		// 100-degree faces from an apex hundreds of studs back blurred them away (a cutscene's Angle-0 rim light, 489
 		// studs back: 1.1-stud texels)
 		if light.angle <= 120.0 {
@@ -4048,7 +4057,7 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 		face: light.shadow[2],
 		range: light.extra[1].max(light.color[3] + light.shadow[2]),
 		side: POINT_SHADOW_SIDES[0],
-		blur: if light.position[3] > 1.5 { surface_shadow_blur(POINT_SHADOW_SIDES[0]) } else { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) },
+		blur: shadow_width(light.position[3]),
 		across: if aim > 0.0 { aim } else { POINT_SHADOW_ACROSS },
 	}
 }
@@ -4083,40 +4092,24 @@ fn light_shadow_side(spot: bool, range: f32, cos_half: f32, distance: f32, fov: 
 	}
 }
 
-/// How much wider than a PointLight's the Gaussian of a SpotLight's shadow is, in the texels of its map ([`ShadowLight::sigma`]): 3.475
-/// texels of 384 against a PointLight's 2.775 at Angles 30, 60 and 90, 2.85 at 120 (3d-light/lane-spot-shadow-texels-160,
-/// studio-automation, Studio 0.751), between them as a board's edge 4 studs under the light, 8 studs over a floor, widened with the
-/// Angle (Studio 0.750, quality 21; the light-knife-edge experiment: 0.138, 0.162, 0.180 and 0.200 studs at 90, 100, 110 and 120), and past
-/// 120, where its faces are a PointLight's six, 1.25 times that light's there (0.146 studs at 130 to 180 alike, against 0.117). The light's
-/// own Range, where the board lies between it and the floor and where the light lies over the floor do not change it. `cos_half`: a
-/// SpotLight's cos(Angle / 2).
-fn point_shadow_blur(spot: bool, cos_half: f32) -> f32 {
-	const NARROW: f32 = 1.254;
-	// at 90, 100, 110 and 120
-	const WIDE: [f32; 4] = [NARROW, 1.232, 1.133, 1.028];
-	if !spot {
-		return 1.0;
-	}
-	// (a hair over 120, as Angle 120's cosine comes back)
-	let angle = 2.0 * cos_half.clamp(-1.0, 1.0).acos().to_degrees();
-	if angle <= 90.0 || angle > 120.5 {
-		return NARROW;
-	}
-	let at = (angle - 90.0) / 10.0;
-	let index = (at.floor() as usize).min(2);
-	WIDE[index] + (WIDE[index + 1] - WIDE[index]) * (at - index as f32).min(1.0)
-}
-
-/// How much wider than a PointLight's the Gaussian of a SurfaceLight's shadow is ([`ShadowLight::sigma`]), on a map of `side` texels: 0.6 of its
-/// texels, whatever the map.
+/// How wide the blur of a light's shadows is, in the tangent of its map's faces, by its `kind` (LightData position w). In its map's texels it is
+/// the steps of the blur, whose weights and reach are the sun's ([`blur_steps`], [`blur_reach`]).
 ///
-/// Its map is a SpotLight's from its point behind the face, over exactly its Angle, that point rounded to whole texels as a
-/// SpotLight's place is ([`POINT_SHADOW_ACROSS`]), the depth over its Range from there, with the same warp, bleeding and least variance.
-/// Measured on 24 lamps before a wall (studio-automation, Studio 0.751; 3d-light/lane-surface-shadow-narrow, -wide and -small: Angles 0 to
-/// 180, faces of 1 to 4 studs), whose shadows' edges come out within 0.1 to 0.3 of 255 on average: 384, 256 and 128 texels by the SpotLight's
-/// rule ([`light_shadow_side`]) from the face's place, and 0.6 texels at each size (0.55 to 0.65 within a tenth of the least misfit).
-fn surface_shadow_blur(side: u32) -> f32 {
-	0.6 / (side as f32 / 50.0).sqrt()
+/// Read from the shadows of boards 2 studs from a lamp on a wall 10 studs from it (studio-automation, Studio 0.751; 3d-light/lane-point-shadow-texels-*
+/// and lane-spot-shadow-texels-*), whose edges come out within 0.3 to 0.6 % of the light: a PointLight's are 5, 10 and 15 steps wide on
+/// maps of 128, 256 and 384 texels, so 0.0796 to 0.0851; a SpotLight's 24 at Angle 30 on all three, 16 at Angle 60 and 5 at 120 on 128,
+/// 10 at 120 on 256, so 0.1398 to 0.1421. On 384 texels a PointLight's edges along its map's rows have a reach of 7 texels, those along its columns 6.
+/// A SurfaceLight's are 0.6 texels of its map wide whatever the map and its Angle (3d-light/lane-surface-shadow-narrow, -wide and -small, Angles 0
+/// to 180, faces of 1 to 4 studs), as the blur of fewer than two steps is (0.577). Its map is a SpotLight's from its point behind the face,
+/// over exactly its Angle, that point rounded to whole texels as a SpotLight's place is ([`POINT_SHADOW_ACROSS`]), the depth over its Range from there.
+fn shadow_width(kind: f32) -> f32 {
+	if kind > 1.5 {
+		0.0
+	} else if kind > 0.5 {
+		0.141
+	} else {
+		0.0823
+	}
 }
 
 /// What a shadowed light's own shadow darkens (lights.wgsl `point_light_shadow`) goes by the longest Range of the
@@ -8442,10 +8435,10 @@ impl Renderer {
 
 	/// The lights' shadow moments (lights.wgsl `point_light_shadow`): a layer for each of their faces
 	/// ([`point_moment_layers`]), a texel for each of the middle [`point_shadow_side`] of the depth faces' (14 MB for six
-	/// while there are 16 lights at most), each light's blurred with its Gaussian ([`ShadowLight::sigma`]). Runs in one fused
+	/// while there are 16 lights at most), each light's blurred by its steps ([`ShadowLight::steps`]). Runs in one fused
 	/// shared-memory compute pass over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports
-	/// `Rgba32Float` storage textures and every Gaussian reaches at most POINT_SHADOW_MAX_REACH texels each way, falling back
-	/// to two Gaussian fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
+	/// `Rgba32Float` storage textures and every blur reaches at most POINT_SHADOW_MAX_REACH texels each way, falling back
+	/// to two fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
 	/// `fs_point_shadow_empty`).
 	#[allow(clippy::too_many_arguments)]
 	///
@@ -8511,7 +8504,7 @@ impl Renderer {
 				let far = light.reach.max(light.near + 0.1);
 				for face in 0..light.faces() {
 					let entry = PointShadowFace {
-						params: [light.near, far, light.range, light.sigma()],
+						params: [light.near, far, light.range, light.steps()],
 						layers: [size, moment_size, (light_index * 6) as u32 + face, layer],
 						tile: [0; 4],
 					};
@@ -8578,7 +8571,7 @@ impl Renderer {
 					}
 					let uniform = SunBlurUniform {
 						params: [light.near, light.reach.max(light.near + 0.1), light.range, (light_index * 6) as f32 + face as f32],
-						depth: [light.sigma(), 0.0, 0.0, 0.0],
+						depth: [light.steps(), 0.0, 0.0, 0.0],
 						region: [size as f32, moment_size as f32, 0.0, 0.0],
 						place: [0.0; 4],
 						weights: [[[0.0; 4]; 4]; 2],
@@ -9504,9 +9497,6 @@ impl Renderer {
 			let mut sl = shadow_light(light);
 			// (by the light's own place, a SurfaceLight's by its face's)
 			sl.side = light_shadow_side(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(Vec3::new(light.position[0], light.position[1], light.position[2])), camera.fov);
-			if light.position[3] > 1.5 {
-				sl.blur = surface_shadow_blur(sl.side);
-			}
 			// render_light_shadow_maps' moments, a layer a face in this order
 			light.extra[3] = moment_layer as f32;
 			moment_layer += sl.faces();
@@ -14238,7 +14228,7 @@ mod point_light_shadow_tests {
 	}
 
 	/// Across a knife edge a point or spot light's shadow goes as Studio draws it (0.750, quality 21, the
-	/// light-knife-edge experiment; render::point_shadow_blur): a light of Range 30 8 studs over a floor, a board's
+	/// light-knife-edge experiment; render::shadow_width): a light of Range 30 8 studs over a floor, a board's
 	/// edge 4 studs up casting its shadow 4 studs out; what the floor keeps of the unshadowed light a little inside
 	/// the edge's shadow, at the edge and out over the lit side. A PointLight over the origin: Studio 0.20, 0.39,
 	/// 0.77 and 0.95 at 3.95, 4.0, 4.1 and 4.2 (the box filter before: 0.23, 0.46, 0.94 and 1.00); SpotLights over

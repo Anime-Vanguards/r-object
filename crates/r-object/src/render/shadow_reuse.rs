@@ -181,7 +181,7 @@ mod tests {
 
 	#[test]
 	fn local_maps_follow_order_origin_reach_aim_range_and_resolution() {
-		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach, side: 384, blur: 1.0, across: 1.0 };
+		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach, side: 384, blur: 0.0823, across: 1.0 };
 		let lights = [light(Vec3::ZERO, 10.0), light(Vec3::X, 20.0)];
 		let key = local_key(&lights, 128);
 		assert_ne!(key, local_key(&[lights[1], lights[0]], 128));

@@ -141,11 +141,37 @@ fn a_spot_light_s_shadow_map_grows_in_steps_by_the_box_round_its_cone() {
 	}
 }
 
+/// The steps and the reach of the lamps' shadow blurs by their maps, as the shadows of boards 2 studs from a lamp on a wall 10 studs from it
+/// show them (studio-automation 3d-light/lane-point-shadow-texels-* and lane-spot-shadow-texels-*, Studio 0.751): each count of steps is the one
+/// whose edges come nearest to the recorded ones, 0.3 to 0.6 % of the light off. `tangent`: half the map's width at a distance of 1.
+#[test]
+fn a_lamps_shadow_blur_has_as_many_steps_as_recorded() {
+	let point = 1.053_780_1f32;
+	let spot = |angle: f32| (angle * 0.5).to_radians().tan();
+	let measured = [
+		(0.0f32, point, 128.0f32, 5.0f32, 4u32),
+		(0.0, point, 256.0, 10.0, 6),
+		(0.0, point, 384.0, 15.0, 7),
+		(1.0, spot(30.0), 128.0, 24.0, 8),
+		(1.0, spot(30.0), 384.0, 24.0, 8),
+		(1.0, spot(60.0), 128.0, 16.0, 7),
+		(1.0, spot(120.0), 128.0, 5.0, 4),
+		(1.0, spot(120.0), 256.0, 10.0, 6),
+	];
+	for (kind, tangent, side, steps, reach) in measured {
+		let found = blur_steps(shadow_width(kind) / (2.0 * tangent / side));
+		assert_eq!((found, blur_reach(found)), (steps, reach), "kind {kind}, tangent {tangent}, {side} texels");
+	}
+}
+
 /// A SurfaceLight's shadow map grows in the same steps as a SpotLight's of its Angle and Range at its face's place (studio-automation
 /// 3d-light/lane-surface-shadow-small and -narrow, a field of view of 20: Angle, Range, distance, the map found from its shadows' edges), and its
-/// Gaussian is 0.6 of the map's texels at each size.
+/// blur is the hard one of fewer than two steps at each size.
 #[test]
 fn a_surface_light_s_shadow_map_grows_in_the_spot_light_s_steps() {
+	// 0.6 of a texel wide in those recordings
+	let [middle, side] = SUN_BLUR_HARD;
+	assert!(blur_steps(shadow_width(2.0)) < 2.0 && ((2.0 * side / (middle + 2.0 * side)).sqrt() - 0.6).abs() < 0.03);
 	let measured = [
 		(90.0f32, 12.06f32, 228.2f32, 128u32),
 		(90.0f32, 20.7f32, 218.3f32, 256u32),
@@ -169,7 +195,6 @@ fn a_surface_light_s_shadow_map_grows_in_the_spot_light_s_steps() {
 	for (angle, range, distance, expected) in measured {
 		let side = light_shadow_side(true, range, (angle * 0.5).to_radians().cos(), distance, 20.0);
 		assert_eq!(side, expected, "Angle {angle}, Range {range}, {distance} studs off");
-		assert!((surface_shadow_blur(side) * (side as f32 / 50.0).sqrt() - 0.6).abs() < 1e-4);
 	}
 }
 

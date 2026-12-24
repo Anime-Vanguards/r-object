@@ -1488,7 +1488,7 @@ mod tests {
 				(Vec3::new(41.237, 9.519, -63.333), glam::Vec4::ZERO),
 				(Vec3::new(3.004, 0.991, -2.117), glam::Vec4::new(0.6, -0.8, 0.0, 1.2)),
 			] {
-				let light = ShadowLight { origin, reach: 20.0, aim, near: 0.05, face: 0.0, range: 20.0, side, blur: 1.0, across: 1.05 };
+				let light = ShadowLight { origin, reach: 20.0, aim, near: 0.05, face: 0.0, range: 20.0, side, blur: 0.0823, across: 1.05 };
 				let texel = light.texel() / light.across;
 				for (drawn, read) in light_shadow_matrices_about(&light).iter().zip(&light_shadow_matrices_at(&light)) {
 					for from in [Vec3::new(4.0, 1.3, -0.7), Vec3::new(-5.0, 2.0, 3.0), Vec3::new(0.4, -6.0, 1.1), Vec3::new(1.7, 7.0, -2.0), Vec3::new(1.0, 2.0, 8.0), Vec3::new(-2.0, 0.5, -9.0)] {
@@ -1518,7 +1518,7 @@ mod tests {
 		use super::super::{ShadowLight, light_shadow_matrices_at};
 		use super::Rect;
 		let size = 512u32;
-		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 1.0, across: 1.191_753_6 };
+		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 0.0823, across: 1.191_753_6 };
 		let faces = light_shadow_matrices_at(&light);
 		let mut seed = 0x9e37_79b9u32;
 		let mut next = move || {
@@ -1576,9 +1576,9 @@ mod tests {
 			seed as f32 / u32::MAX as f32
 		};
 		let lights = [
-			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 1.0, across: 1.191_753_6 },
-			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0, side: 384, blur: 1.25, across: 40f32.to_radians().tan() },
-			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0, side: 384, blur: 1.03, across: 1.2 },
+			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 0.0823, across: 1.191_753_6 },
+			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0, side: 384, blur: 0.141, across: 40f32.to_radians().tan() },
+			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0, side: 384, blur: 0.141, across: 1.2 },
 		];
 		for light in &lights {
 			let faces = light_shadow_matrices_at(light);

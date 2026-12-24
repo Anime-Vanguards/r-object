@@ -121,20 +121,31 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // The local lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
 // depth over the light's Range (1 where the map holds nothing), and of the positively warped one, v = e^(c (z - 1)):
-// w, w², v and v² of one depth a moment texel, blurred with a Gaussian
-// (render::ShadowLight `sigma`) along rows, then along columns, the moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
-//   params = (near, far, Range, layer), depth = (the Gaussian's sigma in moment texels, 0, 0, 0), region = (map size, moment size, 0, 0):
+// w, w², v and v² of one depth a moment texel, blurred by the sun's weights (render::ShadowLight `steps`)
+// along rows, then along columns, the moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
+//   params = (near, far, Range, layer), depth = (the blur's steps, 0, 0, 0), region = (map size, moment size, 0, 0):
 // the moments lie in the depth map's middle, texel on texel
 // (point_shadow_moments.wgsl's compute pass does the same in one)
 const POINT_SHADOW_WARP: f32 = 10.6;
 
-fn point_shadow_reach(sigma: f32) -> i32 {
-	return i32(round(2.4 * sigma));
+// How far each way a blur of `steps` steps reaches, in moment texels: along a map's rows (`axis` 0; render::blur_reach) and along its columns (1),
+// there an even number unless it has fewer than two steps
+fn point_shadow_reach(steps: f32, axis: i32) -> i32 {
+	let reach = min(i32(round(2.46 * sqrt(0.5 * steps))), 8);
+	return select(reach - (reach % 2) * axis, 1, steps < 2.0);
 }
 
-fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
-	let d = f32(offset) / sigma;
-	return exp(-0.5 * d * d);
+// The weight of a texel `offset` texels from the middle against the middle's: row 2 `steps` of Pascal's triangle, or 1/4 with fewer than
+// two steps (render::SUN_BLUR_MOST)
+fn point_shadow_weight(offset: i32, steps: f32) -> f32 {
+	if (steps < 2.0) {
+		return select(0.25, 1.0, offset == 0);
+	}
+	var weight = 1.0;
+	for (var at = 1; at <= abs(offset); at++) {
+		weight *= (steps - f32(at) + 1.0) / (steps + f32(at));
+	}
+	return weight;
 }
 
 fn point_shadow_warp(stored: f32) -> vec4<f32> {
@@ -157,12 +168,12 @@ fn point_shadow_texel(texel: vec2<i32>) -> vec4<f32> {
 fn fs_point_shadow_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(floor(input.clip.xy));
 	let last = i32(blur.region.y) - 1;
-	let sigma = max(blur.depth.x, 1e-3);
-	let reach = point_shadow_reach(sigma);
+	let steps = blur.depth.x;
+	let reach = point_shadow_reach(steps, 0);
 	var sum = vec4<f32>(0.0);
 	var norm = 0.0;
 	for (var d = -reach; d <= reach; d++) {
-		let weight = point_shadow_gauss(d, sigma);
+		let weight = point_shadow_weight(d, steps);
 		sum += weight * point_shadow_texel(vec2<i32>(clamp(texel.x + d, 0, last), texel.y));
 		norm += weight;
 	}
@@ -180,12 +191,12 @@ fn fs_point_shadow_empty(input: FullscreenOutput) -> @location(0) vec4<f32> {
 fn fs_point_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(floor(input.clip.xy));
 	let last = i32(blur.region.y) - 1;
-	let sigma = max(blur.depth.x, 1e-3);
-	let reach = point_shadow_reach(sigma);
+	let steps = blur.depth.x;
+	let reach = point_shadow_reach(steps, 1);
 	var sum = vec4<f32>(0.0);
 	var norm = 0.0;
 	for (var d = -reach; d <= reach; d++) {
-		let weight = point_shadow_gauss(d, sigma);
+		let weight = point_shadow_weight(d, steps);
 		sum += weight * textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + d, 0, last)), 0);
 		norm += weight;
 	}

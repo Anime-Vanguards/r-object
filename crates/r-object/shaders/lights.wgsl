@@ -69,18 +69,18 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 }
 
 // A light's shadow (a Roblox client, 0.748, quality 21, fixtures/local-lights.luau "extent" and
-// "parts", notes/render.md "Local lights"; a SurfaceLight's: render::surface_shadow_blur): a variance shadow map of the
+// "parts", notes/render.md "Local lights"; a SurfaceLight's: render::shadow_width): a variance shadow map of the
 // negatively warped depth, w = -e^(-c z), z the planar depth along the face's axis over the light's Range (the longest of the
 // shadowed lights at its very position, render::shared_graze_ranges; a SurfaceLight's from its point behind the face; what the
-// map leaves empty reads 1), its moments blurred with a Gaussian of the light's (render::point_shadow_blur, shadow_blur.wgsl
+// map leaves empty reads 1), its moments blurred as the sun's are, as wide as the light's kind has it (render::shadow_width, shadow_blur.wgsl
 // `fs_point_shadow_rows`), read bilinearly:
 // whole where their mean lies at or past the point's own w, else Chebyshev's bound σ² / (σ² + (w - μ)²) less
-// POINT_SHADOW_BLEED of light bleeding. Across a knife edge (a board's shadow on a floor) that is the Gaussian's
+// POINT_SHADOW_BLEED of light bleeding. Across a knife edge (a board's shadow on a floor) that is the blur's
 // share of the lit floor less the bleeding, from 0 a little inside the edge's shadow to a tail out over the lit
-// side. The bleeding, the least variance (POINT_SHADOW_FLOOR), the Gaussian and the map's texels are measured together from
+// side. The bleeding, the least variance (POINT_SHADOW_FLOOR), the blur and the map's texels are measured together from
 // boards' shadows on a wall (studio-automation, Studio 0.751; 3d-light/lane-point-shadow-edges, lane-point-shadow-texels-* and
 // lane-spot-shadow-texels-*, render::POINT_SHADOW_ACROSS): the light's share along 700 edges comes out within 0.006 rms.
-// The same darkens a floor the light grazes: across the Gaussian the floor's warped depth curves below its mean,
+// The same darkens a floor the light grazes: across the blur the floor's warped depth curves below its mean,
 // the more the more grazing and the shorter the Range, in squares round the light (by the face's planar depth,
 // alike along the diagonals), and only where the floor goes on in the map: near where it ends (a floor 80 across
 // under a Range 120 light, a strip 10 studs wide) or after a gap the blur spans, it keeps its light, and what lies
@@ -90,7 +90,7 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 // variance shadow maps do (Lauritzen and McCool, "Layered Variance Shadow Maps", 2008; the sun's do here: shadow_blur.wgsl).
 // Behind one caster both give the lit share alike, so no edge moves (the scene board's lights and leaks groups, Studio
 // 0.751: over the pixels it changes, 5.6 levels off without v, 4.2, 3.3, 3.2 and 3.4 with a v of c 5, 15, 22 and 30: the
-// same c for both). The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
+// same c for both). The warp is fitted to those floors under a Gaussian and that bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
 // Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 10.6, and
 // a PointLight's blur by its size on the picture (render::light_shadow_side) are fitted together to our own automation tool's
