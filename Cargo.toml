@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive"]
+members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive", "crates/r-object-deps"]
 default-members = ["crates/r-object"]
 
 [workspace.package]

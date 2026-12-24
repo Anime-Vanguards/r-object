@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { depsCrate, depsManifest } from "./deps-crate.mjs";
 import { refresh, testSeconds } from "./refresh-weights.mjs";
 import { RUN_MS, chunks, parseTestList, readWeights, run, shares, unmeasured } from "./test-shard.mjs";
 
@@ -200,4 +201,59 @@ test("the resource budgets run once, at the end of the targets job, on an r-obje
 	assert.doesNotMatch(budgets + figures, /actions\/cache|CARGO_|RUSTFLAGS/);
 	assert.match(figures, /uses: actions\/upload-artifact@[0-9a-f]{40} /);
 	assert.match(figures, /path: \$\{\{ runner\.temp \}\}\/resource-figures\n/);
+});
+
+test("crates/r-object-deps names every outside library as the workspace's manifests do now", () => {
+	assert.equal(depsCrate(path.resolve(fileURLToPath(import.meta.url), "../../.."), true), undefined);
+});
+
+test("the library list takes the later version and all features of a library that two crates name, and hides what is internal", () => {
+	const files = {
+		"/w/Cargo.toml": '[workspace.dependencies]\nshared = { version = "1", features = ["a"] }\n',
+		"/w/top/Cargo.toml": 'version.workspace = true\n[dependencies]\nshared.workspace = true\n@@INTERNAL-BEGIN\nown = { git = "https://x/own", rev = "abc", optional = true }\n@@INTERNAL-END\npng = "0.18"\n[features]\n@@INTERNAL-BEGIN\ndefault = ["fast", "ours"]\nours = ["dep:own", "low/ours"]\n@@INTERNAL-END\n@@PUBLIC: default = []\nfast = []\n',
+		"/w/low/Cargo.toml": '[dependencies]\nshared = { workspace = true, features = ["b"] }\npng = "0.18.1"\n[dev-dependencies]\nonly-low-tests = "1"\n',
+	};
+	const outside = (name, req, more = {}) => ({ name, source: "registry+x", req, kind: null, rename: null, optional: false, uses_default_features: true, features: [], target: null, ...more });
+	const meta = {
+		workspace_root: "/w", workspace_default_members: ["top"],
+		packages: [
+			{ id: "top", name: "top", version: "1.2.3", edition: "2024", rust_version: "1.90", license: "GPL-2.0-or-later", manifest_path: "/w/top/Cargo.toml", features: { default: ["fast", "ours"], ours: ["dep:own", "low/ours"], fast: [] },
+				dependencies: [outside("shared", "^1", { features: ["a"] }), outside("own", "*", { source: "git+https://x/own?rev=abc", optional: true }), outside("png", "^0.18"), { ...outside("low", "*"), source: null }, outside("wgpu", "^27", { target: "cfg(windows)", uses_default_features: false })] },
+			{ id: "low", name: "low", manifest_path: "/w/low/Cargo.toml", features: {}, dependencies: [outside("shared", "^1", { features: ["a", "b"] }), outside("png", "^0.18.1"), outside("only-low-tests", "^1", { kind: "dev" })] },
+		],
+	};
+	// @@ stands for the start of a marker of the public export, which refuses a file that spells one out
+	const marks = (text) => text.replaceAll("@@", `# ${"OSS"}-`);
+	const text = depsManifest(meta, (file) => marks(files[file.replaceAll("\\", "/")]));
+	assert.equal(text.slice(text.indexOf("[package]")), marks(`[package]
+name = "top-deps"
+version.workspace = true
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[features]
+@@INTERNAL-BEGIN
+default = ["fast", "ours"]
+ours = ["dep:own"]
+@@INTERNAL-END
+@@PUBLIC: default = []
+fast = []
+
+[dependencies]
+@@INTERNAL-BEGIN
+own = { git = "https://x/own", rev = "abc", optional = true }
+@@INTERNAL-END
+png = { version = "0.18.1" }
+shared = { workspace = true, features = ["b"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "27", default-features = false }
+`));
 });

@@ -1274,6 +1274,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-object-deps"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "blake3",
+ "bytemuck",
+ "clap",
+ "crc32fast",
+ "dhat",
+ "draco-core",
+ "flate2",
+ "foldhash 0.2.0",
+ "glam",
+ "image",
+ "libloading",
+ "libmimalloc-sys",
+ "lz4_flex",
+ "mimalloc",
+ "parking_lot",
+ "png",
+ "pollster",
+ "rayon",
+ "rbx_binary",
+ "rbx_dom_weak",
+ "rbx_reflection",
+ "rbx_reflection_database",
+ "rbx_xml",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
+ "wgpu",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
 name = "r-object-image"
 version = "0.34.0"
 dependencies = [

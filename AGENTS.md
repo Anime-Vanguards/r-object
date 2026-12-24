@@ -61,6 +61,7 @@ Tests that need a Studio install or the network skip themselves without them. Pa
 - `crates/r-object/examples/tools`: one example binary holding the scan, dump and probe tools.
 - `crates/r-object-mesh`, `crates/r-object-image`, `crates/r-object-assets`: mesh decoding, texture decoding, and content resolution with downloads, caches and the cookie.
 - `crates/r-object-archive`: Roblox archives (`.rbx`) read into the standalone place or model they hold, and written ([docs/archives.md](docs/archives.md)).
+- `crates/r-object-deps`: no code, only every outside library with the features the whole build turns on. Built beside a small crate (`cargo test -p r-object-mesh -p r-object-deps`), it has cargo take the libraries that are there already. After a change to a dependency, `node tools/ci/deps-crate.mjs` writes its manifest again (tools/ci/test.mjs fails until then).
 - `tools/`: Python measurement and analysis scripts, Luau probes for the capture Studio, a Windows sampling profiler; `tools/resources/`: resource budgets (disk writes, disk space, memory and page faults of renders through the service).
 - `vendor/x264`: the optional in-process H.264 encoder's entry points and build script (GPL-2.0-or-later when linked).
 - `docs/`: the rules and formats behind the code; `fixtures/`: small hand-made test inputs.
