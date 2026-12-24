@@ -50,7 +50,7 @@ Files written to `--out`:
 - `<view>.png`: rendered view.
 - `<view>.draws.png`: false-color image where every draw call gets a distinct color.
 - `<view>.heat.png`: instancing efficiency heatmap (red = 1 copy/draw, yellow = 10 copies/draw, blue = 100+ copies/draw, gray = culled).
-- `analysis.txt`, `analysis.json`, `tree.json`: per-instance attribution (`prices`, `fidelity`, `unmodeled`), upper-bound asset memory estimates (`memory`: deduplicated by canonical asset id/URI; measured file bytes, GPU mesh buffers in a Roblox client's measured layout (32 B a vertex, u16 indices of every level), derived full mip-chain RGBA8 / desktop BC1-BC3 / phone ETC2, no ASTC figure emitted, excluding built-in material packs, plain primitive geometry, Terrain, UI, and default Sky textures), and ranked findings ([cost-loop.md](cost-loop.md)).
+- `analysis.txt`, `analysis.json`, `tree.json`: per-instance attribution (`prices`, `fidelity`, `unmodeled`), asset memory estimates (`memory`: deduplicated by canonical asset id/URI; measured file bytes, GPU mesh buffers in the mesh file's own layout (40 B a vertex and u16 or u32 indices of every level: no upper bound, Studio 0.751 counted 1.43 times as much for 309 meshes with its mesh streaming on), derived full mip-chain RGBA8 / desktop BC1-BC3 / phone ETC2, no ASTC figure emitted, excluding built-in material packs, plain primitive geometry, Terrain, UI, and default Sky textures), and ranked findings ([cost-loop.md](cost-loop.md)).
 
 ## How Roblox counts draws and triangles
 

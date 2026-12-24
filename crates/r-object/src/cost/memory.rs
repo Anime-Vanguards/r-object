@@ -20,7 +20,7 @@ use r_object_image::PixelFormat;
 use serde::Serialize;
 
 use super::meshes::{self, MeshStats, Meshes};
-use crate::scene::Scene;
+use crate::scene::{Scene, props};
 
 /// Heaviest entries kept in `top` for meshes and textures.
 const TOP_LIST: usize = 20;
@@ -63,8 +63,8 @@ impl Default for MemoryBasis {
 			},
 			mesh_gpu_bytes: BasisNote {
 				basis: "assumed",
-				detail: "upper bound from recorded FileMesh binary layout (notes/mesh.md: 12 B pos + 12 B normal + 8 B UV + 4 B tangent + 4 B color = 40 B full vertex, 8 B/vertex skinning envelopes) with assumed u16/u32 indices and 64 B/bone matrices counted once per unique mesh (not per posed instance); client GPU mesh layout is unrecorded",
-				settle_with: Some("Measure client GPU vertex/index/skinning buffer bytes from a live client's memory figures."),
+				detail: "from the recorded FileMesh binary layout (notes/mesh.md: 12 B pos + 12 B normal + 8 B UV + 4 B tangent + 4 B color = 40 B full vertex, 8 B/vertex skinning envelopes) with assumed u16/u32 indices and 64 B/bone matrices counted once per unique mesh (not per posed instance). No upper bound: over seven batches of 309 uploaded meshes Studio 0.751's GraphicsMeshParts grew 1.06 to 1.75 times as much, 1.43 times over all, with the levels of detail its MeshStreamingAndImprovedLods adds",
+				settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsMeshParts) of a client whose place has MeshStreamingAndImprovedLods Disabled."),
 			},
 			texture_file_bytes: BasisNote {
 				basis: "measured",
@@ -77,8 +77,8 @@ impl Default for MemoryBasis {
 				settle_with: None,
 			},
 			texture_desktop_bc_bytes: BasisNote {
-				basis: "derived",
-				detail: "upper bound: full BC1/BC3 mip chain from decoded dimensions (uses a DDS file's own block format; derives BC1 for opaque non-normal uploads and BC3 for alpha or normal uploads; ignores progressive mip streaming)",
+				basis: "measured",
+				detail: "full BC1/BC3 mip chain from decoded dimensions (a DDS file's own block format; BC1 for opaque non-normal uploads, BC3 for alpha or normal ones), which the GraphicsTexture memory of client 0.751 grew by for textures in the world once loaded in full (it loads fewer mips for what is small on screen, so this is the most they take); a GUI's image the full RGBA8 mip chain twice",
 				settle_with: Some("Live client memory profiler capture to measure streamed mip residency."),
 			},
 			texture_mobile_etc2_bytes: BasisNote {
@@ -118,7 +118,7 @@ fn default_unmodeled() -> Vec<MemoryUnmodeled> {
 		},
 		MemoryUnmodeled {
 			kind: "terrainAndUi",
-			reason: "Roblox Terrain voxels, Terrain Grass, GUI textures/fonts, and default Sky textures are omitted.",
+			reason: "Roblox Terrain voxels, Terrain Grass, GUI fonts, and default Sky textures are omitted.",
 			settle_with: "Live client / Studio memory profiler capture.",
 		},
 		MemoryUnmodeled {
@@ -357,6 +357,8 @@ struct TextureWanted {
 	is_normal: bool,
 	/// Whether any reference reads it Pixelated, so uncompressed (Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets").
 	uncompressed: bool,
+	/// Whether a GUI draws it: a copy of its own, apart from the same image in the world.
+	gui: bool,
 	/// Reference count across the scene.
 	references: u64,
 }
@@ -519,7 +521,7 @@ impl MemoryCollector {
 				}
 				continue;
 			};
-			let entry = build_texture_entry(id, item.references, item.is_normal, item.uncompressed, info);
+			let entry = build_texture_entry(id, &item, info);
 			tex_mem.loaded += 1;
 			tex_mem.file_bytes += entry.file_bytes;
 			tex_mem.rgba8_base_bytes += entry.rgba8_base_bytes;
@@ -727,8 +729,33 @@ fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 			uri: trimmed.to_string(),
 			is_normal,
 			uncompressed,
+			gui: false,
 			references: 1,
 		});
+}
+
+/// The images the shown objects of a GUI draw, from `referent` down.
+fn add_gui_images(out: &mut BTreeMap<String, TextureWanted>, dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) {
+	let Some(object) = dom.get_by_ref(referent) else { return };
+	if !props::bool(object, "Visible", true) {
+		return;
+	}
+	if matches!(object.class.as_str(), "ImageLabel" | "ImageButton")
+		&& props::f32(object, "ImageTransparency", 0.0) < 1.0
+		&& let Some(image) = props::content(object, &["ImageContent", "Image"])
+	{
+		let wanted = out.entry(format!("{} (GUI)", meshes::canonical(image.trim()))).or_insert_with(|| TextureWanted {
+			uri: image.trim().to_string(),
+			is_normal: false,
+			uncompressed: true,
+			gui: true,
+			references: 0,
+		});
+		wanted.references += 1;
+	}
+	for &child in object.children() {
+		add_gui_images(out, dom, child);
+	}
 }
 
 fn collect_scene_textures(
@@ -737,6 +764,9 @@ fn collect_scene_textures(
 	pack_cache: &mut HashMap<String, Option<PackMaps>>,
 	out: &mut BTreeMap<String, TextureWanted>,
 ) {
+	for gui in scene.guis.iter().filter_map(|gui| gui.dom.as_ref()) {
+		add_gui_images(out, &gui.dom, gui.root);
+	}
 	for part in &scene.parts {
 		if let Some(texture) = &part.texture {
 			add_uri(out, texture, false);
@@ -941,7 +971,8 @@ fn block_bytes_for(w: u32, h: u32, bw: u32, bh: u32, bytes_per_block: u64) -> u6
 	u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * bytes_per_block
 }
 
-fn build_texture_entry(id: String, references: u64, is_normal: bool, uncompressed: bool, info: &TextureInfo) -> TextureEntry {
+fn build_texture_entry(id: String, wanted: &TextureWanted, info: &TextureInfo) -> TextureEntry {
+	let TextureWanted { is_normal, uncompressed, gui, references, .. } = *wanted;
 	let rgba8_base_bytes = u64::from(info.width.max(1)) * u64::from(info.height.max(1)) * 4 * u64::from(info.depth.max(1)) * u64::from(info.layers.max(1));
 	let rgba8_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| u64::from(w) * u64::from(h) * 4);
 	let (bc_block_bytes, desktop_bc_format) = match info.format.block_bytes() {
@@ -954,6 +985,11 @@ fn build_texture_entry(id: String, references: u64, is_normal: bool, uncompresse
 	let mobile_etc2_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, etc2_block_bytes));
 	let (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) =
 		if uncompressed && info.format.block_bytes().is_none() { ("rgba8", rgba8_mip_bytes, "rgba8", rgba8_mip_bytes) } else { (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) };
+	// (client 0.751, the GraphicsTexture memory before and after one ImageLabel showed an image nothing had loaded: 2.00 times
+	// its RGBA8 mip chain for 17 of 25 images, 128 x 128 to 1024 x 1024 and 512 x 256 among them, on the screen and on a
+	// BillboardGui, with alpha and without. A phone's was not measured.)
+	let (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) =
+		if gui { ("rgba8 twice", 2 * rgba8_mip_bytes, "rgba8 twice", 2 * rgba8_mip_bytes) } else { (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) };
 	TextureEntry {
 		id,
 		references,
@@ -1290,6 +1326,36 @@ mod tests {
 		}
 		assert_eq!(entry("smooth.png").desktop_bc_format, "bc1");
 		assert_eq!(entry("smooth.png").desktop_bc_mip_bytes, 2_744);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// An image a GUI shows takes its uncompressed mips twice, apart from the same image on a part; one that is not shown none.
+	#[test]
+	fn gui_images_are_priced_as_roblox_keeps_them() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-gui-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |name: &str| {
+			let path = dir.join(name);
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		};
+		let (shown, hidden) = (uri("shown.png"), uri("hidden.png"));
+		let mut model = ModelBuilder::new("Images");
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(shown.as_str())));
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));
+		let size = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(0.0, 60), rbx_dom_weak::types::UDim::new(0.0, 60));
+		for (image, visible) in [(&shown, true), (&shown, true), (&hidden, false)] {
+			model.child(gui, InstanceBuilder::new("ImageLabel").with_property("Size", size).with_property("Visible", visible).with_property("Image", ContentId::from(image.as_str())));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let mut taken: Vec<(bool, u64, u64)> = report.textures.top.iter().map(|entry| (entry.id.ends_with("(GUI)"), entry.references, entry.desktop_bc_mip_bytes)).collect();
+		taken.sort();
+		assert_eq!(taken, [(false, 1, 2_744), (true, 2, 2 * 21_844)]);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
