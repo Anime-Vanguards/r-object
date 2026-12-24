@@ -1,0 +1,312 @@
+//! A model, its assets and the camera around it, apart from the page's canvas ([`crate::viewer`]), so that it can be tested on
+//! any machine with a GPU.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use r_object::r_object_assets::{AssetConfig, Assets, Download, unpacked_within};
+use r_object::render::gpu::Gpu;
+use r_object::render::{Background, ClipKept, Prefetched, RenderStats, Renderer, ViewImage, ViewRequest, texture_pack, texture_packs, view_downloads};
+use r_object::scene::{Scene, extract, load};
+
+use crate::orbit::Orbit;
+use crate::weigh::{self, MOST_ASSET, MOST_ASSETS, MOST_MODEL};
+
+pub struct Model {
+	gpu: Arc<Gpu>,
+	assets: Assets,
+	pub renderer: Renderer,
+	/// What the renderer keeps of a frame for the next
+	kept: ClipKept,
+	scene: Option<Scene>,
+	/// What this model asked for already, so that an asset nobody has is not asked for for ever
+	asked: HashSet<String>,
+	/// The bytes its assets take, decoded
+	brought: u64,
+	/// An asset came since the last frame
+	given: bool,
+	/// Its meshes and textures are on the GPU, or have failed
+	loaded: bool,
+	/// Those loaded so far, held until a frame draws them
+	ahead: Option<Prefetched>,
+	/// The bytes the GPU had yet to take when a turn found no room: the next is no use before it has done some
+	waits_at: Option<u64>,
+	pub orbit: Orbit,
+	pub quality: Option<u32>,
+}
+
+impl Model {
+	pub fn new(gpu: Arc<Gpu>, mut config: AssetConfig) -> Result<Self> {
+		config.offline = true;
+		let assets = Assets::new(config);
+		let renderer = Renderer::new(gpu.clone(), assets.clone())?;
+		Ok(Self {
+			gpu,
+			assets,
+			renderer,
+			kept: ClipKept::new(),
+			scene: None,
+			asked: HashSet::new(),
+			brought: 0,
+			given: false,
+			loaded: false,
+			ahead: None,
+			waits_at: None,
+			orbit: Orbit::default(),
+			quality: None,
+		})
+	}
+
+	/// Takes the model or place in `bytes` in place of the one before, of which nothing is kept: not its assets, nor which of
+	/// them were missing. One that cannot be read leaves the one before.
+	pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
+		let takes = weigh::decoded_bytes(bytes)?;
+		if takes > MOST_MODEL {
+			bail!("the model unpacks to {} MB, of {} at most", takes >> 20, MOST_MODEL >> 20);
+		}
+		let scene = extract::extract(&load::read_bytes(bytes)?);
+		self.kept = ClipKept::new();
+		(self.ahead, self.waits_at) = (None, None);
+		self.asked.clear();
+		self.assets.forget_provided();
+		self.renderer.forget_failures();
+		self.renderer.release_assets();
+		(self.brought, self.given, self.loaded, self.orbit) = (0, false, false, Orbit::default());
+		self.scene = Some(scene);
+		Ok(())
+	}
+
+	#[cfg(target_arch = "wasm32")]
+	pub fn scene(&self) -> Option<&Scene> {
+		self.scene.as_ref()
+	}
+
+	/// The assets the model draws with that were not asked for yet, by content URI. A texture pack names more once it is there.
+	pub fn wanted(&mut self) -> Vec<String> {
+		let Some(scene) = &self.scene else { return Vec::new() };
+		let mut uris: Vec<String> = view_downloads(scene).into_iter().map(|Download::Asset(uri)| uri).collect();
+		let mut packs: Vec<&str> = texture_packs(scene).into_iter().filter(|uri| self.assets.is_provided(uri)).collect();
+		packs.sort_unstable();
+		for uri in packs {
+			if let Ok(fetched) = self.assets.fetch(uri)
+				&& let Ok(pack) = texture_pack::parse(&fetched.bytes)
+			{
+				uris.extend(pack.maps().map(str::to_string));
+			}
+		}
+		uris.retain(|uri| !self.assets.is_provided(uri) && self.asked.insert(uri.clone()));
+		uris
+	}
+
+	/// Takes the content of an asset this model asked for, within what one asset and all of a model's may take decoded.
+	pub fn provide(&mut self, uri: &str, bytes: Vec<u8>) -> Result<()> {
+		if !self.asked.contains(uri) {
+			bail!("{uri}: not an asset this model asked for");
+		}
+		let bytes = unpacked_within(bytes, uri, MOST_ASSET as usize)?;
+		let takes = weigh::decoded_bytes(&bytes).with_context(|| uri.to_string())?;
+		if takes > MOST_ASSET {
+			bail!("{uri}: {} MB decoded, of {} at most", takes >> 20, MOST_ASSET >> 20);
+		}
+		if self.brought + takes > MOST_ASSETS {
+			bail!("{uri}: past the {} MB all of a model's assets may take", MOST_ASSETS >> 20);
+		}
+		self.assets.provide(uri, bytes)?;
+		self.brought += takes;
+		self.given = true;
+		Ok(())
+	}
+
+	/// Draws the model as it stands. `None` while its meshes and textures are still on their way to the GPU: they go in turns, a
+	/// turn a call, as a browser says what the GPU has done only between a page's tasks.
+	pub fn frame(&mut self, (width, height): (u32, u32), texture: bool) -> Result<Option<(ViewImage, RenderStats)>> {
+		let scene = self.scene.as_ref().context("no model is loaded")?;
+		if self.waits_at.is_some_and(|left| self.gpu.outstanding_uploads() >= left) {
+			return Ok(None);
+		}
+		self.waits_at = None;
+		if std::mem::take(&mut self.given) {
+			// (what was drawn without it is made again)
+			self.renderer.forget_failures();
+			(self.kept, self.loaded) = (ClipKept::new(), false);
+		}
+		if !self.loaded {
+			let ahead = self.renderer.prefetch(scene);
+			self.loaded = ahead.whole;
+			self.ahead = Some(ahead);
+			if !self.loaded {
+				self.waits_at = Some(self.gpu.outstanding_uploads());
+				return Ok(None);
+			}
+		}
+		if !self.orbit.is_framed() {
+			self.orbit.frame(self.renderer.framing_bounds(scene), width, height);
+		}
+		let view = ViewRequest { width, height, camera: self.orbit.camera(), background: Background::Sky, texture, quality: self.quality, ..Default::default() };
+		let (mut images, stats) = self.renderer.render_kept(scene, &[view], &self.kept)?;
+		let image = images.pop().context("the renderer gave no image")?;
+		if self.gpu.take_held_back() {
+			// something a frame alone loads found no room: the next turn has it
+			if let Some(texture) = image.texture {
+				self.renderer.give_back(texture);
+			}
+			self.kept = ClipKept::new();
+			self.renderer.release_idle();
+			self.loaded = false;
+			self.waits_at = Some(self.gpu.outstanding_uploads());
+			return Ok(None);
+		}
+		self.ahead = None;
+		Ok(Some((image, stats)))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A model on a device and in a folder of its own, with no Roblox install.
+	fn model(name: &str) -> Model {
+		let state = std::env::temp_dir().join(format!("r-object-web-{name}-{}", std::process::id()));
+		let no_install = state.join("no-install");
+		std::fs::create_dir_all(&no_install).unwrap();
+		let config = AssetConfig { studio_content: Some(no_install), ..AssetConfig::new(&state) };
+		Model::new(Arc::new(Gpu::new().expect("a GPU (or the software adapter)")), config).unwrap()
+	}
+
+	fn item(class: &str, properties: &str, children: &str) -> String {
+		format!("<Item class=\"{class}\"><Properties>{properties}</Properties>{children}</Item>")
+	}
+
+	fn content(name: &str, id: u64) -> String {
+		format!("<Content name=\"{name}\"><url>rbxassetid://{id}</url></Content>")
+	}
+
+	fn file(items: &str) -> Vec<u8> {
+		format!("<roblox version=\"4\">{items}</roblox>").into_bytes()
+	}
+
+	/// A block with the image `id` on every side.
+	fn block(id: u64) -> Vec<u8> {
+		let decals: String = (0..6).map(|face| item("Decal", &format!("{}<token name=\"Face\">{face}</token>", content("Texture", id)), "")).collect();
+		file(&item("Part", "<Vector3 name=\"size\"><X>4</X><Y>4</Y><Z>4</Z></Vector3>", &decals))
+	}
+
+	fn png(side: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+		r_object::output::encode_png(side, side, &[r, g, b, 255].repeat((side * side) as usize), true).unwrap()
+	}
+
+	fn ids(uris: &[String]) -> Vec<u64> {
+		let mut ids: Vec<u64> = uris.iter().map(|uri| uri.strip_prefix("rbxassetid://").unwrap_or_else(|| panic!("{uri}")).parse().unwrap()).collect();
+		ids.sort_unstable();
+		ids
+	}
+
+	/// The share of a frame's pixels that are red, and what it missed.
+	fn drawn(model: &mut Model) -> (f32, Vec<String>) {
+		let (image, stats) = model.frame((160, 120), false).unwrap().expect("a frame at once");
+		let red = image.rgba.chunks_exact(4).filter(|pixel| pixel[0] > 90 && pixel[1] < pixel[0] / 3 && pixel[2] < pixel[0] / 3).count();
+		(red as f32 / (160.0 * 120.0), stats.missing)
+	}
+
+	#[test]
+	fn a_model_opened_again_asks_again_for_what_it_missed_and_draws_it() {
+		let mut model = model("again");
+		model.load(&block(7)).unwrap();
+		assert_eq!(ids(&model.wanted()), [7]);
+		assert!(model.wanted().is_empty(), "asked for twice");
+		let (red, missing) = drawn(&mut model);
+		assert!(red == 0.0 && missing.iter().any(|reason| reason.contains("rbxassetid://7")), "{red} {missing:?}");
+		// the file is there now
+		model.load(&block(7)).unwrap();
+		assert_eq!(ids(&model.wanted()), [7]);
+		model.provide("rbxassetid://7", png(8, [255, 0, 0])).unwrap();
+		let (red, missing) = drawn(&mut model);
+		assert!(red > 0.05, "{red} of the frame is red");
+		assert!(!missing.iter().any(|reason| reason.contains("rbxassetid://7")), "{missing:?}");
+	}
+
+	#[test]
+	fn an_asset_that_comes_after_a_frame_is_drawn_by_the_next() {
+		let mut model = model("late");
+		model.load(&block(7)).unwrap();
+		model.wanted();
+		assert_eq!(drawn(&mut model).0, 0.0);
+		model.provide("rbxassetid://7", png(8, [255, 0, 0])).unwrap();
+		assert!(drawn(&mut model).0 > 0.05);
+	}
+
+	#[test]
+	fn nothing_of_a_model_is_kept_past_the_next() {
+		let mut model = model("bounded");
+		let mut held = Vec::new();
+		for id in 1..=6 {
+			model.load(&block(id)).unwrap();
+			assert_eq!(model.assets.provided_bytes(), 0, "files of the model before {id}");
+			assert_eq!(model.renderer.release_assets(), 0, "textures of the model before {id}");
+			assert_eq!(ids(&model.wanted()), [id]);
+			// (noise, which no file packs)
+			let texels: Vec<u8> = (0..256 * 256 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761).wrapping_add(id as u32) >> 24) as u8).collect();
+			model.provide(&format!("rbxassetid://{id}"), r_object::output::encode_png(256, 256, &texels, true).unwrap()).unwrap();
+			drawn(&mut model);
+			held.push((model.assets.provided_bytes(), model.asked.len(), model.brought));
+		}
+		assert!(held[0].0 > 0 && held.iter().all(|now| now.1 == 1 && now.2 == held[0].2 && now.0 < held[0].0 * 2), "{held:?}");
+	}
+
+	#[test]
+	fn an_asset_of_another_model_is_not_taken() {
+		let mut model = model("other");
+		model.load(&block(7)).unwrap();
+		model.wanted();
+		model.load(&block(8)).unwrap();
+		model.wanted();
+		assert!(model.provide("rbxassetid://7", png(8, [255, 0, 0])).is_err());
+		model.provide("rbxassetid://8", png(8, [255, 0, 0])).unwrap();
+	}
+
+	#[test]
+	fn the_skys_images_are_asked_for_and_only_a_texture_pack_names_more() {
+		let mut model = model("wanted");
+		let faces = ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId"];
+		let sky: String = faces.iter().zip(11..).map(|(name, id)| content(name, id)).collect();
+		let appearance = item("SurfaceAppearance", &content("TexturePack", 32), "");
+		let mesh = item("MeshPart", &(content("MeshId", 31) + &content("TextureID", 33)), &appearance);
+		model.load(&file(&(item("Lighting", "", &item("Sky", &sky, "")) + &mesh))).unwrap();
+		let asked = ids(&model.wanted());
+		assert!([11, 12, 13, 14, 15, 16, 17, 18, 31, 32].iter().all(|id| asked.contains(id)), "{asked:?}");
+		// every file reads as a pack that names an asset of its own, the mesh's and a sky image's too
+		for id in &asked {
+			let pack = format!("version 2.00\n<texturepack_version>2</texturepack_version><color>{}</color>", 1000 + id);
+			model.provide(&format!("rbxassetid://{id}"), pack.into_bytes()).unwrap();
+		}
+		assert_eq!(ids(&model.wanted()), [1032]);
+		assert!(model.wanted().is_empty());
+	}
+
+	#[test]
+	fn an_asset_past_what_one_or_a_model_may_take_is_refused() {
+		let mut model = model("most");
+		let blocks: String = (1..=20).map(|id| String::from_utf8(block(id)).unwrap().replace("<roblox version=\"4\">", "").replace("</roblox>", "")).collect();
+		model.load(&file(&blocks)).unwrap();
+		assert_eq!(model.wanted().len(), 20);
+		// a header alone, for 16384 x 16384 texels
+		let mut vast = png(8, [255, 0, 0]);
+		vast[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
+		let checksum = crc32(&vast[12..29]);
+		vast[29..33].copy_from_slice(&checksum.to_be_bytes());
+		let error = model.provide("rbxassetid://1", vast).unwrap_err().to_string();
+		assert!(error.contains("MB decoded"), "{error}");
+		assert_eq!((model.brought, model.assets.provided_bytes()), (0, 0));
+		// 4096 x 4096 is taken, until a model has 1 GB of them
+		let large = png(4096, [255, 0, 0]);
+		let taken = (1..=20).filter(|id| model.provide(&format!("rbxassetid://{id}"), large.clone()).is_ok()).count();
+		assert_eq!(taken, 12);
+		assert!(model.brought <= MOST_ASSETS);
+	}
+
+	fn crc32(bytes: &[u8]) -> u32 {
+		!bytes.iter().fold(!0u32, |crc, &byte| (0..8).fold(crc ^ u32::from(byte), |crc, _| if crc & 1 == 1 { crc >> 1 ^ 0xedb8_8320 } else { crc >> 1 }))
+	}
+}

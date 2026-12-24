@@ -1,17 +1,16 @@
 //! The calls a page makes ([`Viewer`]).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use r_object::r_object_assets::{AssetConfig, Assets, ContentId};
+use r_object::r_object_assets::{AssetConfig, ContentId};
 use r_object::render::gpu::{Gpu, GpuAdapter};
-use r_object::render::{Background, ClipKept, RenderStats, Renderer, ViewRequest};
-use r_object::scene::{Scene, extract, load};
+use r_object::render::{RenderStats, Renderer, ViewRequest};
+use r_object::scene::Scene;
 use wasm_bindgen::prelude::*;
 
 use crate::blit::Blit;
-use crate::orbit::Orbit;
+use crate::model::Model;
 
 /// The texture side a browser has to offer; no view is asked for past it
 const MAX_SIDE: u32 = 8192;
@@ -39,23 +38,16 @@ fn thrown(error: anyhow::Error) -> JsValue {
 #[wasm_bindgen]
 pub struct Viewer {
 	gpu: Arc<Gpu>,
-	assets: Assets,
-	renderer: Renderer,
-	/// What the renderer keeps of a frame for the next
-	kept: ClipKept,
+	model: Model,
 	surface: wgpu::Surface<'static>,
 	surface_format: wgpu::TextureFormat,
 	size: (u32, u32),
 	blit: Blit,
 	/// The frame on the canvas, given back to the renderer once the next is drawn
 	shown: Option<wgpu::Texture>,
-	scene: Option<Scene>,
-	/// What the page was asked for already, so that an asset it cannot get is not asked for for ever
-	asked: HashSet<String>,
-	orbit: Orbit,
-	quality: Option<u32>,
 	stats: RenderStats,
-	/// The pipelines the browser compiles ahead of the frames that draw with them
+	/// The pipelines every model needs, compiled ahead of the frames that draw with them, and those with the ones this model adds
+	common: js_sys::Promise,
 	ready: js_sys::Promise,
 }
 
@@ -67,38 +59,26 @@ impl Viewer {
 	}
 
 	/// Shows the model or place in `bytes` (`.rbxm`, `.rbxmx`, `.rbxl`, `.rbxlx`), framed whole. Its assets are asked for next
-	/// ([`Viewer::wanted`]).
+	/// ([`Viewer::wanted`]); the model before and its assets are let go of.
 	pub fn load(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
-		let document = load::read_bytes(bytes).map_err(thrown)?;
-		let scene = extract::extract(&document);
-		let more = compiled_ahead(&self.renderer, Some(&scene), self.quality);
-		self.ready = js_sys::Promise::all(&js_sys::Array::of2(&self.ready, &more));
-		self.scene = Some(scene);
-		self.kept = ClipKept::new();
-		self.orbit = Orbit::default();
+		let quality = self.model.quality;
+		self.model.load(bytes).map_err(thrown)?;
+		let more = compiled_ahead(&self.model.renderer, self.model.scene(), quality);
+		self.ready = js_sys::Promise::all(&js_sys::Array::of2(&self.common, &more));
 		Ok(())
 	}
 
 	/// The assets the model draws with that the page has not been asked for yet, by content URI. The page fetches what it can,
 	/// gives each ([`Viewer::provide`]) and asks again: a texture pack names more. Empty once there is nothing more to ask for.
+	/// A model loaded again asks for everything again.
 	pub fn wanted(&mut self) -> Vec<String> {
-		let Some(scene) = &self.scene else { return Vec::new() };
-		let mut uris: Vec<String> = r_object::render::downloads(scene).into_iter().map(|r_object::r_object_assets::Download::Asset(uri)| uri).collect();
-		for uri in uris.clone() {
-			if self.assets.is_provided(&uri)
-				&& let Ok(fetched) = self.assets.fetch(&uri)
-				&& let Ok(pack) = r_object::render::texture_pack::parse(&fetched.bytes)
-			{
-				uris.extend(pack.maps().map(str::to_string));
-			}
-		}
-		uris.retain(|uri| !self.assets.is_provided(uri) && self.asked.insert(uri.clone()));
-		uris
+		self.model.wanted()
 	}
 
-	/// Gives the viewer the content of an asset it asked for.
-	pub fn provide(&self, uri: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
-		self.assets.provide(uri, bytes).map_err(|error| thrown(error.into()))
+	/// Gives the viewer the content of an asset the model asked for. Throws for one it did not ask for, and for one that takes
+	/// too much memory once it is decoded (docs/web.md).
+	pub fn provide(&mut self, uri: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
+		self.model.provide(uri, bytes).map_err(thrown)
 	}
 
 	/// The size to draw at, in the canvas's own pixels.
@@ -113,22 +93,22 @@ impl Viewer {
 
 	/// The Roblox graphics quality level to draw at (1-21), or none for everything at full detail.
 	pub fn set_quality(&mut self, level: Option<u32>) {
-		self.quality = level.map(|level| level.clamp(1, 21));
+		self.model.quality = level.map(|level| level.clamp(1, 21));
 	}
 
 	/// Turns the camera around the model, in degrees.
 	pub fn turn(&mut self, yaw: f32, pitch: f32) {
-		self.orbit.turn(yaw, pitch);
+		self.model.orbit.turn(yaw, pitch);
 	}
 
 	/// Moves the camera towards the model (`factor` below 1) or away from it.
 	pub fn zoom(&mut self, factor: f32) {
-		self.orbit.zoom(factor);
+		self.model.orbit.zoom(factor);
 	}
 
 	/// Moves what the camera looks at, by shares of the view's height.
 	pub fn pan(&mut self, right: f32, up: f32) {
-		self.orbit.pan(right, up);
+		self.model.orbit.pan(right, up);
 	}
 
 	/// Settles once the browser has compiled what the model draws with, which it starts as the viewer is made and goes on with
@@ -138,8 +118,9 @@ impl Viewer {
 		self.ready.clone()
 	}
 
-	/// Draws the model as it stands and shows it.
-	pub fn draw(&mut self) -> Result<(), JsValue> {
+	/// Draws the model as it stands and shows it. False while its meshes and textures are still on their way to the GPU, in
+	/// turns of a call each: call it again on the page's next frame.
+	pub fn draw(&mut self) -> Result<bool, JsValue> {
 		self.draw_frame().map_err(thrown)
 	}
 
@@ -177,29 +158,10 @@ impl Viewer {
 		let surface_format = surface.get_capabilities(&adapter).formats.first().context("the canvas takes no format")?.remove_srgb_suffix();
 		let gpu = Arc::new(Gpu::on_adapter_async(&GpuAdapter { instance, adapter }).await?);
 		gpu.device.on_uncaptured_error(Arc::new(|error| web_sys::console::error_1(&format!("r-object: WebGPU: {error}").into())));
-		let mut config = AssetConfig::new("/r-object");
-		config.offline = true;
-		let assets = Assets::new(config);
-		let renderer = Renderer::new(gpu.clone(), assets.clone())?;
+		let model = Model::new(gpu.clone(), AssetConfig::new("/r-object"))?;
 		let blit = Blit::new(&gpu.device, surface_format);
-		let ready = compiled_ahead(&renderer, None, None);
-		let viewer = Viewer {
-			gpu,
-			assets,
-			renderer,
-			kept: ClipKept::new(),
-			surface,
-			surface_format,
-			size,
-			blit,
-			shown: None,
-			scene: None,
-			asked: HashSet::new(),
-			orbit: Orbit::default(),
-			quality: None,
-			stats: RenderStats::default(),
-			ready,
-		};
+		let common = compiled_ahead(&model.renderer, None, None);
+		let viewer = Viewer { gpu, model, surface, surface_format, size, blit, shown: None, stats: RenderStats::default(), ready: common.clone(), common };
 		viewer.configure();
 		Ok(viewer)
 	}
@@ -220,24 +182,18 @@ impl Viewer {
 		);
 	}
 
-	fn draw_frame(&mut self) -> Result<()> {
-		let scene = self.scene.as_ref().context("no model is loaded")?;
-		let (width, height) = self.size;
-		if !self.orbit.is_framed() {
-			self.orbit.frame(self.renderer.framing_bounds(scene), width, height);
-		}
-		let view = ViewRequest { width, height, camera: self.orbit.camera(), background: Background::Sky, texture: true, quality: self.quality, ..Default::default() };
-		let (mut images, stats) = self.renderer.render_kept(scene, &[view], &self.kept)?;
-		let drawn = images.pop().and_then(|image| image.texture).context("the renderer gave no texture")?;
+	fn draw_frame(&mut self) -> Result<bool> {
+		let Some((image, stats)) = self.model.frame(self.size, true)? else { return Ok(false) };
+		let drawn = image.texture.context("the renderer gave no texture")?;
 		let target = self.surface.get_current_texture().context("the canvas has no frame to draw on")?;
 		let commands = self.blit.encode(&self.gpu.device, &drawn, &target.texture);
 		self.gpu.submit([commands]);
 		target.present();
 		if let Some(old) = self.shown.replace(drawn) {
-			self.renderer.give_back(old);
+			self.model.renderer.give_back(old);
 		}
 		self.stats = stats;
-		Ok(())
+		Ok(true)
 	}
 }
 
