@@ -89,20 +89,20 @@ fn mat_sample_organic(inst: u32, uv: vec2<f32>) -> f32 {
 	return textureSampleLevel(organic_noise, sampler_repeat, uv, 0.0).r;
 }
 
-fn mat_sample_surface_albedo(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+fn mat_sample_surface_albedo(inst: u32, uv: vec2<f32>, bias: f32) -> f32 {
 	let mat = bindless_materials[instance_materials[inst]];
 	if (mat.tex1.y != 0u) {
-		return textureSampleGrad(surface_albedo, sampler_clamped, uv, dx, dy).r;
+		return textureSampleBias(surface_albedo, sampler_clamped, uv, bias).r;
 	}
-	return textureSampleGrad(surface_albedo, sampler_repeat, uv, dx, dy).r;
+	return textureSampleBias(surface_albedo, sampler_repeat, uv, bias).r;
 }
 
-fn mat_sample_surface_normal(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+fn mat_sample_surface_normal(inst: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
 	let mat = bindless_materials[instance_materials[inst]];
 	if (mat.tex1.y != 0u) {
-		return textureSampleGrad(surface_normal, sampler_clamped, uv, dx, dy);
+		return textureSampleBias(surface_normal, sampler_clamped, uv, bias);
 	}
-	return textureSampleGrad(surface_normal, sampler_repeat, uv, dx, dy);
+	return textureSampleBias(surface_normal, sampler_repeat, uv, bias);
 }
 
 fn mat_sample_detail_iso(inst: u32, uv: vec2<f32>, layer: i32, level: f32) -> vec2<f32> {

@@ -421,7 +421,7 @@ const MATERIAL_FACE_V = array<vec3<f32>, 9>(
 // Front, the corner wedge's slopes Back and Left (surfaces-shapes)
 const SURFACE_FACE = array<u32, 9>(0u, 1u, 2u, 3u, 4u, 5u, 5u, 2u, 3u);
 // the surface atlas: 16 tiles of 2 x 2 studs stacked vertically, four copies of each group (Studs,
-// Glue / Weld, Inlet, Universal); reading the second copy keeps filtering inside identical tiles
+// Glue / Weld, Inlet, Universal), read from the first to the last and from the first again
 const SURFACE_ATLAS_TILES: f32 = 16.0;
 
 // per Enum.NormalId: face normal, decal +u (right) and +v (down) in the part's space: render::geometry::FACE_BASIS

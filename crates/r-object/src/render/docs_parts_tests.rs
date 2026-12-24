@@ -728,6 +728,31 @@ fn a_weld_surface_has_an_x_pattern() {
 	crossed(2);
 }
 
+/// A studs floor seen at a slant, as a client draws it: the studs' coordinate jumps back every 8 studs, and where a jump falls between
+/// the two rows of one of the graphics card's 2 x 2 blocks of pixels, both rows show no studs (0.1 to 0.3 levels of spread along the row,
+/// 1.3 to 7 on the rows round them). The camera and the floor are the recording's; the rows are those its picture shows smooth.
+/// Source: studio-automation board/sim-53d9d2c surfaces (studs-baseplate)
+#[test]
+fn a_studs_floor_is_smooth_where_its_coordinate_jumps() {
+	const WIDTH: usize = 640;
+	let studio = Studio::without_an_install("surface-studs-floor");
+	let mut model = one(|part| (part.material, part.size, part.cframe) = (256, Vec3::new(512.0, 20.0, 512.0), Affine3A::from_translation(Vec3::new(0.0, -10.0, 0.0))));
+	let part = body(&model);
+	model.set(part, "TopSurface", Enum::from_u32(3));
+	let request = ViewRequest { width: WIDTH as u32, height: 360, camera: CameraSpec::LookAt { eye: [0.0, 8.0, 20.0], target: [0.0, 0.0, -20.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let picture = shoot(&studio, &lit(model, daylight), &request).0;
+	// how far the row's pixels are from their mean
+	let spread = |row: usize| {
+		let values: Vec<f32> = (120..520).map(|column| picture[(row * WIDTH + column) * 4 + 1] as f32).collect();
+		let mean = values.iter().sum::<f32>() / values.len() as f32;
+		(values.iter().map(|value| (value - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt()
+	};
+	for row in [154, 174, 186, 204] {
+		let (jump, before, after) = (spread(row).max(spread(row + 1)), spread(row - 2).max(spread(row - 1)), spread(row + 2).max(spread(row + 3)));
+		assert!(jump < 0.4 * before.min(after), "rows {row} and {}: spread {jump}, {before} above them and {after} below", row + 1);
+	}
+}
+
 /// https://devforum.roblox.com/t/changes-to-part-surfaces/334420: "Stud, Inlet, Universal, Weld, and Glue Surface textures will only appear on
 /// Plastic material parts".
 #[test]

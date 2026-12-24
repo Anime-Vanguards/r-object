@@ -7,8 +7,8 @@ use r_object_image::{Image, generate_mips};
 
 /// Texels a stud
 const STUD: usize = 32;
-/// Tiles of 2 x 2 studs under one another, four to a group (Studs, Glue / Weld, Inlet, Universal) so that a group's mips take
-/// nothing from its neighbours
+/// Tiles of 2 x 2 studs under one another, four to a group (Studs, Glue / Weld, Inlet, Universal), as mesh.wgsl reads them: a
+/// group's mips take from its neighbours at its two ends alone
 const TILES: usize = 16;
 /// How far a stud's or a hole's side is from its cell's edge, in texels
 const MARGIN: usize = 7;

@@ -1112,18 +1112,16 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		surface_studs.y = input.uv.y * ORGANIC_SLOPE_SCALE * dot(abs(v_edge), vec3<f32>(1.0));
 	}
 	let surface_tiles = surface_studs * 0.5;
-	let surface_uv = vec2<f32>(fract(surface_tiles.x), (f32(max(surface_group, 1u) - 1u) * 4.0 + 1.0 + fract(surface_tiles.y)) / SURFACE_ATLAS_TILES);
-	let surface_scale = vec2<f32>(1.0, 1.0 / SURFACE_ATLAS_TILES);
-	var surface_dx = dpdx(surface_tiles) * surface_scale;
-	var surface_dy = dpdy(surface_tiles) * surface_scale;
+	// Down the face the coordinate runs through the group's four copies and jumps back every 8 studs, and the card takes the footprint
+	// across the jump too, as a client's does: the two rows of pixels round it show no studs (studio-automation sim-53d9d2c,
+	// surfaces/studs-baseplate: at z -8, -16, -24, -48 and -56, wherever the jump falls inside the card's blocks of 2 x 2 pixels), and far
+	// off, where a pixel is taller than the jump is apart, the studs stay faintly in sight (surfaces/studs-plate-at-150)
+	let surface_uv = vec2<f32>(surface_tiles.x, (f32(max(surface_group, 1u) - 1u) + fract(surface_tiles.y * 0.25)) * 4.0 / SURFACE_ATLAS_TILES);
 	var surface_albedo_texel = 1.0;
 	var surface_normal_texel = vec4<f32>(0.5);
 	if (surface_group != 0u) {
-		let scale = footprint_scale(vec2<f32>(textureDimensions(surface_albedo)), surface_dx, surface_dy);
-		surface_dx *= scale;
-		surface_dy *= scale;
-		surface_albedo_texel = mat_sample_surface_albedo(input.instance, surface_uv, surface_dx, surface_dy);
-		surface_normal_texel = mat_sample_surface_normal(input.instance, surface_uv, surface_dx, surface_dy);
+		surface_albedo_texel = mat_sample_surface_albedo(input.instance, surface_uv, LEVEL_BIAS);
+		surface_normal_texel = mat_sample_surface_normal(input.instance, surface_uv, LEVEL_BIAS);
 	}
 	var metalness_texel = 0.0;
 	if ((flags & TEX_METALNESS) != 0u) {
