@@ -743,12 +743,12 @@ struct SkyUniform {
 	stars: [f32; 4],
 }
 
-/// The stars for the sky pass (shaders/sky.wgsl `stars`): x how many (StarCount up to
-/// [`environment::STARS_MAX`], 0 without), y their light as a share of midnight's
+/// The stars for the sky pass (shaders/sky.wgsl `under_stars`): x how many (StarCount up to
+/// [`environment::STARS_MAX`], 0 without), y the scale of their opacity
 /// ([`environment::star_light`]), z the side of a star in the target's pixels (the supersampling
-/// factor: Studio draws each star one pixel across, whatever the field of view), w 1 for twilight's stars. A Sky
-/// draws them only with CelestialBodiesShown, and the default sky without a Sky draws 3,000 (sim
-/// client: the same count as a Sky at StarCount 3,000); a ViewportFrame's sky draws none (not measured).
+/// factor: Studio draws each star one pixel across, whatever the field of view), w which stars
+/// ([`environment::Stars`]). A Sky draws them only with CelestialBodiesShown, and the default sky without a Sky draws
+/// 3,000 (sim client: the same count as a Sky at StarCount 3,000); a ViewportFrame's sky draws none (not measured).
 #[doc(hidden)]
 pub fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f32; 4] {
 	let sky = match &environment.sky {
@@ -758,11 +758,15 @@ pub fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -
 	if !sky.celestial_bodies_shown || environment.viewport.is_some() || sky.star_count <= 0 {
 		return [0.0; 4];
 	}
-	let (light, twilight) = environment::star_light(environment.clock_time, environment.geographic_latitude, environment.environment_diffuse_scale);
-	if light <= 0.0 {
+	let Some((scale, stars)) = environment::star_light(environment.clock_time, environment.geographic_latitude, environment.environment_diffuse_scale) else {
 		return [0.0; 4];
-	}
-	[sky.star_count.min(environment::STARS_MAX) as f32, light, supersample as f32, if twilight { 1.0 } else { 0.0 }]
+	};
+	let which = match stars {
+		environment::Stars::Night => 0.0,
+		environment::Stars::Twilight => 1.0,
+		environment::Stars::Day => 2.0,
+	};
+	[sky.star_count.min(environment::STARS_MAX) as f32, scale, supersample as f32, which]
 }
 
 /// The sun's and the moon's discs (sky-sun, sky-elements): their texture, a square of

@@ -50,8 +50,8 @@ struct SkyParams {
 	cloud_sky: vec4<f32>,
 	// x blur from 0 at one ray per pixel to 1 at one per four pixels, z and w what an Atmosphere leaves: exp(-z sin(e)^-w)
 	cloud_spare: vec4<f32>,
-	// the stars (render::star_uniform): x how many, y their light as a share of midnight's, z a star's
-	// side in the target's pixels, w 1 for twilight's stars
+	// the stars (render::star_uniform): x how many, y the scale of their opacity, z a star's
+	// side in the target's pixels, w 0 by night, 1 by twilight and 2 by day
 	stars: vec4<f32>,
 }
 @group(0) @binding(3) var<uniform> sky: SkyParams;
@@ -133,36 +133,32 @@ fn body(texture: texture_2d<f32>, image: u32, centre: vec4<f32>, direction: vec3
 	return texel.rgb * texel.a;
 }
 
-// The stars (notes/render.md "Sky elements"): StarCount stars (up to 5,000) strewn over the whole sky, 0.635 of them above the
-// horizon and the rest below (fitted with STAR_DENSITY), each a square one pixel across at any field of view, its
-// strength spread over the pixels it covers. Every StarCount change strews them anew in Roblox, so only their statistics
-// can match: they are strewn here once and for all, a star in some of the cells of a 64 x 64 grid on
-// each face of a cube, each cell's chance its solid angle times the density.
+// The stars: StarCount of them (up to 5,000), each a square one pixel across at any field of view, its strength spread over the
+// pixels it covers. Every StarCount change strews them anew in Roblox, so only their statistics can match: they are strewn here
+// once and for all, a star in some of the cells of a 64 x 64 grid on each face of a cube, each cell's chance its solid angle
+// times the density. Four in five are steady and lie all over the sphere, one in five flickers and lies above the horizon.
+// Roblox's number in a view strays by its square root. This one field shouldn't stray too, so it is strewn evenly: the 64
+// cells of a block of 8 x 8 take the 64 even steps from 0 to 1, in an order of the block's own, instead of 64 free chances.
 const STAR_CELLS: u32 = 64u;
-const STAR_ABOVE: f32 = 0.635;
-// How many stars are strewn for each of StarCount, and each one's strength: what it adds to the square root of the sky's light
-// (the tone curve's input, under the exposure) where it covers a pixel whole, at midnight. It lies anywhere between STAR_LEAST
-// of one of four ceilings and that ceiling, and which ceilings there are goes by the star's height: the lowest alone below the
-// horizon, and from 9, 17.5 and 37 degrees up (STAR_STEPS, sines) more and more the higher ones. Read off the scene board's night scenes as our own automation tool recorded them (studio-automation,
-// Studio 0.751.0.7511587, two sessions each): a star's pixels lie at whole quarters of its strength over the sky there (next to
-// the fullest one 1/3, 1/2 or all of it) and its colour the same at every height, neither of which holds in the light itself.
-// 3,640 stars on 12 views at midnight, what is too faint to find allowed for, and 3,730 on 11 others, each half fitted alone
-// within 0.03 of these; the flat pieces hold on the half left out better than any smooth curve with a smooth fade.
-const STAR_DENSITY: f32 = 0.885;
-const STAR_CEILINGS = vec4<f32>(0.442, 0.694, 1.0, 1.244);
-const STAR_LEAST: f32 = 0.23;
-const STAR_STEPS = vec4<f32>(0.0, 0.156, 0.301, 0.602);
-// (the shares of stars up to each ceiling but the last, by height)
-const STAR_CEILING_SHARES = array<vec3<f32>, 5>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.7, 1.0, 1.0), vec3<f32>(0.31, 1.0, 1.0), vec3<f32>(0.147, 0.356, 0.955), vec3<f32>(0.138, 0.337, 0.497));
-// Twilight's stars (render::environment::STAR_NIGHT): so many of the night's, under ceilings of their own, fitted alike on nine
-// recorded scenes with the sun from 7.1 degrees under the horizon to 1.4 over it and checked on seven others
-const STAR_TWILIGHT: f32 = 0.79;
-const STAR_TWILIGHT_CEILINGS = vec4<f32>(0.116, 0.215, 0.381, 0.612);
-const STAR_TWILIGHT_LEAST: f32 = 0.59;
-const STAR_TWILIGHT_SHARES = array<vec3<f32>, 5>(vec3<f32>(0.97, 0.98, 0.99), vec3<f32>(0.17, 0.17, 0.94), vec3<f32>(0.47, 0.59, 0.97), vec3<f32>(0.29, 0.57, 0.85), vec3<f32>(0.27, 0.47, 0.85));
-// Their colours in those square roots, as a share of the strength, four kinds: white, blue, purple and orange, and the shares of
-// stars up to each (0.40, 0.25, 0.20, 0.15, the same on both halves of the views)
-const STAR_COLOURS = array<vec3<f32>, 4>(vec3<f32>(1.0, 0.944, 0.9), vec3<f32>(0.702, 0.753, 0.93), vec3<f32>(0.753, 0.423, 0.93), vec3<f32>(1.0, 0.727, 0.582));
+const STAR_SEED: u32 = 0x5bd1e995u;
+const STAR_FLICKERS: f32 = 0.2;
+// A star covers the sky behind it: its colour, full white at this square root of the light (the sky's own white), by its opacity.
+const STAR_WHITE: f32 = 1.392;
+// Its opacity lies under a ceiling that goes by how far it is from the horizon, up or down (the sine of the angle): one up to
+// each of the three heights and one above the last. A steady star's is anywhere from STAR_LEAST of the ceiling to the ceiling,
+// STAR_BEND bending the even chance towards the faint ones.
+const STAR_HEIGHTS = vec3<f32>(0.15, 0.3, 0.6);
+const STAR_CEILINGS = vec4<f32>(0.35, 0.52, 0.758, 0.954);
+const STAR_LEAST: f32 = 0.14;
+const STAR_BEND: f32 = 1.28;
+// A flickering star's at one moment is STAR_FLICKER_LEAST and up to so much of the ceiling more, by night and by twilight, twice by
+// chance: how strong the star is and where in its flicker the moment falls
+const STAR_FLICKER_LEAST: f32 = 0.21;
+const STAR_FLICKER = vec2<f32>(0.84, 0.38);
+// What the steady stars keep of their opacity by night, by twilight and by day; the flickering ones are gone by day
+const STAR_KEEPS = vec3<f32>(1.0, 0.25, 0.4);
+// Their colours, as shares of the white: white, blue, purple and orange, and the shares of stars up to each
+const STAR_COLOURS = array<vec3<f32>, 4>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.7, 0.8, 1.0), vec3<f32>(0.75, 0.5, 1.0), vec3<f32>(1.0, 0.8, 0.7));
 const STAR_SHARES = array<f32, 3>(0.4, 0.65, 0.85);
 // A pixel takes a quarter of a star's strength for each of these four points (pixels, y down, from its
 // centre: the usual 4x multisampling pattern) the star's square covers, four quarters in all wherever
@@ -259,18 +255,31 @@ fn star_haze(direction: vec3<f32>) -> f32 {
 	return 0.0;
 }
 
-// What the stars add to the square root of the sky's radiance in the pixel at `ndc` looking along `direction` (`ddx`, `ddy` its change
-// to the next pixel): each star near enough to cover part of it, in the cells under the corners of
+// Which of the 64 even steps the cell of a face at `column` and `row` has: each cell of a block of 8 x 8 one of its own, in an
+// order shuffled by the block
+fn star_step(face: u32, column: u32, row: u32) -> u32 {
+	let order = star_hash(((face * 8u + row / 8u) * 8u + column / 8u) ^ STAR_SEED);
+	var at = ((row % 8u) * 8u + column % 8u) ^ (order & 63u);
+	at = (at * ((order >> 6u) | 1u)) & 63u;
+	at ^= at >> 3u;
+	at = (at * ((order >> 12u) | 1u)) & 63u;
+	at ^= at >> 2u;
+	return (at + (order >> 18u)) & 63u;
+}
+
+// The square root of the sky's radiance `under` the stars in the pixel at `ndc` looking along `direction` (`ddx`, `ddy` its change
+// to the next pixel), with each star near enough to cover part of it over it: those in the cells under the corners of
 // the square a star's side out from it
-fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
+fn under_stars(under: vec3<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
 	let count = sky.stars.x;
 	if (count < 0.5) {
-		return vec3<f32>(0.0);
+		return under;
 	}
+	let strength = sky.stars.y;
 	let side = sky.stars.z;
-	let twilight = sky.stars.w > 0.5;
+	let state = u32(sky.stars.w);
 	var seen = array<u32, 4>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
-	var added = vec3<f32>(0.0);
+	var shown = under;
 	let cells = f32(STAR_CELLS);
 	let cell_angle = 4.0 / (cells * cells);
 	for (var corner = 0u; corner < 4u; corner++) {
@@ -285,21 +294,23 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		if (repeated) {
 			continue;
 		}
-		let r0 = star_hash(cell ^ 0x5bd1e995u);
-		let r1 = star_hash(r0);
+		let r1 = star_hash(cell ^ STAR_SEED);
 		let r2 = star_hash(r1);
 		let r3 = star_hash(r2);
 		let r4 = star_hash(r3);
 		let face = cell / (STAR_CELLS * STAR_CELLS);
 		let column = cell % STAR_CELLS;
 		let row = (cell / STAR_CELLS) % STAR_CELLS;
+		let drawn = (f32(star_step(face, column, row)) + star_unit(r3)) / 64.0;
 		let s = (f32(column) + star_unit(r1)) / cells * 2.0 - 1.0;
 		let t = (f32(row) + star_unit(r2)) / cells * 2.0 - 1.0;
 		let star = normalize(star_direction(face, s, t));
-		// the cell's chance: its solid angle at the star times the stars a steradian there
+		// the cell's chances of a steady star and of a flickering one: its solid angle at the star times the stars a steradian there
 		let solid = cell_angle / pow(1.0 + s * s + t * t, 1.5);
-		let density = count * STAR_DENSITY * select(1.0, STAR_TWILIGHT, twilight) * select(1.0 - STAR_ABOVE, STAR_ABOVE, star.y > 0.0) / 6.2831853;
-		if (star_unit(r0) >= density * solid) {
+		let steady = count * (1.0 - STAR_FLICKERS) / 12.5663706 * solid;
+		let flickering = count * STAR_FLICKERS / 6.2831853 * solid;
+		let flickers = drawn >= steady;
+		if (flickers && (star.y <= 0.0 || state == 2u || drawn >= steady + flickering)) {
 			continue;
 		}
 		// where it lands, in pixels from this one's centre, against the square it covers
@@ -320,19 +331,13 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		if (cover <= 0.0) {
 			continue;
 		}
-		let quantile = star_unit(r3);
-		// the ceiling by the quantile, then how far up to it by what is left of the quantile
-		let band = u32(dot(step(STAR_STEPS, vec4<f32>(star.y)), vec4<f32>(1.0)));
-		let shares = vec4<f32>(select(STAR_CEILING_SHARES[band], STAR_TWILIGHT_SHARES[band], twilight), 1.0);
-		let index = u32(dot(step(shares.xyz, vec3<f32>(quantile)), vec3<f32>(1.0)));
-		var under = 0.0;
-		if (index > 0u) {
-			under = shares[index - 1u];
+		let ceiling = STAR_CEILINGS[u32(dot(step(STAR_HEIGHTS, vec3<f32>(abs(star.y))), vec3<f32>(1.0)))];
+		// (where it fell within the cell's chance is an even chance again, and as evenly spread)
+		let chance = select(drawn / steady, (drawn - steady) / flickering, flickers);
+		var opacity = ceiling * (STAR_LEAST + (1.0 - STAR_LEAST) * pow(chance, STAR_BEND)) * STAR_KEEPS[state];
+		if (flickers) {
+			opacity = STAR_FLICKER_LEAST + STAR_FLICKER[state] * ceiling * chance * star_unit(star_hash(r4));
 		}
-		let up = (quantile - under) / max(shares[index] - under, 1e-6);
-		let ceiling = select(STAR_CEILINGS, STAR_TWILIGHT_CEILINGS, twilight)[index];
-		let least = select(STAR_LEAST, STAR_TWILIGHT_LEAST, twilight);
-		let own = ceiling * (least + (1.0 - least) * up);
 		let kind = star_unit(r4);
 		var colour = STAR_COLOURS[3];
 		if (kind < STAR_SHARES[0]) {
@@ -342,9 +347,9 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		} else if (kind < STAR_SHARES[2]) {
 			colour = STAR_COLOURS[2];
 		}
-		added += colour * (own * cover * sqrt(star_haze(star)));
+		shown = mix(shown, colour * STAR_WHITE, min(opacity, 1.0) * cover * strength * sqrt(star_haze(star)));
 	}
-	return added * sqrt(sky.stars.y);
+	return shown;
 }
 
 // Roblox's skybox layout (render::environment::roblox_sky_direction): (u, v, image), images Bk, Dn,
@@ -504,9 +509,8 @@ fn fs_sky(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	} else {
 		color = textureSampleLevel(sky_cube, sky_sampler, direction, 0.0).rgb;
 	}
-	// the stars add to the √ radiance, under the exposure (at EV -1 to 1 their strength goes by its square root)
-	color = max(color, vec3<f32>(0.0));
-	let starred = sqrt(color) + stars(direction, ddx, ddy, input.ndc);
+	// the stars cover the √ radiance, under the exposure (at EV -1 to 1 their strength goes by its square root)
+	let starred = under_stars(sqrt(max(color, vec3<f32>(0.0))), direction, ddx, ddy, input.ndc);
 	color = starred * starred;
 	// the sun and the moon add to the √ radiance (sky-sun: over skyboxes of gray 0 to 255 the sun's
 	// centre is (√sky + 1.11)², its texture's value times the weight, at any exposure), the clouds over

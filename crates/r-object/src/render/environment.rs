@@ -836,31 +836,37 @@ fn tint_rows(clock: f32) -> (Vec3, Vec3) {
 /// sessions, 4,000 drew 936 and 983).
 pub const STARS_MAX: i32 = 5000;
 
-/// The hours between which a Sky draws no stars, at any latitude. In the scene board's scenes (a 0.751 client, two takes each)
-/// there are stars until 6.30 and from 17.66 o'clock and none at 6.50, 7 and 17.50; none at 8 o'clock at latitude -90 with the
-/// sun 11.5 degrees under the horizon, nor at 6.71 at -40.1; but some at 19.73 at -86.9 with the sun 8.8 degrees up. The middle
-/// of what those leave open.
-const STAR_DAY: (f32, f32) = (6.42, 17.58);
-/// The sun's height (the sine of its angle over the horizon) from which the stars there are then are twilight's, fewer and
-/// dimmer (shaders/sky.wgsl STAR_TWILIGHT), and not the night's. It goes by the sun and not by the clock: every such scene with
-/// the sun from 7.1 degrees under the horizon up has twilight's, at 5.5 to 6 and 18 to 18.5 o'clock at the default latitude and
-/// at 19.68 at -55.9, and every one with it 12.8 degrees under or lower the night's, as strong at any hour. Between the two it
-/// is the sun's height at 18.835 o'clock at the default latitude, not recorded again yet.
-const STAR_NIGHT: f32 = -0.206;
+/// Which stars the sun's height shows (shaders/sky.wgsl STAR_KEEPS): the night's in full, twilight's and the day's fainter
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stars {
+	Night,
+	Twilight,
+	Day,
+}
 
-/// What the stars keep at EnvironmentDiffuseScale 0, linear up to all of them at 1 (the upper quartile
+/// The sun's heights (the sine of its angle over the horizon) up to which the stars are the night's, twilight's and the day's; above
+/// the last there are none. They change at once at each, and by the sun alone, whatever the hour and the latitude: over a black
+/// skybox the night's last at -0.22 and twilight's from -0.1999, twilight's last at 0.09997 and the day's from 0.10003, the day's
+/// last at 0.26 and none from 0.30006 (studio-automation ro-sky-1224/takeG).
+const STAR_SUNS: [(f32, Stars); 3] = [(-0.2, Stars::Night), (0.1, Stars::Twilight), (0.3, Stars::Day)];
+
+/// The stars there are with the sun at this height ([`STAR_SUNS`]).
+pub fn stars_at(sun: f32) -> Option<Stars> {
+	STAR_SUNS.iter().find(|&&(until, _)| sun < until).map(|&(_, stars)| stars)
+}
+
+/// What the stars keep of their light at EnvironmentDiffuseScale 0, linear up to all of it at 1 (the upper quartile
 /// and decile of their light against the same at 1: midnight 0.875, 0.917, 0.942, 0.985 at 0, 0.25,
 /// 0.5, 0.75; 20 and 3 o'clock 0.91 and 0.90 at 0; 18.5 0.87).
 const STAR_DIFFUSE: f32 = 0.89;
 
-/// The stars at a ClockTime, GeographicLatitude and EnvironmentDiffuseScale: their light as a share of what it is at
-/// EnvironmentDiffuseScale 1 ([`STAR_DIFFUSE`]; 0: none are drawn), which the sky pass scales each star by (shaders/sky.wgsl
-/// `stars`, [`STAR_DAY`]), and whether they are twilight's ([`STAR_NIGHT`]). ExposureCompensation scales them as it does the sky.
-pub fn star_light(clock_time: f32, latitude: f32, diffuse_scale: f32) -> (f32, bool) {
-	if (STAR_DAY.0..STAR_DAY.1).contains(&clock_time.rem_euclid(24.0)) {
-		return (0.0, false);
-	}
-	(STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0), sun_direction(clock_time, latitude).y >= STAR_NIGHT)
+/// The stars at a ClockTime, GeographicLatitude and EnvironmentDiffuseScale: how much of their opacity at EnvironmentDiffuseScale 1
+/// they have, and which they are ([`stars_at`]). None where the sun is too high for any. The opacity lies over the sky in √light
+/// (shaders/sky.wgsl `under_stars`), so it goes by the root of what [`STAR_DIFFUSE`] leaves of their light.
+pub fn star_light(clock_time: f32, latitude: f32, diffuse_scale: f32) -> Option<(f32, Stars)> {
+	let stars = stars_at(sun_direction(clock_time, latitude).y)?;
+	let light = STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0);
+	Some((light.sqrt(), stars))
 }
 
 /// How much of the tint from below the horizon the sky has a third of the way up the cube's sides ([`tint_at`]).
