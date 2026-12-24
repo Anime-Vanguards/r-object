@@ -129,7 +129,7 @@ Roblox runs a software occlusion rasterizer on CPU worker threads. It rasterizes
 
 **Counts as an occluder:**
 - Opaque parts (`Transparency == 0`, any material, any thickness): Blocks, Wedges, Cylinders, and Balls.
-- Opaque `MeshPart`s with at most ~2,048 distinct vertex positions, provided they are large enough on screen for their vertex density (~0.67 positions per pixel of screen bounding box at 256 px width). Only camera-facing triangles are rasterized.
+- Opaque `MeshPart`s with at most ~2,048 distinct vertex positions, provided they are large enough on screen for their detail: their box must take about 4.1 cells of the 512 x 256 grid for each flat face (two triangles in one plane count as one), more for a mesh that fills little of its box. A wall of 100 flat faces hides from 410 cells: 6 % of the view's width by 6 % of its height. Only camera-facing triangles are rasterized.
 
 **Does NOT occlude:**
 - Unions, Trusses, `SpecialMesh`es, `Humanoid` models, skinned meshes, `SurfaceAppearance` with `AlphaMode = Transparency`, any part with `Transparency > 0`, any part containing the camera, and parts smaller than ~2 pixels on a 256-pixel-wide view.

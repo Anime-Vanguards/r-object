@@ -14,8 +14,89 @@ use crate::scene::{Geometry, Part};
 /// Meshes of up to this many distinct vertex positions (normals and UVs merged away: a cube's 8) can
 /// hide what is behind them, Roblox staff's "about 2000" (notes/occlusion.md "Occluders"; m18, b7:
 /// a large place's meshes of 370 to 2,044 positions hid, of 2,429, 2,489 and 2,982 never, whatever their
-/// triangles). Under it a mesh must also be large enough on screen ([`super::OCCLUDER_POSITIONS_PER_PIXEL`]).
+/// triangles). Under it a mesh must also be large enough on screen for its [`Detail`].
 pub const OCCLUDER_POSITIONS: u32 = 2048;
+
+/// Two triangles of a mesh lie in one plane when their normals are no more than this many degrees apart ([`Detail::faces`]).
+/// Of 0.02, 0.1, 0.3, 1 and more it left the least spread over 159 meshes (notes/occlusion.md "Occluders").
+const FLAT_DEGREES: f64 = 0.1;
+
+/// What decides from which size on screen a mesh hides what is behind it (notes/occlusion.md "Occluders").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detail {
+	/// Its triangles, two that share an edge in one plane and make a convex face counted once.
+	pub faces: u32,
+	/// How much of its box it fills along X, Y and Z: the area of the triangles facing one way, those in front of one another
+	/// added up, over the box's on that side, of the two ways the fuller, at most 1. A box fills all of it, a ball 0.79. A
+	/// MeshPart's Size changes none of them.
+	pub fill: [f32; 3],
+}
+
+impl Detail {
+	fn of(triangles: &[[Vec3; 3]], (low, high): (Vec3, Vec3)) -> Self {
+		let (mut one_way, mut other) = (glam::DVec3::ZERO, glam::DVec3::ZERO);
+		for [a, b, c] in triangles {
+			let area = (*b - *a).as_dvec3().cross((*c - *a).as_dvec3()) * 0.5;
+			one_way += area.max(glam::DVec3::ZERO);
+			other += (-area).max(glam::DVec3::ZERO);
+		}
+		let size = (high - low).as_dvec3();
+		let sides = [size.y * size.z, size.x * size.z, size.x * size.y];
+		let facing = one_way.max(other);
+		Self { faces: faces(triangles), fill: std::array::from_fn(|axis| if sides[axis] > 0.0 { (facing[axis] / sides[axis]).min(1.0) as f32 } else { 0.0 }) }
+	}
+}
+
+/// [`Detail::faces`] of a mesh's triangles: as many pairs as can be made, those with one neighbour left to pair with first.
+fn faces(triangles: &[[Vec3; 3]]) -> u32 {
+	use std::cmp::Reverse;
+	use std::collections::{BinaryHeap, HashMap};
+
+	let corner = |p: Vec3| [p.x, p.y, p.z].map(|v| (v + 0.0).to_bits());
+	let normals: Vec<glam::DVec3> = triangles.iter().map(|[a, b, c]| (*b - *a).as_dvec3().cross((*c - *a).as_dvec3()).normalize_or_zero()).collect();
+	let mut edges: HashMap<_, Vec<(usize, Vec3)>> = HashMap::with_capacity(triangles.len() * 3);
+	for (index, t) in triangles.iter().enumerate() {
+		for k in 0..3 {
+			edges.entry((corner(t[k]), corner(t[(k + 1) % 3]))).or_default().push((index, t[(k + 2) % 3]));
+		}
+	}
+	let flat = FLAT_DEGREES.to_radians().cos();
+	let mut mates: Vec<Vec<usize>> = vec![Vec::new(); triangles.len()];
+	for (index, t) in triangles.iter().enumerate() {
+		for k in 0..3 {
+			let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+			for &(other, d) in edges.get(&(corner(b), corner(a))).map(Vec::as_slice).unwrap_or_default() {
+				let normal = normals[index];
+				let turns = |from: Vec3, over: Vec3, to: Vec3| (from - over).as_dvec3().cross((to - over).as_dvec3()).dot(normal);
+				// the face a, d, b, c: flat, and no corner of it turned in where the two meet
+				if other > index && normal.dot(normals[other]) >= flat && turns(c, a, d) <= 1e-12 && turns(d, b, c) <= 1e-12 && !mates[index].contains(&other) {
+					mates[index].push(other);
+					mates[other].push(index);
+				}
+			}
+		}
+	}
+	let mut open: Vec<usize> = mates.iter().map(Vec::len).collect();
+	let mut queue: BinaryHeap<_> = open.iter().enumerate().filter(|(_, count)| **count > 0).map(|(index, &count)| Reverse((count, index))).collect();
+	let mut taken = vec![false; triangles.len()];
+	let mut pairs = 0;
+	while let Some(Reverse((count, index))) = queue.pop() {
+		if taken[index] || count != open[index] {
+			continue;
+		}
+		taken[index] = true;
+		let Some(&mate) = mates[index].iter().filter(|&&mate| !taken[mate]).min_by_key(|&&mate| (open[mate], mate)) else { continue };
+		taken[mate] = true;
+		pairs += 1;
+		for &near in mates[index].iter().chain(&mates[mate]) {
+			if !taken[near] {
+				open[near] -= 1;
+				queue.push(Reverse((open[near], near)));
+			}
+		}
+	}
+	(triangles.len() - pairs) as u32
+}
 
 #[derive(Clone, Debug)]
 pub struct MeshStats {
@@ -35,6 +116,8 @@ pub struct MeshStats {
 	pub positions: u32,
 	/// The full-detail triangles of a mesh cheap enough to occlude ([`OCCLUDER_POSITIONS`]).
 	pub occluder: Option<Arc<Vec<[Vec3; 3]>>>,
+	/// What such a mesh must be large enough on screen for (None: too detailed at any size).
+	pub detail: Option<Detail>,
 	pub skinned: bool,
 	/// The file's count of high-quality levels: what RenderFidelity Automatic takes of the chain
 	/// (crate::lod)
@@ -269,6 +352,7 @@ pub(crate) fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats
 		facing,
 		facing_positive,
 		positions,
+		detail: full.then(|| Detail::of(&triangles, bounds)),
 		occluder: full.then(|| Arc::new(triangles)),
 		skinned: mesh.skinning.is_some(),
 		high_quality: mesh.high_quality_lods,
@@ -379,6 +463,69 @@ mod tests {
 		]);
 		let oct_stats = stats_of(&oct, 0);
 		assert_eq!(oct_stats.facing.iter().sum::<u32>(), 8);
+	}
+
+	/// What a mesh must be large enough on screen for: two triangles in one plane are one face where they make a convex one, and
+	/// its box is as full along each axis as the triangles facing one way make it.
+	#[test]
+	fn a_mesh_counts_two_triangles_in_one_plane_as_one_face() {
+		let detail = |triangles: &[[[f32; 3]; 3]]| stats_of(&mesh_from_tris(triangles), 0).detail.unwrap();
+		// a box, each side `split` by `split` squares
+		let boxed = |split: usize| {
+			let mut triangles = Vec::new();
+			for side in 0..6 {
+				let (axis, far) = (side % 3, side < 3);
+				let at = |i: usize, j: usize| {
+					let (u, v) = (i as f32 / split as f32, j as f32 / split as f32);
+					let mut point = [0.0; 3];
+					point[axis] = if far { 1.0 } else { 0.0 };
+					(point[(axis + 1) % 3], point[(axis + 2) % 3]) = if far { (u, v) } else { (v, u) };
+					point
+				};
+				for i in 0..split {
+					for j in 0..split {
+						triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+						triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+					}
+				}
+			}
+			triangles
+		};
+		for split in [1, 3, 8] {
+			let found = detail(&boxed(split));
+			assert_eq!(found.faces, 6 * (split * split) as u32, "{split}");
+			assert!(found.fill.iter().all(|fill| (fill - 1.0).abs() < 1e-4), "{:?}", found.fill);
+		}
+		// a ball of bands: every four corners between two rings lie in one plane, the caps are triangles
+		let (around, down) = (24, 12);
+		let at = |i: usize, j: usize| {
+			let (turn, fall) = (std::f32::consts::TAU * (i % around) as f32 / around as f32, std::f32::consts::PI * j as f32 / down as f32);
+			if j == 0 || j == down { [0.0, fall.cos().round(), 0.0] } else { [fall.sin() * turn.cos(), fall.cos(), fall.sin() * -turn.sin()] }
+		};
+		let mut ball = Vec::new();
+		for i in 0..around {
+			for j in 0..down {
+				if j > 0 {
+					ball.push([at(i, j), at(i + 1, j + 1), at(i + 1, j)]);
+				}
+				if j + 1 < down {
+					ball.push([at(i, j), at(i, j + 1), at(i + 1, j + 1)]);
+				}
+			}
+		}
+		let found = detail(&ball);
+		assert_eq!((ball.len(), found.faces), (2 * around * (down - 1), (around * down) as u32));
+		assert!(found.fill.iter().all(|fill| (fill - std::f32::consts::FRAC_PI_4).abs() < 0.03), "{:?}", found.fill);
+		// a sheet: its half turned a degree is a face of its own, turned a twentieth not
+		let sheet = |bend: f32| {
+			let (sin, cos) = bend.to_radians().sin_cos();
+			vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.5 - 0.5 * cos, 0.5 + 0.5 * cos, sin * 0.5f32.sqrt()]]]
+		};
+		assert_eq!((detail(&sheet(0.0)).faces, detail(&sheet(0.05)).faces, detail(&sheet(1.0)).faces), (1, 1, 2));
+		assert_eq!(detail(&sheet(0.0)).fill, [0.0, 0.0, 1.0]);
+		// two that make an arrowhead stay two
+		let arrow = [[[0.0, 0.0, 0.0], [1.0, -1.0, 0.0], [0.0, 2.0, 0.0]], [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-1.0, -1.0, 0.0]]];
+		assert_eq!(detail(&arrow).faces, 2);
 	}
 
 	#[test]

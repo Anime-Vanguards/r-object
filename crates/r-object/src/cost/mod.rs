@@ -442,9 +442,41 @@ pub(crate) struct Occluder {
 	triangles: Vec<[Vec3; 3]>,
 	/// A mesh's distinct vertex positions (None: a part's own shape, which any size occludes).
 	positions: Option<u32>,
+	/// And what it must be large enough on screen for ([`Occluder::cells_needed`]).
+	detail: Option<meshes::Detail>,
 	path: String,
 	/// Its mesh's asset id, to tell apart meshes that share a path.
 	mesh: Option<String>,
+}
+
+impl Occluder {
+	/// The corners of its own box, turned as it is.
+	fn corners(&self) -> [Vec3; 8] {
+		std::array::from_fn(|corner| {
+			let side = Vec3::new(if corner & 1 == 0 { -0.5 } else { 0.5 }, if corner & 2 == 0 { -0.5 } else { 0.5 }, if corner & 4 == 0 { -0.5 } else { 0.5 });
+			self.cframe.transform_point3(side * self.size)
+		})
+	}
+
+	/// Whether `culler`'s view shows it large enough for its detail, with the cells of the occlusion buffer its own box takes there
+	/// ([`cull::Culler::cells`]) and those it needs.
+	fn large_enough(&self, culler: &Culler) -> Result<(), (f32, f32)> {
+		if self.detail.is_none() {
+			return Ok(());
+		}
+		let (cells, needed) = (culler.cells(self.corners()), self.cells_needed(culler.eye));
+		if cells >= needed { Ok(()) } else { Err((cells, needed)) }
+	}
+
+	/// The cells of the occlusion buffer it must take on screen before it hides anything from `eye`: none for a part's own shape,
+	/// for a mesh [`OCCLUDER_CELLS_PER_FACE`] for each of its faces, and as many more as it leaves its box emptier
+	/// ([`meshes::Detail::fill`]), each axis weighed by how far the camera looks along it.
+	fn cells_needed(&self, eye: Vec3) -> f32 {
+		let Some(detail) = &self.detail else { return 0.0 };
+		let along = self.inv_cframe.transform_vector3(Vec3::from(self.cframe.translation) - eye).abs();
+		let fill = along.dot(Vec3::from(detail.fill)) / along.dot(Vec3::ONE).max(f32::MIN_POSITIVE);
+		OCCLUDER_CELLS_PER_FACE * detail.faces as f32 / fill.max(f32::MIN_POSITIVE)
+	}
 }
 
 /// A large solid part that never occludes, and why: what a block inside it would hide is what
@@ -466,11 +498,11 @@ const MISSED_PER_VIEW: usize = 12;
 /// cost.json of more views than this is written compact (a grid's).
 const PRETTY_VIEWS: usize = 64;
 
-/// A mesh occludes only while it covers at least this many pixels of a 256-pixel-wide view per
-/// distinct vertex position: staff's "if a part is too detailed and too small, we don't even consider
-/// it" (b7: meshes of 370 to 1,359 positions hid as walls a quarter of the view wide, not an eighth;
-/// of 1,568 to 2,044 half the view, not a quarter; blocks at every size tried).
-pub const OCCLUDER_POSITIONS_PER_PIXEL: f32 = 0.67;
+/// A mesh occludes only while its box takes at least this many cells of the occlusion buffer on screen for each of its faces
+/// ([`meshes::Detail`], [`Occluder::cells_needed`]): staff's "if a part is too detailed and too small, we don't even consider
+/// it" (client 0.751: the size from which 159 meshes hid a block behind them, and ten of them from six sides
+/// each: notes/occlusion.md "Occluders").
+const OCCLUDER_CELLS_PER_FACE: f32 = 4.1;
 /// Occluders smaller than this many pixels of a 256-pixel-wide view on their longer side are not
 /// rasterized.
 pub(crate) const OCCLUDER_MIN_PIXELS: f32 = 2.0;
@@ -1230,12 +1262,13 @@ impl Analysis {
 				let cutout = part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY);
 				if !transparent && !cutout && cluster == Cluster::Static && !forcefield {
 					match occluder_shape(part, &meshes) {
-						Ok((triangles, positions)) => {
+						Ok((triangles, detail)) => {
 							let mesh = match &part.geometry {
 								Geometry::MeshPart { mesh, .. } => Some(short(mesh)),
 								_ => None,
 							};
-							occluders.push(Occluder { bounds, cframe: drawn_at, inv_cframe: drawn_at.inverse(), size: drawn_size, triangles, positions, path: part.path.clone(), mesh });
+							let (positions, detail) = detail.unzip();
+							occluders.push(Occluder { bounds, cframe: drawn_at, inv_cframe: drawn_at.inverse(), size: drawn_size, triangles, positions, detail, path: part.path.clone(), mesh });
 						}
 						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason, path: part.path.clone() }),
 						Err(None) => {}
@@ -1579,9 +1612,10 @@ impl Analysis {
 /// A cheap mesh's triangles placed in the world as a part draws them (its box scaled to the Size).
 /// What Roblox's occlusion culling rasterizes of an opaque part (notes/occlusion.md "Occluders"): a block's,
 /// wedge's or corner wedge's box, a ball's or cylinder's box inside it (oc1: both hid a wall's worth), a mesh
-/// cheap enough its own triangles (and its distinct vertex positions); else why a solid never occludes (a
-/// missed occluder), or nothing to say.
-fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Option<u32>), Option<String>> {
+/// cheap enough its own triangles (and its distinct vertex positions and [`meshes::Detail`]); else why a solid never
+/// occludes (a missed occluder), or nothing to say.
+#[allow(clippy::type_complexity)]
+fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Option<(u32, meshes::Detail)>), Option<String>> {
 	match &part.geometry {
 		Geometry::Block | Geometry::Wedge | Geometry::CornerWedge => Ok((cull::block_triangles(&part.cframe, part.size).to_vec(), None)),
 		Geometry::Ball => {
@@ -1593,7 +1627,7 @@ fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Optio
 			Ok((cull::block_triangles(&part.cframe, Vec3::new(part.size.x, side, side)).to_vec(), None))
 		}
 		Geometry::MeshPart { .. } => match meshes.of(&part.geometry) {
-			Some(stats) => mesh_occluder(stats, part).map(|triangles| (triangles, Some(stats.positions))).ok_or_else(|| Some(format!("a mesh of {} vertex positions (over 2,048)", stats.positions))),
+			Some(stats) => mesh_occluder(stats, part).map(|triangles| (triangles, stats.detail.map(|detail| (stats.positions, detail)))).ok_or_else(|| Some(format!("a mesh of {} vertex positions (over 2,048)", stats.positions))),
 			None => Err(None),
 		},
 		Geometry::Union { .. } => Err(Some("a union (unions never occlude)".to_string())),
@@ -1615,14 +1649,15 @@ pub(crate) fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() {
 		return None;
 	}
-	let (triangles, positions) = occluder_shape(part, meshes).ok()?;
-	Some(Occluder { bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles, positions, path: part.path.clone(), mesh: None })
+	let (triangles, detail) = occluder_shape(part, meshes).ok()?;
+	let (positions, detail) = detail.unzip();
+	Some(Occluder { bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles, positions, detail, path: part.path.clone(), mesh: None })
 }
 
 /// The occluders Roblox's culling rasterizes from `camera`, those covering most of the view first: in the
 /// view, not around the camera, large enough, and a mesh simple enough for its size on screen (one too
-/// detailed for its size goes to `too_detailed` with its pixels and positions).
-fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culler: &Culler, camera: &Camera, mut too_detailed: impl FnMut(f32, &'a Occluder, u32)) -> Vec<(f32, &'a Occluder)> {
+/// detailed for its size goes to `too_detailed` with the cells it takes and those it needs).
+fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culler: &Culler, camera: &Camera, mut too_detailed: impl FnMut(&'a Occluder, f32, f32)) -> Vec<(f32, &'a Occluder)> {
 	let mut ranked: Vec<(f32, &Occluder)> = occluders
 		.into_iter()
 		.filter(|occluder| {
@@ -1630,14 +1665,11 @@ fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culle
 			if local.cmple(occluder.size * 0.5).all() || !culler.in_frustum(occluder.bounds) {
 				return false;
 			}
-			let (pixels, side) = culler.screen_extent(occluder.bounds);
-			match occluder.positions {
-				Some(positions) if positions as f32 > OCCLUDER_POSITIONS_PER_PIXEL * pixels => {
-					too_detailed(pixels, *occluder, positions);
-					false
-				}
-				_ => side >= OCCLUDER_MIN_PIXELS,
+			if let Err((cells, needed)) = occluder.large_enough(culler) {
+				too_detailed(occluder, cells, needed);
+				return false;
 			}
+			culler.screen_extent(occluder.bounds).1 >= OCCLUDER_MIN_PIXELS
 		})
 		.map(|occluder| {
 			// how much of the view it covers: each face pair's area as seen from the camera
@@ -1695,12 +1727,7 @@ pub(crate) fn occluding_for(occluders: &[&(Occluder, (Vec3, Vec3))], camera: &Ca
 		if budget == usize::MAX && !culler.may_hide_bounded(shape_bounds, &tests, envelope) {
 			continue;
 		}
-		let (pixels, side) = culler.screen_extent(occluder.bounds);
-		let keep = match occluder.positions {
-			Some(positions) if positions as f32 > OCCLUDER_POSITIONS_PER_PIXEL * pixels => false,
-			_ => side >= OCCLUDER_MIN_PIXELS,
-		};
-		if !keep {
+		if occluder.large_enough(&culler).is_err() || culler.screen_extent(occluder.bounds).1 < OCCLUDER_MIN_PIXELS {
 			continue;
 		}
 		let center = Vec3::from(occluder.cframe.translation);
@@ -2133,10 +2160,10 @@ impl Analysis {
 		let lod = crate::lod::Lod { quality: self.quality, cull: true };
 		let mut occlusion = OcclusionWork::default();
 		// meshes in the view too detailed for their size there (missed occluders)
-		let too_detailed: std::cell::RefCell<Vec<(f32, &Occluder, u32)>> = std::cell::RefCell::new(Vec::new());
+		let too_detailed: std::cell::RefCell<Vec<(&Occluder, f32, f32)>> = std::cell::RefCell::new(Vec::new());
 		if !options.no_occlusion {
 			// the occluders covering most of the view, as many as Roblox's budget takes
-			let ranked = ranked_occluders(&self.occluders, &culler, camera, |pixels, occluder, positions| too_detailed.borrow_mut().push((pixels, occluder, positions)));
+			let ranked = ranked_occluders(&self.occluders, &culler, camera, |occluder, cells, needed| too_detailed.borrow_mut().push((occluder, cells, needed)));
 			let budget = occluder_budget();
 			occlusion.candidates = ranked.len() as u64;
 			for (_, occluder) in &ranked {
@@ -2494,9 +2521,10 @@ impl Analysis {
 				})
 				.map(|part| (culler.screen_extent(part.bounds).0, part.bounds, &part.cframe, part.size, part.reason.clone(), &part.path))
 				.collect();
-			for (pixels, occluder, positions) in too_detailed.into_inner() {
-				let reason = format!("a mesh of {positions} vertex positions, too detailed for {pixels:.0} pixels on screen here (it occludes from {:.0})", positions as f32 / OCCLUDER_POSITIONS_PER_PIXEL);
-				missed.push((pixels, occluder.bounds, &occluder.cframe, occluder.size, reason, &occluder.path));
+			for (occluder, cells, needed) in too_detailed.into_inner() {
+				let faces = occluder.detail.map_or(0, |detail| detail.faces);
+				let reason = format!("a mesh of {faces} flat faces, too detailed for its size here (it would occlude {:.1} times as large)", (needed / cells.max(1.0)).sqrt());
+				missed.push((culler.screen_extent(occluder.bounds).0, occluder.bounds, &occluder.cframe, occluder.size, reason, &occluder.path));
 			}
 			let least = MISSED_MIN_SHARE * cull::BUFFER_WIDTH as f32 * cull::BUFFER_WIDTH as f32 / aspect.max(0.01);
 			missed.retain(|entry| entry.0 >= least);
@@ -2839,7 +2867,7 @@ mod tests {
 					(Affine3A::from_rotation_translation(rotation, place), Vec3::new(random() * 12.0 + 0.2, random() * 12.0 + 0.2, random() * 12.0 + 0.2))
 				})
 				.collect();
-			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, triangles: cull::block_triangles(cframe, *size).to_vec(), positions: None, path: String::new(), mesh: None };
+			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, triangles: cull::block_triangles(cframe, *size).to_vec(), positions: None, detail: None, path: String::new(), mesh: None };
 			let all: Vec<Occluder> = blocks.iter().map(occluder).collect();
 			let paired: Vec<(Occluder, (Vec3, Vec3))> = blocks.iter().map(occluder).map(|occluder| {
 				let shape = triangles_box(&occluder);
@@ -3612,6 +3640,70 @@ mod tests {
 		// wall, the largest, hiding the 20
 		assert_eq!((view.occlusion.tested, view.occlusion.occluders, view.occlusion.hidden), (21, 21, 20));
 		assert_eq!(view.occlusion.used[0].hidden, 20);
+	}
+
+	/// A mesh's occluder as the limit on its detail sees it: its flat faces, how much of its box they fill along each axis, its box.
+	fn detailed(faces: u32, fill: [f32; 3], cframe: Affine3A, size: Vec3) -> Occluder {
+		Occluder { bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, triangles: Vec::new(), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
+	}
+
+	/// The cells of the occlusion buffer that meshes' boxes took on screen, faced straight on, when they began to hide a block
+	/// behind them (client 0.751, occluder_many): their flat faces, and how full of them the box is seen so.
+	#[test]
+	fn a_mesh_hides_from_the_size_its_detail_asks() {
+		let recorded = [
+			(92, 0.76, 503.0), (128, 0.77, 697.0), (139, 0.88, 645.0), (178, 0.85, 874.0), (233, 1.0, 958.0), (288, 1.0, 1226.0), (364, 0.45, 3540.0), (512, 0.78, 2690.0),
+			(529, 1.0, 2258.0), (714, 0.53, 5609.0), (1057, 1.0, 4228.0), (1876, 1.0, 7557.0), (2346, 0.85, 11329.0), (3064, 0.72, 16991.0),
+		];
+		for (faces, front, cells) in recorded {
+			let needed = detailed(faces, [0.0, 0.0, front], Affine3A::IDENTITY, Vec3::ONE).cells_needed(Vec3::Z * 10.0);
+			assert!((needed / cells - 1.0f32).abs() < 0.07, "{faces} faces filling {front} of the box: {needed}, the client's {cells}");
+		}
+		// a block's own shape at any size
+		let block = Occluder { detail: None, ..detailed(6, [1.0; 3], Affine3A::IDENTITY, Vec3::ONE) };
+		assert_eq!(block.cells_needed(Vec3::Z * 10.0), 0.0);
+	}
+
+	/// Meshes turned to the camera 60 studs before them: the cells their turned extent was wide when they began to hide a block
+	/// behind them (client 0.751, occluder_turned). Measured by the box around them in the world instead of their
+	/// own, some of them would have to be a third larger.
+	#[test]
+	fn a_turned_mesh_is_measured_by_its_own_box() {
+		type Case = (u32, [f32; 3], [f32; 3], (f32, f32), f32);
+		let recorded: [Case; 14] = [
+			(1288, [1.0, 1.0, 0.86], [10.0, 4.02, 2.32], (0.0, 0.0), 128.9),
+			(1288, [1.0, 1.0, 0.86], [10.0, 4.02, 2.32], (0.0, 30.0), 133.6),
+			(1288, [1.0, 1.0, 0.86], [10.0, 4.02, 2.32], (0.0, 45.0), 130.0),
+			(1288, [1.0, 1.0, 0.86], [10.0, 4.02, 2.32], (35.0, 30.0), 105.0),
+			(1167, [1.0; 3], [2.02, 10.0, 8.23], (0.0, 45.0), 91.0),
+			(1167, [1.0; 3], [2.02, 10.0, 8.23], (35.0, 30.0), 132.4),
+			(1101, [0.91, 1.0, 0.91], [9.98, 5.45, 10.0], (0.0, 30.0), 136.0),
+			(706, [0.4, 1.0, 0.4], [7.45, 10.0, 7.46], (0.0, 0.0), 105.9),
+			(706, [0.4, 1.0, 0.4], [7.45, 10.0, 7.46], (0.0, 45.0), 105.9),
+			(2790, [0.57, 0.79, 0.57], [10.0, 6.75, 10.0], (0.0, 30.0), 275.0),
+			(2790, [0.57, 0.79, 0.57], [10.0, 6.75, 10.0], (35.0, 30.0), 212.3),
+			(988, [1.0, 0.7, 0.93], [10.0, 1.86, 3.76], (0.0, 60.0), 171.4),
+			(296, [1.0; 3], [4.92, 10.0, 4.98], (0.0, 45.0), 45.4),
+			(296, [1.0; 3], [4.92, 10.0, 4.98], (35.0, 30.0), 53.3),
+		];
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
+		let aspect = 1920.0 / 1080.0;
+		let culler = cull::Culler::measured(&camera, aspect);
+		for (faces, fill, size, (pitch, yaw), across) in recorded {
+			let turn = glam::Quat::from_rotation_x(pitch.to_radians()) * glam::Quat::from_rotation_y(yaw.to_radians());
+			let extent = |size: Vec3| {
+				let (low, high) = cull::world_box(&Affine3A::from_quat(turn), size);
+				high - low
+			};
+			let size = Vec3::from(size);
+			for (share, hides) in [(0.95, false), (1.05, true)] {
+				let wide = extent(size).x.max(extent(size).y);
+				let size = size * (across * share / 512.0 * 2.0 * 60.0 * 35f32.to_radians().tan() * aspect / wide);
+				let place = Vec3::NEG_Z * (60.0 + extent(size).z * 0.5);
+				let mesh = detailed(faces, fill, Affine3A::from_rotation_translation(turn, place), size);
+				assert_eq!(mesh.large_enough(&culler).is_ok(), hides, "{faces} faces turned {pitch} and {yaw}, {across} cells wide times {share}: {:?}", mesh.large_enough(&culler));
+			}
+		}
 	}
 
 	#[test]

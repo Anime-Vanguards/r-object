@@ -682,27 +682,51 @@ impl Culler {
 		self.width.div_ceil(64) as usize
 	}
 
-	/// The pixels a world box covers on screen (its projected rectangle, clipped to the view), and its
-	/// rectangle's longer side in pixels, both as on a view [`BUFFER_WIDTH`] pixels wide; a box reaching
-	/// the near plane covers the whole view.
-	pub fn screen_extent(&self, (min, max): (Vec3, Vec3)) -> (f32, f32) {
+	/// The pixels a world box covers on screen (its projected rectangle, clipped to the view), its
+	/// rectangle's longer side in pixels, and the whole rectangle's pixels, those outside the view too: all as
+	/// on a view [`BUFFER_WIDTH`] pixels wide; a box reaching the near plane covers the whole view.
+	pub fn screen_extent(&self, bounds: (Vec3, Vec3)) -> (f32, f32, f32) {
 		let (across, down) = (self.extent.0 / self.width as f32, self.extent.1 / self.height as f32);
-		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
+		let Some((low, high)) = self.rectangle(bounds) else {
+			let view = self.extent.0 * self.extent.1;
+			return (view, self.extent.0.max(self.extent.1), view);
+		};
+		let width = (high.0.min(self.width as f32) - low.0.max(0.0)) * across;
+		let height = (high.1.min(self.height as f32) - low.1.max(0.0)) * down;
+		let (wide, tall) = ((high.0 - low.0) * across, (high.1 - low.1) * down);
+		(width.max(0.0) * height.max(0.0), wide.max(tall), wide * tall)
+	}
+
+	/// The cells of [`GRID`] the rectangle on screen around a box's `corners` takes inside the view, half a one more each way
+	/// than it measures (it takes whole cells); all of them for a box reaching the near plane.
+	pub fn cells(&self, corners: [Vec3; 8]) -> f32 {
+		let (across, down) = (GRID.0 as f32 / self.width as f32, GRID.1 as f32 / self.height as f32);
+		let Some((low, high)) = self.around(corners) else { return (GRID.0 * GRID.1) as f32 };
+		let wide = (high.0.min(self.width as f32) - low.0.max(0.0)).max(0.0) * across;
+		let tall = (high.1.min(self.height as f32) - low.1.max(0.0)).max(0.0) * down;
+		(wide + 0.5) * (tall + 0.5)
+	}
+
+	/// A world box's rectangle on screen in the buffer's pixels, its low and high corner; None for a box reaching the near plane.
+	fn rectangle(&self, (min, max): (Vec3, Vec3)) -> Option<((f32, f32), (f32, f32))> {
+		self.around(std::array::from_fn(|corner| {
+			Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z })
+		}))
+	}
+
+	/// The rectangle on screen around `corners`, as [`Culler::rectangle`] of a box's.
+	fn around(&self, corners: [Vec3; 8]) -> Option<((f32, f32), (f32, f32))> {
+		let (mut low, mut high) = ((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY));
+		for point in corners {
 			let view_point = self.view.transform_point3(point);
 			if -view_point.z <= self.near {
-				return (self.extent.0 * self.extent.1, self.extent.0.max(self.extent.1));
+				return None;
 			}
 			let (x, y, _) = self.project(view_point);
-			low_x = low_x.min(x);
-			low_y = low_y.min(y);
-			high_x = high_x.max(x);
-			high_y = high_y.max(y);
+			low = (low.0.min(x), low.1.min(y));
+			high = (high.0.max(x), high.1.max(y));
 		}
-		let width = (high_x.min(self.width as f32) - low_x.max(0.0)) * across;
-		let height = (high_y.min(self.height as f32) - low_y.max(0.0)) * down;
-		(width.max(0.0) * height.max(0.0), ((high_x - low_x) * across).max((high_y - low_y) * down))
+		Some((low, high))
 	}
 
 	/// The occluder that hides most of a hidden box: the owner of most pixels in its screen
