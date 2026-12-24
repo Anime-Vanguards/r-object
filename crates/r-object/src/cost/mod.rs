@@ -63,7 +63,8 @@ fn item_level(item: &Item, eye: Vec3, fov: f32) -> (usize, u64) {
 /// [`item_level`] under another fidelity's rule.
 fn level_under(item: &Item, rule: Option<ItemLod>, eye: Vec3, fov: f32) -> (usize, u64) {
 	let Some(rule) = rule else { return (0, u64::from(item.triangles[0])) };
-	let by_distance = crate::lod::level_at(crate::lod::box_distance(eye, item.bounds.0, item.bounds.1), fov);
+	let (low, high) = item.level_bounds.unwrap_or(item.bounds);
+	let by_distance = crate::lod::level_at(crate::lod::box_distance(eye, low, high), fov);
 	if item.triangles.len() < 2 && rule.fidelity == crate::lod::PERFORMANCE {
 		return (by_distance, (f64::from(item.triangles[0]) * f64::from(crate::lod::RUNTIME_LEVELS[by_distance])).round() as u64);
 	}
@@ -312,6 +313,9 @@ pub struct Item {
 	/// A MeshPart whose level of detail steps down with distance (its fidelity's hold on its chain);
 	/// `None`: always full detail.
 	pub lod: Option<ItemLod>,
+	/// The box its level goes by: the one round its batch's copies in its cell ([`crate::lod::group_boxes`]), its own when
+	/// absent.
+	pub level_bounds: Option<(Vec3, Vec3)>,
 	/// A part's Size length: left out where the quality's view distance or size cull leaves it
 	/// (crate::lod::Lod::drawn); `None` for what those do not cull.
 	pub cull: Option<f32>,
@@ -824,6 +828,7 @@ fn effect(kind: Kind, pass: Pass, draws: u32, triangles: u32, base: ItemBase, in
 		always,
 		invisible,
 		cluster_bounds: None,
+		level_bounds: None,
 		queued: if pass == Pass::Transparent { 1 } else { 0 },
 	}
 }
@@ -950,6 +955,7 @@ impl Analysis {
 					always: false,
 					invisible: false,
 					cluster_bounds: None,
+					level_bounds: None,
 					queued,
 				});
 				// occluders: opaque static parts of any material and thickness (a5: Neon and Glass walls and
@@ -1014,6 +1020,7 @@ impl Analysis {
 					always: false,
 					invisible: false,
 					cluster_bounds: None,
+					level_bounds: None,
 					queued: if transparent { 1 } else { 0 },
 				});
 			}
@@ -1050,6 +1057,7 @@ impl Analysis {
 					always: highlight.depth_mode == 0,
 					invisible: false,
 					cluster_bounds: None,
+					level_bounds: None,
 					queued: 0,
 				});
 			}
@@ -1201,6 +1209,12 @@ impl Analysis {
 		}
 		for item in &mut items {
 			item.cluster_bounds = boxes.get(&item.cluster).copied();
+		}
+		// a mesh's copies in one cell of the world take one level of detail
+		let stepping: Vec<usize> = (0..items.len()).filter(|&index| items[index].lod.is_some() && items[index].label.is_some()).collect();
+		let copies: Vec<_> = stepping.iter().map(|&index| (items[index].label.unwrap_or_default(), items[index].center, items[index].bounds)).collect();
+		for (index, bounds) in stepping.into_iter().zip(crate::lod::group_boxes(&copies)) {
+			items[index].level_bounds = Some(bounds);
 		}
 		if !matches!(technology, 4 | 5) {
 			warnings.push(format!("Lighting.Technology {technology}: the rules were measured under Future and Unified"));

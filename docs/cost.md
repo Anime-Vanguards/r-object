@@ -99,7 +99,8 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 
 Measured in Studio 0.742 with `Workspace.MeshStreamingAndImprovedLods = Disabled` and `MeshPartDetailLevel = DistanceBased` (`crate::lod`):
 
-- **Switch distances:** Computed from straight-line distance `d` from the camera to the part's bounding box (`0` if inside), scaled by field of view: `d * tan(fov / 2) / tan(35°)`.
+- **One level per group:** All copies of one batch (the same mesh and appearance; tints and, under a SurfaceAppearance, materials do not matter) whose middles lie in one 128 x 64 x 128 stud cell of the world draw at one level, chosen by the box around the whole group. Copies out of view count towards that box; invisible ones do not.
+- **Switch distances:** Computed from straight-line distance `d` from the camera to the group's box in world axes (`0` if inside), scaled by field of view: `d * tan(fov / 2) / tan(35°)`.
   - `< 250`: LOD 0 (full detail)
   - `< 500`, `< 2,000`, `< 3,000`: subsequent LOD levels in the mesh file
   - `>= 3,000`: LOD 4 (fifth level)

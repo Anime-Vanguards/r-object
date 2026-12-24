@@ -185,6 +185,27 @@ pub fn union_level(fidelity: u32, level: usize, levels: usize) -> usize {
 	}
 }
 
+/// The cells of the world a mesh's copies take their level of detail in together, by their middles, in studs (the cells a
+/// client groups parts into for its sun shadows too: render::culling).
+pub const GROUP_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
+
+/// The box each copy's level of detail goes by. Roblox picks one level for all copies of a batch in one cell of the world
+/// ([`GROUP_CELL`]), by the distance to the box round them all (client 0.751: two copies 100 studs apart along the
+/// view dropped their level together, 249.96 studs from the nearer one's face, and each by itself on either side of a
+/// cell's border; notes/cost.md). `copies`: each one's batch, middle and box; one whose middle is not finite stands alone.
+pub fn group_boxes(copies: &[(u32, Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, Vec3)> {
+	let cell = |&(batch, middle, _): &(u32, Vec3, (Vec3, Vec3))| middle.is_finite().then(|| (batch, (middle / GROUP_CELL).floor().as_ivec3()));
+	let mut groups: std::collections::HashMap<(u32, glam::IVec3), (Vec3, Vec3)> = std::collections::HashMap::new();
+	for copy in copies {
+		if let Some(cell) = cell(copy) {
+			let (low, high) = copy.2;
+			let group = groups.entry(cell).or_insert((low, high));
+			*group = (group.0.min(low), group.1.max(high));
+		}
+	}
+	copies.iter().map(|copy| cell(copy).map_or(copy.2, |cell| groups[&cell])).collect()
+}
+
 /// The straight-line distance from `eye` to a box (0 inside it).
 pub fn box_distance(eye: Vec3, min: Vec3, max: Vec3) -> f32 {
 	(min - eye).max(eye - max).max(Vec3::ZERO).length()
@@ -224,6 +245,30 @@ mod tests {
 		assert_eq!(level_at(147.5 - 0.31, 100.0), 1);
 		assert_eq!(level_at(1985.7 - 0.31, 20.0), 1);
 		assert_eq!(level_at(1986.1 - 0.31, 20.0), 2);
+	}
+
+	#[test]
+	fn copies_in_one_cell_take_one_level() {
+		let copy = |batch: u32, x: f32, y: f32, z: f32| {
+			let middle = Vec3::new(x, y, z);
+			(batch, middle, (middle - Vec3::splat(5.0), middle + Vec3::splat(5.0)))
+		};
+		let copies = [
+			copy(1, 10.0, 10.0, 10.0),
+			copy(1, 10.0, 10.0, 110.0),  // the same cell
+			copy(1, 10.0, 10.0, 140.0),  // the next one along Z
+			copy(1, 10.0, 70.0, 10.0),   // the next one up
+			copy(2, 10.0, 10.0, 110.0),  // another batch
+			copy(1, f32::NAN, 0.0, 0.0), // nowhere
+		];
+		let boxes = group_boxes(&copies);
+		let both = (Vec3::splat(5.0), Vec3::new(15.0, 15.0, 115.0));
+		assert_eq!(boxes[..2], [both, both]);
+		assert_eq!(boxes[2..5], [copies[2].2, copies[3].2, copies[4].2]);
+		// seen from 200 studs before the first: the second, 300 off by itself, keeps the first's full detail
+		let eye = Vec3::new(10.0, 10.0, -195.0);
+		assert_eq!(level_at(box_distance(eye, copies[1].2.0, copies[1].2.1), 70.0), 1);
+		assert_eq!(level_at(box_distance(eye, boxes[1].0, boxes[1].1), 70.0), 0);
 	}
 
 	#[test]
