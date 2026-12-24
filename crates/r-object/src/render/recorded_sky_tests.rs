@@ -42,9 +42,8 @@ static CLOUDS_COVER_1: Shot = Shot::installed("audit-clouds-clouds-cover-1", [0.
 /// Decides "Sky.SunAngularSize 5". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
 /// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-5/2026-12-18-160853-cf6971 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-5/2026-12-24-060357-c73a93 and 2026-12-24-062126-43586a
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_5() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_5.shows(&[
@@ -60,11 +59,9 @@ fn recorded_sky_sunangularsize_5() {
 
 /// Decides "Sky.SunAngularSize 21". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 6.3 degrees from the middle (+6.3, +0); 6.3 degrees from the middle (+0, -6.3); 21 degrees from the middle (+21, +0);
-/// 27.3 degrees from the middle (+27.3, +0).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-21/2026-12-18-154913-be828d (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// 27.3 degrees from the middle (+27.3, +0). Recording:
+/// automation/3d-light/audit-sky-sky-sunangularsize-21/2026-12-24-060405-2988e6 and 2026-12-24-062118-820fd3
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_21() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_21.shows(&[
@@ -78,10 +75,8 @@ fn recorded_sky_sunangularsize_21() {
 
 /// Decides "Sky.SunAngularSize 60". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 18 degrees from the middle (+18, +0); 18 degrees from the middle (+0, -18); 33 degrees from the middle (+33, +0).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-60/2026-12-18-160901-694fd9 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-60/2026-12-24-060413-d35f7d and 2026-12-24-062110-41d514
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_60() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_60.shows(&[
@@ -92,14 +87,12 @@ fn recorded_sky_sunangularsize_60() {
 	]);
 }
 
-/// Decides "Sky.MoonAngularSize 5". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points: middle;
-/// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
-/// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-5/2026-12-18-154824-d5666d (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 7 differ: [1440,810] [171.0, 171.0, 171.0], Studio [181.25, 181.25, 181.25]; [1470,810] [109.4, 109.4, 109.4], Studio [119.8125, 119.8125, 119.8125]"]
+/// Decides "Sky.MoonAngularSize 5". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
+/// middle; 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5,
+/// +0); 5 degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0,
+/// +6.5). Recording: automation/3d-light/audit-sky-sky-moonangularsize-5/2026-12-24-060421-1a01bc and
+/// 2026-12-24-062102-009660 (studio-automation), the first read. Needs Roblox's default sky from an install.
+#[ignore = "known failing: 3 of 7 differ: [1440,810] [175.1, 175.1, 175.1], Studio [181.25, 181.25, 181.25]; [1470,810] [113.8, 113.8, 113.8], Studio [119.8125, 119.8125, 119.8125]. The moon's disc is 6 levels too dark all over"]
 #[test]
 fn recorded_sky_moonangularsize_5() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_5.shows(&[
@@ -114,14 +107,11 @@ fn recorded_sky_moonangularsize_5() {
 }
 
 /// Decides "Sky.MoonAngularSize 11". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
-/// middle; 3.3 degrees from the middle (+3.3, +0); 3.3 degrees from the middle (+0, -3.3); 11 degrees from the middle (+11,
-/// +0); 11 degrees from the middle (+0, +11); 14.3 degrees from the middle (+14.3, +0); 14.3 degrees from the middle (+0,
-/// +14.3).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-11/2026-12-18-154808-063df7 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 7 differ: [1440,810] [173.2, 173.2, 173.2], Studio [182.9375, 182.9375, 182.9375]; [1507,810] [110.5, 110.5, 110.5], Studio [120.4375, 120.4375, 120.4375]"]
+/// middle; 3.3 degrees from the middle (+3.3, +0); 3.3 degrees from the middle (+0, -3.3); 11 degrees from the middle
+/// (+11, +0); 11 degrees from the middle (+0, +11); 14.3 degrees from the middle (+14.3, +0); 14.3 degrees from the
+/// middle (+0, +14.3). Recording: automation/3d-light/audit-sky-sky-moonangularsize-11/2026-12-24-060429-db500c and
+/// 2026-12-24-062053-ae6628 (studio-automation), the first read. Needs Roblox's default sky from an install.
+#[ignore = "known failing: 3 of 7 differ: [1440,810] [177.1, 177.1, 177.1], Studio [182.9375, 182.9375, 182.9375]; [1507,810] [114.3, 114.3, 114.3], Studio [120.4375, 120.4375, 120.4375]. The moon's disc is 6 levels too dark all over"]
 #[test]
 fn recorded_sky_moonangularsize_11() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_11.shows(&[
@@ -137,12 +127,9 @@ fn recorded_sky_moonangularsize_11() {
 
 /// Decides "Sky.MoonAngularSize 40". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
 /// middle; 12 degrees from the middle (+12, +0); 12 degrees from the middle (+0, -12); 33 degrees from the middle (+33,
-/// +0).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-40/2026-12-18-154816-b0888f (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 4 differ: [1440,810] [175.2, 175.2, 175.2], Studio [184.9375, 184.9375, 184.9375]; [1686,810] [107.0, 107.0, 107.0], Studio [117.0, 117.0, 117.0]"]
+/// +0). Recording: automation/3d-light/audit-sky-sky-moonangularsize-40/2026-12-24-060438-1ecdf6 and
+/// 2026-12-24-062045-6428bf (studio-automation), the first read. Needs Roblox's default sky from an install.
+#[ignore = "known failing: 3 of 4 differ: [1440,810] [179.0, 179.0, 179.0], Studio [184.9375, 184.9375, 184.9375]; [1686,810] [110.9, 110.9, 110.9], Studio [117.0, 117.0, 117.0]. The moon's disc is 6 levels too dark all over"]
 #[test]
 fn recorded_sky_moonangularsize_40() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_40.shows(&[
@@ -158,7 +145,7 @@ fn recorded_sky_moonangularsize_40() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-0/2026-12-18-154849-ceffcd (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
 #[test]
 fn recorded_sky_starcount_0() {
 	AUDIT_SKY_SKY_STARCOUNT_0.shows(&[
@@ -175,7 +162,7 @@ fn recorded_sky_starcount_0() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-3000/2026-12-18-154857-801a07 (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
 #[test]
 fn recorded_sky_starcount_3000() {
 	AUDIT_SKY_SKY_STARCOUNT_3000.shows(&[
@@ -192,7 +179,7 @@ fn recorded_sky_starcount_3000() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-5000/2026-12-18-154905-e0521b (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
 #[test]
 fn recorded_sky_starcount_5000() {
 	AUDIT_SKY_SKY_STARCOUNT_5000.shows(&[
@@ -206,11 +193,9 @@ fn recorded_sky_starcount_5000() {
 
 /// Decides "Sky.CelestialBodiesShown false". Sky.CelestialBodiesShown: whether the sun, moon and stars show. Points:
 /// middle; 13.4164 degrees from the middle (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the
-/// middle (+5, +11); 23.3238 degrees from the middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-celestialbodiesshown-false/2026-12-18-154800-bfe355 (studio-automation,
-/// take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// middle (+5, +11); 23.3238 degrees from the middle (-20, -12). Recording:
+/// automation/3d-light/audit-sky-sky-celestialbodiesshown-false/2026-12-24-060511-e6ed65 and 2026-12-24-062012-df1d15
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_celestialbodiesshown_false() {
 	AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE.shows(&[
