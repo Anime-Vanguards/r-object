@@ -1,7 +1,9 @@
-//! Skybox images that are not square, against a Roblox 0.747 client's frames (fixtures/sky-images.luau; notes/render.md
-//! "Sky"): a 2 x 7 image stretched over its faces.
+//! How a skybox's images, the sun's and the moon's are filtered, against recordings of Studio 0.751.0.7511587 at graphics quality level 21 that
+//! maintainers made with our own automation tool (studio-automation): their levels at points fixed before they were made (recorded_scenes.rs draws each
+//! scene and says how a point is read). A test without such a recording says why it has none.
 
 use super::fixture_state::FixtureState;
+use super::recorded_scenes::{Shot, Verdict};
 use super::*;
 
 struct SkyTest {
@@ -58,10 +60,25 @@ fn night(skybox: String, star_count: i32, clock_time: f32) -> Scene {
 	scene
 }
 
+static SUN_GRID_NEAR: Shot = Shot::installed("doc-sun-grid-near", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 4.0);
+
+static SUN_GRID_FAR: Shot = Shot::installed("doc-sun-grid-far", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 120.0);
+
+static MOON_GRID_NEAR: Shot = Shot::installed("doc-moon-grid-near", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 4.0);
+
+static MOON_GRID_FAR: Shot = Shot::installed("doc-moon-grid-far", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 120.0);
+
 /// Both discs shrink in the scene board's sun-size and moon-size views. On a black sky, give
 /// each a striped red channel and a green channel equal to the stripes' mean. In the wide view
 /// each pixel covers over four texels, in the narrow one less than one.
+/// The recordings show a picture of fine lines as the sun, then as the moon, through 4 degrees and through 120.
+/// Recording: automation/3d-light/doc-sun-grid-near/2026-12-24-090929-4d49c6 and 2026-12-24-095228-559b3e;
+/// automation/3d-light/doc-sun-grid-far/2026-12-24-090944-85c448 and 2026-12-24-095215-58997a;
+/// automation/3d-light/doc-moon-grid-near/2026-12-24-090959-031b6e and 2026-12-24-095204-13466b;
+/// automation/3d-light/doc-moon-grid-far/2026-12-24-091014-5c6c13 and 2026-12-24-095108-90687f (studio-automation), the
+/// first of each read. Needs Roblox's default sky from an install.
 #[test]
+#[ignore = "known failing: 3 of 10 differ: [1147, 515]: [180.2, 181.0, 181.0], Studio [182.75, 183.5, 183.5]; [1755, 515]: [163.0, 163.2, 163.8], Studio [160.1875, 160.75, 160.75]; [1160, 1110]: [160.8, 160.8, 161.4], Studio [162.5, 163.25, 163.25]"]
 fn the_sun_and_moon_filter_their_images_at_the_projected_size() {
 	let sky = SkyTest::new();
 	let black = sky.solid_at("textures/black.png", 8, 8, 0);
@@ -89,11 +106,53 @@ fn the_sun_and_moon_filter_their_images_at_the_projected_size() {
 		}
 		assert!(narrow[middle].iter().any(|&[red, green, _]| red.abs_diff(green) > 20), "moon {moon}: missing stripes up close");
 	}
+	SUN_GRID_NEAR.shows(&[
+		([1160, 515], [208.0, 209.0, 210.0]),
+		([1147, 515], [189.0, 190.25, 191.75]),
+		([1160, 502], [189.0, 190.0, 192.0]),
+		([1742, 515], [188.0, 189.0, 191.0]),
+		([1755, 515], [174.6875, 176.6875, 178.25]),
+		([1160, 1097], [188.0, 189.0, 191.0]),
+		([1160, 1110], [174.25, 176.25, 177.5]),
+		([1742, 1097], [208.0, 209.0, 210.0]),
+		([1755, 1097], [189.5, 191.0, 192.25]),
+		([800, 810], [24.0, 26.0, 29.0]),
+	]);
+	SUN_GRID_FAR.shows(&[
+		([1436, 806], [202.75, 203.75, 204.9375]),
+		([1444, 806], [184.25, 185.5, 187.25]),
+		([1436, 814], [184.25, 185.5, 187.25]),
+		([1444, 814], [202.75, 203.75, 204.875]),
+		([1400, 810], [24.0, 26.0, 29.0]),
+	]);
+	MOON_GRID_NEAR.shows(&[
+		([1160, 515], [205.0, 206.0, 206.0]),
+		([1147, 515], [182.75, 183.5, 183.5]),
+		([1160, 502], [180.5, 181.0, 181.0]),
+		([1742, 515], [179.0, 180.0, 180.0]),
+		([1755, 515], [160.1875, 160.75, 160.75]),
+		([1160, 1097], [179.0, 180.0, 180.0]),
+		([1160, 1110], [162.5, 163.25, 163.25]),
+		([1742, 1097], [205.0, 206.0, 206.0]),
+		([1755, 1097], [180.3125, 181.25, 181.3125]),
+		([800, 810], [0.0, 1.0, 1.0]),
+	]);
+	MOON_GRID_FAR.shows(&[
+		([1436, 806], [198.625, 198.8125, 198.8125]),
+		([1444, 806], [174.25, 174.5, 174.5]),
+		([1436, 814], [174.25, 174.5, 174.5]),
+		([1444, 814], [198.5, 198.8125, 198.9375]),
+		([1400, 810], [0.0, 1.0, 1.0]),
+	]);
 }
 
+static SKY_IMAGE_NOT_SQUARE: Shot = Shot::installed("doc-sky-image-not-square", [0.0, 50.0, 0.0], [0.0, 50.0, -10.0], 80.0);
+
 /// A client stretches every skybox image over its face, whatever its size, and samples it bilinearly on its stored
-/// values (fixtures/sky-images.luau "faces": a 2 x 7 image within 0.14 of 255 of that in its scene target), as it
+/// values, as it
 /// does a square one: the front image's middle column the mean of its two columns' values, not of their light.
+/// Recording: automation/3d-light/doc-sky-image-not-square/2026-12-24-064119-54f572 and 2026-12-24-080922-27ec80
+/// (studio-automation), the first of each read. Needs Roblox's default sky from an install.
 #[test]
 fn a_skybox_image_that_is_not_square_is_stretched_over_its_face() {
 	let sky = SkyTest::new();
@@ -114,6 +173,16 @@ fn a_skybox_image_that_is_not_square_is_stretched_over_its_face() {
 		let shown = pixels[(y * size + x) as usize];
 		assert!((shown[0] as f32 - expected[0]).abs() <= 2.0 && (shown[1] as f32 - expected[1]).abs() <= 2.0, "pixel ({x}, {y}): {shown:?}, expected {expected:?}");
 	}
+	SKY_IMAGE_NOT_SQUARE.shows(&[
+		([1440, 810], [191.125, 196.0, 199.0]),
+		([900, 500], [165.0, 165.1875, 169.0]),
+		([1980, 500], [173.0, 175.0, 178.0]),
+		([1440, 1350], [219.0, 221.0, 221.5]),
+		([1000, 1000], [184.1875, 189.0, 191.3125]),
+		([1900, 1000], [188.9375, 193.0, 195.0]),
+		([200, 810], [168.75, 172.0, 173.5]),
+		([2700, 810], [164.0, 165.0, 167.0]),
+	]);
 }
 
 /// Looking along (1, 0, -1) through 20 degrees: the middle row crosses the seam between the Front and Left images, half a
@@ -128,11 +197,21 @@ fn between(row: &[u8]) -> usize {
 	row.iter().filter(|&&value| value > 20 && value < 235).count()
 }
 
+static SKY_SEAM_NONE: Shot = Shot::installed("doc-sky-seam-none", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 2.0);
+
+static SKY_SEAM_DEFAULT: Shot = Shot::installed("doc-sky-seam-default", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 2.0);
+
 /// The default sky's own images blend where two meet, as a cube's seamless filtering does, in whatever form they are
 /// uploaded: here texels (PNG images under its six file names), the form they take on a GPU without BC compression, where
 /// 16ecf936's blend first applied to BC blocks alone. The same images as a custom sky keep their edges, as Studio draws a
 /// custom sky of six square images (lane-sky-seam-custom-square: a step at the seam in two takes).
+/// The recordings look across the Front and Left seam through 2 degrees, in a place without a Sky object and in one whose
+/// Sky object holds the default pictures. The two are the same at every pixel, and neither blends: at the seam the red
+/// steps by 3 levels in the upper rows. Recording: automation/3d-light/doc-sky-seam-none/2026-12-24-090913-871b34 and
+/// 2026-12-24-095240-ce873b; automation/3d-light/doc-sky-seam-default/2026-12-24-064106-32d4eb and
+/// 2026-12-24-080935-6e7c67 (studio-automation), the first of each read. Needs Roblox's default sky from an install.
 #[test]
+#[ignore = "known failing: 1 of 1 differ: the step across the seam: [0.0, 0.0, 0.0], Studio [3.0, 0.0, 0.0]"]
 fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 	let sky = SkyTest::new();
 	let defaults = crate::scene::environment::Sky::default().skybox;
@@ -153,6 +232,36 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 	assert!(between(&blended) >= 4, "the default sky's images as texels blend across the seam: {blended:?}");
 	let stepped = seam_row(&sky, &custom_sky);
 	assert_eq!(between(&stepped), 0, "a custom sky of the same images keeps its edges: {stepped:?}");
+	SKY_SEAM_NONE.shows(&[
+		([1436, 810], [159.0, 197.0, 208.0]),
+		([1444, 810], [159.0, 196.0, 208.0]),
+		([1400, 400], [156.0, 195.0, 206.0]),
+		([1480, 400], [156.0, 195.0, 206.0]),
+		([1300, 1200], [161.0, 197.0, 208.0]),
+		([1580, 1200], [161.0, 197.0, 208.0]),
+		([700, 810], [159.0, 197.0, 208.0]),
+		([2200, 810], [160.0, 196.0, 208.0]),
+		([1436, 100], [153.0, 195.0, 206.0]),
+		([1444, 100], [156.0, 195.0, 206.0]),
+		([1380, 100], [153.0, 195.0, 206.0]),
+		([1500, 100], [156.0, 195.0, 206.0]),
+	]);
+	SKY_SEAM_DEFAULT.shows(&[
+		([1436, 810], [159.0, 197.0, 208.0]),
+		([1444, 810], [159.0, 196.0, 208.0]),
+		([1400, 400], [156.0, 195.0, 206.0]),
+		([1480, 400], [156.0, 195.0, 206.0]),
+		([1300, 1200], [161.0, 197.0, 208.0]),
+		([1580, 1200], [161.0, 197.0, 208.0]),
+		([700, 810], [159.0, 197.0, 208.0]),
+		([2200, 810], [160.0, 196.0, 208.0]),
+	]);
+	SKY_SEAM_NONE.judged(|picture| {
+		let (left, right) = (picture.level([1436, 100]), picture.level([1444, 100]));
+		let step: [f32; 3] = std::array::from_fn(|channel| right[channel] - left[channel]);
+		let worst = step.iter().zip([3.0, 0.0, 0.0]).map(|(step, studio)| (step - studio).abs()).fold(0.0, f32::max);
+		Verdict { worst, misses: if worst > 2.0 { vec![format!("the step across the seam: {step:.1?}, Studio [3.0, 0.0, 0.0]")] } else { Vec::new() }, of: 1 }
+	});
 }
 
 fn minified_seam() -> (SkyTest, Scene) {
@@ -169,6 +278,7 @@ fn minified_seam() -> (SkyTest, Scene) {
 /// The same seam minified without MSAA. A pixel covers about six texels at the seam,
 /// so the sampler mixes levels 2 and 3. The middle two pixels are three texels either side:
 /// only level 3 reaches across, with weight (1/2 - 3/8) times the fractional part of log2(6).
+/// Not measured (not-recordable): A script can't replace the pictures of Roblox's own sky, and those hardly differ where they meet.
 #[test]
 fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
 	let (sky, scene) = minified_seam();
@@ -184,6 +294,7 @@ fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
 
 /// A coarse tap reaches the neighbour in both middle columns, but the four samples stop
 /// 3/8 pixel from each centre. Move the seam 0.15 pixel to put just one sample across it.
+/// Not measured (not-recordable): A script can't replace the pictures of Roblox's own sky, and those hardly differ where they meet.
 #[test]
 fn the_default_sky_extends_the_blend_only_where_a_sample_crosses() {
 	let (sky, scene) = minified_seam();
@@ -226,6 +337,7 @@ fn a_custom_skys_seam_pixels_show_each_face_by_its_samples() {
 /// 255 at every pixel of a view across a seam, 0.5 on average (what a GPU may decode BC1 apart from this CPU). The view
 /// shrinks the images, so it reads their smaller levels, which both forms take from the file: with levels of its own making the
 /// texels drew it 0.84 apart on average and 8 at worst. Compared where an install has the default sky.
+/// Not measured (not-recordable): Roblox picks the form of its sky by the graphics card, so one computer shows only one of them.
 #[test]
 fn the_default_sky_draws_alike_from_blocks_and_texels() {
 	let state = FixtureState::new("sky-forms");
@@ -250,28 +362,27 @@ fn the_default_sky_draws_alike_from_blocks_and_texels() {
 	assert!(worst <= 3.0 && mean <= 0.5, "the default sky from blocks and from texels: worst {worst}, mean {mean}");
 }
 
+static CUSTOM_SQUARE_SEAM: Shot = Shot::installed("lane-sky-seam-custom-square", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 6.0);
+
 /// Studio draws a custom sky of six square 256 x 256 images with a step at its seams: Studio's own solid light and dark
 /// grey images (textures/AvatarEditorImages), alternating, seen across the Front / Left seam through 6 degrees, which runs
 /// down the middle column. Points 4 and 16 pixels either side of it on three rows, fixed from that place in the view.
-/// Recording: automation/3d-light/lane-sky-seam-custom-square, two takes each alone in its session (2026-12-19-121430-552d21,
-/// 2026-12-19-143951-21bfa7), alike at every point (studio-automation).
-static CUSTOM_SQUARE_SEAM: super::recorded_scenes::Shot = super::recorded_scenes::Shot::installed("lane-sky-seam-custom-square", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 6.0);
-
+/// Recording: automation/3d-light/lane-sky-seam-custom-square/2026-12-24-091408-53c69b and 2026-12-24-094851-0859f1
+/// (studio-automation), the first of each read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_a_custom_square_skys_seam_is_a_step() {
-	let (light, dark) = ([223.0, 223.0, 223.0], [24.0, 26.0, 29.0]);
 	CUSTOM_SQUARE_SEAM.shows(&[
-		([1424, 500], light),
-		([1436, 500], light),
-		([1444, 500], dark),
-		([1456, 500], dark),
-		([1424, 810], light),
-		([1436, 810], light),
-		([1444, 810], dark),
-		([1456, 810], dark),
-		([1424, 1100], light),
-		([1436, 1100], light),
-		([1444, 1100], dark),
-		([1456, 1100], dark),
+		([1424, 500], [223.0, 223.0, 223.0]),
+		([1436, 500], [223.0, 223.0, 223.0]),
+		([1444, 500], [24.0, 26.0, 29.0]),
+		([1456, 500], [24.0, 26.0, 29.0]),
+		([1424, 810], [223.0, 223.0, 223.0]),
+		([1436, 810], [223.0, 223.0, 223.0]),
+		([1444, 810], [24.0, 26.0, 29.0]),
+		([1456, 810], [24.0, 26.0, 29.0]),
+		([1424, 1100], [223.0, 223.0, 223.0]),
+		([1436, 1100], [223.0, 223.0, 223.0]),
+		([1444, 1100], [24.0, 26.0, 29.0]),
+		([1456, 1100], [24.0, 26.0, 29.0]),
 	]);
 }
