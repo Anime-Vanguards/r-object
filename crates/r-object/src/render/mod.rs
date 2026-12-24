@@ -4737,6 +4737,10 @@ impl Renderer {
 	/// from a frame and find them again by what they are (r-object-web, in a browser); this renderer still makes its own,
 	/// the first time a view draws with each.
 	pub fn make_pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) {
+		self.pipelines_apart(scene, request);
+	}
+
+	fn pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) -> Pipelines {
 		let pipelines = Pipelines::new(&self.gpu.device, self.gpu.pipeline_cache.as_ref(), Default::default(), self.gpu.bindless_texture_capacity());
 		for key in keys_apart(scene, view_samples(request, self.two_samples)) {
 			pipelines.get(key);
@@ -4744,6 +4748,7 @@ impl Renderer {
 		if scene.is_none() {
 			pipelines.ao_history(&self.gpu.device);
 		}
+		pipelines
 	}
 
 	/// Pre-compiles the pipelines a live view draws with on up to eight worker threads in parallel,
@@ -16035,13 +16040,14 @@ mod pipeline_tests {
 		}
 		let scene = crate::scene::extract::extract(&model.into_document());
 		let view = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [12.0, 10.0, -12.0], target: [4.0, 0.0, 0.0], fov: 70.0 }, texture: true, ..Default::default() };
-		renderer.make_pipelines_apart(None, &view);
-		renderer.make_pipelines_apart(Some(&scene), &view);
+		// (what the two sets hold, not what they were asked for)
+		let apart: Vec<Key> = [None, Some(&scene)].into_iter().flat_map(|scene| renderer.pipelines_apart(scene, &view).made_keys()).collect();
 		assert_eq!((gpu.pipelines_made.load(std::sync::atomic::Ordering::Acquire), renderer.pipelines.made_keys()), (0, Vec::new()));
 		let samples = view_samples(&view, renderer.two_samples);
-		let apart: Vec<Key> = [None, Some(&scene)].into_iter().flat_map(|scene| keys_apart(scene, samples)).collect();
 		renderer.render_kept(&scene, &[view], &ClipKept::new()).unwrap();
-		let missed: Vec<Key> = renderer.pipelines.made_keys().into_iter().filter(|key| !apart.contains(key)).collect();
+		let drawn_with = renderer.pipelines.made_keys();
+		assert!(drawn_with.len() > 10, "a live view's pipelines: {drawn_with:?}");
+		let missed: Vec<Key> = drawn_with.into_iter().filter(|key| !apart.contains(key)).collect();
 		assert!(missed.is_empty(), "drawn with and not made apart: {missed:?}");
 		assert!(apart.contains(&Key::Glass(samples, false)) && apart.contains(&Key::Transparent(samples, false)), "{apart:?}");
 	}
