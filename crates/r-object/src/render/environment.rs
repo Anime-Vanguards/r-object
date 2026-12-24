@@ -592,9 +592,10 @@ const MOON_STRENGTH: [(f32, f32); 14] = [
 /// keeps 0.961 of the noon sun's; 0.052-0.068 at EnvironmentDiffuseScale 0.5, 0.206 · 0.25 = 0.052,
 /// the moon alone 0.072 at midnight; white, shadowing as the sun, ColorShift_Top tinting it; none of
 /// it from Ambient, OutdoorAmbient or EnvironmentSpecularScale). At EnvironmentDiffuseScale 1 it is the same at every hour: on a
-/// white floor and box at Brightness 2 less the same at 0, 113 faces at 35 hours from 19:30 to 6:00 give 0.2195 (sd 0.0017; five
-/// spans of hours 0.2188 to 0.2202; our own automation tool, studio-automation ro-sky-1224/takeA).
-const NIGHT_SKY_LIGHT: f32 = 0.2195;
+/// white floor and box at Brightness 2 less the same at 0, 113 faces at 35 hours from 19:30 to 6:00 differ by a sd of 0.0017 (five
+/// spans of hours 0.2188 to 0.2202; our own automation tool, studio-automation ro-sky-1224/takeA). Read again in the steps of the
+/// client's scene target (`SCENE_STEP`), 24 faces from 18:00 to 6:00 give 0.2186 (sd 0.0003), in all three channels.
+const NIGHT_SKY_LIGHT: f32 = 0.2186;
 
 fn table(points: &[(f32, f32)], at: f32) -> f32 {
 	let next = points.iter().position(|&(time, _)| time >= at).unwrap_or(points.len() - 1);
