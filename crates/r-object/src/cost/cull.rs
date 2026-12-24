@@ -708,10 +708,8 @@ impl Culler {
 	}
 
 	/// A world box's rectangle on screen in the buffer's pixels, its low and high corner; None for a box reaching the near plane.
-	fn rectangle(&self, (min, max): (Vec3, Vec3)) -> Option<((f32, f32), (f32, f32))> {
-		self.around(std::array::from_fn(|corner| {
-			Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z })
-		}))
+	fn rectangle(&self, bounds: (Vec3, Vec3)) -> Option<((f32, f32), (f32, f32))> {
+		self.around(corners(bounds))
 	}
 
 	/// The rectangle on screen around `corners`, as [`Culler::rectangle`] of a box's.
@@ -729,22 +727,10 @@ impl Culler {
 		Some((low, high))
 	}
 
-	/// The occluder that hides most of a hidden box: the owner of most pixels in its screen
+	/// The occluder that hides most of a hidden box ([`Culler::visible_box`]): the owner of most pixels in its screen
 	/// rectangle (None when nothing marked hides it).
-	pub fn hidden_by(&self, (min, max): (Vec3, Vec3)) -> Option<u16> {
-		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
-			let view_point = self.view.transform_point3(point);
-			if -view_point.z <= self.near {
-				return None;
-			}
-			let (x, y, _) = self.project(view_point);
-			low_x = low_x.min(x);
-			low_y = low_y.min(y);
-			high_x = high_x.max(x);
-			high_y = high_y.max(y);
-		}
+	pub fn hidden_by(&self, corners: [Vec3; 8]) -> Option<u16> {
+		let ((low_x, low_y), (high_x, high_y)) = self.around(corners)?;
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
 		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1).max(x0);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
@@ -773,11 +759,10 @@ impl Culler {
 
 	/// The pixels [`Culler::visible`] reads for a world box: its screen rectangle (first and last, both in),
 	/// with the box's nearest depth; None for a box reaching the near plane, which shows without reading any.
-	fn tested(&self, (min, max): (Vec3, Vec3)) -> Option<Tested> {
+	fn tested(&self, corners: [Vec3; 8]) -> Option<Tested> {
 		let mut nearest = f32::INFINITY;
 		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
+		for point in corners {
 			let view_point = self.view.transform_point3(point);
 			if -view_point.z <= self.near {
 				return None;
@@ -790,6 +775,10 @@ impl Culler {
 			high_y = high_y.max(y);
 		}
 		if self.cells {
+			// (one beside the view has no cell that could hide it)
+			if high_x <= 0.0 || high_y <= 0.0 || low_x >= self.width as f32 || low_y >= self.height as f32 {
+				return None;
+			}
 			// a cell is two pixels each way
 			let cells = |low: f32, high: f32, size: u32| {
 				let last = (size / 2 - 1) as f32;
@@ -812,7 +801,7 @@ impl Culler {
 	/// them reads is not written ([`Culler::occlude`]), the depth of every one they read is as before. Their tests, for
 	/// [`Culler::may_hide`] (none of a box reaching the near plane: it shows without reading a pixel).
 	pub fn tests_only(&mut self, boxes: impl IntoIterator<Item = (Vec3, Vec3)>) -> Vec<Test> {
-		let tests: Vec<Test> = boxes.into_iter().filter_map(|bounds| self.tested(bounds)).map(|(nearest, (x0, y0), (x1, y1))| Test { pixels: (x0, y0, x1, y1), limit: hiding_limit(nearest) }).collect();
+		let tests: Vec<Test> = boxes.into_iter().filter_map(|bounds| self.tested(corners(bounds))).map(|(nearest, (x0, y0), (x1, y1))| Test { pixels: (x0, y0, x1, y1), limit: hiding_limit(nearest) }).collect();
 		let words = self.words();
 		let mut reads = vec![0u64; words * self.height as usize];
 		for test in &tests {
@@ -899,7 +888,14 @@ impl Culler {
 	/// Whether a world box shows past the occluders: some pixel of its screen rectangle has nothing
 	/// in front of the box's nearest point. A box reaching the near plane always shows.
 	pub fn visible(&self, bounds: (Vec3, Vec3)) -> bool {
-		let Some((nearest, (x0, y0), (x1, y1))) = self.tested(bounds) else {
+		self.visible_box(corners(bounds))
+	}
+
+	/// [`Culler::visible`] of a box given by its corners, turned as it may be. On Roblox's grid ([`Culler::measured`]) one that
+	/// lies beside the view always shows: Roblox takes parts out of the view by the box around them in the world, which may
+	/// still touch it, and tests what is hidden by their own (client 0.751).
+	pub fn visible_box(&self, corners: [Vec3; 8]) -> bool {
+		let Some((nearest, (x0, y0), (x1, y1))) = self.tested(corners) else {
 			return true;
 		};
 		let limit = hiding_limit(nearest);
@@ -1003,6 +999,11 @@ pub fn box_corners(cframe: &Affine3A, size: Vec3) -> [Vec3; 8] {
 		let local = Vec3::new(if corner & 1 == 0 { -half.x } else { half.x }, if corner & 2 == 0 { -half.y } else { half.y }, if corner & 4 == 0 { -half.z } else { half.z });
 		cframe.transform_point3(local)
 	})
+}
+
+/// The corners of a world-aligned box.
+pub fn corners((min, max): (Vec3, Vec3)) -> [Vec3; 8] {
+	std::array::from_fn(|corner| Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z }))
 }
 
 /// The world-aligned box around an oriented one.

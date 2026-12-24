@@ -399,7 +399,10 @@ pub struct Item {
 	/// A part's Size length: left out where the quality's view distance or size cull leaves it
 	/// (crate::lod::Lod::drawn); `None` for what those do not cull.
 	pub cull: Option<f32>,
+	/// The box around it in the world, which the view takes it by.
 	pub bounds: (Vec3, Vec3),
+	/// The corners of a part's own box, turned as it is, by which it is hidden ([`Item::tested`]).
+	pub corners: Option<[Vec3; 8]>,
 	pub center: Vec3,
 	/// Index into `scene.parts` (parts, their decals and Highlights).
 	pub part: Option<usize>,
@@ -450,21 +453,13 @@ pub(crate) struct Occluder {
 }
 
 impl Occluder {
-	/// The corners of its own box, turned as it is.
-	fn corners(&self) -> [Vec3; 8] {
-		std::array::from_fn(|corner| {
-			let side = Vec3::new(if corner & 1 == 0 { -0.5 } else { 0.5 }, if corner & 2 == 0 { -0.5 } else { 0.5 }, if corner & 4 == 0 { -0.5 } else { 0.5 });
-			self.cframe.transform_point3(side * self.size)
-		})
-	}
-
 	/// Whether `culler`'s view shows it large enough for its detail, with the cells of the occlusion buffer its own box takes there
 	/// ([`cull::Culler::cells`]) and those it needs.
 	fn large_enough(&self, culler: &Culler) -> Result<(), (f32, f32)> {
 		if self.detail.is_none() {
 			return Ok(());
 		}
-		let (cells, needed) = (culler.cells(self.corners()), self.cells_needed(culler.eye));
+		let (cells, needed) = (culler.cells(cull::box_corners(&self.cframe, self.size)), self.cells_needed(culler.eye));
 		if cells >= needed { Ok(()) } else { Err((cells, needed)) }
 	}
 
@@ -1077,6 +1072,19 @@ fn visible_glyphs(object: &rbx_dom_weak::Instance) -> u32 {
 }
 
 /// The parts of an item not decided by the rule that made it.
+impl Item {
+	/// The corners of the box that occlusion tests it by: a FastCluster's in the world, for the cluster hides whole (client 0.751: a
+	/// character of blocks behind a wall came back with all its triangles as its box passed the wall's edge), a part's own,
+	/// or what is around anything else in the world.
+	fn tested(&self) -> [Vec3; 8] {
+		match (self.cluster_bounds, self.corners) {
+			(Some(bounds), _) => cull::corners(bounds),
+			(None, Some(corners)) => corners,
+			(None, None) => cull::corners(self.bounds),
+		}
+	}
+}
+
 struct ItemBase {
 	bounds: (Vec3, Vec3),
 	center: Vec3,
@@ -1094,6 +1102,7 @@ fn effect(kind: Kind, pass: Pass, draws: u32, triangles: u32, base: ItemBase, in
 		lod: None,
 		cull: None,
 		bounds: base.bounds,
+		corners: None,
 		center: base.center,
 		part: None,
 		path: base.path,
@@ -1239,6 +1248,7 @@ impl Analysis {
 					lod,
 					cull,
 					bounds,
+					corners: Some(cull::box_corners(&drawn_at, drawn_size)),
 					center,
 					part: index,
 					path: part.path.clone(),
@@ -1310,6 +1320,7 @@ impl Analysis {
 					lod: None,
 					cull,
 					bounds,
+					corners: Some(cull::box_corners(&drawn_at, drawn_size)),
 					center,
 					part: index,
 					path: part.path.clone(),
@@ -1343,7 +1354,7 @@ impl Analysis {
 				let (kind, class) = if tiled { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
 				let label = labels.of(format!("{class} {NO_IMAGE} · {} face · on {} invisible", face_name(face), geometry_label(part)));
 				let base = ItemBase { bounds, center, path: part.path.clone() };
-				items.push(Item { label: Some(label), cull: Some(drawn_size.length()), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
+				items.push(Item { label: Some(label), cull: Some(drawn_size.length()), corners: Some(cull::box_corners(&drawn_at, drawn_size)), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
 			}
 		}
 
@@ -1368,6 +1379,7 @@ impl Analysis {
 					lod: None,
 					cull: None,
 					bounds: world_box(&drawn_at, drawn_size),
+					corners: Some(cull::box_corners(&drawn_at, drawn_size)),
 					center: Vec3::from(part.cframe.translation),
 					part: Some(index),
 					path: part.path.clone(),
@@ -2276,9 +2288,7 @@ impl Analysis {
 				}
 				continue;
 			}
-			// a FastCluster hides whole, once nothing of its box shows (client 0.751: a character of blocks behind a wall came
-			// back with all its triangles as its box passed the wall's edge)
-			let box_tested = item.cluster_bounds.unwrap_or(item.bounds);
+			let box_tested = item.tested();
 			let tested = !item.always;
 			occlusion.tested += u64::from(tested);
 			let (level, triangles) = item_level(item, camera.eye, camera.fov);
@@ -2287,9 +2297,9 @@ impl Analysis {
 			if tested && !options.no_occlusion {
 				let group = tested_groups.entry(self.tested_groups[index].get_or_init(|| tested_group(&item.path)).as_str()).or_default();
 				group.0 += 1;
-				let pixels = culler.screen_extent(box_tested).0 as f64;
+				let pixels = culler.screen_extent(item.cluster_bounds.unwrap_or(item.bounds)).0 as f64;
 				occlusion.tested_pixels += pixels;
-				if !culler.visible(box_tested) {
+				if !culler.visible_box(box_tested) {
 					occlusion.hidden_pixels += pixels;
 					group.1 += 1;
 					if let Some(owner) = culler.hidden_by(box_tested).and_then(|owner| occlusion.used.get_mut(owner as usize)) {
@@ -2538,7 +2548,7 @@ impl Analysis {
 				for &(index, triangles) in &shown {
 					// not what lies inside the part itself
 					let item = &self.items[index];
-					if item.path != entry.path && !trial.visible(item.cluster_bounds.unwrap_or(item.bounds)) {
+					if item.path != entry.path && !trial.visible_box(item.tested()) {
 						entry.would_hide += 1;
 						entry.would_hide_triangles += triangles;
 					}
@@ -3041,6 +3051,26 @@ mod tests {
 				model.dom.transfer_within(part, rig);
 			}
 			assert_eq!(opaque(&view_north(&analyze(model).0)).triangles, 12 + 12 * drawn, "humanoid {humanoid}, {right} studs to the right");
+		}
+	}
+
+	/// Bars behind a wall, as client 0.751 draws them: hidden by their own box, not the one around them in the world. The first
+	/// passes the wall's edge by that one alone. The second lies beside the view, just past its right side, and is still in it by
+	/// that one: nothing can hide it.
+	#[test]
+	fn a_turned_part_is_hidden_by_its_own_box() {
+		let bar = |place: Vec3, turn: f32, length: f32| (Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(turn.to_radians()), place), Vec3::new(length, 1.0, 1.0));
+		for (wide, (cframe, size), drawn) in [
+			(9.0, bar(Vec3::new(15.0, 0.0, -40.0), 63.43, 22.36), 0),
+			(6.0, bar(Vec3::new(15.0, 0.0, -40.0), 63.43, 22.36), 12),
+			(40.0, bar(Vec3::new(0.0, 0.0, -40.0), 38.77, 30.0), 0),
+			(40.0, bar(Vec3::new(51.67, 0.0, -37.66), 38.77, 30.0), 12),
+			(40.0, bar(Vec3::new(80.0, 0.0, -37.66), 38.77, 30.0), 0),
+		] {
+			let mut model = ModelBuilder::new("Wall");
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), size: Vec3::new(wide, 20.0, 0.2), ..Default::default() });
+			model.part(&PartSpec { cframe, size, ..Default::default() });
+			assert_eq!(opaque(&view_north(&analyze(model).0)).triangles, 12 + drawn, "a wall {wide} wide, a bar at {}", cframe.translation);
 		}
 	}
 

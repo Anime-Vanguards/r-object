@@ -127,6 +127,8 @@ Measured in Studio 0.742 with `Workspace.MeshStreamingAndImprovedLods = Disabled
 
 Roblox runs a software occlusion rasterizer on CPU worker threads. It rasterizes front-facing triangles of qualifying occluders into a depth buffer, then tests each object's 2D screen-space bounding box per instance, on a grid of 512 x 256 cells. A batched draw call is eliminated only when every copy in the batch is hidden. Because Roblox adapts occlusion workload to host CPU timing, individual views can vary by tens of percent while multi-view averages stay consistent.
 
+A part is tested by its own box, turned as it is. The view takes it in by the box around it in the world: a part in view by that box alone is never hidden.
+
 **Counts as an occluder:**
 - Opaque parts (`Transparency == 0`, any material, any thickness): Blocks, Wedges, Cylinders, and Balls.
 - Opaque `MeshPart`s with at most ~2,048 distinct vertex positions, provided they are large enough on screen for their detail: their box must take about 4.1 cells of the 512 x 256 grid for each flat face (two triangles in one plane count as one), more for a mesh that fills little of its box. A wall of 100 flat faces hides from 410 cells: 6 % of the view's width by 6 % of its height. Only camera-facing triangles are rasterized.
