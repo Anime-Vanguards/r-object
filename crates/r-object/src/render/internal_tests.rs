@@ -405,6 +405,24 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// On a floor under a camera that looks straight down, one map gives way to the next on a circle, and the shadows of posts get wider there. (camera's height,
+	/// which map ends, how far the circle's middle is from below the camera towards the sun, its radius) from studio-automation 3d-light/lane-sun-map-end and
+	/// lane-sun-map-end3, in studs; the last two to 0.3. With the maps' middles not rounded to a quarter of their radius the circles stand round the camera.
+	#[test]
+	fn the_suns_maps_give_way_where_the_clients_do() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -1.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		let sun = environment::sun_direction(16.5, 38.0);
+		for (height, index, towards, wide) in [(85.0, 1, 3.0, 53.3), (230.0, 2, 9.5, 165.5)] {
+			let camera = CameraSpec::LookAt { eye: [0.01, height, 0.0], target: [0.0; 3], fov: 70.0 }.place(None, 2880, 1620);
+			let cascades = sun_cascades(&camera, 2880.0 / 1620.0, sun, [floor].into_iter(), 0.0, &SUN_SHADOWS);
+			let map = cascades.iter().find(|cascade| cascade.index == index).unwrap();
+			let (flat, middle) = (Vec2::new(sun.x, sun.z).normalize(), Vec2::new(map.center.x, map.center.z));
+			let radius = (map.holds * map.holds - map.center.y * map.center.y).sqrt();
+			let off = [middle.dot(flat) - towards, middle.perp_dot(flat), radius - wide];
+			assert!(off.iter().all(|off| off.abs() <= 1.0), "map {index}, off towards the sun, beside it and in the radius: {off:.2?}");
+		}
+	}
+
 	/// The client reads its four maps' rows in one texture of 7,680 (SUN_ROW_FIRST), at places worked out in 32 bits. A point's place there is that of the
 	/// middle row of its map, a whole number, less the point's rows, over 7,680: the first of the two rounded once and the sum once more, which is what a
 	/// recorded edge shows (SUN_ROWS). Maps of another size are read at the filter's own 256 steps a row.

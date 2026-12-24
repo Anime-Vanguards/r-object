@@ -1059,8 +1059,9 @@ pub fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 /// read from the step between the two on the floor of studio-automation board/neon-fuzz-00, -09, -11, -17 and -18. The others' lie at their splits, each of their three
 /// coordinates along the light (its map's two axes and the sun) at the nearest of its steps ([`SunCascade::step`]). The middles were read from the
 /// recordings SUN_WARP names, to 0.0002 studs in the first map and 0.002 in the others. That the shadow of a view takes the first of
-/// these spheres that holds a point was not fitted: the second map gives way to the third on a circle of 53.4 studs, 3.0 studs further
-/// towards the sun than the camera's axis (studio-automation 3d-light/lane-sun-map-end: 53.3 and 3).
+/// these spheres that holds a point was not fitted. On a floor under a camera with a field of view of 70 the second map gives way to the third on a circle of 53.4
+/// studs, 3.0 studs further towards the sun than the camera, and the third to the last on one of 166.1 studs, 9.3 further (studio-automation
+/// 3d-light/lane-sun-map-end: 53.3 and 3; lane-sun-map-end3: 165.5 and 9.5).
 #[doc(hidden)]
 pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterator<Item = culling::Bounds> + Clone, softness: f32, quality: &SunShadowQuality) -> Vec<SunCascade> {
 	let forward = -Vec3::from(camera.world.matrix3.z_axis).normalize();
