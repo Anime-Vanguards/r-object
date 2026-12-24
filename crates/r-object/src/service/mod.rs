@@ -1419,6 +1419,42 @@ mod tests {
 	const TEST_NONCE: &str = "test";
 	const TEST_PROOF: &str = "test-proof";
 
+	/// Keep the port occupied until the check finishes so another test can't start a service on it.
+	pub(super) fn with_non_listening_port(check: impl FnOnce(u16)) {
+		// This also initializes Winsock before bound_socket calls it directly.
+		let _listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+		#[cfg(not(windows))]
+		let stream = TcpStream::connect(_listener.local_addr().unwrap()).unwrap();
+		#[cfg(windows)]
+		let stream = bound_socket();
+		check(stream.local_addr().unwrap().port());
+	}
+
+	// Winsock can give a listener the local port of an implicitly bound outgoing connection.
+	// Bind explicitly and never call listen.
+	#[cfg(windows)]
+	fn bound_socket() -> TcpStream {
+		use std::os::windows::io::{FromRawSocket, RawSocket};
+
+		#[link(name = "ws2_32")]
+		unsafe extern "system" {
+			fn socket(family: i32, kind: i32, protocol: i32) -> RawSocket;
+			fn bind(socket: RawSocket, addr: *const u8, len: i32) -> i32;
+		}
+
+		let mut addr = [0u8; 16]; // sockaddr_in, port zero
+		addr[0] = 2; // AF_INET
+		addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+		// SAFETY: the stream takes sole ownership of the valid socket and addr lives through bind.
+		unsafe {
+			let raw = socket(2, 1, 0); // AF_INET, SOCK_STREAM
+			assert_ne!(raw, RawSocket::MAX);
+			let stream = TcpStream::from_raw_socket(raw);
+			assert_eq!(bind(raw, addr.as_ptr(), addr.len() as i32), 0);
+			stream
+		}
+	}
+
 	/// One request answered on a thread of its own as the service answers a job: the job says `notes`
 	/// and reads its caller's R_OBJECT_MEMORY_WAIT (the thread's result), then the answer goes.
 	fn serve_once(notes: &'static [&'static str]) -> (u16, std::thread::JoinHandle<Option<String>>) {
@@ -2219,8 +2255,9 @@ mod tests {
 		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(10)).0, Err(http::Unanswered::Closed(_))));
 		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_millis(300)).0, Err(http::Unanswered::TimedOut)));
 		server.join().unwrap();
-		// nothing listening: not sent, which may be sent again
-		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(1)).0, Err(http::Unanswered::NotSent(_))));
+		with_non_listening_port(|port| {
+			assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(1)).0, Err(http::Unanswered::NotSent(_))));
+		});
 	}
 
 	#[test]

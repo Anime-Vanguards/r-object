@@ -1350,8 +1350,9 @@ mod tests {
 		let (port, server) = fake_service(1, |_| (503, r#"{"error":"the render service is leaving","leaving":true}"#));
 		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Leaving));
 		server.join().unwrap();
-		// nothing listens there any more: not sent
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Unsent(_)));
+		crate::service::tests::with_non_listening_port(|port| {
+			assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Unsent(_)));
+		});
 	}
 
 	/// A start is heard to be up through its event the moment the service sets it, by the process that
