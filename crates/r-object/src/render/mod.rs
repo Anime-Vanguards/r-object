@@ -8032,7 +8032,7 @@ impl Renderer {
 			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky)
 			// most built-in materials show none either (materials::shows_reflectance); one drawn through a MaterialVariant keeps it, not
 			// measured
-			let reflectance = if part.texture.is_some() || (!varied && !materials::shows_reflectance(part.material)) { 0.0 } else { part.reflectance };
+			let reflectance = if part.texture.is_some() || (!varied && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
 			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && (varied || part.surface_appearance.is_some()) {
 				flags |= TEX_CUSTOM_METAL_MASK;
 			}

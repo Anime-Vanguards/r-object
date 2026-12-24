@@ -211,17 +211,26 @@ const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 /// Parameters of an `Enum.Material` value; unknown values shade as SmoothPlastic.
 /// The materials on which Studio shows no Part.Reflectance: a block at 0.5 is the block at 0. Read off Studio Edit's
 /// 3d-surface/reflectance-materials-2022 and -pre-2022 (42 materials side by side, each top's mean): these show -0.04 to 0.10 of the
-/// mirror r-object drew, with either material set. Plastic, SmoothPlastic, Glass, Foil and CeramicTiles do mirror; Ice, Metal,
-/// DiamondPlate, Rock, CorrodedMetal and Neon are not settled by it and keep the mirror they had.
-const NO_REFLECTANCE: [u32; 31] = [
+/// mirror r-object drew, with either material set. Plastic, SmoothPlastic, Glass, Foil and CeramicTiles do mirror; Rock,
+/// CorrodedMetal and 2022 DiamondPlate are not settled and keep the mirror they had.
+///
+/// Ice since then, of both sets (studio-automation sim-53d9d2c, the scene board's color/Ice-reflectance-*: the ball at Reflectance 1 is the
+/// ball at 0 within 5 of 255, where the mirror made it 60 too blue; and materials-legacy, below). 2022 Metal and Neon do mirror
+/// (composite/street-*, color/fuzz-06: 0.2 to 2.2 off with it, 1.6 to 5.0 without).
+const NO_REFLECTANCE: [u32; 32] = [
 	512, 528, 784, 788, 800, 804, 816, 820, 832, 836, // Wood, WoodPlanks, Marble, Basalt, Slate, CrackedLava, Concrete, Limestone, Granite, Pavement
 	848, 864, 880, 912, 1280, 1284, 1296, 1312, 1328, 1344, // Brick, Pebble, Cobblestone, Sandstone, Grass, LeafyGrass, Sand, Fabric, Snow, Mud
-	1360, 1376, 1392, 1552, 2304, 2305, 2307, 2308, 2309, 2310, 2311, // Ground, Asphalt, Salt, Glacier, Cardboard, Carpet, ClayRoofTiles, RoofShingles, Leather, Plaster, Rubber
+	1360, 1376, 1392, 1536, 1552, 2304, 2305, 2307, 2308, 2309, 2310, 2311, // Ground, Asphalt, Salt, Ice, Glacier, Cardboard, Carpet, ClayRoofTiles, RoofShingles, Leather, Plaster, Rubber
 ];
 
-/// Whether a part of this built-in material shows its Reflectance ([`NO_REFLECTANCE`]).
-pub fn shows_reflectance(material: u32) -> bool {
-	!NO_REFLECTANCE.contains(&material)
+/// DiamondPlate and Metal, which show no Reflectance either as they looked before 2022 (studio-automation measure-tex, materials-legacy/Metal-,
+/// DiamondPlate- and Ice-reflectance-0.5 and fuzz-15's Metal at 0.3, each side's mean: the block without a Reflectance within 1.6 of 255,
+/// with the mirror up to 46 too blue).
+const NO_REFLECTANCE_PRE2022: [u32; 2] = [1056, 1088];
+
+/// Whether a part of this built-in material, of the 2022 set or the one before, shows its Reflectance ([`NO_REFLECTANCE`]).
+pub fn shows_reflectance(material: u32, look_2022: bool) -> bool {
+	!NO_REFLECTANCE.contains(&material) && (look_2022 || !NO_REFLECTANCE_PRE2022.contains(&material))
 }
 
 pub fn params(material: u32) -> MaterialParams {
@@ -768,6 +777,14 @@ mod tests {
 		assert_eq!(built_in_textures(848, true).map(|brick| brick.maps), Some([Some("9920482813"), Some("9438453152"), None, Some("9438453413")]));
 		// 2022 Foil shows its normal map alone
 		assert_eq!(built_in_textures(1072, true).map(|foil| foil.maps), Some([None, Some("9424786192"), None, None]));
+	}
+
+	#[test]
+	fn reflectance_shows_on_the_materials_it_was_seen_on() {
+		let shown = |look_2022: bool| [256, 272, 1568, 288, 1088, 1056, 1536, 784].map(|material| shows_reflectance(material, look_2022));
+		// Plastic, SmoothPlastic, Glass, Neon, Metal, DiamondPlate, Ice, Marble
+		assert_eq!(shown(true), [true, true, true, true, true, true, false, false]);
+		assert_eq!(shown(false), [true, true, true, true, false, false, false, false]);
 	}
 
 	#[test]
