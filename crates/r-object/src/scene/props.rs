@@ -181,6 +181,12 @@ pub(super) fn color_or_brick(instance: &Instance, name: &str, brick: &str) -> Ve
 	color(instance, name, fallback)
 }
 
+/// A channel of a colour or an opacity as Roblox stores it in a byte: whole 255ths, cut down
+/// (a hair over, so that an exact 255th computed in floats keeps itself).
+pub fn cut_to_255ths(value: f32) -> f32 {
+	(value * 255.0 + 1e-3).floor() / 255.0
+}
+
 #[doc(hidden)]
 pub fn part_color(instance: &Instance) -> Vec3 {
 	color_or_brick(instance, "Color", "BrickColor")

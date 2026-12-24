@@ -27,6 +27,7 @@ pub use in_scene::PARTICLE_RADIANCE;
 pub use in_draw::ParticleVertex;
 pub(crate) use in_light::{EmitterSummary, LayersLoaded, LoadedAs, ParticleGroup, PrecomputedParticle};
 pub use in_light::{Particle, PreparedParticles};
+pub(super) use crate::scene::props::cut_to_255ths;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const PARTICLE: &str = include_str!("../../shaders/particle.wgsl");
@@ -718,12 +719,6 @@ pub fn whole_255ths(emitter: &ParticleEmitter, opacity: f32) -> f32 {
 		return opacity;
 	}
 	cut_to_255ths(opacity)
-}
-
-/// What a vertex keeps of a beam's colour or of an opacity: whole 255ths, cut down
-/// (a hair over, so that an exact 255th computed in floats keeps itself).
-pub(super) fn cut_to_255ths(value: f32) -> f32 {
-	(value * 255.0 + 1e-3).floor() / 255.0
 }
 
 /// Every emitter's particles (`simulate`): each on its own core (each seeded by itself: the same

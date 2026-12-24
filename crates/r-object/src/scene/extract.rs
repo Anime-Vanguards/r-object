@@ -2491,6 +2491,32 @@ mod tests {
 		assert!(scene.parts.iter().all(|part| part.composite.is_none()));
 	}
 
+	/// A limb takes its BodyColors colour cut down to whole 255ths, never rounded: the Color a client reads off an R6 rig's Head, Torso and Left Leg
+	/// for these HeadColor3, TorsoColor3 and LeftLegColor3 (studio-automation, Roblox Studio 0.751), and a whole 255th keeps itself.
+	#[test]
+	fn a_limb_takes_its_body_color_cut_to_whole_255ths() {
+		use rbx_dom_weak::types::Color3;
+
+		use crate::scene::build::PartSpec;
+		let recorded = [(12.75, 12.0), (63.75, 63.0), (76.5, 76.0), (100.01, 100.0), (100.5, 100.0), (100.99, 100.0), (163.2, 163.0), (244.8, 244.0), (254.99, 254.0), (0.99, 0.0), (1.5, 1.0), (180.95, 180.0)];
+		let whole = (0..=255u8).map(|byte| (f32::from(byte), f32::from(byte)));
+		for (set, stored) in recorded.into_iter().chain(whole) {
+			let mut model = ModelBuilder::new("Rig");
+			let root = model.model;
+			model.child(root, InstanceBuilder::new("Humanoid"));
+			let color = Color3::new(set / 255.0, set / 255.0, set / 255.0);
+			model.child(root, InstanceBuilder::new("BodyColors").with_property("HeadColor3", color).with_property("TorsoColor3", color).with_property("LeftLegColor3", color));
+			for name in ["Head", "Torso", "Left Leg"] {
+				model.part(&PartSpec { name: name.into(), size: glam::Vec3::new(1.0, 2.0, 1.0), color: [10, 10, 10], ..Default::default() });
+			}
+			let scene = super::extract(&model.into_document());
+			assert_eq!(scene.parts.len(), 3);
+			for part in &scene.parts {
+				assert_eq!(part.color, glam::Vec3::splat(stored / 255.0), "{} at {set}", part.path);
+			}
+		}
+	}
+
 	/// An R6 character's Head whose SpecialMesh is a FileMesh tagged NoFace shows none of its Decals or Textures, as Studio draws it; untagged,
 	/// without a Humanoid, with the tag on the Head instead, or on a MeshType Head mesh, the face shows (the scene board's
 	/// tricks/head-mesh-no-face-tag, two Studio Edit takes)

@@ -102,7 +102,7 @@ pub struct Character {
 	pub colors: HashMap<String, Vec3>,
 	/// An R15 body part MeshPart's TextureID, by name.
 	pub textures: HashMap<String, String>,
-	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1).
+	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1), cut to whole 255ths.
 	pub body_colors: Option<[Vec3; 6]>,
 	/// CharacterMeshes by `Enum.BodyPart` (0 Head, 1 Torso, 2 LeftArm, 3 RightArm, 4 LeftLeg, 5 RightLeg).
 	pub meshes: HashMap<u32, LimbMesh>,
@@ -145,7 +145,8 @@ impl Character {
 						("LeftLegColor3", "LeftLegColor"),
 						("RightLegColor3", "RightLegColor"),
 					];
-					character.body_colors = Some(names.map(|(name, brick)| props::color_or_brick(child, name, brick)));
+					// (the limb's own Color holds bytes, so a fraction of a step is lost on the way)
+					character.body_colors = Some(names.map(|(name, brick)| props::color_or_brick(child, name, brick).map(props::cut_to_255ths)));
 				}
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
