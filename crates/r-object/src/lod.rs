@@ -16,8 +16,10 @@
 //!   (render::levels keeps the shadow maps on the shared preparation).
 //! - Below quality 19 a part farther from the camera than the quality's view distance (to its box,
 //!   whatever the field of view) is not drawn, and at every quality a part too small on screen is
-//!   not: its Size's length over the distance to its centre times tan(fov / 2) under (28 - quality)
+//!   not: its box's diagonal over the distance to its centre times tan(fov / 2) under (28 - quality)
 //!   / 3,780 (l9, l10, l12, l16: about a pixel of a 1080-pixel-tall view at quality 21, four at 1).
+//!   Both go by the box in world axes round what the part draws: a SpecialMesh's is its mesh's, by its
+//!   Scale and Offset (Studio 0.751: render::recorded_mesh_cull_tests).
 
 use glam::{Affine3A, Vec3};
 use serde::{Deserialize, Serialize};
@@ -126,8 +128,8 @@ impl Lod {
 		}
 	}
 
-	/// Whether a part with this box, centre and Size length shows from `eye` under a vertical field of
-	/// view of `fov` degrees.
+	/// Whether a part that draws within this box, of this centre and diagonal, shows from `eye` under a
+	/// vertical field of view of `fov` degrees.
 	pub fn drawn(self, eye: Vec3, fov: f32, (min, max): (Vec3, Vec3), center: Vec3, diameter: f32) -> bool {
 		if !self.cull {
 			return true;

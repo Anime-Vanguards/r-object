@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use glam::Vec3;
 use serde::Serialize;
 
 use super::DrawItem;
@@ -77,11 +76,19 @@ pub(super) fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Came
 			if part.body_part.is_some() || part.skeleton.is_some() {
 				return Shown::Level(0);
 			}
-			let bounds = lod::world_box(&part.cframe, part.size);
-			let center = Vec3::from(part.cframe.translation);
+			// the box in world axes round what the part draws: a SpecialMesh or BlockMesh draws by its own Scale and Offset, whatever
+			// its part's Size, anything else fills its Size. The cull goes by that box alone (recorded_mesh_cull_tests).
+			let bounds = match &part.geometry {
+				Geometry::Special { .. } => {
+					let (center, extent) = draw.drawn_bounds.center_extent();
+					(center - extent, center + extent)
+				}
+				_ => lod::world_box(&part.cframe, part.size),
+			};
+			let (center, diameter) = ((bounds.0 + bounds.1) * 0.5, (bounds.1 - bounds.0).length());
 			let drawn = match client {
-				Some(quality) => quality.drawn(eye, camera.fov, bounds, center, part.size.length()),
-				None => lod.drawn(eye, camera.fov, bounds, center, part.size.length()),
+				Some(quality) => quality.drawn(eye, camera.fov, bounds, center, diameter),
+				None => lod.drawn(eye, camera.fov, bounds, center, diameter),
 			};
 			let stepping = match &part.geometry {
 				Geometry::MeshPart { mesh, fidelity, .. } if part.class == "MeshPart" && draw.mesh.bind.is_none() => {
