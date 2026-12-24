@@ -573,6 +573,21 @@ fn face_name(face: u32) -> &'static str {
 	["Right", "Top", "Back", "Left", "Bottom", "Front"].get(face as usize).copied().unwrap_or("?")
 }
 
+/// What a part draws, as a box of its own axes: its cframe and size, or with a SpecialMesh those of the mesh, which its Scale and
+/// Offset take past the part (a FileMesh's from its file, in studs; the others' from the part's Size).
+fn drawn_block(part: &Part, meshes: &Meshes) -> (glam::Affine3A, Vec3) {
+	let Geometry::Special { mesh_type: kind, scale, offset, .. } = &part.geometry else {
+		return (part.cframe, part.size);
+	};
+	let (low, high) = match (*kind, meshes.of(&part.geometry)) {
+		(mesh_type::FILE_MESH, Some(stats)) => stats.bounds,
+		(mesh_type::FILE_MESH, None) => return (part.cframe, part.size),
+		_ => (part.size * -0.5, part.size * 0.5),
+	};
+	let (low, high) = (low * *scale, high * *scale);
+	(part.cframe * glam::Affine3A::from_translation((low + high) * 0.5 + *offset), (high - low).abs())
+}
+
 /// A part's geometry as Roblox batches it: its shape, mesh, file mesh or union.
 fn geometry_label(part: &Part) -> String {
 	match &part.geometry {
@@ -1045,7 +1060,8 @@ impl Analysis {
 			if kept_glass.contains(&index) || crate::scene::adornments::is_piece(part) {
 				continue;
 			}
-			let bounds = world_box(&part.cframe, part.size);
+			let (drawn_at, drawn_size) = drawn_block(part, &meshes);
+			let bounds = world_box(&drawn_at, drawn_size);
 			let center = Vec3::from(part.cframe.translation);
 			let cluster = match part.referent.and_then(|referent| character_of(document, referent)) {
 				Some(model) => {
@@ -1075,7 +1091,7 @@ impl Analysis {
 				}
 				_ => None,
 			};
-			let cull = (cluster == Cluster::Static).then(|| part.size.length());
+			let cull = (cluster == Cluster::Static).then(|| drawn_size.length());
 			let transparent = part.transparency > 0.0;
 			let drawn = part.transparency < 1.0;
 			let has_decals = part.decals.iter().any(|decal| decal.transparency < 1.0);
@@ -1150,9 +1166,9 @@ impl Analysis {
 								Geometry::MeshPart { mesh, .. } => Some(short(mesh)),
 								_ => None,
 							};
-							occluders.push(Occluder { bounds, cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles, positions, path: part.path.clone(), mesh });
+							occluders.push(Occluder { bounds, cframe: drawn_at, inv_cframe: drawn_at.inverse(), size: drawn_size, triangles, positions, path: part.path.clone(), mesh });
 						}
-						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: part.cframe, size: part.size, reason, path: part.path.clone() }),
+						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason, path: part.path.clone() }),
 						Err(None) => {}
 					}
 				}
@@ -1190,7 +1206,7 @@ impl Analysis {
 					draws: 1,
 					triangles: vec![triangles],
 					lod: None,
-					cull: (cluster == Cluster::Static).then(|| part.size.length()),
+					cull,
 					bounds,
 					center,
 					part: Some(index),
@@ -1213,7 +1229,8 @@ impl Analysis {
 
 		// what the scene leaves out still stands in its cell, and its Decals without an image draw
 		for left_out in &undrawn {
-			let (center, bounds) = (Vec3::from(left_out.cframe.translation), world_box(&left_out.cframe, left_out.size));
+			let (drawn_at, drawn_size) = left_out.blank.as_ref().map_or((left_out.cframe, left_out.size), |part| drawn_block(part, &meshes));
+			let (center, bounds) = (Vec3::from(left_out.cframe.translation), world_box(&drawn_at, drawn_size));
 			let cell = cells.add(center, bounds);
 			let Some((part, instance)) = left_out.blank.as_ref().and_then(|part| Some((part, document.dom.get_by_ref(part.referent?)?))) else { continue };
 			for (face, tiled) in blank_decals(document, instance) {
@@ -1224,7 +1241,7 @@ impl Analysis {
 				let (kind, class) = if tiled { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
 				let label = labels.of(format!("{class} {NO_IMAGE} · {} face · on {} invisible", face_name(face), geometry_label(part)));
 				let base = ItemBase { bounds, center, path: part.path.clone() };
-				items.push(Item { label: Some(label), cull: Some(left_out.size.length()), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
+				items.push(Item { label: Some(label), cull: Some(drawn_size.length()), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
 			}
 		}
 
@@ -1238,6 +1255,7 @@ impl Analysis {
 				let part = &scene.parts[index];
 				let base = part_labels[index].map(|label| labels.names[label as usize].clone()).unwrap_or_else(|| geometry_label(part));
 				let label = labels.of(format!("Highlight {} · {base}", number + 1));
+				let (drawn_at, drawn_size) = drawn_block(part, &meshes);
 				items.push(Item {
 					kind: Kind::Highlight,
 					pass: Pass::Opaque,
@@ -1247,7 +1265,7 @@ impl Analysis {
 					triangles: part_triangles(part, &meshes),
 					lod: None,
 					cull: None,
-					bounds: world_box(&part.cframe, part.size),
+					bounds: world_box(&drawn_at, drawn_size),
 					center: Vec3::from(part.cframe.translation),
 					part: Some(index),
 					path: part.path.clone(),
@@ -2907,6 +2925,34 @@ mod tests {
 		// the world's blocks, and the character's (the same blocks, its own cluster)
 		assert_eq!(opaque(&view).draws, 2);
 		assert_eq!(view.visible.characters, 1);
+	}
+
+	/// The view a client's of 1920 x 1080 has from the origin along -Z.
+	fn view_north(analysis: &Analysis) -> ViewCost {
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
+		analysis.view("north", &camera, 1920.0 / 1080.0, &CostOptions::default())
+	}
+
+	/// How far past the view's right edge the middle of a part 100 studs away still drew in client 0.751: by the box of the mesh its
+	/// SpecialMesh draws, whatever its own Size.
+	#[test]
+	fn a_part_leaves_the_view_with_the_mesh_it_draws() {
+		let edge = 35f32.to_radians().tan() * 1920.0 / 1080.0 * 100.0;
+		for (kind, size, scale, offset, reach) in [
+			(mesh_type::BRICK, 1.0, Vec3::new(20.0, 1.0, 1.0), Vec3::ZERO, 10.6),
+			(mesh_type::BRICK, 20.0, Vec3::splat(0.1), Vec3::ZERO, 2.25),
+			(mesh_type::SPHERE, 1.0, Vec3::splat(20.0), Vec3::ZERO, 22.47),
+			(mesh_type::BRICK, 1.0, Vec3::new(20.0, 1.0, 1.0), Vec3::new(-30.0, 0.0, 0.0), 40.6),
+		] {
+			for (past, draws) in [(-0.2, 1), (0.2, 0)] {
+				let mut model = ModelBuilder::new("Mesh");
+				let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(edge + reach + past, 0.0, -100.0)), size: Vec3::splat(size), ..Default::default() });
+				let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(kind));
+				let vector = |v: Vec3| rbx_dom_weak::types::Vector3::new(v.x, v.y, v.z);
+				model.child(part, mesh.with_property("Scale", vector(scale)).with_property("Offset", vector(offset)));
+				assert_eq!(opaque(&view_north(&analyze(model).0)).draws, draws, "mesh type {kind} of {scale} at {offset}, {past:+} from {reach} past the edge");
+			}
+		}
 	}
 
 	#[test]
