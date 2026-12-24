@@ -140,9 +140,9 @@ fn star(x: f32, y: f32) -> [f32; 4] {
 	[1.0, 1.0, 1.0, light]
 }
 
-/// Smoke's puffs: a soft blob, thinner towards its rim.
+/// At Opacity 1 a black Smoke puff hides about a third of a white wall at its centre, fading to nothing at the rim.
 fn puff(x: f32, y: f32) -> [f32; 4] {
-	[1.0, 1.0, 1.0, blob(x, y, 1.0) * 0.85]
+	[1.0, 1.0, 1.0, blob(x, y, 1.0) * 0.3]
 }
 
 /// The ForceField's shield: a blue disc brightest at its rim; its alpha only marks the disc (scene::legacy's glow systems).

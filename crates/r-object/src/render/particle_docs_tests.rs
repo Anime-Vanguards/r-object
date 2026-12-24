@@ -1840,7 +1840,11 @@ fn a_smokes_opacity_is_no_transparency() {
 /// first puffs of 40 Smokes hide at most a third of the wall behind them: simulator recordings, Roblox Studio 0.751).
 #[test]
 fn smoke_at_an_opacity_of_1_still_lets_light_through() {
-	let studio = Studio::new("smoke-opaque");
+	check_puff(Studio::new("smoke-opaque"));
+	check_puff(Studio::without_an_install("smoke-opaque-own"));
+}
+
+fn check_puff(studio: Studio) {
 	let mut scene = lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32).with_property("RiseVelocity", 0.0f32).with_property("Color", Color3::new(0.0, 0.0, 0.0))), dark);
 	(scene.particles[0].bursts, scene.particles[0].enabled) = (vec![(2.0, 1)], false);
 	assert!(simulate(&scene.particles[0])[0].opacity > 0.99, "the puff itself is opaque");
@@ -1850,6 +1854,7 @@ fn smoke_at_an_opacity_of_1_still_lets_light_through() {
 	let wall = reds(&scene)[0];
 	// the share of the wall's level that the puff takes, where it takes the most
 	let hidden = 1.0 - f32::from(*drawn.iter().min().expect("pixels")) / f32::from(wall);
+	eprintln!("{hidden} of the wall's {wall} hidden");
 	assert!((0.2..0.35).contains(&hidden), "{hidden} of the wall's {wall} hidden");
 	assert_eq!(drawn.iter().max(), Some(&wall), "nothing is brighter than the wall, which shows beside the puff");
 }
