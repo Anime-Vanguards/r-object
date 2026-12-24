@@ -277,6 +277,14 @@ test('a measured rule recorded through the public API counts, and one that needs
 	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('(studio-public-api my-capture)', ''), results), /does not say at its top/);
 });
 
+test('the scene board has every scene that decides a documented case', () => {
+	const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+	const scenes = new Set(read('../board/board.json').cases.map((c) => `${c.group}/${c.name}`));
+	const named = read('probes.json').probes.flatMap((p) => Object.entries(p.board ?? {}));
+	assert.ok(named.length > 0);
+	assert.deepEqual(named.filter(([, scene]) => !scenes.has(scene)), []);
+});
+
 test("a documented case a scene of the board shows takes that scene's result, and is measured when the board measures it", () => {
 	const scene = (name, more) => ({ group: 'particles', name, takes: 2, size: [640, 360], status: 'matches', tiles: { crowded: 0, far: 0, count: 60 }, ...more });
 	const board = {
@@ -299,7 +307,7 @@ test("a documented case a scene of the board shows takes that scene's result, an
 		assert.ok(how.some((line) => /^1 of the 2 cases that compare with a recording here uses a recording made with our own automation tool/.test(line)));
 		assert.deepEqual(lights({ board: null }).groups[0].notMeasured.filter((c) => c.reason === 'no-recording').length, 4);
 		written({ 'Lamp.Offset 2': 'particles/gone' });
-		assert.throws(() => lights(), /decided by the scene particles\/gone, which the scene board does not have/);
+		assert.deepEqual(lights().groups[0].notMeasured.filter((c) => c.name === 'Lamp.Offset 2 (Studio)').map((c) => c.reason), ['no-recording']);
 		written({ 'Lamp.Offset 3': 'particles/ahead' });
 		assert.throws(() => lights(), /does not have that case/);
 	} finally {

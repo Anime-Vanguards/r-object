@@ -360,11 +360,13 @@ export function decides(doc, probes) {
 // just what the case names, recorded and scored there, so they are not recorded again. `scenes`: boardCategory's result. Returns the
 // case's entry in the page's form, with `ok`, or with a `reason` where the board has not measured the scene. A scene whose texture Roblox
 // places anew each time (tools/board/README.md "Textures that move") decides a material by the texture's own check, not by the floor round it.
+// Null where the board has no such scene (a test's own small board): the case then has no recording. collect.test.mjs holds that the scene
+// board itself has every scene named here.
 export function decidedByBoard(name, scene, board, scenes) {
 	const at = scene.indexOf('/'), id = scene.slice(0, at), title = board.groups.find((g) => g.id === id)?.title;
 	const group = scenes.category.groups[board.groups.filter((g) => board.cases.some((c) => c.group === g.id)).findIndex((g) => g.id === id)];
 	const entry = group && [...group.failing, ...group.passing, ...(group.notMeasured ?? [])].find((c) => c.name === scene.slice(at + 1));
-	if (!entry) throw new Error(`collect: "${name}" is decided by the scene ${scene}, which the scene board does not have`);
+	if (!entry) return null;
 	if (entry.reason) return { ...entry, name };
 	const client = board.cases.find((c) => c.group === id && c.name === entry.name).client;
 	const by = (board.otherClients ?? []).find((o) => o.id === client)?.source ?? board.client.source;
@@ -593,7 +595,9 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			if (!p.cases.includes(c)) throw new Error(`collect: probe ${p.probe} gives "${c}" a scene of the board and does not have that case`);
 			if (decided.has(c)) throw new Error(`collect: "${c}" is decided by a test and by the scene ${scene}: keep one`);
 			if (!scenes) continue;
-			const { by, ...found } = decidedByBoard(c, scene, board, scenes);
+			const result = decidedByBoard(c, scene, board, scenes);
+			if (!result) continue;
+			const { by, ...found } = result;
 			decided.add(c);
 			if (found.reason) area.notMeasured.push(found);
 			else {
