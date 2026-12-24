@@ -2244,16 +2244,19 @@ mod tests {
 		// sent, then the service went away (a crash) or gave no answer in time
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// (the second connection stays open until its client has given up, however long that takes)
+		let (gave_up, given_up) = std::sync::mpsc::channel::<()>();
 		let server = std::thread::spawn(move || {
 			let (stream, _) = listener.accept().unwrap();
 			http::read_request(&stream).unwrap();
 			drop(stream);
 			let (stream, _) = listener.accept().unwrap();
 			http::read_request(&stream).unwrap();
-			std::thread::sleep(Duration::from_millis(1500));
+			let _ = given_up.recv();
 		});
 		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(10)).0, Err(http::Unanswered::Closed(_))));
 		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_millis(300)).0, Err(http::Unanswered::TimedOut)));
+		drop(gave_up);
 		server.join().unwrap();
 		with_non_listening_port(|port| {
 			assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(1)).0, Err(http::Unanswered::NotSent(_))));
@@ -2264,14 +2267,17 @@ mod tests {
 	fn a_service_sees_its_client_go() {
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// (the client stays until the service has looked for it once, however long that takes)
+		let (seen, leaves) = std::sync::mpsc::channel::<()>();
 		let client = std::thread::spawn(move || {
 			let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
 			std::io::Write::write_all(&mut stream, b"POST /render HTTP/1.1\r\nHost: 127.0.0.1\r\nX-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nContent-Length: 2\r\n\r\n{}").unwrap();
-			std::thread::sleep(Duration::from_millis(300));
+			let _ = leaves.recv();
 		});
 		let (stream, _) = listener.accept().unwrap();
 		http::read_request(&stream).unwrap();
 		assert!(!http::closed(&stream), "the client is there");
+		drop(seen);
 		client.join().unwrap();
 		let deadline = Instant::now() + Duration::from_secs(5);
 		while !http::closed(&stream) {
