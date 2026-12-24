@@ -733,6 +733,16 @@ pub fn whole_255ths(emitter: &ParticleEmitter, opacity: f32) -> f32 {
 	cut_to_255ths(opacity)
 }
 
+/// A ParticleEmitter's particle keeps its Color in whole 255ths as its opacity: in a sweep of grey by tenths of a 255th, stacks of
+/// 30 faint squares brighten at 129.0 and at 61.0 exactly, where 128.5 and 60.9 would do for a colour kept as it is (studio-automation
+/// beamedge, two takes).
+fn whole_255ths_of(emitter: &ParticleEmitter, color: Vec3) -> Vec3 {
+	if emitter.mount.is_some() {
+		return color;
+	}
+	Vec3::from(color.to_array().map(cut_to_255ths))
+}
+
 /// Every emitter's particles (`simulate`): each on its own core (each seeded by itself: the same
 /// snapshot in any order; one after another, a recorded fight's 368 emitters took 1.6 ms of each
 /// frame's draws). A live scene keeps to its thread, as its parts do (render::each_part).
@@ -1129,7 +1139,7 @@ impl CachedBirth {
 			.max(0.0),
 			squash: sample_seq(&emitter.squash, &sim.squash_lut, f32::NEG_INFINITY, f32::INFINITY, self.squash_share),
 			rotation: spin,
-			color,
+			color: whole_255ths_of(emitter, color),
 			opacity: whole_255ths(emitter, 1.0 - sample_seq(&emitter.transparency, &sim.transparency_lut, 0.0, 1.0, self.transparency_share).clamp(0.0, 1.0)),
 			frames,
 			rate: self.stream < (1 << 40),
@@ -1427,7 +1437,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 		.max(0.0),
 		squash: sample_seq(&emitter.squash, &sim.squash_lut, f32::NEG_INFINITY, f32::INFINITY, squash_share),
 		rotation: spin,
-		color,
+		color: whole_255ths_of(emitter, color),
 		opacity: whole_255ths(emitter, 1.0 - sample_seq(&emitter.transparency, &sim.transparency_lut, 0.0, 1.0, transparency_share).clamp(0.0, 1.0)),
 		frames,
 		rate: false,

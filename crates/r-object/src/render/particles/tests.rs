@@ -254,6 +254,10 @@
 		// Transparency 0.5 and 0.8, exact in 255ths, keep themselves
 		assert!((opacity(127.5).unwrap() - 127.0).abs() < 1e-3);
 		assert!((opacity(51.0).unwrap() - 51.0).abs() < 1e-3);
+		// a colour alike
+		let color = Vec3::new(0.92, 0.49, 0.57);
+		let drawn = simulate(&ParticleEmitter { rate: 1.0, lifetime: (100.0, 100.0), color: vec![(0.0, color), (1.0, color)], ..emitter() })[0].color * 255.0;
+		assert!(drawn.distance(Vec3::new(234.0, 124.0, 145.0)) < 1e-3, "{drawn}");
 		// a legacy effect's fitted opacities stay as they are
 		let legacy = ParticleEmitter { mount: Some(rbx_dom_weak::types::Ref::none()), ..emitter() };
 		assert!((whole_255ths(&legacy, 0.5 / 255.0) - 0.5 / 255.0).abs() < 1e-9);

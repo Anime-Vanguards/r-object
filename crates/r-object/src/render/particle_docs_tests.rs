@@ -133,7 +133,9 @@ fn color_follows_each_particles_own_age() {
 	let mut emitter = emitter(None, jet().with_property("Rate", 0.0f32).with_property("Lifetime", both(4.0)).with_property("Color", colors(&[(0.0, Vec3::X), (1.0, Vec3::Z)])));
 	emitter.bursts = vec![(3.0, 1), (1.0, 1)];
 	let particles = simulate(&emitter);
-	assert!(particles[0].color.distance(Vec3::new(0.25, 0.0, 0.75)) < 1e-3 && particles[1].color.distance(Vec3::new(0.75, 0.0, 0.25)) < 1e-3, "{} and {}", particles[0].color, particles[1].color);
+	// 0.25 and 0.75 in whole 255ths, as a particle holds them
+	let (quarter, most) = (63.0 / 255.0, 191.0 / 255.0);
+	assert!(particles[0].color.distance(Vec3::new(quarter, 0.0, most)) < 1e-3 && particles[1].color.distance(Vec3::new(most, 0.0, quarter)) < 1e-3, "{} and {}", particles[0].color, particles[1].color);
 }
 
 /// ParticleEmitter.Color: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the color will be whatever is 50% of the way through the
@@ -141,7 +143,8 @@ fn color_follows_each_particles_own_age() {
 #[test]
 fn a_particle_half_way_has_the_color_half_way() {
 	let particle = half_way(jet().with_property("Color", colors(&[(0.0, Vec3::X), (1.0, Vec3::new(0.0, 1.0, 0.5))])));
-	assert!(particle.color.distance(Vec3::new(0.5, 0.5, 0.25)) < 1e-3, "{}", particle.color);
+	// 0.5 and 0.25 in whole 255ths, as a particle holds them
+	assert!(particle.color.distance(Vec3::new(127.0, 127.0, 63.0) / 255.0) < 1e-3, "{}", particle.color);
 	// and it is drawn as one of that colour all its life
 	let studio = Studio::new("particle-color-half");
 	let of = |color| seen_half_way(&studio, jet().with_property("Color", color), 0.0);
