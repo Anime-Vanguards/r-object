@@ -375,7 +375,7 @@ mod texture_files;
 pub mod texture_pack;
 pub mod trails;
 mod voxel_field;
-pub use downloads::downloads;
+pub use downloads::{downloads, texture_packs, view_downloads};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -4982,6 +4982,18 @@ impl Renderer {
 		self.prune_bindless();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		freed
+	}
+
+	/// Forgets what could not be loaded, which is otherwise tried again only [`resources::FAILURE_TTL`] later: for a program
+	/// that has since been given it. The preparations made without it go too ([`Renderer::release_idle`]).
+	pub fn forget_failures(&self) {
+		self.textures.forget_failures();
+		self.meshes.forget_failures();
+		self.cost_meshes.forget_failures();
+		self.packs.forget_failures();
+		self.environments.forget_failures();
+		self.skies.forget_failures();
+		self.release_idle();
 	}
 
 	/// Refuses a mesh or texture of `bytes` that would take this process past 90 % of the GPU memory
@@ -16026,8 +16038,8 @@ mod pipeline_tests {
 		assert!(made() > count);
 	}
 
-	/// What is made apart is what a live view of plain, Glass and see-through parts draws with, and leaves the renderer's own
-	/// pipelines and their count alone.
+	/// The pipelines made apart are those a live view of plain, Glass and see-through parts then draws with, and making them
+	/// leaves the renderer's own and their count alone.
 	#[test]
 	fn pipelines_made_apart_are_those_a_live_view_draws_with() {
 		let state = FixtureState::new("pipelines-apart");

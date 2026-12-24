@@ -991,6 +991,13 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		self.shrink_to(self.budget);
 	}
 
+	/// Forgets the loads that failed and what stands in for one, so that the next request for each tries it again.
+	pub fn forget_failures(&self) {
+		let failed = |entry: &Entry<V>| matches!(entry.cell.get(), Some(CellState::CachedErr(_))) || entry.holds_stand_in();
+		self.entries.lock().retain(|_, entry| !failed(entry));
+		self.offline.lock().retain(|_, entry| !failed(entry));
+	}
+
 	/// Back within the budget: what renders held past it and have let go of since.
 	pub fn fit(&self) -> u64 {
 		self.shrink_to(self.budget)

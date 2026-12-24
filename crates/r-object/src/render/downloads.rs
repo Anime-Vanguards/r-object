@@ -22,6 +22,22 @@ pub(super) fn key_source(key: &str) -> &str {
 /// [`r_object_assets::Assets::warm`] takes them, to fetch ahead of a render. Studio's own content and local files are
 /// left out.
 pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
+	scene_downloads(scene, false)
+}
+
+/// [`downloads`], with what else a view of `scene` under its sky draws with and a render fetches as it comes to it: the sky's
+/// images, the sun's and the moon's, and the maps of the MaterialVariants its parts are made of. For a program that can fetch
+/// nothing during a render (r-object-web).
+pub fn view_downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
+	scene_downloads(scene, true)
+}
+
+/// The texture packs among [`downloads`]: the ones that name more to download once they are there.
+pub fn texture_packs(scene: &Scene) -> std::collections::HashSet<&str> {
+	scene.parts.iter().filter_map(|part| part.surface_appearance.as_ref()?.texture_pack.as_deref()).collect()
+}
+
+fn scene_downloads(scene: &Scene, view: bool) -> Vec<r_object_assets::Download> {
 	use r_object_assets::Download;
 	let prune = prune_downloads_enabled();
 	let mut out: Vec<Download> = Vec::new();
@@ -91,7 +107,48 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 	for texture in effects.flatten() {
 		image(texture, &mut out);
 	}
+	if view {
+		let sky = scene.environment.sky.clone().unwrap_or_default();
+		let bodies = [&sky.sun_texture, &sky.moon_texture].into_iter().filter(|_| sky.celestial_bodies_shown);
+		for uri in sky.skybox.iter().chain(bodies) {
+			image(uri, &mut out);
+		}
+		for part in scene.parts.iter().filter(|part| part.surface_appearance.is_none()) {
+			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
+				for map in [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten() {
+					image(map, &mut out);
+				}
+			}
+		}
+	}
 	let mut seen = std::collections::HashSet::new();
 	out.retain(|download| seen.insert(download.clone()));
 	out
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::scene::build::{ModelBuilder, PartSpec};
+	use crate::scene::environment::Sky;
+	use r_object_assets::Download;
+
+	fn uris(downloads: Vec<Download>) -> Vec<String> {
+		downloads.into_iter().map(|Download::Asset(uri)| uri).collect()
+	}
+
+	#[test]
+	fn a_views_downloads_have_the_skys_images_and_the_bodies_it_shows() {
+		let mut model = ModelBuilder::new("Plate");
+		model.part(&PartSpec { name: "Plate".into(), ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		assert_eq!(uris(view_downloads(&scene)), uris(downloads(&scene)), "the default sky is the install's own files");
+		let mut sky = Sky { sun_texture: "rbxassetid://21".into(), moon_texture: "rbxassetid://22".into(), ..Default::default() };
+		sky.skybox = std::array::from_fn(|face| format!("rbxassetid://{}", 11 + face));
+		scene.environment.sky = Some(sky.clone());
+		let of_sky = |scene: &Scene| uris(view_downloads(scene)).into_iter().filter(|uri| !uris(downloads(scene)).contains(uri)).collect::<Vec<_>>();
+		assert_eq!(of_sky(&scene), [11, 12, 13, 14, 15, 16, 21, 22].map(|id| format!("rbxassetid://{id}")));
+		scene.environment.sky = Some(Sky { celestial_bodies_shown: false, ..sky });
+		assert_eq!(of_sky(&scene).len(), 6, "neither body is drawn");
+	}
 }
