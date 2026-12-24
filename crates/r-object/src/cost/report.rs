@@ -119,8 +119,8 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 	let item = |batch: &Batch| &analysis.items[batch.items[0]];
 
 	// one geometry in several batches: its copies differ in material, texture, SurfaceAppearance or
-	// transparency, and each difference is a draw call of its own (instancing: Color, Size, rotation,
-	// Reflectance, DoubleSided and transparency's amount split nothing)
+	// transparency, and each difference is a draw call of its own (instancing: Color, Size, rotation
+	// and transparency's amount split nothing)
 	let mut by_geometry: BTreeMap<u32, Vec<&Batch>> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| batch.kind == Kind::Part && !batch.sorted) {
 		let first = item(batch);

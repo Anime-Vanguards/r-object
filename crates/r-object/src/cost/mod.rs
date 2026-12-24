@@ -42,6 +42,9 @@ use meshes::{MeshStats, Meshes};
 
 /// `Enum.Material.ForceField`
 pub(crate) const FORCEFIELD: u32 = 1584;
+/// `Enum.Material.Plastic` and SmoothPlastic
+const PLASTIC: u32 = 256;
+const SMOOTH_PLASTIC: u32 = 272;
 /// `Enum.AlphaMode.Transparency`
 pub(crate) const ALPHA_TRANSPARENCY: u32 = 1;
 /// Roblox's own weighting of a draw call against triangles (its Studio assistant's scene-analysis
@@ -592,18 +595,23 @@ fn short(uri: &str) -> String {
 	canonical.strip_prefix("rbxassetid://").map(str::to_string).unwrap_or(canonical)
 }
 
+/// The Reflectance from which a Plastic or SmoothPlastic part batches apart from those without any (client 0.751: 0.01 beside
+/// 0 one draw, 0.02 two, 0.2 beside 0.5 one): the first that is 4 of 255.
+const REFLECTIVE: f32 = 4.0 / 255.0;
+
 /// A part's appearance as Roblox batches it: a SurfaceAppearance's maps (which then decide alone:
 /// Material and TextureID no longer split; its TexturePack only when it has no maps: a large place's
 /// views with copies of one mesh whose packs differ matched Studio without them), else its material (and
-/// MaterialVariant) and texture.
+/// MaterialVariant), texture and, of the plastics, whether it reflects; and whether a mesh is DoubleSided.
 fn appearance_label(part: &Part, scene: &Scene) -> String {
+	let sides = if part.double_sided { " double-sided" } else { "" };
 	if let Some(sa) = &part.surface_appearance {
 		let maps = [&sa.color_map, &sa.normal_map, &sa.roughness_map, &sa.metalness_map];
 		if maps.iter().all(|map| map.is_none()) {
-			return format!("SurfaceAppearance pack {}", sa.texture_pack.as_deref().map(short).unwrap_or_else(|| "-".into()));
+			return format!("SurfaceAppearance pack {}{sides}", sa.texture_pack.as_deref().map(short).unwrap_or_else(|| "-".into()));
 		}
 		let maps: Vec<String> = maps.iter().map(|map| map.as_deref().map(short).unwrap_or_else(|| "-".into())).collect();
-		return format!("SurfaceAppearance {}", maps.join("/"));
+		return format!("SurfaceAppearance {}{sides}", maps.join("/"));
 	}
 	let mut label = material_name(part.material);
 	if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
@@ -612,6 +620,10 @@ fn appearance_label(part: &Part, scene: &Scene) -> String {
 	if let Some(texture) = &part.texture {
 		label.push_str(&format!(" texture {}", short(texture)));
 	}
+	if matches!(part.material, PLASTIC | SMOOTH_PLASTIC) && part.reflectance >= REFLECTIVE {
+		label.push_str(" reflective");
+	}
+	label.push_str(sides);
 	label
 }
 
@@ -3135,6 +3147,28 @@ mod tests {
 		assert_eq!(cards(&[15.0]), Count { draws: 1, triangles: 96 });
 		assert_eq!(cards(&[15.0, 210.0]), Count { draws: 2, triangles: 192 });
 		assert_eq!(cards(&[15.0, 100.0, 210.0]), Count { draws: 2, triangles: 384 });
+	}
+
+	#[test]
+	fn plastic_that_reflects_and_double_sided_meshes_batch_apart() {
+		// (client 0.751: a hundred parts, every other one changed)
+		let draws = |material: u32, reflectance: [f32; 2]| {
+			let parts = reflectance.iter().enumerate().map(|(i, &reflectance)| {
+				block_at(Vec3::splat(2.0), Vec3::new(i as f32 * 4.0, 0.0, -20.0), 0.0)
+					.with_property("Material", rbx_dom_weak::types::Enum::from_u32(material))
+					.with_property("Reflectance", reflectance)
+			});
+			opaque(&seen_from(Vec3::ZERO, parts.collect(), Vec::new())).draws
+		};
+		for plastic in [PLASTIC, SMOOTH_PLASTIC] {
+			assert_eq!([[0.0, 0.5], [0.0, 0.02], [0.0, 0.01], [0.2, 0.5]].map(|pair| draws(plastic, pair)), [2, 2, 1, 1], "{plastic}");
+		}
+		assert_eq!(draws(WOOD, [0.0, 0.5]), 1, "other materials");
+		let mesh = |side: f32, double_sided: bool| {
+			block_at(Vec3::splat(2.0), Vec3::new(side, 0.0, -20.0), 0.0).with_class("MeshPart").with_property("MeshId", "rbxassetid://1").with_property("DoubleSided", double_sided)
+		};
+		assert_eq!(opaque(&seen_from(Vec3::ZERO, vec![mesh(0.0, false), mesh(4.0, false)], Vec::new())).draws, 1);
+		assert_eq!(opaque(&seen_from(Vec3::ZERO, vec![mesh(0.0, false), mesh(4.0, true)], Vec::new())).draws, 2);
 	}
 
 	#[test]
