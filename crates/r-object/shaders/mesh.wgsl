@@ -1206,10 +1206,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 	}
 	if (surface_group != 0u) {
-		// decoded with a square, relative to the tile's flat background (128): stud tops 1.14x,
-		// outlines 0.69x, Inlet floors 0.41x, whatever the part colour (surfaces: flat runs)
-		let tile = surface_albedo_texel * (255.0 / 128.0);
-		base *= tile * tile;
+		// twice the texel, decoded with a square, with the share every colour image keeps (TEXTURE_ALBEDO_SCALE): the tile's flat
+		// background (128) leaves 0.985 of the part's light, stud tops 1.12x, outlines 0.68x, Inlet floors 0.40x, whatever the
+		// part colour. The faces of 21 scenes of the scene board (studio-automation sim-53d9d2c, surfaces/* and the fuzz scenes with
+		// studs) ask for 0.9923 +- 0.0002 of the stored value taken against the background's 128, which this gives (0.9923)
+		let tile = surface_albedo_texel * 2.0;
+		base *= tile * tile * TEXTURE_ALBEDO_SCALE;
 	}
 	surface.albedo = base;
 	surface.roughness = instance.params.x;
