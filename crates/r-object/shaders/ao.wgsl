@@ -19,7 +19,8 @@ struct AoParams {
 	// x the difference of two pixels' inverse view depths up to which the blur takes them for one surface (1 / stud), y the
 	// difference in depth that counts as none (studs), z the fade's view depth and w its width (studs)
 	extra: vec4<f32>,
-	// x how fast a result fades with the step in depth it comes across (1 / stud)
+	// x how fast a result fades with the step in depth it comes across (1 / stud); a step in inverse depth is joined where the
+	// depth runs on beside it by the step / (y + step / z)
 	across: vec4<f32>,
 }
 
@@ -190,34 +191,62 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(nearest_step(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
 }
 
+// Whether the blur goes on from a pixel to the next one, `a` and `b` their inverse view depths, `before` and `after` those of
+// the pixels on either side of the two: where the depths are within `extra.x`, or where the depth runs on the same way beside
+// the step. So it stops at a step in depth, but not where a face seen almost edge-on or a round one turns away.
+fn joined(before: f32, a: f32, b: f32, after: f32) -> bool {
+	if (a <= 0.0 || b <= 0.0) {
+		return false;
+	}
+	let step = b - a;
+	let size = abs(step);
+	let on = max((a - before) * sign(step), (after - b) * sign(step));
+	return size <= ao.extra.x || on >= size / (ao.across.y + size / ao.across.z);
+}
+
+// Of two small steps in a row (`extra.x`) both together have to be one: a floor seen at a low angle is blurred over fewer rows
+fn within(a: f32, b: f32, c: f32) -> bool {
+	return max(abs(b - a), abs(c - b)) > ao.extra.x || abs(c - a) <= ao.extra.x;
+}
+
+// How many pixels the blur goes from `pixel` along `step`, up to 2: x against it, y with it
+fn blur_reach(pixel: vec2<i32>, step: vec2<i32>, last: vec2<i32>) -> vec2<i32> {
+	var inverse: array<f32, 7>;
+	for (var i = 0; i < 7; i++) {
+		inverse[i] = textureLoad(half_depths, clamp(pixel + step * (i - 3), vec2<i32>(0), last), 0).x;
+	}
+	var reach = vec2<i32>(0);
+	if (joined(inverse[4], inverse[3], inverse[2], inverse[1])) {
+		reach.x = select(1, 2, joined(inverse[3], inverse[2], inverse[1], inverse[0]) && within(inverse[3], inverse[2], inverse[1]));
+	}
+	if (joined(inverse[2], inverse[3], inverse[4], inverse[5])) {
+		reach.y = select(1, 2, joined(inverse[3], inverse[4], inverse[5], inverse[6]) && within(inverse[3], inverse[4], inverse[5]));
+	}
+	return reach;
+}
+
 // The half-resolution results blurred over the 5 x 5 round each, weighted 1 2 2 2 1 each way: along the rows, then the rows'
-// means along the columns, of the pixels near the middle one's depth
+// means along the columns, each way as far as the pixels are joined
 @fragment
 fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
-	let inverse = textureLoad(half_depths, pixel, 0).x;
-	if (inverse <= 0.0) {
+	if (textureLoad(half_depths, pixel, 0).x <= 0.0) {
 		return vec4<f32>(1.0);
 	}
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
+	let rows = blur_reach(pixel, vec2<i32>(0, 1), last);
 	var sum = 0.0;
 	var weights = 0.0;
-	for (var dy = -2; dy <= 2; dy++) {
+	for (var dy = -rows.x; dy <= rows.y; dy++) {
 		let row = clamp(pixel + vec2<i32>(0, dy), vec2<i32>(0), last);
-		let own = textureLoad(half_depths, row, 0).x;
-		if (own <= 0.0 || abs(own - inverse) > ao.extra.x) {
-			continue;
-		}
+		let columns = blur_reach(row, vec2<i32>(1, 0), last);
 		var part = 0.0;
 		var parts = 0.0;
-		for (var dx = -2; dx <= 2; dx++) {
+		for (var dx = -columns.x; dx <= columns.y; dx++) {
 			let q = clamp(row + vec2<i32>(dx, 0), vec2<i32>(0), last);
-			let there = textureLoad(half_depths, q, 0).x;
-			if (there > 0.0 && abs(there - own) <= ao.extra.x) {
-				let w = select(2.0, 1.0, abs(dx) == 2);
-				part += w * textureLoad(occlusion, q, 0).x;
-				parts += w;
-			}
+			let w = select(2.0, 1.0, abs(dx) == 2);
+			part += w * textureLoad(occlusion, q, 0).x;
+			parts += w;
 		}
 		let w = select(2.0, 1.0, abs(dy) == 2);
 		sum += w * cut_average(part / parts);

@@ -40,24 +40,29 @@ const LIFT: f32 = 2.473;
 /// scene board's camera/fov-1) and has none at 600 (coplanar/gap-0.0005-d600, gap-0.003-d600). Nothing measured lies between: 570 is the middle.
 const FADE_DEPTH: f32 = 570.0;
 const FADE_WIDTH: f32 = 4.1;
-/// The half-resolution results are blurred with those whose inverse view depth is within EDGE of their own (1 / stud): 0.2 but
-/// not 0.3 studs apart at 12 studs, 2.5 but not 4 at 36.
-const EDGE: f32 = 2.2e-3;
+/// The blur goes on from a half-resolution pixel to the next while their inverse view depths are within EDGE (1 / stud): 0.2 but not
+/// 0.3 studs apart at 12 studs, 2.5 at 36.
+const EDGE: f32 = 2.1e-3;
+/// It goes on over a larger step W too where the depth runs on the same way beside it, by W / (ON + W / ON_MOST) or more: at the
+/// foot of a ball or of a face seen almost edge-on Roblox's blur takes in the wall behind. Measured on bars with one face seen at 2 to
+/// 22 degrees, 1 to 2.3 studs before a wall 12 studs away: 19 of 4,156 places come out on the other side.
+const ON: f32 = 2.55;
+const ON_MOST: f32 = 4.65e-3;
 /// A pixel takes the four round it by their distance over OWN studs and the difference in depth.
 const OWN: f32 = 2.7e-3;
 /// A pixel with none of the four on its side takes theirs, over 1 + ACROSS times the step in depth.
 const ACROSS: f32 = 1.94;
 /// The quarter turns each of the 16 places along the spiral is seen in; one on the mobile path.
 const TURNS: f32 = 4.0;
-/// How far the last pass and the blur reach: a result round the pixel's, two more round that.
-const GATHER: f32 = 3.0;
+/// How far the last pass and the blur reach: a result round the pixel's, two more round that, and the depth one further on.
+const GATHER: f32 = 4.0;
 /// The tiles a clip's kept occlusion is compared and made again in (ao.wgsl `HISTORY_TILE`)
 const HISTORY_TILE: u32 = 16;
 /// Where the disk's and the blur's list of tiles starts in a kept occlusion's lists (ao.wgsl `DISK_LIST`, words)
 const DISK_LIST: u64 = 64;
 
 /// The model's parameters: `R_OBJECT_TUNE_AO="radius=38,strength=1.26,..."` (keys radius, spread, strength, reach, lift, edge,
-/// own, across, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// own, across, on, on_most, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
@@ -68,6 +73,8 @@ struct Tune {
 	edge: f32,
 	own: f32,
 	across: f32,
+	on: f32,
+	on_most: f32,
 	turns: Option<f32>,
 	fade_depth: f32,
 	fade_width: f32,
@@ -98,6 +105,8 @@ fn tune() -> Tune {
 			edge: EDGE,
 			own: OWN,
 			across: ACROSS,
+			on: ON,
+			on_most: ON_MOST,
 			turns: None,
 			fade_depth: FADE_DEPTH,
 			fade_width: FADE_WIDTH,
@@ -119,6 +128,8 @@ fn tune() -> Tune {
 				"edge" => tune.edge = value,
 				"own" => tune.own = value,
 				"across" => tune.across = value,
+				"on" => tune.on = value,
+				"on_most" => tune.on_most = value,
 				"turns" => tune.turns = Some(value.max(1.0)),
 				"fade" => tune.fade_depth = value,
 				"fade_width" => tune.fade_width = value,
@@ -143,7 +154,7 @@ struct AoUniform {
 	params: [f32; 4],
 	/// x the blur's edge, y the difference in depth that counts as none, z the fade's depth, w its width
 	extra: [f32; 4],
-	/// x how fast a result fades with the step in depth it comes across
+	/// x how fast a result fades with the step in depth it comes across; y ON, z ON_MOST
 	across: [f32; 4],
 }
 
@@ -161,7 +172,7 @@ impl AoUniform {
 			up: axis(matrix.y_axis * tan, tune.strength),
 			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.spread, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
 			extra: [tune.edge, tune.own, tune.fade_depth, tune.fade_width],
-			across: [tune.across, 0.0, 0.0, 0.0],
+			across: [tune.across, tune.on, tune.on_most, 0.0],
 		}
 	}
 }
@@ -1046,6 +1057,37 @@ mod tests {
 		assert!(near > 4.0, "a wall 4 studs behind darkens beside the block ({near} of 255)");
 		assert!(far > 1.0 && far < near, "less 9 studs behind ({far} against {near})");
 		assert!(beyond.abs() < 0.5, "none 160 studs behind ({beyond})");
+		drop(renderer);
+	}
+
+	/// A grey bar 0.4 studs before a white wall, 12 studs from the camera, its upper face seen at 2 degrees, under flat white light:
+	/// along the bar's upper edge, which leans 1 in 40, Roblox's blur takes in the wall's occlusion over about half of each
+	/// half-resolution step and stops at the edge over the rest (its green in a recording of 2026-12-23, two rows by four columns each).
+	#[test]
+	fn the_blur_goes_on_past_a_face_seen_edge_on() {
+		let state = FixtureState::new("ao-edge-on");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let (width, height) = (644u32, 404u32);
+		let mut model = crate::scene::build::ModelBuilder::new("Edge on");
+		let part = |name: &str, cframe: Affine3A, size: Vec3, color: [u8; 3]| crate::scene::build::PartSpec { name: name.into(), cframe, size, color, ..Default::default() };
+		model.part(&part("Wall", Affine3A::from_translation(Vec3::new(0.0, 0.0, -0.5)), Vec3::new(80.0, 60.0, 1.0), [255, 255, 255]));
+		let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, (-11.033_356_f32).to_radians(), 0.0, 1.432_096_f32.to_radians());
+		model.part(&part("Bar", Affine3A::from_rotation_translation(turn, Vec3::new(0.0, -2.920_082_8, 0.859_589_5)), Vec3::new(40.0, 0.7, 0.8), [153, 153, 153]));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, ..Default::default() };
+		// (the recording's 40 degrees span the middle 360 of the picture's 404 rows)
+		let fov = 2.0 * (404.0 / 360.0 * 20f32.to_radians().tan()).atan().to_degrees();
+		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov }, bloom: false, ..Default::default() };
+		let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let rgba = &images[0].rgba;
+		let green = |x: u32| (0..8).map(|i| rgba[(((314 + i / 4) * width + x + i % 4) * 4 + 1) as usize] as f32).sum::<f32>() / 8.0;
+		let recorded = [(366, 154.8), (374, 156.0), (382, 157.0), (390, 157.6), (406, 143.2), (414, 144.6), (422, 145.6), (438, 157.8), (446, 159.5)];
+		let drawn = recorded.map(|(x, _)| green(x));
+		for ((x, roblox), ours) in recorded.into_iter().zip(drawn) {
+			assert!((ours - roblox).abs() < 2.0, "at x {x} {ours} of 255, in Roblox {roblox} (all: {drawn:?})");
+		}
 		drop(renderer);
 	}
 
