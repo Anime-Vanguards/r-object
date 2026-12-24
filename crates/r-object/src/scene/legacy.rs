@@ -14,7 +14,7 @@ use super::props;
 
 #[doc(hidden)]
 pub use r_object_scene::scene::legacy::in_scene;
-pub(crate) use in_scene::{SMOKE_LIFE, smoke_start};
+pub(crate) use in_scene::SMOKE_LIFE;
 
 /// One particle system of a legacy effect at the effect's reference settings (Fire Size 5 and Heat
 /// 9, Smoke Size 1 and RiseVelocity 1, ...); `read` scales it by the instance's properties.
@@ -312,32 +312,28 @@ fn sparkles_systems() -> Vec<System> {
 /// (legacy-smoke-cover: the √-space blend, inverted per pixel, gives the same coverage for white puffs over a dark wall and black ones
 /// over a lit panel; in linear light a black puff would hide 1.9 stud² where it hides 16). Read off the first puffs of 40 Smokes at a time
 /// (simulator recordings, Roblox Studio 0.751: black before a gray wall, RiseVelocity -4 to 25, Size 0.1 to 5, frozen 0.05 to 5.2 s
-/// after they left), each of them the texture itself:
-/// - A puff leaves within a stud of the emitter each way, evenly, in a box that turns with it: from a point-sized part, an 8 x 2 x 8 and
-///   a 2 x 8 x 2 one and from an Attachment alike.
-/// - It keeps its speed, 0.775 (0.715 to 0.835) of RiseVelocity, spread up to 30 degrees either way: it rises by the same share in its
-///   first second as in four.
-/// - It starts 2 Size - 0.64 studs across and grows 4 studs a second (a straight line up to 3.4 s, at Sizes 0.1 to 5).
-/// - Its cover is Opacity times the texel's alpha times 0.21, 0.44, 0.84 and 0.98 at 0.15, 0.3, 0.5 and 1 s, 1 from there to 3.4 s, then
-///   0.84, 0.73, 0.51 and 0.25 at 3.8, 4, 4.4 and 4.9 s, and none is left at 5.2 s.
+/// after they were switched on), each of them the texture itself:
+/// - The first puff leaves a seventh of a second after the Smoke is switched on, as a ParticleEmitter's would at Rate 7 (their widths give 0.136 s
+///   between Enabled and the puff's first moment), then one every seventh: always-on Smokes all cover the same, 1.04, 5.9 and 16.2 after 1, 2 and 3 s.
+/// - It leaves within a stud of the emitter each way, evenly, in a box that turns with it: from a point-sized part, an 8 x 2 x 8 and a 2 x 8 x 2
+///   one and from an Attachment alike.
+/// - It leaves at 0.836 to 0.997 of RiseVelocity, up to 27.8 degrees off either way, and slows by a Drag of 0.1: that gives the mean and the scatter
+///   of the puffs at nine velocities and ages (27 numbers, misfit 13.7 in standard errors squared; without the Drag 54.7, with 0.2 44.3).
+/// - It starts 2 Size studs across and grows 4 studs a second (a straight line to the end, at Sizes 0.1 to 5).
+/// - Its cover is Opacity times the texel's alpha times 0.2, 0.42, 0.79, 0.84 and 0.97 at 0.01, 0.16, 0.36, 0.46 and 0.86 s, 1 from 1.5 to 3.3 s,
+///   then 0.84, 0.73, 0.51 and 0.24 at 3.66, 3.86, 4.26 and 4.76 s, and none is left at 5.06 s.
 /// - It is turned by up to about 120 degrees either way.
-/// - Seven leave a second, the first at once: always-on Smokes cover 1.04, 5.9 and 16.2 after 1, 2 and 3 s, and seven a second give 1.04,
-///   6.0 and 17.4.
 fn smoke_system(size: f32, opacity: f32) -> System {
 	let fade = |share: f32| 1.0 - opacity * share;
-	let (start, grown) = (smoke_start(size), 2.0 * SMOKE_LIFE);
-	let mut sides = vec![(0.0, start.max(0.0)), (1.0, start + grown)];
-	if start < 0.0 {
-		sides.insert(1, (-start / grown, 0.0));
-	}
 	System {
 		rate: 7.0,
 		lifetime: (SMOKE_LIFE, SMOKE_LIFE),
-		speed: (0.715, 0.835),
-		spread: 30.0,
+		speed: (0.836, 0.997),
+		spread: 27.8,
+		drag: 0.1,
 		radius: 1.0,
-		size: sides,
-		transparency: vec![(0.0, 1.0), (0.005, 1.0), (0.1, fade(0.83)), (0.21, fade(1.0)), (0.7, fade(1.0)), (1.0, fade(0.2))],
+		size: vec![(0.0, size), (1.0, size + 2.0 * SMOKE_LIFE)],
+		transparency: vec![(0.0, fade(0.17)), (0.08, fade(0.82)), (0.2, fade(0.97)), (0.3, fade(1.0)), (0.674, fade(1.0)), (1.0, fade(0.115))],
 		rotation: (-120.0, 120.0),
 		rot_speed: (-10.0, 10.0),
 		light_influence: 1.0,

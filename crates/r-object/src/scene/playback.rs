@@ -5405,7 +5405,8 @@ impl Resolved<'_> {
 			shape_partial: number(9, t, emitter.shape_partial),
 			velocity_inheritance: number(10, t, emitter.velocity_inheritance),
 		};
-		let smoke_start = |t: f32| super::legacy::smoke_start(pair(size, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
+		// (half the side a puff starts at is its Size)
+		let smoke_start = |t: f32| pair(size, t, (1.0, 1.0)).0.clamp(0.1, 100.0);
 		let now = smoke_start(self.time);
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
 		// from what the oldest particle out was emitted with on

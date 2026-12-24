@@ -1841,6 +1841,20 @@ fn a_switched_off_smoke_is_gone_after_its_puffs_lives() {
 	assert!(!left("Smoke", longest - 1.0).is_empty() && left("Smoke", longest + 0.1).is_empty());
 }
 
+/// What a Smoke covers in its first 3 s: 40 Smokes of Size 1 hid 1.04, 5.90 and 16.24 studs² of a wall each 1, 2 and 3 s after they were switched on
+/// (RiseVelocity 0; simulator recordings, Roblox Studio 0.751). Their first puff leaves a seventh of a second in, then seven a second.
+/// Puffs over each other hide a little less than their sum here, so the shares agree to a tenth.
+#[test]
+fn a_new_smoke_covers_as_much_as_in_studio() {
+	let puffs = |time: f32| all(&effect_at(InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32), Vec::new(), Some(time)));
+	let cover = |time: f32| puffs(time).iter().map(|puff| (2.0 * puff.size).powi(2) * puff.opacity).sum::<f32>();
+	assert!(puffs(0.13).is_empty(), "none is out yet");
+	let first = puffs(0.2);
+	assert!(first.len() == 1 && (first[0].age - (0.2 - 1.0 / 7.0)).abs() < 1e-3 && (first[0].size - (1.0 + 2.0 * first[0].age)).abs() < 1e-3, "{} puffs, the first {} s old and {} wide", first.len(), first[0].age, 2.0 * first[0].size);
+	let (second, third) = (cover(2.0) / cover(1.0), cover(3.0) / cover(2.0));
+	assert!((second / (5.90 / 1.04) - 1.0).abs() < 0.1 && (third / (16.24 / 5.90) - 1.0).abs() < 0.1, "{second} and {third} times as much a second later, recorded 5.67 and 2.75");
+}
+
 /// The most opaque a smoke's puffs get at an Opacity.
 fn puff_opacity(opacity: f32) -> f32 {
 	all(&effect(InstanceBuilder::new("Smoke").with_property("Opacity", opacity))).iter().map(|particle| particle.opacity).fold(0.0, f32::max)

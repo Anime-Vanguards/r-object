@@ -1339,9 +1339,9 @@
 		assert_eq!(depths(&legacy), vec![2.0, 0.0, -2.0], "a legacy system's farthest first");
 	}
 
-	/// Smoke's puffs leave within a stud of the emitter, spread up to 30 degrees about its up axis, and keep their speed: the first puffs of
-	/// 40 Smokes at RiseVelocity 10 stood 7.0 studs up after 1 s and 21.7 after 3 s in the mean, 2.0 and 6.2 studs to the sides (standard
-	/// deviation, to about a tenth for 40 puffs; simulator recordings, Roblox Studio 0.751).
+	/// Smoke's puffs leave within a stud of the emitter, spread about its up axis, and slow a little: the first puffs of 40 Smokes at RiseVelocity
+	/// 10, which leave a seventh of a second after they are switched on, stood 7.0 studs up 1 s after that and 21.7 after 3 s in the mean, 2.0 and
+	/// 6.2 studs to the sides (standard deviation, to about a tenth for 40 puffs; simulator recordings, Roblox Studio 0.751).
 	#[test]
 	fn smoke_puffs_spread_as_they_rise() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -1353,7 +1353,7 @@
 		let origin = Vec3::from(emitter.cframe.translation);
 		let puffs = |age: f32| -> Vec<Vec3> { simulate(&ParticleEmitter { enabled: false, bursts: vec![(age, 1000)], ..emitter.clone() }).iter().map(|puff| puff.position - origin).collect() };
 		for (age, up, aside) in [(1.0f32, 7.02f32, 2.03f32), (3.0, 21.73, 6.19)] {
-			let offsets = puffs(age);
+			let offsets = puffs(age - 1.0 / 7.0);
 			let rise = offsets.iter().map(|offset| offset.y).sum::<f32>() / offsets.len() as f32;
 			let sides = (offsets.iter().map(|offset| offset.x * offset.x).sum::<f32>() / offsets.len() as f32).sqrt();
 			assert!((rise - up).abs() < 0.05 * up && (sides - aside).abs() < 0.2 * aside, "after {age} s: {rise} studs up and {sides} aside, recorded {up} and {aside}");
