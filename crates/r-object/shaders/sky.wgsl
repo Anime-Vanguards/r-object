@@ -41,7 +41,7 @@ struct SkyParams {
 	// march's start within the layer, the coverage under which a pixel shows the sky alone, w 1 for
 	// plain alpha blending; their light (render::clouds::Tuning): the sun's weight, how much a high sun
 	// takes off the sky's light, the sun's even share at every depth, the sun's optical depth's scale;
-	// w the extinction
+	// the share of the scene's sun they are lit by, w the extinction
 	clouds: vec4<f32>,
 	cloud_color: vec4<f32>,
 	cloud_shape_params: vec4<f32>,

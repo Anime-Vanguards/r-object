@@ -102,9 +102,9 @@ fn tuned() -> Tuning {
 
 /// The sky pass's six rows of cloud parameters (sky.wgsl `SkyParams`): `clouds` (x 1 when drawn, y the threshold, z
 /// Density, w the steps), `cloud_color` (Color, w the detail's amplitude), `cloud_shape_params` (the detail's scale, the
-/// march's start, the cutoff, the blend), `cloud_light` (sun, sky, spread, shadow), `cloud_sky` (w the extinction) and
-/// `cloud_spare` (x the blur between rays, z and w what an Atmosphere leaves of them: [`atmosphere_fade`]).
-pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>, output: [u32; 2]) -> [[f32; 4]; 6] {
+/// march's start, the cutoff, the blend), `cloud_light` (sun, sky, spread, shadow), `cloud_sky` (the share of the scene's
+/// sun they are lit by, `sun`; w the extinction) and `cloud_spare` (x the blur between rays, z and w what an Atmosphere leaves of them: [`atmosphere_fade`]).
+pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>, sun: glam::Vec3, output: [u32; 2]) -> [[f32; 4]; 6] {
 	let Some(clouds) = clouds else {
 		return [[0.0; 4]; 6];
 	};
@@ -118,7 +118,7 @@ pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmospher
 		[color.x, color.y, color.z, tuning.detail],
 		[tuning.detail_scale, tuning.jitter, tuning.cutoff, tuning.blend],
 		[tuning.sun, tuning.sky, tuning.spread, tuning.shadow],
-		[0.0, 0.0, 0.0, tuning.extinction],
+		[sun.x, sun.y, sun.z, tuning.extinction],
 		[blur, 0.0, fade, fade_power],
 	]
 }
@@ -303,7 +303,7 @@ mod tests {
 	#[test]
 	fn small_skies_keep_the_gaps_between_clouds() {
 		let clouds = Clouds { cover: 0.6, density: 0.7, color: glam::Vec3::ONE };
-		let blur = |size| sky_uniform(Some(&clouds), None, size)[5][0];
+		let blur = |size| sky_uniform(Some(&clouds), None, glam::Vec3::ONE, size)[5][0];
 		assert_eq!(buffer_size(96, 72, 1), (96, 72));
 		assert_eq!(buffer_size(192, 144, 2), (96, 72));
 		assert_eq!(blur([96, 72]), 0.0);
@@ -330,9 +330,9 @@ mod tests {
 	#[test]
 	fn the_uniform_carries_the_clouds() {
 		let clouds = Clouds { cover: 0.6, density: 0.7, color: glam::Vec3::ONE };
-		let rows = sky_uniform(Some(&clouds), None, [640, 360]);
+		let rows = sky_uniform(Some(&clouds), None, glam::Vec3::ONE, [640, 360]);
 		assert_eq!(rows[0], [1.0, threshold(0.6), 0.7, TUNING.steps]);
-		assert_eq!(sky_uniform(None, None, [640, 360]), [[0.0; 4]; 6]);
+		assert_eq!(sky_uniform(None, None, glam::Vec3::ONE, [640, 360]), [[0.0; 4]; 6]);
 	}
 
 	#[test]

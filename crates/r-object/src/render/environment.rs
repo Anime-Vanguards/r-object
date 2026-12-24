@@ -557,6 +557,13 @@ const SUN_STRENGTH: [(f32, [f32; 3]); 31] = [
 /// share of their sun's light at every hour, and the hinge and motor pins of surfaces/*-front-close, which show the sun alone, for
 /// 1.0065 and 1.0047 in red and green.
 const SUN_BY_DAY: Vec3 = Vec3::new(1.0075, 1.004, 1.0025);
+/// The hours whose sun [`SUN_STRENGTH`] gives; [`SUN_BY_DAY`] counts in them alone.
+const SUN_HOURS: std::ops::Range<f32> = 5.25..18.75;
+/// What [`direct_light`] raises the sun by at a ClockTime ([`SUN_BY_DAY`], or 1 outside its hours). Terrain Clouds are lit
+/// without it: at noon sky/clouds-1-1-clock-12 has 45,000 pixels past the scene board's limit without it and 133,000 with it.
+pub fn sun_raise(clock_time: f32) -> Vec3 {
+	if SUN_HOURS.contains(&clock_time.rem_euclid(24.0)) { SUN_BY_DAY } else { Vec3::ONE }
+}
 /// The moon's strength by ClockTime from 19.375 to 4.625 (hours past 19.375; 24 + the morning
 /// hours): it follows the time, not the moon's height, the evening a little brighter than the
 /// morning (light-night, light-night-twilight: white floors and walls over r-object's; at midnight
@@ -619,7 +626,7 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 	let night_sky = Vec3::splat(NIGHT_SKY_LIGHT * diffuse_scale.clamp(0.0, 1.0).powi(2));
 	let sun = sun_direction(clock_time, latitude_degrees);
 	let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
-	if (5.25..18.75).contains(&hours) {
+	if SUN_HOURS.contains(&hours) {
 		return DirectLight { direction, strength: (table3(&SUN_STRENGTH, hours) * SUN_BY_DAY).max(night_sky) };
 	}
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
@@ -751,7 +758,7 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 	if MOON_HOURS.contains(&since) {
 		return (moon_direction(clock_time, latitude_degrees), night);
 	}
-	let strength = if (5.25..18.75).contains(&hours) { table3(&SUN_STRENGTH, hours) } else { Vec3::ZERO };
+	let strength = if SUN_HOURS.contains(&hours) { table3(&SUN_STRENGTH, hours) } else { Vec3::ZERO };
 	(sun_direction(clock_time, latitude_degrees), strength.max(night))
 }
 
