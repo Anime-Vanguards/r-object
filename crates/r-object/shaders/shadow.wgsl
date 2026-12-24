@@ -146,15 +146,13 @@ fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
 }
 
-// What the grid reads in the open, for the sky's light: 252 of 255. Under a black sky, a white floor and the sides of a white box
-// far from anything still take 0.0117 of the closed grid's grey, the same in each channel (studio-automation ro-sky-1224/takeD)
-const LIGHT_GRID_SKY_OPEN: f32 = 252.0 / 255.0;
-
 // The sky's light on a surface facing `n`, `seen` past the grid, where the grid sees `sky` (`light_grid_sky`): towards the closed
 // grid's grey linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
 fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
-	// (`sky.y` is 1 where no grid is read: without GlobalShadows and past the client's box)
-	return mix(light_grid_sky_closed(n), seen, sky.x * select(1.0, LIGHT_GRID_SKY_OPEN, sky.y < 1.0));
+	// (`sky.y`: render::LIGHT_GRID_OPEN, and 1 where no grid is read: without GlobalShadows and past the client's box. Under a black
+	// sky, a white floor and the sides of a white box far from anything still take 0.0117 of the closed grid's grey, the same in
+	// each channel: studio-automation ro-sky-1224/takeD)
+	return mix(light_grid_sky_closed(n), seen, sky.x * sky.y);
 }
 // how far along the normal a surface reads the grid (lg-height, lg-walls: 6 studs)
 const LIGHT_GRID_OFFSET: f32 = 6.0;
@@ -187,12 +185,13 @@ fn light_grid_sky(position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
 // Ambient and OutdoorAmbient where the grid sees `sky.x` of the sky: OutdoorAmbient over Ambient by as much as the grid
 // lets through, A + v max(O - A, 0) per channel (fixtures/light-grid.luau "edge": a floor across a roof's edge under
 // Ambient 100 or 60 with OutdoorAmbient 178 reads that within 0.003 of its open radiance at every point, the largest of the
-// two terms up to 0.18 under it; where the grid is open or closed alike), OutdoorAmbient at the open grid's share
-// (`sky.y`: frame.light_grid_scale.w, 0.986 with GlobalShadows on, within the client's box and 1 past it;
-// "region": a plate's top 0.985 of itself within it, 1.0 past it)
+// two terms up to 0.18 under it; where the grid is open or closed alike), v at most the open grid's share
+// (`sky.y`: frame.light_grid_scale.w, 252 of 255 with GlobalShadows on, within the client's box and 1 past it;
+// "region": a plate's top 0.985 of itself within it, 1.0 past it). In the open OutdoorAmbient 0.5 lights a white wall with 0.9890
+// of what Ambient 0.5 does, and with 0.9918 over an Ambient of 0.25 (studio-automation ro-sky-1224/takeH)
 fn flat_ambient_light(sky: vec2<f32>) -> vec3<f32> {
-	// (A + v max(O - A, 0) as max(A, O v + A (1 - v)): with Ambient black, or the grid open or closed, max(A, O v) to the bit)
-	return max(frame.ambient.rgb, frame.outdoor_ambient.rgb * (sky.x * sky.y) + frame.ambient.rgb * (1.0 - sky.x));
+	let open = sky.x * sky.y;
+	return max(frame.ambient.rgb, frame.outdoor_ambient.rgb * open + frame.ambient.rgb * (1.0 - open));
 }
 
 // A Roblox client has the grid's sun round the camera and round Camera.Focus alike: a floor in a block's shade 40 studs under

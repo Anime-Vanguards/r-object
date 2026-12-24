@@ -449,3 +449,33 @@ fn an_open_field_keeps_three_steps_of_the_closed_grid() {
 		assert!((white - 1.0385).abs() < 0.003, "{face} under a white sky: {white} of the sky's own");
 	}
 }
+
+/// OutdoorAmbient passes the open grid by the same 252 of 255 as the sky's light, and Ambient takes the rest: on a white floor and the
+/// sides of a white box in a Roblox client, OutdoorAmbient 0.5 gives 0.9890 of the light of Ambient 0.5, and 0.9918 over an Ambient of
+/// 0.25; without GlobalShadows all of it (studio-automation ro-sky-1224/takeH).
+#[test]
+fn an_open_field_shares_the_ambient_colours_by_the_same_reading() {
+	let sky = SkyTest::new();
+	let mut model = crate::scene::build::ModelBuilder::new("Open");
+	for (name, at, size) in [("Floor", Vec3::ZERO, Vec3::new(200.0, 1.0, 200.0)), ("Box", Vec3::new(0.0, 40.0, 0.0), Vec3::splat(20.0))] {
+		model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [255; 3], material: 272, ..Default::default() });
+	}
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let light = |ambient: f32, outdoor: f32, shadows: bool, eye: [f32; 3], target: [f32; 3]| {
+		let mut scene = scene.clone();
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.exposure_compensation) = (Vec3::splat(ambient), Vec3::splat(outdoor), 0.0, 0.0);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, shadows);
+		// (forty pictures a little brighter each: a byte's step is 0.8 % of the light)
+		let views: Vec<_> = (0..40).map(|i| ViewRequest { width: 4, height: 4, camera: CameraSpec::LookAt { eye, target, fov: 2.0 }, background: Background::Sky, bloom: false, linear_scale: Some((1.0 + 0.005 * i as f32) / 0.8), ..Default::default() }).collect();
+		let (images, _) = sky.renderer.render(&scene, &views).unwrap();
+		images.iter().zip(&views).map(|(image, view)| (image.rgba[0] as f32 / 255.0).powi(2) / view.linear_scale.expect("a scale")).sum::<f32>() / images.len() as f32
+	};
+	for (face, eye, target) in [("the floor", [-60.0, 30.0, -60.0], [-80.0, 0.5, -80.0]), ("+X", [40.0, 47.0, 0.5], [10.0, 47.0, 0.5]), ("+Z", [0.5, 47.0, 40.0], [0.5, 47.0, 10.0])] {
+		let whole = light(0.5, 0.0, true, eye, target);
+		for (ambient, shadows, recorded) in [(0.0, true, 0.9890), (0.25, true, 0.9918), (0.0, false, 1.0)] {
+			let share = light(ambient, 0.5, shadows, eye, target) / whole;
+			assert!((share - recorded).abs() < 0.0015, "{face} under Ambient {ambient}, GlobalShadows {shadows}: {share} for {recorded}");
+		}
+	}
+}

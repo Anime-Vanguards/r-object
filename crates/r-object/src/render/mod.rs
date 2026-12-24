@@ -2033,9 +2033,10 @@ pub fn scene_key(scene: &Scene) -> Option<Arc<prepared::SceneKey>> {
 	(!scene.live).then(|| prepared::key(scene, neon_share, scene.environment.global_shadows && light_grid_enabled()))
 }
 
-/// OutdoorAmbient where the light grid is open, with GlobalShadows (lg-height, lg-terms: 0.953 open
-/// against 0.967 with GlobalShadows off or under Ambient).
-const LIGHT_GRID_OPEN: f32 = 0.986;
+/// What a Roblox client's light grid reads in the open, with GlobalShadows: 252 of 255. The sky's light and OutdoorAmbient pass by that
+/// much, and the closed grid's grey and Ambient by the rest (studio-automation ro-sky-1224/takeD, takeE and takeH: 0.9883 of the sky's
+/// light and 0.9890 of OutdoorAmbient, on a white floor and box far from anything).
+const LIGHT_GRID_OPEN: f32 = 252.0 / 255.0;
 
 fn resident_grid_enabled() -> bool {
 	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -8092,8 +8093,6 @@ impl Renderer {
 			2f32.powf(environment.exposure_compensation.clamp(-5.0, 5.0)),
 			(prepared.environment.specular_levels - 1) as f32,
 		];
-		// with GlobalShadows on, open OutdoorAmbient reads 0.986 of what it does with them off
-		// (lg-terms: 0.953 / 0.967 open, roofed and not)
 		let light = prepared.light();
 		(frame.light_box_low, frame.light_box_high) = light_box::uniform(light.and_then(|light| light.light_box), light.is_some_and(|light| light.sun_apart), camera.eye);
 		if let Some((_, origin, size, sun)) = light.and_then(|light| light.grid.as_ref()) {
