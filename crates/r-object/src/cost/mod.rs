@@ -34,7 +34,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::render::camera::Camera;
-use crate::scene::extract::{GLASS, mesh_type};
+use crate::scene::extract::{GLASS, Undrawn, blank_decals, mesh_type};
 use crate::scene::load::Document;
 use crate::scene::{Geometry, Part, Scene, props};
 use cull::{Culler, world_box};
@@ -655,6 +655,19 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 	}
 }
 
+/// What a label says for the image of a Decal or Texture without one.
+const NO_IMAGE: &str = "(no image)";
+
+/// The parts of the world that `scene` leaves out ([`crate::scene::extract::undrawn_parts`]).
+pub(crate) fn undrawn_parts(scene: &Scene, document: &Document) -> Vec<Undrawn> {
+	crate::scene::extract::undrawn_parts(document, &scene.parts.iter().filter_map(|part| part.referent).collect())
+}
+
+/// The parts whose meshes the analysis of a scene needs: its own, and those left out that a Decal without an image draws on.
+pub(crate) fn meshed_parts(scene: &Scene, undrawn: &[Undrawn]) -> Vec<std::sync::Arc<Part>> {
+	scene.parts.iter().chain(undrawn.iter().filter_map(|part| part.blank.as_ref())).cloned().collect()
+}
+
 /// Triangles a Decal or Texture on a face of a part draws: a MeshPart uses dominant box-face
 /// assignment (d1: 100 meshes with a Top decal, 39 triangles each of 238; exact for uniformly scaled
 /// MeshParts); Unions and SpecialMesh FileMeshes keep the positive-component rule because the renderer
@@ -1002,12 +1015,14 @@ impl Analysis {
 	/// [`Analysis::new`], the parts in `merges` (scene index: merge name) counted as one mesh per merge:
 	/// copies of one appearance among them one batch (cost::edits' merge).
 	pub fn new_with(scene: &Scene, document: &Document, assets: &r_object_assets::Assets, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
-		let meshes = Meshes::load(&scene.parts, assets);
-		Self::new_with_meshes(scene, document, meshes, options, merges)
+		let undrawn = undrawn_parts(scene, document);
+		let meshes = Meshes::load(&meshed_parts(scene, &undrawn), assets);
+		Self::new_with_meshes(scene, document, undrawn, meshes, options, merges)
 	}
 
-	/// [`Analysis::new_with`] taking already-loaded [`Meshes`] (reused across timeline frames).
-	pub fn new_with_meshes(scene: &Scene, document: &Document, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
+	/// [`Analysis::new_with`] taking the [`undrawn_parts`] and already-loaded [`Meshes`] of the [`meshed_parts`] (reused across
+	/// timeline frames).
+	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Vec<Undrawn>, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
 		let technology = options.technology.unwrap_or(scene.environment.technology);
 		let quality = options.quality();
 		let mut labels = Labels::default();
@@ -1147,12 +1162,15 @@ impl Analysis {
 			if matches!(cluster, Cluster::Character(..)) {
 				continue;
 			}
-			for decal in part.decals.iter().filter(|decal| decal.transparency < 1.0) {
-				let triangles = decal_triangles(part, decal.face, &meshes);
+			let shown = part.decals.iter().filter(|decal| decal.transparency < 1.0).map(|decal| (decal.face, decal.tiling.is_some(), short(&decal.texture)));
+			// (and those without an image, which the scene leaves out and Roblox draws)
+			let blank = part.referent.and_then(|referent| document.dom.get_by_ref(referent)).map_or_else(Vec::new, |part| blank_decals(document, part));
+			for (face, tiled, image) in shown.chain(blank.into_iter().map(|(face, tiled)| (face, tiled, NO_IMAGE.to_string()))) {
+				let triangles = decal_triangles(part, face, &meshes);
 				if triangles == 0 && matches!(part.geometry, Geometry::MeshPart { .. }) {
 					continue;
 				}
-				let (kind, class) = if decal.tiling.is_some() { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
+				let (kind, class) = if tiled { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
 				// and per what they lie on: its geometry, material and whether it draws opaque, transparent
 				// or not at all (m1, m2: one image on blocks and two meshes three draws, on blocks of two
 				// materials two; the part's TextureID splits nothing; m16: on invisible blocks of twenty
@@ -1162,7 +1180,7 @@ impl Analysis {
 					material.push_str(&format!(" ({})", variant.name));
 				}
 				let state = if !drawn { " invisible" } else if transparent { " transparent" } else { "" };
-				let label = labels.of(format!("{class} {} · {} face · on {}{material}{state}", short(&decal.texture), face_name(decal.face), labels.names[geometry as usize]));
+				let label = labels.of(format!("{class} {image} · {} face · on {}{material}{state}", face_name(face), labels.names[geometry as usize]));
 				items.push(Item {
 					kind,
 					pass: Pass::Opaque,
@@ -1190,6 +1208,23 @@ impl Analysis {
 					glass: false,
 					cell,
 				});
+			}
+		}
+
+		// what the scene leaves out still stands in its cell, and its Decals without an image draw
+		for left_out in &undrawn {
+			let (center, bounds) = (Vec3::from(left_out.cframe.translation), world_box(&left_out.cframe, left_out.size));
+			let cell = cells.add(center, bounds);
+			let Some((part, instance)) = left_out.blank.as_ref().and_then(|part| Some((part, document.dom.get_by_ref(part.referent?)?))) else { continue };
+			for (face, tiled) in blank_decals(document, instance) {
+				let triangles = decal_triangles(part, face, &meshes);
+				if triangles == 0 {
+					continue;
+				}
+				let (kind, class) = if tiled { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
+				let label = labels.of(format!("{class} {NO_IMAGE} · {} face · on {} invisible", face_name(face), geometry_label(part)));
+				let base = ItemBase { bounds, center, path: part.path.clone() };
+				items.push(Item { label: Some(label), cull: Some(left_out.size.length()), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
 			}
 		}
 
@@ -1327,14 +1362,6 @@ impl Analysis {
 			let Some(instance) = document.dom.get_by_ref(referent) else { continue };
 			stack.extend(instance.children().iter().copied());
 			let class = instance.class.as_str();
-			// (an invisible part, which the scene leaves out, still stands in its cell)
-			if props::f32(instance, "Transparency", 0.0) >= 1.0
-				&& props::is_a(instance, "BasePart")
-				&& let Some(cframe) = props::cframe(instance, "CFrame")
-				&& character_of(document, referent).is_none()
-			{
-				cells.add(Vec3::from(cframe.translation), world_box(&cframe, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0))));
-			}
 			if matches!(class, "BillboardGui" | "SurfaceGui") && props::bool(instance, "Enabled", true) {
 				let path = document.path_of(referent);
 				if let Some(&(anchor, size)) = billboards.get(&referent) {
@@ -3300,6 +3327,16 @@ mod tests {
 		};
 		assert_eq!([0.0, 0.001, 0.05, 0.1, 0.2, 0.5, 10.0].map(|length| beam(length, 0.0)), [(0, 0), (1, 2), (1, 2), (1, 4), (1, 8), (1, 20), (1, 20)]);
 		assert_eq!(beam(0.0, 2.0), (1, 20), "a loop");
+	}
+
+	#[test]
+	fn decals_without_an_image_draw_all_the_same() {
+		let decal = |transparency: f32| InstanceBuilder::new("Decal").with_property("Face", rbx_dom_weak::types::Enum::from_u32(5)).with_property("Transparency", transparency);
+		let drawn = |part: InstanceBuilder| opaque(&seen_from(Vec3::ZERO, vec![part], Vec::new()));
+		let block = |transparency: f32| block_at(Vec3::splat(2.0), Vec3::new(0.0, 0.0, -20.0), transparency);
+		assert_eq!(drawn(block(0.0).with_child(decal(0.0))), Count { draws: 2, triangles: 12 + 2 });
+		assert_eq!(drawn(block(0.0).with_child(decal(1.0))), Count { draws: 1, triangles: 12 }, "invisible itself");
+		assert_eq!(drawn(block(1.0).with_child(decal(0.0))), Count { draws: 1, triangles: 2 }, "on an invisible part");
 	}
 
 	#[test]

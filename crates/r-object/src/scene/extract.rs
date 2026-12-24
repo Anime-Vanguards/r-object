@@ -1212,9 +1212,69 @@ pub(super) fn material_variant_name(instance: &Instance) -> String {
 	["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default()
 }
 
+/// A part of the world that the scene leaves out, as nothing of it shows ([`undrawn_parts`]).
+pub(crate) struct Undrawn {
+	pub cframe: Affine3A,
+	pub size: Vec3,
+	/// The part as the scene would hold it, when it holds a Decal or Texture with nothing to show ([`blank_decals`]).
+	pub blank: Option<Arc<Part>>,
+}
+
+/// The parts of the world that are not `drawn` and in no Humanoid's model. Roblox still keeps them among what is near them,
+/// and draws a Decal without an image over their shape (crate::cost).
+pub(crate) fn undrawn_parts(document: &Document, drawn: &std::collections::HashSet<Ref>) -> Vec<Undrawn> {
+	let (mut skeletons, mut characters, mut scratch) = (Skeletons::default(), Characters::default(), Scene::default());
+	let mut undrawn = Vec::new();
+	let mut stack = document.held_roots();
+	while let Some(referent) = stack.pop() {
+		let Some(instance) = document.dom.get_by_ref(referent) else { continue };
+		let class = instance.class.as_str();
+		if props::class_is_a(class, "BasePart")
+			&& class != "Terrain"
+			&& !drawn.contains(&referent)
+			&& let Some(cframe) = props::cframe(instance, "CFrame")
+			&& !characters.holds(document, instance)
+		{
+			let blank = !blank_decals(document, instance).is_empty();
+			let blank = if blank { read_part(document, referent, instance, &mut skeletons, &mut characters, &mut scratch).map(Arc::new) } else { None };
+			undrawn.push(Undrawn { cframe, size: part_size(instance), blank });
+		}
+		if !walk_stops(document, referent, class) {
+			stack.extend(instance.children().iter().copied());
+		}
+	}
+	undrawn
+}
+
+/// The Decals and Textures of a part that have no image nor any other map: the face of each, and whether it is a Texture.
+/// The scene leaves them out, as nothing of them shows.
+pub(crate) fn blank_decals(document: &Document, part: &Instance) -> Vec<(u32, bool)> {
+	let decals = part.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| matches!(child.class.as_str(), "Decal" | "Texture"));
+	let blank = decals.filter(|decal| props::transparency(decal) < 1.0 && !decal_draws(decal));
+	blank.map(|decal| (props::enum_value(decal, "Face", 5), decal.class == "Texture")).collect()
+}
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
+	let part = read_part(document, referent, instance, skeletons, characters, scene)?;
+	// a shadow-only part is in the scene for its shadow alone, at any Transparency
+	if part.shadow_only {
+		if part.cast_shadow || document.keep_invisible {
+			scene.parts.push(Arc::new(part));
+		}
+		return None;
+	}
+	let visible = part.transparency < 1.0 || !part.decals.is_empty();
+	if visible || document.keep_invisible {
+		scene.parts.push(Arc::new(part));
+		return None;
+	}
+	(part.material == GLASS).then_some(part)
+}
+
+/// A part with what it holds; its lights and what it warns of go to `scene`.
+fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
 	let path = document.path_of(referent);
 	let Some(cframe) = props::cframe(instance, "CFrame") else {
 		scene.warnings.push(format!("{path}: no CFrame"));
@@ -1455,20 +1515,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 	if let Some(character) = &character {
 		dress(&mut part, instance.name.as_str(), character);
 	}
-
-	// a shadow-only part is in the scene for its shadow alone, at any Transparency
-	if part.shadow_only {
-		if part.cast_shadow || document.keep_invisible {
-			scene.parts.push(Arc::new(part));
-		}
-		return None;
-	}
-	let visible = part.transparency < 1.0 || !part.decals.is_empty();
-	if visible || document.keep_invisible {
-		scene.parts.push(Arc::new(part));
-		return None;
-	}
-	(part.material == GLASS).then_some(part)
+	Some(part)
 }
 
 /// A MaterialVariant among the place's, after what its TerrainDetails look like on the terrain's faces of it (one a face: the first).
