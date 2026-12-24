@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use glam::{Affine3A, Vec3};
 use serde::Serialize;
 
 use super::DrawItem;
@@ -76,16 +77,18 @@ pub(super) fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Came
 			if part.body_part.is_some() || part.skeleton.is_some() {
 				return Shown::Level(0);
 			}
-			// the box in world axes round what the part draws: a SpecialMesh or BlockMesh draws by its own Scale and Offset, whatever
-			// its part's Size, anything else fills its Size. The cull goes by that box alone (recorded_mesh_cull_tests).
-			let bounds = match &part.geometry {
+			// The cull goes by the box in world axes round what the part draws (recorded_mesh_cull_tests), wherever a mesh's Offset puts it:
+			// a FileMesh at its own size times Scale, whatever its part's Size, a BlockMesh or built-in shape at the part's Size times Scale,
+			// anything else at the part's Size. The draw's clip box won't do: it is wider, the more so the farther from the world's origin.
+			let (frame, size) = match &part.geometry {
 				Geometry::Special { .. } => {
-					let (center, extent) = draw.drawn_bounds.center_extent();
-					(center - extent, center + extent)
+					let (low, high) = draw.mesh.drawn;
+					(part.cframe * geometry.parts[position].local * Affine3A::from_translation((low + high) * 0.5), high - low)
 				}
-				_ => lod::world_box(&part.cframe, part.size),
+				_ => (part.cframe, part.size),
 			};
-			let (center, diameter) = ((bounds.0 + bounds.1) * 0.5, (bounds.1 - bounds.0).length());
+			let bounds = lod::world_box(&frame, size);
+			let (center, diameter) = (Vec3::from(frame.translation), lod::world_size(&frame, size).length());
 			let drawn = match client {
 				Some(quality) => quality.drawn(eye, camera.fov, bounds, center, diameter),
 				None => lod.drawn(eye, camera.fov, bounds, center, diameter),

@@ -2,11 +2,12 @@
 //! What a low graphics quality level leaves out for being small or far, against an unmodified Studio (studio-public-api
 //! mesh-size-cull/size.luau and mesh-size-cull/distance.luau, Studio 0.751.0.7511598, quality level 1, a 2734 x 1236 view): Edit mode in
 //! two takes and, for the sizes, a playtest's client, alike to within 1 of 255. The box in world axes round what a part draws decides it,
-//! wherever the part is and whatever its Size, for a SpecialMesh (FileMesh, Brick, Sphere, Cylinder, Wedge, Head), a
-//! BlockMesh, a plain part, a MeshPart and a union.
+//! wherever the part itself is, for a SpecialMesh (FileMesh, Brick, Sphere, Cylinder, Wedge, Head), a BlockMesh, a plain part, a MeshPart
+//! and a union.
 
 use std::collections::BTreeSet;
 use std::f32::consts::FRAC_PI_4;
+use std::sync::Arc;
 
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::types::{ContentId, Enum, Vector3};
@@ -42,11 +43,12 @@ fn squares(studio: &Studio) -> [ContentId; 2] {
 }
 
 /// The names of the parts that show from `distance` studs before the origin, in a view `tall` studs high there, and how many the view left
-/// out.
-fn shown(studio: &Studio, model: ModelBuilder, distance: f32, tall: f32, level: ViewRequest) -> (BTreeSet<String>, usize) {
-	let scene = lit(model, daylight);
+/// out, with the parts and the camera moved `along` X.
+fn shown(studio: &Studio, model: ModelBuilder, along: f32, distance: f32, tall: f32, level: ViewRequest) -> (BTreeSet<String>, usize) {
+	let mut scene = lit(model, daylight);
+	scene.parts.iter_mut().for_each(|part| Arc::make_mut(part).cframe.translation.x += along);
 	let fov = 2.0 * (tall * 0.5 / distance).atan().to_degrees();
-	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -distance], target: [0.0; 3], fov };
+	let camera = CameraSpec::LookAt { eye: [along, 0.0, -distance], target: [along, 0.0, 0.0], fov };
 	let request = ViewRequest { width: 1000, height: 1000, camera, background: Background::Color([0.0; 3]), bloom: false, ids: true, ..level };
 	let (images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 	let drawn = images[0].ids.as_ref().unwrap().iter().zip(images[0].rgba.chunks_exact(4)).filter(|(id, color)| **id > 0 && color[..3] > [60; 3][..]);
@@ -120,18 +122,21 @@ fn one_of_each(studio: &Studio, model: &mut ModelBuilder, measure: f32, column: 
 /// Level 1 draws a thing by the size of what it draws: in Studio 0.751 each kind here at a measure of 60 (the diagonal of its box times
 /// 3,780, over its distance times the tangent of half the field of view) shows and at 44 doesn't, on a 0.05-stud part, on a 20-stud
 /// one, and with its part tens of studs from it. Turned 45 degrees it shows at 44 too and not at 32: the box is the one in world axes.
+/// 10,000 studs from the world's origin as well (not recorded), where a draw's clip box is wider than what it draws.
 #[test]
 fn a_part_too_small_to_draw_is_one_that_draws_too_small() {
 	let studio = Studio::without_an_install("mesh-size-cull");
 	let (distance, tall) = (250.0, 28.0);
-	let mut model = ModelBuilder::new("Docs");
-	let mut names = |measure: f32, column: f32| one_of_each(&studio, &mut model, measure, column, tall * 0.5);
-	let ([turned_32, straight_32], [turned_44, straight_44], [turned_60, straight_60]) = (names(32.0, -6.0), names(44.0, 0.0), names(60.0, 6.0));
-	let expected: BTreeSet<String> = [turned_44, turned_60, straight_60].concat().into_iter().collect();
-	let hidden = [turned_32, straight_32, straight_44].concat();
-	let (drawn, culled) = shown(&studio, model, distance, tall, ViewRequest { quality: Some(1), ..Default::default() });
-	assert!(drawn == expected, "missing {:?}, not left out {:?}", expected.difference(&drawn).collect::<Vec<_>>(), drawn.difference(&expected).collect::<Vec<_>>());
-	assert_eq!(culled, hidden.len());
+	for along in [0.0, 10_000.0] {
+		let mut model = ModelBuilder::new("Docs");
+		let mut names = |measure: f32, column: f32| one_of_each(&studio, &mut model, measure, column, tall * 0.5);
+		let ([turned_32, straight_32], [turned_44, straight_44], [turned_60, straight_60]) = (names(32.0, -6.0), names(44.0, 0.0), names(60.0, 6.0));
+		let expected: BTreeSet<String> = [turned_44, turned_60, straight_60].concat().into_iter().collect();
+		let hidden = [turned_32, straight_32, straight_44].concat();
+		let (drawn, culled) = shown(&studio, model, along, distance, tall, ViewRequest { quality: Some(1), ..Default::default() });
+		assert!(drawn == expected, "{along} studs along X: missing {:?}, not left out {:?}", expected.difference(&drawn).collect::<Vec<_>>(), drawn.difference(&expected).collect::<Vec<_>>());
+		assert_eq!(culled, hidden.len());
+	}
 }
 
 /// `--lod roblox:1` goes by the same box: a mesh that is well over its size cull shows on a 0.05-stud part, one well under it doesn't on
@@ -147,7 +152,7 @@ fn the_edit_qualitys_size_cull_goes_by_what_a_part_draws_too() {
 		let body = model.part(&part(name, Affine3A::from_translation(Vec3::X * column), Vec3::splat(size)));
 		model.child(body, special(mesh_type::FILE_MESH, Vec3::new(flat, flat, 1.0), Vec3::ZERO).with_property("MeshId", middle.clone()));
 	}
-	let (drawn, culled) = shown(&studio, model, distance, tall, ViewRequest { lod: Some(Lod { quality: 1, cull: true }), ..Default::default() });
+	let (drawn, culled) = shown(&studio, model, 0.0, distance, tall, ViewRequest { lod: Some(Lod { quality: 1, cull: true }), ..Default::default() });
 	assert_eq!((drawn.into_iter().collect::<Vec<_>>(), culled), (vec!["large".to_owned()], 1));
 }
 
@@ -174,6 +179,6 @@ fn the_view_distance_ends_by_what_a_part_draws() {
 		}
 	}
 	let [expected, hidden] = names.map(|names| names.into_iter().collect::<BTreeSet<_>>());
-	let (drawn, culled) = shown(&studio, model, 500.0, 70.0, ViewRequest { quality: Some(1), ..Default::default() });
+	let (drawn, culled) = shown(&studio, model, 0.0, 500.0, 70.0, ViewRequest { quality: Some(1), ..Default::default() });
 	assert_eq!((drawn, culled), (expected, hidden.len()));
 }

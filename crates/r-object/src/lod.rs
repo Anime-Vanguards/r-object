@@ -218,9 +218,14 @@ pub fn box_distance(eye: Vec3, min: Vec3, max: Vec3) -> f32 {
 	(min - eye).max(eye - max).max(Vec3::ZERO).length()
 }
 
+/// How large a part's box is in world axes: its Size as its CFrame turns it.
+pub fn world_size(cframe: &Affine3A, size: Vec3) -> Vec3 {
+	Vec3::from(cframe.matrix3.abs() * glam::Vec3A::from(size.abs()))
+}
+
 /// A part's box in world axes: its Size around its CFrame.
 pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
-	let extent = Vec3::from(cframe.matrix3.abs() * glam::Vec3A::from(size.abs() * 0.5));
+	let extent = world_size(cframe, size) * 0.5;
 	let center = Vec3::from(cframe.translation);
 	(center - extent, center + extent)
 }
