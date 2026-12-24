@@ -386,7 +386,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, Mat4, Vec2, Vec3, Vec4};
+use glam::{Affine3A, DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -853,7 +853,8 @@ const SUN_CASTER_REACH: f32 = 2_004.0;
 /// The sun's maps lie along the world's Z with the sun's direction higher than this (its Y), along the world's Y with it
 /// lower. The scene board's recordings (Studio 0.751) at 172 suns other than the default, each drawn both ways: at all
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
-const SUN_AXIS_TURN: f32 = 0.7;
+#[doc(hidden)]
+pub const SUN_AXIS_TURN: f32 = 0.7;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
 /// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up). The scene board's
 /// recordings (Studio 0.751, quality 21, a 644 x 404 view; studio-automation, 2026-12-18) fix the cut: on 317,000
@@ -1076,14 +1077,16 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let texels = quality.texels[index];
 		let half = radius * quality.squares[index];
 		let texel = 2.0 * half / texels as f32;
-		let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
-		let step = SunCascade::step(radius);
+		// in 64 bits, as the map's matrix below: its eye stands 2,000 studs off, and with 32 bits a lookup lands up to half a step beside its place
+		// (a step is 1/256 of a texel), which shows in the grain of a shadow's edge
+		let axes = DMat4::look_at_rh(DVec3::ZERO, -sun.as_dvec3(), up.as_dvec3());
+		let step = f64::from(SunCascade::step(radius));
 		let rim = 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0));
 		let holds = if index == 0 { radius - rim } else { radius };
 		let center = if index == 0 {
 			camera.stand() + forward * holds
 		} else {
-			axes.inverse().transform_vector3((axes.transform_vector3(camera.stand() + forward * far) / step).round() * step)
+			axes.inverse().transform_vector3((axes.transform_vector3((camera.stand() + forward * far).as_dvec3()) / step).round() * step).as_vec3()
 		};
 		// The shader picks the first sphere containing the point. Skip this map if every receiver misses
 		// the sphere (nearest point on its box) or fits in an earlier sphere (farthest corner).
@@ -1100,17 +1103,18 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// frame: sliding with the camera by fractions of one, a thin caster's shadow drew a little
 		// darker and lighter in turn (a map's tree trunks, their long shadows across the track
 		// flickering as a camera turned). The sphere, which picks the cascade, stays where the client's is
-		let across = axes.transform_vector3(center);
-		let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
+		let across = axes.transform_vector3(center.as_dvec3());
+		let line = |at: f64| (at / f64::from(texel)).round() * f64::from(texel);
+		let snapped = axes.inverse().transform_vector3(DVec3::new(line(across.x), line(across.y), across.z));
 		let (weights, taps) = SunCascade::kernel(texel, softness);
 		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
 		// separation between the floor and a block on it, even when the distant part casts no shadow.
 		let reach = radius + SUN_CASTER_REACH;
 		// (its map's far side: nothing past it is drawn)
 		let far_plane = reach + radius;
-		let view = Mat4::look_at_rh(snapped + sun * reach, snapped, up);
-		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);
-		let view_proj = projection * view;
+		let view = DMat4::look_at_rh(snapped + sun.as_dvec3() * f64::from(reach), snapped, up.as_dvec3());
+		let square = f64::from(half);
+		let view_proj = (DMat4::orthographic_rh(-square, square, -square, square, 0.0, f64::from(far_plane)) * view).as_mat4();
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
 		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);

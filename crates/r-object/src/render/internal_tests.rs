@@ -179,6 +179,7 @@ fn parts_share_the_box_of_their_cell() {
 
 mod sun_shadow_tests {
 	use super::*;
+	use glam::DVec3;
 
 	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
 	#[test]
@@ -372,6 +373,33 @@ mod sun_shadow_tests {
 				let other = parked.iter().find(|other| other.index == cascade.index).unwrap();
 				assert_eq!(cascade.view_proj, other.view_proj);
 				assert_eq!((cascade.reach, cascade.far), (other.reach, other.far));
+			}
+		}
+	}
+
+	/// Every map's texels lie at whole texels from the world's origin, to a twentieth of the 256 steps a lookup takes between two of them, whatever the hour
+	/// and wherever the camera stands near it. Worked out in 32 bits, from an eye 2,000 studs towards the sun, they lay up to half a step off.
+	#[test]
+	fn the_suns_maps_keep_their_texels_at_whole_ones_from_the_origin() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		for hour in 0..40 {
+			let sun = environment::sun_direction(6.7 + hour as f32 * 0.27, 38.0);
+			let eye = Vec3::new((hour * 37 % 97) as f32 - 48.0, 1.0 + (hour * 5 % 23) as f32, (hour * 53 % 89) as f32 - 44.0);
+			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + Vec3::new(0.3, -0.4, 1.0)).to_array(), fov: 50.0 }.place(None, 640, 360);
+			let up = if sun.y.abs() > SUN_AXIS_TURN { DVec3::Z } else { DVec3::Y };
+			let across = up.cross(sun.as_dvec3()).normalize();
+			let axes = [across, sun.as_dvec3().cross(across).normalize()];
+			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
+			assert_eq!(cascades.len(), 4, "hour {hour}");
+			for cascade in &cascades {
+				let point = (eye + Vec3::new(3.0, -1.0, 7.0)).as_dvec3();
+				let texel = 2.0 * f64::from(cascade.half) / f64::from(cascade.texels);
+				let place = cascade.view_proj.as_dmat4().project_point3(point);
+				for (axis, clip) in axes.into_iter().zip([place.x, place.y]) {
+					let off = clip * 0.5 * f64::from(cascade.texels) - axis.dot(point) / texel;
+					let steps = (off - off.round()) * 256.0;
+					assert!(steps.abs() <= 0.05, "hour {hour}, map {}: {steps:.3} steps off", cascade.index);
+				}
 			}
 		}
 	}
