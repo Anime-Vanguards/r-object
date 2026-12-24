@@ -16,15 +16,27 @@ const GLASS_ROUGHNESS: u8 = 13;
 /// The brightest a surface is drawn, once exposed (common.wgsl's EXPOSED_CAP).
 const EXPOSED_CAP: f32 = 7.84;
 
-/// Puts an even roughness map of GLASS_ROUGHNESS in the place of Glass's own, in the asset cache under `state` (r_object_assets' layout: FNV-1a
-/// 128 of the URI), before the Assets that read it are made.
+/// Puts an even roughness map of GLASS_ROUGHNESS in the place of Glass's own, in the asset cache under `state`, before the Assets
+/// that read it are made.
 pub(super) fn serve_glass_roughness(state: &std::path::Path) {
-	let id = materials::built_in_textures(1568, true).and_then(|glass| glass.maps[3]).expect("Glass has a roughness map");
+	serve_even_map(state, materials::built_in_textures(1568, true).and_then(|glass| glass.maps[3]).expect("Glass has a roughness map"), [GLASS_ROUGHNESS; 3]);
+}
+
+/// Puts even maps of these levels in the place of a material's own 2022 maps: colour, normal, metalness and roughness.
+pub(super) fn serve_even_maps(state: &std::path::Path, material: u32, levels: [[u8; 3]; 4]) {
+	let maps = materials::built_in_textures(material, true).expect("a material with maps").maps;
+	for (id, level) in maps.iter().zip(levels) {
+		serve_even_map(state, id.expect("each of the four maps"), level);
+	}
+}
+
+/// One even map in the asset cache (r_object_assets' layout: FNV-1a 128 of the URI).
+fn serve_even_map(state: &std::path::Path, id: &str, [r, g, b]: [u8; 3]) {
 	let hash = format!("rbxassetid://{id}").bytes().fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b));
 	let hex = format!("{hash:032x}");
 	let folder = state.join("assets").join(&hex[..2]);
 	std::fs::create_dir_all(&folder).unwrap();
-	crate::output::write_png(&folder.join(format!("{hex}.bin")), 8, 8, &[GLASS_ROUGHNESS, GLASS_ROUGHNESS, GLASS_ROUGHNESS, 255].repeat(64), false).unwrap();
+	crate::output::write_png(&folder.join(format!("{hex}.bin")), 8, 8, &[r, g, b, 255].repeat(64), false).unwrap();
 }
 
 struct Kit {
