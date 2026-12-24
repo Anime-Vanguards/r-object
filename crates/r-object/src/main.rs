@@ -222,6 +222,10 @@ struct CostArgs {
 	/// layers), -lights (local lights holding it) and -density (its part's triangles per pixel)
 	#[arg(long)]
 	heat: bool,
+	/// The levels of detail Roblox draws the place's meshes at, as tools/mesh-levels.luau measures them there: a JSON object
+	/// of asset ids, each with its triangles under 250 studs and from 250, 500, 2,000 and 3,000 (docs/cost.md)
+	#[arg(long, value_name = "FILE")]
+	mesh_levels: Option<PathBuf>,
 	/// Try edits in memory (docs/cost-loop.md): each trial of the file costed against the same views,
 	/// before and after per view (whatif.json)
 	#[arg(long, value_name = "FILE")]
@@ -2123,6 +2127,10 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
 			full_detail: args.full_detail || (args.check && lod.is_none()),
 			studio_lod: args.check && lod.is_some(),
+			mesh_levels: args.mesh_levels.as_ref().map(|file| -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
+				let text = std::fs::read_to_string(file).with_context(|| format!("--mesh-levels {}", file.display()))?;
+				serde_json::from_str(&text).with_context(|| format!("--mesh-levels {}: an object of asset ids, each a list of triangle counts", file.display()))
+			}).transpose()?,
 			top: args.top,
 			no_images: is_timeline || args.no_images,
 			grid: args.grid,

@@ -248,6 +248,10 @@ pub struct CostOptions {
 	/// (crate::lod: Performance its whole chain past 250, 500, 2,000 and 3,000 studs to its box at a
 	/// 70-degree field of view, Automatic its high-quality levels).
 	pub full_detail: bool,
+	/// The triangles Roblox draws each mesh with, by its asset id, under 250 studs and from 250, 500, 2,000 and 3,000
+	/// (`r-object cost --mesh-levels`), in place of what the mesh's file and RenderFidelity Automatic say ([`Meshes::with_levels`]).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub mesh_levels: Option<std::collections::BTreeMap<String, Vec<u32>>>,
 	/// With `r-object cost --check`: Studio counts at the levels of detail too (its MeshPartDetailLevel
 	/// DistanceBased and edit quality `quality` while it measures), not at full detail.
 	#[serde(default)]
@@ -1095,6 +1099,10 @@ impl Analysis {
 	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Undrawn, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
 		let technology = options.technology.unwrap_or(scene.environment.technology);
 		let quality = options.quality();
+		let meshes = match &options.mesh_levels {
+			Some(levels) => meshes.with_levels(levels),
+			None => meshes,
+		};
 		let mut labels = Labels::default();
 		let mut items = Vec::new();
 		let mut occluders = Vec::new();

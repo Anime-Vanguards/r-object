@@ -153,6 +153,24 @@ impl Meshes {
 		Self { stats, missing }
 	}
 
+	/// With the levels of detail Roblox was seen to draw meshes at (triangles by asset id, full detail first), which
+	/// RenderFidelity Automatic then takes all of. Roblox makes levels for some old meshes whose file holds none, and says
+	/// nowhere for which.
+	pub fn with_levels(mut self, levels: &std::collections::BTreeMap<String, Vec<u32>>) -> Self {
+		for (id, seen) in levels {
+			let mut seen: Vec<u32> = seen.iter().copied().take_while(|&triangles| triangles > 0).collect();
+			// (a level that repeats the last one is the same mesh)
+			while seen.len() > 1 && seen[seen.len() - 1] == seen[seen.len() - 2] {
+				seen.pop();
+			}
+			if let Some(stats) = self.stats.get_mut(&canonical(&format!("rbxassetid://{id}"))).filter(|_| !seen.is_empty()) {
+				let high_quality = seen.len() as u8;
+				*stats = Arc::new(MeshStats { lods: seen, high_quality, ..(**stats).clone() });
+			}
+		}
+		self
+	}
+
 	pub fn of(&self, geometry: &Geometry) -> Option<&Arc<MeshStats>> {
 		self.stats.get(&mesh_key(geometry)?)
 	}
@@ -299,6 +317,21 @@ mod tests {
 		let u = ref_up.cross(n).normalize();
 		let v = n.cross(u);
 		[Vec3::ZERO.into(), u.into(), v.into()]
+	}
+
+	#[test]
+	fn measured_levels_take_the_place_of_the_files() {
+		let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+		let mesh = Arc::new(stats_of(&mesh_from_tris(&[triangle; 8]), 0));
+		let of = |levels: &[(&str, &[u32])]| {
+			let meshes = Meshes { stats: [(canonical("rbxassetid://123"), mesh.clone())].into(), missing: Vec::new() };
+			let levels = levels.iter().map(|(id, seen)| (id.to_string(), seen.to_vec())).collect();
+			let stats = meshes.with_levels(&levels).stats.remove(&canonical("rbxassetid://123")).unwrap();
+			(stats.lods.clone(), stats.high_quality)
+		};
+		assert_eq!(of(&[("123", &[8, 4, 2, 2, 2])]), (vec![8, 4, 2], 3), "it steps to the last level that differs");
+		assert_eq!(of(&[("123", &[8, 8, 8, 8, 8])]), (vec![8], 1), "full detail at every distance");
+		assert_eq!(of(&[("124", &[8, 4, 2, 2, 2]), ("123", &[0])]), (vec![8], 0), "another mesh, and one that was not seen");
 	}
 
 	#[test]

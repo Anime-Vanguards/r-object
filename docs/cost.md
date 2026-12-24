@@ -31,6 +31,7 @@ r-object cost Map.rbxm --paths 4 --check              # Compare against Studio c
 | `--no-images` / `--no-pixels` | `--no-images` skips writing per-view PNGs; `--no-pixels` skips pixel attribution rendering. |
 | `--top N` | Number of top batches, occluders, missed occluders, and tested groups included in `summary.json` (default: 24; `cost.json` always contains all). |
 | `--items` | Write `items.json`: every drawable item (path, part index, mesh, pass, triangles per LOD, bounds) and per-view draw/LOD/occlusion status. |
+| `--mesh-levels FILE` | Take the levels of detail measured in Roblox for the place's meshes ([Levels of detail](#levels-of-detail)). |
 | `--memory` | Estimate deduplicated mesh and texture memory in bytes (`memory` in `cost.json`/`analysis.json`, one summary line on stdout, and per-id warning lines for missing textures; opt-in so runs without `--memory` never read or download texture packs). |
 | `--technology TECH` | Override `Lighting.Technology` (affects transparent Glass and character costs). |
 | `--quality N` / `--lod roblox:N` | Set Roblox Studio edit graphics quality level (1–21, default 21), affecting LODs and distance/size culling. With `--check`, forces capture Studio to count with distance-based LODs instead of full detail. |
@@ -116,7 +117,7 @@ Measured in Studio 0.742 with `Workspace.MeshStreamingAndImprovedLods = Disabled
   - No hysteresis; switches occur one frame late.
 - **RenderFidelity behavior:**
   - `Performance`: uses all LOD levels of the mesh as Roblox clients draw it (a mesh uploaded without levels gets the five Roblox generates, which `r-object` downloads: see [assets.md](assets.md)). Where that file could not be downloaded, `r-object` draws full detail and reports the mesh as unchained.
-  - `Automatic`: uses only the file's high-quality LOD levels.
+  - `Automatic`: uses only the file's high-quality LOD levels. Roblox gives some meshes whose file holds one level, mostly old ones, levels of about half and a quarter of it all the same, and nothing in the file tells which. To count them, press Play in Studio, run [`tools/mesh-levels.luau`](../tools/mesh-levels.luau) in the client's command bar, save the last line it prints and pass it as `--mesh-levels`.
   - `Precise` (and all `SpecialMesh`es): always full detail.
   - Shadows always render at full detail.
 - **Quality culling:** Graphics quality culls parts that are too small on screen or beyond the quality view distance (300 studs at quality 1–3, 700 studs at quality 10).
