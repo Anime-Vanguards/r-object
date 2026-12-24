@@ -1099,6 +1099,8 @@ struct SunCascade {
 	taps: u32,
 	/// Half the side of the square its map covers (studs)
 	half: f32,
+	/// The texels of the square a surface can read ([`SunCascade::read_texels`]): the first's column and row, the last's
+	read: [[u32; 2]; 2],
 }
 
 impl SunCascade {
@@ -1137,6 +1139,28 @@ impl SunCascade {
 	fn least_variance(&self) -> f32 {
 		let leak = SUN_LEAK.0 + SUN_LEAK.1 * self.radius;
 		(SUN_WARP * leak / self.radius).powi(2)
+	}
+
+	/// The texels of the square `view_proj` covers that a surface can read: those round every point the shader looks up in it
+	/// (shadow.wgsl `shadow_factor`), which lie in all of `balls` (centre, radius): the cascade's sphere, and what is within the
+	/// shadows' reach of the camera. A quarter of each side's texels lie outside the sphere, and most of the last map's past the reach.
+	/// Rounded outwards to whole blocks of READ_STEP, so a camera's small move keeps them.
+	fn read_texels(view_proj: &Mat4, half: f32, texels: u32, balls: &[(Vec3, f32)]) -> [[u32; 2]; 2] {
+		const READ_STEP: u32 = 32;
+		let (side, last) = (texels as f32, texels - 1);
+		let (mut low, mut high) = ([0; 2], [last; 2]);
+		for &(center, radius) in balls {
+			let at = view_proj.project_point3(center);
+			let across = radius / half * 0.5 * side;
+			for (axis, middle) in [(at.x * 0.5 + 0.5) * side, (0.5 - at.y * 0.5) * side].into_iter().enumerate() {
+				// (a lookup takes the two texels round it, and two more for the rounding)
+				let texel = |at: f32| at.clamp(0.0, last as f32) as u32;
+				low[axis] = low[axis].max(texel((middle - across - 4.0).floor()) / READ_STEP * READ_STEP);
+				high[axis] = high[axis].min((texel((middle + across + 4.0).ceil()) / READ_STEP * READ_STEP + READ_STEP - 1).min(last));
+			}
+		}
+		// (no point is in all of them: one texel)
+		[low, [high[0].max(low[0]), high[1].max(low[1])]]
 	}
 
 	/// Whether the caster's doubled sphere reaches the cascade's square from the sun side.
@@ -1185,9 +1209,23 @@ impl SunPlace {
 		Self { column: 0, low: low.map(|texel| texel.saturating_sub(taps + 1)), high: high.map(|texel| (texel + taps + 1).min(last)) }
 	}
 
+	/// The part of it a surface can read (`read`, [`SunCascade::read_texels`]); the nearest texel of those where it holds none of them, which
+	/// no caster's blur reaches either.
+	fn within(self, [low, high]: [[u32; 2]; 2]) -> Self {
+		let clamp = |texel: [u32; 2]| [texel[0].clamp(low[0], high[0]), texel[1].clamp(low[1], high[1])];
+		Self { column: self.column, low: clamp(self.low), high: clamp(self.high) }
+	}
+
 	/// The rows the row target holds for it: its own and the blur's taps above and below them.
 	fn rows(&self, taps: u32, texels: u32) -> (u32, u32) {
 		(self.low[1].saturating_sub(taps), (self.high[1] + taps).min(texels - 1))
+	}
+
+	/// What of the depth pass its blur reads: the first column and row, how many of each.
+	fn depth_rect(&self, taps: u32, texels: u32) -> [u32; 4] {
+		let (first_column, last_column) = (self.low[0].saturating_sub(taps), (self.high[0] + taps).min(texels - 1));
+		let (first_row, last_row) = self.rows(taps, texels);
+		[first_column, first_row, last_column - first_column + 1, last_row - first_row + 1]
 	}
 }
 
@@ -1237,7 +1275,8 @@ fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environm
 	let (Some(reach), true) = (sun_reach(quality, environment), prepared.sun_shadows) else {
 		return Vec::new();
 	};
-	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &tuned_sun_shadows().0);
+	let maps = SunShadowQuality { reach: reach.gone, ..tuned_sun_shadows().0 };
+	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &maps);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
 }
@@ -1412,17 +1451,22 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		let far_plane = reach + radius * (1.0 + SUN_FAR_ROOM) + 1.0;
 		let view = Mat4::look_at_rh(snapped + sun * reach, snapped, up);
 		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);
+		let view_proj = projection * view;
+		// (an orthographic view's eye stands far behind it: its sphere alone)
+		let balls = [(center, radius), (camera.eye, quality.reach)];
+		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);
 		cascades.push(SunCascade {
 			index,
 			center,
 			radius,
 			texels,
-			view_proj: projection * view,
+			view_proj,
 			far: far_plane,
 			reach,
 			weights,
 			taps,
 			half,
+			read,
 		});
 	}
 	cascades
@@ -8630,7 +8674,7 @@ impl Renderer {
 			let place = if whole {
 				SunPlace::whole(cascade.texels)
 			} else {
-				SunPlace::of(sun_caster_texels(cascade, list.iter().map(|&index| &draws[index as usize])), cascade.taps, cascade.texels)
+				SunPlace::of(sun_caster_texels(cascade, list.iter().map(|&index| &draws[index as usize])), cascade.taps, cascade.texels).within(cascade.read)
 			};
 			places.push(SunPlace { column, ..place });
 			column += place.size()[0];
@@ -8723,6 +8767,8 @@ impl Renderer {
 					occlusion_query_set: None,
 				});
 				pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
+				let [x, y, w, h] = place.depth_rect(cascade.taps, cascade.texels);
+				pass.set_scissor_rect(x, y, w, h);
 				pass.set_bind_group(0, &frame_group, &[]);
 				// its casters (`casters`)
 				let in_cascade = || list.iter().map(|&index| &draws[index as usize]);
@@ -8839,7 +8885,7 @@ impl Renderer {
 						}
 					}
 				};
-				SunPlace::of(covered, cascade.taps, cascade.texels)
+				SunPlace::of(covered, cascade.taps, cascade.texels).within(cascade.read)
 			};
 			places.push(SunPlace { column, ..place });
 			column += place.size()[0];
@@ -9046,8 +9092,9 @@ impl Renderer {
 				});
 				if cascade.texels < max_side {
 					pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-					pass.set_scissor_rect(0, 0, cascade.texels, cascade.texels);
 				}
+				let [x, y, w, h] = plan.places[dc.index].depth_rect(cascade.taps, cascade.texels);
+				pass.set_scissor_rect(x, y, w, h);
 				pass.set_bind_group(0, &frame_groups[k], &[]);
 				pass.set_vertex_buffer(0, mega_vb.slice(..));
 				pass.set_index_buffer(mega_ib.slice(..), wgpu::IndexFormat::Uint32);

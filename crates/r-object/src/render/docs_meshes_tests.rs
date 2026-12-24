@@ -891,6 +891,7 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 		weights: [0.0; 16],
 		taps: 0,
 		half: 4.0,
+		read: [[0; 2], [127; 2]],
 	};
 	assert!(draw.in_frustum(&super::culling::Frustum::new(cascade.view_proj)));
 	assert!(cascade.reaches(draw, Vec3::NEG_Z));
