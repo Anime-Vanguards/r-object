@@ -125,7 +125,7 @@ pub fn since_first_checkpoint_ms() -> f64 {
 	FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
-/// Physical memory free for use now (Windows' available bytes; `None` where it is not known).
+/// Physical memory available for use now, in bytes (`None` where it is not known).
 pub fn available_memory() -> Option<u64> {
 	#[cfg(windows)]
 	// SAFETY: the system's counters, read into a zeroed struct whose length field is set
@@ -133,11 +133,46 @@ pub fn available_memory() -> Option<u64> {
 		use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 		let mut status: MEMORYSTATUSEX = std::mem::zeroed();
 		status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-		if GlobalMemoryStatusEx(&mut status) != 0 {
-			return Some(status.ullAvailPhys);
+		(GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullAvailPhys)
+	}
+	#[cfg(target_os = "linux")]
+	{
+		mem_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+	}
+	#[cfg(target_os = "macos")]
+	{
+		// HOST_VM_INFO returns vm_statistics as 15 integer words. Count inactive pages as
+		// reclaimable, and speculative pages only once (already in the free count).
+		const HOST_VM_INFO: i32 = 2;
+		unsafe extern "C" {
+			fn mach_host_self() -> u32;
+			fn host_statistics(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+			fn getpagesize() -> i32;
+		}
+		// Keep one send right for the process instead of acquiring another on every poll.
+		static HOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+		let mut info = [0i32; 15];
+		let mut count = info.len() as u32;
+		// SAFETY: the host right stays live, and count is the capacity in integer words.
+		unsafe {
+			let host = *HOST.get_or_init(|| mach_host_self());
+			if host_statistics(host, HOST_VM_INFO, info.as_mut_ptr(), &mut count) != 0 || count < 3 {
+				return None;
+			}
+			let [free, _, inactive, ..] = info;
+			let pages = u64::from(free as u32) + u64::from(inactive as u32);
+			pages.checked_mul(u64::try_from(getpagesize()).ok()?)
 		}
 	}
+	#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 	None
+}
+
+/// Linux estimates what can be allocated without swapping, including reclaimable cache.
+#[cfg(any(target_os = "linux", test))]
+fn mem_available(meminfo: &str) -> Option<u64> {
+	let value = meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+	value.trim().strip_suffix("kB")?.trim_end().parse::<u64>().ok()?.checked_mul(1024)
 }
 
 #[cfg(test)]
@@ -193,6 +228,15 @@ mod child_environment_tests {
 mod memory_guard_tests {
 	use super::{DEFAULT_MEMORY_FLOOR, memory_cap, memory_floor};
 	const GIB: u64 = 1 << 30;
+
+	#[test]
+	fn linux_available_memory_counts_reclaimable_cache_and_converts_to_bytes() {
+		assert_eq!(super::mem_available("MemFree: 512 kB\nMemAvailable:   8388608 kB\nCached: 10 kB\n"), Some(8 * GIB));
+		assert_eq!(super::mem_available("MemAvailable: 0 kB"), Some(0));
+		assert_eq!(super::mem_available("MemFree: 512 kB"), None);
+		assert_eq!(super::mem_available("MemAvailable: 100 MB"), None);
+		assert_eq!(super::mem_available("MemAvailable: 18446744073709551615 kB"), None);
+	}
 
 	#[test]
 	fn floor_and_cap_follow_the_machine_and_the_settings() {

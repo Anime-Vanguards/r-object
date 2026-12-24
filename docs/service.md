@@ -46,7 +46,7 @@ Before each job, the service checks both adapter-wide free VRAM (when available 
 
 ## Memory admission and concurrency limits
 
-To prevent concurrent callers from exhausting RAM or VRAM, the service gates job admission (`crate::budget::admit`). System and process memory accounting is implemented on **Windows only**; Linux and macOS run without memory floors, queues, or caps.
+To prevent concurrent callers from exhausting RAM or VRAM, the service gates job admission (`crate::budget::admit`). On Linux and macOS, concurrent jobs also wait for enough available RAM, after first asking idle caches to release memory. Linux reports `MemAvailable` from `/proc/meminfo`. On macOS the estimate includes free and inactive pages. The first job's memory floor and the process cap remain Windows-only.
 
 On Windows:
 1. **Free-memory floor:** The first job starts only when free system RAM exceeds `R_OBJECT_MEMORY_FLOOR_GB` (default: `4 GB`; `0` disables). If unavailable, it waits up to `R_OBJECT_MEMORY_WAIT` seconds (default `60`) before failing with a breakdown of memory needed vs. available.
