@@ -126,7 +126,7 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 //   params = (near, far, Range, layer), depth = (the blur's steps, 0, 0, 0), region = (map size, moment size, 0, 0):
 // the moments lie in the depth map's middle, texel on texel
 // (point_shadow_moments.wgsl's compute pass does the same in one)
-const POINT_SHADOW_WARP: f32 = 5.3;
+const POINT_SHADOW_WARP: f32 = 5.54;
 
 // How far each way a blur of `steps` steps reaches, in moment texels: along a map's rows (`axis` 0; render::blur_reach) and along its columns (1),
 // there an even number unless it has fewer than two steps

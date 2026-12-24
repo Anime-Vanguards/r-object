@@ -6,7 +6,7 @@
 // shadow_blur.wgsl's `fs_point_shadow_rows` + `fs_point_shadow_cols` without intermediate row-target VRAM
 // traffic or per-face render-pass barriers.
 
-const POINT_SHADOW_WARP: f32 = 5.3;
+const POINT_SHADOW_WARP: f32 = 5.54;
 const TILE_W: u32 = 32u;
 const TILE_H: u32 = 64u;
 const STEP_Y: u32 = 4u;

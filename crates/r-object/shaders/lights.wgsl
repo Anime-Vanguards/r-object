@@ -88,20 +88,16 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 // floor behind both light: the near one's w is so far from the rest that the variance covers the point. The same bound
 // over v = e^(c d), which the far caster rules, does not, and the point takes the lesser of the two, as exponential
 // variance shadow maps do (Lauritzen and McCool, "Layered Variance Shadow Maps", 2008; the sun's do here: shadow_blur.wgsl).
-// Behind one caster both give the lit share alike, so no edge moves (the scene board's lights and leaks groups, Studio
-// 0.751: over the pixels it changes, 5.6 levels off without v, 4.2, 3.3, 3.2 and 3.4 with a v of c 2.5, 7.5, 11 and 15: the
-// same c for both). The warp is fitted to those floors under a Gaussian and that bleeding (light-graze-more,
-// Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
-// Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 5.3, and
-// a PointLight's blur by its size on the picture (render::light_shadow_side) are fitted together to our own automation tool's
-// recordings (studio-automation, Studio 0.751): floors the scene board's lamps graze and 3d-light/lane-lamp-size-*. It was 7.5 while
-// every lamp had the blur of one seen large: lamps far from the camera, as point-light-variants and local-lights see theirs, seemed to
-// ask for a steeper warp than those near it.
+// Behind one caster both give the lit share alike, so no edge moves.
+// The warp is the sun's (render::SUN_WARP), measured under a PointLight of Range 18 among blocks on a floor, against the same
+// lamp with Shadows off (studio-automation, Studio 0.751; 3d-light/lane-lamp-block-256): over 129,000 points of the floor, the warp,
+// the Range's share, a gain and an offset fitted together give 5.52 +- 0.05 over 1.000 +- 0.007 of the Range.
 // point_shadow_moments.wgsl and shadow_blur.wgsl warp the map by the same constant.
-const POINT_SHADOW_WARP: f32 = 5.3;
+const POINT_SHADOW_WARP: f32 = 5.54;
 const POINT_SHADOW_BLEED: f32 = 0.2;
-// The variance's floor, in that depth: behind a board 0.02 studs thick the light is gone
-const POINT_SHADOW_FLOOR: f32 = 0.009;
+// The least deviation, in that depth, the sun's (shadow.wgsl SUN_LEAK): measured by the light in the first 0.12 studs behind boards
+// 0.02 and 0.05 studs thick under a PointLight of Range 20 (3d-light/lane-lamp-leak2), 0.0074 and 0.0077. Behind them the light is gone
+const POINT_SHADOW_FLOOR: f32 = 0.0075;
 
 fn point_light_shadow(light: Light, world_position: vec3<f32>, planar: f32, face: u32) -> f32 {
 	let clip = light_shadow_matrices[u32(light.shadow.x) + face] * vec4<f32>(world_position, 1.0);
