@@ -282,6 +282,10 @@ fn fs_post_far_ring(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let place = vec2<i32>(input.clip.xy);
 	let own = textureLoad(source, place, 0);
 	let size = dof_far_size(textureLoad(level_mid, place, 0).w);
+	// (in focus all 45 points lie on the texel itself, and their mean is its own colour, which fs_post_far_corners has half_stored)
+	if (size <= 0.0) {
+		return own;
+	}
 	let texel = 1.0 / vec2<f32>(textureDimensions(source));
 	var rings = DOF_FAR_RINGS;
 	var sum = vec4<f32>(own.rgb, 1.0);

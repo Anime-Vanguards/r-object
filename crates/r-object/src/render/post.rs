@@ -1153,6 +1153,25 @@ mod tests {
 		}
 	}
 
+	/// A board in focus before a wall far behind it stays as it is without the effect, to the bit, up to its edges ([`Aslant`]).
+	#[test]
+	fn what_is_in_focus_stays_the_same_before_a_far_blur() {
+		let state = FixtureState::new("dof-sharp");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let view = Aslant::new();
+		let sharp = view.draw(&renderer, None);
+		let rows = (Aslant::BOARD[1] - Aslant::BOARD[0]) * view.height as f32 / 2.0 / 25f32.to_radians().tan();
+		let board: Vec<usize> = view.pixels.iter().filter(|(place, _)| (1.0 - rows..-1.0).contains(&place[1])).map(|(_, index)| *index).collect();
+		assert!(board.len() > 3000, "the board covers {} pixels", board.len());
+		for far in [0.1, 0.25, 1.0] {
+			let blurred = view.draw(&renderer, Some(far));
+			let changed = board.iter().filter(|index| sharp[**index].to_bits() != blurred[**index].to_bits()).count();
+			assert_eq!(changed, 0, "FarIntensity {far}: pixels of the board that changed, of {}", board.len());
+			assert!(sharp.iter().zip(&blurred).any(|(sharp, blurred)| sharp != blurred), "FarIntensity {far}: nothing is blurred");
+		}
+	}
+
 	/// White Neon squares, `side` view pixels wide, before black 1000 studs off: the upper left pixel and the distance of each. The camera has 20
 	/// degrees, the field ends 10 studs off. The green of every pixel.
 	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], far: f32, exposure: f32) -> Vec<f32> {
