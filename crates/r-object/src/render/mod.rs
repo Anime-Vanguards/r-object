@@ -8074,14 +8074,8 @@ impl Renderer {
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
 		// the sky light: Studio lights with the sky 4.4 % brighter than it shows it (sky-kernel: an
 		// all-white sky gives 2.02 · albedo against the sky's 1.935)
-		// deep in the night it lights a side face redder than its picture gives (environment::night_sky_side; the cube's faces
-		// +X, -X, +Y, -Y, +Z, -Z); a ViewportFrame keeps its own
-		let night_side = if environment.viewport.is_none() { environment::night_sky_side(environment.clock_time) } else { None };
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
-			let mut light = *light * SKY_LIGHT_SCALE;
-			if let (Some(side), false) = (night_side, matches!(index, 2 | 3)) {
-				light *= side;
-			}
+			let light = *light * SKY_LIGHT_SCALE;
 			frame.sky_cube[index] = [light.x, light.y, light.z, 0.0];
 		}
 		// the time of day dims the sky: a mirror shows it dimmer than it is drawn (environment::CubeImage::mirrored)

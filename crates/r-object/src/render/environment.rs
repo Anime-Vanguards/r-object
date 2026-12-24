@@ -584,8 +584,10 @@ const MOON_STRENGTH: [(f32, f32); 14] = [
 /// 19.5 to 4.5 and from 5.3 to 6 and 17.75 to 18.7 at the default Lighting, where the sky specular
 /// keeps 0.961 of the noon sun's; 0.052-0.068 at EnvironmentDiffuseScale 0.5, 0.206 · 0.25 = 0.052,
 /// the moon alone 0.072 at midnight; white, shadowing as the sun, ColorShift_Top tinting it; none of
-/// it from Ambient, OutdoorAmbient or EnvironmentSpecularScale).
-const NIGHT_SKY_LIGHT: f32 = 0.214;
+/// it from Ambient, OutdoorAmbient or EnvironmentSpecularScale). At EnvironmentDiffuseScale 1 it is the same at every hour: on a
+/// white floor and box at Brightness 2 less the same at 0, 113 faces at 35 hours from 19:30 to 6:00 give 0.2195 (sd 0.0017; five
+/// spans of hours 0.2188 to 0.2202; our own automation tool, studio-automation ro-sky-1224/takeA).
+const NIGHT_SKY_LIGHT: f32 = 0.2195;
 
 fn table(points: &[(f32, f32)], at: f32) -> f32 {
 	let next = points.iter().position(|&(time, _)| time >= at).unwrap_or(points.len() - 1);
@@ -625,8 +627,7 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 	}
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
 	if MOON_HOURS.contains(&since) {
-		let strength = Vec3::splat(table(&MOON_STRENGTH, since)).max(night_sky) * (1.0 + NIGHT_LIGHT_MORE * night_depth(clock_time));
-		return DirectLight { direction, strength };
+		return DirectLight { direction, strength: Vec3::splat(table(&MOON_STRENGTH, since)).max(night_sky) };
 	}
 	// Between the two strength curves the directional part of the sky light still reaches exposed faces.
 	// Clouds still read the direction with no direct light. Preserve their previous input in that case.
@@ -636,36 +637,6 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 
 /// Hours of the moon's strength curve, also used for atmospheric glare (morning hours past 24).
 const MOON_HOURS: std::ops::Range<f32> = 19.375..28.625;
-
-/// How deep in the night a ClockTime is, 0 to 1: the moon's strength ([`MOON_STRENGTH`]) from 21 o'clock's up to
-/// midnight's, 0 at 21 and 3 o'clock and outside the moon's hours. The night light and the sky light's faces change by it
-/// ([`NIGHT_LIGHT_MORE`], [`NIGHT_SKY_SIDE`]).
-pub fn night_depth(clock_time: f32) -> f32 {
-	let hours = clock_time.rem_euclid(24.0);
-	let since = if hours < 12.0 { hours + 24.0 } else { hours };
-	if !MOON_HOURS.contains(&since) {
-		return 0.0;
-	}
-	let (from, peak) = (table(&MOON_STRENGTH, 21.0), table(&MOON_STRENGTH, 24.0));
-	((table(&MOON_STRENGTH, since) - from) / (peak - from)).clamp(0.0, 1.0)
-}
-
-/// Deep in the night the night's light is this much stronger, times [`night_depth`], and the sky lights a face turned sideways
-/// [`NIGHT_SKY_SIDE`] times what its picture gives (toward 1 by the depth; a face turned up or down as it is).
-/// Recorded with our own automation tool (studio-automation), one scene a session: a white
-/// SmoothPlastic wall and floor with no Ambient, at midnight at Brightness 0 to 4 (the wall facing the moon, away from it and
-/// side-on), where an upward face read G and B 1-2 of 255 bright and a side face R 1 dark, and the moonlit ones 1-2 dark;
-/// the same at 19.5, 21, 22.5, 1.5, 3 and 4.5 o'clock, where the changes help from 22.5 to 1.5 and leave 21 and 3 o'clock
-/// best as they were.
-const NIGHT_LIGHT_MORE: f32 = 0.025;
-pub const NIGHT_SKY_SIDE: [f32; 3] = [1.2, 1.05, 1.0];
-
-/// The sky light's factor at a ClockTime for a face turned sideways ([`NIGHT_SKY_SIDE`]), None when
-/// [`night_depth`] is 0.
-pub fn night_sky_side(clock_time: f32) -> Option<Vec3> {
-	let depth = night_depth(clock_time);
-	(depth > 0.0).then(|| Vec3::ONE + (Vec3::from(NIGHT_SKY_SIDE) - Vec3::ONE) * depth)
-}
 
 /// A ViewportFrame's light in Lighting's units (notes/render.md "ViewportFrames"): a white surface
 /// facing a `LightColor` c reaches VIEWPORT_LIGHT · c², its `Ambient` a gives the flat ambient
@@ -1098,24 +1069,14 @@ pub fn atmosphere_cube(sky: &CubeImage, atmosphere: &AtmosphereSky) -> CubeImage
 mod tests {
 	use super::*;
 
-	/// The night light and the sky light's faces change with how deep in the night it is: not at 21 and 3 o'clock or by
-	/// day, fully at midnight, part of the way between.
+	/// The night's direct light is the same from dusk to dawn.
 	#[test]
-	fn the_nights_light_follows_its_depth() {
-		assert_eq!(night_depth(21.0), 0.0);
-		assert_eq!(night_depth(3.0), 0.0);
-		assert_eq!(night_depth(12.0), 0.0);
-		assert!((night_depth(0.0) - 1.0).abs() < 1e-6 && (night_depth(24.0) - 1.0).abs() < 1e-6);
-		let half = night_depth(22.5);
-		assert!(half > 0.3 && half < 0.6, "22.5 o'clock: {half}");
-		let light = |clock: f32| direct_light(clock, 0.0, 1.0).strength.x;
-		assert!((light(0.0) - NIGHT_SKY_LIGHT * (1.0 + NIGHT_LIGHT_MORE)).abs() < 1e-6);
-		assert!((light(21.0) - NIGHT_SKY_LIGHT).abs() < 1e-6);
-		assert_eq!(night_sky_side(21.0), None);
-		assert_eq!(night_sky_side(12.0), None);
-		let side = night_sky_side(0.0).expect("midnight's side faces");
-		assert!((side - Vec3::from(NIGHT_SKY_SIDE)).abs().max_element() < 1e-6);
+	fn the_nights_light_is_even_from_dusk_to_dawn() {
+		for clock in [18.9f32, 19.5, 21.0, 22.5, 0.0, 1.5, 3.0, 4.5, 5.0] {
+			assert_eq!(direct_light(clock, 0.0, 1.0).strength, Vec3::splat(NIGHT_SKY_LIGHT), "{clock} o'clock");
+		}
 	}
+
 
 	/// The moon's disc as recorded, as a share of its whole weight, 1.392: over a black sky at EnvironmentDiffuseScale 0
 	/// (studio-greys 3d-light/lane-discs-south), and at 1 and 0.5 where the sky behind it is dark (ro-sky-1224/takeA).
