@@ -3167,38 +3167,38 @@ impl Playback {
 		for action in &self.actions {
 			let at = if action.at.is_finite() { action.at.max(0.0) } else { 0.0 };
 			action_end = action_end.max(at);
-			if action.emit.is_some() || action.enabled.is_some() {
-				if let Ok(targets) = resolve(document, &action.target) {
-					for target in targets {
-						for referent in descendants(document, target) {
-							let Some(instance) = document.dom.get_by_ref(referent) else {
-								continue;
-							};
-							if action.class.as_deref().is_some_and(|class| !props::is_a(instance, class)) {
-								continue;
-							}
-							let life = match instance.class.as_str() {
-								"ParticleEmitter" => match props::get(instance, "Lifetime") {
-									Some(Variant::NumberRange(range)) => range.min.max(range.max),
-									_ => 10.0,
-								},
-								"Trail" => props::f32(instance, "Lifetime", 2.0),
-								"Fire" => 1.5,
-								"Smoke" => super::legacy::SMOKE_LIFE,
-								"Sparkles" => 1.5,
-								"Explosion" => 1.0,
-								_ => continue,
-							};
-							let life = if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 };
-							let (delay, dur) = match &action.emit {
-								Some(Emit::Mode(_)) => (
-									attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0),
-									attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0),
-								),
-								_ => (0.0, 0.0),
-							};
-							action_end = action_end.max(at + delay + dur + life);
+			if (action.emit.is_some() || action.enabled.is_some())
+				&& let Ok(targets) = resolve(document, &action.target)
+			{
+				for target in targets {
+					for referent in descendants(document, target) {
+						let Some(instance) = document.dom.get_by_ref(referent) else {
+							continue;
+						};
+						if action.class.as_deref().is_some_and(|class| !props::is_a(instance, class)) {
+							continue;
 						}
+						let life = match instance.class.as_str() {
+							"ParticleEmitter" => match props::get(instance, "Lifetime") {
+								Some(Variant::NumberRange(range)) => range.min.max(range.max),
+								_ => 10.0,
+							},
+							"Trail" => props::f32(instance, "Lifetime", 2.0),
+							"Fire" => 1.5,
+							"Smoke" => super::legacy::SMOKE_LIFE,
+							"Sparkles" => 1.5,
+							"Explosion" => 1.0,
+							_ => continue,
+						};
+						let life = if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 };
+						let (delay, dur) = match &action.emit {
+							Some(Emit::Mode(_)) => (
+								attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0),
+								attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0),
+							),
+							_ => (0.0, 0.0),
+						};
+						action_end = action_end.max(at + delay + dur + life);
 					}
 				}
 			}
