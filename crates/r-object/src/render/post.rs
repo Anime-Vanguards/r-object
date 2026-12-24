@@ -48,7 +48,8 @@ const BLUR_WHOLE_SIZE: f32 = 12.0;
 const BLUR_LARGEST_SIZE: f32 = 56.0;
 
 /// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_ring, fs_post_far_gather). What lies `d` studs from the
-/// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2.
+/// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2,
+/// where nothing counts as farther off than DOF_FAR_LAST.
 /// Its light spreads evenly over a disc of radius DOF_FAR_REACH x the view's height x FarIntensity x s, on a level of half the
 /// view's pixels, and a little more whatever the height (DOF_FAR_REST): by how that level is made, by its texels' corners before the disc
 /// and by 1 2 1 after it; the result shows by the share s, all of it from 1. Under a FarIntensity of DOF_FAR_FINE_BELOW the level is
@@ -73,16 +74,23 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 pub const DOF_FAR_START: f32 = 0.55;
 #[doc(hidden)]
 pub const DOF_FAR_SLOPE: f32 = 1.5;
+/// Light boards beside dark ones 650, 780, 900, 1000, 2000 and 5000 studs off, the band ending 15 studs off, have the same edges to 0.2 of a level at FarIntensity
+/// 0.5 and 1 (simulator recordings, Roblox Studio 0.751, drawn 2157 x 1660). With the width of the boards 110 studs off that puts the last distance at 503 studs,
+/// 12 either way; dots 990 studs off with the band ending at 10 agree within 1 percent. With the band ending at 250 (FocusDistance 200, InFocusRadius 50) the
+/// boards 620 to 5000 studs off are alike again and 0.4 of the sharp picture still shows: by how much does, the last distance is 501 studs, 2.5 either way.
+#[doc(hidden)]
+pub const DOF_FAR_LAST: f32 = 500.0;
 const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
 /// The variance in view pixels squared of all but the disc at half size: 0.95 for how the level is made (1.25 across, 0.65 down), and in its
 /// texels squared 0.8 for the corners, a sixth for reading the disc's points between texels and a half for 1 2 1.
 const DOF_FAR_REST: f32 = 0.95 + 4.0 * (0.8 + 1.0 / 6.0 + 0.5);
 const DOF_FAR_FINE_BELOW: f32 = 0.215;
 /// The half-size level's own disc (post.wgsl fs_post_far_ring): the texel and 5, 10, 13 and 17 points at 0.2803, 0.5418, 0.7906 and 1 of its outer
-/// radius, which is this share of the level's height for a size of 1 at FarIntensity 1. Read off dots of 2 and 4 pixels before black in a view drawn
-/// 1438 x 1107 at FarIntensity 0.5 and 1, where every point leaves its own copy of the dot: all four radii are the same at both within 1 percent, and
-/// the picture is 0.28 and 0.37 levels of 255 off, about what rounding leaves.
-const DOF_FAR_RIM: f32 = 0.00607;
+/// radius, which is this share of the level's height for a size of 1 at FarIntensity 1. The rings are read off dots of 2 and 4 pixels before black in a
+/// view drawn 1438 x 1107 at FarIntensity 0.5 and 1, where every point leaves its own copy of the dot: all four radii are the same at both within 1
+/// percent, and the picture is 0.28 and 0.37 levels of 255 off, about what rounding leaves. The share is read
+/// off the boards at [`DOF_FAR_LAST`], 110 to 5000 studs away: with it they are 0.3 to 0.5 of a level off (root mean square), about what rounding leaves.
+const DOF_FAR_RIM: f32 = 0.00621;
 
 /// The near layer (post.wgsl fs_dof_near_*), as read off Studio 0.752 through its public API: grey boards 1.5 to 33 studs off before a
 /// wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view 1063 x 1189. The
@@ -414,7 +422,7 @@ pub const FAR_STEPS: u32 = 6;
 /// How wide the far blur draws what lies `distance` studs from the camera in a view `height` pixels tall (focus: FocusDistance,
 /// InFocusRadius, FarIntensity, NearIntensity): the root mean square across a line of all its steps, by how much of it shows.
 fn far_sigma(focus: [f32; 4], distance: f32, height: f32) -> f32 {
-	let past = DOF_FAR_SLOPE * (1.0 - (focus[0] + focus[1] + DOF_FAR_START) / distance.max(1e-3)).clamp(0.0, 1.0);
+	let past = DOF_FAR_SLOPE * (1.0 - (focus[0] + focus[1] + DOF_FAR_START) / distance.clamp(1e-3, DOF_FAR_LAST)).clamp(0.0, 1.0);
 	let size = past * past;
 	let radius = DOF_FAR_REACH * height * focus[2] * size;
 	// (a disc's variance across a line is a quarter of its radius squared)

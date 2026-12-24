@@ -455,7 +455,6 @@ fn recorded_bloomeffect_enabled_false() {
 /// Decides "DepthOfFieldEffect.FocusDistance 10". DepthOfFieldEffect: FocusDistance is where focus lies, InFocusRadius how
 /// deep the sharp band is, FarIntensity and NearIntensity how blurred things beyond and before it are.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-10/2026-12-17-233306-5c5bac (repeat 1).
-#[ignore = "known failing: [39.16, 0, -110] reads 91.2, Studio 94.25; owner RO-FX"]
 #[test]
 fn recorded_depthoffieldeffect_focusdistance_10() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];

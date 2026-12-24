@@ -42,10 +42,11 @@
 		assert!(super::far_blur_share([0.05, 10.0, 1.0, 0.75], 1e6, 1116) > 0.999, "the largest");
 		// post.wgsl has the same figures
 		let source = include_str!("../../../shaders/post.wgsl");
-		for (name, value) in [("DOF_FAR_START", super::DOF_FAR_START), ("DOF_FAR_SLOPE", super::DOF_FAR_SLOPE)] {
+		for (name, value) in [("DOF_FAR_START", super::DOF_FAR_START), ("DOF_FAR_SLOPE", super::DOF_FAR_SLOPE), ("DOF_FAR_LAST", super::DOF_FAR_LAST)] {
 			assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "post.wgsl's {name} differs");
 		}
 		assert!(super::far_blur_share(default, 50.0, 1116) > super::far_blur_share(default, 20.0, 1116));
+		assert_eq!(super::far_blur_share(cutscene, 5000.0, 1116), super::far_blur_share(cutscene, 500.0, 1116), "no farther than 500 studs");
 	}
 
 	/// A white Beam 60 studs out before a black backdrop 600 out: Roblox's default field blurs it by its own
@@ -469,6 +470,53 @@
 			}
 			let off = drawn.iter().zip(shares).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 5.0, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
+		}
+	}
+
+	/// The far blur is as wide 5000 studs off as 650, and by the same rule narrower 110 studs off: the levels across the left edge of a light board 200 pixels
+	/// wide before a dark one at the same distance, in steps of 4 pixels from 28 before the edge to 24 behind it, as Studio shows them (simulator recordings,
+	/// Roblox Studio 0.751, in a view drawn 2157 x 1660). The same with the sharp band ending 250 studs off, where a blur without a last distance would be 80
+	/// levels off. There much of the sharp picture still shows, and the recorded edge ran 3 degrees aslant, so the two steps beside it are left out (NaN).
+	#[test]
+	fn the_far_blur_grows_with_distance_up_to_500_studs_as_in_studio() {
+		let state = FixtureState::new("dof-last");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let skip = f32::NAN;
+		let (near_band, far_band) = ([10.0, 5.0], [200.0, 50.0]);
+		let studio: [([f32; 2], f32, f32, [f32; 13]); 8] = [
+			(near_band, 1.0, 110.0, [42.0, 42.9, 52.7, 78.6, 110.3, 138.3, 160.6, 177.9, 190.6, 199.9, 206.6, 210.3, 211.6]),
+			(near_band, 1.0, 650.0, [43.4, 53.5, 75.8, 101.7, 125.5, 145.7, 162.5, 176.2, 187.3, 195.5, 202.1, 207.0, 210.1]),
+			(near_band, 1.0, 5000.0, [43.6, 53.6, 75.9, 101.9, 125.6, 145.9, 162.6, 176.4, 187.4, 195.6, 202.2, 207.1, 210.3]),
+			(near_band, 0.5, 110.0, [42.0, 42.0, 42.0, 42.9, 56.6, 99.9, 149.9, 183.4, 201.9, 209.7, 211.7, 212.0, 212.0]),
+			(near_band, 0.5, 650.0, [42.0, 42.0, 42.1, 46.7, 71.5, 115.2, 154.2, 181.1, 198.0, 207.4, 210.9, 212.0, 212.0]),
+			(near_band, 0.5, 5000.0, [42.0, 42.0, 42.1, 46.9, 71.6, 115.3, 154.3, 181.3, 198.2, 207.6, 211.1, 212.0, 212.0]),
+			(far_band, 1.0, 5000.0, [42.0, 42.0, 42.0, 42.0, 44.4, 62.4, skip, skip, 208.3, 211.5, 212.0, 212.0, 212.0]),
+			(far_band, 0.5, 5000.0, [42.0, 42.0, 42.0, 42.0, 42.3, 51.4, skip, skip, 210.1, 212.0, 212.0, 212.0, 212.0]),
+		];
+		// (the disc's reach goes by the view's height; the light board begins 60 pixels in from the left)
+		let [width, height] = [320usize, 1660];
+		let pixel = 10f32.to_radians().tan() / (height as f32 / 2.0);
+		for ([focus_distance, in_focus_radius], far, distance, levels) in studio {
+			let mut model = ModelBuilder::new("Boards");
+			let mut board = |name: &str, side: f32, distance: f32, grey: u8| {
+				let side = side * pixel * distance;
+				model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::NEG_Z * (distance + 0.025)), size: Vec3::new(side, side, 0.05), color: [grey; 3], material: 272, ..Default::default() });
+			};
+			board("Dark", 1800.0, distance, 60);
+			board("Light", 200.0, distance * 0.9999, 225);
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let lighting = &mut scene.environment;
+			(lighting.technology, lighting.ambient, lighting.outdoor_ambient, lighting.brightness) = (3, Vec3::ONE, Vec3::ONE, 0.0);
+			(lighting.environment_diffuse_scale, lighting.environment_specular_scale) = (0.0, 0.0);
+			lighting.effects = vec![PostEffect::DepthOfField { far_intensity: far, focus_distance, in_focus_radius, near_intensity: 0.0 }];
+			let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 20.0 }, bloom: false, ..Default::default() };
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			let picture = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			let drawn: [f32; 13] = std::array::from_fn(|step| (810..850).flat_map(|y| (0..4).map(move |x| [32 + step * 4 + x, y])).map(|[x, y]| f32::from(picture[(y * width + x) * 4 + 1])).sum::<f32>() / 160.0);
+			let off = drawn.iter().zip(levels).filter(|(_, studio)| !studio.is_nan()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < 1.5, "FocusDistance {focus_distance}, FarIntensity {far}, {distance} studs off: {off} levels off, drawn {drawn:.1?}");
 		}
 	}
 

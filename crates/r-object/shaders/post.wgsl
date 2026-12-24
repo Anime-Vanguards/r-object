@@ -118,6 +118,8 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // also how much of the blurred picture shows. Before the band the near layer (fs_dof_near_*) comes last, over it all.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
+// The far blur takes nothing to be farther off than this, studs
+const DOF_FAR_LAST: f32 = 500.0;
 
 // How far what a pixel shows is from the camera, studs; nothing drawn is far off. Before an orthographic camera Studio takes all
 // that is drawn to be 1 stud deep, so that only the way from the view's axis counts (render::post FieldView)
@@ -131,10 +133,10 @@ fn dof_distance(pixel: vec2<i32>) -> f32 {
 	return select(post.lens.x / nearness * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
 }
 
-// How far behind the sharp band a pixel is, 0 at the band's far edge and 1 infinitely far. The far blur goes by the distance from
+// How far behind the sharp band a pixel is, 0 at the band's far edge and towards 1 the farther off. The far blur goes by the distance from
 // the camera, not the view depth
 fn dof_past(pixel: vec2<i32>) -> f32 {
-	return saturate(1.0 - (post.focus.x + post.focus.y + DOF_FAR_START) / max(dof_distance(pixel), 1e-3));
+	return saturate(1.0 - (post.focus.x + post.focus.y + DOF_FAR_START) / clamp(dof_distance(pixel), 1e-3, DOF_FAR_LAST));
 }
 
 fn dof_far_size(past: f32) -> f32 {
