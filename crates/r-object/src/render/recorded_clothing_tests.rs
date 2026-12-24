@@ -1,4 +1,4 @@
-// parity-page: measured-rules group="Classic clothing"
+// parity-page: doc-tests area=surfaces
 //! Clothing images on R6 characters against an unmodified Studio in Edit mode (studio-public-api r6-clothing, Studio 0.751.0.7511593
 //! on macOS, graphics quality level 21, a view of 804 x 619 points at two pixels a point, two takes in opposite orders, alike to
 //! the pixel at every point here). tools/board/places/r6-clothing.rbxlx, four rigs of our own with no scripts, was opened as it is.
@@ -9,18 +9,15 @@ use super::recorded_scenes::Shot;
 
 const SIZE: (u32, u32) = (1608, 1238);
 
-/// The front of the torso, or of the legs, of the rig standing at `x`.
-const fn front(x: f32, eye: [f32; 2], target: f32) -> Shot {
-	Shot::installed_at("board/r6-clothing.rbxlx", [x, eye[0], eye[1]], [x, target, 0.0], 40.0, SIZE, 21)
-}
-
-static GRAPHIC_256: Shot = front(0.0, [3.2, -4.2], 3.0);
-static GRAPHIC_512: Shot = front(-20.0, [3.2, -4.2], 3.0);
-static SHIRT_512: Shot = front(20.0, [3.2, -4.2], 3.0);
-static PANTS_256: Shot = front(40.0, [1.2, -4.5], 1.1);
+// the front of the torso of three rigs, and of the legs of the fourth
+static GRAPHIC_256: Shot = Shot::installed_at("board/r6-clothing.rbxlx", [0.0, 3.2, -4.2], [0.0, 3.0, 0.0], 40.0, SIZE, 21);
+static GRAPHIC_512: Shot = Shot::installed_at("board/r6-clothing.rbxlx", [-20.0, 3.2, -4.2], [-20.0, 3.0, 0.0], 40.0, SIZE, 21);
+static SHIRT_512: Shot = Shot::installed_at("board/r6-clothing.rbxlx", [20.0, 3.2, -4.2], [20.0, 3.0, 0.0], 40.0, SIZE, 21);
+static PANTS_256: Shot = Shot::installed_at("board/r6-clothing.rbxlx", [40.0, 1.2, -4.5], [40.0, 1.1, 0.0], 40.0, SIZE, 21);
 
 /// A ShirtGraphic of twice the pixels it lands on: its lines across the torso show faint, as the texture's pixels fall beside them
 /// (composite `R6_WIDE`). With a texture 1024 pixels wide they were up to 18 of 255 too dark.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_256_pixel_shirt_graphic_shows_its_lines_as_faint_as_in_studio() {
 	GRAPHIC_256.shows(&[
@@ -37,6 +34,7 @@ fn a_256_pixel_shirt_graphic_shows_its_lines_as_faint_as_in_studio() {
 
 /// A ShirtGraphic of four times the pixels it lands on is not averaged down: every line of the grid falls between two of the
 /// texture's pixels and is gone (the first five points; an average of the image darkens them).
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_512_pixel_shirt_graphic_loses_the_lines_between_its_pixels() {
 	GRAPHIC_512.shows(&[
@@ -51,6 +49,7 @@ fn a_512_pixel_shirt_graphic_loses_the_lines_between_its_pixels() {
 
 /// A Shirt's image at about its own size: its lines across the torso (the first six points) and across each arm, which has its own
 /// place in the texture (the last four: on a line and between two, for the right arm and for the left).
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_shirts_lines_across_the_torso_and_arms_lie_as_in_studio() {
 	SHIRT_512.shows(&[
@@ -68,6 +67,7 @@ fn a_shirts_lines_across_the_torso_and_arms_lie_as_in_studio() {
 }
 
 /// Pants' image at about twice its own size: its line across both legs.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn pants_lines_across_the_legs_lie_as_in_studio() {
 	PANTS_256.shows(&[
