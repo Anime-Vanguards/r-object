@@ -10,10 +10,11 @@ fn prune_downloads_enabled() -> bool {
 	std::env::var("R_OBJECT_PRUNE_DOWNLOADS").as_deref() != Ok("0")
 }
 
-/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]) or a Pixelated map's ([`raw_key`]), else the key itself.
+/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`]) or a Pixelated map's
+/// ([`raw_key`]), else the key itself.
 pub(super) fn key_source(key: &str) -> &str {
 	let key = key.strip_prefix(super::texels::RAW_PREFIX).unwrap_or(key);
-	key.strip_prefix(super::texels::MASK_PREFIX).unwrap_or(key)
+	key.strip_prefix(super::texels::MASK_PREFIX).or_else(|| key.strip_prefix(super::texels::MATERIAL_PREFIX)).unwrap_or(key)
 }
 
 /// Everything drawing `scene` downloads: meshes and unions, SurfaceAppearances' TexturePacks and maps, textures, decals,

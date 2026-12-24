@@ -11776,7 +11776,10 @@ impl Renderer {
 			if !matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. })) {
 				return None;
 			}
-			let error = self.load_texture_in(uri, usage, stand_ins).err()?;
+			// a colour map by the key the part's material binds it by
+			let colour = usage == TextureUse::Color && variant.color_map.as_deref() == Some(uri);
+			let key = if colour { texels::material_key(uri) } else { uri.to_string() };
+			let error = self.load_texture_in(&key, usage, stand_ins).err()?;
 			refused_for_good(&self.assets.local_only().fetch(uri).err()?).then(|| format!("{error:#}"))
 		})
 	}
@@ -11986,7 +11989,7 @@ impl Renderer {
 				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a pack alone draws
 				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
 				// variant's mask)
-				[variant.color_map.clone(), variant.normal_map.clone(), variant.metalness_map.clone(), variant.roughness_map.clone(), variant.emissive_mask.clone()]
+				[variant.color_map.as_deref().map(texels::material_key), variant.normal_map.clone(), variant.metalness_map.clone(), variant.roughness_map.clone(), variant.emissive_mask.clone()]
 			} else if part.material == 256 && drawn_composited(part) {
 				// a Humanoid's composited Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
@@ -12021,7 +12024,7 @@ impl Renderer {
 					}
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
-				let mut maps = [color, normal, metalness, roughness, None];
+				let mut maps = [color.as_deref().map(texels::material_key), normal, metalness, roughness, None];
 				if textures.skip_color {
 					maps[0] = None;
 				}

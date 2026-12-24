@@ -496,7 +496,8 @@ impl CpuPrewarm {
 			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
 				for (map, usage) in textures.maps.into_iter().zip([TextureUse::Color, TextureUse::Normal, TextureUse::Scalar, TextureUse::Scalar]) {
 					if let Some(id) = map {
-						push_tex(&mut tex_keys, format!("rbxassetid://{id}"), usage);
+						let uri = format!("rbxassetid://{id}");
+						push_tex(&mut tex_keys, if usage == TextureUse::Color { texels::material_key(&uri) } else { uri }, usage);
 					}
 				}
 			}
@@ -507,7 +508,7 @@ impl CpuPrewarm {
 			}
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				if let Some(uri) = &variant.color_map {
-					push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
+					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Color);
 				}
 				for (opt, usage) in [
 					(&variant.normal_map, TextureUse::Normal),

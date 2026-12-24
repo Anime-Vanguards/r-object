@@ -425,14 +425,27 @@ impl NormalChain {
 enum Colour {
 	/// An image file's (`r_object_image::generate_mips_client`)
 	ImageFile,
-	/// A downloaded asset's: each level the 1-3-3-1 average of the one before in linear light, as a client's pictures show it
-	/// (notes/materials.md "Sharpness and relief"), stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
+	/// A downloaded asset's: a box in linear light, stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
 	/// colour up to 2 levels of 255 off)
 	Asset,
+	/// A material's downloaded colour map ([`material_key`]), built in or a MaterialVariant's: as an asset's, but each level the 1-3-3-1
+	/// average of the one before, as a client's pictures show it (notes/materials.md "Sharpness and relief"). The same image on a
+	/// Texture doesn't show it
+	Material,
 }
 
 /// What [`mask_key`] puts before an EmissiveMask image's URI.
 pub(super) const MASK_PREFIX: &str = "r-object-mask:";
+
+/// What [`material_key`] puts before a material's colour map's URI.
+pub(super) const MATERIAL_PREFIX: &str = "r-object-material:";
+
+/// The texture key of a material's colour map (an asset; other content by its own URI): the image with a material's smaller levels
+/// ([`Colour::Material`]), apart from the same image on a Decal or a mesh.
+pub(super) fn material_key(uri: &str) -> String {
+	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
+}
 
 /// What [`raw_key`] puts before the key of a map that is read uncompressed.
 pub(super) const RAW_PREFIX: &str = "r-object-raw:";
@@ -440,7 +453,7 @@ pub(super) const RAW_PREFIX: &str = "r-object-raw:";
 /// The key of a map of a Decal, Texture or SurfaceAppearance whose ResampleMode is Pixelated: Decal.ResampleMode, "Pixelated mode uses
 /// uncompressed texture assets to avoid compression artifacts." Only an asset's levels are block-compressed, so other keys stay as they are.
 pub(super) fn raw_key(key: &str) -> String {
-	let asset = matches!(r_object_assets::ContentId::parse(key.strip_prefix(MASK_PREFIX).unwrap_or(key)), Ok(r_object_assets::ContentId::Asset { .. }));
+	let asset = matches!(r_object_assets::ContentId::parse(super::downloads::key_source(key)), Ok(r_object_assets::ContentId::Asset { .. }));
 	if asset { format!("{RAW_PREFIX}{key}") } else { key.to_string() }
 }
 
@@ -474,9 +487,14 @@ impl super::Renderer {
 			let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
 		}
+		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
-		let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
-		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, if asset { Colour::Asset } else { Colour::ImageFile }, raw)? })
+		let colour = match r_object_assets::ContentId::parse(uri) {
+			Ok(r_object_assets::ContentId::Asset { .. }) if material => Colour::Material,
+			Ok(r_object_assets::ContentId::Asset { .. }) => Colour::Asset,
+			_ => Colour::ImageFile,
+		};
+		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, colour, raw)? })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit
@@ -507,7 +525,8 @@ impl super::Renderer {
 		match usage {
 			TextureUse::Color => match colour {
 				Colour::ImageFile => Plan::Client,
-				Colour::Asset => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, compressed(PixelFormat::Bc7)),
+				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
+				Colour::Material => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, compressed(PixelFormat::Bc7)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),
@@ -645,25 +664,30 @@ mod tests {
 		drop(renderer);
 	}
 
-	/// Each smaller level of a downloaded colour map averages four texels of the one before each way, 1-3-3-1, in linear light: one white
+	/// Each smaller level of a material's downloaded colour map averages four texels of the one before each way, 1-3-3-1, in linear light: one white
 	/// texel on black shows in four texels of the next level, 9, 3, 3 and 1 parts of 64 (a 2 x 2 average gives one texel its 16). That
 	/// is how the 64 x 64 level of a 1024 map a client shows comes out of the map: fitted freely on a slab that repeats it 1,600 times, the
 	/// average falls off as 0.38, 0.30, 0.20, 0.08, 0.02 in steps of four texels from its middle, for 0.37, 0.30, 0.19, 0.10, 0.04 by
-	/// 1-3-3-1 and 0.5, 0.5, 0 by the 2 x 2 average.
-	/// Source: studio-automation sim-84ee404, organic-slab of 2026-12-24 16:32 UTC (reg4)
+	/// 1-3-3-1 and 0.5, 0.5, 0 by the 2 x 2 average. An image on a Decal or a mesh keeps the 2 x 2 average: a published image that a client
+	/// draws on a Texture follows it at the 256 x 256 and the 64 x 64 level, not 1-3-3-1.
+	/// Source: studio-automation sim-84ee404, organic-slab of 2026-12-24 16:32 UTC (reg4) and maps2 of 18:46 UTC (tex4, alp4w)
 	#[test]
-	fn a_downloaded_colour_maps_levels_spread_as_a_clients() {
+	fn a_materials_colour_map_spreads_as_a_clients_and_an_images_does_not() {
 		let uri = "rbxassetid://7373737";
 		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| if index == 6 * 16 + 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
 		let (_state, renderer) = seeded("colour-levels", uri, &rgba);
-		// uncompressed, to read the average itself
-		let image = renderer.texture_image(&raw_key(uri), TextureUse::Color).expect("the upload").into_image();
-		let linear = |x: usize, y: usize| {
-			let stored = image.levels[1][(y * 8 + x) * 4] as f32 / 255.0;
-			if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) }
-		};
-		for (x, y, parts) in [(3, 3, 9.0), (2, 3, 3.0), (3, 2, 3.0), (2, 2, 1.0), (4, 3, 0.0), (1, 3, 0.0)] {
-			assert!((linear(x, y) * 64.0 - parts).abs() < 0.1, "texel {x}, {y}: {} parts of 64, not {parts}", linear(x, y) * 64.0);
+		assert_eq!(super::super::downloads::key_source(&raw_key(&material_key(uri))), uri);
+		assert_eq!(material_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
+		for (key, spread) in [(material_key(uri), [9.0, 3.0, 3.0, 1.0]), (uri.to_string(), [16.0, 0.0, 0.0, 0.0])] {
+			// uncompressed, to read the average itself
+			let image = renderer.texture_image(&raw_key(&key), TextureUse::Color).expect("the upload").into_image();
+			let linear = |x: usize, y: usize| {
+				let stored = image.levels[1][(y * 8 + x) * 4] as f32 / 255.0;
+				if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) }
+			};
+			for ((x, y), parts) in [(3, 3), (2, 3), (3, 2), (2, 2), (4, 3), (1, 3)].into_iter().zip(spread.into_iter().chain([0.0; 2])) {
+				assert!((linear(x, y) * 64.0 - parts).abs() < 0.1, "{key}, texel {x}, {y}: {} parts of 64, not {parts}", linear(x, y) * 64.0);
+			}
 		}
 		drop(renderer);
 	}
