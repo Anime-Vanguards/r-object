@@ -453,6 +453,11 @@ fn sphere_point(partial: f32, direction: u32, half: Vec3, surface: bool, rng: &m
 	})
 }
 
+/// The direction of a face (`Enum.NormalId`) in the emitter's space.
+pub(crate) fn emission_normal(face: u32) -> Vec3 {
+	NORMALS[face.min(5) as usize]
+}
+
 /// Where a particle starts (emitter space) and the direction it leaves in, before the spread.
 /// `launch` is how the emitter sends it out.
 fn spawn(emitter: &ParticleEmitter, launch: &Launch, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {

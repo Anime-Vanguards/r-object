@@ -541,6 +541,51 @@ impl EmitterItem {
 	}
 }
 
+/// The steps in which Roblox follows a particle's way for its emitter's box ([`emitter_box`]).
+const EMITTER_BOX_STEPS: u32 = 5;
+
+/// The box Roblox culls a ParticleEmitter by, in the world, whatever particles it holds at the moment (client 0.751:
+/// where 80 emitters left the view, each to four sides; notes/cost.md "Effects"). In the emitter's own axes: a
+/// stud each way round its place, and the box of its part grown by the largest Size its particles ever have, envelope
+/// included, at each of [`EMITTER_BOX_STEPS`] steps along the way of a particle of the longest Lifetime and Speed's Max, sent
+/// in 25 directions: the emission direction turned by none, half and all of each SpreadAngle to either side. Drag takes its
+/// share after each step, and Acceleration moves all of them.
+fn emitter_box(emitter: &crate::scene::particles::ParticleEmitter) -> (Vec3, Vec3) {
+	let largest = emitter.size_keys.iter().map(|key| key.1 + key.2.abs()).fold(0.0, f32::max);
+	let half = emitter.size * 0.5 + Vec3::splat(largest);
+	let step = emitter.lifetime.0.max(emitter.lifetime.1).max(0.0) / EMITTER_BOX_STEPS as f32;
+	let kept = (-emitter.drag * step).exp2();
+	let turn = emitter.cframe.matrix3;
+	let acceleration = if turn.determinant().abs() > 1e-9 { Vec3::from(turn.inverse() * glam::Vec3A::from(emitter.acceleration)) } else { Vec3::ZERO };
+	// SpreadAngle's X turns the direction about the first axis across it, its Y about the second (render::particles)
+	let normal = crate::render::particles::emission_normal(emitter.emission_direction);
+	let first = if normal.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
+	let second = normal.cross(first);
+	let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+	for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+		for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+			let turned = glam::Quat::from_axis_angle(first, (emitter.spread_angle.x * x).to_radians()) * normal;
+			let way = glam::Quat::from_axis_angle(second, (emitter.spread_angle.y * y).to_radians()) * turned;
+			(least, most) = (least.min(way), most.max(way));
+		}
+	}
+	let (mut low, mut high) = (Vec3::NEG_ONE, Vec3::ONE);
+	// how far a particle of speed 1 has gone and how fast it still is, and what the acceleration has added
+	let (mut run, mut pace, mut drift, mut drift_speed) = (0.0f32, 1.0f32, Vec3::ZERO, Vec3::ZERO);
+	for _ in 0..EMITTER_BOX_STEPS {
+		run += pace * step;
+		pace *= kept;
+		drift += drift_speed * step + acceleration * (0.5 * step * step);
+		drift_speed = (drift_speed + acceleration * step) * kept;
+		let (one, other) = (least * emitter.speed.1 * run, most * emitter.speed.1 * run);
+		low = low.min(one.min(other) + drift - half);
+		high = high.max(one.max(other) + drift + half);
+	}
+	let middle = emitter.cframe.transform_point3((low + high) * 0.5);
+	let reach = Vec3::from(glam::Mat3A::from_cols(turn.x_axis.abs(), turn.y_axis.abs(), turn.z_axis.abs()) * glam::Vec3A::from((high - low) * 0.5));
+	(middle - reach, middle + reach)
+}
+
 /// What a beam or trail shades from a view, in viewports, as its ribbon's triangles land on screen.
 fn ribbon_fill(vertices: &[crate::render::beams::BeamVertex], camera: &Camera, aspect: f32) -> f64 {
 	let view = camera.view_projection(aspect);
@@ -1300,10 +1345,13 @@ impl Analysis {
 			if particles.is_empty() {
 				continue;
 			}
-			let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+			// (and where its particles are, which may fly out of that box; a legacy effect's alone, whose box is not known)
+			let legacy = emitter.mount.is_some();
+			let (mut low, mut high) = Some(emitter_box(emitter)).filter(|(low, high)| !legacy && low.is_finite() && high.is_finite()).unwrap_or((Vec3::INFINITY, Vec3::NEG_INFINITY));
 			for particle in &particles {
-				low = low.min(particle.position - Vec3::splat(particle.size));
-				high = high.max(particle.position + Vec3::splat(particle.size));
+				let around = Vec3::splat(if legacy { particle.size } else { 0.0 });
+				low = low.min(particle.position - around);
+				high = high.max(particle.position + around);
 			}
 			let invisible = emitter.transparency.iter().all(|key| key.1 - key.2.abs() >= 1.0);
 			// sorted among the see-through things by where its parent (part or attachment) stands, not by its
@@ -3237,6 +3285,50 @@ mod tests {
 			.with_property("Speed", rbx_dom_weak::types::NumberRange::new(speed, speed))
 			.with_property("EmissionDirection", Enum::from_u32(2));
 		model.child(holder, emitter);
+	}
+
+	/// Where one emitter at a time, 200 studs before the camera, left the view in client 0.751: how far past the view's left, right,
+	/// lower and upper edge its middle stood, in studs.
+	#[test]
+	fn an_emitter_leaves_the_view_by_the_box_roblox_gives_it() {
+		use crate::scene::particles::ParticleEmitter;
+		fn flat(size: f32) -> crate::scene::particles::NumberKeys {
+			vec![(0.0, size, 0.0), (1.0, size, 0.0)]
+		}
+		let quarter = Affine3A::from_rotation_z(45f32.to_radians());
+		// (its name, whether the part is turned 45 degrees, what it sets, how far past each edge it left)
+		type Case = (&'static str, bool, fn(&mut ParticleEmitter), [f32; 4]);
+		let cases: [Case; 15] = [
+			("size 0.2", false, |e| e.size_keys = flat(0.2), [2.28, 2.28, 1.73, 1.73]),
+			("size 5", false, |e| e.size_keys = flat(5.0), [11.31, 11.31, 8.52, 8.52]),
+			("an envelope of 1", false, |e| e.size_keys = vec![(0.0, 1.0, 1.0), (1.0, 1.0, 1.0)], [4.58, 4.58, 3.44, 3.44]),
+			("in a part turned 45 degrees", true, |e| e.size = Vec3::new(20.0, 4.0, 6.0), [14.88, 14.88, 12.67, 12.67]),
+			("speed 10", false, |e| e.speed = (10.0, 10.0), [2.28, 22.32, 1.73, 1.73]),
+			("speed 1, size 4", false, |e| (e.speed, e.size_keys) = ((1.0, 1.0), flat(4.0)), [8.62, 11.07, 6.87, 6.87]),
+			("speed -10 to -5", false, |e| e.speed = (-10.0, -5.0), [12.26, 2.28, 1.73, 1.73]),
+			("spread 45", false, |e| (e.speed, e.spread_angle) = ((10.0, 10.0), glam::Vec2::splat(45.0)), [19.87, 39.91, 25.79, 25.79]),
+			("spread 45, turned 45 degrees", true, |e| (e.speed, e.spread_angle) = ((10.0, 10.0), glam::Vec2::splat(45.0)), [30.32, 44.50, 22.03, 36.20]),
+			("spread 45, size 4", false, |e| (e.speed, e.spread_angle, e.size_keys) = ((10.0, 10.0), glam::Vec2::splat(45.0), flat(4.0)), [24.62, 46.64, 30.86, 30.86]),
+			("spread 120", false, |e| (e.speed, e.spread_angle) = ((10.0, 10.0), glam::Vec2::splat(120.0)), [33.89, 43.87, 31.19, 31.19]),
+			("spread -15 and 1000", false, |e| (e.speed, e.spread_angle) = ((10.0, 10.0), glam::Vec2::new(-15.0, 1000.0)), [42.13, 46.80, 20.71, 20.71]),
+			("speed 10, held back 10", false, |e| (e.speed, e.acceleration) = ((10.0, 10.0), Vec3::new(-10.0, 0.0, 0.0)), [2.28, 7.11, 1.73, 1.73]),
+			("speed 20, drag 5, up 10", false, |e| (e.speed, e.drag, e.acceleration) = ((20.0, 20.0), 5.0, Vec3::new(0.0, 10.0, 0.0)), [2.28, 12.98, 1.73, 7.72]),
+			("pulled 10 to the right, turned 45 degrees", true, |e| e.acceleration = Vec3::new(10.0, 0.0, 0.0), [2.68, 22.72, 12.14, 12.14]),
+		];
+		let mut model = ModelBuilder::new("Emitter");
+		let part = model.part(&PartSpec { size: Vec3::splat(0.05), ..Default::default() });
+		particle_emitter(&mut model, part, 30.0, 0.0);
+		let plain = crate::scene::extract::extract(&model.into_document()).particles[0].clone();
+		let (up, right) = (35f32.to_radians().tan(), 35f32.to_radians().tan() * 1920.0 / 1080.0);
+		for (name, turned, set, edges) in cases {
+			let mut emitter = ParticleEmitter { emission_direction: 0, size_keys: flat(1.0), ..plain.clone() };
+			set(&mut emitter);
+			emitter.cframe = if turned { quarter } else { Affine3A::IDENTITY };
+			let (low, high) = emitter_box(&emitter);
+			// (the view widens with the depth of the box's far side)
+			let found = [-low.x - right * low.z, high.x - right * low.z, -low.y - up * low.z, high.y - up * low.z];
+			assert!(found.iter().zip(edges).all(|(found, edge)| (found - edge).abs() < 0.1), "{name}: {found:?}, the client's {edges:?}");
+		}
 	}
 
 	#[test]
