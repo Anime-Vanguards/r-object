@@ -180,7 +180,7 @@ fn parts_share_the_box_of_their_cell() {
 mod sun_shadow_tests {
 	use super::*;
 	use glam::DVec3;
-	use crate::render::in_draw::{SUN_ROWS, SUN_ROW_FIRST};
+	use crate::render::in_draw::{SUN_DEPTH_AHEAD, SUN_ROWS, SUN_ROW_FIRST};
 
 	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
 	#[test]
@@ -434,6 +434,30 @@ mod sun_shadow_tests {
 						let exact = (0.5 * f64::from(cascade.texels) + down) * 256.0;
 						assert!((f64::from(step) - exact).abs() <= 0.6 && at.w == 16.0 && at.z == 0.0, "map {}: step {step} for {exact:.2}", cascade.index);
 					}
+				}
+			}
+		}
+	}
+
+	/// A caster's depth reaches the client's 16 bits (65,535 steps) to a fiftieth of a step, in every map and wherever in its sphere the caster stands: a soft
+	/// shadow's edge changes on 5 to 11 % of its pixels when a depth is that little off and falls to the next step. With 1 at the maps' far side they were 0.03 off at the
+	/// median in the first map and 0.18 at most.
+	#[test]
+	fn a_casters_depth_takes_its_step_of_the_suns_maps() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		for hour in 0..40 {
+			let sun = environment::sun_direction(6.7 + hour as f32 * 0.27, 38.0);
+			let eye = Vec3::new((hour * 37 % 97) as f32 - 48.0, 1.0 + (hour * 5 % 23) as f32, (hour * 53 % 89) as f32 - 44.0);
+			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + Vec3::new(0.3, -0.4, 1.0)).to_array(), fov: 50.0 }.place(None, 640, 360);
+			let towards = sun.as_dvec3().normalize();
+			for cascade in sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS) {
+				for corner in 0..8 {
+					let side = |bit: i32| if corner & bit == 0 { -0.5 } else { 0.5 };
+					let caster = cascade.center + Vec3::new(side(1), side(2), side(4)) * cascade.radius;
+					let drawn = 1.0 - (cascade.view_proj * caster.extend(1.0)).z * (cascade.far / cascade.span());
+					let exact = (towards.dot(cascade.center.as_dvec3() - caster.as_dvec3()) + f64::from(SUN_DEPTH_AHEAD)) / f64::from(cascade.span());
+					let steps = (f64::from(drawn) - exact) * 32767.5;
+					assert!(steps.abs() <= 0.02, "hour {hour}, map {}: {steps:.3} steps off", cascade.index);
 				}
 			}
 		}

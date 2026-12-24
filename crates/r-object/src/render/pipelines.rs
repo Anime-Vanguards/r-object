@@ -8,6 +8,10 @@ use super::geometry::Vertex;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The sun's maps hold 1 at their eye, 2,000 studs off, and 0 at their far side, just past the ground: a float is 16 times finer there than round 1, and a
+/// caster's depth then takes the step of the client's 16 bits it should (shadow_blur.wgsl `warped_moments`). They start from SUN_DEPTH_CLEAR.
+const SUN_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::GreaterEqual;
+pub const SUN_DEPTH_CLEAR: f32 = 0.0;
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad. 16-bit floats, as the client's: their last bits are the fine grain in
 /// its shadows' edges (render::SUN_WARP)
@@ -939,7 +943,7 @@ impl Pipelines {
 			depth_stencil: Some(wgpu::DepthStencilState {
 				format: SHADOW_FORMAT,
 				depth_write_enabled: true,
-				depth_compare: wgpu::CompareFunction::LessEqual,
+				depth_compare: SUN_DEPTH_COMPARE,
 				stencil: Default::default(),
 				bias: Default::default(),
 			}),
@@ -1314,7 +1318,7 @@ impl Pipelines {
 					depth_stencil: Some(wgpu::DepthStencilState {
 						format: SHADOW_FORMAT,
 						depth_write_enabled: true,
-						depth_compare: wgpu::CompareFunction::LessEqual,
+						depth_compare: SUN_DEPTH_COMPARE,
 						stencil: Default::default(),
 						bias: Default::default(),
 					}),
@@ -1365,9 +1369,9 @@ impl Pipelines {
 	/// the rest, only the faces turned towards the light casting, as a client's: a Decal or Texture on a hidden part's
 	/// Bottom casts nothing (the scene board's tricks/caster-hidden-*-bottom).
 	pub fn decal_shadow(&self, device: &wgpu::Device, of: DecalShadowPass) -> &wgpu::RenderPipeline {
-		let (label, vertex, fragment) = match of {
-			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow"),
-			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow"),
+		let (label, vertex, fragment, compare) = match of {
+			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", SUN_DEPTH_COMPARE),
+			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow", wgpu::CompareFunction::LessEqual),
 		};
 		self.decal_shadow[of as usize].get_or_init(|| {
 			let _making = making(&self.made, &label);
@@ -1379,7 +1383,7 @@ impl Pipelines {
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
 					depth_write_enabled: true,
-					depth_compare: wgpu::CompareFunction::LessEqual,
+					depth_compare: compare,
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),
@@ -1632,7 +1636,7 @@ impl Pipelines {
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
 					depth_write_enabled: true,
-					depth_compare: wgpu::CompareFunction::LessEqual,
+					depth_compare: SUN_DEPTH_COMPARE,
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),

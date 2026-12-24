@@ -1114,7 +1114,8 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let far_plane = reach + radius;
 		let view = DMat4::look_at_rh(snapped + sun.as_dvec3() * f64::from(reach), snapped, up.as_dvec3());
 		let square = f64::from(half);
-		let placed = DMat4::orthographic_rh(-square, square, -square, square, 0.0, f64::from(far_plane)) * view;
+		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
+		let placed = DMat4::orthographic_rh(-square, square, -square, square, f64::from(far_plane), 0.0) * view;
 		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
@@ -7229,7 +7230,7 @@ impl Renderer {
 			// holds the place's first texel at its column and row 0)
 			let blur = SunBlurUniform {
 				params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
-				depth: [cascade.far, cascade.reach - SUN_DEPTH_AHEAD, cascade.span(), 0.0],
+				depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
 				region: [cascade.texels as f32, 0.0, place.low[0] as f32, first_row as f32],
 				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, 0.0],
 				weights: bytemuck::cast(cascade.weights),
@@ -7261,7 +7262,7 @@ impl Renderer {
 					color_attachments: &[],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 						view: &depth,
-						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::SUN_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
 						stencil_ops: None,
 					}),
 					timestamp_writes: profile.pass("sun depth"),
@@ -7541,7 +7542,7 @@ impl Renderer {
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
 				let blur = SunBlurUniform {
 					params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
-					depth: [cascade.far, cascade.reach - SUN_DEPTH_AHEAD, cascade.span(), 0.0],
+					depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
 					region: [cascade.texels as f32, 0.0, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
 					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, 0.0],
 					weights: bytemuck::cast(cascade.weights),
@@ -7582,7 +7583,7 @@ impl Renderer {
 					color_attachments: &[],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 						view: &layer_view,
-						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::SUN_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
 						stencil_ops: None,
 					}),
 					timestamp_writes: profile.pass("sun depth"),
