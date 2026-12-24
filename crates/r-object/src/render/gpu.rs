@@ -41,6 +41,14 @@ pub struct Gpu {
 	pending_uploads: std::sync::atomic::AtomicU64,
 	/// Non-blocking upload batches in flight ([`Gpu::uploaded`], `R_OBJECT_ASYNC_UPLOAD=1`)
 	upload_ring: Mutex<UploadRing>,
+	/// Whether nothing here can wait for the GPU, a browser saying what it has done only between a page's tasks
+	/// ([`Gpu::upload_room`])
+	never_waits: std::sync::atomic::AtomicBool,
+	/// An upload was refused for the ones before it ([`Gpu::upload_room`])
+	held_back: std::sync::atomic::AtomicBool,
+	/// What the GPU has done is not told, as while a browser's page is in one task
+	#[cfg(test)]
+	untold: std::sync::atomic::AtomicBool,
 	/// Serializes [`Gpu::submit_then`] (writer) against concurrent [`Gpu::write_buffer`] /
 	/// [`Gpu::write_texture`] calls (readers) so queue writes cannot interleave with wgpu-core's
 	/// `Queue::submit` between `initialize_buffer_memory` / tracker barriers and
@@ -417,6 +425,23 @@ const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
 struct UploadRing {
 	in_flight: VecDeque<(Submitted, u64)>,
 	in_flight_bytes: u64,
+}
+
+impl UploadRing {
+	fn push(&mut self, submission: Submitted, bytes: u64) {
+		self.in_flight.push_back((submission, bytes));
+		self.in_flight_bytes = self.in_flight_bytes.saturating_add(bytes);
+	}
+
+	/// Lets go of the batches the GPU has done (`done`: the last submission it has).
+	fn retire(&mut self, done: u64) {
+		while let Some(&(submission, freed)) = self.in_flight.front()
+			&& submission.0 <= done
+		{
+			self.in_flight.pop_front();
+			self.in_flight_bytes = self.in_flight_bytes.saturating_sub(freed);
+		}
+	}
 }
 
 /// Pipelined bulk upload submissions (`R_OBJECT_ASYNC_UPLOAD=0` restores synchronous 64 MiB waits).
@@ -1044,6 +1069,10 @@ impl Gpu {
 			cache_saves: CacheSaves::new(written),
 			pending_uploads: std::sync::atomic::AtomicU64::new(0),
 			upload_ring: Mutex::default(),
+			never_waits: cfg!(target_arch = "wasm32").into(),
+			held_back: false.into(),
+			#[cfg(test)]
+			untold: false.into(),
 			queue_lock: RwLock::new(()),
 			tracker,
 			poller: Mutex::new(None),
@@ -1070,6 +1099,11 @@ impl Gpu {
 		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < UPLOAD_FLUSH_BYTES {
 			return;
 		}
+		if self.never_waits() {
+			// (the submission takes them into the ring; upload_room kept them within the budget)
+			self.submit([]);
+			return;
+		}
 		if !async_upload_enabled() {
 			let pending = self.pending_uploads.swap(0, Ordering::AcqRel);
 			if pending == 0 {
@@ -1093,12 +1127,7 @@ impl Gpu {
 			return;
 		}
 		loop {
-			let done = self.tracker.state.lock().done;
-			while ring.in_flight.front().is_some_and(|(sub, _)| sub.0 <= done) {
-				if let Some((_, freed)) = ring.in_flight.pop_front() {
-					ring.in_flight_bytes = ring.in_flight_bytes.saturating_sub(freed);
-				}
-			}
+			ring.retire(self.told_done());
 			if ring.in_flight_bytes + pending <= MAX_IN_FLIGHT_UPLOAD_BYTES {
 				break;
 			}
@@ -1111,8 +1140,72 @@ impl Gpu {
 			ring = self.upload_ring.lock();
 		}
 		let submission = self.submit([]);
-		ring.in_flight.push_back((submission, pending));
-		ring.in_flight_bytes = ring.in_flight_bytes.saturating_add(pending);
+		ring.push(submission, pending);
+	}
+
+	fn never_waits(&self) -> bool {
+		self.never_waits.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// The last submission the GPU is known to have done.
+	fn told_done(&self) -> u64 {
+		#[cfg(test)]
+		if self.untold.load(std::sync::atomic::Ordering::Relaxed) {
+			return 0;
+		}
+		self.tracker.state.lock().done
+	}
+
+	/// Refuses to write `bytes` more where they would take the uploads the GPU has not done yet past
+	/// `MAX_IN_FLIGHT_UPLOAD_BYTES` and nothing can wait for it to do some ([`Gpu::uploaded`] waits elsewhere): what is
+	/// queued goes on its way, and the caller tries again in a later task, once the browser has had a turn to say what is done
+	/// ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good.
+	pub(super) fn upload_room(&self, bytes: u64) -> Result<()> {
+		use std::sync::atomic::Ordering;
+		if !self.never_waits() {
+			return Ok(());
+		}
+		if bytes > MAX_IN_FLIGHT_UPLOAD_BYTES {
+			anyhow::bail!("{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, MAX_IN_FLIGHT_UPLOAD_BYTES >> 20);
+		}
+		if self.outstanding_uploads() + bytes <= MAX_IN_FLIGHT_UPLOAD_BYTES {
+			return Ok(());
+		}
+		if self.pending_uploads.load(Ordering::Relaxed) > 0 {
+			self.submit([]);
+		}
+		self.held_back.store(true, Ordering::Relaxed);
+		anyhow::bail!("waiting for the uploads before it")
+	}
+
+	/// The bytes written that the GPU is not known to have done, where nothing waits for it ([`Gpu::upload_room`]).
+	pub fn outstanding_uploads(&self) -> u64 {
+		let done = self.told_done();
+		let mut ring = self.upload_ring.lock();
+		ring.retire(done);
+		ring.in_flight_bytes + self.pending_uploads.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Whether an upload was refused for the ones before it since this was last asked: what was drawn meanwhile lacks it, and a
+	/// later task has room for it.
+	pub fn take_held_back(&self) -> bool {
+		self.held_back.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	pub(super) fn held_back(&self) -> bool {
+		self.held_back.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Makes this device one nothing can wait for, as a browser's is.
+	#[cfg(test)]
+	pub(crate) fn never_wait_for_tests(&self) {
+		self.never_waits.store(true, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Keeps back what the GPU has done, or tells it again.
+	#[cfg(test)]
+	pub(crate) fn untold_for_tests(&self, untold: bool) {
+		self.untold.store(untold, std::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// Submits `buffers` (with the writes queued before them): every submission of r-object's goes through
@@ -1194,7 +1287,10 @@ impl Gpu {
 		});
 		drop(last);
 		// the writes queued before went with it
-		self.pending_uploads.store(0, Ordering::Relaxed);
+		let carried = self.pending_uploads.swap(0, Ordering::Relaxed);
+		if self.never_waits() && carried > 0 {
+			self.upload_ring.lock().push(Submitted(number), carried);
+		}
 		{
 			let mut state = tracker.state.lock();
 			state.submitted = state.submitted.max(number);
@@ -1694,6 +1790,38 @@ mod cache_tests {
 			|| panic!("compact fresh cache must not reset"),
 		));
 		assert_eq!(written.get(), 16 * 1024);
+	}
+
+	/// In one task of a page, whose callbacks have had no turn, four batches of 64 MB go out and a fifth is held back; it goes
+	/// out once the GPU's word on the first is in. What a frame's own submission carried counts as well.
+	#[test]
+	fn a_browsers_fifth_upload_batch_waits_for_room() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.never_wait_for_tests();
+		gpu.untold_for_tests(true);
+		for batch in 1..=4 {
+			gpu.upload_room(UPLOAD_FLUSH_BYTES).unwrap_or_else(|error| panic!("batch {batch}: {error}"));
+			if batch == 2 {
+				// (not a batch's worth yet when a frame is submitted)
+				gpu.uploaded(UPLOAD_FLUSH_BYTES - 1);
+				gpu.submit([]);
+				gpu.uploaded(1);
+			} else {
+				gpu.uploaded(UPLOAD_FLUSH_BYTES);
+			}
+			assert_eq!(gpu.outstanding_uploads(), batch * UPLOAD_FLUSH_BYTES);
+		}
+		assert!(!gpu.held_back());
+		assert!(gpu.upload_room(UPLOAD_FLUSH_BYTES).is_err() && gpu.upload_room(1).is_err());
+		assert_eq!(gpu.outstanding_uploads(), MAX_IN_FLIGHT_UPLOAD_BYTES, "a refused batch is not counted");
+		assert!(gpu.take_held_back() && !gpu.take_held_back());
+		// the browser's turn: its callbacks say what the GPU has done
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		gpu.upload_room(UPLOAD_FLUSH_BYTES).expect("room once the first are done");
+		assert_eq!(gpu.outstanding_uploads(), 0);
+		// one past the budget by itself never has room, and is no reason to come back
+		assert!(gpu.upload_room(MAX_IN_FLIGHT_UPLOAD_BYTES + 1).is_err() && !gpu.take_held_back());
 	}
 
 	/// Pipelined non-blocking `Gpu::uploaded` ring produces identical GPU buffer/texture contents to

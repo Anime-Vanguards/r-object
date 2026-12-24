@@ -65,7 +65,7 @@ fn local_file_path(key: &str) -> Option<PathBuf> {
 	}
 }
 
-fn directory_for(state_dir: &Path) -> PathBuf {
+pub(super) fn directory_for(state_dir: &Path) -> PathBuf {
 	state_dir.join("textures").join(CODE)
 }
 
@@ -570,7 +570,8 @@ impl super::Renderer {
 			}
 		}
 		let image = made.into_image();
-		self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()).map_err(LoadError::Cached)?;
+		// (one held back for the uploads before it has room a moment later)
+		self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()).map_err(|error| if self.gpu.held_back() { LoadError::Uncached(error) } else { LoadError::Cached(error) })?;
 		let texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
 		Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false })
 	}

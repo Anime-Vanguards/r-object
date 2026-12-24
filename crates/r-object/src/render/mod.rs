@@ -2995,6 +2995,15 @@ fn gpu_full(error: &anyhow::Error) -> bool {
 	format!("{error:#}").contains(GPU_FULL)
 }
 
+/// What [`Renderer::prefetch`] loaded, which no cache lets go of while this is held.
+pub struct Prefetched {
+	/// Whether it went through all the scene draws with, and did not stop for uploads the GPU has yet to do
+	/// (`Gpu::upload_room`)
+	pub whole: bool,
+	_meshes: Vec<Arc<GpuMesh>>,
+	_textures: Vec<Arc<GpuTexture>>,
+}
+
 /// What [`Renderer::release_idle`] let go of, in bytes.
 pub struct Released {
 	/// Targets, buffers, preparations and shadow maps kept for later renders
@@ -4979,6 +4988,7 @@ impl Renderer {
 		if self.refuse_room.load(std::sync::atomic::Ordering::Relaxed) {
 			return Err(anyhow!("{GPU_FULL} (a test's: no room)"));
 		}
+		self.gpu.upload_room(bytes)?;
 		if let Some(vram) = self.gpu.vram()
 			&& vram.budget > 0
 			&& vram.usage + bytes > vram.budget / 100 * gpu_room_percent()
@@ -6761,14 +6771,25 @@ impl Renderer {
 
 	/// Loads what `scene` draws with into the caches (meshes; material, decal, particle, beam and trail
 	/// textures) without drawing it: for a caller that readies its next scene on another thread while
-	/// this renderer draws the current one. Failures are left for the render to report.
-	pub fn prefetch(&self, scene: &Scene) {
-		let _: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
+	/// this renderer draws the current one. Failures are left for the render to report. In a browser it may stop short
+	/// ([`Prefetched::whole`]): called again in a later task, with what it loaded still held, it goes on from there.
+	pub fn prefetch(&self, scene: &Scene) -> Prefetched {
+		self.gpu.take_held_back();
+		let held_back = || self.gpu.held_back();
+		let textures = Mutex::new(Vec::new());
+		let load = |uri: &str, usage: TextureUse| {
+			if !held_back()
+				&& let Ok(texture) = self.load_texture(uri, usage)
+			{
+				textures.lock().push(texture);
+			}
+		};
+		let meshes: Vec<Arc<GpuMesh>> = scene.parts.par_iter().enumerate().filter(|_| !held_back()).filter_map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index))).ok()).map(|(mesh, _, _)| mesh).collect();
 		let materials: Vec<PartMaterial> = scene.parts.par_iter().map(|part| self.part_material(part, &scene.materials, &mut Vec::new(), None, None)).collect();
 		let keys: Vec<&MaterialKey> = materials.iter().map(|material| &material.key).collect::<std::collections::HashSet<_>>().into_iter().collect();
 		keys.par_iter().for_each(|key| {
 			for (uri, usage) in key.textures() {
-				let _ = self.load_texture(uri, usage);
+				load(uri, usage);
 			}
 		});
 		let images: Vec<String> = scene
@@ -6781,17 +6802,14 @@ impl Renderer {
 			.collect::<std::collections::HashSet<_>>()
 			.into_iter()
 			.collect();
-		images.par_iter().for_each(|uri| {
-			let _ = self.load_texture(uri, TextureUse::Color);
-		});
+		images.par_iter().for_each(|uri| load(uri, TextureUse::Color));
 		// the particles' warps, read as data
 		let warps: Vec<String> = scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect::<std::collections::HashSet<_>>().into_iter().collect();
-		warps.par_iter().for_each(|uri| {
-			let _ = self.load_texture(uri, TextureUse::Data);
-		});
+		warps.par_iter().for_each(|uri| load(uri, TextureUse::Data));
 		let mut missing = Vec::new();
 		let _ = self.beam_textures(scene, &mut missing);
 		let _ = self.trail_textures(scene, &mut missing);
+		Prefetched { whole: !self.gpu.take_held_back(), _meshes: meshes, _textures: textures.into_inner() }
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
@@ -15004,6 +15022,40 @@ mod camera_reuse_tests {
 		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
 		renderer.render(&crate::scene::extract::extract(&model.into_document()), &[view([14.0, 9.0, -16.0])]).unwrap();
 		renderer
+	}
+
+	/// Where nothing can wait for the GPU, as in a browser, a texture that would take the uploads it has yet to do past the
+	/// budget is not written, and is not remembered as one that failed: once the GPU has done some, the same call loads it.
+	#[test]
+	fn a_scene_past_the_upload_budget_is_loaded_in_turns() {
+		let state = FixtureState::new("upload-turns");
+		// (no folder to keep made textures in, as in a browser)
+		let folder = texture_files::directory_for(state.path());
+		std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+		std::fs::write(&folder, b"a file").unwrap();
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let renderer = renderer_on(gpu.clone(), state.path());
+		let mut model = ModelBuilder::new("Card");
+		let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::splat(4.0), ..Default::default() });
+		model.child(card, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri("rbxassetid://7")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let texels: Vec<u8> = (0..1024 * 1024 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+		renderer.assets.provide("rbxassetid://7", crate::output::encode_png(1024, 1024, &texels, true).unwrap()).unwrap();
+		gpu.never_wait_for_tests();
+		gpu.untold_for_tests(true);
+		// (all of the budget but 128 KB, which the block's mesh fits in and no 1024 x 1024 texture)
+		const BUDGET: u64 = 256 << 20;
+		gpu.uploaded(BUDGET - (128 << 10));
+		for turn in ["first", "second"] {
+			assert!(!renderer.prefetch(&scene).whole, "the {turn} turn wrote past what the GPU has yet to do");
+			assert!(gpu.outstanding_uploads() <= BUDGET, "{} bytes outstanding", gpu.outstanding_uploads());
+		}
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let rest = renderer.prefetch(&scene);
+		assert!(rest.whole, "the rest goes up once there is room");
+		let (_, stats) = renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new()).unwrap();
+		assert!(!stats.missing.iter().any(|reason| reason.contains("rbxassetid://7")), "{:?}", stats.missing);
 	}
 
 	/// A live view's frame the GPU has no room for (past R_OBJECT_GPU_ROOM_PERCENT of its budget) draws what fits, as a
