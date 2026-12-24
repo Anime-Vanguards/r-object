@@ -1259,11 +1259,10 @@ impl Filler {
 	}
 }
 
-/// The grid's fitted constants: `R_OBJECT_TUNE_GRID="sheet=0.6,sunpower=1.4,sunsheet=0.9,chunk=64,chunkwidth=128"` overrides
+/// The grid's fitted constants: `R_OBJECT_TUNE_GRID="sheet=0.6,sunsheet=0.9,chunk=64,chunkwidth=128"` overrides
 /// them (the fits' renders).
 struct Tune {
 	sheet: f32,
-	sun_power: f32,
 	sun_sheet: f32,
 	/// [`CHUNK_HEIGHT`]
 	chunk: f32,
@@ -1277,7 +1276,7 @@ const LEAN_SLICES: usize = 8;
 fn tune() -> &'static Tune {
 	static TUNE: std::sync::OnceLock<Tune> = std::sync::OnceLock::new();
 	TUNE.get_or_init(|| {
-		let mut tune = Tune { sheet: SHEET, sun_power: SUN_SHARE_POWER, sun_sheet: SUN_SHEET, chunk: CHUNK_HEIGHT, chunk_width: CHUNK_WIDTH };
+		let mut tune = Tune { sheet: SHEET, sun_sheet: SUN_SHEET, chunk: CHUNK_HEIGHT, chunk_width: CHUNK_WIDTH };
 		for pair in std::env::var("R_OBJECT_TUNE_GRID").unwrap_or_default().split(',') {
 			let Some((key, value)) = pair.split_once('=') else {
 				continue;
@@ -1287,7 +1286,6 @@ fn tune() -> &'static Tune {
 			};
 			match key.trim() {
 				"sheet" => tune.sheet = value,
-				"sunpower" => tune.sun_power = value,
 				"sunsheet" => tune.sun_sheet = value,
 				"chunk" => tune.chunk = value,
 				"chunkwidth" => tune.chunk_width = value,
@@ -3548,9 +3546,25 @@ fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut k
 	values
 }
 
-/// How a voxel shares out where its sun light comes from among its three neighbours towards the sun: by each of the sun's
-/// components' magnitude to this power ([`propagate_sun`]'s fit).
-const SUN_SHARE_POWER: f32 = 1.5;
+/// How a voxel shares out where its sun light comes from among its three neighbours towards the sun, one along each axis: by how much of
+/// its volume the sun's rays reach through the side it has in common with each. (A point of the voxel lies t = u / d along the ray from
+/// each such side, u its distance from it and d the sun's component across it, and the ray came in through the nearest: over the voxel's
+/// points d times the integral over t, up to 1 over the largest component, of the product of 1 - t d' over the other two.)
+///
+/// Measured with our own automation tool (studio-automation ro-surf-1223/suncover, Roblox 0.751), a roof over whole voxels under five
+/// suns: 0.534 / 0.343 / 0.123 along X, Y and Z for a sun along 0.768, 0.589, 0.250 (this gives 0.537 / 0.342 / 0.121), and 0.629 / 0.372
+/// for one along 0, 0.804, 0.595 (0.630 / 0.370); all fifteen within 0.003. The components' magnitudes to the power 1.5, a fit
+/// from before, are up to 0.023 off.
+fn sun_shares(sun: Vec3) -> Vec3 {
+	let d = sun.abs().as_dvec3();
+	let far = 1.0 / d.max_element();
+	if !far.is_finite() {
+		return Vec3::Y;
+	}
+	let share = |along: f64, a: f64, b: f64| along * far * (1.0 - far * ((a + b) / 2.0 - far * a * b / 3.0));
+	glam::DVec3::new(share(d.x, d.y, d.z), share(d.y, d.z, d.x), share(d.z, d.x, d.y)).as_vec3()
+}
+
 /// What an upright sheet fills of a voxel for the sun's light: the whole share of the voxel's side it covers (the open sky's
 /// light passes a third of it there: [`SHEET`]).
 const SUN_SHEET: f32 = 1.0;
@@ -3564,7 +3578,7 @@ fn pass_sun(entering: f32, through: f32) -> f32 {
 
 /// The sun's light per voxel (0..255 linear, X fastest, then Y, then Z): the light entering each voxel from its three
 /// neighbours towards the sun, one along each axis, as each passed it on (its own light less what fills it, as the sky's:
-/// [`pass_sun`]; 1 outside the grid), weighted by the sun's components' magnitudes to the power SUN_SHARE_POWER (normalised): from the top layer
+/// [`pass_sun`]; 1 outside the grid), weighted by how much of a voxel the sun reaches through each ([`sun_shares`]): from the top layer
 /// down, each layer's rows from the sun's side. Surfaces read it 6 studs along their normal, as the sky's
 /// (shaders/shadow.wgsl `light_grid_sun`), within the Roblox client's chunks round Camera.Focus.
 ///
@@ -3576,8 +3590,8 @@ fn pass_sun(entering: f32, through: f32) -> f32 {
 /// layer tall on a floor leaves the floor 6 studs up open, a block two layers tall shades it. Field shares off the client's
 /// over the quads, rms: r-object's renders with the sweep along the sun's largest component, half of each voxel's light spread
 /// over its 8 neighbours and read 2 studs out (P23), 0.0515 (under the 26-degree sun 0.073), with this rule 0.0150
-/// (0.021); a numpy model of it with the weights' power 1 0.037, 2 0.042, with the light leaving each voxel stored instead
-/// of the light entering it 0.051. The `sunfield` floors 0.058 -> 0.017 and the faces turned from the sun 0.226 -> 0.043
+/// (0.021; the weights then the components to the power 1.5, before [`sun_shares`] was measured), with the light leaving each voxel
+/// stored instead of the light entering it 0.051. The `sunfield` floors 0.058 -> 0.017 and the faces turned from the sun 0.226 -> 0.043
 /// of their light without the grid.
 ///
 /// That a voxel takes a fixed amount off, and not a share of what enters it: our own automation tool (studio-automation
@@ -3827,10 +3841,7 @@ struct Sweep {
 }
 
 fn sweep([nx, ny, nz]: [usize; 3], sun: Vec3) -> Sweep {
-	let power = tune().sun_power;
-	let weights = sun.abs().powf(power);
-	let total = weights.element_sum();
-	let w = if total > 0.0 { weights / total } else { Vec3::Y };
+	let w = sun_shares(sun);
 	// the neighbour towards the sun along X and Z, as a step through the indices (the layers from the sun's side too)
 	let (step_x, step_z) = (if sun.x > 0.0 { 1isize } else { -1 }, if sun.z > 0.0 { 1isize } else { -1 });
 	let xs: Vec<usize> = if step_x > 0 { (0..nx).rev().collect() } else { (0..nx).collect() };
@@ -4589,6 +4600,22 @@ pub(super) mod tests {
 		let behind = |height: f32| sun_read(&grid, Vec3::new(8.1, height, 0.0));
 		assert!(behind(5.0) < 0.36 && behind(7.0) < 0.6, "behind the sheet 5 and 7 studs up: {} {}", behind(5.0), behind(7.0));
 		assert!(behind(1.0) < behind(5.0) && behind(5.0) < behind(7.0));
+	}
+
+	/// The sun's light under a roof over whole voxels, under four slanted suns (studio-automation ro-surf-1223/suncover, Roblox 0.751, in
+	/// 255ths): in the middle what comes from above alone, in the voxels under its edge towards the sun along Z what comes through that
+	/// side too ([`sun_shares`]).
+	#[test]
+	fn a_roofs_edge_lets_a_slanted_sun_by_as_recorded() {
+		let mut scene = Scene { parts: vec![Arc::new(block(Vec3::new(-64.0, -1.0, -64.0), Vec3::new(64.0, 0.0, 64.0))), Arc::new(block(Vec3::new(-24.0, 6.0, -24.0), Vec3::new(24.0, 6.5, 24.0)))], ..Default::default() };
+		for (clock, latitude, recorded) in [(15.5, 38.0, [88.2, 118.5]), (16.2, 38.0, [60.4, 90.1]), (13.2, 48.0, [166.5, 221.6]), (14.6, 50.0, [115.4, 176.4])] {
+			(scene.environment.clock_time, scene.environment.geographic_latitude) = (clock, latitude);
+			let grid = build(&scene).unwrap();
+			for (z, recorded) in [2.0, 22.0].into_iter().zip(recorded) {
+				let light = 255.0 * sun_read(&grid, Vec3::new(2.0, 6.0, z));
+				assert!((light - recorded).abs() < 3.0, "{clock} o'clock, z {z}: {light} of 255, {recorded} in the recording");
+			}
+		}
 	}
 
 	/// The light entering a layer, a voxel at a time, from the entering light and the transmission of the one above it.
