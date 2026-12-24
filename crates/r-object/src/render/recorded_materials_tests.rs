@@ -74,7 +74,6 @@ fn materials_realistic_2022_material_woodplanks_lightingstyle_realistic_2022_mat
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's contrast over runs of 16 across is 0.9 too high"]
 fn materials_realistic_2022_material_slate_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.Slate, LightingStyle Realistic (2022 materials)");
 }
@@ -1749,7 +1748,7 @@ fn material_variants_materialvariant_on_plastic_materialpattern_organic_studsper
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most front, left: 3.1 too bright"]
+#[ignore = "known failing: point [1803, 521] is 2.14 off in red, 2 allowed; a variant's coarse levels are too low in red, cause open; owner RO-SURF"]
 fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertile_1() {
 	MATERIAL_VARIANTS.shows(&[
 		([1731, 521], [171.0625, 175.8125, 184.125]),

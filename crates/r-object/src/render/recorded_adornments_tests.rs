@@ -119,7 +119,6 @@ static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [
 /// the line down the front's edge; the line along the front's bottom. Recording:
 /// 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [891, 624]: [66.4, 77.9, 114.4], Studio [62.4375, 74.6875, 111.1875]"]
 fn adornments_selectionbox_linethickness_0_05() {
 	ADORNMENTS.shows(&[
 		([884, 532], [177.6875, 177.0, 179.0]),
