@@ -7,8 +7,8 @@ use super::recorded_scenes::{Shot, Verdict};
 /// image's levels averaged 2 x 2 in linear light the spread is up to 0.45 too small and the mean up to 1.3 too high (seen far; 0.1 and 0.2
 /// near); averaged as a material's colour map, 1-3-3-1, 2.0 and 1.7 (near 1.2 and 0.4), which a commit that never landed gave every
 /// downloaded image unseen; on the stored values 0.3 and 0.6.
-const SPREAD: f64 = 0.8;
-const MEAN: f64 = 1.5;
+const SPREAD: f64 = 0.5;
+const MEAN: f64 = 0.8;
 
 static FAR: Shot = Shot::installed_at("image-on-texture", [-50.0, 55.0, -50.0], [-50.0, 0.0, -50.0], 50.0, (1600, 900), 21);
 static NEAR: Shot = Shot::installed_at("image-on-texture", [-50.0, 14.0, -50.0], [-50.0, 0.0, -50.0], 50.0, (1600, 900), 21);

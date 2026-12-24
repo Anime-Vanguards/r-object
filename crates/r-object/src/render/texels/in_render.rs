@@ -15,9 +15,11 @@ impl super::super::Renderer {
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
+		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
 		let colour = match r_object_assets::ContentId::parse(uri) {
 			Ok(r_object_assets::ContentId::Asset { .. }) if material => Colour::Material,
+			Ok(r_object_assets::ContentId::Asset { .. }) if image => Colour::Image,
 			Ok(r_object_assets::ContentId::Asset { .. }) => Colour::Asset,
 			_ => Colour::ImageFile,
 		};
@@ -55,6 +57,7 @@ impl super::super::Renderer {
 				Colour::ImageFile => Plan::Client,
 				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
 				Colour::Material => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, compressed(PixelFormat::Bc7)),
+				Colour::Image => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc7)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),

@@ -79,6 +79,11 @@
 				assert!((linear(x, y) * 64.0 - parts).abs() < 0.1, "{key}, texel {x}, {y}: {} parts of 64, not {parts}", linear(x, y) * 64.0);
 			}
 		}
+		// a Decal's or Texture's image: a quarter of the stored value
+		assert_eq!(super::super::downloads::key_source(&raw_key(&image_key(uri))), uri);
+		let image = renderer.texture_image(&raw_key(&image_key(uri)), TextureUse::Color).expect("the upload").into_image();
+		let texel = |x: usize, y: usize| image.levels[1][(y * 8 + x) * 4];
+		assert_eq!([texel(3, 3), texel(2, 3), texel(3, 2), texel(2, 2)], [64, 0, 0, 0]);
 		drop(renderer);
 	}
 

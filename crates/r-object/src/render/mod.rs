@@ -5014,7 +5014,7 @@ impl Renderer {
 			.parts
 			.iter()
 			.filter(|part| !part.shadow_only)
-			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| decal.texture.to_string()))
+			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| texels::image_key(&decal.texture)))
 			.chain(scene.particles.iter().filter_map(|emitter| emitter.texture.clone()))
 			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(str::to_string))
 			.collect::<std::collections::HashSet<_>>()
@@ -5637,7 +5637,7 @@ impl Renderer {
 				})
 				.flatten()
 				.filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty())
-				.map(|decal| decal.texture.to_string())
+				.map(|decal| texels::image_key(&decal.texture))
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
 				.collect();
@@ -6137,7 +6137,8 @@ impl Renderer {
 					_ => None,
 				};
 				let image = packed.as_ref().map_or_else(|| decal.texture.to_string(), |pack| pack.color.clone().unwrap_or_default());
-				let uri = decal_map_key(image.clone());
+				// (a pack's colour is a map as a SurfaceAppearance's, the decal's own image an image)
+				let uri = decal_map_key(if packed.is_some() { image.clone() } else { texels::image_key(&image) });
 				let (normal_map, metalness_map, roughness_map, emissive_mask) = match &packed {
 					Some(pack) => (pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()),
 					None => (surface.normal_map.clone(), surface.metalness_map.clone(), surface.roughness_map.clone(), surface.emissive_mask.clone()),

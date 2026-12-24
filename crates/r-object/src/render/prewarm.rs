@@ -471,7 +471,7 @@ impl CpuPrewarm {
 			}
 			for decal in &part.decals {
 				if !decal.texture.is_empty() {
-					push_tex(&mut tex_keys, decal.texture.to_string(), TextureUse::Color);
+					push_tex(&mut tex_keys, texels::image_key(&decal.texture), TextureUse::Color);
 				}
 			}
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {

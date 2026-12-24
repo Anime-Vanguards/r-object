@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::culling::{Bounds, Frustum, hollow_in};
 use super::gpu_scene::GpuScene;
-use super::{ClipKept, DrawItem, GPU_FULL, InstanceData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, prepared, residency, resources, reuse, sort_point, surface_groups, transformed_bounds};
+use super::{ClipKept, DrawItem, GPU_FULL, InstanceData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, prepared, residency, resources, reuse, sort_point, surface_groups, texels, transformed_bounds};
 use crate::scene::{Highlight, Part, Scene};
 use super::RenderStats;
 
@@ -957,7 +957,7 @@ impl Renderer {
 				let part = &scene.parts[pos];
 				if !part.shadow_only {
 					for decal in part.decals.iter().filter(|decal| decal.transparency < 1.0) {
-						let uri = decal.texture.to_string();
+						let uri = texels::image_key(&decal.texture);
 						if let Ok(tex) = self.decal_texture(&uri, stand_ins) {
 							preloaded.lock().push(tex);
 						}

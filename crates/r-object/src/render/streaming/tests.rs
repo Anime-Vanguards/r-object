@@ -287,7 +287,8 @@
 		let _ = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
-		let key = (uri.to_string(), TextureUse::Color);
+		// (a Decal's image has a key of its own)
+		let key = (if matches!(kind, ImageKind::Decal) { crate::render::texels::image_key(uri) } else { uri.to_string() }, TextureUse::Color);
 		// Release only after the pending draws, even when compiling their pipelines takes longer than ten seconds.
 		// On a panic the sender drops, so the loader can finish without a real download.
 		let (started, ready) = mpsc::channel();
