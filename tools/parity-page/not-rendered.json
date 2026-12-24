@@ -211,6 +211,20 @@
 			"name": "SurfaceGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
 			"reason": "interface",
 			"note": "r-interface leaves such an object out, and its page has the case."
+		},
+		{
+			"name": "effects/particle-emitters: Rain that covers a large area reaches particle limits quickly, and mobile devices have much lower limits than desktops.",
+			"reason": "performance-advice"
+		},
+		{
+			"name": "parts/custom-terrain-materials: Expanded Terrain is off by default and is enabled per place.",
+			"reason": "editor",
+			"note": "It is about a setting in Studio."
+		},
+		{
+			"name": "Camera.CFrame: Note that some transformations, such as the rotation of the head when using VR devices, are not reflected in this property, so you should use...",
+			"reason": "script-value",
+			"note": "The sentence is about the value a script reads while a headset is worn."
 		}
 	]
 }
