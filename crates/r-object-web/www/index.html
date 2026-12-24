@@ -13,12 +13,13 @@
 <div id="bar"><input id="file" type="file" accept=".rbxm,.rbxmx,.rbxl,.rbxlx" aria-label="Model file"><div id="words" role="status">Starting</div></div>
 <script type="module">
 	import init, { Viewer, asset_id } from "./pkg/r_object_web.js";
+	import { Loader } from "./page.js";
 
-	// ?model=<file>, ?quality=<1-21>, ?assets=<folder with a file per asset id>, ?spin, ?scale=<canvas pixels per CSS pixel>
+	// ?model=<file in models/>, ?assets=<folder in assets/ with a file per asset id>, ?quality=<1-21>, ?spin,
+	// ?scale=<canvas pixels per CSS pixel>
 	const asked = new URLSearchParams(location.search);
 	const canvas = document.getElementById("view");
 	const words = document.getElementById("words");
-	const assets = asked.get("assets") ?? "assets";
 	const say = (text) => { words.textContent = text; };
 
 	const size = () => {
@@ -26,33 +27,31 @@
 		return [Math.max(1, Math.round(canvas.clientWidth * scale)), Math.max(1, Math.round(canvas.clientHeight * scale))];
 	};
 
-	async function show(viewer, bytes) {
-		viewer.load(new Uint8Array(bytes));
-		const missing = [];
-		for (let wanted = viewer.wanted(); wanted.length; wanted = viewer.wanted()) {
-			await Promise.all(wanted.map(async (uri) => {
-				const id = asset_id(uri);
-				const got = id && await fetch(`${assets}/${id}`).catch(() => null);
-				if (got?.ok) viewer.provide(uri, new Uint8Array(await got.arrayBuffer()));
-				else missing.push(uri);
-			}));
-		}
-		return missing;
-	}
-
 	async function main() {
 		if (!navigator.gpu) throw new Error("This browser has no WebGPU");
 		await init();
 		[canvas.width, canvas.height] = size();
 		const viewer = await Viewer.create(canvas);
 		if (asked.has("quality")) viewer.set_quality(Number(asked.get("quality")));
-		let missing = [], loaded = false, failed = false;
-		const open = async (bytes) => {
-			loaded = false;
-			missing = await show(viewer, bytes);
-			say("Compiling shaders");
-			await viewer.ready;
-			[loaded, failed] = [true, false];
+		const loader = new Loader(viewer, asset_id, { models: new URL("models/", import.meta.url), assets: new URL("assets/", import.meta.url) });
+		let note = "", failed = false;
+		const open = async (opening) => {
+			// (the model before is drawn meanwhile)
+			note = "\nLoading another";
+			say("Loading");
+			try {
+				const missing = await opening;
+				// (a later choice took its place)
+				if (!missing) return;
+				[note, failed] = ["", false];
+				if (missing.size) {
+					note = `\n${missing.size} assets missing`;
+					console.warn("missing assets", Object.fromEntries(missing));
+				}
+			} catch (error) {
+				note = `\n${error.message}`;
+				say(error.message);
+			}
 		};
 
 		canvas.addEventListener("pointerdown", (event) => canvas.setPointerCapture(event.pointerId));
@@ -65,18 +64,18 @@
 		canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 		document.getElementById("file").addEventListener("change", async (event) => {
 			const [file] = event.target.files;
-			if (file) await open(await file.arrayBuffer()).catch((error) => say(error.message));
+			if (file) await open(loader.openFile(file));
 		});
 
 		let frames = 0, since = performance.now(), busy = 0;
 		const frame = (now) => {
 			requestAnimationFrame(frame);
-			if (!loaded || failed) return;
+			if (!loader.whole || failed) return;
 			if (asked.has("spin")) viewer.turn(0.5, 0);
 			viewer.resize(...size());
 			const began = performance.now();
 			try {
-				viewer.draw();
+				if (!viewer.draw()) return;
 			} catch (error) {
 				failed = true;
 				say(error.message);
@@ -86,7 +85,7 @@
 			frames++;
 			if (now - since >= 1000) {
 				const stats = JSON.parse(viewer.stats);
-				say(`${(frames * 1000 / (now - since)).toFixed(0)} fps, ${(busy / frames).toFixed(1)} ms of script a frame\n${stats.parts} parts, ${stats.triangles} triangles, ${stats.draws} draws${missing.length ? `\n${missing.length} assets not found` : ""}`);
+				say(`${(frames * 1000 / (now - since)).toFixed(0)} fps, ${(busy / frames).toFixed(1)} ms of script a frame\n${stats.parts} parts, ${stats.triangles} triangles, ${stats.draws} draws${note}`);
 				[frames, since, busy] = [0, now, 0];
 			}
 		};
@@ -94,11 +93,7 @@
 		// (for a test that drives the page)
 		globalThis.viewer = viewer;
 		say("Choose a model file");
-		if (asked.has("model")) {
-			const got = await fetch(asked.get("model"));
-			if (!got.ok) throw new Error(`${asked.get("model")}: ${got.status}`);
-			await open(await got.arrayBuffer());
-		}
+		if (asked.has("model")) await open(loader.openNamed(asked.get("model"), asked.get("assets") ?? ""));
 	}
 	main().catch((error) => { console.error(error); say(error.message); });
 </script>

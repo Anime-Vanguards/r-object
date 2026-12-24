@@ -25,39 +25,47 @@ The crate is a workspace of its own, so that its dependency patch and profiles n
 ## The demo page
 
 Serve `crates/r-object-web/www` with any static file server and open it over `https://` or on `localhost`; browsers give
-WebGPU to no other page. Choose a file, or name one in the address:
+WebGPU to no other page. Models it can open by name go in `www/models/`, and their assets in `www/assets/`, a file per asset
+ID without an extension. Choose a file of your own, or name one in the address:
 
 | Parameter | Meaning |
 |---|---|
-| `model=<url>` | the `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` to show |
-| `assets=<url>` | the folder its assets are in, a file per asset ID (`assets` by default) |
+| `model=<path>` | the `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` to show, inside `models/` |
+| `assets=<path>` | the folder its assets are in, inside `assets/` (`assets/` itself by default) |
 | `quality=<1-21>` | the Roblox graphics quality level; without it, everything at full detail |
 | `scale=<number>` | canvas pixels per CSS pixel (the display's by default); lower is faster |
 | `spin` | turns the camera |
 
 Drag turns the camera, Shift or the right button moves it, the wheel zooms.
 
+The address decides nothing else about where the page's requests go: a path that leaves its folder is refused before
+anything is sent, requests carry no credentials and follow no redirect, and the assets of a file of your own always come from
+`assets/`. A later choice of model stops the loading of the one before.
+
 ## In a page of your own
 
 ```js
 import init, { Viewer, asset_id } from "./pkg/r_object_web.js";
+import { Loader } from "./page.js";
 
 await init();
 const viewer = await Viewer.create(canvas);
-viewer.load(new Uint8Array(await (await fetch("model.rbxm")).arrayBuffer()));
+const loader = new Loader(viewer, asset_id, { models: new URL("models/", import.meta.url), assets: new URL("assets/", import.meta.url) });
+const missing = await loader.openNamed("model.rbxm");
 
-// what the model draws with; again until there is nothing new, as a texture pack names more
-for (let wanted = viewer.wanted(); wanted.length; wanted = viewer.wanted()) {
-	await Promise.all(wanted.map(async (uri) => {
-		const got = asset_id(uri) && await fetch(`assets/${asset_id(uri)}`);
-		if (got?.ok) viewer.provide(uri, new Uint8Array(await got.arrayBuffer()));
-	}));
-}
-
-await viewer.ready;
-const frame = () => { viewer.draw(); requestAnimationFrame(frame); };
+const frame = () => { if (loader.whole) viewer.draw(); requestAnimationFrame(frame); };
 frame();
 ```
+
+`page.js` is the demo page's loading, a plain module of one file. `openNamed` and `openFile` resolve to a `Map` of the assets the
+model goes without and why, or to `null` where a later choice took its place. A page that brings its files another way calls the
+viewer itself: `load(bytes)`; then `wanted()`, which gives the content URIs the model needs, and `provide(uri, bytes)` for each,
+again until `wanted()` is empty, as a texture pack names more; then `await viewer.ready`. Such a page has to keep what comes for
+an earlier model from a later one, and to limit what it downloads.
+
+`draw` returns false while the model's meshes and textures are still on their way to the GPU: a browser says what the GPU has
+finished only between a page's tasks, so past 256 MB of them the rest waits for the next call. Nothing new is shown until it
+returns true.
 
 `ready` settles once the browser has compiled the shaders. It starts on them as the viewer is made, side by side and without
 holding the page up, so make the viewer first and fetch the model meanwhile. A frame drawn before `ready` waits for all of them,
@@ -67,29 +75,45 @@ is the last frame's `RenderStats` as JSON.
 ## Assets
 
 The module downloads nothing, reads no files and has no credentials. It says what a model needs (`wanted`) and the page
-gives it (`provide`), so where assets come from is the page's to decide: normally files put beside it beforehand. Give a
-model's assets before it is first drawn: a texture found missing is looked for again only half a minute later. A part whose
-asset is missing draws without it, and `stats` names it under `missing`. Files of a Roblox install (`rbxasset://`) are never
-there; r-object's own stand-ins draw in their place.
+gives it (`provide`), so where assets come from is the page's to decide: normally files put beside it beforehand. An asset
+given after a frame was drawn without it is in the next. `load` lets go of the model before and of its assets, and the next
+one's are all asked for again. A part whose asset is missing draws without it, and `stats` names it under `missing`. Files of a
+Roblox install (`rbxasset://`) are never there; r-object's own stand-ins draw in their place.
+
+### How much a model may bring in
+
+A small file can unpack to a large one, so what the module takes is measured by the sizes a file declares, before it is
+unpacked. `load` throws for a model file past its limit and keeps the model before; `provide` throws for an asset past one, and
+the model is drawn without it.
+
+| | Downloaded (`page.js`, `LIMITS`) | Unpacked and decoded (the module) |
+|---|---|---|
+| The model's file | 256 MB | 512 MB |
+| One asset | 64 MB | 128 MB |
+| All of a model's assets | 512 MB | 1 GB |
+
+An image counts with its levels, so 4096 x 4096 is 85 MB. `page.js` has 6 requests under way at most and gives each a minute.
+Uploads the GPU has not finished stay within 256 MB, and a `zstd` frame within 256 MB of output and a window no larger than
+its output or 8 MB.
 
 ## How it compares
 
 `fixtures/shapes.rbxmx` in Chrome and in `r-object render`, from one camera at 1264 x 625, neither with a Roblox install or
-downloaded textures: 99.99 % of the pixels within 2/255 of each other, the largest difference 4/255 (2026-12-22).
+downloaded textures: 99.99 % of the pixels within 2/255 of each other, the largest difference 4/255 (2026-12-24).
 
 Frames a second in Chrome with its limit on them taken off, 1280 x 720 window, NVIDIA RTX 3060 Ti, the camera turning around
-parts of random shape, colour and material (2026-12-22):
+parts of random shape, colour and material (2026-12-24):
 
 | Parts | Triangles | Frames a second | Script a frame |
 |---|---|---|---|
-| 1,000 | 140,972 | 259-278 | 3.2-3.5 ms |
-| 5,000 | 698,768 | 78-81 | 12 ms |
-| 20,000 | 2,796,580 | 14-26, by where the camera is | 39-73 ms |
+| 1,000 | 140,972 | 261-294 | 3.1-3.5 ms |
+| 5,000 | 698,768 | 73-84 | 12-13 ms |
+| 20,000 | 2,796,580 | 15-25, by where the camera is | 39-65 ms |
 
 The page's thread is what limits them, not the GPU. Such a scene is the slow case: neighbouring parts that share a mesh and a
-material are drawn together, and here none do. The module is 15.8 MB, 2.5 MB as Brotli sends it. On a first visit, with
-nothing in the browser's cache, the first picture of `shapes.rbxmx` comes 3.0 s after the page opens and that of the 1,000
-parts 3.5 s, most of it the browser compiling shaders (16-thread processor; files served from the same machine).
+material are drawn together, and here none do. The module is 15.7 MB, 2.5 MB as Brotli sends it. On a first visit, with
+nothing in the browser's cache, the first picture of `shapes.rbxmx` comes 2.7-3.0 s after the page opens and that of the 1,000
+parts 3.0-3.5 s, most of it the browser compiling shaders (16-thread processor; files served from the same machine).
 
 ## Limits
 
