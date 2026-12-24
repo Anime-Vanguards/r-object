@@ -400,3 +400,51 @@ fn leak_plates_match(views: &[(f32, f32, f32, f32, [f32; 12])]) {
 	let plates = views.iter().flat_map(|view| view.4).filter(|level| !level.is_nan()).count();
 	assert!(off.len() == plates && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}; all: {off:.2?}");
 }
+
+/// The client's far shadow maps take one sample a texel, their texels' lines through the world's origin, so the shadow of a
+/// checkerboard of 1.5-stud squares (4 x 4 of them, 0.05 studs thick, 3 studs over a floor; twice as large in the last map) falls
+/// in steps that show each map's texels and their blur. (the camera's height straight over the shadow, its field of view, the
+/// squares' scale, ShadowSoftness, the client's levels), the mean of 3 x 3 pixels every half stud from -2.75 to 2.75 across the
+/// first row of squares, then down the first column, in the second, third and last maps, the sun alone. Recording:
+/// studio-public-api sun-maps/check-d60-n4, -d150-n4 and -d300-n4 (Studio 0.751 for macOS, quality 21, 1608 x 1238). With
+/// 131.25 and 562.5 studs over 1,280 and 2,560 texels, squares 4/3 as wide as the spheres, r-object was 2.8 to 5.3 levels off on
+/// average in the views from 150 and 300 studs; it is 1.4 at most now.
+#[test]
+fn a_checkerboards_shadow_falls_on_the_clients_far_maps_texels() {
+	const VIEWS: [(f32, f32, f32, f32, [f32; 24]); 6] = [
+		(60.0, 25.0, 1.0, 0.0, [0.0, 0.0, 0.0, 131.7, 139.0, 137.7, 0.0, 0.0, 0.0, 138.7, 139.0, 139.0, 0.0, 0.0, 0.0, 139.1, 139.1, 139.1, 0.0, 0.0, 0.0, 139.2, 139.1, 139.3]),
+		(60.0, 25.0, 1.0, 0.2, [0.0, 0.0, 9.7, 107.4, 134.2, 98.3, 0.3, 0.0, 11.8, 109.1, 137.1, 139.0, 0.0, 0.0, 0.0, 125.1, 136.8, 125.4, 0.0, 0.0, 0.0, 124.1, 136.3, 136.6]),
+		(150.0, 15.0, 1.0, 0.0, [1.0, 1.0, 1.0, 100.2, 138.4, 121.9, 2.8, 1.0, 25.6, 125.8, 139.0, 139.2, 1.0, 1.0, 1.0, 130.9, 137.3, 135.9, 1.0, 1.0, 1.0, 127.2, 138.9, 138.4]),
+		(150.0, 15.0, 1.0, 0.2, [17.6, 1.0, 40.4, 99.9, 121.2, 91.0, 27.2, 1.0, 48.1, 106.3, 133.9, 139.1, 30.2, 1.0, 39.6, 112.9, 124.7, 104.0, 16.0, 1.0, 26.7, 111.4, 128.7, 125.0]),
+		(300.0, 10.0, 2.0, 0.0, [42.1, 8.2, 48.7, 132.3, 138.0, 105.7, 20.7, 7.9, 32.3, 130.0, 139.0, 139.2, 13.1, 8.2, 109.3, 109.2, 109.3, 129.7, 18.1, 8.3, 109.3, 109.3, 109.2, 139.8]),
+		(300.0, 10.0, 2.0, 0.2, [51.9, 26.9, 67.0, 116.7, 128.6, 95.2, 43.2, 26.3, 60.9, 114.3, 137.8, 139.2, 49.3, 26.9, 109.3, 109.2, 109.3, 110.1, 40.0, 24.9, 109.3, 109.3, 109.2, 138.6]),
+	];
+	let sun = Sun::new();
+	let middle = -SUN * (3.0 / SUN.y);
+	let mut off = Vec::new();
+	for (height, fov, scale, softness, client) in VIEWS {
+		let mut model = ModelBuilder::new("Checker");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0 * scale, 1.0, 200.0 * scale), color: [200; 3], material: 272, ..Default::default() });
+		for index in (0..16).filter(|index| (index % 4 + index / 4) % 2 == 0) {
+			let at = Vec3::new(((index % 4) as f32 * 1.5 - 2.25) * scale, 3.0, ((index / 4) as f32 * 1.5 - 2.25) * scale);
+			model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(at), size: Vec3::new(1.5 * scale, 0.05, 1.5 * scale), material: 272, ..Default::default() });
+		}
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		scene.environment.shadow_softness = softness;
+		let view = ViewRequest { width: 1608, height: 1238, camera: CameraSpec::LookAt { eye: [middle.x, height, middle.z - 0.05], target: [middle.x, 0.0, middle.z], fov }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		off.extend(client.iter().enumerate().map(|(index, client)| {
+			let along = -2.75 + 0.5 * (index % 12) as f32;
+			let (x, z) = if index < 12 { (along, -2.25) } else { (-2.25, along) };
+			let at = Vec3::new(middle.x + x * scale, 0.0, middle.z + z * scale);
+			(height, softness, index, Sun::level(&images[0], &view, at, 3) - client)
+		}));
+	}
+	// (blurs that ignored ShadowSoftness are 7 to 16 levels off at one of the two)
+	for view in off.chunks(24) {
+		let (height, softness, ..) = view[0];
+		let mean = view.iter().map(|point| point.3.abs()).sum::<f32>() / 24.0;
+		let worst: Vec<_> = view.iter().filter(|point| point.3.abs() > 7.0).collect();
+		assert!(mean <= if softness > 0.0 { 2.0 } else { 1.2 } && worst.is_empty(), "{height} studs up at ShadowSoftness {softness}: {mean:.2} levels off the client's on average; over 7 (camera's height, softness, point, levels): {worst:?}");
+	}
+}
