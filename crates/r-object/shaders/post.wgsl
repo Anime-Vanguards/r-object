@@ -26,6 +26,12 @@ struct PostParams {
 @group(0) @binding(4) var level_near: texture_2d<f32>;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
 
+// What a half-float target keeps of a colour, rounded to the nearest. Left to the target it is cut towards zero, half a step darker
+// on average with every pass: five passes took a quarter of a level of 255 off a picture a BlurEffect blurs.
+fn half_stored(color: vec4<f32>) -> vec4<f32> {
+	return bitcast<vec4<f32>>((bitcast<vec4<u32>>(color) + 0x1000u) & vec4<u32>(0xffffe000u));
+}
+
 // A 2 x 2 box down to the next level, the frame's edge repeated
 @fragment
 fn fs_post_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
@@ -37,7 +43,7 @@ fn fs_post_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			sum += textureLoad(source, min(origin + vec2<i32>(x, y), size - 1), 0);
 		}
 	}
-	return sum * 0.25;
+	return half_stored(sum * 0.25);
 }
 
 // What a BlurEffect blurs: the scene with the bloom (`level_mid`, exposed light) and SunRaysEffect's rays (`level_near`) on it, as
@@ -48,7 +54,7 @@ fn fs_post_lit(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let uv = input.clip.xy / vec2<f32>(textureDimensions(source));
 	let glow = textureSampleLevel(level_mid, post_sampler, uv, 0.0).rgb * (post.blur.x / post.blur.y);
 	let rays = textureSampleLevel(level_near, post_sampler, uv, 0.0).rgb * post.blur.z;
-	return vec4<f32>(sqrt(scene.rgb * scene.rgb + glow + rays), scene.a);
+	return half_stored(vec4<f32>(sqrt(scene.rgb * scene.rgb + glow + rays), scene.a));
 }
 
 // BlurEffect's level: each texel the mean of the texels.x by texels.y render pixels it covers, read bilinearly where those are
@@ -67,7 +73,7 @@ fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			sum += vec4<f32>(min(texel.rgb, vec3<f32>(post.texels.z)), texel.a);
 		}
 	}
-	return sum / f32(taps.x * taps.y);
+	return half_stored(sum / f32(taps.x * taps.y));
 }
 
 // One direction of a Gaussian with post.blur.z texels to either side of its middle, the frame's edge repeated
@@ -85,7 +91,7 @@ fn fs_post_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += textureLoad(source, clamp(center + step * i, vec2<i32>(0), size - 1), 0) * weight;
 		total += weight;
 	}
-	return sum / total;
+	return half_stored(sum / total);
 }
 
 // The blurred level (`level_mid`, over the whole picture, read back bilinearly) mixed with the sharp scene by its share
@@ -96,7 +102,7 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let level = textureSampleLevel(level_mid, post_sampler, input.clip.xy / vec2<f32>(textureDimensions(source)), 0.0);
 	let light = mix(vec4<f32>(premultiplied_radiance(sharp), sharp.a), vec4<f32>(premultiplied_radiance(level), level.a), post.blur.x);
 	let straight = select(vec3<f32>(0.0), light.rgb / light.a, light.a > 1e-5);
-	return vec4<f32>(sqrt(straight) * light.a, light.a);
+	return half_stored(vec4<f32>(sqrt(straight) * light.a, light.a));
 }
 
 // Depth of field (render::post DOF_FAR_REACH names what was measured). Behind the sharp band (FocusDistance +- InFocusRadius) every
@@ -173,7 +179,7 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	} else {
 		size = dof_far(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last));
 	}
-	return vec4<f32>(light.rgb / light.a, size);
+	return half_stored(vec4<f32>(light.rgb / light.a, size));
 }
 
 // The mean of the level over a disc of post.blur.x texels per unit of the texel's own size and post.blur.y more. Each point counts
@@ -206,7 +212,7 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		direction = vec2<f32>(-0.7373688 * direction.x - 0.6754903 * direction.y, 0.6754903 * direction.x - 0.7373688 * direction.y);
 	}
 	// (where all of the disc is in focus nothing counts)
-	return vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a);
+	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
 }
 
 // The near layer: the picture's radiance blurred, laid over the sharp one by how near each pixel is. It is drawn on a level of 1,
@@ -256,7 +262,7 @@ fn fs_dof_near_level(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			amount = max(amount, dof_near_amount(min(origin + vec2<i32>(x, y) * supersample + supersample / 2, size - 1)));
 		}
 	}
-	return vec4<f32>(sum / f32(factor * factor), amount);
+	return half_stored(vec4<f32>(sum / f32(factor * factor), amount));
 }
 
 // How much of the picture the near layer hides where it is this near
@@ -276,7 +282,7 @@ fn fs_dof_near_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += texel.rgb;
 		amount = max(amount, texel.a);
 	}
-	return vec4<f32>(sum / 5.0, amount);
+	return half_stored(vec4<f32>(sum / 5.0, amount));
 }
 
 // One direction of the near level's own blur: the radiance by a Gaussian of post.blur.x texels, how near it is by the mean of
@@ -296,7 +302,7 @@ fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += vec4<f32>(texel.rgb * weight, select(0.0, texel.a, abs(i) <= 1));
 		total += weight;
 	}
-	return vec4<f32>(sum.rgb / total, sum.a / 3.0);
+	return half_stored(vec4<f32>(sum.rgb / total, sum.a / 3.0));
 }
 
 // One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side, each counting by
@@ -317,7 +323,7 @@ fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += texel * weight;
 		total += weight;
 	}
-	return sum / total;
+	return half_stored(sum / total);
 }
 
 // The near layer over the radiance `below`: at its outline and past it by the blurred cover, within it by the pixel's own
@@ -352,7 +358,7 @@ fn fs_post_dof(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (post.focus.w > 0.0) {
 		color = dof_near_over(color, position);
 	}
-	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0);
+	return half_stored(vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0));
 }
 
 // What blends laid over the depth of field's image: the layer `level_mid` (its texels texels.x render
@@ -363,5 +369,5 @@ fn fs_post_over(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
 	let below = textureLoad(source, pixel, 0);
 	let layer = textureSampleLevel(level_mid, post_sampler, input.clip.xy / (vec2<f32>(textureDimensions(level_mid)) * max(post.texels.x, 1.0)), 0.0);
-	return vec4<f32>(layer.rgb + below.rgb * (1.0 - layer.a), layer.a + below.a * (1.0 - layer.a));
+	return half_stored(vec4<f32>(layer.rgb + below.rgb * (1.0 - layer.a), layer.a + below.a * (1.0 - layer.a)));
 }

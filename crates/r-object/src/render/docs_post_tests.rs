@@ -625,6 +625,27 @@ fn far_intensity_blurs_past_the_focus() {
 	assert!(defocus(&views, 180, 60.0, 0.0, 1.0) <= 1.0, "nor in it");
 }
 
+/// A blur leaves the middle of a wide even area as bright as it was: of 64 grays under a BlurEffect or a DepthOfFieldEffect about none
+/// shows a level less. (In Studio a smooth sky keeps its brightness under a BlurEffect of Size 1 to 12 within 0.03 of a level.)
+/// Source: studio-automation, the scene board's post/cc-disabled, blur-1, blur-4 and blur-12
+#[test]
+fn a_blur_darkens_nothing() {
+	let views = Views::new();
+	let tiles: Vec<PartSpec> = (0..64u8).map(|tile| board(&format!("Tile {tile}"), Vec3::new(36.0 * (f32::from(tile % 8) - 3.5), 36.0 * (f32::from(tile / 8) - 3.5), -400.0), Vec3::new(36.0, 36.0, 1.0), [40 + 3 * tile; 3])).collect();
+	let request = ViewRequest { width: 512, height: 512, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) };
+	let middles = |effects: Vec<(Home, InstanceBuilder)>| -> f32 {
+		let drawn = views.draw(&place(&views, &tiles, effects, &[]), &request);
+		// 8 tiles are 288 studs across, the picture 291
+		(0..64).map(|tile| drawn[(32 + 64 * (tile / 8)) * 512 + 32 + 64 * (tile % 8)][1]).sum::<f32>() / 64.0
+	};
+	let plain = middles(vec![]);
+	let far = effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", 0.5f32.into())]);
+	for (what, blur) in [("Size 4", effect("BlurEffect", &[("Size", 4.0f32.into())])), ("Size 12", effect("BlurEffect", &[("Size", 12.0f32.into())])), ("FarIntensity 0.5", far)] {
+		let change = middles(vec![(Home::Lighting, blur)]) - plain;
+		assert!(change.abs() < 0.08, "{what}: {change} levels on average");
+	}
+}
+
 /// The far blur spreads what it blurs evenly to all sides: a white square in the picture's middle looks the same with the picture turned
 /// upside down. Its points once lay up to 0.18 pixels off the middle, which moved the blurred sun by as much.
 #[test]
