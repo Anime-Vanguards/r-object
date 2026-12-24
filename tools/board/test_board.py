@@ -1649,25 +1649,36 @@ class Loop(unittest.TestCase):
 			self.assertEqual((sorted(done), errors, sorted(again)), ([*"01245678"], {"3": "no"}, ["3", "5"]))
 
 	def test_drawing_waits_with_all_it_has_loaded_while_the_owner_needs_the_card(self):
-		signs = []
-		with self.fake_loop(draw=lambda jobs: time.sleep(0.02)) as (loop, folder, drawn):
-			def owner():  # (a video begins after a few scenes, and ends)
-				while len(drawn) < 6:
-					time.sleep(0.005)
-				(folder / "hold").write_text("")
+		signs, time_, lock, begun = [], [0.0], threading.Lock(), threading.Event()  # (a clock of its own: a busy PC takes longer over everything)
+
+		def draw(_):  # (a video begins after a few scenes)
+			time.sleep(0.02)
+			with lock:
+				time_[0] += 1 / 64
+				if len(drawn) >= 6 and not begun.is_set():
+					signs.append(len(drawn))
+					(folder / "hold").write_text("")
+					begun.set()
+		with self.fake_loop(draw=draw) as (loop, folder, drawn), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])):
+			def owner():  # (it goes on for long after the last scene is done, and ends)
+				begun.wait(60)
+				there, quiet = None, 0
+				while quiet < 6:
+					now = (len(drawn), (folder / "drawing").exists())
+					there, quiet = now, quiet + 1 if now == there and not now[1] else 0
+					time.sleep(0.05)
+				signs[0] = len(drawn) - signs[0] <= int(loop.SMALL["R_OBJECT_SERVICE_JOBS"])  # (only what was being drawn is finished)
+				time_[0] += 100
 				time.sleep(0.3)
-				signs.append((folder / "drawing").exists())
-				there = len(drawn)
-				time.sleep(0.3)
-				signs.append(len(drawn) - there)
+				signs.append(len(drawn) - there[0])
 				(folder / "hold").unlink()
 			other = threading.Thread(target=owner)
 			other.start()
 			done = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(20)}, {}, lambda k, _: k)[0]
 			other.join()
-			self.assertEqual((signs, len(done)), ([False, 0], 20))
+			self.assertEqual((signs, len(done)), ([True, 0], 20))
 			self.assertEqual((drawn.count("start"), drawn.count("stop")), (1, 1))
-			self.assertLess(loop.CARD.seconds(), 0.6)  # (the wait is no drawing: 20 scenes of 0.02 s, two at a time)
+			self.assertEqual(loop.CARD.seconds(), 20 / 64)  # (the wait is no drawing)
 			self.assertFalse((folder / "drawing").exists())
 
 	def test_time_is_counted_while_scenes_are_drawn_and_none_begins_after_it(self):
@@ -1998,21 +2009,22 @@ class Loop(unittest.TestCase):
 		rows = {f"{half}{n}": {**row, "scene": f"g{half}{n}/x", "half": half, "past": n, "split": [[n, 0, 0, 0]] + [[0] * 4] * 5} for half in ("fit", "check") for n in range(1, 41)}
 		wanted = loop.chosen(rows, 60, [loop.weigher("sun shadow")])
 		self.assertEqual((len(wanted), wanted[:4]), (60, ["fit40", "check40", "fit39", "check39"]))
+		time_, lock = [0.0], threading.Lock()  # (a clock of its own: a busy PC draws fewer scenes in a second)
 
 		class Drawer:
 			def __init__(self, *_):
 				self.process = mock.Mock(poll=lambda: None)
 			def draw(self, jobs):
-				with loop.CARD:
-					time.sleep(0.02)
+				with loop.CARD, lock:
+					time_[0] += 1 / 64
 				return [{"views": []} for _ in jobs]
 			def stop(self):
 				pass
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Drawer), \
-				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "CARD", loop.Clock()), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
+				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
 			jobs = {k: {"views": [{}]} for k in wanted}
-			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=0.12)[:2]
-			self.assertTrue(4 <= len(done) < 60, len(done))
+			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=1 / 8)[:2]
+			self.assertTrue(9 <= len(done) <= 8 + int(loop.SMALL["R_OBJECT_SERVICE_JOBS"]), len(done))
 			self.assertEqual((set(done), errors), (set(wanted[:len(done)]), {}))
 			self.assertEqual(len(loop.draw_each("r-object", jobs, {}, lambda k, f: k)[0]), 60)
 
