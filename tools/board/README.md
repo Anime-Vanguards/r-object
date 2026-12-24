@@ -348,6 +348,10 @@ scenes speak where it has nothing to say. The even sample can't tell either of a
 that so many scenes of the board hold of it (`THIN`). On main 1d5ed31cb that is the sky. They also say in how many scenes the change shows, and warn when that is fewer than ten: a
 change to a few scenes can miss them all. The scenes of `WHOLE` are left out.
 
+A small check is written down (`small.jsonl` in `BOARD_LOOP`), and `check --all` of the same change holds it to the whole board. An answer that
+was wrong (the other direction, or "nothing moved" for a class that moved by 0.1% or more) goes into `small-wrong.jsonl` beside it. After two
+changes it was wrong about, `--small` refuses to run and names them. Whoever has mended it raises `SMALL_VERSION` in `loop.py`.
+
 **A small check that loses no scene is no full pass; a landing needs `--all`.** Held against eight full checks (main 1d5ed31cb, 2026-12-24)
 it saw 96 of the 110 scenes that stopped matching. The 14 it did not see, by the change that lost them:
 

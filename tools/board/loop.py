@@ -1334,6 +1334,48 @@ THIN = 0.1  # an even sample with less than this part of its fair share of a cla
 FEW = 10  # a change that shows in fewer scenes of the sample than this is one for other scenes
 
 
+# A small check that the whole board contradicts is written down (small-wrong.jsonl); after OFF_AT changes of which it was wrong there are no more
+# small checks. Whoever has mended it raises SMALL_VERSION: only what this version got wrong counts.
+SMALL_VERSION, OFF_AT = 1, 2
+
+
+def small_lines(name):
+	path = HOME / name
+	return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def small_line(name, line):
+	HOME.mkdir(parents=True, exist_ok=True)
+	with (HOME / name).open("a", encoding="utf-8") as f:
+		f.write(json.dumps({"version": SMALL_VERSION, "at": time.strftime("%Y-%m-%d %H:%M"), **line}) + "\n")
+
+
+def small_wrongs():
+	"""What this version of the small check got wrong, by change."""
+	return {line["run"]: line for line in small_lines("small-wrong.jsonl") if line["version"] == SMALL_VERSION}
+
+
+def run_name(run):
+	"""A change on a baseline, whatever version of this file draws it."""
+	return digest({k: v for k, v in run.items() if k != "loop"})[:16]
+
+
+def contradicted(run, was, rows):
+	"""Holds the small checks of a change to its check of the whole board. Returns a line for each answer that was wrong: the other direction, or
+	"nothing moved" for what did."""
+	said = [line for line in small_lines("small.jsonl") if line["run"] == run_name(run) and line["version"] == SMALL_VERSION]
+	every, wrong = [k for k, r in rows.items() if "split" in r and steady(was[k]) and not was[k]["whole"]], []
+	for name, cls, term, word in dict.fromkeys(tuple(answer) for line in said for answer in line["answers"]):
+		weight = weigher(cls, term)
+		before, after = (sum(weight(of[k]) for k in every) for of in (was, rows))
+		true = "nothing moved" if abs(after - before) < LEAST * before or after == before else "worse" if after > before else "better"
+		if word != true and word != "can't tell" and true != "nothing moved":
+			wrong.append(f"{name}: it said {word}, the whole board is {true} ({moved_text(before, after).strip()})")
+	if wrong and run_name(run) not in small_wrongs():
+		small_line("small-wrong.jsonl", {"run": run_name(run), "said": said[-1]["said"], "wrong": wrong})
+	return wrong
+
+
 def even(rows, count, near, watched, named=None):
 	"""The scenes of a small check: three lists. An even sample, the same for every change held to one baseline: each half of the board in the order of
 	group and recipe, every so-manieth scene, so that each kind has its share. The matching scenes whose fullest tile is nearest its limit, which a
@@ -1480,6 +1522,9 @@ def cmd_check(a):
 		if unknown:
 			raise SystemExit(f"loop: not in the baseline: {', '.join(unknown[:5])}")
 	elif a.small:
+		if len(small_wrongs()) >= OFF_AT:
+			raise SystemExit("loop: the small check is off, the whole board contradicted it for " + "; and for ".join(f"{', '.join(w['said']) or 'a build'} ({'; '.join(w['wrong'])})" for w in small_wrongs().values())
+				+ ". Check without --small. (Whoever mends it raises SMALL_VERSION in loop.py)")
 		sets = scenes_that_set(was, set(a.named.split(",")) if a.named else words_of(a, exe))
 		spread, guard, named = even(was, *SMALL_CHECK, sets)
 		wanted, sample = list(dict.fromkeys(spread + guard + named)), (set(spread), set(named), ", ".join(sets))
@@ -1504,7 +1549,12 @@ def cmd_check(a):
 	finally:
 		kept.end(done)
 	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
-	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole, sample)
+	answers = report(was, rows, errors, again, a.cls, a.term, a.top, a.whole, sample)
+	whole_run = len(rows) + len(errors) >= len(wanted)
+	if answers and whole_run:
+		small_line("small.jsonl", {"run": run_name(run), "said": said, "answers": answers})
+	for line in contradicted(run, was, rows) if a.all and whole_run else ():
+		print(f"THE SMALL CHECK OF THIS CHANGE WAS WRONG. {line}. Changes it was wrong about: {len(small_wrongs())}; at {OFF_AT} it is off")
 	late = len(wanted) - len(rows) - len(errors)
 	if late:
 		print(f"CUT SHORT after {SECONDS:g} s of drawing: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first. The same command goes on with them")
@@ -1634,7 +1684,8 @@ def first_answer(*words):
 def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 	"""The table: pixels past the floor by class on the two halves, the verdicts that changed, the scenes a change moved most. With a
 	group of WHOLE the first table is of its scenes, and the other scenes have a second one. With a `sample` (a small check's
-	even scenes, the named ones, and the names) the first table is of the even scenes, a second one of the named ones, and the first answer follows."""
+	even scenes, the named ones, and the names) the first table is of the even scenes, a second one of the named ones, and the first answer follows,
+	which is returned: [what of, its class, its term, the word]."""
 	def total(some, of, weight):
 		return sum(weight(of[k]) for k in some)
 
@@ -1661,7 +1712,7 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 				print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:24s}  {cells[0]:31s}  {cells[1]:31s}  {word}".rstrip())
 
 	classed = [k for k, r in rows.items() if "split" in r]
-	steadily = [k for k in classed if steady(was[k])]
+	steadily, answers = [k for k in classed if steady(was[k])], None
 	still = [k for k in steadily if was[k]["whole"] == group and (sample is None or k in sample[0])]
 	table(group or "pixels past the floor", still)
 	if sample:
@@ -1671,7 +1722,8 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 		def answer(weight):
 			return first_answer(*(said(some, weight) for some in both))
 		shown = [sum(rows[k]["split"] != was[k]["split"] for k in some) for some in both]
-		print("FIRST ANSWER: " + ", ".join(f"{name}: {answer(w)}" for name, w in [*((name or "all classes", weigher(name)) for name in [*classes.CLASSES, None]), *([(f"{cls} ({term})", weigher(cls, term))] if term else [])]))
+		answers = [[name or "all classes", name, None, answer(weigher(name))] for name in [*classes.CLASSES, None]] + ([[f"{cls} ({term})", cls, term, answer(weigher(cls, term))]] if term else [])
+		print("FIRST ANSWER: " + ", ".join(f"{name}: {word}" for name, _, _, word in answers))
 		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])) + "; --all has the last word")
 		if sum(shown) < FEW:
 			print("  TOO FEW to go by: it may show in scenes that are not here. --with <a property, class or material it acts on> takes those that set it")
@@ -1709,6 +1761,7 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 		print(f"drawn twice after a failure: {len(again)} ({', '.join(was[k]['scene'] for k in again[:5])})")
 	for k, e in list(errors.items())[:10]:
 		print(f"NOT DRAWN, in no count above: {was[k]['scene']}: {e[:200]}")
+	return answers
 
 
 def look(base, k, folder, cls, term):

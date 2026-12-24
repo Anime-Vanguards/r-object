@@ -2095,7 +2095,48 @@ class Loop(unittest.TestCase):
 			out = io.StringIO()
 			with contextlib.redirect_stdout(out):
 				loop.report({**was, "c": was["c"] | {"split": [[0, 9000, 0, 0]] + [[0] * 4] * 5}}, now, {}, [], None, None, 5, None, ({"a", "b"}, named, "Glass"))
+				answers = loop.report({**was, "c": was["c"] | {"split": [[0, 9000, 0, 0]] + [[0] * 4] * 5}}, now, {}, [], "sun shadow", "floor, sunlit", 5, None, ({"a", "b"}, named, "Glass"))
 			self.assertIn(f"FIRST ANSWER: sun shadow: {word}, AO: nothing moved, ", out.getvalue())
+			self.assertEqual((answers[0], answers[-1][:3], len(answers)), (["sun shadow", "sun shadow", None, word], ["sun shadow (floor, sunlit)", "sun shadow", "floor, sunlit"], 8))
+
+	def test_the_small_check_goes_off_at_the_second_change_it_was_wrong_about(self):
+		import argparse
+		import classes
+		import loop
+
+		def row(sun, sky=0, **more):
+			return {"scene": "shapes/a", "half": "fit", "status": "differs", "apart": 0.0, "gui": False, "whole": None, "past": sun + sky, "split": [[0, sun, 0, 0], [0] * 4, [0] * 4, [sky, 0, 0, 0], [0] * 4, [0] * 4], **more}
+		was = {"a": row(1000, 1000), "b": row(1000, 1000)}
+
+		def change(value, loop_file="x"):
+			return {"program": "p", "change": {"R_OBJECT_TUNE_AO": value}, "loop": loop_file}
+
+		def small(value, sun, sky):
+			loop.small_line("small.jsonl", {"run": loop.run_name(change(value)), "said": [value], "answers": [["sun shadow", "sun shadow", None, sun], ["sky", "sky", None, sky]]})
+		self.assertEqual([classes.CLASSES.index(c) for c in ("sun shadow", "sky")], [0, 3])
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder) / "loop"):
+			better = {"a": row(900, 1000), "b": row(1000, 1000)}
+			self.assertEqual(loop.contradicted(change("1"), was, better), [])  # (no small check was made of it)
+			small("1", "better", "nothing moved")
+			small("2", "can't tell", "worse")  # (the sky didn't move in the whole board: no wrong direction)
+			self.assertEqual(loop.contradicted(change("1"), was, better) + loop.contradicted(change("2"), was, better), [])
+			self.assertEqual(loop.small_wrongs(), {})
+			small("3", "worse", "nothing moved")
+			for _ in range(2):  # (the same check of the whole board again counts once; another version of the loop drew it)
+				said = loop.contradicted(change("3", "y"), was, better)
+				self.assertEqual(len(said), 1)
+				self.assertRegex(said[0], r"^sun shadow: it said worse, the whole board is better \(2000 -> 1900 +-5\.0%\)$")
+			self.assertEqual(len(loop.small_wrongs()), 1)
+			check = argparse.Namespace(base=None, r_object="exe", keys=None, small=True, all=False, named=None)
+			with mock.patch.object(loop, "base_kept", lambda _: (Path(folder), {"scenes": was})), mock.patch.object(loop, "words_of", side_effect=KeyError("it went on")):
+				with self.assertRaisesRegex(KeyError, "it went on"):
+					loop.cmd_check(check)
+				small("4", "can't tell", "nothing moved")
+				self.assertRegex(loop.contradicted(change("4"), was, {"a": row(1000, 1000), "b": row(1000, 1003)})[0], "^sky: it said nothing moved, the whole board is worse")
+				with self.assertRaisesRegex(SystemExit, r"the small check is off, .* for 3 \(sun shadow: .*\); and for 4 \(sky: .*SMALL_VERSION"):
+					loop.cmd_check(check)
+				with mock.patch.object(loop, "SMALL_VERSION", loop.SMALL_VERSION + 1), self.assertRaisesRegex(KeyError, "it went on"):
+					loop.cmd_check(check)
 
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop
