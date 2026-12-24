@@ -487,26 +487,34 @@ pub fn sun_disc(height: f32) -> f32 {
 	(1.0 + 10.0 * height).clamp(0.0, 1.0)
 }
 
-/// How much of the moon's disc shows by ClockTime, as a share of its weight over the sky's √ radiance, whatever its height: it is
-/// drawn under the horizon too (the same recordings: within 0.05 levels of 255 on the hours held out, and studio-sky-second for
-/// the times between; the scene board's atmosphere/atmosphere-toward-sun-6.2 shows 0.62 where this gives 0.61).
-/// The path from 5:11 to 5:30 rests on one reading at 5:15, that from 6:00 to 6:30 on one at 6:15.
-const MOON_DISC: [(f32, f32); 10] = [
-	(0.0, 1.0),
-	(5.183, 1.0),
-	(5.5, 0.95),
-	(6.0, 0.95),
-	(6.25, 0.52),
-	(6.5, 0.1),
-	(17.517, 0.1),
-	(18.0, 0.9),
-	(18.167, 1.0),
-	(24.0, 1.0),
+/// What dims the moon's disc at EnvironmentDiffuseScale 0, by ClockTime ([`moon_disc`]): read back from the disc over a black sky
+/// at two latitudes (studio-automation studio-greys 3d-light/lane-discs-south-43 and -90). The path from 5:00 to 5:30 rests on
+/// one reading at 5:15.
+const MOON_DIMMED: [(f32, f32); 9] = [
+	(0.0, 0.0),
+	(5.0, 0.071),
+	(5.5, 0.15),
+	(6.0, 0.15),
+	(6.5, 1.0),
+	(17.5, 1.0),
+	(18.0, 0.2),
+	(18.333, 0.0),
+	(24.0, 0.0),
 ];
 
-/// The moon's disc at a ClockTime ([`MOON_DISC`]).
-pub fn moon_disc(clock_time: f32) -> f32 {
-	table(&MOON_DISC, clock_time.rem_euclid(24.0))
+/// How much of the moon's disc shows, as a share of its weight over the sky's √ radiance: 1.1 less the green of the hour's tint
+/// above the horizon ([`SKY_TINT`], 1 by day), at most all of it; so 0.9 at midnight and 0.1 by day. That is at
+/// EnvironmentDiffuseScale 1; at 0 [`MOON_DIMMED`] stands in the tint's place, and between them the two are mixed in proportion.
+/// It goes by the clock alone, not by the moon's height or the latitude, and the moon is drawn under the horizon too. Recorded in
+/// one session of our own automation tool (a Roblox 0.751 client, studio-automation ro-sky-1224/takeA) from 12:00 to 23:30 at
+/// EnvironmentDiffuseScale 1, 0.5 and 0: within 0.005 of it from 22:00, where the sky behind is dark, and within 0.045 at the
+/// other hours, where the disc was read over a brighter sky. A second session over a black sky, recorded after the rule was
+/// written (ro-sky-1224/takeC, 18 hours at 1 and 0), is within 0.0025 of it everywhere.
+pub fn moon_disc(clock_time: f32, diffuse_scale: f32) -> f32 {
+	let clock = clock_time.rem_euclid(24.0);
+	let tint = tint_rows(&SKY_TINT, clock).0.y;
+	let unscaled = table(&MOON_DIMMED, clock);
+	(1.1 - (unscaled + (tint - unscaled) * diffuse_scale.clamp(0.0, 1.0))).min(1.0)
 }
 
 /// The one directional light Lighting gives: where it comes from and its strength per channel as a
@@ -861,14 +869,16 @@ fn tint_in(rows: &[(f32, [f32; 3], [f32; 3])], clock_time: f32, diffuse_scale: f
 	}
 	let share = if (3.25..20.75).contains(&clock) { table(&NIGHT_SKY_SHARE, clock) } else { 1.0 };
 	let scale = (1.0 - share * (1.0 - diffuse_scale.clamp(0.0, 1.0).powi(2))).sqrt();
-	for pair in rows.windows(2) {
-		let ((c0, a0, b0), (c1, a1, b1)) = (pair[0], pair[1]);
-		if clock <= c1 {
-			let t = (clock - c0) / (c1 - c0);
-			return Some((Vec3::from(a0).lerp(Vec3::from(a1), t) * scale, Vec3::from(b0).lerp(Vec3::from(b1), t) * scale));
-		}
-	}
-	None
+	let (above, below) = tint_rows(rows, clock);
+	Some((above * scale, below * scale))
+}
+
+/// The tint above and below the horizon at an hour from 0 to 24, on straight lines between the rows.
+fn tint_rows(rows: &[(f32, [f32; 3], [f32; 3])], clock: f32) -> (Vec3, Vec3) {
+	let next = rows.iter().position(|row| row.0 >= clock).unwrap_or(rows.len() - 1).max(1);
+	let ((c0, a0, b0), (c1, a1, b1)) = (rows[next - 1], rows[next]);
+	let t = ((clock - c0) / (c1 - c0)).clamp(0.0, 1.0);
+	(Vec3::from(a0).lerp(Vec3::from(a1), t), Vec3::from(b0).lerp(Vec3::from(b1), t))
 }
 
 /// The most stars a Sky draws: StarCount above it draws as many as this (the Roblox client 0.747, a dark
@@ -1171,6 +1181,22 @@ mod tests {
 		assert_eq!(night_sky_side(12.0), None);
 		let side = night_sky_side(0.0).expect("midnight's side faces");
 		assert!((side - Vec3::from(NIGHT_SKY_SIDE)).abs().max_element() < 1e-6);
+	}
+
+	/// The moon's disc as recorded, as a share of its whole weight, 1.392: over a black sky at EnvironmentDiffuseScale 0
+	/// (studio-greys 3d-light/lane-discs-south), and at 1 and 0.5 where the sky behind it is dark (ro-sky-1224/takeA).
+	#[test]
+	fn the_moons_disc_dims_with_the_hours_sky() {
+		for (clock, weight) in [(0.0f32, 1.392f32), (4.0, 1.3925), (5.5, 1.323), (5.8, 1.323), (6.0, 1.323), (6.25, 0.7305), (6.5, 0.1406), (12.0, 0.1407), (17.5, 0.1408), (18.0, 1.2532), (18.2, 1.3921), (20.0, 1.3922)] {
+			let shown = moon_disc(clock, 0.0);
+			assert!((shown - weight / 1.392).abs() < 0.003, "{clock} o'clock: {shown}, recorded {}", weight / 1.392);
+		}
+		for (clock, whole, half) in [(22.0f32, 0.939f32, 1.001f32), (22.5, 0.929, 1.001), (23.0, 0.919, 1.001), (23.5, 0.907, 0.999)] {
+			let shown = [1.0, 0.5].map(|scale| moon_disc(clock, scale));
+			assert!((shown[0] - whole).abs() < 0.007 && (shown[1] - half).abs() < 0.007, "{clock} o'clock: {shown:?}, recorded {whole} and {half}");
+		}
+		assert!((moon_disc(18.0, 0.5) - 0.5 * (moon_disc(18.0, 0.0) + moon_disc(18.0, 1.0))).abs() < 1e-6);
+		assert_eq!(moon_disc(24.0, 1.0), moon_disc(0.0, 1.0));
 	}
 
 	/// Where the sky is drawn at T of its daytime light a surface mirrors T squared of it, per channel and at the height it

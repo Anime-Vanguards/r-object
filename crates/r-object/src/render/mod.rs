@@ -883,17 +883,23 @@ fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f
 /// The sun's and the moon's discs (sky-sun, sky-elements): their texture, a square of
 /// Sun / MoonAngularSize facing the viewer, adds its value times a weight to the scene's √ radiance;
 /// the sun 1.11 (its centre (√sky + 1.11)² over skyboxes of gray 0 to 255, at -3 to 0 EV, whatever the
-/// Brightness), the moon 1.335 (Studio recordings over a black sky, studio-automation studio-greys 3d-light/
-/// lane-discs-south-43: 1.334 to 1.339 at six hours from 19:00 to 4:00; the scene board's moons come out at 1.26 to
-/// 1.37, the same all over one disc). With an Atmosphere the sun is far brighter and follows Brightness:
+/// Brightness), the moon 1.392 (the disc's pixels against its picture's over a black sky, studio-automation studio-greys
+/// 3d-light/lane-discs-south-43 and -90: 1.3919 to 1.3925 at nine hours from 18:12 to 4:00), of which the hour shows a share
+/// ([`environment::moon_disc`]). With an Atmosphere the sun is far brighter and follows Brightness:
 /// 2.82 per unit (Brightness 1 and 2: centres 7.96 and 34 over black), 0.61 of that behind full haze
 /// (Haze 5).
 const SUN_WEIGHT: f32 = 1.109;
-const MOON_WEIGHT: f32 = 1.335;
+const MOON_WEIGHT: f32 = 1.392;
 const SUN_ATMOSPHERE_WEIGHT: f32 = 2.82;
 const SUN_HAZE_LOSS: f32 = 0.39;
 /// The widest SunAngularSize and MoonAngularSize, in degrees.
 const BODY_WIDEST: f32 = 60.0;
+
+/// The moon's weight at a Lighting's hour. The hour is the clock's: the sun's direction gives it only north of latitude -66.5,
+/// south of which the sun turns the other way round and the hour read off it is 12 hours out.
+fn moon_weight(lighting: &crate::scene::Environment) -> f32 {
+	MOON_WEIGHT * environment::moon_disc(lighting.clock_time, lighting.environment_diffuse_scale)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -11620,7 +11626,7 @@ impl Renderer {
 		// those of a Sky's default MoonAngularSize 11, 350 px across)
 		let moon_size = if lighting.sky.is_some() { sky.moon_angular_size } else { sky.moon_angular_size * 0.963 };
 		if moon_size > 0.0 {
-			bodies.weights[1] = MOON_WEIGHT * environment::moon_disc(lighting.clock_time);
+			bodies.weights[1] = moon_weight(lighting);
 			bodies.moon = [moon.x, moon.y, moon.z, (moon_size.min(BODY_WIDEST) * 0.5).to_radians().tan()];
 			bodies.moon_texture = load(&sky.moon_texture);
 		}

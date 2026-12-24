@@ -365,3 +365,47 @@ mod sun_shadow_tests {
 		}
 	}
 }
+
+/// The moon's weight follows the clock and EnvironmentDiffuseScale, as recorded in a session the rule was not made from.
+mod moon_weight_tests {
+	use super::*;
+
+	/// (ClockTime, the disc's weight at EnvironmentDiffuseScale 1, and at 0) over a black sky, a Roblox 0.751 client recorded with
+	/// our own automation tool (studio-automation ro-sky-1224/takeC), read after the rule was written.
+	const RECORDED: [(f32, f32, f32); 18] = [
+		(5.6, 1.1838, 1.323), (6.0, 1.1838, 1.323), (6.1, 0.9742, 1.086), (6.2, 0.765, 0.8485), (6.3, 0.557, 0.6124), (6.4, 0.347, 0.3748),
+		(6.45, 0.2465, 0.2586), (6.5, 0.1405, 0.1405), (7.0, 0.1405, 0.1405), (10.567, 0.1405, 0.1405), (12.0, 0.1405, 0.1405), (17.4, 0.1405, 0.1405),
+		(17.5, 0.1405, 0.1405), (17.55, 0.2394, 0.2522), (17.65, 0.4307, 0.4727), (17.75, 0.6264, 0.6958), (18.0, 1.114, 1.2534), (18.1, 1.1977, 1.3369),
+	];
+
+	fn lighting(clock_time: f32, geographic_latitude: f32, environment_diffuse_scale: f32) -> crate::scene::Environment {
+		crate::scene::Environment { clock_time, geographic_latitude, environment_diffuse_scale, ..Default::default() }
+	}
+
+	#[test]
+	fn the_moon_weighs_what_an_unseen_session_recorded() {
+		for (clock, whole, none) in RECORDED {
+			for (scale, recorded) in [(1.0, whole), (0.0, none)] {
+				let weight = moon_weight(&lighting(clock, 41.733, scale));
+				assert!((weight - recorded).abs() < 0.0035, "{clock} o'clock at EnvironmentDiffuseScale {scale}: {weight}, recorded {recorded}");
+			}
+		}
+	}
+
+	/// At 17:00 the sun is up just short of latitude -66.5 and down past it, where the hour read off its direction is 12 hours
+	/// out; the moon's weight is the day's on both sides.
+	#[test]
+	fn the_moons_hour_is_the_clocks_at_every_latitude() {
+		let up = |latitude| environment::sun_direction(17.0, latitude).y > 0.0;
+		assert!(up(-66.0) && !up(-90.0));
+		for scale in [1.0, 0.5, 0.0] {
+			for clock in [17.0, 5.0, 0.0] {
+				let north = moon_weight(&lighting(clock, 41.733, scale));
+				for latitude in [-66.0, -90.0] {
+					assert_eq!(moon_weight(&lighting(clock, latitude, scale)), north, "{clock} o'clock at latitude {latitude}");
+				}
+			}
+			assert!((moon_weight(&lighting(17.0, -90.0, scale)) - 0.1392).abs() < 1e-4);
+		}
+	}
+}
