@@ -9,6 +9,11 @@
 //! The recording did not verify the maps. The colours here are our own.
 
 use super::*;
+use crate::render::recorded_scenes::Shot;
+
+/// The variants saved in one place, 289 studs off: a stud is 4 pixels and a tile of the variant one stud, so a point averages a whole tile wherever Studio starts the
+/// texture. The points were fixed before the recordings.
+static SAVED_VARIANTS: Shot = Shot::installed("doc-saved-variants", [0.0, 60.0, 291.0], [0.0, 60.0, 0.0], 70.0);
 
 /// The saved variant must reach Plastic by either route. An explicit matching name
 /// beats a different override. Give the same name to another base to catch a lookup
@@ -37,9 +42,19 @@ fn loads_on_plastic(saved: &str) {
 }
 
 /// Material.Neon (MaterialVariant.BaseMaterial). The named Neon part still glows in the dark in its own colour.
-/// Not measured: the saved variant maps were unverified in the client recording.
+/// Recording: automation/3d-surface/doc-saved-variants/2026-12-24-182326-bbb47e and 2026-12-24-194305-0df128
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn a_saved_neon_variant_colours_plastic_and_leaves_neon_glowing() {
+	SAVED_VARIANTS.shows(&[
+		([790, 570], [192.6875, 212.0, 222.8125]),
+		([890, 570], [192.6875, 212.0, 222.9375]),
+		([800, 810], [26.0, 166.25, 255.0]),
+		([880, 810], [26.0, 166.9375, 255.0]),
+		([1080, 810], [26.0, 167.0, 255.0]),
+		([1560, 570], [192.8125, 212.125, 222.8125]),
+		([1320, 1050], [205.0, 222.0, 231.0]),
+	]);
 	loads_on_plastic("Neon");
 	let dark = |base: &str, name: &str| {
 		let mut place = Place::new().variant("Saved", "Neon", |b| map(b, "ColorMap", RED));
@@ -53,9 +68,20 @@ fn a_saved_neon_variant_colours_plastic_and_leaves_neon_glowing() {
 }
 
 /// Material.Glass (MaterialVariant.BaseMaterial). A named pane still hides a translucent part and shows a solid one.
-/// Not measured: neither the Glass pack nor the saved variant maps were verified in the client recording.
+/// Recording: automation/3d-surface/doc-saved-variants/2026-12-24-182326-bbb47e and 2026-12-24-194305-0df128
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn a_saved_glass_variant_colours_plastic_and_leaves_glass_see_through() {
+	SAVED_VARIANTS.shows(&[
+		([1030, 570], [192.875, 212.0625, 222.9375]),
+		([1130, 570], [192.8125, 212.0625, 222.9375]),
+		([1320, 745], [136.75, 185.0, 194.25]),
+		([1320, 840], [177.0, 36.0, 34.3125]),
+		([1560, 745], [136.75, 185.0, 196.0]),
+		([1560, 840], [177.0, 36.0, 34.5625]),
+		([1560, 570], [192.8125, 212.125, 222.8125]),
+		([1320, 1050], [205.0, 222.0, 231.0]),
+	]);
 	loads_on_plastic("Glass");
 	let shown = |base: &str, name: &str, behind: Option<f32>| {
 		// Use a colour image from the same offline bench as the pane's built-in maps.
@@ -75,9 +101,20 @@ fn a_saved_glass_variant_colours_plastic_and_leaves_glass_see_through() {
 }
 
 /// Material.ForceField (MaterialVariant.BaseMaterial). A named grey slab still brightens at grazing angles.
-/// Not measured: the saved variant maps were unverified in the client recording.
+/// Recording: automation/3d-surface/doc-saved-variants/2026-12-24-182326-bbb47e and 2026-12-24-194305-0df128
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn a_saved_forcefield_variant_colours_plastic_and_leaves_the_rim_visible() {
+	SAVED_VARIANTS.shows(&[
+		([1270, 570], [192.8125, 212.125, 222.875]),
+		([1370, 570], [192.875, 212.125, 222.8125]),
+		([1800, 810], [155.0, 193.3125, 203.0]),
+		([1800, 870], [156.0, 195.0, 204.0]),
+		([2040, 810], [151.0, 191.0, 202.25]),
+		([2040, 870], [156.0, 195.0, 204.0]),
+		([1560, 570], [192.8125, 212.125, 222.8125]),
+		([1320, 1050], [205.0, 222.0, 231.0]),
+	]);
 	loads_on_plastic("ForceField");
 	let slab = |name: &str, angle: f32| {
 		let mut place = Place::new().variant("Saved", "ForceField", |b| map(b, "ColorMap", RED));
@@ -143,4 +180,19 @@ fn metals_rocks_and_organic_materials_draw_their_own_maps() {
 		names.reverse();
 		colors.reverse();
 	}
+}
+
+/// MaterialVariant.CustomPhysicalProperties: two variants alike but for it, one light and slippery and one heavy and
+/// rough, look the same. Recording: automation/3d-surface/doc-saved-variants/2026-12-24-182326-bbb47e and
+/// 2026-12-24-194305-0df128 (studio-automation), the first read. Needs Roblox's default sky from an install.
+#[test]
+fn custom_physical_properties_leave_a_variants_look_alone() {
+	SAVED_VARIANTS.shows(&[
+		([790, 1050], [192.5, 212.0, 222.9375]),
+		([840, 1050], [192.5625, 212.0, 223.0]),
+		([890, 1050], [192.6875, 212.0, 223.0]),
+		([1030, 1050], [192.5625, 212.0, 222.9375]),
+		([1080, 1050], [192.6875, 212.0625, 222.9375]),
+		([1130, 1050], [192.75, 212.0625, 222.875]),
+	]);
 }
