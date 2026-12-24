@@ -3,8 +3,8 @@
 //!
 //! Each voxel holds how much sky light enters it from above: the mean over its eight horizontal
 //! neighbours one layer up (not the one straight above) of the light entering them less what fills
-//! them ([`pass`]), 1 above everything and outside the grid; it stores 1 - (1 - L)^4. A part fills a
-//! voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
+//! them ([`pass`]), in whole steps of 1/255 ([`mean_of_eight`]), 1 above everything and outside the grid; it stores
+//! 1 - (1 - L)^4. A part fills a voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
 //! for blocks (times the share of the block's height inside the layer, a voxel's height of it counting in full:
 //! [`Filler::deep`]), balls, cylinders and wedges by how near its middle lies to theirs ([`Filler::shape_share`]), times 1 - Transparency; an
 //! upright sheet by the share of the voxel's side it covers (`Filler::sheet_share`), a leaning one by the larger of that and
@@ -45,12 +45,15 @@ const CELLS: usize = 4;
 /// ([`Filler::sheet_share`]).
 const SHEET: f32 = 0.70;
 
-/// How far past its outermost parts the grid goes on sideways (studs). The sky's light past its sides counts as open, while a
-/// wall also takes light from the air voxels before it: with two voxels of them a wall at the edge of a place stood 0.02 to
-/// 0.05 more open at its foot than the same wall further in, and a Roblox client (0.751) draws both alike
-/// (studio-automation, 2026-12-20: walls 36 x 40 x 1 by z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the
-/// foot in each). Four voxels read as any more do, within a step of the grid's 8 bits.
-const AROUND: f32 = 16.0;
+/// How far past its outermost parts the grid goes on sideways (studs), at least and at most: by as much as the parts reach
+/// from the lowest to the highest in between ([`place`]). The sky's light past its sides counts as open, while a wall also
+/// takes light from the air voxels before it, and the darkness it leaves there comes a voxel further out with each layer
+/// down until the light's whole steps round it away ([`mean_of_eight`]), eight to ten voxels out.
+/// With two voxels of them a wall 40 studs high at the edge of a place stood 0.02 to 0.05 more open at its foot than the
+/// same wall further in, and a Roblox client (0.751) draws both alike (studio-automation, 2026-12-20: walls 36 x 40 x 1 by
+/// z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the foot in each). A wall 300 studs high (shapes/block-huge)
+/// is 0.077 rms off the client's with 16 studs of them, 0.019 with 24, 0.008 with 32 and 0.010 with 48.
+const AROUND: [f32; 2] = [16.0, 40.0];
 /// From how many voxels on one round or sloped part's layers are filled side by side ([`build_filler`]).
 const LAYERS_APART: usize = 4096;
 
@@ -1201,7 +1204,8 @@ impl Filler {
 	/// against r-object's own pictures): the back wall of a room whose walls, 0.5 and 1 thick, end flush under its roof, 1 / 2.5 / 4 /
 	/// 5.5 studs up 0.55 / 0.61 / 0.62 / 0.64 and 0.48 / 0.54 / 0.54 / 0.55 (the fixed amount 0.57 / 0.62 / 0.63 / 0.65 and 0.50 / 0.54 /
 	/// 0.55 / 0.56; a share of what enters, whole from 2 studs under the sheet's top, 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 /
-	/// 0.58). Three rooms and twelve walls in all: 0.020 rms off, where that share was 0.050.
+	/// 0.58). Three rooms and twelve walls in all: 0.020 rms off, where that share was 0.050. (Those pictures hold the ambient
+	/// occlusion too, 3 to 5 % at these places; without it: the_walls_of_a_room_let_in_as_little_of_the_sky_as_studios.)
 	///
 	/// It gives the light-grid fixture's rows of sheets too. Its "shapes" in the engine (0.747): sheets 0.5 thick and 4 tall
 	/// through one layer, one in each column of voxels, darken the floor under them as voxels 0.7 full would, alike turned 30 or
@@ -1749,7 +1753,7 @@ struct Detail {
 	ranges: Vec<std::ops::Range<usize>>,
 	filled: Vec<Vec<(u32, f32)>>,
 	transmission: Vec<f32>,
-	entering: Vec<f32>,
+	entering: Vec<u8>,
 	/// The sun the state's `sun` was propagated from and whether its transmissions were its own ([`sun_differs`])
 	sun_from: Option<(Vec3, bool)>,
 	/// What lets the sun's light be propagated again only where it can change ([`propagate_sun_again`])
@@ -1877,7 +1881,7 @@ impl GridState {
 		let detail = self.detail.as_ref().unwrap();
 		let expected = fresh.detail.as_ref().unwrap();
 		assert!(same_bits(&detail.transmission, &expected.transmission), "transmission differs");
-		assert!(same_bits(&detail.entering, &expected.entering), "entering light differs");
+		assert!(detail.entering == expected.entering, "entering light differs");
 		assert_eq!(detail.sun_from, expected.sun_from);
 		if let Some(reference) = &expected.sun {
 			let actual = detail.sun.as_ref().unwrap();
@@ -1917,7 +1921,7 @@ impl GridState {
 	pub fn bytes(&self) -> u64 {
 		let detail = self.detail.as_ref().map_or(0, |detail| {
 			let sun = detail.sun.as_ref().map_or(0, |sun| sun.light.len() * 4 + sun.own.as_ref().map_or(0, SunOwn::bytes));
-			detail.keys.len() + detail.ranges.len() * 16 + detail.filled.iter().map(|voxels| voxels.len() * 8 + 24).sum::<usize>() + (detail.transmission.len() + detail.entering.len()) * 4 + sun
+			detail.keys.len() + detail.ranges.len() * 16 + detail.filled.iter().map(|voxels| voxels.len() * 8 + 24).sum::<usize>() + detail.transmission.len() * 4 + detail.entering.len() + sun
 		});
 		(self.values.len() + self.sun.as_ref().map_or(0, Vec::len) + detail) as u64
 	}
@@ -2011,8 +2015,9 @@ fn place(fillers: impl Iterator<Item = (Vec3A, Vec3A)> + Clone, light_box: Optio
 		let corners = fillers.clone().map(|(center, extent)| (Vec3::from(center - extent), Vec3::from(center + extent)));
 		let (lo, hi) = corners.filter(|(lo, hi)| lo.cmplt(high).all() && hi.cmpgt(low).all()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
 		// open voxels around ([`AROUND`]), two below and one above (the light entering it is the open sky's)
-		let min = ((lo - Vec3::new(AROUND, 8.0, AROUND)) / VOXEL).floor() * VOXEL;
-		let max = ((hi + Vec3::new(AROUND, 4.0, AROUND)) / VOXEL).ceil() * VOXEL;
+		let beside = (hi.y - lo.y).clamp(AROUND[0], AROUND[1]);
+		let min = ((lo - Vec3::new(beside, 8.0, beside)) / VOXEL).floor() * VOXEL;
+		let max = ((hi + Vec3::new(beside, 4.0, beside)) / VOXEL).ceil() * VOXEL;
 		Some((min.max(low), max.min(high)))
 	};
 	if let Some(light_box) = light_box {
@@ -2571,7 +2576,7 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 		let detail = Detail { keys, ranges, filled, transmission, entering: detail.entering, sun_from, sun: detail.sun };
 		return GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: kept_sun, change: Change::NONE, fillers: fillers.len(), detail: Some(detail) };
 	}
-	let mut entering = keep.then(|| vec![0.0f32; nx * ny * nz]);
+	let mut entering = keep.then(|| vec![0u8; nx * ny * nz]);
 	let values = propagate(&transmission, dims, &chunk_floors(min, dims, sky_layers), entering.as_deref_mut());
 	let (sun_values, sun_detail, filled) = match sun {
 		Some(sun) if combined_sun => {
@@ -3075,13 +3080,14 @@ impl SkyRows {
 }
 
 /// The sorted voxels in `through` changed transmission. Follow the light down only as far
-/// as its floating point value changes. Equal rounded bytes alone cannot stop propagation.
-fn update_sky(through: &[u32], entering: &mut [f32], transmission: &[f32], values: &mut [u8], dims: [usize; 3], floors: &ChunkFloors, change: &mut impl RecordChange) -> usize {
+/// as it changes. An equal stored visibility alone cannot stop it: several steps of light share one.
+fn update_sky(through: &[u32], entering: &mut [u8], transmission: &[f32], values: &mut [u8], dims: [usize; 3], floors: &ChunkFloors, change: &mut impl RecordChange) -> usize {
 	if through.is_empty() {
 		return 0;
 	}
 	let [nx, ny, nz] = dims;
 	let plane = nx * nz;
+	let stored = visibilities();
 	let mut above_rows = SkyRows::new(nx, nz);
 	let mut next = SkyRows::new(nx, nz);
 	let mut pending = through.iter().rev().map(|&v| v as usize).skip_while(|&v| v >= floors.sky_layers * plane).peekable();
@@ -3116,15 +3122,15 @@ fn update_sky(through: &[u32], entering: &mut [f32], transmission: &[f32], value
 						break;
 					}
 					visited += 1;
-					let light = if on_floor { floor_entering_at(above, layer, x, z, nx, nz, floors) } else { entering_at(above, layer, x, z, nx, nz, floors) };
+					let light = entering_from(above, layer, x, z, [nx, nz], floors, on_floor);
 					let old = &mut here[x + nx * z];
-					if old.to_bits() == light.to_bits() {
+					if *old == light {
 						continue;
 					}
 					*old = light;
 					next.mark(x, z);
 					spread = true;
-					let value = visibility(light);
+					let value = stored[usize::from(light)];
 					let at = &mut values[x + nx * (y + ny * z)];
 					if *at != value {
 						*at = value;
@@ -3138,8 +3144,9 @@ fn update_sky(through: &[u32], entering: &mut [f32], transmission: &[f32], value
 	visited
 }
 
-fn update_sky_rectangle(through: &[u32], entering: &mut [f32], transmission: &[f32], values: &mut [u8], dims: [usize; 3], floors: &ChunkFloors, change: &mut impl RecordChange) {
+fn update_sky_rectangle(through: &[u32], entering: &mut [u8], transmission: &[f32], values: &mut [u8], dims: [usize; 3], floors: &ChunkFloors, change: &mut impl RecordChange) {
 	let [nx, ny, nz] = dims;
+	let stored = visibilities();
 	let mut columns = vec![None; ny];
 	for &voxel in through {
 		let (x, rest) = (voxel as usize % nx, voxel as usize / nx);
@@ -3159,9 +3166,9 @@ fn update_sky_rectangle(through: &[u32], entering: &mut [f32], transmission: &[f
 		let on_floor = floors.layers[y + 1];
 		for z in region.z0..region.z1 {
 			for x in region.x0..region.x1 {
-				let light = if on_floor { floor_entering_at(above, layer, x, z, nx, nz, floors) } else { entering_at(above, layer, x, z, nx, nz, floors) };
+				let light = entering_from(above, layer, x, z, [nx, nz], floors, on_floor);
 				here[x + nx * z] = light;
-				let value = visibility(light);
+				let value = stored[usize::from(light)];
 				let at = &mut values[x + nx * (y + ny * z)];
 				if *at != value {
 					*at = value;
@@ -3355,7 +3362,7 @@ const CHUNK_WIDTH: f32 = 128.0;
 /// a 4-stud-thick wall alike; nothing at y = 32; a 40-stud roof on the floor leaves the floor under it as its twin's; and
 /// the scene board's `edges` walls, 120 x 70 studs across y = 0 but 30 studs from z = 0, show no band.
 /// On every other layer a neighbour across one side gives its own light, and the one across two at once, over a corner where
-/// four chunks meet, the mean of the two beside it ([`ChunkFloors::over_corner`]): one open voxel at such a corner lights seven of
+/// four chunks meet, the mean of the two beside it ([`entering_at`]): one open voxel at such a corner lights seven of
 /// the eight round it a layer down, and not the one over the corner (the_sky_goes_round_a_chunk_corner_as_recorded).
 /// `R_OBJECT_NO_GRID_CHUNKS` leaves every layer as the others.
 #[derive(Clone, PartialEq, Debug)]
@@ -3374,18 +3381,6 @@ impl ChunkFloors {
 	/// None, for every layer
 	fn none(ny: usize) -> ChunkFloors {
 		ChunkFloors { layers: vec![false; ny], x: Vec::new(), z: Vec::new(), sky_layers: ny }
-	}
-
-	/// The column (x, z) touches diagonally over a corner where four chunks meet; None where it touches none.
-	fn over_corner(&self, x: usize, z: usize) -> Option<(usize, usize)> {
-		let across = |chunks: &[i64], at: usize| {
-			let other = |beside: Option<usize>| beside.filter(|&beside| chunks.get(beside).is_some_and(|&chunk| chunk != chunks[at]));
-			other(at.checked_sub(1)).or_else(|| other(Some(at + 1)))
-		};
-		if self.x.is_empty() {
-			return None;
-		}
-		Some((across(&self.x, x)?, across(&self.z, z)?))
 	}
 }
 
@@ -3412,34 +3407,6 @@ fn grid_chunks_enabled() -> bool {
 	*ENABLED.get_or_init(|| std::env::var_os("R_OBJECT_NO_GRID_CHUNKS").is_none())
 }
 
-/// The light entering voxel column (x, z) of the layer just under a chunk floor from the layer over it (`above`: its
-/// entering light; `layer`: its transmission), as [`entering_at`] sums it but for a neighbour across a chunk side, read at
-/// the column's own X or Z ([`ChunkFloors`]); outside the grid 1.
-fn floor_entering_at(above: &[f32], layer: &[f32], x: usize, z: usize, nx: usize, nz: usize, floors: &ChunkFloors) -> f32 {
-	let mut sum = 0.0f32;
-	for dz in -1isize..=1 {
-		for dx in -1isize..=1 {
-			if dx == 0 && dz == 0 {
-				continue;
-			}
-			let (mut xx, mut zz) = (x as isize + dx, z as isize + dz);
-			if xx < 0 || xx >= nx as isize || zz < 0 || zz >= nz as isize {
-				sum += 1.0;
-				continue;
-			}
-			if floors.x[xx as usize] != floors.x[x] {
-				xx = x as isize;
-			}
-			if floors.z[zz as usize] != floors.z[z] {
-				zz = z as isize;
-			}
-			let at = xx as usize + nx * zz as usize;
-			sum += pass(above[at], layer[at]);
-		}
-	}
-	sum / 8.0
-}
-
 /// What leaves a voxel of the sky's light `entering` it: what the parts in it cover (1 less its transmission, `through`) comes
 /// off as a fixed amount of the open sky's light, whatever enters. So two roofs that let half of the light by each, one under
 /// the other, let none by.
@@ -3451,168 +3418,131 @@ fn floor_entering_at(above: &[f32], layer: &[f32], x: usize, z: usize, nx: usize
 /// two layers, 0, 0.059, 0.460, 0.797 and 0.903. (Studio keeps the covers in bytes, rounded down: 127 and 127 of 255 leave the
 /// 0.016, two slats of 63 a voxel the 0.047.) The walls of rooms say the same ([`Filler::sheet_share`]).
 #[inline(always)]
-fn pass(entering: f32, through: f32) -> f32 {
-	(entering - (1.0 - through)).max(0.0)
+fn pass(entering: u8, through: f32) -> u8 {
+	// (a share that is a whole step but for the float's last bit keeps that step)
+	entering.saturating_sub(((1.0 - through) * 255.0 + 1e-3) as u8)
 }
 
-/// The light entering a voxel column whose eight neighbours give `sum`, `diagonal` of it over a corner where four chunks
-/// meet: that one gives the mean of the two beside it instead ([`ChunkFloors`]).
-#[inline]
-fn entering_round_corner(sum: f32, diagonal: f32, beside: [f32; 2]) -> f32 {
-	(sum - diagonal + (beside[0] + beside[1]) * 0.5) / 8.0
+/// The sky's light entering a voxel nothing covers.
+const OPEN: u8 = 255;
+
+/// The mean of two voxels' light, a half rounded up.
+#[inline(always)]
+fn mean_of_two(a: u8, b: u8) -> u8 {
+	((u16::from(a) + u16::from(b) + 1) >> 1) as u8
 }
 
-/// The light entering voxel column (x, z) of a layer from the one above it (its entering light and
-/// transmission), as [`propagate`] sums it: each row of three, then the three rows, less the
-/// centre, over 8, round a chunk corner by [`entering_round_corner`]; outside the grid 1 (the rows beyond it 3).
-fn entering_at(above: &[f32], layer: &[f32], x: usize, z: usize, nx: usize, nz: usize, floors: &ChunkFloors) -> f32 {
-	let passed = |x: isize, z: usize| if x < 0 || x >= nx as isize { 1.0 } else { pass(above[x as usize + nx * z], layer[x as usize + nx * z]) };
-	let row = |z: isize| {
-		if z < 0 || z >= nz as isize {
-			3.0
-		} else {
-			let x = x as isize;
-			passed(x - 1, z as usize) + passed(x, z as usize) + passed(x + 1, z as usize)
+/// The light entering a voxel from its eight neighbours one layer up, those of the column before along X first and within a
+/// column by Z: their mean as the client takes it, in whole steps of 1/255, neighbour with neighbour, pair with pair and
+/// four with four ([`mean_of_two`]).
+///
+/// So the light far down a high wall stops falling: a wall 300 studs high and 400 wide in the open (the scene board's
+/// shapes/block-huge, studio-automation sim-53d9d2c, Studio 0.752) reads 0.765 of the sky at 110 studs below the ground and 0.849 at
+/// 20 above it, by this mean 0.752 and 0.849, and by the exact one 0.66 and 0.81: 0.0099 rms off over the wall for 0.0644.
+/// Of the thirteen ways to pair three neighbours at the wall, two beside and three before it this one is the closest
+/// (0.0082; the others 0.012 to 0.017), and all are closer than the exact mean.
+#[inline(always)]
+fn mean_of_eight([a, b, c, d, e, f, g, h]: [u8; 8]) -> u8 {
+	let four = |a, b, c, d| mean_of_two(mean_of_two(a, b), mean_of_two(c, d));
+	mean_of_two(four(a, b, c, d), four(e, f, g, h))
+}
+
+/// The light entering the voxel at column (x, z) of a layer from the one above it, whose voxels pass on `passed` (by column,
+/// [`OPEN`] outside the grid): the [`mean_of_eight`] of its neighbours, but for those across a chunk's side ([`ChunkFloors`]).
+fn entering_at(passed: impl Fn(isize, isize) -> u8, x: usize, z: usize, floors: &ChunkFloors, under_floor: bool) -> u8 {
+	let across = |chunks: &[i64], at: usize, beside: isize| usize::try_from(beside).is_ok_and(|beside| chunks.get(beside).is_some_and(|&chunk| chunk != chunks[at]));
+	let own = (x as isize, z as isize);
+	mean_of_eight([(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)].map(|(along_x, along_z)| {
+		let beside = (own.0 + along_x, own.1 + along_z);
+		match (across(&floors.x, x, beside.0), across(&floors.z, z, beside.1)) {
+			(over_x, over_z) if under_floor => passed(if over_x { own.0 } else { beside.0 }, if over_z { own.1 } else { beside.1 }),
+			(true, true) => mean_of_two(passed(beside.0, own.1), passed(own.0, beside.1)),
+			_ => passed(beside.0, beside.1),
 		}
-	};
-	let line = z as isize;
-	let sum = row(line - 1) + row(line) + row(line + 1) - passed(x as isize, z);
-	match floors.over_corner(x, z) {
-		Some((over_x, over_z)) => entering_round_corner(sum, passed(over_x as isize, over_z), [passed(over_x as isize, z), passed(x as isize, over_z)]),
-		None => sum / 8.0,
-	}
+	}))
 }
 
-/// The visibility stored for the light entering a voxel: 1 - (1 - L)^4, of 255.
-#[inline]
-fn visibility(entering: f32) -> u8 {
-	let visibility = 1.0 - (1.0 - entering.clamp(0.0, 1.0)).powi(4);
-	(visibility * 255.0).round() as u8
+/// [`entering_at`] from the entering light of the layer above (`above`) and its transmission (`layer`).
+fn entering_from(above: &[u8], layer: &[f32], x: usize, z: usize, [nx, nz]: [usize; 2], floors: &ChunkFloors, under_floor: bool) -> u8 {
+	let passed = |x: isize, z: isize| match (usize::try_from(x), usize::try_from(z)) {
+		(Ok(x), Ok(z)) if x < nx && z < nz => pass(above[x + nx * z], layer[x + nx * z]),
+		_ => OPEN,
+	};
+	entering_at(passed, x, z, floors, under_floor)
+}
+
+/// The visibility stored for each step of the light entering a voxel: 1 - (1 - L)^4, of 255.
+fn visibilities() -> &'static [u8; 256] {
+	static STORED: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+	STORED.get_or_init(|| std::array::from_fn(|light| ((1.0 - (1.0 - light as f32 / 255.0).powi(4)) * 255.0).round() as u8))
 }
 
 /// Visibility per voxel (0..255, X fastest, then Y, then Z) from transmissions (X fastest, then Z,
-/// then Y): the light entering each voxel from above, layer by layer from the top, is the 3 x 3 sum
-/// over the layer above (the light that leaves each voxel, [`pass`], 1 outside: a border of open voxels) less its
-/// centre, over 8, round a chunk corner by [`entering_round_corner`]; under a chunk floor its neighbours across a chunk
-/// side read at its own column (`floors`, [`ChunkFloors`]). `kept` (X fastest, then Z, then Y) takes each layer's entering light.
-fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut kept: Option<&mut [f32]>) -> Vec<u8> {
+/// then Y): the light entering each voxel from above, layer by layer from the top, is the [`mean_of_eight`] of what its
+/// neighbours in the layer above let through ([`pass`], [`OPEN`] outside), across a chunk's side as [`entering_at`] says.
+/// `kept` (X fastest, then Z, then Y) takes each layer's entering light.
+fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut kept: Option<&mut [u8]>) -> Vec<u8> {
 	let [nx, ny, nz] = dims;
 	let size = nx * nz;
 	let mut values = vec![255u8; nx * ny * nz];
 	if size == 0 || ny == 0 {
 		return values;
 	}
-	let mut entering = vec![1.0f32; size];
-	let mut passed = vec![1.0f32; size];
-	let mut rows = vec![3.0f32; nx * (nz + 2)];
-	// while every voxel above let all the light through, each layer's entering light is exactly 1 (8 / 8): stored 255
+	let stored = visibilities();
+	let mut entering = vec![OPEN; size];
+	// what the layer above lets through, in a border of open voxels
+	let wide = nx + 2;
+	let mut passed = vec![OPEN; wide * (nz + 2)];
+	// while every voxel above let all the light through, each layer's entering light is whole: stored 255
 	let mut open = true;
 	let parallel = size >= 16_384;
-	// the columns round the chunks' corners, each with the one over its corner
+	// the columns at the chunks' sides
 	let sides = |chunks: &[i64]| -> Vec<usize> { (0..chunks.len()).filter(|&at| (at > 0 && chunks[at - 1] != chunks[at]) || chunks.get(at + 1).is_some_and(|&chunk| chunk != chunks[at])).collect() };
 	let (sides_x, sides_z) = (sides(&floors.x), sides(&floors.z));
-	let corners: Vec<([usize; 2], (usize, usize))> = sides_z.iter().flat_map(|&z| sides_x.iter().filter_map(move |&x| Some(([x, z], floors.over_corner(x, z)?)))).collect();
 	for y in (0..ny).rev() {
 		let layer: &[f32] = if y + 1 == ny { &[] } else { &transmission[size * (y + 1)..size * (y + 2)] };
 		if open && (y + 1 >= floors.sky_layers || if parallel { layer.par_iter().all(|&through| through == 1.0) } else { layer.iter().all(|&through| through == 1.0) }) {
 			if let Some(kept) = kept.as_deref_mut() {
-				kept[size * y..size * (y + 1)].fill(1.0);
+				kept[size * y..size * (y + 1)].fill(OPEN);
 			}
 			continue;
 		}
 		open = false;
-		if floors.layers.get(y + 1).copied().unwrap_or(false) {
-			// under a chunk floor: its own sums, a voxel at a time
-			let under: Vec<f32> = (0..size).map(|at| floor_entering_at(&entering, layer, at % nx, at / nx, nx, nz, floors)).collect();
-			for (at, &light) in under.iter().enumerate() {
-				values[at % nx + nx * (y + ny * (at / nx))] = visibility(light);
+		let let_through = |(z, row): (usize, &mut [u8])| {
+			for ((passed, &entering), &through) in row[1..=nx].iter_mut().zip(&entering[nx * z..nx * (z + 1)]).zip(&layer[nx * z..nx * (z + 1)]) {
+				*passed = pass(entering, through);
 			}
-			if let Some(kept) = kept.as_deref_mut() {
-				kept[size * y..size * (y + 1)].copy_from_slice(&under);
-			}
-			entering = under;
-			continue;
-		}
-		// Pass 1: compute each voxel's passed light and its 3-wide horizontal row sum while hot in cache.
-		let compute_row = |z: usize, pass_row: &mut [f32], sum_row: &mut [f32]| {
-			let ent_row = &entering[z * nx..(z + 1) * nx];
-			let lay_row = &layer[z * nx..(z + 1) * nx];
-			let mut prev = 1.0f32;
-			let mut cur = pass(ent_row[0], lay_row[0]);
-			pass_row[0] = cur;
-			for x in 0..nx - 1 {
-				let next = pass(ent_row[x + 1], lay_row[x + 1]);
-				pass_row[x + 1] = next;
-				sum_row[x] = prev + cur + next;
-				prev = cur;
-				cur = next;
-			}
-			sum_row[nx - 1] = prev + cur + 1.0;
 		};
+		let rows = &mut passed[wide..wide * (nz + 1)];
 		if parallel {
-			passed.par_chunks_mut(nx).zip(rows[nx..nx * (nz + 1)].par_chunks_mut(nx)).enumerate().for_each(|(z, (pass_row, sum_row))| {
-				compute_row(z, pass_row, sum_row);
-			});
+			rows.par_chunks_mut(wide).enumerate().for_each(let_through);
 		} else {
-			for (z, (pass_row, sum_row)) in passed.chunks_mut(nx).zip(rows[nx..nx * (nz + 1)].chunks_mut(nx)).enumerate() {
-				compute_row(z, pass_row, sum_row);
-			}
+			rows.chunks_mut(wide).enumerate().for_each(let_through);
 		}
-		// Pass 2: combine three row sums into entering light, write stored visibility and optional kept layer.
-		let finish_row = |z: usize, ent_row: &mut [f32], val_slice: &mut [u8], kept_row: Option<&mut [f32]>| {
-			let r0 = &rows[nx * z..nx * (z + 1)];
-			let r1 = &rows[nx * (z + 1)..nx * (z + 2)];
-			let r2 = &rows[nx * (z + 2)..nx * (z + 3)];
-			let pass_row = &passed[nx * z..nx * (z + 1)];
-			let val_row = &mut val_slice[nx * y..nx * (y + 1)];
-			if let Some(kept_row) = kept_row {
-				for x in 0..nx {
-					let e = (r0[x] + r1[x] + r2[x] - pass_row[x]) / 8.0;
-					ent_row[x] = e;
-					kept_row[x] = e;
-					val_row[x] = visibility(e);
-				}
-			} else {
-				for x in 0..nx {
-					let e = (r0[x] + r1[x] + r2[x] - pass_row[x]) / 8.0;
-					ent_row[x] = e;
-					val_row[x] = visibility(e);
-				}
+		let under_floor = floors.layers.get(y + 1).copied().unwrap_or(false);
+		let enter = |(z, (light, values)): (usize, (&mut [u8], &mut [u8]))| {
+			let [a, b, c, d, e, f, g, h] = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1), (2, 2)].map(|(along_x, along_z)| &passed[wide * (z + along_z) + along_x..][..nx]);
+			for (x, light) in light.iter_mut().enumerate() {
+				*light = mean_of_eight([a[x], b[x], c[x], d[x], e[x], f[x], g[x], h[x]]);
+			}
+			let by_rule = |x: usize| entering_at(|x, z| passed[(x + 1) as usize + wide * (z + 1) as usize], x, z, floors, under_floor);
+			let side = sides_z.binary_search(&z).is_ok();
+			if under_floor && side {
+				light.iter_mut().enumerate().for_each(|(x, light)| *light = by_rule(x));
+			} else if under_floor || side {
+				sides_x.iter().for_each(|&x| light[x] = by_rule(x));
+			}
+			for (value, &light) in values[nx * y..nx * (y + 1)].iter_mut().zip(&*light) {
+				*value = stored[usize::from(light)];
 			}
 		};
 		if parallel {
-			if let Some(kept) = kept.as_deref_mut() {
-				entering
-					.par_chunks_mut(nx)
-					.zip(values.par_chunks_mut(nx * ny))
-					.zip(kept[size * y..size * (y + 1)].par_chunks_mut(nx))
-					.enumerate()
-					.for_each(|(z, ((ent_row, val_slice), kept_row))| {
-						finish_row(z, ent_row, val_slice, Some(kept_row));
-					});
-			} else {
-				entering.par_chunks_mut(nx).zip(values.par_chunks_mut(nx * ny)).enumerate().for_each(|(z, (ent_row, val_slice))| {
-					finish_row(z, ent_row, val_slice, None);
-				});
-			}
-		} else if let Some(kept) = kept.as_deref_mut() {
-			for (z, ((ent_row, val_slice), kept_row)) in entering.chunks_mut(nx).zip(values.chunks_mut(nx * ny)).zip(kept[size * y..size * (y + 1)].chunks_mut(nx)).enumerate() {
-				finish_row(z, ent_row, val_slice, Some(kept_row));
-			}
+			entering.par_chunks_mut(nx).zip(values.par_chunks_mut(nx * ny)).enumerate().for_each(enter);
 		} else {
-			for (z, (ent_row, val_slice)) in entering.chunks_mut(nx).zip(values.chunks_mut(nx * ny)).enumerate() {
-				finish_row(z, ent_row, val_slice, None);
-			}
+			entering.chunks_mut(nx).zip(values.chunks_mut(nx * ny)).enumerate().for_each(enter);
 		}
-		for &([x, z], (over_x, over_z)) in &corners {
-			let at = x + nx * z;
-			let sum = rows[at] + rows[at + nx] + rows[at + 2 * nx] - passed[at];
-			let light = entering_round_corner(sum, passed[over_x + nx * over_z], [passed[over_x + nx * z], passed[x + nx * over_z]]);
-			entering[at] = light;
-			values[x + nx * (y + ny * z)] = visibility(light);
-			if let Some(kept) = kept.as_deref_mut() {
-				kept[size * y + at] = light;
-			}
+		if let Some(kept) = kept.as_deref_mut() {
+			kept[size * y..size * (y + 1)].copy_from_slice(&entering);
 		}
 	}
 	values
@@ -4367,9 +4297,23 @@ pub(super) mod tests {
 	}
 
 	/// Two rooms side by side in Roblox Studio (studio-automation, 2026-12-20; OutdoorAmbient alone), open at the front, their walls
-	/// 0.5 and 1 stud thick flush under roofs a stud thick: how open the middle of each back wall is 1, 2.5, 4 and 5.5 studs up. A
-	/// sheet takes a fixed amount of the light in every layer it stands in: as a share of what enters, whole only 2 studs under its
-	/// top, the walls were 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 / 0.58 open.
+	/// 0.5 and 1 stud thick flush under roofs a stud thick: how open the back wall is, 2 studs from the room's outer side wall, and
+	/// the middle of the floor. A sheet takes a fixed amount of the light in every layer it stands in: as a share of what enters,
+	/// whole only 2 studs under its top, the middles of the back walls were 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 / 0.58
+	/// open 1, 2.5, 4 and 5.5 studs up, for 0.57 / 0.62 / 0.63 / 0.65 and 0.50 / 0.54 / 0.55 / 0.56.
+	///
+	/// The pictures hold more than the grid's light: that Studio (0.751.0.7511587) draws the ambient occlusion though the scene
+	/// sets AmbientOcclusionIntensity to 0 and it reads back 0. The thin-walled room without its roof, from the same camera, is 0.925
+	/// open where the back wall's middle is a stud up and 0.97 above, along the nearer wall's outline; over 66 places r-object is
+	/// 0.009 rms off that picture with its own occlusion and 0.051 without. So sixteen of the places read here are ones the roofless
+	/// room shows as open as its grid. Over a lattice of 146 such places in sight in the two rooms the light in whole steps
+	/// ([`mean_of_eight`]) is 0.005 rms off and 0.011 at most, exact fractions 0.007 and 0.014.
+	///
+	/// The other eight, the middles of the back walls, get the least light and are darkened in the pictures: 0.545 / 0.612 / 0.624 /
+	/// 0.635 and 0.483 / 0.535 / 0.544 / 0.552 there. Here that darkening is taken off: what the roofless room's picture shows at
+	/// the same place over its grid's light, 0.945 / 0.973 / 0.972 / 0.972. The right wall's is not recorded, only the left room
+	/// stood without its roof: it takes the left wall's, mirrored. Whole steps are 0.001 off on the left and 0.009 at most on the
+	/// right, exact fractions 0.012 and 0.015.
 	#[test]
 	fn the_walls_of_a_room_let_in_as_little_of_the_sky_as_studios() {
 		let about = |centre: [f32; 3], size: [f32; 3]| {
@@ -4391,7 +4335,7 @@ pub(super) mod tests {
 			..Default::default()
 		};
 		let grid = build(&scene).unwrap();
-		// (as a wall reads it: 6 studs out, between the voxels' middles)
+		// (as a surface reads it: 6 studs out, between the voxels' middles)
 		let read = |point: Vec3| -> f32 {
 			let from = (point - grid.origin) / VOXEL - Vec3::splat(0.5);
 			let (low, part) = (from.floor(), from - from.floor());
@@ -4403,10 +4347,15 @@ pub(super) mod tests {
 				})
 				.sum()
 		};
-		for (x, studio) in [(-12.0, [0.545, 0.612, 0.624, 0.635]), (12.0, [0.483, 0.535, 0.544, 0.552])] {
-			for (height, studio) in [1.0, 2.5, 4.0, 5.5].into_iter().zip(studio) {
-				let ours = read(Vec3::new(x, height, -6.0));
-				assert!((ours - studio).abs() < 0.025, "the back wall at x {x}, {height} studs up: {ours} open, {studio} in Studio");
+		for (side, wall, floor) in [(-1.0, [0.674, 0.703, 0.716, 0.729], [0.868, 0.662, 0.810, 0.957]), (1.0, [0.610, 0.633, 0.647, 0.660], [0.816, 0.571, 0.755, 0.941])] {
+			let wall = [1.5, 2.5, 4.0, 5.5].into_iter().zip(wall).map(|(height, studio)| (Vec3::new(15.0 * side, height, -6.0), studio));
+			let floor = [-9.0, -4.0, 0.0, 2.0].into_iter().zip(floor).map(|(z, studio)| (Vec3::new(12.0 * side, 6.0, z), studio));
+			// (the middle of the back wall, the occlusion's darkening taken off)
+			let middle = if side < 0.0 { [0.577, 0.629, 0.642, 0.653] } else { [0.511, 0.550, 0.560, 0.567] };
+			let middle = [1.0, 2.5, 4.0, 5.5].into_iter().zip(middle).map(|(height, studio)| (Vec3::new(12.0 * side, height, -6.0), studio));
+			for (point, studio) in wall.chain(floor).chain(middle) {
+				let ours = read(point);
+				assert!((ours - studio).abs() < 0.01, "6 studs out from the surface, at {point}: {ours} open, {studio} in Studio");
 			}
 		}
 	}
@@ -4640,6 +4589,41 @@ pub(super) mod tests {
 		assert!(behind(1.0) < behind(5.0) && behind(5.0) < behind(7.0));
 	}
 
+	/// The light entering a layer, a voxel at a time, from the entering light and the transmission of the one above it.
+	fn plain_layer(entering: &[u8], layer: &[f32], [nx, _, nz]: [usize; 3]) -> Vec<u8> {
+		let at = |x: isize, z: isize| if x < 0 || z < 0 || x >= nx as isize || z >= nz as isize { OPEN } else { pass(entering[x as usize + nx * z as usize], layer[x as usize + nx * z as usize]) };
+		let entering = |x: isize, z: isize| mean_of_eight([at(x - 1, z - 1), at(x - 1, z), at(x - 1, z + 1), at(x, z - 1), at(x, z + 1), at(x + 1, z - 1), at(x + 1, z), at(x + 1, z + 1)]);
+		(0..nx * nz).map(|voxel| entering((voxel % nx) as isize, (voxel / nx) as isize)).collect()
+	}
+
+	/// Two neighbours of three, two and three a step apart: each half is rounded up, never the whole.
+	#[test]
+	fn the_mean_of_eight_rounds_every_half_up() {
+		assert_eq!(mean_of_eight([OPEN; 8]), OPEN);
+		assert_eq!(mean_of_eight([0; 8]), 0);
+		assert_eq!(mean_of_eight([1, 0, 0, 0, 0, 0, 0, 0]), 1);
+		assert_eq!(mean_of_eight([OPEN, 0, 0, 0, 0, 0, 0, 0]), 32);
+		// (11, 13, 15 and 17 of the pairs, 12 and 16 of the fours)
+		assert_eq!(mean_of_eight([10, 11, 12, 13, 14, 15, 16, 17]), 14);
+	}
+
+	/// A wall 300 studs high in the open, its face away from the chunks' sides: the light 6 studs before it as recorded on the
+	/// scene board (shapes/block-huge: [`mean_of_eight`]), read between voxels as the shader does.
+	#[test]
+	fn a_high_wall_stays_as_light_as_recorded() {
+		let dims = [24, 64, 24];
+		let [nx, ny, nz] = dims;
+		let transmission: Vec<f32> = (0..nx * ny * nz).map(|voxel| if voxel / nx % nz < 4 { 0.0 } else { 1.0 }).collect();
+		let values = propagate(&transmission, dims, &ChunkFloors::none(ny), None);
+		for (height, recorded) in [(110.0, 0.996), (80.0, 0.942), (50.0, 0.889), (20.0, 0.849), (-20.0, 0.818), (-50.0, 0.796), (-80.0, 0.781), (-110.0, 0.768)] {
+			// (the top voxel is that under y = 128, the second voxel out has its middle 6 studs before the wall)
+			let above = (height + 128.0) / VOXEL - 0.5;
+			let light = |layer: usize| f32::from(values[nx / 2 + nx * (layer + ny * 5)]) / 255.0;
+			let read = light(above as usize) + (light(above as usize + 1) - light(above as usize)) * above.fract();
+			assert!((read - recorded).abs() < 0.018, "{read} at {height}, recorded {recorded}");
+		}
+	}
+
 	#[test]
 	fn propagation_matches_the_plain_loop() {
 		let dims = [7, 5, 6];
@@ -4654,30 +4638,13 @@ pub(super) mod tests {
 			})
 			.collect();
 		let mut expected = vec![255u8; nx * ny * nz];
-		let mut entering = vec![1.0f32; nx * nz];
+		let mut entering = vec![OPEN; nx * nz];
 		for y in (0..ny).rev() {
 			if y + 1 < ny {
-				let passed: Vec<f32> = (0..nx * nz).map(|i| pass(entering[i], transmission[i + nx * nz * (y + 1)])).collect();
-				for z in 0..nz {
-					for x in 0..nx {
-						let mut sum = 0.0;
-						for dz in -1i32..=1 {
-							for dx in -1i32..=1 {
-								if dx == 0 && dz == 0 {
-									continue;
-								}
-								let (sx, sz) = (x as i32 + dx, z as i32 + dz);
-								sum += if sx < 0 || sz < 0 || sx >= nx as i32 || sz >= nz as i32 { 1.0 } else { passed[sx as usize + nx * sz as usize] };
-							}
-						}
-						entering[x + nx * z] = sum / 8.0;
-					}
-				}
+				entering = plain_layer(&entering, &transmission[nx * nz * (y + 1)..nx * nz * (y + 2)], dims);
 			}
-			for z in 0..nz {
-				for x in 0..nx {
-					expected[x + nx * (y + ny * z)] = ((1.0 - (1.0 - entering[x + nx * z].clamp(0.0, 1.0)).powi(4)) * 255.0).round() as u8;
-				}
+			for (voxel, &light) in entering.iter().enumerate() {
+				expected[voxel % nx + nx * (y + ny * (voxel / nx))] = ((1.0 - (1.0 - f32::from(light) / 255.0).powi(4)) * 255.0).round() as u8;
 			}
 		}
 		assert_eq!(propagate(&transmission, dims, &ChunkFloors::none(dims[1]), None), expected);
@@ -4692,7 +4659,7 @@ pub(super) mod tests {
 		let floors = chunk_floors(Vec3::ZERO, dims, dims[1]);
 		let mut transmission = vec![1.0; plane * ny];
 		transmission[plane * 18..plane * 19].fill(0.0);
-		let mut entering = vec![0.0; plane * ny];
+		let mut entering = vec![0; plane * ny];
 		let mut values = propagate(&transmission, dims, &floors, Some(&mut entering));
 		let changed = [(64, 21, 0), (0, 23, 0), (63, 23, 7), (127, 23, 33), (192, 23, 48)];
 		let through = changed.map(|(x, y, z)| (x + nx * z + plane * y) as u32);
@@ -4708,7 +4675,7 @@ pub(super) mod tests {
 			let visited = update_sky(&through, &mut entering, &transmission, &mut values, dims, &floors, &mut change);
 			assert_eq!(change, previous);
 			assert_eq!(values, bytes);
-			assert!(same_bits(&entering, &reference));
+			assert_eq!(entering, reference);
 			assert!(visited < plane, "{visited} cells visited for five isolated changes");
 		}
 	}
@@ -4998,7 +4965,7 @@ pub(super) mod tests {
 			let whole = build_from(&scene, None, true, sun).unwrap();
 			let (kept_detail, whole_detail) = (state.detail.as_ref().unwrap(), whole.detail.as_ref().unwrap());
 			assert!(kept_detail.transmission.iter().map(|value| value.to_bits()).eq(whole_detail.transmission.iter().map(|value| value.to_bits())), "step {step}: the kept transmissions differ");
-			assert!(kept_detail.entering.iter().map(|value| value.to_bits()).eq(whole_detail.entering.iter().map(|value| value.to_bits())), "step {step}: the kept entering light differs");
+			assert!(kept_detail.entering == whole_detail.entering, "step {step}: the kept entering light differs");
 			assert!(kept_detail.filled == whole_detail.filled, "step {step}: the kept voxel lists differ");
 			let (kept_sun, whole_sun) = (kept_detail.sun.as_ref().unwrap(), whole_detail.sun.as_ref().unwrap());
 			assert!(kept_sun.light.iter().map(|value| value.to_bits()).eq(whole_sun.light.iter().map(|value| value.to_bits())), "step {step}: the kept sun light differs");
@@ -5351,32 +5318,23 @@ pub(super) mod tests {
 			for closed in [None, Some(ny - 1), Some(ny / 2), Some(0)] {
 				let transmission: Vec<f32> = (0..nx * ny * nz).map(|voxel| if Some(voxel / (nx * nz)) <= closed && closed.is_some() { random() } else { 1.0 }).collect();
 				let mut expected = vec![255u8; nx * ny * nz];
-				let mut expected_kept = vec![0.0f32; nx * ny * nz];
-				let mut entering = vec![1.0f32; nx * nz];
+				let mut expected_kept = vec![0u8; nx * ny * nz];
+				let mut entering = vec![OPEN; nx * nz];
 				for y in (0..ny).rev() {
 					if y + 1 < ny {
-						let passed: Vec<f32> = (0..nx * nz).map(|i| pass(entering[i], transmission[i + nx * nz * (y + 1)])).collect();
-						let rows: Vec<f32> = (0..nx * nz)
-							.map(|i| {
-								let (x, z) = ((i % nx) as i32, (i / nx) as i32);
-								let at = |sx: i32, sz: i32| if sx < 0 || sz < 0 || sx >= nx as i32 || sz >= nz as i32 { 1.0 } else { passed[sx as usize + nx * sz as usize] };
-								let row = |sz: i32| if sz < 0 || sz >= nz as i32 { 3.0 } else { at(x - 1, sz) + at(x, sz) + at(x + 1, sz) };
-								(row(z - 1) + row(z) + row(z + 1) - at(x, z)) / 8.0
-							})
-							.collect();
-						entering = rows;
+						entering = plain_layer(&entering, &transmission[nx * nz * (y + 1)..nx * nz * (y + 2)], dims);
 					}
 					for z in 0..nz {
 						for x in 0..nx {
-							expected[x + nx * (y + ny * z)] = visibility(entering[x + nx * z]);
+							expected[x + nx * (y + ny * z)] = visibilities()[usize::from(entering[x + nx * z])];
 						}
 					}
 					expected_kept[nx * nz * y..nx * nz * (y + 1)].copy_from_slice(&entering);
 				}
-				let mut kept = vec![0.0f32; nx * ny * nz];
+				let mut kept = vec![0u8; nx * ny * nz];
 				assert_eq!(propagate(&transmission, dims, &ChunkFloors::none(dims[1]), Some(&mut kept)), expected, "{dims:?} closed from layer {closed:?}");
 				assert_eq!(propagate(&transmission, dims, &ChunkFloors::none(dims[1]), None), expected, "{dims:?} unkept closed from layer {closed:?}");
-				assert!(kept.iter().map(|light| light.to_bits()).eq(expected_kept.iter().map(|light| light.to_bits())), "{dims:?} closed from layer {closed:?}: the kept light differs");
+				assert!(kept == expected_kept, "{dims:?} closed from layer {closed:?}: the kept light differs");
 			}
 		}
 	}
