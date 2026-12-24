@@ -50,6 +50,20 @@
 		assert_eq!(at(48.0, 640, 360).levels, at(24.0, 1280, 720).levels);
 	}
 
+	/// A BloomEffect of Size 0 glows as one of Size 7: the levels a bar's recorded glow needs at Size 0 in three pictures, and at Size 4 in
+	/// a fourth.
+	/// Source: studio-automation, a white bar 48 pixels wide under a BloomEffect of Threshold 1 at display scale 1
+	#[test]
+	fn a_bloom_has_a_least_size() {
+		let count = |size: f32, width: f32, height: f32| bloom_levels(size, (width * height).sqrt(), 1.0).iter().sum::<f32>();
+		for (size, width, height, recorded) in [(0.0, 966.0, 606.0, 1.09), (0.0, 1288.0, 808.0, 1.50), (4.0, 1608.0, 1238.0, 1.97), (0.0, 1924.0, 1124.0, 2.03)] {
+			let kept = count(size, width, height);
+			assert!((kept - recorded).abs() < 0.015, "Size {size} in {width} x {height}: {kept} levels, {recorded} recorded");
+			assert_eq!(kept, count(7.0, width, height));
+			assert!(count(8.0, width, height) > kept + 0.1, "Size 8 glows more");
+		}
+	}
+
 	/// How many levels a bloom keeps, as read off a bar's recorded glow in a 644 x 404 picture (the recordings [`bloom_levels`]
 	/// names): one more for twice the Size, from one to five.
 	#[test]

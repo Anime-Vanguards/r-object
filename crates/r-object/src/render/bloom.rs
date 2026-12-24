@@ -32,6 +32,10 @@ const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
 /// and 0.402 at 2522. Both count the fog's faint light on the wall behind (0.002 at the bars' 143 studs); without it the dots ask for 2515.
 /// It shows where a level has only just begun, as at Size 40 in a 644 x 404 picture (3.02 levels).
 const BLOOM_SIZE_SCALE: f32 = 2520.0;
+/// The least BloomEffect.Size: a smaller one draws what this one does. Size 0 needs 1.09 levels in a 966 x 606 picture, 1.50 in 1288 x 808
+/// and 2.03 in 1924 x 1124, and Size 4 needs 1.97 in 1608 x 1238, which are Sizes 7.00, 6.97, 6.98 and 6.98; Sizes 0, 2, 4 and 6 draw
+/// the same picture.
+const BLOOM_LEAST_SIZE: f32 = 7.0;
 /// The most levels a bloom keeps: Sizes 200, 400 and 1000 draw the same five in a 644 x 404 picture, 100 and 300 in one of 1288 x 808.
 #[doc(hidden)]
 pub const MAX_LEVELS: usize = 5;
@@ -115,10 +119,10 @@ impl Bloom {
 /// the fraction left. A level's texels are twice the one before's, so one more level doubles how far the glow reaches. Read
 /// off a white bar's glow at 24 Sizes in a 644 x 404 picture (1.29 levels at Size 12, 1.70 at 16, 2.29 at 24, 2.70 at 32, 3.02
 /// at 40, 3.51 at 56, 4.02 at 80: each within 0.01 of this) and at Size 24 in pictures of 322 x 202 to 1924 x 1124. Sizes 0 to 8
-/// draw the same picture there, one level, whose glow ends within two pixels.
+/// draw the same picture there, one level, whose glow ends within two pixels; in larger pictures the least Size ([`BLOOM_LEAST_SIZE`]) keeps more.
 #[doc(hidden)]
 pub fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; MAX_LEVELS] {
-	let count = (size.max(0.0) * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE)).log2().max(1.0);
+	let count = (size.max(BLOOM_LEAST_SIZE) * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE)).log2().max(1.0);
 	std::array::from_fn(|index| (count - index as f32).clamp(0.0, 1.0) * amplitude)
 }
 
