@@ -20,12 +20,18 @@
 		let state = FixtureState::new(name);
 		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.path().join("no-studio")), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
-		let png = state.path().join("image.png");
-		crate::output::write_png(&png, 16, 16, rgba, true).unwrap();
-		let bytes = std::fs::read(&png).unwrap();
-		std::fs::write(cached_file(state.path(), uri, "bin"), &bytes).unwrap();
-		std::fs::write(cached_file(state.path(), uri, "json"), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
+		seed(state.path(), uri, rgba);
 		(state, renderer)
+	}
+
+	/// Puts a square PNG of `rgba` into the asset cache under `state` as `uri`.
+	fn seed(state: &std::path::Path, uri: &str, rgba: &[u8]) {
+		let png = state.join("image.png");
+		let side = (rgba.len() / 4).isqrt() as u32;
+		crate::output::write_png(&png, side, side, rgba, true).unwrap();
+		let bytes = std::fs::read(&png).unwrap();
+		std::fs::write(cached_file(state, uri, "bin"), &bytes).unwrap();
+		std::fs::write(cached_file(state, uri, "json"), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
 	}
 
 	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
@@ -110,6 +116,49 @@
 		}
 		let mask = renderer.texture_image(&raw_key(&mask_key(uri)), TextureUse::Color).expect("the mask").into_image();
 		assert!(!mask.format.is_block_compressed(), "mask: {:?}", mask.format);
+		drop(renderer);
+	}
+
+	/// A material's roughness map takes in the relief its normal map's levels lose: over a normal map of two facings turn about by
+	/// columns, 0.6 either way from straight up, a roughness of 0.5 stays at the first level and reads
+	/// (0.5^4 + 2 (1 - 0.8))^(1/4) = 0.825 at every smaller one, the mean normal being 0.8 long. A flat normal map leaves it at 0.5.
+	/// A 4 x 4 roughness map beside the 16 x 16 normal map reads the same at every size: its own first level stands for lost relief.
+	/// The normal map itself keeps the plain average of its normals: a single slope among level texels goes to the one texel over it,
+	/// where a material's colour map spreads it (1-3-3-1, [`material_key`]).
+	#[test]
+	fn lost_relief_widens_a_materials_roughness_and_leaves_its_normal_map_alone() {
+		let [relief, flat, single, rough, small] = ["rbxassetid://7474741", "rbxassetid://7474742", "rbxassetid://7474743", "rbxassetid://7474744", "rbxassetid://7474745"];
+		let texels = |texel: &dyn Fn(usize) -> [u8; 4]| (0..16 * 16).flat_map(texel).collect::<Vec<u8>>();
+		let (state, renderer) = seeded("relief-levels", relief, &texels(&|index| [if index % 2 == 0 { 204 } else { 51 }, 128, 255, 255]));
+		seed(state.path(), flat, &texels(&|_| [128, 128, 255, 255]));
+		seed(state.path(), single, &texels(&|index| if index == 6 * 16 + 6 { [204, 128, 255, 255] } else { [128, 128, 255, 255] }));
+		seed(state.path(), rough, &texels(&|_| [128, 128, 128, 255]));
+		seed(state.path(), small, &[128, 128, 128, 255].repeat(4 * 4));
+		let read = |key: &str, usage| r_object_image::to_rgba8(&renderer.texture_image(key, usage).expect("the upload").into_image());
+		for (normal, rough, smaller) in [(relief, rough, 0.825), (flat, rough, 0.502), (relief, small, 0.825)] {
+			let key = rough_key(Some(normal), rough);
+			assert_eq!(rough_maps(&key), Some((normal, rough)));
+			assert_eq!(super::super::downloads::key_source(&key), rough);
+			let image = read(&key, TextureUse::Scalar);
+			assert_eq!((image.width, image.height, image.levels.len()), (16, 16, 5));
+			for (level, want) in [0.502, smaller, smaller, smaller, smaller].into_iter().enumerate() {
+				for texel in image.levels[level].chunks_exact(4) {
+					let value = texel[0] as f32 / 255.0;
+					assert!((value - want).abs() < 0.008, "{normal}, level {level}: {value} not {want}");
+				}
+			}
+		}
+		assert_eq!(rough_key(None, rough), rough);
+		assert_eq!(rough_key(Some("rbxasset://textures/x.png"), rough), rough);
+		// the normal map: the same levels under a material's colour key too, all of the slope in the one texel over it
+		for key in [raw_key(single), raw_key(&material_key(single))] {
+			let image = read(&key, TextureUse::Normal);
+			let x = |x: usize, y: usize| image.levels[1][(y * 8 + x) * 4] as f32 / 127.5 - 1.0;
+			assert!((x(3, 3) - 0.156).abs() < 0.01, "{key}: {}", x(3, 3));
+			for (column, row) in [(2, 3), (4, 3), (3, 2), (3, 4), (2, 2)] {
+				assert!(x(column, row).abs() < 0.01, "{key}: {} at {column}, {row}", x(column, row));
+			}
+		}
 		drop(renderer);
 	}
 

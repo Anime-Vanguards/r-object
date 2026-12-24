@@ -10169,16 +10169,22 @@ impl Renderer {
 	/// its whole colour until it has the answer. Its maps load through the texture cache the part's material binds them
 	/// from, once.
 	fn variant_refused(&self, variant: &crate::scene::MaterialVariant, stand_ins: Option<&ClipStandIns>) -> Option<String> {
-		let maps = [(&variant.color_map, TextureUse::Color), (&variant.normal_map, TextureUse::Normal), (&variant.metalness_map, TextureUse::Scalar), (&variant.roughness_map, TextureUse::Scalar), (&variant.emissive_mask, TextureUse::Color)];
-		maps.into_iter().find_map(|(uri, usage)| {
+		// (the colour and the roughness map by the keys the part's material binds them by)
+		let color = variant.color_map.as_deref().map(texels::material_key);
+		let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
+		let maps = [
+			(&variant.color_map, color, TextureUse::Color),
+			(&variant.normal_map, None, TextureUse::Normal),
+			(&variant.metalness_map, None, TextureUse::Scalar),
+			(&variant.roughness_map, roughness, TextureUse::Scalar),
+			(&variant.emissive_mask, None, TextureUse::Color),
+		];
+		maps.into_iter().find_map(|(uri, key, usage)| {
 			let uri = uri.as_deref()?;
 			if !matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. })) {
 				return None;
 			}
-			// a colour map by the key the part's material binds it by
-			let colour = usage == TextureUse::Color && variant.color_map.as_deref() == Some(uri);
-			let key = if colour { texels::material_key(uri) } else { uri.to_string() };
-			let error = self.load_texture_in(&key, usage, stand_ins).err()?;
+			let error = self.load_texture_in(key.as_deref().unwrap_or(uri), usage, stand_ins).err()?;
 			refused_for_good(&self.assets.local_only().fetch(uri).err()?).then(|| format!("{error:#}"))
 		})
 	}
@@ -10392,7 +10398,8 @@ impl Renderer {
 				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a pack alone draws
 				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
 				// variant's mask)
-				[variant.color_map.as_deref().map(texels::material_key), variant.normal_map.clone(), variant.metalness_map.clone(), variant.roughness_map.clone(), variant.emissive_mask.clone()]
+				let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
+				[variant.color_map.as_deref().map(texels::material_key), variant.normal_map.clone(), variant.metalness_map.clone(), roughness, variant.emissive_mask.clone()]
 			} else if part.material == 256 && drawn_composited(part) {
 				// a Humanoid's composited Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
@@ -10427,6 +10434,7 @@ impl Renderer {
 					}
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
 				let mut maps = [color.as_deref().map(texels::material_key), normal, metalness, roughness, None];
 				if textures.skip_color {
 					maps[0] = None;

@@ -92,9 +92,13 @@ fn batched() -> bool {
 
 impl Key {
 	/// The files a load of this reads from the network, as far as its name says.
-	fn downloads(&self) -> Vec<Download> {
+	#[doc(hidden)]
+	pub fn downloads(&self) -> Vec<Download> {
 		match self {
-			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+			Key::Image(uri, _) => match super::texels::rough_maps(uri) {
+				Some((normal, roughness)) => vec![Download::Asset(normal.to_owned()), Download::Asset(roughness.to_owned())],
+				None => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+			},
 			Key::Mesh(uri) if uri.starts_with(super::HEAD_MESH) && matches!(super::MeshVariant::source(uri), Ok((_, super::MeshVariant::HeadInset(_)))) => {
 				vec![Download::Asset(super::HEAD_MESH.to_owned())]
 			}

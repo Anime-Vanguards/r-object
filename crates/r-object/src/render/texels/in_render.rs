@@ -14,6 +14,9 @@ impl super::super::Renderer {
 			let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
 		}
+		if let Some((normal, roughness)) = rough_maps(uri) {
+			return Ok(Made { image: self.rough_levels(normal, roughness, self.gpu.supports_bc() && !raw)? });
+		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -24,6 +27,68 @@ impl super::super::Renderer {
 			_ => Colour::ImageFile,
 		};
 		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)? })
+	}
+
+	/// A material's roughness map ([`rough_key`]): each smaller level the plain average of the stored values, as a single-channel
+	/// map's ([`Self::plan`]), widened by the relief the normal map's level of its size has lost ([`relief_roughness`]); BC4 where
+	/// `bc`. One smaller than its normal map gets the levels it lacks above its own first, which stands for lost relief too (pre-2022
+	/// Foil's is 4 x 4 beside 512 x 512). The plain levels alone where either map brings its own or has a side that does not halve
+	/// evenly.
+	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<r_object_image::Image> {
+		use r_object_image::{LevelEncoder, PixelFormat};
+		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
+		let (normals, bytes) = (fetch(normal)?, fetch(roughness)?);
+		let red = |width: u32, height: u32| Some((Averages::<1>::new(width, height)?, Vec::with_capacity(width as usize * height as usize)));
+		let relief = lost_relief(normal, &normals)?;
+		let stored = first_level(roughness, &bytes, red, |(_, stored), row| stored.extend(row.chunks_exact(4).map(|texel| texel[0])))?;
+		let (Some((normal_size, lost)), Some((mut averages, stored))) = (relief, stored) else {
+			return self.upload_levels(roughness, &bytes, TextureUse::Scalar, Colour::Asset, !bc);
+		};
+		let (width, height) = (averages.width, averages.height);
+		// how many halvings the normal map is larger by, where the two are alike in shape
+		let above = if normal_size.0 > width && normal_size.0 * height == normal_size.1 * width { (normal_size.0 / width).ilog2() as usize } else { 0 };
+		let size = ((width << above) as u32, (height << above) as u32);
+		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { PixelFormat::Bc4 } else { PixelFormat::Rgba8 };
+		let mut levels: Vec<_> = (0..=above + averages.pending.len())
+			.map(|level| ((size.0 >> level).max(1), (size.1 >> level).max(1)))
+			.map(|size| (LevelEncoder::new(format, size.0, size.1), lost.get(&size).map_or(&[][..], |lost| lost)))
+			.collect();
+		let mut push = |level: usize, row: &[[f32; 1]]| {
+			let (encoder, lost) = &mut levels[level];
+			let (under, rest) = lost.split_at(row.len().min(lost.len()));
+			*lost = rest;
+			let texels = row.iter().zip(under.iter().copied().chain(std::iter::repeat(0.0))).flat_map(|([value], lost)| {
+				let value = (relief_roughness(*value, lost) * 255.0 + 0.5) as u8;
+				[value, value, value, 255]
+			});
+			encoder.push(&texels.collect::<Vec<u8>>());
+		};
+		let value = |x: usize, y: usize| stored[(y % height) * width + x % width] as f32 / 255.0;
+		for level in 0..above {
+			// between the map's own texels as the card's filter reads it: the texel before, and the next one's share
+			let scale = 1usize << (above - level);
+			let between = |at: usize, side: usize| {
+				let at = (at as f32 + 0.5) / scale as f32 - 0.5 + side as f32;
+				(at as usize, at.fract())
+			};
+			for y in 0..height * scale {
+				let (top, down) = between(y, height);
+				let row: Vec<[f32; 1]> = (0..width * scale)
+					.map(|x| {
+						let (left, across) = between(x, width);
+						let mix = |y: usize| value(left, y) * (1.0 - across) + value(left + 1, y) * across;
+						[mix(top) * (1.0 - down) + mix(top + 1) * down]
+					})
+					.collect();
+				push(level, &row);
+			}
+		}
+		for row in stored.chunks_exact(width) {
+			averages.push(row.iter().map(|&value| [value as f32 / 255.0]).collect(), |level, row| push(above + level, row));
+		}
+		let image = r_object_image::Image { has_alpha: false, srgb: Some(false), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
+		let levels = levels.into_iter().map(|(encoder, _)| encoder.finish()).collect();
+		Ok(r_object_image::Image { format, width: size.0, height: size.1, levels, ..image })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit

@@ -495,6 +495,130 @@ pub fn image_key(uri: &str) -> String {
 	if asset { format!("{IMAGE_PREFIX}{uri}") } else { uri.to_string() }
 }
 
+/// What [`rough_key`] puts before a normal map's URI, a `|` and a roughness map's.
+const ROUGH_PREFIX: &str = "r-object-rough:";
+
+/// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]): with 2 the highlight on eight
+/// blocks of one roughness map under four normal maps, two to three levels down, is 0.95 to 1.03 of a client's; with none 0.79 to
+/// 1.62, with 1.5 up to 13 % off (studio-automation sim-84ee404, mat-levels of 2026-12-24; notes/materials.md "Sharpness and
+/// relief")
+const RELIEF_TO_ROUGHNESS: f32 = 2.0;
+
+/// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI): its smaller
+/// levels take in the relief the normal map's level of the same size has lost ([`super::Renderer::rough_levels`]). The normal map
+/// itself keeps its plain average and its own key.
+#[doc(hidden)]
+pub fn rough_key(normal: Option<&str>, roughness: &str) -> String {
+	let asset = |uri: &str| matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+	match normal {
+		Some(normal) if asset(normal) && asset(roughness) && !normal.contains('|') => format!("{ROUGH_PREFIX}{normal}|{roughness}"),
+		_ => roughness.to_string(),
+	}
+}
+
+/// The normal map's and the roughness map's URIs of a [`rough_key`].
+#[doc(hidden)]
+pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
+	key.strip_prefix(ROUGH_PREFIX)?.split_once('|')
+}
+
+/// The roughness of a texel whose stored value averages to `roughness` where the mean of the unit normals under it is 1 - `lost`
+/// long: GGX's α² (α = roughness²) grows by [`RELIEF_TO_ROUGHNESS`] times `lost`.
+#[doc(hidden)]
+pub fn relief_roughness(roughness: f32, lost: f32) -> f32 {
+	if lost > 0.0 { (roughness.powi(4) + RELIEF_TO_ROUGHNESS * lost).powf(0.25).min(1.0) } else { roughness }
+}
+
+/// The plain averages of a map's texels, `N` numbers each, whose first level comes a row at a time: every smaller level's texel the
+/// mean of all the texels under it.
+#[doc(hidden)]
+pub struct Averages<const N: usize> {
+	#[doc(hidden)]
+	pub width: usize,
+	#[doc(hidden)]
+	pub height: usize,
+	/// A row of each level that waits for the one under it
+	#[doc(hidden)]
+	pub pending: Vec<Option<Vec<[f32; N]>>>,
+}
+
+impl<const N: usize> Averages<N> {
+	/// `None` where a side does not halve evenly down to 1.
+	#[doc(hidden)]
+	pub fn new(width: u32, height: u32) -> Option<Averages<N>> {
+		let halvings = width.max(height).checked_ilog2()?;
+		(width.is_power_of_two() && height.is_power_of_two()).then(|| Averages { width: width as usize, height: height as usize, pending: vec![None; halvings as usize] })
+	}
+
+	/// Takes the first level's next row; `made` gets every row that completes, with its level.
+	#[doc(hidden)]
+	pub fn push(&mut self, mut row: Vec<[f32; N]>, mut made: impl FnMut(usize, &[[f32; N]])) {
+		made(0, &row);
+		for level in 0..self.pending.len() {
+			if self.height >> level > 1 {
+				let Some(above) = self.pending[level].take() else {
+					self.pending[level] = Some(row);
+					return;
+				};
+				row = above.iter().zip(&row).map(|(above, below)| std::array::from_fn(|n| (above[n] + below[n]) * 0.5)).collect();
+			}
+			if self.width >> level > 1 {
+				row = row.chunks_exact(2).map(|pair| std::array::from_fn(|n| (pair[0][n] + pair[1][n]) * 0.5)).collect();
+			}
+			made(level + 1, &row);
+		}
+	}
+}
+
+/// Reads an upload's first level a row of RGBA8 texels at a time into what `begin` makes of its size; `None` where `begin` makes
+/// nothing, or the upload has levels or blocks of its own.
+#[doc(hidden)]
+pub fn first_level<T>(uri: &str, fetched: &r_object_assets::Fetched, begin: impl FnOnce(u32, u32) -> Option<T>, mut push: impl FnMut(&mut T, &[u8])) -> Result<Option<T>> {
+	let failed = |error| anyhow::anyhow!("{uri}: {error}");
+	let (origin, bytes) = (r_object_image::Origin::of(fetched.downloaded()), &fetched.bytes);
+	if let Some(mut rows) = origin.png_rows(bytes) {
+		let Some(mut made) = begin(rows.width(), rows.height()) else { return Ok(None) };
+		while let Some(row) = rows.next_row().map_err(failed)? {
+			push(&mut made, row);
+		}
+		return Ok(Some(made));
+	}
+	let image = origin.decode(bytes).map_err(failed)?;
+	if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() != 1 || image.depth > 1 || image.layers > 1 {
+		return Ok(None);
+	}
+	let Some(mut made) = begin(image.width, image.height) else { return Ok(None) };
+	for row in image.levels[0].chunks_exact(image.width as usize * 4) {
+		push(&mut made, row);
+	}
+	Ok(Some(made))
+}
+
+/// What a normal map's levels lose of its relief: 1 less the length of the mean of the unit normals under each texel, by the level's
+/// size.
+type LostRelief = std::collections::HashMap<(u32, u32), Vec<f32>>;
+
+/// A normal map's size and its [`LostRelief`] (x in red, y in green), `None` as for [`first_level`].
+#[doc(hidden)]
+pub fn lost_relief(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<((usize, usize), LostRelief)>> {
+	let begin = |width, height| Averages::<3>::new(width, height).map(|averages| (averages, LostRelief::new()));
+	let made = first_level(uri, fetched, begin, |(averages, lost), row| {
+		let normals = row.chunks_exact(4).map(|texel| {
+			let [x, y] = [texel[0], texel[1]].map(|value| value as f32 / 127.5 - 1.0);
+			[x, y, (1.0 - x * x - y * y).max(0.0).sqrt()]
+		});
+		let (width, height) = (averages.width as u32, averages.height as u32);
+		averages.push(normals.collect(), |level, row| {
+			// (the first level's own normals are whole)
+			if level > 0 {
+				let size = ((width >> level).max(1), (height >> level).max(1));
+				lost.entry(size).or_default().extend(row.iter().map(|[x, y, z]| (1.0 - (x * x + y * y + z * z).sqrt()).max(0.0)));
+			}
+		});
+	})?;
+	Ok(made.map(|(averages, lost)| ((averages.width, averages.height), lost)))
+}
+
 /// What [`raw_key`] puts before the key of a map that is read uncompressed.
 #[doc(hidden)]
 pub const RAW_PREFIX: &str = "r-object-raw:";

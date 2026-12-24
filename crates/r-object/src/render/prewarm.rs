@@ -464,10 +464,12 @@ impl CpuPrewarm {
 				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}
 			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
-				for (map, usage) in textures.maps.into_iter().zip([TextureUse::Color, TextureUse::Normal, TextureUse::Scalar, TextureUse::Scalar]) {
-					if let Some(id) = map {
-						let uri = format!("rbxassetid://{id}");
-						push_tex(&mut tex_keys, if usage == TextureUse::Color { texels::material_key(&uri) } else { uri }, usage);
+				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
+				let color = color.as_deref().map(texels::material_key);
+				for (map, usage) in [(color, TextureUse::Color), (normal, TextureUse::Normal), (metalness, TextureUse::Scalar), (roughness, TextureUse::Scalar)] {
+					if let Some(key) = map {
+						push_tex(&mut tex_keys, key, usage);
 					}
 				}
 			}
@@ -480,10 +482,12 @@ impl CpuPrewarm {
 				if let Some(uri) = &variant.color_map {
 					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Color);
 				}
+				if let Some(uri) = &variant.roughness_map {
+					push_tex(&mut tex_keys, texels::rough_key(variant.normal_map.as_deref(), uri), TextureUse::Scalar);
+				}
 				for (opt, usage) in [
 					(&variant.normal_map, TextureUse::Normal),
 					(&variant.metalness_map, TextureUse::Scalar),
-					(&variant.roughness_map, TextureUse::Scalar),
 					(&variant.emissive_mask, TextureUse::Color),
 				] {
 					if let Some(uri) = opt {

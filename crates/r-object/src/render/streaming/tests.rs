@@ -127,6 +127,10 @@
 		for key in [Key::Image("rbxassetid://7".into(), TextureUse::Normal), Key::Image("rbxasset://a b.png".into(), TextureUse::Scalar), Key::Mesh("rbxassetid://9#lod=1".into()), Key::Skin("rbxassetid://11".into())] {
 			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a load line did not read back");
 		}
+		// a material's roughness map is read beside its normal map: both are downloaded
+		let key = Key::Image(super::super::texels::rough_key(Some("rbxassetid://7"), "rbxassetid://8"), TextureUse::Scalar);
+		assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a roughness map's line did not read back");
+		assert!(key.downloads() == ["rbxassetid://7", "rbxassetid://8"].map(|uri| Download::Asset(uri.to_owned())));
 		assert!(load_line(&Key::Sky).is_none() && parse_load_line("sky").is_none() && parse_load_line("image Bogus x").is_none());
 	}
 
@@ -163,6 +167,7 @@
 	use crate::scene::environment::ViewportLighting;
 	use glam::Vec3;
 	use std::time::Duration;
+use r_object_assets::Download;
 
 	#[test]
 	fn window_draws_while_a_map_loads_then_matches_a_fresh_capture() {
