@@ -83,9 +83,6 @@ pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 /// What an image's white reflects, of a white part's: a Decal's, a Texture's, a mesh's own and a SurfaceAppearance's (shaders/common.wgsl
 /// TEXTURE_ALBEDO_SCALE; a material's packed colour map takes MATERIAL_ALBEDO_SCALE).
 pub const TEXTURE_ALBEDO: f32 = 0.977;
-/// The same of a material's colour map, packed as a client packs it (shaders/common.wgsl MATERIAL_ALBEDO_SCALE).
-#[doc(hidden)]
-pub const MATERIAL_ALBEDO: f32 = 0.9735;
 
 /// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the part shows the 2022 materials:
 /// (roughness, metalness), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). It is of the part's own substance: the averages of
