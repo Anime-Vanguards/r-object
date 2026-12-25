@@ -164,6 +164,35 @@ fn a_skyboxs_light_averages_its_stored_values() {
 	}
 }
 
+/// A skybox image of 4 x 4 that brings smaller levels of its own lights from its 4 x 4 texels, not from those levels; one of
+/// 8 x 8 lights from its own 4 x 4 level, whatever its picture holds.
+#[test]
+fn a_skybox_image_of_four_texels_a_side_lights_from_itself() {
+	let sky = SkyTest::new();
+	// an uncompressed 32 bit DDS file with every level down to 1 x 1, each level's texels from its side and column
+	let light = |name: &str, side: u32, value: fn(u32, u32) -> u8| {
+		let mut file = vec![0u8; 128];
+		file[..4].copy_from_slice(b"DDS ");
+		let fields = [(0, 124), (4, 0x2_100f), (8, side), (12, side), (16, side * 4), (24, side.ilog2() + 1), (72, 32), (76, 0x41), (84, 32), (88, 0xff_0000), (92, 0xff00), (96, 0xff), (100, 0xff00_0000), (104, 0x40_1008)];
+		for (offset, field) in fields {
+			file[4 + offset..8 + offset].copy_from_slice(&u32::to_le_bytes(field));
+		}
+		for level in (0..=side.ilog2()).map(|level| side >> level) {
+			for index in 0..level * level {
+				let grey = value(level, index % level);
+				file.extend([grey, grey, grey, 255]);
+			}
+		}
+		std::fs::write(sky.content.join("textures").join(format!("{name}.dds")), file).unwrap();
+		let face = super::decode_sky_face(&sky.renderer.assets, &format!("rbxasset://textures/{name}.dds"), None).expect("a face");
+		face.light.texel(0, 0).x / super::SKY_RADIANCE
+	};
+	let own = light("four", 4, |level, x| if level < 4 { 50 } else if x == 0 { 200 } else { 0 });
+	assert!((own - (200.0f32 / 255.0).powi(2)).abs() < 1e-4, "4 x 4: {own}");
+	let level = light("eight", 8, |level, _| if level == 4 { 100 } else { 250 });
+	assert!((level - (100.0f32 / 255.0).powi(2)).abs() < 1e-4, "8 x 8: {level}");
+}
+
 static SKY_IMAGE_NOT_SQUARE: Shot = Shot::installed("doc-sky-image-not-square", [0.0, 50.0, 0.0], [0.0, 50.0, -10.0], 80.0);
 
 /// A client stretches every skybox image over its face, whatever its size, and samples it bilinearly on its stored

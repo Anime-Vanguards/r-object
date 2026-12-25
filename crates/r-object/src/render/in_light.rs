@@ -269,7 +269,7 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 	let radiance = |texel: Vec3| linear(texel) * SKY_RADIANCE;
 	let table: Box<[f32; 256]> = Box::new(std::array::from_fn(|value| radiance(Vec3::splat(value as f32 / 255.0)).x));
 	let light_level = |image: &r_object_image::Image| {
-		(1..image.levels.len()).find(|&level| {
+		(0..image.levels.len()).find(|&level| {
 			let (width, height, _) = image.level_size(level);
 			width <= SKY_LIGHT_TEXELS && height <= SKY_LIGHT_TEXELS
 		})
@@ -285,7 +285,8 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 	});
 	let lit = made.as_ref().unwrap_or(&image);
 	let light = match light_level(lit) {
-		Some(mip) => {
+		// (an image of 4 x 4 or less is its own level, whatever smaller ones it brings: read below)
+		Some(mip) if mip > 0 => {
 			let (width, height, _) = lit.level_size(mip);
 			let pixels = lit.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0) * light_scale).collect();
 			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels), has_alpha: false }
