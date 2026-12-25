@@ -42,9 +42,11 @@ pub struct Quality {
 	/// it false), `None` below: the voxel sun everywhere.
 	pub sun_shadows: Option<SunReach>,
 	/// Local lights per pixel, with their shadows, within this distance of the camera; through the light
-	/// grid's voxels past it and everywhere at 0 (below 14, 17 under PrioritizeLightingQuality false, every
+	/// grid's voxels past it and everywhere at 0 (below 13, 17 under PrioritizeLightingQuality false, every
 	/// level under Soft). Infinite: as level 21 (r-object's own handover at 580-600 studs).
 	pub light_reach: f32,
+	/// How many studs the handover to the voxels takes, a quarter of it short of `light_reach` (render::local_light_far)
+	pub light_handover: f32,
 	/// The high-quality shading's radius from the camera (metals' and Foil's reflections, the sky's specular
 	/// on SmoothPlastic, textures' detail), halfway through its blend of a quarter of it each way: 0 none,
 	/// infinite everywhere. Past it, within `lit_radius` of the focus, the low-quality shading: per pixel with the
@@ -145,12 +147,19 @@ pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
 	tall <= 0.0 || size.length() * 540.0 >= tall * least
 }
 
-/// Per-pixel local lights' reach under PrioritizeLightingQuality true (`lightline`: 22 shadowed lights 20
+/// Per-pixel local lights' reach under PrioritizeLightingQuality true, from 13 (`lightline`: 22 shadowed lights 20
 /// studs apart along a rail, ±10 studs): ~55 at 14, 104, 175, 275, 410 at 15-18; r-object's 580-600 from 19
-/// (render::local_light_far starts the handover to the voxels 5 studs short of it).
-const LIGHT_REACH: [f32; 5] = [55.0, 104.0, 175.0, 275.0, 410.0];
+/// (render::local_light_far starts the handover to the voxels 5 studs short of it). At 13 the handover runs from 21 to
+/// 38 studs from the camera to the lit point ([`LIGHT_HANDOVER_13`]), nearer than `lightline`'s rail.
+const LIGHT_REACH: [f32; 6] = [25.25, 55.0, 104.0, 175.0, 275.0, 410.0];
 /// Under false: ~93 at 17, ~170 at 18, ~284 from 19.
 const LIGHT_REACH_UNPRIORITIZED: [f32; 3] = [93.0, 170.0, 284.0];
+/// The handover's studs at 13: over a floor of posts round one PointLight, seen from 56, 32 and 12 studs beside it, the light in
+/// the posts' shadows is none to 21 studs from the camera, then rises evenly to the lamp's voxels alone at 38 (scripted
+/// Studio, 0.751), and the scene board's quality/local-light-q13 between its pictures at 10 and 16 does the same.
+const LIGHT_HANDOVER_13: f32 = 17.0;
+/// At the other levels: as wide as from 580 to 600 studs at 21
+const LIGHT_HANDOVER: f32 = 20.0;
 
 /// The high-quality shading's radius under PrioritizeLightingQuality true (`hqline`: Metal and Foil strips
 /// 800 studs long): 55 studs at 7 to 756 at 17, past the strip from 18.
@@ -237,8 +246,8 @@ impl Quality {
 		};
 		let light_reach = match (soft, prioritize, level) {
 			(true, ..) => 0.0,
-			(false, true, 0..=13) | (false, false, 0..=16) => 0.0,
-			(false, true, 14..=18) => LIGHT_REACH[(level - 14) as usize],
+			(false, true, 0..=12) | (false, false, 0..=16) => 0.0,
+			(false, true, 13..=18) => LIGHT_REACH[(level - 13) as usize],
 			(false, true, _) => f32::INFINITY,
 			(false, false, 17 | 18) => LIGHT_REACH_UNPRIORITIZED[(level - 17) as usize],
 			(false, false, _) => LIGHT_REACH_UNPRIORITIZED[2],
@@ -254,6 +263,7 @@ impl Quality {
 			specular: level >= if prioritize { 5 } else { 7 },
 			sun_shadows,
 			light_reach,
+			light_handover: if level == 13 { LIGHT_HANDOVER_13 } else { LIGHT_HANDOVER },
 			shading_radius,
 			lit_radius: lit_radius(level, prioritize),
 			// under Soft with PrioritizeLightingQuality false every face turned from the sun takes its back light, round the focus
@@ -319,8 +329,10 @@ mod tests {
 		}
 		assert!(!Quality::new(4, false, true).specular && Quality::new(5, false, true).specular);
 		assert!(!Quality::new(6, false, false).specular && Quality::new(7, false, false).specular);
-		assert_eq!(Quality::new(13, false, true).light_reach, 0.0);
-		assert_eq!(Quality::new(14, false, true).light_reach, 55.0);
+		assert_eq!(Quality::new(12, false, true).light_reach, 0.0);
+		assert_eq!((Quality::new(13, false, true).light_reach, Quality::new(13, false, true).light_handover), (25.25, 17.0));
+		assert_eq!((Quality::new(14, false, true).light_reach, Quality::new(14, false, true).light_handover), (55.0, 20.0));
+		assert_eq!(Quality::new(13, false, false).light_reach, 0.0);
 		assert_eq!(Quality::new(16, false, false).light_reach, 0.0);
 		assert_eq!(Quality::new(21, false, false).light_reach, 284.0);
 		assert_eq!(Quality::new(21, true, true).light_reach, 0.0);

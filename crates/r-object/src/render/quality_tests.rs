@@ -432,6 +432,51 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	assert!(apart.is_empty(), "{} of 7 levels differ: {}", apart.len(), apart.join("; "));
 }
 
+/// At graphics quality level 13 a client lights surfaces per pixel to 21 studs from the camera and from the lamps' voxels alone
+/// from 38, evenly between (crate::quality::Quality::light_reach, light_handover). A shadowed PointLight of Range 60 stands 12
+/// studs over a floor with posts 3 studs tall every 6 studs, and the camera is 8 studs up: in the posts' shadows, where only the
+/// voxels give light, the floor is black 18 studs from the camera, 133.7 of 255 at 24.7 and 227.6 at 37.5, near the lit floor
+/// beside them. The levels are the means of views 1 degree wide (studio-automation fl-tests/reach-true, one take at 1280 x 720).
+#[test]
+fn level_13_hands_the_lamps_over_to_their_voxels_from_21_to_38_studs() {
+	let views = Views::new();
+	let mut model = ModelBuilder::new("Posts");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(160.0, 1.0, 160.0), color: [200; 3], material: 272, ..Default::default() });
+	let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 12.0, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+	model.child(carrier, rbx_dom_weak::InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 60.0f32).with_property("Brightness", 2.0f32));
+	for post in 0..19 * 19 {
+		let (x, z) = ((post % 19) as f32 * 6.0 - 54.0, (post / 19) as f32 * 6.0 - 54.0);
+		model.part(&PartSpec { name: format!("Post{post}"), cframe: Affine3A::from_translation(Vec3::new(x, 1.5, z)), size: Vec3::new(0.8, 3.0, 0.8), color: [200; 3], material: 272, ..Default::default() });
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.sky = Some(views.sky([0, 0, 0]));
+	let eye = Vec3::new(3.0, 8.0, 12.0);
+	let mut apart = Vec::new();
+	for (place, x, z, client) in [
+		("in a shadow", -7.8, 0.0, 0.0),
+		("in a shadow", 15.5, -7.7, 133.7),
+		("in a shadow", -15.0, -7.7, 180.4),
+		("in a shadow", 15.0, -15.2, 203.8),
+		("in a shadow", -15.0, -14.7, 215.2),
+		("in a shadow", -22.0, -14.7, 227.6),
+		("lit", 9.1, -1.7, 223.0),
+		("lit", 8.0, -10.1, 219.3),
+		("lit", 10.4, -15.2, 220.5),
+		("lit", 3.8, -17.8, 222.8),
+		("lit", -12.1, -21.6, 229.3),
+		("lit", -3.9, -28.5, 229.4),
+	] {
+		let point = Vec3::new(x, 0.0, z);
+		let level = views.level(&scene, view(eye, point, 1.0, Some(13)));
+		if (level - client).abs() > 3.0 {
+			apart.push(format!("{place}, {:.1} studs off: {level:.1}, the client {client}", point.distance(eye)));
+		}
+	}
+	assert!(apart.is_empty(), "{} of 12 places differ: {}", apart.len(), apart.join("; "));
+}
+
 /// A client culls by the distance from the camera alone, wherever Camera.Focus is: at level 1 (500 studs) a cube 200 studs
 /// ahead is drawn with the focus 900 studs out (its box 680 from the focus), as from a CFrame camera, whose focus is the
 /// camera itself (the board's view-distance scenes: a client at level 1 with its Focus held 1,020 studs ahead draws the floor
