@@ -173,10 +173,9 @@ fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
 	return straight * straight * texel.a;
 }
 
-// √x of a view pixel (post.texels.w render pixels wide), as light: the scene's own where the two are the same
-fn far_view_root(place: vec2<i32>) -> vec3<f32> {
+// √x of a view pixel (`pixel` render pixels wide), as light: the scene's own where the two are the same
+fn view_root(place: vec2<i32>, pixel: i32) -> vec3<f32> {
 	let last = vec2<i32>(textureDimensions(source)) - 1;
-	let pixel = i32(post.texels.w);
 	var light = vec3<f32>(0.0);
 	for (var i = 0; i < pixel * pixel; i++) {
 		light += premultiplied_radiance(textureLoad(source, clamp(place * pixel + vec2<i32>(i % pixel, i / pixel), vec2<i32>(0), last), 0));
@@ -184,38 +183,40 @@ fn far_view_root(place: vec2<i32>) -> vec3<f32> {
 	return sqrt(light / f32(pixel * pixel));
 }
 
-// The far blur's level: the scene's light, and at full size dof_past in the alpha (at half size fs_post_far_focus has it). post.texels: xy a texel's render pixels (the level spans the
-// view, whose size may be odd), z the view pixels a texel stands for (2, or 1: the level is then as large as the view), w the
-// render pixels of a view pixel.
-//
-// At half size a texel reads four columns and four rows, and not alike: two columns at a time read between them, which averages √x
-// (a bright line one pixel wide so gives half the light it has), the two pairs and the rows then averaged as light. The rows are read
-// between them too, DOF_FAR_ROWS above and below the texel's middle, which weighs the four by 1 4 4 1. At full size the light is the
-// pixel's. Sharp pixels give theirs too
-const DOF_FAR_ROWS: f32 = 0.7;
+// The light of a half-size texel round `middle` (view pixels). It reads four columns and four rows, and not alike: two columns at a time read between
+// them, which averages √x (a bright line one pixel wide so gives half the light it has), the two pairs and the rows then averaged as light. The rows are
+// read between them too, DOF_HALF_ROWS above and below the texel's middle, which weighs the four by 1 4 4 1
+const DOF_HALF_ROWS: f32 = 0.7;
 
-@fragment
-fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let texel = vec2<i32>(input.clip.xy) * i32(post.texels.z);
-	let pixel = i32(post.texels.w);
-	let last = vec2<i32>(textureDimensions(source)) - 1;
-	if (post.texels.z < 1.5) {
-		let root = far_view_root(texel);
-		return half_stored(vec4<f32>(root * root, dof_past(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last))));
-	}
-	let middle = input.clip.xy * post.texels.xy / post.texels.w;
+fn half_size_light(middle: vec2<f32>, pixel: i32) -> vec3<f32> {
 	let first = i32(ceil(middle.y - 2.5));
 	var light = vec4<f32>(0.0);
 	for (var side = -1.0; side < 2.0; side += 2.0) {
 		let across = middle.x + side - 0.5;
 		let column = i32(floor(across));
 		for (var row = first; row < first + 4; row++) {
-			let root = mix(far_view_root(vec2<i32>(column, row)), far_view_root(vec2<i32>(column + 1, row)), across - floor(across));
+			let root = mix(view_root(vec2<i32>(column, row), pixel), view_root(vec2<i32>(column + 1, row), pixel), across - floor(across));
 			let away = abs(f32(row) + 0.5 - middle.y);
-			light += vec4<f32>(root * root, 1.0) * (max(1.0 - abs(away - DOF_FAR_ROWS), 0.0) + max(1.0 - away - DOF_FAR_ROWS, 0.0));
+			light += vec4<f32>(root * root, 1.0) * (max(1.0 - abs(away - DOF_HALF_ROWS), 0.0) + max(1.0 - away - DOF_HALF_ROWS, 0.0));
 		}
 	}
-	return half_stored(vec4<f32>(light.rgb / light.a, 1.0));
+	return light.rgb / light.a;
+}
+
+// The far blur's level: the scene's light, and at full size dof_past in the alpha (at half size fs_post_far_focus has it). post.texels: xy a texel's render pixels (the level spans the
+// view, whose size may be odd), z the view pixels a texel stands for (2, or 1: the level is then as large as the view), w the
+// render pixels of a view pixel.
+// At half size it is half_size_light. At full size the light is the pixel's. Sharp pixels give theirs too
+@fragment
+fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let texel = vec2<i32>(input.clip.xy) * i32(post.texels.z);
+	let pixel = i32(post.texels.w);
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	if (post.texels.z < 1.5) {
+		let root = view_root(texel, pixel);
+		return half_stored(vec4<f32>(root * root, dof_past(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last))));
+	}
+	return half_stored(vec4<f32>(half_size_light(input.clip.xy * post.texels.xy / post.texels.w, pixel), 1.0));
 }
 
 // How far out of focus a texel of the half-size level is, read off the view's pixels round it. Across: x the least of the seven columns round it,
@@ -388,7 +389,9 @@ fn dof_near_reach(position: vec2<f32>) -> f32 {
 	return amount * amount;
 }
 
-// The picture boxed down to the near layer's level: rgb the radiance, a the nearest amount among every other row's and
+// The picture brought down to the near layer's level: rgb the radiance, by half_size_light on the level of 2 as for the far blur (the
+// levels just inside the side edges of plates are then within 1 of Studio's 134 to 159, boxed 5 above them) and boxed on the others,
+// a the nearest amount among every other row's and
 // column's pixels (on the level of 4 the odd rows' and the even columns'; on the level of 2 the odd ones to either side of the texel's middle,
 // the last of the texel before it and its own): which of a board's last rows and columns of pixels count shows in where its outline's blur ends
 @fragment
@@ -396,14 +399,19 @@ fn fs_dof_near_level(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let factor = i32(post.view.z * post.view.w);
 	let size = vec2<i32>(textureDimensions(source));
 	let origin = vec2<i32>(input.clip.xy) * factor;
-	var sum = vec3<f32>(0.0);
-	for (var y = 0; y < factor; y++) {
-		for (var x = 0; x < factor; x++) {
-			sum += premultiplied_radiance(textureLoad(source, min(origin + vec2<i32>(x, y), size - 1), 0));
-		}
-	}
 	let level = i32(post.view.z);
 	let supersample = i32(post.view.w);
+	var light = vec3<f32>(0.0);
+	if (level == 2) {
+		light = half_size_light(input.clip.xy * 2.0, supersample);
+	} else {
+		for (var y = 0; y < factor; y++) {
+			for (var x = 0; x < factor; x++) {
+				light += premultiplied_radiance(textureLoad(source, min(origin + vec2<i32>(x, y), size - 1), 0));
+			}
+		}
+		light /= f32(factor * factor);
+	}
 	var amount = 0.0;
 	let first = select(vec2<i32>(0, level / 4), vec2<i32>(-1), level == 2);
 	for (var y = first.y; y < level; y += 2) {
@@ -411,7 +419,7 @@ fn fs_dof_near_level(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			amount = max(amount, dof_near_amount(clamp(origin + vec2<i32>(x, y) * supersample + supersample / 2, vec2<i32>(0), size - 1)));
 		}
 	}
-	return half_stored(vec4<f32>(sum / f32(factor * factor), amount));
+	return half_stored(vec4<f32>(light, amount));
 }
 
 // How much of the picture the near layer hides where it is this near
@@ -437,7 +445,7 @@ fn fs_dof_near_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // One direction of the near level's own blur: the radiance by a Gaussian of post.blur.x texels, how near it is by the mean of
 // three texels on the level of 4 and by 1 2 3 4 3 2 1 on the level of 2. Just outside eight plates 0.1 to 1 near the cover, read off the picture
 // texel by texel, is 2.5 times the square of 10, 6, 3 and 1 sixteenths of the plate's own nearness (simulator recording, 0.751, 644 x 404,
-// NearIntensity 0.35: 1.7 levels of 255 off over all that the blur changes, 6.4 with three texels)
+// NearIntensity 0.35: 1.4 levels of 255 off over all that the blur changes, 6.4 with three texels)
 @fragment
 fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let center = vec2<i32>(input.clip.xy);

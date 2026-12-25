@@ -105,8 +105,8 @@ const DOF_FAR_FINE_RIM: f32 = 1.5 * DOF_FAR_RIM;
 /// 0.2, where it is the only blur, have an edge of variance 6.3 px in that view, 6.1 in one of 581 x 1163 and 1.45 in one of 1037 x 580.
 ///
 /// The level's own blur, as variances in square pixels (along the rows, down the columns) on the level of 2 pixels a texel and on the
-/// one of 4. The level's boxes, its reading back and fs_dof_near_rows add to it: Studio's whole step is 13 both ways on the first, 65
-/// and 29 on the second. The rows of the second are 5 over that here, for four recorded scenes (studio-harness 3d-light/
+/// one of 4. How the level is made (on the first as the far blur's of half size), its reading back and fs_dof_near_rows add to it:
+/// Studio's whole step is 13 both ways on the first, 65 and 29 on the second. The rows of the second are 5 over that here, for four recorded scenes (studio-harness 3d-light/
 /// audit-depthoffieldeffect-depthoffieldeffect-{focusdistance-10, focusdistance-40, infocusradius-30, nearintensity-1}, 0.751, 2880 x
 /// 1620), whose edges reach a little further.
 const DOF_NEAR_OWN_BLUR: [[f32; 2]; 2] = [[13.1, 13.1], [41.0, 28.4]];

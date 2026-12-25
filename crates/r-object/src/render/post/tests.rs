@@ -347,7 +347,7 @@
 					};
 					picture[row * 644 + column]
 				});
-				assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 10.0), "plate {place}, {edge} edge: {drawn:?}, Studio {levels:?}");
+				assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 6.0), "plate {place}, {edge} edge: {drawn:?}, Studio {levels:?}");
 			}
 		}
 	}
