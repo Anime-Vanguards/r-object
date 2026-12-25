@@ -126,8 +126,13 @@ pub struct Adorned {
 	pub facing: bool,
 }
 
-/// The order of what XRay and XRayShaded draw: over the world, below every AlwaysOnTop.
-const XRAY: i32 = -1;
+/// The order of the piece XRay and XRayShaded draw over the world, below every AlwaysOnTop.
+#[doc(hidden)]
+pub const XRAY: i32 = -1;
+/// That piece's share of the handle's opacity. The handle is drawn twice, over everything at this share and again where nothing hides it:
+/// one of Color3 0.2, 0.6, 1 reads 60, 127, 179 behind a part of 91 (between the two by 0.49 to 0.50, lit handles too), and at Transparency
+/// 0.5 in the open 72, 151, 203 over a wall of 140, 0.625 of it (studio-automation, fl-join/handles).
+const XRAY_SHARE: f32 = 0.5;
 
 /// The draw pass and colour multiplier. Only Default shading honours the legacy AlwaysOnTop flag, and AdornShading.AlwaysOnTop does the same.
 /// From ZIndex 0 on the handle lies over the finished picture in its plain Color3: one of 0.2, 0.6, 1 reads 51, 153, 255 all over, its edge
@@ -619,6 +624,8 @@ impl Pieces<'_> {
 		self.piece(cframe, size, Geometry::Block, color, 0.0, 1.0);
 		let double_sided = self.double_sided;
 		for part in &mut self.parts[count..] {
+			// (an XRay piece's own share: `piece`)
+			let transparency = 1.0 - (1.0 - transparency) * (1.0 - part.transparency);
 			part.transparency = 1.0;
 			for face in [5, 2].into_iter().take(1 + double_sided as usize) {
 				part.decals.push(Decal { face, texture: texture.clone(), color, transparency, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2], surface: Default::default() });
@@ -631,13 +638,23 @@ impl Pieces<'_> {
 			return;
 		}
 		let transparency = transparency.max(0.0);
+		if self.adorned.on_top == Some(XRAY) {
+			self.part(cframe, size, geometry.clone(), color * bright, 1.0 - (1.0 - transparency) * XRAY_SHARE, self.adorned);
+			self.part(cframe, size, geometry, color * bright, transparency, Adorned { on_top: None, ..self.adorned });
+		} else {
+			self.part(cframe, size, geometry, color * bright, transparency, Adorned { steady: bright > 1.0, ..self.adorned });
+		}
+	}
+
+	#[doc(hidden)]
+	pub fn part(&mut self, cframe: Affine3A, size: Vec3, geometry: Geometry, color: Vec3, transparency: f32, adorned: Adorned) {
 		self.parts.push(Part {
 			path: self.path.to_string(),
 			class: self.class.to_string(),
 			cframe,
 			size,
 			geometry,
-			color: color * bright,
+			color,
 			material: SMOOTH_PLASTIC,
 			own_material: None,
 			material_variant: String::new(),
@@ -646,7 +663,7 @@ impl Pieces<'_> {
 			cast_shadow: false,
 			shadow_only: false,
 			double_sided: self.double_sided,
-			adorned: Some(Adorned { steady: bright > 1.0, ..self.adorned }),
+			adorned: Some(adorned),
 			texture: None,
 			vertex_color: Vec3::ONE,
 			surface_appearance: None,

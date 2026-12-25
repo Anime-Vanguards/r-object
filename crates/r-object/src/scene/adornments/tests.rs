@@ -78,21 +78,31 @@
 		}
 	}
 
-	/// Handles at ZIndex -1 that AlwaysOnTop leaves bright are steady, those from 0 on lie over the finished picture.
-	/// Source: studio-automation, fl-join/handles.
+	/// An XRay handle is two pieces, one over the world at half its opacity and one that what stands before it hides. Every other is one, bright
+	/// ones alone steady. Source: studio-automation, fl-join/handles.
 	#[test]
-	fn an_always_on_top_handle_is_bright_or_over_the_finished_picture() {
+	fn an_xray_handle_shows_half_through_what_hides_it() {
 		use rbx_dom_weak::types::Enum;
 
-		for (shading, on_top, z_index, steady, finished) in [(0, false, 0, false, false), (0, true, -1, true, false), (0, true, 0, false, true), (4, false, -1, true, false), (4, false, 0, false, true), (1, true, 0, false, false)] {
+		let pieces = |shading: u32, on_top: bool, z_index: i32, transparency: f32| {
 			let mut model = ModelBuilder::new("Adorned");
 			let target = model.part(&PartSpec::default());
-			let handle = model.child(model.model, InstanceBuilder::new("BoxHandleAdornment").with_property("Shading", Enum::from_u32(shading)).with_property("AlwaysOnTop", on_top).with_property("ZIndex", z_index));
+			let handle = model.child(model.model, InstanceBuilder::new("BoxHandleAdornment").with_property("Shading", Enum::from_u32(shading)).with_property("AlwaysOnTop", on_top).with_property("ZIndex", z_index).with_property("Transparency", transparency));
 			model.set(handle, "Adornee", target);
 			let scene = crate::scene::extract::extract(&model.into_document());
-			let found: Vec<_> = scene.parts.iter().filter(|part| super::is_piece(part)).map(|part| part.adorned.unwrap()).collect();
+			scene.parts.iter().filter(|part| super::is_piece(part)).map(|part| (part.adorned.unwrap(), part.transparency)).collect::<Vec<_>>()
+		};
+		for (shading, lit) in [(2, false), (3, true)] {
+			for (transparency, through) in [(0.0, 0.5), (0.5, 0.75)] {
+				let found = pieces(shading, false, 0, transparency);
+				let plain = super::Adorned { lit, ..Default::default() };
+				assert_eq!(found, [(super::Adorned { on_top: Some(super::XRAY), ..plain }, through), (plain, transparency)], "Shading {shading}");
+			}
+		}
+		for (shading, on_top, z_index, steady, finished) in [(0, false, 0, false, false), (0, true, -1, true, false), (0, true, 0, false, true), (4, false, -1, true, false), (4, false, 0, false, true), (1, true, 0, false, false)] {
+			let found = pieces(shading, on_top, z_index, 0.0);
 			assert_eq!(found.len(), 1, "Shading {shading}");
-			assert_eq!((found[0].steady, found[0].finished), (steady, finished), "Shading {shading}, AlwaysOnTop {on_top}, ZIndex {z_index}");
+			assert_eq!((found[0].0.steady, found[0].0.finished), (steady, finished), "Shading {shading}, AlwaysOnTop {on_top}, ZIndex {z_index}");
 		}
 	}
 

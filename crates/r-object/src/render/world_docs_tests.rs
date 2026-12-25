@@ -763,8 +763,9 @@ fn shaded(class: &str) {
 	// (in the dark, in the light, behind a wall in the light)
 	let samples = |shading: Option<u32>, on_top: bool| [shown(shading, on_top, false, 0.0), shown(shading, on_top, false, 0.5), shown(shading, on_top, true, 0.5)];
 	let drawn = |shading, on_top| {
-		let [dark, light, behind] = samples(shading, on_top).map(bright);
-		(dark, light, behind)
+		let [dark, light, behind] = samples(shading, on_top);
+		// (an XRay handle shows half through the wall, and half of a lit white one is past 30: scene::adornments)
+		(bright(dark), bright(light), behind.into_iter().max() > Some(30))
 	};
 	assert_eq!(drawn(None, false), (true, true, false), "the default: unlit and occluded");
 	assert_eq!(drawn(Some(0), false), (true, true, false), "Default");
