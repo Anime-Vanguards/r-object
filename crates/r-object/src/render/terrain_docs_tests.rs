@@ -7,11 +7,12 @@ use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
 use super::camera::CameraSpec;
+use super::docs_material_tests::Bench;
 use super::documented_tests::Studio;
 use super::{Background, ViewRequest};
 use crate::scene::extract::extract;
 use crate::scene::load::Document;
-use crate::scene::terrain::{Cell, SlotEntry, VOXELS, Voxels};
+use crate::scene::terrain::{CHUNK, Cell, SlotEntry, VOXELS, Voxels};
 use crate::scene::{Environment, Scene};
 
 const SIDE: usize = 160;
@@ -67,8 +68,12 @@ fn daylight(environment: &mut Environment) {
 }
 
 fn shot(studio: &Studio, scene: &Scene, eye: Vec3, target: Vec3, fov: f32) -> Vec<[i32; 3]> {
+	drawn(&studio.renderer, scene, eye, target, fov)
+}
+
+fn drawn(renderer: &super::Renderer, scene: &Scene, eye: Vec3, target: Vec3, fov: f32) -> Vec<[i32; 3]> {
 	let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-	let (images, _) = studio.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+	let (images, _) = renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 	images[0].rgba.as_chunks::<4>().0.iter().map(|pixel| [pixel[0] as i32, pixel[1] as i32, pixel[2] as i32]).collect()
 }
 
@@ -485,4 +490,99 @@ fn water_reflects_by_its_reflectance() {
 	let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|channel| (a[channel] - b[channel]).abs()).max().unwrap();
 	assert!(apart(levels[0], levels[2]) > 10, "the sky's reflection covers the water: {levels:?}");
 	assert!(apart(levels[0], levels[1]) < apart(levels[0], levels[2]) && apart(levels[1], levels[2]) < apart(levels[0], levels[2]), "half of it at 0.5: {levels:?}");
+}
+
+/// The materials guide's "Pre-2022 Terrain" table: Grass has a colour map for its top, 7547307376, one for its sides, 7547621556, and one
+/// for its bottom, 7551927733. A place without the 2022 materials shows them. Stand-ins of our own are under those ids.
+#[test]
+fn without_the_2022_materials_the_terrain_shows_its_older_maps() {
+	let flat = |id: &str, color: [u8; 4]| (id.to_owned(), vec![color; 256]);
+	let maps = [flat("7547307376", [200, 0, 0, 255]), flat("7547621556", [0, 200, 0, 255]), flat("7551927733", [0, 0, 200, 255])];
+	let bench = Bench::new("older-terrain-faces", &maps, &[]);
+	let scene = place(&block(GRASS_SLOT, IVec3::splat(6)), &[], &[("Use2022Materials", false.into())], vec![], daylight);
+	let sides = [Vec3::Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Y].map(|side| drawn(&bench.renderer, &scene, MIDDLE + (side + Vec3::splat(0.001)) * 100.0, MIDDLE, 4.0)[SIDE * SIDE / 2 + SIDE / 2]);
+	assert_eq!(sides.map(hue), ["red", "green", "green", "green", "green", "blue"], "top, sides, bottom");
+}
+
+/// Terrain:SetMaterialColor there: "Terrain material will shift its base color toward specified color". It moves the map's own colours:
+/// red Grass of the default one's brightness turns a green map red and leaves a grey one as it is, which a tint would redden.
+/// (Studio's rule, measured: scene::terrain::old_materials.)
+#[test]
+fn a_material_color_moves_the_colors_of_the_older_maps() {
+	let shown = |map: [u8; 4], color: [u8; 3]| {
+		let bench = Bench::new("older-terrain-colour", &[("7547307376".to_owned(), vec![map; 256])], &[]);
+		let mut voxels = block(GRASS_SLOT, IVec3::splat(6));
+		voxels.slots.push(SlotEntry { slot: GRASS_SLOT, base: GRASS, color, cleared: false, variant: String::new() });
+		let scene = place(&voxels, &[], &[("Use2022Materials", false.into())], vec![], daylight);
+		drawn(&bench.renderer, &scene, Vec3::new(12.0, 224.0, 12.02), Vec3::new(12.0, 24.0, 12.0), 0.5)[SIDE * SIDE / 2 + SIDE / 2]
+	};
+	let (green, grey) = ([90, 130, 50, 255], [110, 110, 110, 255]);
+	let (own, red) = (shown(green, [106, 127, 63]), shown(green, [127, 0, 0]));
+	assert!(own[1] > own[0] + 15 && own[0] > own[2] + 15, "a green map: {own:?}");
+	assert!(red[0] > red[1] + 40 && red[0] > red[2] + 20, "a green map in red: {red:?}");
+	let (own, red) = (shown(grey, [106, 127, 63]), shown(grey, [127, 0, 0]));
+	assert!((0..3).all(|channel| own[channel].abs_diff(red[channel]) <= 4) && own[0].abs_diff(own[1]) <= 2, "a grey map: {own:?}, in red {red:?}");
+}
+
+/// An older map runs on from one chunk of the terrain to the next, whatever each of them holds: a hill further along changes the size
+/// of its chunk's part and not a pixel at the border.
+#[test]
+fn an_older_map_runs_on_from_one_chunk_to_the_next() {
+	let noise: Vec<[u8; 4]> = (0..256u32).map(|index| [(index * 97 % 251) as u8, (index * 57 % 241) as u8, (index * 31 % 239) as u8, 255]).collect();
+	let bench = Bench::new("older-terrain-border", &[("7547307376".to_owned(), noise)], &[]);
+	let border = Vec3::new(CHUNK as f32 * 4.0, 8.0, 32.0);
+	let shown = |hills: &[i32]| {
+		let mut voxels = block(GRASS_SLOT, IVec3::new(2 * CHUNK, 2, CHUNK));
+		for (x, y) in hills.iter().flat_map(|x| (2..6).map(move |y| (*x, y))) {
+			voxels.set(IVec3::new(x, y, 1), Cell { slot: GRASS_SLOT, solid: 255, liquid: 0 });
+		}
+		let scene = place(&voxels, &[], &[("Use2022Materials", false.into())], vec![], |environment| (environment.brightness, environment.ambient) = (0.0, Vec3::ONE));
+		drawn(&bench.renderer, &scene, border + Vec3::new(0.0, 100.0, 0.01), border, 10.0)
+	};
+	let flat = shown(&[]);
+	for hills in [&[CHUNK + 9][..], &[4], &[4, CHUNK + 9]] {
+		let moved = shown(hills).iter().zip(&flat).filter(|(one, other)| (0..3).any(|channel| one[channel].abs_diff(other[channel]) > 2)).count();
+		assert_eq!(moved, 0, "pixels differ with hills at {hills:?}");
+	}
+}
+
+/// The older CrackedLava glows (Studio 0.751, studio-public-api: without any light a block of it shows its cracks and not its rock, and
+/// Pavement nothing: scene::terrain::old_materials GLOW).
+#[test]
+fn the_older_cracked_lava_glows_without_light() {
+	let shown = |slot: u8, map: &str, texel: [u8; 4]| {
+		let bench = Bench::new("older-terrain-glow", &[(map.to_owned(), vec![texel; 256])], &[]);
+		let dark = |environment: &mut Environment| {
+			(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::ZERO, Vec3::ZERO);
+			(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+		};
+		let scene = place(&block(slot, IVec3::splat(6)), &[], &[("Use2022Materials", false.into())], vec![], dark);
+		drawn(&bench.renderer, &scene, Vec3::new(12.0, 224.0, 12.02), Vec3::new(12.0, 24.0, 12.0), 0.5)[SIDE * SIDE / 2 + SIDE / 2]
+	};
+	assert!(shown(22, "7547678151", [184, 89, 36, 255]).iter().all(|channel| *channel <= 3), "Pavement does not glow");
+	// from rock to the brightest cracks: a texel, by the light it reflects in white ambient light (less 1 of 255), and how Studio shows it in the dark
+	let measured = [([37, 16, 15, 255], [2.6, 1.0, 1.0]), ([114, 35, 23, 255], [78.9, 11.0, 4.6]), ([146, 48, 27, 255], [137.7, 24.9, 8.1]), ([165, 65, 32, 255], [170.4, 47.8, 13.0]), ([183, 87, 37, 255], [195.5, 84.9, 19.1])];
+	for (texel, studio) in measured {
+		let lava = shown(15, "7551980711", texel);
+		assert!((0..3).all(|channel| (lava[channel] as f32 - studio[channel]).abs() <= 10.0), "{texel:?}: {lava:?}, Studio {studio:?}");
+	}
+}
+
+/// The older maps are shifted at each corner of the 4-stud grid, so no tile looks like the next one, and always alike in the same place
+/// (as in Studio, measured: scene::terrain::old_materials).
+#[test]
+fn an_older_map_is_shifted_from_corner_to_corner_and_stays_so() {
+	// (a tile of Brick is 5 studs: 40 of the picture's pixels at 20 studs)
+	let spot: Vec<[u8; 4]> = (0..256).map(|index| if index % 16 < 6 && index / 16 < 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+	let seen = || {
+		let bench = Bench::new("older-terrain-shifts", &[("7547631333".to_owned(), spot.clone())], &[]);
+		let scene = place(&block(5, IVec3::splat(6)), &[], &[("Use2022Materials", false.into())], vec![], daylight);
+		let top = Vec3::new(12.0, 24.0, 12.0);
+		drawn(&bench.renderer, &scene, top + Vec3::new(0.0, 200.0, 0.02), top, 2.0 * (10.0f32 / 200.0).atan().to_degrees())
+	};
+	let picture = seen();
+	let count = SIDE * (SIDE - 40);
+	let moved = (0..count).filter(|index| (picture[*index][0] - picture[index + SIDE * 40][0]).abs() > 30).count();
+	assert!(moved * 5 > count, "{moved} of {count} pixels differ a tile on");
+	assert!(picture == seen(), "drawn again");
 }

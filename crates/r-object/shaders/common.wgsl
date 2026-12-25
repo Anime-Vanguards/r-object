@@ -117,6 +117,7 @@ struct Instance {
 	flags: vec4<u32>,
 	// decal / texture tiling: x studs per tile u, y studs per tile v, z offset u, w offset v; on parts xy
 	// the material texture's offset (tiles), zw the Organic pattern's noise offset (noise uv)
+	// (with TEX_TERRAIN_SHIFT how its pictures lie: mesh.wgsl terrain_texel)
 	tiling: vec4<f32>,
 	// world → the part's box, normalised to -0.5..0.5 on every axis (decal projection)
 	part_inverse: mat4x4<f32>,
@@ -134,7 +135,7 @@ struct Instance {
 	// Unlit pieces: x line thickness, y positive for a sphere outline, negative for a line handle.
 	texture: vec4<f32>,
 	// rgb the colour map's tint where it overlays the part colour (SurfaceAppearance.Color in
-	// AlphaMode Overlay, linear), else 1; a the view depth where the material normal map's falloff ends
+	// AlphaMode Overlay, linear), or how TEX_TERRAIN_SHIFT moves its colours, else 1; a the view depth where the material normal map's falloff ends
 	tint: vec4<f32>,
 	// a built-in pack's lobe widening with the view depth where it has no roughness map (2022 Foil): x the GGX width
 	// α's growth per stud (0: none), y the roughness at depth 0; z a pre-2022 material's detail normal map's studs a tile
@@ -368,6 +369,8 @@ const TEX_WANG: u32 = 262144u;
 const TEX_VERTEX_TINT: u32 = 524288u;
 // Part.Reflectance masked by a MaterialVariant or SurfaceAppearance metalness map
 const TEX_CUSTOM_METAL_MASK: u32 = 1048576u;
+// the terrain's textures in a place without the 2022 materials: its colour moves the colour map's (mesh.wgsl terrain_shifted)
+const TEX_TERRAIN_SHIFT: u32 = 2097152u;
 // a decal on a Ball or Cylinder: through the uv of the primitive's face it names, on that face alone
 const TEX_DECAL_FACE_ONLY: u32 = 4194304u;
 // a MeshPart in a ViewportFrame: its FileMesh's vertex alpha is the frame image's alpha (render::guis

@@ -38,8 +38,8 @@ const MIDDLE: (usize, usize) = (SIDE / 2, SIDE / 2);
 type Pixel = [i32; 3];
 
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
-struct Bench {
-	renderer: Renderer,
+pub(super) struct Bench {
+	pub(super) renderer: Renderer,
 	_state: FixtureState,
 }
 
@@ -67,7 +67,7 @@ pub(super) fn dds(pixels: &[[u8; 4]]) -> Vec<u8> {
 
 impl Bench {
 	/// `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
-	fn new(name: &str, images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
+	pub(super) fn new(name: &str, images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
 		let state = FixtureState::new(name);
 		let content = state.path().join("content");
 		std::fs::create_dir_all(&content).unwrap();

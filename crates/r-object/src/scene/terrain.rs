@@ -35,7 +35,7 @@ use super::load::Document;
 use super::{Geometry, Part, Scene, props};
 
 mod live;
-mod old_materials;
+pub(crate) mod old_materials;
 pub(crate) use live::LiveTerrain;
 
 /// The Terrain property r-engine's recorder writes the voxels to (BinaryString, [`Voxels::encode`])
@@ -545,10 +545,12 @@ fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Option<Dr
 		let Some(dress) = &dresses[usize::from(*slot)] else { continue };
 		let (name, tile) = &dress.faces[*variant];
 		let alike = dress.faces.each_ref().map(|face| face == &dress.faces[*variant]);
-		let key = hash_of((key, slot, variant, alike, dress.tint, dress.level.to_bits(), tile.to_bits()));
+		let key = hash_of((key, slot, variant, alike, dress.color, tile.to_bits()));
 		parts.extend(part(path, referent, triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
 			// (one seed for the whole terrain: its chunks' tiles line up)
-			Arc::new(Part { color: Vec3::splat(dress.level), material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
+			// (the colour that moves an old picture's: render reads it from the part)
+			let color = if dress.old { Vec3::from(dress.color.map(f32::from)) / 255.0 } else { Vec3::ONE };
+			Arc::new(Part { color, material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
 		}));
 	}
 	parts
@@ -584,13 +586,13 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 }
 
 /// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
-/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its tint: `tint`
-/// times `level`, which is above 1 where bytes can't hold it ([`old_materials`])
+/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its colour, which
+/// tints them or, for the pictures of a place without the 2022 materials (`old`), moves theirs ([`old_materials`])
 struct Dress {
 	base: u32,
 	faces: [(String, f32); 3],
-	tint: [u8; 3],
-	level: f32,
+	color: [u8; 3],
+	old: bool,
 }
 
 /// The name a MaterialVariant's TerrainDetail of a face is kept under among the variants ([`super::Materials`])
@@ -614,15 +616,9 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 			},
 		};
 		let Some(variant) = materials.variant(base, name) else {
-			let (tint, level) = match defaults.iter().position(|own| *own == Some(base)) {
-				Some(index) if !materials.use_2022 => {
-					let tint = old_materials::tint(index, Look::default_color(index + 2), look.colors[slot]);
-					let level = tint.max_element().max(1.0);
-					((tint / level).to_array().map(byte), level)
-				}
-				_ => (look.colors[slot], 1.0),
-			};
-			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint, level });
+			let old = defaults.iter().position(|own| *own == Some(base)).filter(|_| !materials.use_2022);
+			let faces = old.map_or_else(|| std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), old_materials::faces);
+			*dress = Some(Dress { base, faces, color: look.colors[slot], old: old.is_some() });
 			continue;
 		};
 		let face = |face: u32| {
@@ -631,14 +627,15 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 			(shown.name.clone(), shown.studs_per_tile)
 		};
 		// (a default material in its own colour takes its variant's as it is)
-		let tint = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
-		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0 });
+		let color = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
+		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], color, old: false });
 	}
 	dresses
 }
 
-/// A chunk's triangles apart: those of the slots without a dress, and by slot and face those of the ones with, in their tint. A
-/// triangle is its cell's slot's (`faces`, one a triangle: [`surface`]), and up, to the side or down by the axis it faces most.
+/// A chunk's triangles apart: those of the slots without a dress, and by slot and face those of the ones with, in their colour. A
+/// triangle is its cell's slot's (`faces`, one a triangle: [`surface`]), and up, to the side or down by the axis it faces most
+/// (an old picture's by [`old_materials::UP`] and [`old_materials::DOWN`]).
 #[allow(clippy::type_complexity)]
 fn undress(triangles: &Triangles, faces: &[u8], dresses: &[Option<Dress>]) -> (Triangles, BTreeMap<(u8, usize), Triangles>) {
 	let mut plain = Triangles { indices: Vec::new(), ..triangles.clone() };
@@ -651,7 +648,16 @@ fn undress(triangles: &Triangles, faces: &[u8], dresses: &[Option<Dress>]) -> (T
 		};
 		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangles.positions[triangle[corner] as usize]));
 		let normal = (b - a).cross(c - a);
-		let face = if normal.y.abs() < normal.x.abs().max(normal.z.abs()) {
+		let face = if dress.old {
+			let up = normal.y / normal.length().max(f32::MIN_POSITIVE);
+			if up > old_materials::UP {
+				0
+			} else if up < -old_materials::DOWN {
+				2
+			} else {
+				1
+			}
+		} else if normal.y.abs() < normal.x.abs().max(normal.z.abs()) {
 			1
 		} else if normal.y > 0.0 {
 			0
@@ -665,7 +671,7 @@ fn undress(triangles: &Triangles, faces: &[u8], dresses: &[Option<Dress>]) -> (T
 			let index = *kept.entry(vertex).or_insert_with(|| {
 				mesh.positions.push(triangles.positions[vertex as usize]);
 				mesh.normals.push(triangles.normals[vertex as usize]);
-				let [r, g, b] = dress.tint;
+				let [r, g, b] = dress.color;
 				mesh.colors.push([r, g, b, 255]);
 				mesh.positions.len() as u32 - 1
 			});

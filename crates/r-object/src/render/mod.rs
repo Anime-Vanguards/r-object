@@ -388,6 +388,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
+use crate::scene::terrain::old_materials;
 use crate::scene::{Geometry, LightKind, Materials, Part, Scene};
 use camera::{Camera, CameraSpec};
 use environment::CubeImage;
@@ -1752,6 +1753,7 @@ const TEX_NORMAL_RG: u32 = 131072;
 const TEX_WANG: u32 = 262144;
 const TEX_VERTEX_TINT: u32 = 524288;
 const TEX_CUSTOM_METAL_MASK: u32 = 1048576;
+const TEX_TERRAIN_SHIFT: u32 = 2097152;
 const TEX_DECAL_FACE_ONLY: u32 = 4194304;
 const TEX_VERTEX_ALPHA: u32 = 8388608;
 const TEX_DECAL_BIND: u32 = 16777216;
@@ -2330,6 +2332,8 @@ mod offset_tests {
 			let root = dom.root_ref();
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, rbx_dom_weak::types::Variant::BinaryString(voxels.encode().into())));
+			// (without the 2022 materials the terrain has pictures of its own: terrain_docs_tests::an_older_map_runs_on_from_one_chunk_to_the_next)
+			dom.insert(root, InstanceBuilder::new("MaterialService").with_property("Use2022Materials", true));
 			let scene = crate::scene::extract::extract(&crate::scene::load::Document::new(dom));
 			// where the texture is at the middle of the border, in tiles, by the part of each chunk that holds the ground there
 			let border = Vec3::new(CHUNK as f32 * 4.0, 4.0, CHUNK as f32 * 2.0);
@@ -8117,6 +8121,8 @@ impl Renderer {
 				SKY_RADIANCE
 			} else if params.shading == materials::SHADING_NEON {
 				neon_emission(part.color) * neon_share
+			} else if flags & TEX_TERRAIN_SHIFT != 0 {
+				old_materials::glow(part.material)
 			} else {
 				params.emissive
 			};
@@ -8148,6 +8154,7 @@ impl Renderer {
 			// colour (a ship model's SA parts: Studio / r-object radiance 0.66-0.68 at Color 0.82 (0.672), 0.49-0.53
 			// at 0.71 (0.504)); a SpecialMesh's VertexColor an R6 Head's texture (head_overlay)
 			let tint = match (&part.surface_appearance, &part.geometry) {
+				_ if flags & TEX_TERRAIN_SHIFT != 0 => old_materials::shift(part.material, part.color),
 				(Some(appearance), _) if appearance.alpha_mode == 0 => linear(appearance.color),
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
@@ -12046,6 +12053,11 @@ impl Renderer {
 				if variant.pattern == 1 {
 					material.flags |= TEX_ORGANIC;
 				}
+				// (a terrain's picture without the 2022 materials: its colour moves the map's, scene::terrain::old_materials)
+				if let Some(laid) = old_materials::laid(part.material, &part.material_variant) {
+					variant_alpha = TEX_TERRAIN_SHIFT;
+					material.noise_offset = laid;
+				}
 				// the mask glows in the part colour times EmissiveTint (as stored) and EmissiveStrength
 				// (materials::VARIANT_EMISSION)
 				material.emissive = linear(part.color) * variant.emissive_tint * variant.emissive_strength * materials::VARIANT_EMISSION;
@@ -12111,9 +12123,8 @@ impl Renderer {
 				material.albedo = materials::color_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
-				// tinted all over, and so is a terrain without the 2022 materials, whose tint gives the whole map its colour
-				// (scene::terrain::old_materials).
-				if textures.tint_mask && (materials.use_2022 || part.class != "Terrain") {
+				// tinted all over.
+				if textures.tint_mask {
 					material.flags |= TEX_ALPHA_TINTMASK;
 				}
 				material.normal_strength = textures.normal_strength;
@@ -12160,8 +12171,6 @@ impl Renderer {
 		// (a MeshPart solid modelling made, drawn as a union: its face colours tint its Color, as below; the parts/solid-modeling
 		// page: "If the result is a MeshPart ... it will be mixed (multiplied) with the face colors")
 		let tinted_faces = matches!(part.geometry, Geometry::Union { use_part_color: false, .. }) && (part.class == "MeshPart" || part.class == "NegateOperation");
-		// (a terrain's tint can be more than its vertices' bytes hold: its part's colour is the rest, scene::terrain::Dress)
-		let tinted_faces = tinted_faces || (part.class == "Terrain" && part.color != Vec3::ONE);
 		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !tinted_faces {
 			material.flags |= TEX_VERTEX_COLOR;
 		}
