@@ -1111,14 +1111,15 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
 		// separation between the floor and a block on it, even when the distant part casts no shadow.
 		let reach = radius + SUN_CASTER_REACH;
-		// (its map's far side: nothing past it is drawn)
-		let far_plane = reach + radius;
+		// (its map's far side: nothing past it is drawn. The sum stays in 64 bits: rounded to 32 it lies up to 0.12 thousandths of a stud beside the sphere's end, and
+		// every caster's depth with it, up to a fortieth of a step in the third map)
+		let far_plane = f64::from(reach) + f64::from(radius);
 		// (the sun's direction, brought to length 1 in 64 bits: in 32 bits it's up to 7e-8 off, and over 2,000 studs that moved the eye, and so every caster's
 		// depth in the first map, by up to a tenth of one of its 65,535 steps)
 		let view = DMat4::look_at_rh(snapped + sun.as_dvec3().normalize() * f64::from(reach), snapped, up.as_dvec3());
 		let square = f64::from(half);
 		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
-		let placed = DMat4::orthographic_rh(-square, square, -square, square, f64::from(far_plane), 0.0) * view;
+		let placed = DMat4::orthographic_rh(-square, square, -square, square, far_plane, 0.0) * view;
 		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
@@ -1131,7 +1132,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 			texels,
 			view_proj,
 			lookup,
-			far: far_plane,
+			far: far_plane as f32,
 			reach,
 			weights,
 			taps,
