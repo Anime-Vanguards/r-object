@@ -59,7 +59,7 @@ fn camera_sides(points: &[TrailPoint], middles: &[Vec3], eye: Vec3) -> Vec<Vec3>
 		.map(|index| {
 			let point = &points[index];
 			let starts = index == 0 || point.starts_strip;
-			if points.get(index + 1).is_some_and(|next| !next.starts_strip && (starts || (point.position0, point.position1) != (next.position0, next.position1))) {
+			if points.get(index + 1).is_some_and(|next| !next.starts_strip && (starts || point.way(next) > 0.0)) {
 				let across = (point.position0 - point.position1).normalize_or_zero();
 				let way = middles[index + 1] - middles[index];
 				let stays = way.length() <= 2e-5 + f32::EPSILON * middles[index].abs().max_element();
@@ -81,13 +81,19 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	}
 	let lifetime = trail.lifetime.max(1e-6);
 	let middles: Vec<Vec3> = points.iter().map(|point| (point.position0 + point.position1) * 0.5).collect();
-	// As in trail_history, a gap while disabled contributes no length to the ribbon.
-	let mut from_head = vec![0.0f32; points.len()];
+	// Each point's way to the head: that of the end that goes further in each segment, and each end's own. As in trail_history, a
+	// gap while disabled contributes nothing.
+	let mut to_head = vec![(0.0f32, [0.0f32; 2]); points.len()];
 	for index in (0..points.len() - 1).rev() {
-		let step = if points[index + 1].starts_strip { 0.0 } else { middles[index].distance(middles[index + 1]) };
-		from_head[index] = from_head[index + 1] + step;
+		let (mut way, mut ends) = to_head[index + 1];
+		if !points[index + 1].starts_strip {
+			way += points[index].way(&points[index + 1]);
+			let ways = points[index].ways(&points[index + 1]);
+			ends = [ends[0] + ways[0], ends[1] + ways[1]];
+		}
+		to_head[index] = (way, ends);
 	}
-	let length = from_head[0];
+	let (length, lengths) = to_head[0];
 	let texture_length = if trail.texture_length.abs() > 1e-6 { trail.texture_length } else { 1e-6 };
 	let emission = trail.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, trail.light_influence.clamp(0.0, 1.0), trail.light_emission, 0.0];
@@ -115,19 +121,21 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 			across
 		} * width_scale.clamp(0.0, 1.0);
 		// the image runs from the head towards the tail (trail-texture: the arrow pointer's tiles)
-		let u = match trail.texture_mode {
-			// Stretch: TextureLength times over the whole trail (stretch-1, stretch-2)
-			0 => if length > 1e-6 { from_head[index] / length * trail.texture_length } else { 0.0 },
+		let (way, ends) = to_head[index];
+		let u: [f32; 2] = match trail.texture_mode {
+			// Stretch: TextureLength times over the whole trail (stretch-1, stretch-2), each side by its own end's way: one that
+			// stands still keeps the head's place in the image all along
+			0 => std::array::from_fn(|end| if lengths[end] > 1e-6 { ends[end] / lengths[end] * trail.texture_length } else { 0.0 }),
 			// Static: every TextureLength studs, fixed where the trail began (static-3: the tiles
 			// start at the tail, a third of a tile on at the head after 8 studs, still and moving)
-			2 => (from_head[index] - trail.dropped_length - length) / texture_length,
+			2 => [(way - trail.dropped_length - length) / texture_length; 2],
 			// Wrap: every TextureLength studs from the head (wrap-3)
-			_ => from_head[index] / texture_length,
+			_ => [way / texture_length; 2],
 		};
 		let opacity = 1.0 - transparency.clamp(0.0, 1.0);
 		let q = (half.length() * 2.0).max(1e-6);
-		let vertex = |position: Vec3, v: f32| BeamVertex { position: position.into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], params };
-		rows.push((vertex(center + half, 0.0), vertex(center - half, 1.0)));
+		let vertex = |position: Vec3, u: f32, v: f32| BeamVertex { position: position.into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], params };
+		rows.push((vertex(center + half, u[0], 0.0), vertex(center - half, u[1], 1.0)));
 	}
 	for (index, pair) in rows.windows(2).enumerate() {
 		// a strip begins after the trail was enabled again: no segment joins it to the one before

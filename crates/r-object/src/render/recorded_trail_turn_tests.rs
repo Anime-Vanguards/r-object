@@ -15,8 +15,8 @@ use crate::scene::Trail;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::playback::{Motion, MotionKey, Playback};
 
-/// Places in studs, and whether Studio draws the Trail there.
-type Shown = &'static [([f32; 2], bool)];
+/// Places in studs, and whether Studio shows what is asked for there.
+pub(super) type Shown = &'static [([f32; 2], bool)];
 
 const EYE: Vec3 = Vec3::new(0.0, 0.0, 60.0);
 

@@ -20,6 +20,20 @@ pub struct TrailPoint {
 	pub starts_strip: bool,
 }
 
+impl TrailPoint {
+	/// How far each end of the trail goes from here to `next`.
+	pub fn ways(&self, next: &TrailPoint) -> [f32; 2] {
+		[self.position0.distance(next.position0), self.position1.distance(next.position1)]
+	}
+
+	/// How far the trail goes from here to `next` for its MinLength and for a texture in studs: as far as the end that goes
+	/// further, which for one that swings around an Attachment is the other (recorded_trail_length_tests).
+	pub fn way(&self, next: &TrailPoint) -> f32 {
+		let [way0, way1] = self.ways(next);
+		way0.max(way1)
+	}
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trail {
 	pub path: String,

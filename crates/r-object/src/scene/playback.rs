@@ -5829,7 +5829,6 @@ impl Resolved<'_> {
 		// (a trail is drawn only while it has both)
 		let head_at = |t: f32| between(t, place(end0, attachment0, t).unwrap_or(now0), place(end1, attachment1, t).unwrap_or(now1));
 		let middle = |point: &TrailPoint| (point.position0 + point.position1) * 0.5;
-		let moved = |from: &TrailPoint, to: &TrailPoint| from.position0.distance(to.position0).max(from.position1.distance(to.position1));
 		// MinLength as it stood at each frame: "changing this property will only affect new segments that are drawn; any old
 		// segments that have already been drawn will maintain their current length"
 		// (create.roblox.com/docs/reference/engine/classes/Trail#MinLength)
@@ -5933,7 +5932,7 @@ impl Resolved<'_> {
 					None => TrailPoint { starts_strip: fresh, ..point },
 				};
 				fresh = false;
-				if point.starts_strip || points.last().is_none_or(|last| moved(last, &point) >= spacing(&point, frame)) {
+				if point.starts_strip || points.last().is_none_or(|last| last.way(&point) >= spacing(&point, frame)) {
 					points.push(point);
 				} else {
 					pending = Some(point);
@@ -5945,7 +5944,7 @@ impl Resolved<'_> {
 			// a new point once either attachment moved from the last one
 			if !fresh
 				&& let Some(last) = points.last()
-				&& moved(last, &point) < 1e-4
+				&& last.way(&point) < 1e-4
 			{
 				continue;
 			}
@@ -5973,7 +5972,7 @@ impl Resolved<'_> {
 			&& last.time < time - 1e-6
 		{
 			let head = head_at(time);
-			if moved(last, &head) > 1e-4 {
+			if last.way(&head) > 1e-4 {
 				points.push(head);
 			}
 		}
@@ -5991,7 +5990,7 @@ impl Resolved<'_> {
 			let gone = &points[drop_count];
 			let next = &points[drop_count + 1];
 			if !next.starts_strip {
-				dropped += middle(gone).distance(middle(next));
+				dropped += gone.way(next);
 			}
 			drop_count += 1;
 		}
@@ -6021,16 +6020,17 @@ impl Resolved<'_> {
 			points.clear();
 		}
 		// MaxLength keeps the newest points within that many studs of the head, whole points
-		// (trail-shape maxlength: 3 studs of 0.267-stud steps leave 11 of them, 2.935 studs)
+		// (trail-shape maxlength: 3 studs of 0.267-stud steps leave 11 of them, 2.935 studs), each segment as long as its two
+		// ends go on average: one that turns around its own middle is cut too (recorded_trail_length_tests)
 		if trail.max_length > 0.0 {
 			let mut length = 0.0;
 			for index in (1..points.len()).rev() {
 				if points[index].starts_strip {
 					continue;
 				}
-				let step = middle(&points[index]).distance(middle(&points[index - 1]));
+				let step = points[index].ways(&points[index - 1]).iter().sum::<f32>() * 0.5;
 				if length + step > trail.max_length + 1e-4 {
-					dropped += points[..index].windows(2).filter(|pair| !pair[1].starts_strip).map(|pair| middle(&pair[0]).distance(middle(&pair[1]))).sum::<f32>() + step;
+					dropped += points[..=index].windows(2).filter(|pair| !pair[1].starts_strip).map(|pair| pair[0].way(&pair[1])).sum::<f32>();
 					points.drain(..index);
 					points[0].starts_strip = true;
 					break;
