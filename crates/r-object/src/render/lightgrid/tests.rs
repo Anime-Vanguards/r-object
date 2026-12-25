@@ -1629,6 +1629,12 @@ pub(crate) use in_test_kit::block;
 		// its middle 2 studs from the voxel's along X
 		let [x, _, z] = cover(45.0, Vec3::new(2.0, 4.0, 2.0), Vec3::new(1.0, 0.0, 1.0) * std::f32::consts::SQRT_2);
 		assert!((x - 0.497).abs() < 0.02 && (z - 0.498).abs() < 0.02, "the block: {x} along X and {z} along Z, 0.497 and 0.498 recorded");
+		// the technology scenes' block, 2 x 3 x 2 on the floor, turned by 20 degrees about the middle of the voxel's side: more than 0.2706
+		// would take a step off the floor behind it (at night, green, 26 steps recorded)
+		let turn = glam::Quat::from_rotation_y(20f32.to_radians());
+		let block = PartSpec { cframe: Affine3A::from_rotation_translation(turn, middle - Vec3::new(0.0, 0.5, 2.0)), size: Vec3::new(2.0, 3.0, 2.0), ..Default::default() };
+		let [x, ..] = covered(block).expect("the block's voxel");
+		assert!(x > 0.24 && x < 0.2706, "the technology scenes' block: {x} along X");
 	}
 
 	/// studio-automation 3d-light/lane-voxel-parts: a 4-stud WedgePart filling its voxel holds back 0.243 of the light crossing it along X,

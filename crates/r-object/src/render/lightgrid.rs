@@ -1278,6 +1278,10 @@ pub struct LocalFiller {
 const COLUMNS: usize = 89;
 const COLUMN_STEP: usize = 55;
 
+/// How many studs less a voxel's corners reach towards a turned box's face that has no area, a face as large as a voxel's side none
+/// ([`LocalFiller::turned_share`]).
+const SMALL_FACE: f32 = 0.9;
+
 impl LocalFiller {
 	#[doc(hidden)]
 	pub fn new(filler: Filler, hash: u64) -> Self {
@@ -1318,15 +1322,17 @@ impl LocalFiller {
 	/// What a turned box holds back of a lamp's light in the voxel from `at`, per axis of the world: what each pair of its faces shows
 	/// along it (up to a voxel's length of each side), times how deep the voxel lies between them, times its shares along the faces.
 	/// How deep: the voxel counts from 2 studs either way of its middle, as for a straight box, and for a box thinner than a voxel from
-	/// farther out, by how far its corners reach towards the face: all of it for a sheet, none for a box 4 studs thick, and less for a
-	/// smaller face. A box of 4 studs or more all round covers by its depth in it along its own three axes, alike along each of the world's.
+	/// farther out, by how far its corners reach towards the face, for a face smaller than a voxel's side less by [`SMALL_FACE`] times the
+	/// share it lacks: all of it for a sheet, none for a box 4 studs thick. A box of 4 studs or more all round covers by its depth in it
+	/// along its own three axes, alike along each of the world's.
 	///
 	/// studio-automation 3d-light/lane-voxel-turned (Technology Voxel, Roblox 0.751, two takes alike): 67 floors each under one lamp with a
 	/// box turned about one axis (walls 0.2 to 8 thick at 13 angles, 7 distances and lying as roofs; boxes of 1 to 4 studs), the light 0.31
-	/// of a step (common.wgsl VOXEL_STEPS) off on average (rms), a bare floor's 0.39 and 0.53, and 2.2 by columns through the box. No number
-	/// here is fitted; the share of the reach by thickness and by the face's area is the simplest of the forms tried that gives them all. 28
-	/// floors drawn by lot, read after the rule was written down: 0.68 (columns 0.93), the 15 with a turned box 0.58 (1.04). Of those one
-	/// with two small boxes turned about two axes is 1.5 off (1.2).
+	/// of a step (common.wgsl VOXEL_STEPS) off on average (rms), a bare floor's 0.39 and 0.53, and 2.2 by columns through the box. The
+	/// reach's share by thickness is the simplest of the forms tried that gives them all; SMALL_FACE is fitted on the boxes of 1 to 4 studs
+	/// (0.7 to 1 alike) and on the technology scenes at night, whose 2 x 3 x 2 block turned by 20 degrees holds back at most 0.271 along
+	/// X. 28 floors drawn by lot, read before it: 0.69 (columns 0.93), the 15 with a turned box 0.59 (1.04). Of those one with two small
+	/// boxes turned about two axes is 1.5 off (1.2).
 	fn turned_share(&self, at: Vec3A) -> [f32; 3] {
 		let filler = &self.filler;
 		let away = (filler.inverse * (at + VOXEL * 0.5 - filler.center)).abs();
@@ -1341,7 +1347,8 @@ impl LocalFiller {
 		}
 		let across = |v: Vec3A| Vec3A::new(v.y * v.z, v.z * v.x, v.x * v.y);
 		let face = across(side) / (VOXEL * VOXEL);
-		let deep = lies(straight + (self.voxel_proj - straight) * (1.0 - side / VOXEL) * face);
+		let corners = (self.voxel_proj - straight - (Vec3A::ONE - face) * SMALL_FACE).max(Vec3A::ZERO);
+		let deep = lies(straight + corners * (1.0 - side / VOXEL));
 		let shown = face * deep * across(own);
 		std::array::from_fn(|axis| filler.inverse.col(axis).abs().dot(shown).min(1.0))
 	}
