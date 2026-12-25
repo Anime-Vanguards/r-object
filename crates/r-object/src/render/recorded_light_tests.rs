@@ -413,6 +413,46 @@ fn soft_lamp_lights_a_blocks_foot_as_recorded() {
 	]);
 }
 
+/// Under LightingStyle Soft a lamp's light spreads outward from the lamp's own chunk of 32 x 16 x 32 voxels (`Visibility`,
+/// voxel_field.wgsl `kept_near`): a closed room round the corner of eight chunks, its shadowed warm PointLight 3 studs below the
+/// border along Z, with no other light (studio-automation 3d-light/lane-voxel-room-lamp, the place's Technology Voxel, Studio
+/// 0.751). On the walls and the ceiling 1.5 studs or more from their corners and from the window. With the light starting whole
+/// past the border too, and with the neighbour's share past every upper side, the first two were 3.2 to 7.5 of 255 brighter, the
+/// others by 2.4 to 5.2 in their worst channel.
+#[test]
+#[ignore = "known failing: 1 of 6 points differ: [-5.75, 3.2, 2.4]: [180.0, 131.0, 69.5], Studio [179.0, 131.0, 67.25] (the lamps' fade in the voxels is older than the recordings of it)"]
+fn a_soft_lamps_light_spreads_from_its_own_chunk_as_recorded() {
+	let (grey, plaster) = ([163; 3], [217, 209, 199]);
+	let parts = [
+		(Vec3::new(0.0, -0.5, 0.0), Vec3::new(64.0, 1.0, 64.0), grey),
+		(Vec3::new(0.0, 6.25, 0.0), Vec3::new(12.0, 0.5, 12.0), plaster),
+		(Vec3::new(-6.0, 3.0, 0.0), Vec3::new(0.5, 6.0, 12.0), plaster),
+		(Vec3::new(6.0, 3.0, 0.0), Vec3::new(0.5, 6.0, 12.0), plaster),
+		(Vec3::new(0.0, 3.0, -6.0), Vec3::new(12.0, 6.0, 0.5), plaster),
+		(Vec3::new(-4.0, 3.0, 6.0), Vec3::new(4.0, 6.0, 0.5), plaster),
+		(Vec3::new(4.0, 3.0, 6.0), Vec3::new(4.0, 6.0, 0.5), plaster),
+		(Vec3::new(0.0, 1.25, 6.0), Vec3::new(4.0, 2.5, 0.5), plaster),
+		(Vec3::new(0.0, 5.25, 6.0), Vec3::new(4.0, 1.5, 0.5), plaster),
+		(Vec3::new(-2.0, 1.0, -2.0), Vec3::splat(2.0), [76, 102, 204]),
+	]
+	.map(|(at, size, color)| PartSpec { color, ..floor(at, size) });
+	let mut scene = night_with(&parts, &[point(2.5, 4.5, -3.0, 1.5, 10.0, [255, 192, 128], true)], &[]);
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let (eye, target) = (Vec3::new(4.5, 4.5, 4.0), Vec3::new(-1.0, 2.0, -3.0));
+	let drawn = picture(&scene, eye, target, 70.0, Background::Color([0.0; 3]));
+	let recorded = [
+		(Vec3::new(-5.75, 3.2, 2.4), [179.0, 131.0, 67.25]),
+		(Vec3::new(-5.75, 2.4, 0.6), [187.0, 140.0, 74.1875]),
+		(Vec3::new(-5.75, 3.6, -1.0), [196.4375, 151.0, 84.5625]),
+		(Vec3::new(-0.8, 2.6, -5.75), [179.0, 130.875, 68.4375]),
+		(Vec3::new(-1.2, 6.0, -1.4), [137.75, 91.5625, 44.875]),
+		(Vec3::new(5.75, 2.6, -1.6), [190.0, 143.0, 80.0]),
+	];
+	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 70.0, recorded.into_iter());
+}
+
 /// A part parked a billion studs above the floor or along the sun leaves only the block's shadow. The 4x4 means
 /// at the shadow, block, open floor and the distant cube's projected centre agree in both views. Studio 0.751.0.7511587,
 /// ClockTime 14, GeographicLatitude 0, quality 21, studio-automation far-parts/20261221-213644 (far-1e9) and

@@ -32,6 +32,9 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 #[doc(hidden)]
 pub const ROUND: i32 = 8;
 
+/// How many voxels along X, Y and Z the chunks span that Roblox keeps the lights' voxels in (common.wgsl VOXEL_CHUNK).
+const CHUNK: [i32; 3] = [32, 16, 32];
+
 /// How far from the camera effects take the voxels' light (common.wgsl VOXEL_LIGHT_REACH), studs.
 pub const LIGHT_REACH: f32 = 493.0;
 
@@ -81,13 +84,15 @@ impl Extent {
 
 /// Under LightingStyle Soft, what a shadowed Point- or SpotLight's voxels keep of it past the parts round it, before
 /// they are blurred: the light starts whole in the voxel holding it and the seven next to that one along +X, +Y and +Z
-/// (a block in one of those shadows nothing), and every other voxel takes it from its neighbours one voxel nearer to
-/// those along each axis it lies outside them on, weighted by a squared distance ([`propagate`]), each less the share
-/// of the voxel's cross-section the parts in it cover along that axis ([`LocalFillers::cover`]), down to none.
+/// (those in its own [`CHUNK`]; a block in one of them shadows nothing), and every other voxel takes it from its neighbours
+/// one voxel nearer to those along each axis it lies outside them on, weighted by a squared distance ([`propagate`]), each less
+/// the share of the voxel's cross-section the parts in it cover along that axis ([`LocalFillers::cover`]), down to none.
 /// studio-automation 3d-light/lane-voxel-spread (Technology Voxel, quality 21): 15 cells of one or two 4-stud blocks and
 /// 4 places of the lamp in its voxel, the light lost on the floor beside them off by 0.0022 to 0.0035 of the lamp's, as
 /// the cells without a part are. The plain distance instead of its square leaves up to 0.0084, multiplying what two
-/// blocks of Transparency 0.5 let through 0.0065 there. Per light a box of voxels round it, one byte each.
+/// blocks of Transparency 0.5 let through 0.0065 there. The chunk: 3d-light/lane-voxel-room-lamp, a closed room lit from 3 studs
+/// below a border along Z; 13 voxels' light in two colours solved from its floor, ceiling and walls are 0.31 of a step (common.wgsl
+/// VOXEL_STEPS) off, 1.02 with the light starting past the border too. Per light a box of voxels round it, one byte each.
 #[doc(hidden)]
 pub struct Visibility {
 	/// Per light: its box's first voxel and the first byte of its values in `bytes` (-1: the light keeps all of it),
@@ -126,8 +131,8 @@ pub fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Option<(V
 	let queries: Vec<Option<LightQuery>> = lights
 		.map(|light| {
 			light.filter(|_| !fillers.is_empty()).map(|(position, range)| {
-				// the voxels the light's injection reaches (the bake's 1.007 R), and one round them
-				let reach = 1.007 * range.max(0.0) + 4.0;
+				// the voxels the light's injection reaches (the bake's Range), and one round them
+				let reach = range.max(0.0) + 4.0;
 				let first = ((position - reach) * 0.25).floor().as_ivec3();
 				let size = ((position + reach) * 0.25).floor().as_ivec3() - first + 1;
 				let dims = [size.x as usize, size.y as usize, size.z as usize];
@@ -147,7 +152,7 @@ pub fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Option<(V
 		kept.or_else(|| {
 			let dims = [q.size.x as usize, q.size.y as usize, q.size.z as usize];
 			// (a voxel past the injection's reach takes no light, and the voxels nearer the light take nothing from it)
-			let bytes = match fillers.cover(&q.candidates, q.first.as_vec3() * 4.0, dims, q.position, 1.007 * q.range.max(0.0) + 2.0 * 3f32.sqrt()) {
+			let bytes = match fillers.cover(&q.candidates, q.first.as_vec3() * 4.0, dims, q.position, q.range.max(0.0) + 2.0 * 3f32.sqrt()) {
 				Some(cover) => propagate(&cover, q.first, dims, q.position),
 				None => vec![255u8; dims[0] * dims[1] * dims[2]],
 			};
@@ -193,6 +198,12 @@ pub fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Option<(V
 	Some(Visibility { table, bytes })
 }
 
+/// The last voxel along `axis` that a light in voxel `source` starts whole in: the next one up, or its own at the end of its chunk.
+#[doc(hidden)]
+pub fn last_source(source: i32, axis: usize) -> i32 {
+	if (source + 1).rem_euclid(CHUNK[axis]) == 0 { source } else { source + 1 }
+}
+
 /// What each of the voxels from `first` (`dims` along X, Y, Z, index x + nx (z + nz y)) keeps of the light at `light`, in
 /// bytes, past parts covering `cover` of it along each axis ([`Visibility`]). A voxel's neighbours nearer the light count
 /// by the square of a distance along their axis from the light's own place: on its lower side to the voxel's lower face,
@@ -204,8 +215,8 @@ pub fn propagate(cover: &[Vec<f32>; 3], first: IVec3, [nx, ny, nz]: [usize; 3], 
 	let light = (light * 0.25).to_array();
 	let source = light.map(|at| at.floor() as i32);
 	let lo: [usize; 3] = std::array::from_fn(|axis| (source[axis] - first[axis]).clamp(0, size[axis] as i32) as usize);
-	let hi: [usize; 3] = std::array::from_fn(|axis| (source[axis] + 2 - first[axis]).clamp(0, size[axis] as i32) as usize);
-	// Every stepped neighbour must stay inside [0..n): holds whenever the 2x2x2 source box overlaps the grid.
+	let hi: [usize; 3] = std::array::from_fn(|axis| (last_source(source[axis], axis) + 1 - first[axis]).clamp(0, size[axis] as i32) as usize);
+	// Every stepped neighbour must stay inside [0..n): holds whenever the source box (up to 2x2x2) overlaps the grid.
 	assert!((0..3).all(|axis| lo[axis] < hi[axis]), "source {source:?} outside grid {first:?}..+{size:?}");
 	// each axis's voxels outward from the source's: its band, then up, then down, each with the step to its nearer
 	// neighbour and that one's weight (never none, for a light on a voxel's upper face)

@@ -480,12 +480,13 @@
 			let index = |p: IVec3| (p.x - first.x) as usize + nx * ((p.z - first.z) as usize + nz * (p.y - first.y) as usize);
 			let light = light * 0.25;
 			let source = light.floor().as_ivec3();
+			let last = IVec3::from_array(std::array::from_fn(|axis| last_source(source[axis], axis)));
 			let mut order: Vec<(i32, IVec3)> = Vec::with_capacity(nx * ny * nz);
 			for y in 0..ny as i32 {
 				for z in 0..nz as i32 {
 					for x in 0..nx as i32 {
 						let p = first + IVec3::new(x, y, z);
-						let outside = (source - p).max(IVec3::ZERO) + (p - source - 1).max(IVec3::ZERO);
+						let outside = (source - p).max(IVec3::ZERO) + (p - last).max(IVec3::ZERO);
 						order.push((outside.element_sum(), p));
 					}
 				}
@@ -501,7 +502,7 @@
 					// the neighbour one nearer along the axis, and the face its light is weighed at
 					let (step, face) = if p[axis] < source[axis] {
 						(1, p[axis])
-					} else if p[axis] > source[axis] + 1 {
+					} else if p[axis] > last[axis] {
 						(-1, p[axis] - 1)
 					} else {
 						continue;
