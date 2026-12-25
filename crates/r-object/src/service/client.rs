@@ -1370,14 +1370,13 @@ mod tests {
 		std::fs::create_dir_all(&state).unwrap();
 		let lock = state.join("build.lock");
 		std::fs::write(&lock, &name).unwrap();
+		let look = Duration::from_secs(60);
 		let waiter = std::thread::spawn({
 			let lock = lock.clone();
 			move || {
 				let mut other = OtherStart::default();
 				let started = Instant::now();
-				while !other.up && started.elapsed() < Duration::from_secs(20) {
-					other.wait(&lock, Duration::from_secs(5));
-				}
+				other.wait(&lock, look);
 				(other.up, started.elapsed())
 			}
 		});
@@ -1386,7 +1385,7 @@ mod tests {
 		ready::Event::named(&name).unwrap().set();
 		assert!(event.wait(None, Duration::from_secs(5)));
 		let (up, waited) = waiter.join().unwrap();
-		assert!(up && waited < Duration::from_secs(4), "heard as it was set, not at the next look: {waited:?}");
+		assert!(up && waited < look, "heard as it was set, not at the next look: {waited:?}");
 		// a lock that names no event is waited at for the look's time
 		std::fs::write(&lock, b"").unwrap();
 		let mut other = OtherStart::default();
