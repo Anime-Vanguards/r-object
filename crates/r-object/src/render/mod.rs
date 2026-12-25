@@ -296,6 +296,8 @@ mod recorded_truss_tests;
 #[cfg(test)]
 mod recorded_clothing_tests;
 #[cfg(test)]
+mod recorded_decal_order_tests;
+#[cfg(test)]
 mod recorded_decals_tests;
 #[cfg(test)]
 mod recorded_camera_tests;
@@ -3089,7 +3091,7 @@ struct DrawItem {
 	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
 	/// everything else that blends, and writes no depth, so what is behind it draws over it too
 	with_glass: bool,
-	/// (part index, ZIndex, decal index): decals of one part in ZIndex order
+	/// (part index, ZIndex, decal index): decals of one part in ZIndex order, and of see-through parts at one distance too
 	decal_order: (u32, i32, u32),
 	/// An invisible part a Highlight covers, drawn only into the Highlights' mask, or a shadow-only
 	/// part, drawn only into the shadow maps
@@ -10489,11 +10491,12 @@ impl Renderer {
 		// seen from the left and the right). Read from a file they tie the other way round, the one later in the
 		// file on top (`sorting/crossed-from-place`, the same panes saved in a place with the blue one first: red on
 		// top in a Studio 0.751 Edit view of the place and in our own automation tool's client, whose children list
-		// blue first). Beams tied in distance keep their order in the file: Studio's order there follows no rule
+		// blue first). Decals tied in distance go by ZIndex, on parts of their own as on one part (recorded_decal_order_tests).
+		// Beams tied in distance keep their order in the file: Studio's order there follows no rule
 		// (beam-ties: the same pairs swap between a head-on and an oblique view)
 		let tie = |blended: &Blended, place: usize| match blended {
 			Blended::Part(draw) => (0, 0.0, -draw.bound.1, if scene.scripted { -(place as i64) } else { place as i64 }),
-			Blended::Decal(_) => (0, 0.0, f32::MAX, 0),
+			Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
 			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
 			Blended::Particles(draw) => (1, draw.moved, -prepared.particles.summary(draw.emitter).map_or(0.0, |s| s.largest_size), 0),
 			// a legacy effect's systems at one place keep their own order (a Fire's wisps over its flame:
