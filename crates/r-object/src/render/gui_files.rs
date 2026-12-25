@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use super::gui_fit::Fit;
-use super::gui_letters::{Letter, Letters};
+use super::gui_letters::{Letter, Letters, Look};
 use crate::scene::guis::Laid;
 
 /// Where r-interface laid out the ViewportFrames whose worlds render::guis draws over a GUI's image, by their place in
@@ -80,10 +80,10 @@ const GUI_FIT_FRAMES_MAGIC: &[u8; 8] = b"RORGUI6\0";
 /// The words of one frame in a file.
 const FRAME_WORDS: usize = 6;
 /// The last byte of the magic of a file that holds a sheet of letters: after the header (the fit and the frames) the size of the
-/// GUI's image and how many letters (u32), then each one's seven words (its place in the image as i32, its size, its place in the
-/// sheet, 1 when it is solid).
-const LETTERS_MAGIC: u8 = 1;
-const LETTER_WORDS: usize = 7;
+/// GUI's image and how many letters (u32), then each one's twelve words: its place in the image (i32), its size there, its place in the
+/// sheet (i32), its texels, its pad (i32), its look (0 a bitmap, 1 solid, 2 a distance field) and a field's colour and outline.
+const LETTERS_MAGIC: u8 = 2;
+const LETTER_WORDS: usize = 12;
 /// The decompressed bytes of a piece: a big image's pieces spread over the cores (one zstd frame each
 /// left a frame's upload waiting 3-4 ms on its largest image).
 #[doc(hidden)]
@@ -196,7 +196,13 @@ impl GuiImage {
 			}
 			let letter = |index: usize| {
 				let value = |slot: usize| word(start + (index * LETTER_WORDS + slot) * 4);
-				Some(Letter { at: [value(0)? as i32, value(1)? as i32], size: [value(2)?, value(3)?], from: [value(4)?, value(5)?], solid: value(6)? == 1 })
+				let look = match value(9)? {
+					0 => Look::Bitmap,
+					1 => Look::Solid,
+					_ => Look::Field { color: value(10)?.to_le_bytes(), out: value(11)? as u16 },
+				};
+				let (at, from) = ([value(0)? as i32, value(1)? as i32], [value(4)? as i32, value(5)? as i32]);
+				Some(Letter { at, size: [value(2)?, value(3)?], from, texels: [value(6)?, value(7)?], pad: value(8)? as i32, look })
 			};
 			Some(Arc::new(Letters { image, letters: (0..count).map(letter).collect::<Option<_>>()? }))
 		} else {
@@ -265,7 +271,14 @@ impl GuiImage {
 			}
 		}
 		if let Some(Letters { image, letters }) = self.letters.as_deref() {
-			let words = letters.iter().flat_map(|letter| [letter.at[0] as u32, letter.at[1] as u32, letter.size[0], letter.size[1], letter.from[0], letter.from[1], u32::from(letter.solid)]);
+			let words = letters.iter().flat_map(|&Letter { at, size, from, texels, pad, look }| -> [u32; LETTER_WORDS] {
+				let (look, color, out) = match look {
+					Look::Bitmap => (0, 0, 0),
+					Look::Solid => (1, 0, 0),
+					Look::Field { color, out } => (2, u32::from_le_bytes(color), u32::from(out)),
+				};
+				[at[0] as u32, at[1] as u32, size[0], size[1], from[0] as u32, from[1] as u32, texels[0], texels[1], pad as u32, look, color, out]
+			});
 			for word in image.iter().copied().chain([letters.len() as u32]).chain(words) {
 				bytes.extend_from_slice(&word.to_le_bytes());
 			}
@@ -352,11 +365,12 @@ mod tests {
 			assert!((0..bytes.len()).all(|length| GuiImage::from_file(&bytes[..length]).is_none()));
 		}
 		// a sheet of the GUI's letters: they and the size of its image, beside whatever else it keeps
-		let letter = |x: i32, from: u32| Letter { at: [x, 7], size: [3, 4], from: [from, 3], solid: x < 0 };
+		let letter = |x: i32, from: i32| Letter::plain([x, 7], [3, 4], [from, 3], x < 0);
+		let field = Letter { at: [-3, 9], size: [31, 44], from: [-12, -7], texels: [57, 80], pad: -21, look: Look::Field { color: [250, 130, 3, 201], out: 9_000 } };
 		for fit in [None, image.fit] {
 			let laid = image.frames.clone();
 			for frames in [None, laid.clone()] {
-				(image.fit, image.frames, image.letters) = (fit, frames, Some(Arc::new(Letters { image: [40, 30], letters: vec![letter(-2, 3), letter(5, 12)] })));
+				(image.fit, image.frames, image.letters) = (fit, frames, Some(Arc::new(Letters { image: [40, 30], letters: vec![letter(-2, 3), letter(5, 12), field] })));
 				let bytes = image.file_bytes();
 				let read = GuiImage::from_file(&bytes).unwrap();
 				assert_eq!((read.fit, read.frames.as_deref(), read.letters.as_deref(), read.image_size()), (fit, image.frames.as_deref(), image.letters.as_deref(), (40, 30)));

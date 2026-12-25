@@ -49,6 +49,8 @@ struct GuiInput {
 	@location(2) normal: vec3<f32>,
 	// x LightInfluence, y Brightness, z overlay transparency, w how its letters are read (gui_letters)
 	@location(3) params: vec4<f32>,
+	// the colour and opacity of a letter drawn from its distance field
+	@location(4) letter: vec4<f32>,
 }
 
 struct GuiOutput {
@@ -57,6 +59,7 @@ struct GuiOutput {
 	@location(1) normal: vec3<f32>,
 	@location(2) @interpolate(flat) params: vec4<f32>,
 	@location(3) world_position: vec3<f32>,
+	@location(4) @interpolate(flat) letter: vec4<f32>,
 }
 
 // A SurfaceGui lies on its part's face: drawn a hair nearer (relative depth), it passes the depth test
@@ -140,6 +143,7 @@ fn vs_gui(input: GuiInput) -> GuiOutput {
 	output.normal = input.normal;
 	output.params = input.params;
 	output.world_position = input.position;
+	output.letter = input.letter;
 	return output;
 }
 
@@ -432,6 +436,12 @@ fn gui_covered(input: GuiOutput, count: u32, quad: u32) -> GuiCovered {
 	return GuiCovered(color, select(covered, select(15u, 3u, count == 2u), input.params.w > 1.5));
 }
 
+// How much of a letter shows where its distance field is `value` (half on its outline) and changes so much from pixel to pixel
+fn field_share(value: f32, change: f32) -> f32 {
+	let t = clamp((value - 0.5) / (1.3 * change) + 0.5, 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
 // A client filters a letter's texture once, at the pixel's centre, where a frame is geometry. `texel` is the image read
 // as geometry, `whole` when it is opaque under every sample. On an opaque panel (params.w 1) the samples stay at the
 // panel's edge, including where the filter reaches its clear margin; letters on nothing (2) have no such edge.
@@ -439,8 +449,19 @@ fn gui_covered(input: GuiOutput, count: u32, quad: u32) -> GuiCovered {
 // over the ones before, the letters on top (0.751 client, scene board world-text textstroke-red-on-dark: 2.4 of 255 rms off in red,
 // where the copies laid over each other before the filter were 4.0 off). Each of them is as dark as `darkest` at most, as a frame is:
 // a letter's soft edge over a black stroke mixes with the light that black has.
+// A billboard's letters of 34 device pixels and more hold the distance from their outline (params.w from 3): read once at the
+// pixel's centre too, a smoothstep over 1.3 of what it changes across the view's block of 2 x 2 pixels. A UIStroke's outline lies
+// params.w - 3 further out, and the letter's own share is left out of it (r-interface's `field_letter`, measured on billboards of
+// whole pixels; the view's own pixels and blocks: scene board world-text billboard-px-at-40).
 fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 	let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
+	let change = max(fwidthCoarse(centre.a), 1e-6);
+	if (input.params.w > 2.5) {
+		let further = input.params.w - 3.0;
+		let own = field_share(centre.a, change);
+		let share = select(own, field_share(centre.a + further, change) - own, further > 0.0) * input.letter.a;
+		return vec4<f32>(input.letter.rgb * share, share);
+	}
 	if (gui_window.text_stroke.w > 0.0) {
 		let step = 1.0 / vec2<f32>(textureDimensions(gui_texture, 0));
 		let copies = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0));

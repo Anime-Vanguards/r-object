@@ -1,6 +1,7 @@
 	use super::*;
 	use crate::render::fixture_state::{FixtureState, file_uri, read_rgba};
 	use crate::render::gui_files::gui_image;
+use crate::render::gui_letters::Look;
 
 	/// An image for each GUI the view plans, its texels by `fill(draw, column, row, rows)`.
 	fn filled_images(scene: &Scene, request: &ViewRequest, fill: &dyn Fn(&GuiDraw, u32, u32, u32) -> [u8; 4]) -> Vec<(GuiKey, Arc<GuiImage>, bool)> {
@@ -139,6 +140,62 @@
 		assert_eq!(over(&scene(0.0, &margin), margin.len()), vec![false, true, true, true], "0.09 / 0.07 studs behind, on, 0.5 in front of a GUI of ZOffset 0");
 	}
 
+	/// A billboard's letter of 34 device pixels and more is drawn from its distance field, read once at the view's own pixels: the quad
+	/// lies on whole pixels of the GUI grid, which a view of 404 rows at GUI scale 1.5 (269.33 GUI pixels) shows a little larger than
+	/// they are ([`whole_gui_rows`]). The opacities across the stem of the "i" of an AlwaysOnTop label of 66 px and at its foot are a
+	/// Roblox client's (studio-automation recording fleet-1224-worldtext/proof-1 bb-top, BuilderSans 44, white on black here); on the
+	/// grid's own pixels they are 46, 68 and 27.
+	#[test]
+	fn a_billboards_letter_is_read_at_the_views_own_pixels_as_recorded() {
+		use super::super::gui_letters::{Letter, Letters};
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let state = FixtureState::new("gui-billboard-field");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let size = |x: (f32, i32), y: (f32, i32)| UDim2::new(UDim::new(x.0, x.1), UDim::new(y.0, y.1));
+		let mut model = ModelBuilder::new("Board");
+		let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(-1.71, 0.71, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+		let label = InstanceBuilder::new("TextLabel").with_property("Size", size((1.0, 0), (1.0, 0))).with_property("BackgroundTransparency", 1.0f32).with_property("Text", "i");
+		model.child(holder, InstanceBuilder::new("BillboardGui").with_property("Size", size((0.0, 180), (0.0, 60))).with_property("AlwaysOnTop", true).with_child(label));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let request = ViewRequest {
+			width: 644,
+			height: 404,
+			gui_scale: Some(1.5),
+			camera: CameraSpec::LookAt { eye: [0.0, 2.5, -7.5], target: [0.0, 2.5, 0.0], fov: 55.246_2 },
+			background: super::super::Background::Color([0.0; 3]),
+			bloom: false,
+			..Default::default()
+		};
+		let key = plan(&scene, &request.camera.place(None, request.width, request.height), &request)[0].key;
+		let (columns, rows) = r_interface::image_size(key.canvas(), key.scale(), key.margin());
+		// the stem in the field of the letter's 57 x 85 texels, 5.1 of 255 a texel from its outline
+		let field = |x: u32, y: u32| {
+			let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+			(128.0 + 5.1 * (x - 26.2).min(29.92 - x).min(y - 35.2).min(59.0 - y)).clamp(0.0, 255.0) as u8
+		};
+		let rgba: Vec<u8> = (0..85).flat_map(|y| (0..57).flat_map(move |x| [255, 255, 255, field(x, y)])).collect();
+		let mut image = GuiImage::from_rgba(57, 85, rgba).unwrap();
+		let margin = key.margin().map(|side| side as i32);
+		let letter = Letter { at: [margin[0] + 96, margin[1] - 6], size: [67, 101], from: [0, 0], texels: [57, 85], pad: 0, look: Look::Field { color: [255; 4], out: 0 } };
+		image.letters = Some(Arc::new(Letters { image: [columns, rows], letters: vec![letter] }));
+		let (mut textures, mut warnings, mut skipped) = (HashMap::new(), Vec::new(), HashMap::new());
+		renderer.upload_guis(vec![(key, Arc::new(image), false)], &mut textures, &mut warnings, &mut skipped);
+		assert!(warnings.is_empty(), "{warnings:?}");
+		let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
+		let view = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
+		let shown = |x: usize, y: usize| i32::from(view.rgba[(644 * y + x) * 4]);
+		let across: Vec<i32> = (400..408).map(|x| shown(x, 300)).collect();
+		let foot: Vec<i32> = (312..315).map(|y| shown(404, y)).collect();
+		let near = |ours: &[i32], client: &[i32]| ours.iter().zip(client).all(|(ours, client)| (ours - client).abs() <= 2);
+		assert!(near(&across, &[0, 26, 255, 255, 255, 255, 93, 0]), "across the stem: {across:?}");
+		assert!(near(&foot, &[255, 62, 0]), "down its foot: {foot:?}");
+	}
+
 	/// Text drawn letter by letter: each one's rect of the GUI's image shows its piece of the sheet, a later one over an earlier one,
 	/// nothing between them, and nothing past the canvas of a GUI that clips.
 	#[test]
@@ -196,7 +253,7 @@
 						}
 					}
 				}
-				let square = |x: f32, solid: bool| Letter { at: [margin[0] + at(x) as i32, margin[1] + at(10.0) as i32], size: [side, side], from: if solid { [3, 3] } else { [10, 2] }, solid };
+				let square = |x: f32, solid: bool| Letter::plain([margin[0] + at(x) as i32, margin[1] + at(10.0) as i32], [side, side], if solid { [3, 3] } else { [10, 2] }, solid);
 				let mut image = GuiImage::from_rgba(width, height, rgba).unwrap();
 				// red from 10 to 30, blue from 20 to 40, another red over the canvas's right edge
 				image.letters = Some(Arc::new(Letters { image: [columns, rows], letters: vec![square(10.0, true), square(20.0, false), square(90.0, true)] }));

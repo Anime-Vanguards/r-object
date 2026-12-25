@@ -294,7 +294,7 @@ fn fills_parent(inst: &Instance) -> bool {
 		&& props::enum_value(inst, "AutomaticSize", 0) == 0
 }
 
-/// What a SurfaceGui's text lies on, when it shows nothing else ([`TextPanel`]). On a flat background, filtering the
+/// What the text of a GUI in the world lies on, when it shows nothing else ([`TextPanel`]). On a flat background, filtering the
 /// composed colour is the same as filtering the letter over that colour. None as soon as anything else could have an
 /// edge inside the canvas.
 fn text_panel(dom: &WeakDom, root: Ref) -> Option<TextPanel> {
@@ -2077,7 +2077,7 @@ pub(crate) fn read_inner(
 		let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
 		let shapes: Vec<Ref> = viewports.iter().filter(|viewport| matches!(viewport.kind, ViewportKind::Shape(_))).map(|viewport| viewport.frame).collect();
 		let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
-		let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_));
+		let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 		let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 		// (a patch would write a changed TextStroke into the image's own content)
 		let build_patch = keep && direct_world && text_stroke.is_none();

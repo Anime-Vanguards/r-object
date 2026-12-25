@@ -1354,11 +1354,11 @@ impl Renderer {
 			let Some(texture) = textures.get(&draw.key) else {
 				continue;
 			};
-			// Only an image at the glyph scale still holds the original glyph texels.
+			// Only an image at the letters' scale still holds the original glyph texels.
 			// A window can be showing a previous image while today's panel is drawn.
 			let mut params = draw.params;
-			if draw.key.glyph_scale() == Some(texture.fit.scale)
-				&& let Some(gui) = scene.guis.get(draw.gui)
+			if let Some(gui) = scene.guis.get(draw.gui)
+				&& at_letters_scale(gui, &draw.key, &texture.fit)
 				&& draw.key.content == gui.content_hash
 			{
 				params[3] = match gui.text {
@@ -1371,7 +1371,7 @@ impl Renderer {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter: [0.0; 4] };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
@@ -1386,7 +1386,7 @@ impl Renderer {
 				let [left, top, right, bottom] = place.rect(extent);
 				let uvs = [[left, top], [right, top], [left, bottom], [right, bottom]];
 				let corners = draw.corners_in(extent);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], letters] };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], letters], letter: [0.0; 4] };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
@@ -1464,7 +1464,8 @@ impl Renderer {
 					} else {
 						edges.map_or(place.extent, |edges| union(place.extent, turned_box(placed.rect, viewport.rotation, edges.past(), canvas)))
 					};
-					let letters = if viewport.over_text() && draw.key.glyph_scale().is_some_and(|scale| over.as_ref().is_some_and(|over| over.fit.scale == scale)) { 2.0 } else { 0.0 };
+					let texels = over.as_ref().zip(scene.guis.get(draw.gui)).is_some_and(|(over, gui)| at_letters_scale(gui, &draw.key, &over.fit));
+					let letters = if viewport.over_text() && texels { 2.0 } else { 0.0 };
 					layer(&place, extent, letters, &mut vertices)
 				};
 				let mut corner = place.corner(placed.corner);

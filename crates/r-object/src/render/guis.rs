@@ -30,6 +30,7 @@ use super::gui_files::GuiImage;
 use super::gui_fit::Fit;
 use super::resources::{GpuTexture, Weighed};
 use super::{ViewRequest, r_interface};
+use super::gui_letters::Look;
 use crate::scene::Scene;
 use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, ScreenArea, TextPanel, ViewportKind};
 
@@ -174,13 +175,17 @@ pub struct GuiVertex {
 	#[doc(hidden)]
 	pub normal: [f32; 3],
 	/// x LightInfluence, y Brightness, z overlay transparency (a name tag's fade), w how its letters are read (gui.wgsl
-	/// `gui_letters`: 1 on an opaque panel, 2 on nothing, 0 with the rest of the image)
+	/// `gui_letters`: 1 on an opaque panel, 2 on nothing, 0 with the rest of the image, 3 from its distance field with its outline as
+	/// much further out as it is over 3)
 	#[doc(hidden)]
 	pub params: [f32; 4],
+	/// The colour and opacity of a letter drawn from its distance field.
+	#[doc(hidden)]
+	pub letter: [f32; 4],
 }
 
 impl GuiVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4];
+	const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4];
 
 	fn layout() -> wgpu::VertexBufferLayout<'static> {
 		wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GuiVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &Self::ATTRIBUTES }
@@ -1158,15 +1163,25 @@ impl ShapeEdges {
 	}
 }
 
-/// Whether a GUI's own image, drawn with `fit`, is letters that are drawn one by one (gui_letters): a SurfaceGui's text at the scale
-/// its glyphs are drawn at, where nothing else reads that image (a world shown through it, or the letters' TextStroke).
+/// Whether an image of a GUI, drawn with `fit`, holds the texels its letters are drawn with: a SurfaceGui's at the scale its glyphs
+/// are, a billboard's at the view's.
 #[doc(hidden)]
-pub fn letters_apart(gui: &Gui, key: &GuiKey, fit: &Fit) -> bool {
-	matches!(gui.kind, GuiKind::Surface(_)) && gui.text == Some(TextPanel::Clear) && gui.text_stroke.is_none() && key.glyph_scale() == Some(fit.scale) && !gui.viewports.iter().any(crate::scene::guis::Viewport::has_world)
+pub fn at_letters_scale(gui: &Gui, key: &GuiKey, fit: &Fit) -> bool {
+	match gui.kind {
+		GuiKind::Billboard(_) => key.scale() == fit.scale,
+		_ => key.glyph_scale() == Some(fit.scale),
+	}
 }
 
-/// A quad for each of a GUI's `letters`, their bitmaps and the clear texel round them, or a rect of one colour, cut where the GUI
-/// clips.
+/// Whether a GUI's own image, drawn with `fit`, is letters that are drawn one by one (gui_letters): the text of a GUI in the world at
+/// the scale of its letters, where nothing else reads that image (a world shown through it, or the letters' TextStroke).
+#[doc(hidden)]
+pub fn letters_apart(gui: &Gui, key: &GuiKey, fit: &Fit) -> bool {
+	let text = matches!(gui.kind, GuiKind::Surface(_) | GuiKind::Billboard(_)) && gui.text == Some(TextPanel::Clear) && gui.text_stroke.is_none();
+	text && at_letters_scale(gui, key, fit) && !gui.viewports.iter().any(crate::scene::guis::Viewport::has_world)
+}
+
+/// A quad for each of a GUI's `letters`, their texels or a rect of one colour, cut where the GUI clips.
 #[doc(hidden)]
 pub fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_letters::Letters, params: [f32; 4], vertices: &mut Vec<GuiVertex>) -> std::ops::Range<u32> {
 	let start = vertices.len() as u32;
@@ -1175,14 +1190,19 @@ pub fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_l
 	let step = [(right - left) / (u * letters.image[0] as f32), (bottom - top) / (v * letters.image[1] as f32)];
 	let sheet = [texture.texture.width as f32, texture.texture.height as f32];
 	for letter in &letters.letters {
-		// (a solid one ends where its rect does, and reads its one texel)
-		let pad = if letter.solid { 0.0 } else { super::gui_letters::PAD as f32 };
+		let (how, color) = match letter.look {
+			Look::Field { color, out } => (3.0 + f32::from(out) / 65536.0, color.map(|channel| f32::from(channel) / 255.0)),
+			_ => (2.0, [0.0; 4]),
+		};
 		let edge = |far: bool, axis: usize| {
-			let (origin, along) = ([left, top][axis], if far { letter.size[axis] as f32 + pad } else { -pad });
-			let place = origin + (letter.at[axis] as f32 + along) * step[axis];
+			// (how much of the canvas a texel of the letter covers)
+			let texel = step[axis] * letter.size[axis] as f32 / letter.texels[axis] as f32;
+			let along = if far { letter.texels[axis] as i32 + letter.pad } else { -letter.pad } as f32;
+			let place = [left, top][axis] + letter.at[axis] as f32 * step[axis] + along * texel;
 			let cut = if draw.key.clips { place.clamp(0.0, 1.0) } else { place };
-			let texel = if letter.solid { 0.5 } else { along + (cut - place) / step[axis] };
-			(cut, (letter.from[axis] as f32 + texel) / sheet[axis])
+			// (a solid one reads its one texel)
+			let read = if letter.look == Look::Solid { 0.5 } else { along + (cut - place) / texel };
+			(cut, (letter.from[axis] as f32 + read) / sheet[axis])
 		};
 		let ((x0, u0), (y0, v0), (x1, u1), (y1, v1)) = (edge(false, 0), edge(false, 1), edge(true, 0), edge(true, 1));
 		if x0 >= x1 || y0 >= y1 {
@@ -1190,7 +1210,7 @@ pub fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_l
 		}
 		let corners = draw.corners_in([x0, y0, x1, y1]);
 		let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], 2.0] };
+		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], how], letter: color };
 		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 	}
 	start..vertices.len() as u32
