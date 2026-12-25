@@ -80,7 +80,8 @@ pub const SKY_SPECULAR_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
 /// from 12, 48 and 200 studs reads 0.97-0.98 of a white albedo's (fixtures/sky-specular.luau).
 pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 
-/// What an image's white reflects, of a white part's (shaders/common.wgsl TEXTURE_ALBEDO_SCALE).
+/// What an image's white reflects, of a white part's: a Decal's, a Texture's, a mesh's own and a SurfaceAppearance's (shaders/common.wgsl
+/// TEXTURE_ALBEDO_SCALE; a material's packed colour map takes MATERIAL_ALBEDO_SCALE).
 pub const TEXTURE_ALBEDO: f32 = 0.977;
 /// The same of a material's colour map, packed as a client packs it (shaders/common.wgsl MATERIAL_ALBEDO_SCALE).
 #[doc(hidden)]
