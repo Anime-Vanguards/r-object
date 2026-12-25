@@ -168,19 +168,19 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 /// law's.
 ///
 /// The strength by roughness: black blocks of 24 materials under a sun of Brightness 10 and nothing else, whose colour maps let none of
-/// their own colour through (studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24). Fitted freely, the light over the
-/// lobe's of strength 1 is 1.113 (1 + 1.000 r'⁴), 2.3 % off (rms), and a term in r'⁸ or r'² gains nothing; 1.12 keeps SmoothPlastic's
-/// strength where its own 291 surfaces put it. The six rough ones, r'⁴ over 0.3, are within 1.1 %; 1.128 (1 + 0.82 r'⁴), fitted on
-/// six materials' balls before, left them 3 to 8 % too dark (direct_light_tests.rs).
+/// their own colour through (studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24), each worked out from the maps as
+/// Roblox packs them. 1.122 (1 + 0.96 r'⁴) keeps SmoothPlastic's strength where its own 291 surfaces put it and is 2.3 % off (rms);
+/// the fit gives 0.954 ± 0.016, and other terms than r'⁴ gain nothing. The six rough ones, r'⁴ over 0.3, are within 1.3 %;
+/// 1.128 (1 + 0.82 r'⁴), fitted on six materials' balls before, left them 3 to 8 % too dark (direct_light_tests.rs).
 /// Before, a surface drawn from textures had a narrower and weaker highlight of its own in the sun, Glass a width of its own, and
 /// the 2022 materials kept all of the sun's diffuse light to make up for it.
 pub const HIGHLIGHT_LEAST: f32 = 0.0884;
 /// See [`HIGHLIGHT_LEAST`].
 pub const HIGHLIGHT_MASK: f32 = 0.145;
 /// See [`HIGHLIGHT_LEAST`].
-pub const HIGHLIGHT_STRENGTH: f32 = 1.12;
+pub const HIGHLIGHT_STRENGTH: f32 = 1.122;
 /// See [`HIGHLIGHT_LEAST`].
-pub const HIGHLIGHT_ROUGH: f32 = 1.0;
+pub const HIGHLIGHT_ROUGH: f32 = 0.96;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 pub const F0: f32 = 0.04;

@@ -162,8 +162,8 @@ fn direct_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 
 // recordings are named). (n·h)(v·h) is the mean of n·l and n·v, and goes on under n·v 0, where a smoothed mesh's normal has turned from the eye
 const HIGHLIGHT_LEAST: f32 = 0.0884;
 const HIGHLIGHT_MASK: f32 = 0.145;
-const HIGHLIGHT_STRENGTH: f32 = 1.12;
-const HIGHLIGHT_ROUGH: f32 = 1.0;
+const HIGHLIGHT_STRENGTH: f32 = 1.122;
+const HIGHLIGHT_ROUGH: f32 = 0.96;
 fn highlight_lobe(n_dot_h: f32, v_dot_h: f32, roughness: f32) -> f32 {
 	let r = mix(HIGHLIGHT_LEAST, 1.0, roughness);
 	let alpha = r * r;

@@ -514,17 +514,17 @@ fn a_local_light_s_diffuse_light_loses_the_whole_fresnel_term() {
 }
 
 /// The highlight's strength by roughness is a client's: the sunlight on the tops of 24 black blocks of materials whose colour maps let none
-/// of their own colour through, over what the lobe gives at strength 1 (worked out from each material's own maps), beside the mean of r'⁴
-/// there. The rough ones, r'⁴ over 0.3, say it best: Grass 1.747 at 0.577 and Plaster 2.068 at 0.853, where 1.128 (1 + 0.82 r'⁴) was 1.661
-/// and 1.917.
+/// of their own colour through, over what the lobe gives at strength 1 (worked out from each material's own maps, packed as Roblox packs
+/// them), beside the mean of r'⁴ there. The rough ones, r'⁴ over 0.3, say it best: Grass 1.726 at 0.569 and Plaster 2.067 at 0.853, where
+/// 1.128 (1 + 0.82 r'⁴) was 1.654 and 1.917.
 /// Source: studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24 (Brightness 10, no sky, no ambient light)
 #[test]
 fn the_highlight_s_strength_by_roughness_is_the_recorded_one() {
-	// Metal, Ice, Marble, DiamondPlate, Leather, Concrete, Wood, Snow, Slate, Sand, a flat MaterialVariant with Rubber's roughness map, Rubber,
+	// Ice, Metal, Marble, DiamondPlate, Leather, Concrete, Wood, Snow, Slate, Sand, a flat MaterialVariant with Rubber's roughness map, Rubber,
 	// Pebble, the same map under Fabric's normal map, Granite, WoodPlanks, Cardboard, Salt
-	let smooth = [(0.028, 1.175), (0.029, 1.134), (0.081, 1.239), (0.097, 1.184), (0.097, 1.205), (0.102, 1.235), (0.111, 1.249), (0.122, 1.208), (0.133, 1.350), (0.138, 1.267), (0.146, 1.275), (0.147, 1.281), (0.178, 1.266), (0.206, 1.361), (0.223, 1.306), (0.231, 1.364), (0.246, 1.352), (0.252, 1.409)];
+	let smooth = [(0.026, 1.072), (0.029, 1.130), (0.083, 1.213), (0.093, 1.176), (0.096, 1.171), (0.102, 1.219), (0.112, 1.227), (0.125, 1.233), (0.132, 1.307), (0.138, 1.289), (0.146, 1.263), (0.148, 1.263), (0.177, 1.268), (0.207, 1.350), (0.216, 1.332), (0.231, 1.352), (0.242, 1.358), (0.250, 1.398)];
 	// the map under Brick's normal map, RoofShingles, the map under Asphalt's and Carpet's, Grass, Plaster
-	let rough = [(0.315, 1.482), (0.455, 1.631), (0.501, 1.679), (0.520, 1.693), (0.577, 1.747), (0.853, 2.068)];
+	let rough = [(0.315, 1.476), (0.450, 1.617), (0.501, 1.669), (0.522, 1.691), (0.569, 1.726), (0.853, 2.067)];
 	let off = |(fourth, recorded): (f32, f32)| recorded / (materials::HIGHLIGHT_STRENGTH * (1.0 + materials::HIGHLIGHT_ROUGH * fourth)) - 1.0;
 	for block in rough {
 		assert!(off(block).abs() < 0.015, "r'^4 {}: a client's is {:.3} times the law's", block.0, 1.0 + off(block));
