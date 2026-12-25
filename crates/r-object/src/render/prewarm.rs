@@ -459,7 +459,7 @@ impl CpuPrewarm {
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				// (its average is read by its own key, for surfaces lit by vertex and images on the part)
 				let plain_roughness = roughness.clone();
-				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
+				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
 				for (map, usage) in [
 					(color, TextureUse::Color),
@@ -483,7 +483,7 @@ impl CpuPrewarm {
 					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Color);
 				}
 				if let Some(uri) = &variant.roughness_map {
-					push_tex(&mut tex_keys, texels::rough_key(variant.normal_map.as_deref(), uri), TextureUse::Scalar);
+					push_tex(&mut tex_keys, texels::rough_key(variant.normal_map.as_deref(), variant.metalness_map.as_deref(), uri), TextureUse::Scalar);
 				}
 				if let Some(uri) = &variant.normal_map {
 					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Normal);

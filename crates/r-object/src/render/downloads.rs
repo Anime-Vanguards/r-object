@@ -11,7 +11,7 @@ fn prune_downloads_enabled() -> bool {
 }
 
 /// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`]), a Decal's, Texture's
-/// or mesh's image's ([`image_key`]), a material's roughness map's ([`rough_key`], which reads the normal map too) or a Pixelated
+/// or mesh's image's ([`image_key`]), a material's roughness map's ([`rough_key`], which reads the normal and the metalness map too) or a Pixelated
 /// map's ([`raw_key`]), else the key itself.
 #[doc(hidden)]
 pub fn key_source(key: &str) -> &str {

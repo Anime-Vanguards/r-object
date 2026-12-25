@@ -1432,7 +1432,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			roughness_sample = mix(roughness_sample, smooth_mips(input.instance, MAT_ROUGHNESS, uv * -far), saturate(view_depth * instance.texture.y));
 		}
 	}
-	let roughness_texel = roughness_sample.r;
+	let roughness_texel = select(roughness_sample.r, roughness_sample.g, instance.lobe.y > 0.0);
 	var emissive_sample = vec4<f32>(0.0);
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		emissive_sample = material_texel(input.instance, MAT_EMISSIVE, uv, organic, wang);
@@ -2063,7 +2063,8 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 			base *= tex;
 		}
 		if ((flags & TEX_ROUGHNESS) != 0u) {
-			roughness = clamp(smooth_mips(input.instance, MAT_ROUGHNESS, uv).r, 0.0, 1.0);
+			let rs = smooth_mips(input.instance, MAT_ROUGHNESS, uv);
+			roughness = clamp(select(rs.r, rs.g, instance.lobe.y > 0.0), 0.0, 1.0);
 		}
 		if ((flags & TEX_METALNESS) != 0u) {
 			metalness = smooth_mips(input.instance, MAT_METALNESS, uv).r;

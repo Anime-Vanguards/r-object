@@ -30,7 +30,7 @@ pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
 pub use material::MaterialChain;
 pub use mips::Space as MipSpace;
 pub use raster::PngRows;
-pub use relief::normal_level;
+pub use relief::{normal_level, rough_level};
 
 /// Pixel storage of an [`Image`]'s levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

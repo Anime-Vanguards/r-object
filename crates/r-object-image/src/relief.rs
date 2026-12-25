@@ -1,11 +1,14 @@
-//! The blocks a Roblox client keeps a material's normal map in, read off a client's pictures (r-object's notes/materials.md, "Sharpness
-//! and relief"): x lies in the eight steps of a BC3 block's alpha ([`least_error_block`]), y in the four steps of the green of its colour
-//! block, a cluster fit as a colour map's ([`green_blocks`]) with nothing in the other two channels; z is made from them when it is
-//! read.
+//! The blocks a Roblox client keeps a material's normal, metalness and roughness maps in, read off a client's pictures (r-object's
+//! notes/materials.md, "Sharpness and relief"):
+//!
+//! - a normal map's x lies in the eight steps of a BC3 block's alpha ([`least_error_block`]), its y in the four steps of the green of its
+//!   colour block, a cluster fit as a colour map's ([`green_blocks`]) with nothing in the other two channels; z is made from them when it
+//!   is read;
+//! - metalness, as its square root, and roughness lie in the red and the green of one BC1 block ([`rough_level`]).
 
 use crate::PixelFormat;
-use crate::encode::LevelEncoder;
-use crate::material::{LANES, green_blocks};
+use crate::encode::{LevelEncoder, flat_block};
+use crate::material::{Colours, LANES, colour_blocks, green_blocks};
 
 /// A `width` x `height` level of a normal map (x in red, y in green), as BC3 blocks with x in alpha and y in green.
 pub fn normal_level(width: u32, height: u32) -> LevelEncoder {
@@ -14,6 +17,52 @@ pub fn normal_level(width: u32, height: u32) -> LevelEncoder {
 		channel(rgba, width, height, 0).iter().zip(greens).flat_map(|(x, y)| [least_error_block(x), y].concat()).collect()
 	};
 	LevelEncoder::with(PixelFormat::Bc3, encode, width, height)
+}
+
+/// A `width` x `height` level of a material's metalness (its square root, in red) and roughness (in green) as BC1 blocks of the two: each the
+/// cluster fit of both, or its mean for all 16 texels where that leaves less. Red has 32 steps, and a cluster fit draws an even red with one
+/// of them, so a metalness between two steps can cost a block its roughness's detail: pre-2022 Metal's 202 of 255 is stored as 227, drawn at
+/// 231 beside that detail and at 228 without it, which leaves less unless the roughness varies by more than about 14 within the block.
+pub fn rough_level(width: u32, height: u32) -> LevelEncoder {
+	let encode = |rgba: &[u8], width, height| {
+		let (metal, rough) = (channel(rgba, width, height, 0), channel(rgba, width, height, 1));
+		metal.chunks(LANES).zip(rough.chunks(LANES)).flat_map(|(metal, rough)| pair_blocks(metal, rough)).flatten().collect()
+	};
+	LevelEncoder::with(PixelFormat::Bc1, encode, width, height)
+}
+
+/// The BC1 blocks of up to [`LANES`] blocks' red and green values.
+fn pair_blocks(reds: &[[u8; 16]], greens: &[[u8; 16]]) -> Vec<[u8; 8]> {
+	let first = reds[0][0];
+	let fits = if reds.iter().flatten().all(|&red| red == first) {
+		green_blocks(greens, first)
+	} else {
+		let colours = |red: &[u8; 16], green: &[u8; 16]| -> Colours { std::array::from_fn(|texel| [red[texel] as f32 / 255.0, green[texel] as f32 / 255.0, 0.0]) };
+		colour_blocks(&reds.iter().zip(greens).map(|(red, green)| (0, colours(red, green))).collect::<Vec<_>>())
+	};
+	let mean = |values: &[u8; 16]| ((values.iter().map(|&value| value as u32).sum::<u32>() + 8) / 16) as u8;
+	let better = |((red, green), fit): ((&[u8; 16], &[u8; 16]), [u8; 8])| {
+		let even = flat_block([mean(red), mean(green), 0]);
+		if left_of_pair(even, red, green) < left_of_pair(fit, red, green) { even } else { fit }
+	};
+	reds.iter().zip(greens).zip(fits).map(better).collect()
+}
+
+/// The sum of the squares a BC1 block of four colours leaves of 16 texels' red and green.
+fn left_of_pair(block: [u8; 8], red: &[u8; 16], green: &[u8; 16]) -> f32 {
+	let ends = [0, 2].map(|at| u16::from_le_bytes([block[at], block[at + 1]]));
+	let steps = |ends: [u16; 2]| {
+		let [first, second] = ends.map(f32::from);
+		[first, second, (2.0 * first + second) / 3.0, (first + 2.0 * second) / 3.0]
+	};
+	let reds = steps(ends.map(|end| (end >> 11) << 3 | end >> 13));
+	let greens = steps(ends.map(|end| (end >> 5 & 63) << 2 | end >> 9 & 3));
+	let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+	let left = |texel: usize| {
+		let step = (indices >> (2 * texel) & 3) as usize;
+		(reds[step] - red[texel] as f32).powi(2) + (greens[step] - green[texel] as f32).powi(2)
+	};
+	(0..16).map(left).sum()
 }
 
 /// One channel of each block of RGBA8 texels: blocks past an edge repeat its last texels.
@@ -169,6 +218,37 @@ mod tests {
 		for (block, green) in blocks.iter().zip(greens(&blocks, 0)).filter(|(block, _)| block.iter().any(|value| *value != block[0])) {
 			let colours: crate::material::Colours = block.map(|value| [0.0, value as f32 / 255.0, 0.0]);
 			assert_eq!(green, crate::material::colour_blocks(&[(0, colours)])[0], "{block:?}");
+		}
+	}
+
+	/// Metalness and roughness share a block, so a metalness its red cannot hold costs the roughness its detail: at pre-2022 Metal's 202,
+	/// stored as its root 227, a roughness that varies by 8 within a block comes out even and one that varies by 24 does not. Beside pre-2022
+	/// WoodPlanks' 61 (125), which lies 2 from a step, one the red does hold (231), or none at all, both keep theirs, whatever the other
+	/// blocks beside it hold.
+	/// A client's own pre-2022 Metal shows as much: on its tops in the sun the finest grain of the roughness counts for a quarter of what it
+	/// does with every detail kept, and by block for nothing where it varies by less than 12 and for 0.8 to 0.95 of it where it varies by 16
+	/// or more. That of Cardboard, Rubber and RoofShingles, which have no metalness, counts whole from 8 on.
+	/// Source: studio-automation audit-materials-soft-pre-2022 of 2026-12-17; sim-84ee404, mat-black of 2026-12-24
+	#[test]
+	fn a_metalness_between_two_steps_costs_the_roughness_its_detail() {
+		let rough = |span: u8| -> [u8; 16] { std::array::from_fn(|texel| 90 + (texel as u8 * 7 % 16) * (span / 8) / 2 + texel as u8 % 2) };
+		let drawn = |block: [u8; 8]| crate::to_rgba8(&Image { format: PixelFormat::Bc1, levels: vec![block.to_vec()], ..Image::from_rgba8(4, 4, vec![0; 64]) }).levels[0].clone();
+		let even = |block: [u8; 8]| {
+			let texels = drawn(block);
+			texels.chunks_exact(4).all(|texel| texel[1] == texels[1])
+		};
+		for (metal, kept) in [(227, [false, true]), (125, [true, true]), (231, [true, true]), (0, [true, true])] {
+			for (span, kept) in [8, 24].into_iter().zip(kept) {
+				assert_eq!(!even(pair_blocks(&[[metal; 16]], &[rough(span)])[0]), kept, "metalness stored as {metal}, roughness within {span}");
+			}
+		}
+		let reds = [[227; 16], [0; 16], std::array::from_fn(|texel| if texel < 8 { 0 } else { 227 })];
+		let blocks = pair_blocks(&reds, &[rough(8); 3]);
+		assert_eq!([even(blocks[0]), even(blocks[1])], [true, false]);
+		// where the metalness itself changes, both of its values come back, and the roughness about as it was
+		let both = drawn(blocks[2]);
+		for (texel, (&metal, rough)) in reds[2].iter().zip(rough(8)).enumerate() {
+			assert!(both[4 * texel].abs_diff(metal) <= 6 && both[4 * texel + 1].abs_diff(rough) <= 8, "{both:?}");
 		}
 	}
 

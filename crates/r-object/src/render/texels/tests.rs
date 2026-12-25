@@ -169,21 +169,21 @@
 		seed(state.path(), small, &[128, 128, 128, 255].repeat(4 * 4));
 		let read = |key: &str, usage| r_object_image::to_rgba8(&renderer.texture_image(key, usage).expect("the upload").into_image());
 		for (normal, rough, smaller) in [(relief, rough, 0.855), (flat, rough, 0.502), (relief, small, 0.855)] {
-			let key = rough_key(Some(normal), rough);
-			assert_eq!(rough_maps(&key), Some((normal, rough)));
+			let key = rough_key(Some(normal), None, rough);
+			assert_eq!((rough_maps(&key), rough_metalness(&key)), (Some((normal, rough)), None));
 			assert_eq!(super::super::downloads::key_source(&key), rough);
 			let image = read(&key, TextureUse::Scalar);
 			assert_eq!((image.width, image.height, image.levels.len()), (16, 16, 5));
 			for (level, want) in [0.502, smaller, smaller, smaller, smaller].into_iter().enumerate() {
 				for texel in image.levels[level].chunks_exact(4) {
-					let value = texel[0] as f32 / 255.0;
+					let value = texel[1] as f32 / 255.0;
 					assert!((value - want).abs() < 0.008, "{normal}, level {level}: {value} not {want}");
 				}
 			}
 		}
 		seed(state.path(), mixed, &texels(&|index| if index % 2 == 0 { [51, 51, 51, 255] } else { [204, 204, 204, 255] }));
-		for (level, texels) in read(&rough_key(Some(flat), mixed), TextureUse::Scalar).levels.iter().enumerate().skip(1) {
-			assert!(texels.chunks_exact(4).all(|texel| (texel[0] as f32 / 255.0 - 0.583).abs() < 0.008), "level {level}: {} not 0.583", texels[0] as f32 / 255.0);
+		for (level, texels) in read(&rough_key(Some(flat), None, mixed), TextureUse::Scalar).levels.iter().enumerate().skip(1) {
+			assert!(texels.chunks_exact(4).all(|texel| (texel[1] as f32 / 255.0 - 0.583).abs() < 0.008), "level {level}: {} not 0.583", texels[1] as f32 / 255.0);
 		}
 		// sides that don't halve evenly go by the same rule: maps of 12 x 12 texels (6, 3 and 1 on), and of 12 beside 16
 		let [relief_12, flat_12, rough_12, mixed_12] = [1, 2, 3, 4].map(|n| format!("rbxassetid://757575{n}"));
@@ -201,17 +201,17 @@
 			(flat, mixed_12.as_str(), None, 0.583),
 		];
 		for (normal, rough, first, smaller) in cases {
-			let image = read(&rough_key(Some(normal), rough), TextureUse::Scalar);
+			let image = read(&rough_key(Some(normal), None, rough), TextureUse::Scalar);
 			assert_eq!((image.width, image.height, image.levels.len()), (12, 12, 4));
 			for (level, want) in [first, Some(smaller), Some(smaller), Some(smaller)].into_iter().enumerate().filter_map(|(level, want)| Some((level, want?))) {
 				for texel in image.levels[level].chunks_exact(4) {
-					let value = texel[0] as f32 / 255.0;
+					let value = texel[1] as f32 / 255.0;
 					assert!((value - want).abs() < 0.008, "{rough} under {normal}, level {level}: {value} not {want}");
 				}
 			}
 		}
-		assert_eq!(rough_key(None, rough), rough);
-		assert_eq!(rough_key(Some("rbxasset://textures/x.png"), rough), rough);
+		assert_eq!(rough_key(None, Some(flat), rough), rough);
+		assert_eq!(rough_key(Some("rbxasset://textures/x.png"), None, rough), rough);
 		// the normal map: the same levels under a material's colour key too, all of the slope in the one texel over it
 		for key in [raw_key(single), raw_key(&material_key(single))] {
 			let image = read(&key, TextureUse::Normal);
@@ -239,13 +239,39 @@
 		let bc = renderer.gpu.supports_bc();
 		let alone = made(rough).expect("the roughness map alone");
 		assert!(alone.kept(TextureUse::Scalar, bc).is_some());
-		let beside = made(&rough_key(Some(refused), rough)).expect("the roughness map beside a refused normal map");
+		let beside = made(&rough_key(Some(refused), None, rough)).expect("the roughness map beside a refused normal map");
 		assert!(beside.kept(TextureUse::Scalar, bc).is_none(), "the plain levels are not kept on disk");
 		let (alone, beside) = (alone.into_image(), beside.into_image());
 		assert_eq!((beside.width, beside.height, beside.format), (alone.width, alone.height, alone.format));
 		assert!(beside.levels == alone.levels);
-		assert!(made(&rough_key(Some(awaited), rough)).is_err(), "a normal map still to come");
+		assert!(made(&rough_key(Some(awaited), None, rough)).is_err(), "a normal map still to come");
 		drop((renderer, offline));
+	}
+
+	/// A roughness map's blocks hold the metalness map's texels too, whatever its size: beside pre-2022 Metal's one value of 202, whose
+	/// root a block's red cannot hold, a roughness of 88 and 92 by columns comes out even, and beside one that is 202 in its left half and 0 in its
+	/// right the right half keeps the columns.
+	/// Source: studio-automation audit-materials-soft-pre-2022 of 2026-12-17 (r_object_image::rough_level)
+	#[test]
+	fn a_metalness_map_shares_a_materials_roughness_blocks() {
+		let [flat, rough, even, halves] = [1, 2, 3, 4].map(|n| format!("rbxassetid://767676{n}"));
+		let grey = |value: u8| [value, value, value, 255];
+		let texels = |texel: &dyn Fn(usize) -> [u8; 4]| (0..16 * 16).flat_map(texel).collect::<Vec<u8>>();
+		let (state, renderer) = seeded("metal-blocks", &rough, &texels(&|index| grey(if index % 2 == 0 { 88 } else { 92 })));
+		seed(state.path(), &flat, &texels(&|_| [128, 128, 255, 255]));
+		seed(state.path(), &even, &grey(202).repeat(4 * 4));
+		seed(state.path(), &halves, &texels(&|index| grey(if index % 16 < 8 { 202 } else { 0 })));
+		if renderer.gpu.supports_bc() {
+			for (metalness, kept) in [(None, [true, true]), (Some(even.as_str()), [false, false]), (Some(halves.as_str()), [false, true])] {
+				let key = rough_key(Some(&flat), metalness, &rough);
+				assert_eq!((rough_maps(&key), rough_metalness(&key)), (Some((flat.as_str(), rough.as_str())), metalness));
+				let image = r_object_image::to_rgba8(&renderer.texture_image(&key, TextureUse::Scalar).expect("the upload").into_image());
+				let columns = [4, 12].map(|x: usize| [x, x + 1].map(|x| image.levels[0][x * 4 + 1]));
+				assert_eq!(columns.map(|[one, next]| one != next), kept, "{metalness:?}: {columns:?}");
+				assert!(columns.iter().flatten().all(|value| value.abs_diff(90) <= 4), "{metalness:?}: {columns:?}");
+			}
+		}
+		drop(renderer);
 	}
 
 	/// The averages of a map whose first level comes a row at a time are the image library's box filter's, for sides that halve evenly and

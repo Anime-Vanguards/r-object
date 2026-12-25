@@ -457,7 +457,7 @@ pub fn encode_bc7(image: &Image) -> Option<Image> {
 
 /// One level encoded as its rows come: the blocks [`encode_bc3`], [`encode_bc4`], [`encode_bc5`] or [`encode_bc7`]
 /// make of the whole level, bit for bit (an edge block repeats the level's last row and column either
-/// way); RGBA8 as the rows come. BC4 and BC5 take four rows at a time; BC3 and BC7 [`COLOUR_BATCH_ROWS`] at a
+/// way); RGBA8 as the rows come. BC4 and BC5 take four rows at a time; BC1, BC3 and BC7 [`COLOUR_BATCH_ROWS`] at a
 /// time, their blocks made on up to [`COLOUR_THREADS`] threads (a 4096² colour map's first level in
 /// 0.4 s instead of 1.7).
 pub struct LevelEncoder {
@@ -473,10 +473,10 @@ pub struct LevelEncoder {
 
 /// Whether a format's blocks are a colour fit, made in batches on threads.
 fn fits_colour(format: PixelFormat) -> bool {
-	matches!(format, PixelFormat::Bc3 | PixelFormat::Bc7)
+	matches!(format, PixelFormat::Bc1 | PixelFormat::Bc3 | PixelFormat::Bc7)
 }
 
-/// Rows of a BC3 or BC7 level held before their blocks are made (64 rows of blocks: 4 MB of a 4096-wide
+/// Rows of a BC1, BC3 or BC7 level held before their blocks are made (64 rows of blocks: 4 MB of a 4096-wide
 /// level).
 const COLOUR_BATCH_ROWS: u32 = 256;
 /// The most threads such a batch's blocks are made on.

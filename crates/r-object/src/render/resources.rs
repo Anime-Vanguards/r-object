@@ -263,6 +263,8 @@ pub struct GpuTexture {
 	pub dxt5nm: bool,
 	/// A two-channel (BC5) normal map: X in red, Y in green, Z reconstructed.
 	pub normal_rg: bool,
+	/// A map of one number a texel lies in its green (BC1, `r_object_image::rough_level`), not its red.
+	pub in_green: bool,
 	/// Its levels' bytes, all of them
 	pub full_bytes: u64,
 	/// What the GPU holds of it (`None`: nothing yet, a texture on disk not asked for)
@@ -360,14 +362,16 @@ impl GpuTexture {
 
 	/// A texture the GPU holds whole: `[has_alpha, dxt5nm, normal_rg]`, its levels' bytes.
 	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
+		let in_green = texture.format() == wgpu::TextureFormat::Bc1RgbaUnorm;
+		Self { width, height, has_alpha, dxt5nm, normal_rg, in_green, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// A texture whose levels are read from `source` once asked for, with its slot in the residency
 	/// feedback.
 	#[doc(hidden)]
 	pub fn on_disk(source: super::texture_files::Source, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], full_bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
+		let in_green = source.format == r_object_image::PixelFormat::Bc1;
+		Self { width, height, has_alpha, dxt5nm, normal_rg, in_green, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// What the GPU holds of it now.
@@ -472,7 +476,8 @@ pub(super) fn red_mean(format: r_object_image::PixelFormat, width: u32, height: 
 	let mut image = r_object_image::Image::from_rgba8(width, height, level);
 	image.format = format;
 	let image = r_object_image::to_rgba8(&image);
-	image.levels[0].chunks_exact(4).map(|texel| texel[0] as f32).sum::<f32>() / (width * height) as f32 / 255.0
+	let channel = usize::from(format == r_object_image::PixelFormat::Bc1);
+	image.levels[0].chunks_exact(4).map(|texel| texel[channel] as f32).sum::<f32>() / (width * height) as f32 / 255.0
 }
 
 /// The texture format a pixel format uploads as (raw UNORM: the shader decodes colour itself).

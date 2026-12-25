@@ -516,8 +516,8 @@ fn nearest_code(value: f32, steps: f32) -> f32 {
 	(value.clamp(0.0, 1.0) * steps + WHOLE) - WHOLE
 }
 
-/// The BC1 colour blocks of up to [`LANES`] blocks' green values under an even red (0 or 255) and no blue: [`colour_blocks`] of one
-/// channel in place of three.
+/// The BC1 colour blocks of up to [`LANES`] blocks' green values under one even red and no blue: [`colour_blocks`] of one channel in place
+/// of three.
 pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
 	let mut orders = [[0usize; 16]; LANES];
 	let mut means = [0f32; LANES];
@@ -552,7 +552,7 @@ pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
 		Some(block) if block.iter().all(|value| *value == block[0]) => flat_block([red, block[0], 0]),
 		Some(_) => {
 			let split = &splits()[best[lane] as usize];
-			let codes = ends(split).0.map(|code| [red as u32 >> 3, code[lane] as u32, 0]);
+			let codes = ends(split).0.map(|code| [(red as u32 * 31 + 127) / 255, code[lane] as u32, 0]);
 			let mut indices = [0u8; 16];
 			for (place, &texel) in orders[lane].iter().enumerate() {
 				indices[texel] = split.step(place);

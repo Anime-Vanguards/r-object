@@ -15,7 +15,7 @@ impl super::super::Renderer {
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw), lasting: true });
 		}
 		if let Some((normal, roughness)) = rough_maps(uri) {
-			return self.rough_levels(normal, roughness, self.gpu.supports_bc() && !raw);
+			return self.rough_levels(normal, rough_metalness(uri), roughness, self.gpu.supports_bc() && !raw);
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
@@ -30,19 +30,29 @@ impl super::super::Renderer {
 	}
 
 	/// A material's roughness map ([`rough_key`]): each smaller level the average of the stored values squared, widened by the relief
-	/// the normal map's level of its size has lost ([`relief_roughness`]); BC4 where `bc`. One smaller than its normal map gets the
+	/// the normal map's level of its size has lost ([`relief_roughness`]); where `bc`, in the green of BC1 blocks that hold the
+	/// metalness in their red, as a client keeps the two (`r_object_image::rough_level`; without BC the metalness counts for nothing). One smaller than its normal map gets the
 	/// levels it lacks above its own first, which stands for lost relief too (pre-2022 Foil's is 4 x 4 beside 512 x 512). The plain
 	/// levels alone where either map brings its own, and where Roblox will not give the normal map ([`super::super::refused_for_good`]),
-	/// which a surface then draws without. One that has only not come (offline, a timeout) fails this map too, or its plain levels
-	/// would stay once the normal map is there.
-	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<Made> {
+	/// which a surface then draws without. A metalness map it will not give counts as none. One of the two that has only not come (offline,
+	/// a timeout) fails this map too, or the levels made without it would stay once it is there.
+	fn rough_levels(&self, normal: &str, metalness: Option<&str>, roughness: &str, bc: bool) -> Result<Made> {
 		use r_object_image::{LevelEncoder, PixelFormat};
 		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
 		let bytes = fetch(roughness)?;
 		let plain = || self.upload_levels(roughness, &bytes, TextureUse::Scalar, Colour::Asset, !bc);
+		let refused = |uri: &str| self.assets.local_only().fetch(uri).is_err_and(|error| super::super::refused_for_good(&error));
 		let normals = match fetch(normal) {
-			Err(_) if self.assets.local_only().fetch(normal).is_err_and(|error| super::super::refused_for_good(&error)) => return Ok(Made { image: plain()?, lasting: false }),
+			Err(_) if refused(normal) => return Ok(Made { image: plain()?, lasting: false }),
 			normals => normals?,
+		};
+		let (metalness, lasting) = match metalness.map(|uri| (uri, fetch(uri))) {
+			None => (None, true),
+			Some((uri, Err(_))) if refused(uri) => (None, false),
+			Some((uri, fetched)) => {
+				let fetched = fetched?;
+				(metalness_levels(uri, &fetched)?, true)
+			}
 		};
 		let red = |width: u32, height: u32| (Averages::<1>::new(width, height), Vec::with_capacity(width as usize * height as usize));
 		let relief = lost_relief(normal, &normals)?;
@@ -54,17 +64,30 @@ impl super::super::Renderer {
 		// how many halvings the normal map is larger by
 		let above = (relief.size.0 as usize / width).min(relief.size.1 as usize / height).max(1).ilog2() as usize;
 		let size = ((width << above) as u32, (height << above) as u32);
-		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { PixelFormat::Bc4 } else { PixelFormat::Rgba8 };
+		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { PixelFormat::Bc1 } else { PixelFormat::Rgba8 };
+		let encoder = |(width, height)| match format {
+			PixelFormat::Bc1 => r_object_image::rough_level(width, height),
+			_ => LevelEncoder::new(format, width, height),
+		};
 		let sizes: Vec<_> = (0..=above + averages.begun.len()).map(|level| ((size.0 >> level).max(1), (size.1 >> level).max(1))).collect();
 		let lost: Vec<_> = sizes.iter().map(|&size| relief.at(size)).collect();
-		let mut levels: Vec<_> = sizes.iter().zip(&lost).map(|(size, lost)| (LevelEncoder::new(format, size.0, size.1), &lost[..])).collect();
+		let metal_at = |&size: &(u32, u32)| match &metalness {
+			Some(metalness) if format == PixelFormat::Bc1 => metalness.at(size),
+			_ => std::borrow::Cow::Borrowed(&[][..]),
+		};
+		let metal: Vec<_> = sizes.iter().map(metal_at).collect();
+		let mut levels: Vec<_> = sizes.iter().zip(lost.iter().zip(&metal)).map(|(&size, (lost, metal))| (encoder(size), &lost[..], &metal[..])).collect();
 		let mut push = |level: usize, row: &[[f32; 1]]| {
-			let (encoder, lost) = &mut levels[level];
-			let (under, rest) = lost.split_at(row.len().min(lost.len()));
+			let (encoder, lost, metal) = &mut levels[level];
+			let (relief, rest) = lost.split_at(row.len().min(lost.len()));
 			*lost = rest;
-			let texels = row.iter().zip(under.iter().copied().chain(std::iter::repeat(0.0))).flat_map(|([value], lost)| {
+			let (metals, rest) = metal.split_at(row.len().min(metal.len()));
+			*metal = rest;
+			let under = relief.iter().copied().chain(std::iter::repeat(0.0)).zip(metals.iter().copied().chain(std::iter::repeat(0)));
+			let texels = row.iter().zip(under).flat_map(|([value], (lost, metal))| {
 				let value = (relief_roughness(*value, lost) * 255.0 + 0.5) as u8;
-				[value, value, value, 255]
+				// (without BC a surface reads the red)
+				if format == PixelFormat::Bc1 { [metal, value, 0, 255] } else { [value, value, value, 255] }
 			});
 			encoder.push(&texels.collect::<Vec<u8>>());
 		};
@@ -92,8 +115,8 @@ impl super::super::Renderer {
 			averages.push(row.iter().map(|&value| [(value as f32 / 255.0).powi(2)]).collect(), |level, row| push(above + level, row));
 		}
 		let image = r_object_image::Image { has_alpha: false, srgb: Some(false), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
-		let levels = levels.into_iter().map(|(encoder, _)| encoder.finish()).collect();
-		Ok(Made { image: r_object_image::Image { format, width: size.0, height: size.1, levels, ..image }, lasting: true })
+		let levels = levels.into_iter().map(|(encoder, ..)| encoder.finish()).collect();
+		Ok(Made { image: r_object_image::Image { format, width: size.0, height: size.1, levels, ..image }, lasting })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit

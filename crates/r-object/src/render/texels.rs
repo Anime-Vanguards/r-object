@@ -515,7 +515,7 @@ pub fn image_key(uri: &str) -> String {
 	if asset { format!("{IMAGE_PREFIX}{uri}") } else { uri.to_string() }
 }
 
-/// What [`rough_key`] puts before a normal map's URI, a `|` and a roughness map's.
+/// What [`rough_key`] puts before a normal map's URI, a `|`, a metalness map's or nothing, a `|` and a roughness map's.
 const ROUGH_PREFIX: &str = "r-object-rough:";
 
 /// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]). On thirteen black blocks under the sun
@@ -525,14 +525,17 @@ const ROUGH_PREFIX: &str = "r-object-rough:";
 #[doc(hidden)]
 pub const RELIEF_TO_ROUGHNESS: f32 = 2.4;
 
-/// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI): its smaller
-/// levels take in the relief the normal map's level of the same size has lost ([`super::Renderer::rough_levels`]). The normal map
-/// itself keeps its plain average and its own key.
+/// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI) and its metalness
+/// map, if that is one: its smaller levels take in the relief the normal map's level of the same size has lost, and its blocks hold the
+/// metalness too ([`super::Renderer::rough_levels`]). The other two maps keep their plain averages and their own keys.
 #[doc(hidden)]
-pub fn rough_key(normal: Option<&str>, roughness: &str) -> String {
+pub fn rough_key(normal: Option<&str>, metalness: Option<&str>, roughness: &str) -> String {
 	let asset = |uri: &str| matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
 	match normal {
-		Some(normal) if asset(normal) && asset(roughness) && !normal.contains('|') => format!("{ROUGH_PREFIX}{normal}|{roughness}"),
+		Some(normal) if asset(normal) && asset(roughness) && !normal.contains('|') => {
+			let metalness = metalness.filter(|metalness| asset(metalness) && !metalness.contains('|')).unwrap_or_default();
+			format!("{ROUGH_PREFIX}{normal}|{metalness}|{roughness}")
+		}
 		_ => roughness.to_string(),
 	}
 }
@@ -540,7 +543,15 @@ pub fn rough_key(normal: Option<&str>, roughness: &str) -> String {
 /// The normal map's and the roughness map's URIs of a [`rough_key`].
 #[doc(hidden)]
 pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
-	key.strip_prefix(ROUGH_PREFIX)?.split_once('|')
+	let (normal, rest) = key.strip_prefix(ROUGH_PREFIX)?.split_once('|')?;
+	Some((normal, rest.split_once('|')?.1))
+}
+
+/// The metalness map's URI of a [`rough_key`] that names one.
+#[doc(hidden)]
+pub fn rough_metalness(key: &str) -> Option<&str> {
+	let (_, rest) = key.strip_prefix(ROUGH_PREFIX)?.split_once('|')?;
+	Some(rest.split_once('|')?.0).filter(|metalness| !metalness.is_empty())
 }
 
 /// The roughness of a texel under which the stored roughness squared, GGX's α, averages to `alpha` and the mean of the unit normals is
@@ -700,6 +711,46 @@ pub fn lost_relief(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Opti
 		});
 	})?;
 	Ok(made.map(|(_, lost)| lost))
+}
+
+/// A metalness map's levels as they lie beside the roughness, each texel the root of the mean of the metalness under it
+/// (r_object_image::rough_level).
+#[doc(hidden)]
+pub struct Metalness {
+	size: (u32, u32),
+	levels: Vec<Vec<u8>>,
+}
+
+impl Metalness {
+	/// What lies under each texel of another map's level of `size`: this map's level of that size, or its largest that is no larger, whose
+	/// texels then lie under several.
+	#[doc(hidden)]
+	pub fn at(&self, size: (u32, u32)) -> std::borrow::Cow<'_, [u8]> {
+		let sized = |level: usize| ((self.size.0 >> level).max(1), (self.size.1 >> level).max(1));
+		let last = self.levels.len() - 1;
+		let level = (0..last).find(|&level| sized(level).0 <= size.0 && sized(level).1 <= size.1).unwrap_or(last);
+		let (texels, (width, height)) = (&self.levels[level], sized(level));
+		if (width, height) == size {
+			return texels.as_slice().into();
+		}
+		let under = |x: u32, y: u32| texels[(y * height / size.1 * width + x * width / size.0) as usize];
+		(0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| under(x, y)).collect::<Vec<u8>>().into()
+	}
+}
+
+/// A metalness map's levels (its red), `None` as for [`first_level`].
+#[doc(hidden)]
+pub fn metalness_levels(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<Metalness>> {
+	let begin = |width, height| {
+		let averages = Averages::<1>::new(width, height);
+		let levels = vec![Vec::new(); averages.begun.len() + 1];
+		(averages, Metalness { size: (width, height), levels })
+	};
+	let made = first_level(uri, fetched, begin, |(averages, metalness), row| {
+		let texels = row.chunks_exact(4).map(|texel| [texel[0] as f32]).collect();
+		averages.push(texels, |level, row| metalness.levels[level].extend(row.iter().map(|[value]| ((value * 255.0).sqrt() + 0.5) as u8)));
+	})?;
+	Ok(made.map(|(_, metalness)| metalness))
 }
 
 /// What [`raw_key`] puts before the key of a map that is read uncompressed.

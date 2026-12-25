@@ -6473,6 +6473,7 @@ impl Renderer {
 			}
 			let normal_dxt5nm = material.maps[1].as_ref().is_some_and(|texture| texture.dxt5nm);
 			let normal_rg = material.maps[1].as_ref().is_some_and(|texture| texture.normal_rg);
+			let roughness_in_green = material.maps[3].as_ref().is_some_and(|texture| texture.in_green);
 			let world = part.cframe * local;
 			let model = Mat4::from(world);
 			let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose());
@@ -6683,7 +6684,7 @@ impl Renderer {
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
 				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline.unwrap_or(0.0) } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, if unlit { adorned.steady as u8 as f32 } else { normal_falloff.1 }],
 				tint: [tint.x, tint.y, tint.z, tint_w],
-				lobe: [vertex_roughness, 0.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
+				lobe: [vertex_roughness, if roughness_in_green { 1.0 } else { 0.0 }, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
 				cluster_high: [0.0; 4],
 			});
@@ -10387,7 +10388,7 @@ impl Renderer {
 	fn variant_refused(&self, variant: &crate::scene::MaterialVariant, stand_ins: Option<&ClipStandIns>) -> Option<String> {
 		// (the colour, normal and roughness maps by the keys the part's material binds them by)
 		let [color, normal] = [&variant.color_map, &variant.normal_map].map(|map| map.as_deref().map(texels::material_key));
-		let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
+		let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), variant.metalness_map.as_deref(), map));
 		let maps = [
 			(&variant.color_map, color, TextureUse::Color),
 			(&variant.normal_map, normal, TextureUse::Normal),
@@ -10617,7 +10618,7 @@ impl Renderer {
 				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a pack alone draws
 				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
 				// variant's mask)
-				let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
+				let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), variant.metalness_map.as_deref(), map));
 				let [color, normal] = [&variant.color_map, &variant.normal_map].map(|map| map.as_deref().map(texels::material_key));
 				[color, normal, variant.metalness_map.clone(), roughness, variant.emissive_mask.clone()]
 			} else if part.material == 256 && drawn_composited(part) {
@@ -10658,7 +10659,7 @@ impl Renderer {
 					}
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
-				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
+				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
 				if normal.is_some() && materials::normal_flat_between_bytes(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 					material.flags |= TEX_PACK_NORMAL;
 				}
