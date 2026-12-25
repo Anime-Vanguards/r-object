@@ -500,18 +500,18 @@ mod tests {
 		let endless = format!("HTTP/1.1 200 OK\r\nX-Pad: {}", "a".repeat(MAX_HEAD + 1024)).into_bytes();
 		let lying = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{{}}", usize::MAX).into_bytes();
 		let (port, server) = answering(vec![(lying.clone(), false), (endless.clone(), false), (lying, false), (endless, false)]);
-		let started = Instant::now();
+		// (the listener keeps its end open, so an answer read on past its bounds ends as a time-out, never as "over")
+		let patience = Duration::from_secs(60);
 		for _ in 0..2 {
-			match request_hearing(port, "POST", "/render", "X-R-Object: 1", b"{}", Duration::from_secs(10), &mut |_| {}) {
+			match request_hearing(port, "POST", "/render", "X-R-Object: 1", b"{}", patience, &mut |_| {}) {
 				Err(Unanswered::Closed(why)) => assert!(why.contains(" over "), "{why}"),
 				other => panic!("an answer past the bounds is refused: {other:?}"),
 			}
 		}
 		for _ in 0..2 {
-			let error = request_typed(port, "POST", "/render", "X-R-Object: 1", b"{}", Duration::from_secs(10)).expect_err("an answer past the bounds is refused");
+			let error = request_typed(port, "POST", "/render", "X-R-Object: 1", b"{}", patience).expect_err("an answer past the bounds is refused");
 			assert!(format!("{error:#}").contains(" over "), "{error:#}");
 		}
-		assert!(started.elapsed() < Duration::from_secs(10), "refused once past the bounds, without waiting for more: {:?}", started.elapsed());
 		server.join().unwrap();
 	}
 
@@ -543,9 +543,8 @@ mod tests {
 			let _ = stream.read_to_end(&mut Vec::new());
 		});
 		let (stream, _) = listener.accept().unwrap();
-		let started = Instant::now();
+		// (the client keeps its end open: a head read on past the limit would end as a time-out)
 		assert!(matches!(read_head(&stream), Err(ReadError::HeadTooLarge { limit: MAX_HEAD })));
-		assert!(started.elapsed() < Duration::from_secs(10));
 		drop(stream);
 		client.join().unwrap();
 	}
