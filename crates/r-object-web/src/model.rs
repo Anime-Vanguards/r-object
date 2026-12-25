@@ -351,6 +351,120 @@ mod tests {
 		assert_eq!(model.wanted().len(), 2);
 	}
 
+	/// A mesh of a quad with two bones, Root and Child, that follows Child: `wide` studs across.
+	fn skinned_mesh(wide: f32) -> Vec<u8> {
+		let floats = |values: &[f32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let words = |values: &[u32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let shorts = |values: &[u16]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let names = b"Root\0Child\0";
+		let mut mesh = b"version 4.01\n".to_vec();
+		// the header: its bytes, what made it; vertices, faces; levels, bones; the names' bytes; subsets, and the levels of full detail
+		mesh.extend([shorts(&[24, 3]), words(&[4, 4]), shorts(&[0, 2]), words(&[names.len() as u32]), shorts(&[1]), vec![1, 0]].concat());
+		for corner in [[0.0, 0.0], [wide, 0.0], [wide, 2.0], [0.0, 2.0]] {
+			mesh.extend(floats(&[corner[0], corner[1], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+			mesh.extend([254, 127, 127, 254, 255, 255, 255, 255]);
+		}
+		mesh.extend([0, 0, 0, 0, 255, 0, 0, 0].repeat(4));
+		// both sides
+		mesh.extend(words(&[0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]));
+		for (name, parent, up) in [(0, u16::MAX, 0.0), (5, 0, 1.0)] {
+			mesh.extend([words(&[name]), shorts(&[parent, u16::MAX]), floats(&[2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, up, 0.0])].concat());
+		}
+		mesh.extend(names);
+		mesh.extend(words(&[0, 4, 0, 4, 2]));
+		mesh.extend(shorts(&[&[1, 0][..], &[u16::MAX; 24]].concat()));
+		mesh
+	}
+
+	/// What asset 42 is in a model, the model, and two files it can be there.
+	type Use = (&'static str, Vec<u8>, [Vec<u8>; 2]);
+
+	/// Asset 42 in every place a model can have one.
+	fn uses_of_42() -> Vec<Use> {
+		// (turned about Z by the angle with this cosine and sine)
+		let cframe = |[across, up]: [f32; 2], [x, y]: [f32; 2]| {
+			let axes = [("R00", x), ("R01", -y), ("R02", 0.0), ("R10", y), ("R11", x), ("R12", 0.0), ("R20", 0.0), ("R21", 0.0), ("R22", 1.0)];
+			let axes: String = axes.iter().map(|(name, value)| format!("<{name}>{value}</{name}>")).collect();
+			format!("<CoordinateFrame name=\"CFrame\"><X>{across}</X><Y>{up}</Y><Z>0</Z>{axes}</CoordinateFrame>")
+		};
+		let name = |name: &str| format!("<string name=\"Name\">{name}</string>");
+		let size = |name: &str| format!("<Vector3 name=\"{name}\"><X>4</X><Y>4</Y><Z>4</Z></Vector3>");
+		let bones = item("Bone", &(name("Root") + &cframe([0.0, 0.0], [1.0, 0.0])), &item("Bone", &(name("Child") + &cframe([0.0, 1.0], [0.8, 0.6])), ""));
+		let mesh_part = |bones: &str| item("MeshPart", &(content("MeshId", 42) + &size("size") + &size("InitialSize") + &format!("<bool name=\"HasSkinnedMesh\">{}</bool>", !bones.is_empty())), bones);
+		let on_a_block = |child: String| item("Part", &size("size"), &child);
+		let faces = |class: &str, properties: &str| (0..6).map(|face| item(class, &format!("{properties}<token name=\"Face\">{face}</token>"), "")).collect::<String>();
+		let appearance = |properties: &str| item("MeshPart", &(content("MeshId", 43) + &size("size") + &size("InitialSize")), &item("SurfaceAppearance", properties, ""));
+		let ends = |class: &str, properties: &str| {
+			let end = |referent: &str, x: f32| format!("<Item class=\"Attachment\" referent=\"{referent}\"><Properties>{}</Properties></Item>", cframe([x, 3.0], [1.0, 0.0]));
+			on_a_block(end("A", -4.0) + &end("B", 4.0) + &item(class, &format!("{properties}<Ref name=\"Attachment0\">A</Ref><Ref name=\"Attachment1\">B</Ref><float name=\"Width0\">3</float><float name=\"Width1\">3</float><bool name=\"FaceCamera\">true</bool>"), ""))
+		};
+		let sky: String = ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"].iter().map(|side| content(side, 42)).collect();
+		let images = || [png(8, [255, 0, 0]), png(8, [0, 0, 255])];
+		let pack = |color: u64| format!("version 2.00\n<texturepack_version>2</texturepack_version><color>{color}</color>").into_bytes();
+		vec![
+			("a skinned mesh", file(&mesh_part(&bones)), [skinned_mesh(4.0), skinned_mesh(1.5)]),
+			("a mesh", file(&mesh_part("")), [skinned_mesh(4.0), skinned_mesh(1.5)]),
+			("a decal", file(&on_a_block(faces("Decal", &content("Texture", 42)))), images()),
+			("a pixelated decal", file(&on_a_block(faces("Decal", &(content("Texture", 42) + "<token name=\"ResampleMode\">1</token>")))), images()),
+			("a texture pack", file(&on_a_block(faces("Decal", &content("TexturePackContent", 42)))), [pack(44), pack(45)]),
+			("a colour map", file(&appearance(&content("ColorMap", 42))), images()),
+			("an emissive mask", file(&appearance(&(content("ColorMap", 44) + &content("EmissiveMaskContent", 42) + "<float name=\"EmissiveStrength\">2</float>"))), images()),
+			("a beam", file(&ends("Beam", &content("Texture", 42))), images()),
+			("a sky", file(&(item("Lighting", "", &item("Sky", &sky, "")) + &on_a_block(String::new()))), images()),
+		]
+	}
+
+	/// Gives `model` what it asks for, 42 as `file`, and draws it.
+	fn drawn_with(model: &mut Model, file: Option<&[u8]>) -> Vec<u8> {
+		loop {
+			let wanted = model.wanted();
+			for uri in &wanted {
+				let bytes = match asset_id(uri) {
+					Some(42) => file.map(<[u8]>::to_vec),
+					Some(43) => Some(skinned_mesh(4.0)),
+					Some(44) => Some(png(8, [250, 250, 0])),
+					Some(45) => Some(png(8, [0, 250, 250])),
+					_ => None,
+				};
+				if let Some(bytes) = bytes {
+					model.provide(uri, bytes).unwrap();
+				}
+			}
+			if wanted.is_empty() {
+				break;
+			}
+		}
+		model.frame((160, 120), false).unwrap().expect("a frame at once").0.rgba
+	}
+
+	/// A model that says 42 means the file it is given for it, whatever 42 was in the model before, and whether or not a frame
+	/// was drawn without it.
+	#[test]
+	fn an_asset_is_the_file_this_model_was_given() {
+		for (what, bytes, [one, other]) in uses_of_42() {
+			let fresh = |file: Option<&[u8]>| {
+				let mut model = model("fresh");
+				model.load(&bytes).unwrap();
+				drawn_with(&mut model, file)
+			};
+			let (without, expected) = (fresh(None), fresh(Some(&other)));
+			let mut viewer = model("again");
+			viewer.load(&bytes).unwrap();
+			let first = drawn_with(&mut viewer, Some(&one));
+			assert!(first != expected && first != without && expected != without, "{what}: the files draw the same");
+			viewer.load(&bytes).unwrap();
+			assert!(drawn_with(&mut viewer, Some(&other)) == expected, "{what}: not a fresh viewer's picture");
+			// and one that comes after a frame without it
+			viewer.load(&bytes).unwrap();
+			assert!(drawn_with(&mut viewer, None) == without, "{what}: the model before's is still there");
+			let late = viewer.asked.iter().find(|uri| asset_id(uri) == Some(42)).unwrap().clone();
+			viewer.provide(&late, other).unwrap();
+			// (which would look on from where it was without it)
+			viewer.orbit = Orbit::default();
+			assert!(drawn_with(&mut viewer, None) == expected, "{what}: not drawn once it was there");
+		}
+	}
+
 	fn item(class: &str, properties: &str, children: &str) -> String {
 		format!("<Item class=\"{class}\"><Properties>{properties}</Properties>{children}</Item>")
 	}

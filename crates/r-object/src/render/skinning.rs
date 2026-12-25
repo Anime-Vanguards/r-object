@@ -219,6 +219,13 @@ impl Skins {
 		self.posed.shrink_to(0) + self.scratch.clear()
 	}
 
+	/// Lets go of the meshes' bones and weights, and of what was posed with them; returns the bytes of the first.
+	pub(super) fn release_sources(&self) -> u64 {
+		self.release_posed();
+		self.live.lock().clear();
+		self.sources.shrink_to(0)
+	}
+
 	pub fn stats(&self) -> serde_json::Value {
 		serde_json::json!({
 			"sources": {"entries": self.sources.len(), "bytes": self.sources.bytes()},
@@ -1126,6 +1133,25 @@ mod tests {
 		assert!(close(skinned[0].position, [0.0, 3.0, 0.0]));
 		// the part's normal (1, 0, 0) turned to +Y; in mesh space a normal scales by S (still +Y)
 		assert!(close(skinned[0].normal, [0.0, 1.0, 0.0]));
+	}
+
+	/// Bones that could not be had are asked for again once the renderer forgets what failed, and those it had are let go of with
+	/// the other assets.
+	#[test]
+	fn a_skin_source_is_forgotten_with_the_other_assets() {
+		let state = FixtureState::new("skin-source-forgotten");
+		let assets = r_object_assets::Assets::with_provided(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = super::Renderer::new(crate::render::test_gpu(), assets).expect("renderer");
+		let uri = "rbxassetid://42";
+		assert!(renderer.load_skin_source(uri).is_err());
+		renderer.assets.provide(uri, crate::render::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
+		assert!(renderer.load_skin_source(uri).is_err(), "that it failed is remembered");
+		renderer.forget_failures();
+		renderer.load_skin_source(uri).unwrap();
+		renderer.assets.forget_provided();
+		renderer.load_skin_source(uri).unwrap();
+		renderer.release_assets();
+		assert!(renderer.load_skin_source(uri).is_err(), "the last model's");
 	}
 
 	/// Guards stamping the local mesh URI in `Renderer::posed_mesh` (`self.skins.sources`): rewriting a

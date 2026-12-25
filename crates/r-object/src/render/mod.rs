@@ -5002,11 +5002,12 @@ impl Renderer {
 		Released { kept, guis, skins, assets }
 	}
 
-	/// Lets go of the textures, meshes, texture packs and sky maps too, for a service quiet a while
+	/// Lets go of the textures, meshes and their bones, texture packs and sky maps too, for a service quiet a while
 	/// longer: idle after a map's views and clip, 786-791 -> 348-356 MB of commit. The next job
 	/// loads them again from the disk cache (those views 0.47-0.54 s -> 0.58 s). Returns their bytes.
+	/// Also for a program whose assets are other files from now on ([`r_object_assets::Assets::forget_provided`]).
 	pub fn release_assets(&self) -> u64 {
-		let freed = self.textures.shrink_to(0) + self.meshes.shrink_to(0) + self.cost_meshes.shrink_to(0) + self.packs.shrink_to(0) + self.environments.shrink_to(0) + self.skies.shrink_to(0);
+		let freed = self.textures.shrink_to(0) + self.meshes.shrink_to(0) + self.cost_meshes.shrink_to(0) + self.packs.shrink_to(0) + self.environments.shrink_to(0) + self.skies.shrink_to(0) + self.skins.release_sources();
 		self.materials.lock().retain(|_, material| material.strong_count() > 0);
 		self.megabuffer.prune();
 		self.prune_bindless();
@@ -5023,6 +5024,7 @@ impl Renderer {
 		self.packs.forget_failures();
 		self.environments.forget_failures();
 		self.skies.forget_failures();
+		self.skins.sources.forget_failures();
 		self.release_idle();
 	}
 
