@@ -2481,6 +2481,15 @@ pub fn light_void(color: Vec3, brightness: f32) -> Vec3 {
 	Vec3::new(one(color.x), one(color.y), one(color.z))
 }
 
+/// What of a channel of a local light's Color its voxels take, of 1: its whole 256ths, 255 at most, taken of 255 (studio-automation
+/// 3d-light/lane-voxel-colors: 0.3, 0.5, 0.7 and 0.9 light as 76, 128, 179 and 230 of 255), and nothing at all from 2^23 on, where they pass
+/// a 32-bit integer, or of NaN. Red of 1, 1.2, 1.5, 2, 3, 8, 20, 100, 8e6, 8,388,607 and 8,388,607.5 lights a floor under LightingStyle Soft
+/// alike, 8,388,608, 8,388,609, 8.4e6 and more, up to infinity, not at all (soft-lights lamp-colors and lamp-edge), and particles too, under
+/// Realistic as well, where a surface near the camera takes the whole of it.
+fn voxel_channel(channel: f32) -> f32 {
+	if channel < 8_388_608.0 { (channel.max(0.0) * 256.0).floor().min(255.0) / 255.0 } else { 0.0 }
+}
+
 /// A local light for the shader: its position (a SurfaceLight's face centre), the direction it faces
 /// (the parent's `Face` normal), the cone's cos(Angle / 2), its radiance and Range, a SurfaceLight's
 /// face axes with their half extents, and whether it has Shadows (each view gives shadow map layers
@@ -2543,9 +2552,8 @@ pub fn light_data(light: &crate::scene::Light) -> LightData {
 	let finite = |v: Vec3| Vec3::select(v.is_finite_mask(), v, Vec3::ZERO);
 	let color = finite(light.color.max(Vec3::ZERO).powf(2.2) * (brightness * LIGHT_SCALE * std::f32::consts::PI));
 	// what its voxels give decodes with a square (light-particle-voxels orange: green 0.105-0.115 of
-	// red where Color² gives 0.111, Color^2.2 0.089) of the channel's whole 256ths, 255 at most and
-	// taken of 255 (studio-automation 3d-light/lane-voxel-colors: 0.3, 0.5, 0.7 and 0.9 light as 76, 128, 179 and 230 of 255)
-	let voxel_color = finite(light.color.max(Vec3::ZERO).map(|channel| if channel < 1.0 { (channel * 256.0).floor() / 255.0 } else { channel }).powf(2.0) * (brightness * LIGHT_SCALE));
+	// red where Color² gives 0.111, Color^2.2 0.089)
+	let voxel_color = light.color.map(voxel_channel).powf(2.0) * (brightness * LIGHT_SCALE);
 	LightData {
 		position: [position.x, position.y, position.z, kind],
 		direction: [direction.x, direction.y, direction.z, (light.angle.clamp(0.0, 180.0).to_radians() * 0.5).cos()],
