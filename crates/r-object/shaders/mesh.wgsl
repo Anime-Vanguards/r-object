@@ -706,14 +706,6 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	(*sum).blackout = max((*sum).blackout, share.blackout);
 }
 
-// How much of the lights' voxels a surface takes of its albedo. Under LightingStyle Soft all of it, a metal too (common.wgsl
-// VOXEL_LIGHT_SURFACES_SOFT; the scene board's red Metal ball beside a PointLight, technology/Compatibility-*, takes 1.01 to
-// 1.03 times that on its sides). Else, for the far surfaces, its diffuse's share and a metal's metalness, so a metal takes them
-// as a surface of its colour that is not metal does (not measured on a metal)
-fn surface_voxel_weight(surface: Surface) -> vec3<f32> {
-	return select(surface.diffuse_weight + surface.metalness, vec3<f32>(1.0), soft_style());
-}
-
 // The local lights' light on a surface, and with `bare` their glint (`direct_light`: the lights' voxels give a
 // black albedo nothing)
 fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, pixel: vec2<f32>, bare: bool) -> Lit {
@@ -737,8 +729,12 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	// surface takes them the same way, whatever its distance (fixtures/lighting-style.luau: the engine's
 	// frames of Point-, Spot- and SurfaceLights over floors, walls and a ball 40 studs from the camera,
 	// with Shadows or not, 89-98 % of the lit pixels within 2 of 255 and 99.8-100 % within 8 where
-	// nothing stands near the light; no shadow maps, no n·l, no specular). A metal takes them as a surface of its colour
-	// that is not metal does (`surface_voxel_weight`)
+	// nothing stands near the light; no shadow maps, no n·l, no specular), and so they do under Realistic at a graphics
+	// quality level lighting none per pixel, and past the reach of one that does: the same share of the light (common.wgsl
+	// VOXEL_LIGHT_SURFACES), less what parts hold back (the scene board's quality/local-light-q1 to -q10, studio-automation; the
+	// floor 400 studs under a client at level 21 with PrioritizeLightingQuality false, measure-doc/rules-lamps, within 0.3 of 255
+	// on average). A metal takes them as a surface of its colour that is not metal does (the scene board's red Metal ball beside a
+	// PointLight, technology/Compatibility-*, takes 1.01 to 1.03 times that on its sides)
 	let reach = local_light_reach(world_position);
 	let far = reach.x;
 	let distant = reach.y;
@@ -746,10 +742,11 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	// from the voxels, short of the far surfaces' distance (where a light placed with a playback still
 	// counts in full), the view's baked field holds them all in one sample (render::voxel_field;
 	// voxel_read.wgsl) where it holds the point; the lights' own voxels below otherwise
-	if (lights_from_voxels() && far <= 0.0) {
-		let field = voxel_field_light(read_at);
-		if (field.w > 0.0) {
-			sum.light = surface_voxel_weight(surface) * surface.albedo * field.rgb * select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style());
+	var field = vec4<f32>(0.0);
+	if (distant <= 0.0 && (lights_from_voxels() || far > 0.0)) {
+		field = voxel_field_light(read_at);
+		if (field.w > 0.0 && (lights_from_voxels() || far >= 1.0)) {
+			sum.light = surface.albedo * field.rgb * VOXEL_LIGHT_SURFACES;
 			return sum;
 		}
 	}
@@ -769,7 +766,10 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 			local_light(i, surface, world_position, n, v, geometric_normal, far, distant, read_at, bare, &sum, &voxels);
 		}
 	}
-	sum.light = sum.light * (1.0 - far) + surface_voxel_weight(surface) * surface.albedo * voxels * (select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style()) * select(far, 1.0, lights_from_voxels()));
+	if (field.w > 0.0) {
+		voxels = field.rgb;
+	}
+	sum.light = sum.light * (1.0 - far) + surface.albedo * voxels * (VOXEL_LIGHT_SURFACES * select(far, 1.0, lights_from_voxels()));
 	sum.glint = sum.glint * (1.0 - far);
 	return sum;
 }

@@ -8,11 +8,11 @@
 //! them: the same sum whatever the lights (shaders/voxel_read.wgsl; 8 loads of a buffer instead cost
 //! that effect 8-10 ms more).
 //! A point outside the field, or a view whose lit effects span more than [`MOST_VOXELS`], reads the
-//! lights' voxels as before. Under LightingStyle Soft every surface reads them too (64 voxels for each
-//! light a pixel made a large place's opaque pass 2.3-5.9 ms slower than under Realistic): the field
-//! then also covers the surfaces the view draws, out from the camera as far as it holds them
-//! ([`view_extent`]), the farther ones reading the lights' voxels. Under Soft a shadowed Point- or SpotLight's voxels
-//! also lose what the parts round it hold back ([`visibility`]).
+//! lights' voxels as before. Under LightingStyle Soft, and at a graphics quality level lighting none per pixel, every
+//! surface reads them too (64 voxels for each light a pixel made a large place's opaque pass 2.3-5.9 ms slower than under
+//! Realistic), and at a level with a reach the surfaces past it: the field then also covers those the view draws, out from
+//! the camera as far as it holds them ([`view_extent`]), the farther ones reading the lights' voxels. There a shadowed
+//! Point- or SpotLight's voxels also lose what the parts round it hold back ([`visibility`]).
 
 use glam::{IVec3, Vec3};
 
@@ -82,7 +82,7 @@ impl Extent {
 	}
 }
 
-/// Under LightingStyle Soft, what a shadowed Point- or SpotLight's voxels keep of it past the parts round it, before
+/// Where surfaces read them, what a shadowed Point- or SpotLight's voxels keep of it past the parts round it, before
 /// they are blurred: the light starts whole in the voxel holding it and the seven next to that one along +X, +Y and +Z
 /// (those in its own [`CHUNK`]; a block in one of them shadows nothing), and every other voxel takes it from its neighbours
 /// one voxel nearer to those along each axis it lies outside them on, weighted by a squared distance ([`propagate`]), each less
@@ -324,8 +324,7 @@ impl Baker {
 /// How far out along its geometric normal a surface reads the voxels (mesh.wgsl `local_lights`), studs.
 pub const SURFACE_READ: f32 = 6.0;
 
-/// The box where surfaces read the voxels when every surface takes them (LightingStyle Soft), from the
-/// spheres round what the view draws: grown by the read's offset, and within the distance where they
+/// The box where surfaces read the voxels, from the spheres round those the view draws: grown by the read's offset, and within the distance where they
 /// read the field ([`super::LOCAL_LIGHT_FAR_START`]: past it a light placed with a playback fades out of
 /// their light, which the field doesn't tell apart) of the camera at `eye`. None without any.
 #[doc(hidden)]

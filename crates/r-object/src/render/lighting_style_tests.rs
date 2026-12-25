@@ -141,7 +141,7 @@
 	}
 
 	/// Under Soft a metal takes the lights' voxels as a surface of its colour that is not metal does (mesh.wgsl
-	/// `surface_voxel_weight`; the scene board's technology group in a 0.747 client: a red Metal ball by a PointLight
+	/// `local_lights`; the scene board's technology group in a 0.747 client: a red Metal ball by a PointLight
 	/// under Soft reads (217, 44, 12) of 255 at night, where r-object drew it (96, 14, 6) with the voxels' light on its
 	/// diffuse alone). An unshadowed PointLight 3 studs over a red Metal floor and over a red SmoothPlastic one, no sun,
 	/// ambient or sky light, seen straight down from 10 studs: what the light adds is about the same on both, read in

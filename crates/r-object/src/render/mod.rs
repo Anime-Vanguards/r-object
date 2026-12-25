@@ -8356,14 +8356,16 @@ impl Renderer {
 			let reach = Vec3::splat(voxel_field::LIGHT_REACH + voxel_field::PARTICLE_READ);
 			(low.max(camera.stand() - reach), high.min(camera.stand() + reach))
 		});
-		// and where surfaces read them when every surface takes them (6 studs out along their normal,
-		// short of the far surfaces' distance: mesh.wgsl `local_lights`), as far out as one field holds
-		// them (voxel_field::view_extent)
-		let surfaces_lit = soft.then(|| {
+		// and where surfaces read them: every one when none takes its local lights per pixel, else those past the level's
+		// reach (6 studs out along their normal, short of the far surfaces' distance: mesh.wgsl `local_lights`), as far out as
+		// one field holds them (voxel_field::view_extent)
+		let surfaces_read = soft || far_start < LOCAL_LIGHT_FAR_START;
+		let surfaces_lit = (surfaces_read && lights_buffer.is_some()).then(|| {
+			let reads = |&(centre, radius): &(Vec3, f32)| soft || camera.distance(centre) + radius >= far_start;
 			if gpu_driven.is_some() {
-				voxel_field::surfaces(prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).map(|draw| draw.bound), camera.stand())
+				voxel_field::surfaces(prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).map(|draw| draw.bound).filter(reads), camera.stand())
 			} else {
-				voxel_field::surfaces(visible_draws.iter().map(|draw| draw.bound), camera.stand())
+				voxel_field::surfaces(visible_draws.iter().map(|draw| draw.bound).filter(reads), camera.stand())
 			}
 		}).flatten();
 		let reaches = || lights.iter().map(|light| (Vec3::new(light.position[0], light.position[1], light.position[2]), light.voxel_color[3] + light.right[3] + light.up[3]));
@@ -8379,10 +8381,10 @@ impl Renderer {
 			});
 			frame.voxel_field = [extent.origin.x as f32, extent.origin.y as f32, extent.origin.z as f32, 1.0];
 			frame.voxel_field_size = [extent.size.x as f32, extent.size.y as f32, extent.size.z as f32, 0.0];
-			// under LightingStyle Soft a shadowed Point- or SpotLight's voxels keep what the parts round it let past
+			// where surfaces read them, a shadowed Point- or SpotLight's voxels keep what the parts round it let past
 			// (voxel_field::visibility: the local lights' shadows there, in their time)
 			let shadowed = |light: &LightData| light.shadow[1] > 0.0 && light.position[3] < 1.5;
-			let seen = (environment.soft_lighting() && lights.iter().any(shadowed)).then(|| {
+			let seen = (surfaces_read && lights.iter().any(shadowed)).then(|| {
 				let start = Instant::now();
 				let fillers = prepared.casters().local_fillers.get_or_init(|| lightgrid::LocalFillers::new(scene));
 				let seen = voxel_field::visibility(fillers, lights.iter().map(|light| shadowed(light).then(|| (Vec3::new(light.position[0], light.position[1], light.position[2]), light.color[3]))));

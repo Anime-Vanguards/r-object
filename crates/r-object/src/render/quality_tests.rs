@@ -370,11 +370,11 @@ fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 /// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`). In the client (views plq-*, those under Soft and with it
 /// false from place files, as a script can't set either): open floor 139.25 of 255 and the block's shadow 0 under Realistic
 /// and under Soft with it true, 139.25 at both under Soft with it false; the floor under the plate 400 studs below the
-/// camera 42.34 against 181.92 on the other side, and with it false 225.47 against 231.19. Two takes of each are the same at
+/// camera 42.34 against 181.92 on the other side, and with it false 225.47 against 231.19, each the mean of a view 7 studs
+/// across (a Camera's FieldOfView is 1 at least), which takes in some of the shadow's edge. Two takes of each are the same at
 /// every pixel (automation/rules/quality, quality-soft-true, quality-soft-false and rules-lamps), and the views here are held
 /// within 2 of them.
 #[test]
-#[ignore = "known failing: 4 of 7 levels differ: under the plate: 2.00, the client 42.34; beside the plate: 216.22, the client 181.92; under the plate with it false: 235.00, the client 225.47; and more"]
 fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	let views = Views::new();
 	let mut model = ModelBuilder::new("DefaultLevel");
@@ -419,9 +419,9 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 	environment.sky = Some(views.sky([0, 0, 0]));
 	// the floor 400 studs straight under the camera: in the plate's shadow, the other side
-	let under = |scene: &Scene, x: f32| views.level(scene, view(Vec3::new(x, 400.0, -0.05), Vec3::new(x, 0.0, 0.0), 0.4, None));
+	let under = |scene: &Scene, x: f32| views.level(scene, view(Vec3::new(x, 400.0, -0.05), Vec3::new(x, 0.0, 0.0), 1.0, None));
 	let (shade, open) = (under(&scene, 10.0), under(&scene, -10.0));
-	assert!(open > 40.0 && shade < 0.15 * open, "PrioritizeLightingQuality true: per pixel, the plate's shadow ({shade} against {open})");
+	assert!(open > 40.0 && shade < 0.3 * open, "PrioritizeLightingQuality true: per pixel, the plate's shadow ({shade} against {open})");
 	near("under the plate", shade, 42.34);
 	near("beside the plate", open, 181.92);
 	scene.environment.prioritize_lighting_quality = false;

@@ -196,9 +196,9 @@ const VOXEL_FADE_START: f32 = 0.713;
 const VOXEL_FADE_END: f32 = 1.007;
 const VOXEL_FADE_LENGTH: f32 = 4.35;
 // what of it particles, beams and trails take (light-particle-voxels; beams 0.9655 in
-// light-particle-field) and surfaces (light-far)
+// light-particle-field) and surfaces: the same under every LightingStyle, whatever level or distance has them read the voxels
 const VOXEL_LIGHT_PARTICLES: f32 = 0.966;
-const VOXEL_LIGHT_SURFACES: f32 = 0.981;
+const VOXEL_LIGHT_SURFACES: f32 = VOXEL_LIGHT_SURFACES_SOFT;
 // what of them surfaces take under LightingStyle Soft, near and far: all of it, whatever the environment scales, with no loss to
 // the surface's reflection. White and grey floors under single PointLights of Range 6 to 60 (studio-automation
 // 3d-light/lane-voxel-fade, -fade-far, -scales-01, -scales-10, -scales-11, -colors): 1.000 to 1.003 of the light at
