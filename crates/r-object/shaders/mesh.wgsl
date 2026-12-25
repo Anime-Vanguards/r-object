@@ -252,6 +252,10 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	output.covered_position = world.xyz;
 	output.world_normal = normalize((instance.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz);
 	output.world_tangent = vec4<f32>(normalize((instance.model * vec4<f32>(input.tangent.xyz, 0.0)).xyz), input.tangent.w);
+	if (instance.flags.w == UV_TERRAIN) {
+		// its triangle's corners (terrain_corners)
+		output.world_tangent = input.tangent;
+	}
 	output.uv = input.uv;
 	output.color = input.color;
 	output.object_position = input.position;
@@ -429,6 +433,100 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 	return frame;
 }
 
+// How a terrain's pixel mixes its triangle's three corners (scene::terrain::layers): where each of them has its map and how much of
+// it shows, and how much of the pixel this draw takes of what lies under it.
+struct TerrainCorners {
+	on: bool,
+	uv: array<vec2<f32>, 3>,
+	dx: array<vec2<f32>, 3>,
+	dy: array<vec2<f32>, 3>,
+	face: array<u32, 3>,
+	share: vec3<f32>,
+	cover: f32,
+}
+
+// Set by `material_coordinates` on a terrain, read by whatever reads the maps after it
+var<private> corners: TerrainCorners;
+
+// A corner's place in its map moves by this many whole steps down for each of its random byte's across (studio-automation, the
+// scene board's terrain/*: at least 2.6651 and under 2.6667 on 16 vertices)
+const TERRAIN_STEPS_DOWN: f32 = 2.666;
+// Between two materials a corner counts by how near the pixel is to it, w of 1, times its material's height, h, against the highest one,
+// q': (1 + (w h - q') / TERRAIN_BORDER)^3, nothing below 0 (studio-automation fl-terrain/r1: two tints of one material without textures,
+// height 1, 0.044 of the way from one to the other off, half the pixels within 0.011)
+const TERRAIN_BORDER: f32 = 0.1374;
+
+// A vertex holds its own corner's code at its number in the triangle and 0 at the others, so what arrives over the corner's weight is
+// the code again: the random byte, 256 times the face, and 2048 where its material was drawn before this one, 4096 where it is to
+// come. The fourth number is the tiles a step of the byte moves the map by, and 2 more where the triangle has several materials. Its
+// colour holds its material's height in the same way, which arrives times the corner's weight.
+fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, down: vec3<f32>) -> TerrainCorners {
+	var out: TerrainCorners;
+	out.on = true;
+	let near = vec3<f32>(1.0 - input.uv.x - input.uv.y, input.uv);
+	let high = input.color.rgb;
+	let highest = max(max(high.x, high.y), high.z);
+	let mixed = input.world_tangent.w > 1.5;
+	let spread = input.world_tangent.w - select(0.0, 2.0, mixed);
+	let tile = max(instance.size.w, 1e-3);
+	var before = 0.0;
+	for (var i = 0; i < 3; i++) {
+		let weight = near[i];
+		// (too thin a share to read the code from, and to see)
+		if (weight < 0.004) {
+			continue;
+		}
+		let code = u32(round(input.world_tangent[i] / weight));
+		var share = weight;
+		if (mixed) {
+			let left = max(1.0 + (high[i] - highest) / TERRAIN_BORDER, 0.0);
+			share = left * left * left;
+		}
+		let kind = code >> 11u;
+		if (kind != 0u) {
+			before += select(0.0, share, kind == 1u);
+			continue;
+		}
+		let face = min((code >> 8u) & 7u, 5u);
+		let random = f32(code & 255u);
+		let u_axis = MATERIAL_FACE_U[face];
+		let v_axis = MATERIAL_FACE_V[face];
+		out.face[i] = face;
+		out.uv[i] = vec2<f32>(dot(input.world_position, u_axis), dot(input.world_position, v_axis)) / tile + spread * vec2<f32>(random, floor(random * TERRAIN_STEPS_DOWN));
+		out.dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis)) / tile;
+		out.dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis)) / tile;
+		out.share[i] = share;
+	}
+	// (corners that have their map in one place, as all of a material's that doesn't move have on one face, are read once)
+	for (var i = 1; i < 3; i++) {
+		for (var j = 0; j < i; j++) {
+			if (out.share[i] > 0.0 && out.share[j] > 0.0 && out.face[i] == out.face[j] && all(out.uv[i] == out.uv[j])) {
+				out.share[j] += out.share[i];
+				out.share[i] = 0.0;
+			}
+		}
+	}
+	let own = out.share.x + out.share.y + out.share.z;
+	out.cover = own / max(own + before, 1e-6);
+	out.share /= max(own, 1e-6);
+	return out;
+}
+
+// A terrain's map at a pixel
+fn terrain_texel(inst: u32, slot: u32, wang: bool) -> vec4<f32> {
+	var sum = vec4<f32>(0.0);
+	for (var i = 0; i < 3; i++) {
+		if (corners.share[i] > 0.0) {
+			var at = corners.uv[i];
+			if (wang) {
+				at = wang_uv(at);
+			}
+			sum += corners.share[i] * studio_mips(inst, slot, at, corners.dx[i], corners.dy[i]);
+		}
+	}
+	return sum;
+}
+
 // The Organic pattern (notes/materials.md "Organic pattern"): Roblox's noise texture, read at 0.03
 // noise uv per tile on MaterialVariants (per material on built-in ones), gives k; level
 // i = floor(8 k) picks two copies of the maps, shifted by sin(3 i, 7 i) and sin(3 (i + 1), 7 (i + 1))
@@ -595,6 +693,9 @@ fn mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linea
 
 // `material_texel`, its levels mixed linearly where `linear` (`linear_mips`).
 fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
+	if (corners.on && !layers.on) {
+		return terrain_texel(inst, slot, wang);
+	}
 	if (!layers.on) {
 		if (!wang && !linear && (instances[inst].flags.y & TEX_PIXELATED) == 0u) {
 			return smooth_mips(inst, slot, uv);
@@ -936,6 +1037,11 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	uv = select(uv, image_uv, is_decal || transformed);
 	let organic = organic_layers(uv, tiles, instance, input.instance);
 	let wang = (flags & TEX_WANG) != 0u;
+	let across = dpdx(input.world_position);
+	let down = dpdy(input.world_position);
+	if (instance.flags.w == UV_TERRAIN) {
+		corners = terrain_corners(input, instance, across, down);
+	}
 	var coordinates: MaterialCoordinates;
 	coordinates.material = material;
 	coordinates.uv = uv;
@@ -1032,6 +1138,35 @@ const NORMAL_RANGE: f32 = 255.0 / 127.0;
 // The channels a local light blacks out at the fragment (LightShare.blackout): `shade_surface` leaves them for `shade`
 var<private> blacked_out: vec3<f32> = vec3<f32>(0.0);
 
+// The normal a map stores in a texel, in its own tangent frame
+fn stored_relief(stored: vec4<f32>, flags: u32) -> vec3<f32> {
+	if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
+		let xy = select(stored.rg, vec2<f32>(stored.a, stored.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
+		return vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+	}
+	return stored.xyz * NORMAL_RANGE - 1.0;
+}
+
+// A terrain's normal with its normal map's relief: each corner's laid along its own face, then mixed as the other maps are
+fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wang: bool) -> vec3<f32> {
+	var sum = vec3<f32>(0.0);
+	for (var i = 0; i < 3; i++) {
+		if (corners.share[i] > 0.0) {
+			var at = corners.uv[i];
+			if (wang) {
+				at = wang_uv(at);
+			}
+			let relief = stored_relief(studio_mips(inst, MAT_NORMAL, at, corners.dx[i], corners.dy[i]), instance.flags.y);
+			let u_axis = MATERIAL_FACE_U[corners.face[i]];
+			let up_axis = -MATERIAL_FACE_V[corners.face[i]];
+			let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));
+			let b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_axis) >= 0.0);
+			sum += corners.share[i] * (strength * (t * relief.x + b * relief.y) + n * relief.z);
+		}
+	}
+	return normalize(sum + n * 1e-6);
+}
+
 // `occluded`: opaque surfaces take the ambient occlusion (render::ao); transparent ones are not in it.
 // The entry point fixes `is_decal`, so ordinary surfaces have no decal discard path and can
 // reject hidden fragments before material sampling and lighting.
@@ -1109,11 +1244,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			normal_sample = mix(normal_sample, far_normal, saturate(view_depth * instance.texture.y));
 		}
 	}
-	var normal_vector = normal_sample.xyz * NORMAL_RANGE - 1.0;
-	if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
-		let xy = select(normal_sample.rg, vec2<f32>(normal_sample.a, normal_sample.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
-		normal_vector = vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
-	}
+	let normal_vector = stored_relief(normal_sample, flags);
 	// surface types (Plastic primitives): the face's group of the atlas, a tile per 2 x 2 studs from
 	// the face's top-left corner (surfaces: map-odd2, map-rotated), a Ball's cube face's too (Studio Edit 0.751,
 	// surfaces/Studs-on-ball and Inlet-on-ball)
@@ -1275,7 +1406,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// a pre-2022 material's detail normal map, instance.lobe.z studs a tile in the material's face frame from its texture
 	// offset (render::materials::DetailNormal)
 	let detail = instance.lobe.z > 0.0 && !is_decal;
-	if ((flags & TEX_NORMAL) != 0u || surface_group != 0u || detail) {
+	if (corners.on && !organic.on && !detail) {
+		if ((flags & TEX_NORMAL) != 0u) {
+			let strength = instance.specular.w * select(1.0, high, shading_term(2u) && high < 1.0);
+			n = terrain_normal(input.instance, instance, n, strength, wang);
+		}
+	} else if ((flags & TEX_NORMAL) != 0u || surface_group != 0u || detail) {
 		var t = normalize(input.world_tangent.xyz - n * dot(n, input.world_tangent.xyz));
 		var b = cross(n, t) * input.world_tangent.w;
 		if (((flags & TEX_MATERIAL) != 0u || surface_group != 0u) && dot(material.u_axis, material.u_axis) > 0.5) {
@@ -1896,8 +2032,10 @@ fn glass_left_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
 fn fs_decal(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// drawn with the transparent surfaces: under LightingStyle Realistic the occlusion of the part under it is not on it (a client's Decals stay
 	// flat through contacts where their parts darken, fixtures/oblique-textures.luau)
-	let shaded = shade(input, front_facing, false, true);
-	let alpha = saturate(shaded.a);
+	// A terrain's material over another is no decal but part of the surface, and takes the share of it that is its own
+	let terrain = instances[input.instance].flags.w == UV_TERRAIN;
+	let shaded = shade(input, front_facing, terrain, !terrain);
+	let alpha = select(saturate(shaded.a), corners.cover, terrain);
 	return vec4<f32>(grained(sqrt(max(shaded.rgb, vec3<f32>(0.0))), input) * alpha, alpha);
 }
 
@@ -2366,7 +2504,7 @@ fn fs_residency(input: VertexOutput) {
 
 @fragment
 fn fs_residency_decal(input: VertexOutput) {
-	record_surface(input, true);
+	record_surface(input, instances[input.instance].flags.w != UV_TERRAIN);
 }
 
 // Shadow map pass: depth only, from the sun.

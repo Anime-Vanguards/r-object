@@ -131,6 +131,11 @@ pub struct Triangles {
 	pub hulls: u32,
 	/// What terrain fills of a lamp's voxels, and the least corner of the first in the mesh's space (scene::terrain)
 	pub filled: Option<(Vec3, Arc<Cells>)>,
+	/// A terrain's vertices alone: what the shader reads of their triangles' corners, in their texture coordinates and tangents
+	/// (super::terrain::layers)
+	pub corners: Vec<([f32; 2], [f32; 4])>,
+	/// Drawn over surfaces in the same place, by its share of them (super::terrain::layers)
+	pub over: bool,
 }
 
 /// The cells of a piece of terrain as the voxels of lamps' shadows, which are as large as they are and lie on them

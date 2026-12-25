@@ -670,17 +670,17 @@ pub const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TE
 /// Whether `fs_opaque_simple` draws an opaque instance as `fs_opaque` would (within the render test's bounds,
 /// `mobile_tests`): standard shading, or Neon without maps (its full branch applies them first); only
 /// [`SIMPLE_OPAQUE_FLAGS`]; no surface types (studs and the rest, a SpecialMesh's too: the lean shader reads no
-/// surface atlas); no Reflectance, far tiling or detail normals.
+/// surface atlas); no Reflectance, far tiling or detail normals; no terrain, which mixes three places of its maps.
 #[doc(hidden)]
 pub fn is_simple_opaque(instance: &InstanceData) -> bool {
-	let [shading, textures, surfaces, _] = instance.flags;
+	let [shading, textures, surfaces, mode] = instance.flags;
 	let maps = textures & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS) != 0;
 	let shaded = match shading {
 		materials::SHADING_STANDARD => true,
 		materials::SHADING_NEON => !maps,
 		_ => false,
 	};
-	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && surfaces == 0 && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[2] == 0.0
+	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && surfaces == 0 && mode != UV_TERRAIN && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[2] == 0.0
 }
 
 /// Whether a view's opaque parts can draw with `fs_opaque_simple` (those [`is_simple_opaque`], their bounding spheres
@@ -1216,7 +1216,8 @@ const TEX_ALPHA_OVERLAY: u32 = 64;
 pub const TEX_ALPHA_TINTMASK: u32 = 128;
 const TEX_VERTEX_COLOR: u32 = 256;
 const TEX_NORMAL_DXT5NM: u32 = 512;
-const TEX_ORGANIC: u32 = 4096;
+#[doc(hidden)]
+pub const TEX_ORGANIC: u32 = 4096;
 const TEX_EMISSIVE: u32 = 8192;
 #[doc(hidden)]
 pub const TEX_SRGB: u32 = 16384;
@@ -1458,32 +1459,13 @@ enum Primitive {
 }
 
 /// A stable pseudo-random offset in tiles for a part's Plastic grain, standing in for the random one Studio picks (the
-/// other materials': [`built_in_offset`]): from its seed, never from where it is now, so that it travels with
+/// other materials': [`materials::texture_start`]): from its seed, never from where it is now, so that it travels with
 /// the part as it moves (a moment's position, rounded to its last bit by a lerp between equal keys, drew new cracks on
 /// still CrackedLava rocks frame after frame).
 #[doc(hidden)]
 pub fn part_offset(part: &Part) -> [f32; 2] {
 	let hash = part.seed;
 	[(hash & 0xffff) as f32 / 65536.0, ((hash >> 16) & 0xffff) as f32 / 65536.0]
-}
-
-/// Where a built-in material's texture starts on a part, in tiles: by its size and seed ([`materials::texture_start`]), but on Terrain by its
-/// seed alone. A terrain is drawn as parts of any size (scene::terrain) that share one seed for each material, and its texture runs on from
-/// one to the next, whatever each of them holds.
-fn built_in_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 2] {
-	if part.class == "Terrain" { part_offset(part) } else { materials::texture_start(textures, part.size.to_array(), part.seed) }
-}
-
-/// A stable pseudo-random Organic noise offset (noise uv) for a built-in part, standing in for the
-/// one Studio draws: where the part's texture starts ([`materials::noise_start`]). Terrain is drawn as parts of any size
-/// that share one seed for each material (scene::terrain): its noise goes by the seed alone, so that the mix runs on
-/// from one to the next.
-#[doc(hidden)]
-pub fn part_noise_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 2] {
-	if part.class == "Terrain" {
-		return part_offset(part).map(|start| start * textures.organic.unwrap_or(0.0));
-	}
-	materials::noise_start(textures, part.size.to_array(), part.seed)
 }
 
 
@@ -4998,7 +4980,10 @@ impl Renderer {
 						lods: std::iter::once(0..mesh.indices.len() as u32).collect(),
 						..Default::default()
 					};
-					let cpu = geometry::from_mesh(&triangles);
+					let mut cpu = geometry::from_mesh(&triangles);
+					for (vertex, (uv, tangent)) in cpu.vertices.iter_mut().zip(&mesh.corners) {
+						(vertex.uv, vertex.tangent) = (*uv, *tangent);
+					}
 					let uploaded = GpuMesh::upload(&self.gpu, "collision", &cpu);
 					if self.gpu.supports_gpu_driven() {
 						fresh_cpu = Some(cpu);
@@ -6432,7 +6417,7 @@ impl Renderer {
 			let model = Mat4::from(world);
 			let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose());
 			let surfaces = if context.surface_maps && !varied { surface_groups(part) } else { 0 };
-			let uv_mode = if flags & TEX_MATERIAL != 0 && part.class == "Terrain" {
+			let uv_mode = if matches!(&part.geometry, Geometry::Collision { mesh, .. } if !mesh.corners.is_empty()) {
 				UV_TERRAIN
 			} else {
 				uv_mode(flags, is_mesh, surfaces)
@@ -6625,6 +6610,8 @@ impl Renderer {
 			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
+			// a terrain's material over another (scene::terrain::layers), drawn as a decal is
+			let over = matches!(&part.geometry, Geometry::Collision { mesh, .. } if mesh.over);
 			let casts = part.cast_shadow && (part.shadow_only || (crate::scene::casts_shadow(part.transparency) && !highlight_only));
 			// a SurfaceAppearance in AlphaMode Transparency casts them where its colour map's alpha times
 			// 1 - Transparency is over the cut in Transparency alone (fixtures/leaf-shadows.luau in a
@@ -6676,7 +6663,7 @@ impl Renderer {
 					let scale = world.matrix3.x_axis.length().max(world.matrix3.y_axis.length()).max(world.matrix3.z_axis.length());
 					(world.transform_point3((low + high) * 0.5), (high - low).length() * 0.5 * scale)
 				},
-				decal: false,
+				decal: over,
 				forcefield: forcefield && !part.shadow_only,
 				// a SurfaceAppearance in AlphaMode Transparency on a part at Transparency 0 hides what is
 				// behind its opaque texels, even what sorts after it: Studio shows none of the NPC aura's
@@ -10513,8 +10500,10 @@ impl Renderer {
 				[None, None, None, None, None]
 			} else if let Some(textures) = materials::built_in_textures(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 				material.studs_per_tile = textures.studs_per_tile;
-				if textures.random_offset {
-					material.offset = built_in_offset(part, &textures);
+				// (a terrain's maps lie by its vertices: scene::terrain::layers)
+				let on_terrain = part.class == "Terrain";
+				if textures.random_offset && !on_terrain {
+					material.offset = materials::texture_start(&textures, part.size.to_array(), part.seed);
 				}
 				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
@@ -10526,11 +10515,11 @@ impl Renderer {
 				if let Some(far) = textures.normal_far {
 					material.far = [-far.scale, 1.0 / far.depth];
 				}
-				if let Some(frequency) = textures.organic {
+				if let Some(frequency) = textures.organic.filter(|_| !on_terrain) {
 					material.flags |= TEX_ORGANIC;
 					// Leather and Plaster: frequency 0 and no random offsets (materials::ORGANIC_FIXED)
 					if textures.random_offset {
-						material.noise_offset = part_noise_offset(part, &textures);
+						material.noise_offset = materials::noise_start(&textures, part.size.to_array(), part.seed);
 					}
 					material.noise_frequency = frequency;
 					// offsets measured from a Studio capture, for seeded comparisons
@@ -10593,9 +10582,9 @@ impl Renderer {
 		// (a MeshPart solid modelling made, drawn as a union: its face colours tint its Color, as below; the parts/solid-modeling
 		// page: "If the result is a MeshPart ... it will be mixed (multiplied) with the face colors")
 		let tinted_faces = matches!(part.geometry, Geometry::Union { use_part_color: false, .. }) && (part.class == "MeshPart" || part.class == "NegateOperation");
-		// (a terrain's tint can be more than its vertices' bytes hold: its part's colour is the rest, scene::terrain::Dress)
-		let tinted_faces = tinted_faces || (part.class == "Terrain" && part.color != Vec3::ONE);
-		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !tinted_faces {
+		// (a terrain's materials: their tint is the part's colour, and the vertices' hold something else, scene::terrain::layers)
+		let on_corners = matches!(&part.geometry, Geometry::Collision { mesh, .. } if !mesh.corners.is_empty());
+		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !tinted_faces && !on_corners {
 			material.flags |= TEX_VERTEX_COLOR;
 		}
 		// FileMesh vertex colours on MeshParts tint the part colour; under a SurfaceAppearance only in

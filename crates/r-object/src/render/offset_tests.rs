@@ -1,18 +1,5 @@
 	use super::*;
 
-	/// A chunk of Terrain that a hill makes taller mixes its material's copies as the flat one beside it does.
-	#[test]
-	fn terrain_chunks_of_every_size_share_one_mix() {
-		let mut model = crate::scene::build::ModelBuilder::new("Chunks");
-		model.part(&crate::scene::build::PartSpec { name: "Rock".into(), material: 896, ..Default::default() });
-		let part = Part::clone(&crate::scene::extract::extract(&model.into_document()).parts[0]);
-		let rock = materials::built_in_textures(896, true).unwrap();
-		let noise = |class: &str, height: f32| part_noise_offset(&Part { class: class.into(), size: Vec3::new(64.0, height, 64.0), seed: 7, ..part.clone() }, &rock);
-		assert_eq!(noise("Terrain", 4.0), noise("Terrain", 16.0));
-		// (a Part's goes with its size)
-		assert_ne!(noise("Part", 4.0), noise("Part", 16.0));
-	}
-
 	#[test]
 	fn random_offsets_travel_with_the_part() {
 		// CrackedLava as loaded, and moved, turned, resized and a bit off where it was loaded: the same
@@ -52,8 +39,8 @@
 		assert!(drawn.iter().all(|&count| (120..=280).contains(&count)), "{drawn:?}");
 	}
 
-	/// The ground of two chunks of one Terrain, the second with a hill on it, shows one texture across their border, in every material that
-	/// starts at a place of its own on a part.
+	/// The ground of two chunks of one Terrain, the second with a hill on it, shows one texture across their border: a terrain's vertices
+	/// say where its maps lie, in world studs, so no chunk starts them at a place of its own or mixes copies of them.
 	#[test]
 	fn terrains_texture_runs_on_from_one_chunk_to_the_next() {
 		use crate::scene::terrain::{CHUNK, Cell, SlotEntry, VOXELS, Voxels};
@@ -61,13 +48,8 @@
 		use rbx_dom_weak::{InstanceBuilder, WeakDom};
 		const SLOT: u8 = 40;
 		let studio = documented_tests::Studio::without_an_install("terrain-border");
-		let mut compared = 0;
 		// Grass, Slate, Concrete, Brick, Cobblestone, Rock, Sandstone, Basalt, CrackedLava, Limestone, Pavement
 		for base in [1280, 800, 816, 848, 880, 896, 912, 788, 804, 820, 836] {
-			let textures = materials::built_in_textures(base, true).unwrap();
-			if !textures.random_offset {
-				continue;
-			}
 			let mut voxels = Voxels::default();
 			voxels.slots.push(SlotEntry { slot: SLOT, base, color: [255; 3], cleared: false, variant: String::new() });
 			for x in 0..2 * CHUNK {
@@ -83,20 +65,12 @@
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, rbx_dom_weak::types::Variant::BinaryString(voxels.encode().into())));
 			let scene = crate::scene::extract::extract(&crate::scene::load::Document::new(dom));
-			// where the texture is at the middle of the border, in tiles, by the part of each chunk that holds the ground there
-			let border = Vec3::new(CHUNK as f32 * 4.0, 4.0, CHUNK as f32 * 2.0);
-			let ground: Vec<&Part> = scene.parts.iter().map(|part| &**part).filter(|part| part.class == "Terrain" && part.material == base && part.size.min(Vec3::new(f32::MAX, 0.0, f32::MAX)).element_sum() > 100.0).collect();
-			let [flat, hilly] = ground.iter().fold([None, None], |[flat, hilly], part| if part.cframe.translation.x < border.x { [Some(*part), hilly] } else { [flat, Some(*part)] }).map(|part| part.expect("a chunk on each side of the border"));
-			let at = |part: &Part| {
-				let start = studio.renderer.part_material(part, &scene.materials, &mut Vec::new(), None, None).offset;
-				let studs = border - Vec3::from(part.cframe.translation);
-				[studs.x / textures.studs_per_tile + start[0], studs.z / textures.studs_per_tile + start[1]]
-			};
-			let ([left, right], apart) = ([at(flat), at(hilly)], |a: f32, b: f32| ((a - b) - (a - b).round()).abs());
-			assert!(apart(left[0], right[0]) < 1e-3 && apart(left[1], right[1]) < 1e-3, "material {base}: {left:?} tiles on the flat side, {right:?} on the hill's");
-			// (a part's own start goes by its size, which the hill changes: taken for a chunk's, it leaves a seam here)
-			let [low, high] = [flat, hilly].map(|part| materials::texture_start(&textures, part.size.to_array(), part.seed));
-			compared += usize::from(apart(low[0], high[0]) > 0.01 || apart(low[1], high[1]) > 0.01);
+			let ground: Vec<&Part> = scene.parts.iter().map(|part| &**part).filter(|part| part.class == "Terrain").collect();
+			assert!(ground.len() > 1, "material {base}: {} parts", ground.len());
+			for part in ground {
+				let material = studio.renderer.part_material(part, &scene.materials, &mut Vec::new(), None, None);
+				assert_eq!((material.offset, material.flags & TEX_ORGANIC), ([0.0; 2], 0), "material {base}");
+				assert!(matches!(&part.geometry, Geometry::Collision { mesh, .. } if mesh.corners.len() == mesh.positions.len()), "material {base}: where its vertices' maps lie");
+			}
 		}
-		assert!(compared > 5, "only {compared} materials tell the two starts apart");
 	}

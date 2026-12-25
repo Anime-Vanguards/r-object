@@ -40,8 +40,10 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - Without a MaterialVariant or base material override, both default and custom slots show their base material's maps.
   [SetMaterialSlot](https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialSlot) supplies the tint for
   a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
-  from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs, projected along the
-  axis the surface faces most (own until measured). Water keeps its own look.
+  from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs (measured), laid along
+  world axes at each vertex by the way it faces. Every vertex also shifts its maps by a random amount, and a triangle mixes the
+  three it gets, so no tile repeats across a field. How far a vertex may shift them is the material's own (measured for ten of
+  them); which vertex gets which shift is our own choice. Water keeps its own look.
 - In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
   its own, which Roblox publishes no asset ids for. r-object draws the 2022 maps' pattern in the mean colour Studio shows
   (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from
@@ -49,8 +51,9 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   and red Grass is pink. A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
-  or Bottom. Each quad of the surface is the side of one cell, and its triangles take that cell's slot (Terrain: "the material of
-  the cell") and the face their normal is nearest to (own), so two materials meet at their cells' common side, unblended. A default slot whose colour was not set takes its variant untinted (own).
+  or Bottom, each vertex by the face its normal is nearest to (own). A default slot whose colour was not set takes its variant untinted (own).
+- Every vertex of the surface has the material that leads among the eight cells around it. Where a triangle's vertices differ, the
+  materials blend along a narrow, curved border between them (measured).
 
 ## Shape, water and grass (our own where the docs say nothing)
 

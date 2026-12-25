@@ -137,8 +137,8 @@ fn a_playback_action_changes_a_material_color() {
 }
 
 /// A default slot shows its own material (the renderer's built-in maps, those the Materials guide lists) in its MaterialColors
-/// tint, each chunk's centre a whole number of tiles from the world's so the tiles meet. A configured slot takes the same
-/// mapping with its own base and tint.
+/// tint, each chunk's centre a whole number of studs from the world's. A configured slot takes the same mapping with its own base and
+/// tint.
 #[test]
 fn default_slots_show_their_materials() {
 	let mut voxels = Voxels::default();
@@ -153,8 +153,8 @@ fn default_slots_show_their_materials() {
 	assert!(!custom.is_empty() && custom.iter().all(|part| part.material_variant.is_empty()), "the custom slot is drawn as Grass");
 	assert_eq!(rock.len() + custom.len(), parts.len());
 	for part in &parts {
-		let tiles = Vec3::from(part.cframe.translation) / BUILT_IN_TILE;
-		assert!(tiles.round().abs_diff_eq(tiles, 1e-4), "a chunk off the tiles: {tiles} tiles");
+		let centre = Vec3::from(part.cframe.translation);
+		assert_eq!(centre.round(), centre);
 	}
 	assert!(solid(&scene).iter().all(|(p, color)| color[..3] == if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] }));
 }
@@ -186,8 +186,8 @@ fn replacing_a_variant_replaces_its_terrain_details() {
 		assert!(materials.variant(896, &side).is_none());
 		assert_eq!(materials.variant(1296, &side).unwrap().studs_per_tile, 7.0);
 	}
-	let parts: Vec<_> = terrain_parts(&scene, "Terrain").map(|part| part.material_variant.as_str()).collect();
-	assert_eq!(parts, [top.as_str(), "Stone"]);
+	let shown: std::collections::BTreeSet<_> = terrain_parts(&scene, "Terrain").map(|part| part.material_variant.as_str()).collect();
+	assert_eq!(shown, std::collections::BTreeSet::from([top.as_str(), "Stone"]));
 }
 
 /// Two adjacent slots with the same base retain separate tints, even after one loses its variant or is cleared.
@@ -202,12 +202,13 @@ fn adjacent_slots_keep_their_own_tints() {
 		voxels.slots[1].cleared = cleared;
 		let scene = drawn(&voxels, vec![]);
 		let parts: Vec<_> = terrain_parts(&scene, "Terrain").collect();
-		assert_eq!(parts.len(), 2);
+		// (the vertices they share are the first slot's or the missing one's, and the other is drawn over them)
+		assert_eq!(parts.len(), 3);
 		let right = if cleared { (SMOOTH_PLASTIC, INVALID) } else { (896, [0, 0, 255]) };
 		for (material, [r, g, b]) in [(896, [255, 0, 0]), right] {
 			assert!(parts.iter().any(|part| {
 				let Geometry::Collision { mesh, .. } = &part.geometry else { return false };
-				part.material == material && part.material_variant.is_empty() && !mesh.indices.is_empty() && mesh.indices.iter().all(|&i| mesh.colors[i as usize] == [r, g, b, 255])
+				part.material == material && part.material_variant.is_empty() && !mesh.indices.is_empty() && vertices([*part].into_iter()).iter().all(|(_, color)| *color == [r, g, b, 255])
 			}), "material {material}, tint {r} {g} {b}, cleared {cleared}");
 		}
 	}
@@ -245,8 +246,30 @@ fn grass_stays_off_a_rock_cell_among_full_grass_cells() {
 	}
 }
 
-/// Each cell's side takes its own material, so two full cells of two default materials side by side meet where the cells do: the
-/// Sand cell's top stays over x 0 to 4 and the Grass cell's over 4 to 8, a tie in occupancy giving neither a share of the other.
+/// Ground of three materials: one that lies over a second on some triangles and over a third on others is two parts, and the renderer keeps
+/// a mesh by its key, so no two parts share one.
+#[test]
+fn a_chunks_parts_have_meshes_of_their_own() {
+	let mut voxels = Voxels::default();
+	for x in 1..13 {
+		for z in 1..13 {
+			voxels.set(IVec3::new(x, 0, z), full([GRASS, SAND, ROCK][(hash_of((x, z)) % 3) as usize]));
+		}
+	}
+	let scene = drawn(&voxels, vec![]);
+	let over: Vec<(u32, u64)> = terrain_parts(&scene, "Terrain")
+		.filter_map(|part| match &part.geometry {
+			Geometry::Collision { mesh, key, .. } if mesh.over => Some((part.material, *key)),
+			_ => None,
+		})
+		.collect();
+	assert!(over.iter().enumerate().any(|(index, (material, _))| over[..index].iter().any(|(other, _)| other == material)), "a material second here and third there: {over:?}");
+	let keys: std::collections::BTreeSet<u64> = over.iter().map(|(_, key)| *key).collect();
+	assert_eq!(keys.len(), over.len(), "{over:?}");
+}
+
+/// Two full cells of two default materials side by side: the vertices they share take the lower slot of the two (Grass), so Sand gives
+/// way to it over its own cell from x 0 to 4, and is nowhere on the Grass cell (4 to 8).
 #[test]
 fn materials_meet_where_their_cells_do() {
 	let mut voxels = Voxels::default();
@@ -262,7 +285,7 @@ fn materials_meet_where_their_cells_do() {
 	};
 	let (sand, grass) = (tops(1296), tops(1280));
 	assert!(!sand.is_empty() && sand.iter().all(|x| *x < 4.0), "Sand's top: {sand:?}");
-	assert!(!grass.is_empty() && grass.iter().all(|x| *x > 4.0), "Grass's top: {grass:?}");
+	assert!(grass.iter().any(|x| *x < 4.0) && grass.iter().any(|x| *x > 4.0), "Grass's top: {grass:?}");
 }
 
 /// A recording has no Workspace: r-engine writes the run's Terrain at its root, with the wind on it. A playback gives such a
@@ -314,15 +337,16 @@ fn a_place_without_the_2022_materials_shifts_its_terrain_colours() {
 		// (each fill is in parts of its own: by where it starts at)
 		[0.0, 40.0, 80.0, 120.0].map(|x| {
 			let part = terrain_parts(&scene, "Terrain").find(|part| (x - 4.0..x + 12.0).contains(&vertices([*part].into_iter())[0].0.x)).expect("the fill");
-			(part.color.x, vertices([part].into_iter())[0].1)
+			part.color * 255.0
 		})
 	};
 	let modern = shown(true);
-	assert_eq!(modern, [(1.0, [106, 127, 63, 255]), (1.0, [255, 0, 0, 255]), (1.0, [255, 0, 0, 255]), (1.0, [255, 0, 0, 255])]);
+	let red = Vec3::new(255.0, 0.0, 0.0);
+	assert!(modern.iter().zip([Vec3::new(106.0, 127.0, 63.0), red, red, red]).all(|(shown, wanted)| shown.abs_diff_eq(wanted, 0.01)), "{modern:?}");
 	let old = shown(false);
 	// Grass as it comes: 80, 85, 42 over its 2022 map's 187, 186, 178
-	assert!(near(old[0].1, [109, 116, 60]), "{old:?}");
+	assert!(near(old[0].extend(255.0).to_array().map(|channel| channel as u8), [109, 116, 60]), "{old:?}");
 	// red Sand and red Grass: the grass's red is more than its map's
-	assert!(old[1].1[1] > 100 && old[2].0 > 1.3 && old[2].1[0] == 255 && old[2].1[2] > old[2].1[1], "{old:?}");
+	assert!(old[1].y > 100.0 && old[2].x > 1.3 * 255.0 && old[2].z > old[2].y, "{old:?}");
 	assert_eq!(old[3], modern[3], "a variant's slot");
 }

@@ -14,6 +14,9 @@ use crate::scene::load::Document;
 use crate::scene::terrain::{Cell, SlotEntry, VOXELS, Voxels};
 use crate::scene::{Environment, Scene};
 
+#[path = "terrain_borders_tests.rs"]
+mod borders;
+
 const SIDE: usize = 160;
 const GRASS: u32 = 1280;
 /// (a block of it has flat faces: Rock's are jagged)

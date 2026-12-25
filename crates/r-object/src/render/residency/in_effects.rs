@@ -217,7 +217,7 @@ pub fn worth_feedback(draws: &[DrawItem], instances: &[super::super::InstanceDat
 				let side = map.width.max(map.height) as f32;
 				let texels_per_pixel = if radius <= 0.0 {
 					0.0
-				} else if tiled && !draw.decal {
+				} else if tiled {
 					side / instance.size[3].max(1e-3) * distance / focal
 				} else {
 					side * distance / (2.0 * radius * focal)

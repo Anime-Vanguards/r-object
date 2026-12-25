@@ -12,8 +12,8 @@
 //! - Water takes WaterColor, WaterTransparency, WaterReflectance, and waves WaterWaveSize studs high that "move up and down"
 //!   WaterWaveSpeed times a minute; Decoration grows animated grass on Grass, GrassLength long, swaying in Workspace.GlobalWind.
 //!
-//! Our own choices where the docs say nothing: the surface is a surface net (Gibson, "Constrained elastic surface nets", 1998)
-//! over occupancy sampled at the cell centres, crossing at 0.5; a base material shows the maps the Materials guide lists for it
+//! What Roblox draws where the docs say nothing: the shape of the surface ([`surface`]) and how its materials' maps lie on it and
+//! meet ([`layers`]), measured. Our own choices: a base material shows the maps the Materials guide lists for it
 //! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part; waves are two crossed sine trains whose crest-to-trough
 //! height is WaterWaveSize. Grass is measured at the shortest and the longest GrassLength ([`grown`]); where each blade stands, how it
 //! sways and what lies between the two lengths are ours.
@@ -38,6 +38,8 @@ use super::{Geometry, Part, Scene, props};
 pub use surface::EDGE;
 use surface::{Field, Shape};
 
+mod layers;
+
 mod old_materials;
 mod surface;
 
@@ -55,7 +57,6 @@ pub const CELL: f32 = 4.0;
 /// The farthest cell on each axis (Terrain.MaxExtents: -32000 to 32000 in cell coordinates)
 pub const MAX_CELL: i32 = 32000;
 #[doc(hidden)]
-/// The occupancy the surface passes through (own)
 pub const SMOOTH_PLASTIC: u32 = 272;
 const WATER: u32 = 2048;
 /// The most transparent a water part gets.
@@ -79,8 +80,8 @@ pub const WATER_COLOR: Vec3 = Vec3::new(0.05, 0.33, 0.36);
 pub const WATER_TRANSPARENCY: f32 = 0.3;
 /// Terrain.WaterReflectance's default: "1"
 pub const WATER_REFLECTANCE: f32 = 1.0;
-/// Studs a built-in material's tile is across on the terrain, as on a part (render::materials, BUILT_IN_STUDS_PER_TILE): the
-/// terrain's chunks are placed a whole number of tiles apart, so their textures meet without a seam
+/// Studs a built-in material's tile is across on the terrain, as on a part (render::materials, BUILT_IN_STUDS_PER_TILE): so are the
+/// maps in the scene board's takes ([`layers`])
 #[doc(hidden)]
 pub const BUILT_IN_TILE: f32 = 8.0;
 /// Grass of the shortest and the longest GrassLength (0.1 and 1): how tall its tallest blades are, how wide each is at its foot, in studs,
@@ -470,8 +471,8 @@ pub struct ChunkMesh {
 	#[doc(hidden)]
 	pub key: u64,
 	solid: Triangles,
-	/// The slots of `solid`'s triangles (the cell each lies on: [`surface::Surface`])
-	faces: Vec<u8>,
+	/// What the vertices of `solid` show ([`surface::Surface`])
+	corners: Vec<surface::Corner>,
 	/// What its cells fill of a lamp's voxels ([`surface::filled`])
 	filled: Option<(Vec3, Arc<Cells>)>,
 	water: Triangles,
@@ -482,7 +483,8 @@ pub struct ChunkMesh {
 static MESHED: Mutex<Vec<(u64, Arc<Vec<ChunkMesh>>)>> = Mutex::new(Vec::new());
 const MESHED_KEPT: usize = 4;
 
-fn hash_of(value: impl Hash) -> u64 {
+#[doc(hidden)]
+pub fn hash_of(value: impl Hash) -> u64 {
 	let mut hasher = std::hash::DefaultHasher::new();
 	value.hash(&mut hasher);
 	hasher.finish()
@@ -574,31 +576,37 @@ pub fn phases(look: &Look, time: f32) -> (f32, f32) {
 	(phase(time, waves_hz, WAVE_STEPS), phase(time, sway(look.wind).0, SWAY_STEPS))
 }
 
-/// A chunk's solid surface: missing slots in purple, then each dressed slot's faces in their material
+/// A chunk's solid surface: missing slots in purple, then each dressed slot's faces in their material, those over others last
 #[doc(hidden)]
 pub fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Option<Dress>]) -> Vec<Arc<Part>> {
-	let key = hash_of((mesh.key, "solid"));
-	let (mut plain, dressed) = undress(&mesh.solid, &mesh.faces, dresses);
-	// (which of the chunk's triangles the undressed part holds: a slot may take a dress while the cells stay)
-	let plain_key = if dressed.is_empty() { key } else { hash_of((key, dressed.keys().collect::<Vec<_>>())) };
-	// (the first of a chunk's parts carries what all its cells fill of a lamp's voxels)
-	plain.filled.clone_from(&mesh.filled);
-	let mut parts: Vec<Arc<Part>> = part(path, referent, &plain, plain_key, None, 0.0, 0.0, true, false).map(Arc::new).into_iter().collect();
-	for ((slot, variant), mut triangles) in dressed {
-		let Some(dress) = &dresses[usize::from(slot)] else { continue };
-		let (name, tile) = &dress.faces[variant];
-		let alike = dress.faces.each_ref().map(|face| face == &dress.faces[variant]);
-		let first = parts.is_empty();
-		if first {
-			triangles.filled.clone_from(&mesh.filled);
-		}
-		let key = hash_of((key, slot, variant, alike, dress.tint, dress.level.to_bits(), tile.to_bits(), first));
-		parts.extend(part(path, referent, &triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
-			// (one seed for the whole terrain: its chunks' tiles line up)
-			Arc::new(Part { color: Vec3::splat(dress.level), material: dress.base, material_variant: name.clone(), seed: u64::from(slot), ..part })
-		}));
+	// all of them in one place: a triangle drawn again must fall on the same pixels at the same depth
+	let (low, high) = bounds(&mesh.solid);
+	let middle = ((low + high) * 0.5).round();
+	// what else the triangles go by: which of the chunk's slots have a dress, which of its looks are alike, how its maps lie
+	let slots: std::collections::BTreeSet<u8> = mesh.corners.iter().map(|corner| corner.slot).collect();
+	let looks: Vec<_> = slots
+		.iter()
+		.map(|&slot| dresses.get(usize::from(slot)).and_then(Option::as_ref).map(|dress| (dress.spread.to_bits(), dress.height.to_bits(), dress.faces.each_ref().map(|face| dress.faces.iter().position(|other| other == face)))))
+		.collect();
+	let key = hash_of((mesh.key, "solid", looks));
+	let mut made = layers::layers(&mesh.solid, &mesh.corners, dresses);
+	// (the first carries what all of the chunk's cells fill of a lamp's voxels)
+	if let Some(first) = made.first_mut() {
+		first.mesh.filled.clone_from(&mesh.filled);
 	}
-	parts
+	made.into_iter()
+		.filter_map(|layer| {
+			let (over, key) = (layer.mesh.over, hash_of((key, layer.rank, layer.shown)));
+			let Some((slot, variant)) = layer.shown else {
+				return part(path, referent, &layer.mesh, key, Some(middle), 0.0, 0.0, true, false);
+			};
+			let dress = dresses[usize::from(slot)].as_ref()?;
+			let part = part(path, referent, &layer.mesh, hash_of((key, dress.tint, dress.level.to_bits())), Some(middle), 0.0, 0.0, !over, false)?;
+			// (the vertices' colours hold their materials' heights)
+			Some(Part { color: Vec3::from(dress.tint.map(f32::from)) / 255.0 * dress.level, material: dress.base, material_variant: dress.faces[variant].0.clone(), seed: u64::from(slot), ..part })
+		})
+		.map(Arc::new)
+		.collect()
 }
 
 #[doc(hidden)]
@@ -635,14 +643,17 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 }
 
 /// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
-/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its tint: `tint`
-/// times `level`, which is above 1 where bytes can't hold it ([`old_materials`])
+/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), its tint: `tint` times
+/// `level`, which is above 1 where bytes can't hold it ([`old_materials`]), how far its maps move from vertex to vertex
+/// ([`layers::spread`]; a MaterialVariant's not at all: not measured) and how high it stands where it meets others ([`layers::height`])
 #[doc(hidden)]
 pub struct Dress {
 	base: u32,
 	faces: [(String, f32); 3],
 	tint: [u8; 3],
 	level: f32,
+	spread: f32,
+	height: f32,
 }
 
 /// The name a MaterialVariant's TerrainDetail of a face is kept under among the variants ([`super::Materials`])
@@ -668,7 +679,8 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 			},
 		};
 		let Some(variant) = materials.variant(base, name) else {
-			let (tint, level) = match defaults.iter().position(|own| *own == Some(base)) {
+			let index = defaults.iter().position(|own| *own == Some(base));
+			let (tint, level) = match index {
 				Some(index) if !materials.use_2022 => {
 					let tint = old_materials::tint(index, Look::default_color(index + 2), look.colors[slot]);
 					let level = tint.max_element().max(1.0);
@@ -676,7 +688,9 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 				}
 				_ => (look.colors[slot], 1.0),
 			};
-			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint, level });
+			let name = index.map_or("", |index| DEFAULT_MATERIALS[index]);
+			let (spread, height) = (layers::spread(name), layers::height(name));
+			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint, level, spread, height });
 			continue;
 		};
 		let face = |face: u32| {
@@ -684,65 +698,30 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 			let shown = materials.variants.iter().find(|other| other.base_material == base && other.name == detail).unwrap_or(variant);
 			(shown.name.clone(), shown.studs_per_tile)
 		};
+		// (measured without maps alone)
+		let height = if variant.color_map.is_some() { layers::HEIGHT_OF_MAPS } else { 1.0 };
 		// (a default material in its own colour takes its variant's as it is)
 		let tint = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
-		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0 });
+		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0, spread: 0.0, height });
 	}
 	dresses
 }
 
-/// A chunk's triangles apart: those of the slots without a dress, and by slot and face those of the ones with, in their tint. A
-/// triangle is its cell's slot's (`faces`, one a triangle: [`surface::Surface`]), and up, to the side or down by the axis it faces most.
-#[allow(clippy::type_complexity)]
-fn undress(triangles: &Triangles, faces: &[u8], dresses: &[Option<Dress>]) -> (Triangles, BTreeMap<(u8, usize), Triangles>) {
-	let mut plain = Triangles { indices: Vec::new(), ..triangles.clone() };
-	let mut dressed: BTreeMap<(u8, usize), (Triangles, BTreeMap<u32, u32>)> = BTreeMap::new();
-	for (index, triangle) in triangles.indices.as_chunks::<3>().0.iter().enumerate() {
-		let slot = faces[index];
-		let Some(dress) = dresses.get(usize::from(slot)).and_then(Option::as_ref) else {
-			plain.indices.extend_from_slice(triangle);
-			continue;
-		};
-		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangles.positions[triangle[corner] as usize]));
-		let normal = (b - a).cross(c - a);
-		let face = if normal.y.abs() < normal.x.abs().max(normal.z.abs()) {
-			1
-		} else if normal.y > 0.0 {
-			0
-		} else {
-			2
-		};
-		// (faces that look alike are one part)
-		let face = dress.faces.iter().position(|shown| *shown == dress.faces[face]).unwrap_or(face);
-		let (mesh, kept) = dressed.entry((slot, face)).or_default();
-		for &vertex in triangle {
-			let index = *kept.entry(vertex).or_insert_with(|| {
-				mesh.positions.push(triangles.positions[vertex as usize]);
-				mesh.normals.push(triangles.normals[vertex as usize]);
-				let [r, g, b] = dress.tint;
-				mesh.colors.push([r, g, b, 255]);
-				mesh.positions.len() as u32 - 1
-			});
-			mesh.indices.push(index);
-		}
-	}
-	(plain, dressed.into_iter().map(|(key, (mesh, _))| (key, mesh)).collect())
+/// The lowest and the highest corner of a mesh's box
+fn bounds(triangles: &Triangles) -> (Vec3, Vec3) {
+	triangles.positions.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(low, high), &p| (low.min(Vec3::from(p)), high.max(Vec3::from(p))))
 }
 
-/// A drawn part holding one mesh, its positions in world studs; with `tile` its middle is a whole number of tiles from the world's
+/// A drawn part holding one mesh, its positions in world studs, its middle the mesh's own or `middle`
 #[allow(clippy::too_many_arguments)]
-fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, tile: Option<f32>, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
+fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, middle: Option<Vec3>, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
 	if triangles.indices.is_empty() {
 		return None;
 	}
-	let (low, high) = triangles.positions.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(low, high), &p| (low.min(Vec3::from(p)), high.max(Vec3::from(p))));
-	let middle = (low + high) * 0.5;
-	let (centre, size) = match tile.filter(|tile| *tile > 0.0) {
-		Some(tile) => {
-			let centre = (middle / tile).round() * tile;
-			(centre, (low - centre).abs().max((high - centre).abs()) * 2.0)
-		}
-		None => (middle, high - low),
+	let (low, high) = bounds(triangles);
+	let (centre, size) = match middle {
+		Some(centre) => (centre, (low - centre).abs().max((high - centre).abs()) * 2.0),
+		None => ((low + high) * 0.5, high - low),
 	};
 	let size = size.max(Vec3::splat(0.01));
 	let mut local = triangles.clone();
@@ -804,14 +783,14 @@ fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 #[doc(hidden)]
 pub fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMesh> {
 	let field = Field::of(voxels, chunk);
-	let surface::Surface { mesh: solid, faces } = surface::ground(&field, &look.shapes).drawn();
+	let surface::Surface { mesh: solid, faces, corners } = surface::ground(&field, &look.shapes).drawn();
 	let water = surface::water(&field, look.water.color).mesh;
 	if solid.indices.is_empty() && water.indices.is_empty() {
 		return None;
 	}
 	let grass = if look.decoration { grass(&solid, &faces, look) } else { Vec::new() };
 	let key = hash_of((chunk.to_array(), &field.solid, &field.liquid, &field.slot, look.ground()));
-	Some(ChunkMesh { key, solid, faces, filled: surface::filled(&field), water, grass })
+	Some(ChunkMesh { key, solid, corners, filled: surface::filled(&field), water, grass })
 }
 
 /// Grass blades take the same slot as the face they grow on, even where several materials share its vertices.

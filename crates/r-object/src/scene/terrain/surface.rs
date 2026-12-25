@@ -82,7 +82,8 @@ impl Shape {
 	}
 }
 
-/// The random bytes of the cube at a world cell: the first three move a rough material's vertex
+/// The random bytes of the cube at a world cell: the first three move a rough material's vertex, the first alone moves the
+/// textures ([`super::layers`])
 fn random_of(cube: IVec3) -> [u8; 8] {
 	hash_of(cube.to_array()).to_le_bytes()
 }
@@ -178,6 +179,7 @@ impl Field {
 struct Vertex {
 	position: Vec3,
 	slot: u8,
+	random: u8,
 }
 
 fn vertex(low: IVec3, values: &[u16], slots: &[u8], shapes: &[Shape; SLOTS], cube: IVec3) -> Option<Vertex> {
@@ -210,7 +212,7 @@ fn vertex(low: IVec3, values: &[u16], slots: &[u8], shapes: &[Shape; SLOTS], cub
 	let slot = leading(&solid[..count])?;
 	let cell = low + cube;
 	let local = shapes[usize::from(slot)].place(sum / crossings as f32, cell);
-	Some(Vertex { position: (cell.as_vec3() + 0.5 + local) * CELL, slot })
+	Some(Vertex { position: (cell.as_vec3() + 0.5 + local) * CELL, slot, random: random_of(cell)[0] })
 }
 
 const AXES: [IVec3; 3] = [IVec3::X, IVec3::Y, IVec3::Z];
@@ -227,11 +229,33 @@ struct Quad {
 	own: bool,
 }
 
-/// A surface and the slot of each of its triangles (the cell it lies on)
+/// What a vertex shows ([`super::layers`]): its material's slot, a random byte of its own and the side it faces most, 0 to 5 for
+/// +X +Y +Z -X -Y -Z (as mesh.wgsl's `box_face`)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Corner {
+	pub(super) slot: u8,
+	pub(super) random: u8,
+	pub(super) face: u8,
+}
+
+fn faced(normal: Vec3) -> u8 {
+	let a = normal.abs();
+	let axis = if a.x >= a.y && a.x >= a.z {
+		0
+	} else if a.y >= a.z {
+		1
+	} else {
+		2
+	};
+	axis as u8 + if normal[axis] > 0.0 { 0 } else { 3 }
+}
+
+/// A surface, the slot of each of its triangles (the cell it lies on) and what each of its vertices shows
 #[derive(Default)]
 pub(super) struct Surface {
 	pub(super) mesh: Triangles,
 	pub(super) faces: Vec<u8>,
+	pub(super) corners: Vec<Corner>,
 }
 
 /// Steps a cell's side is divided into for the drawn vertices. studio-automation fl-terrain/r1, a bumpy field of Sand under six suns:
@@ -255,8 +279,8 @@ impl Surface {
 	}
 }
 
-/// The surface of the cells `values` holds something in, in one colour: only water and missing materials keep it, other faces take
-/// their slot's tint in [`undress`]
+/// The surface of the cells `values` holds something in, in one colour: only water and missing materials keep it, other vertices take
+/// their slot's tint in [`super::layers`]
 fn build(field: &Field, values: &[u16], slots: &[u8], shapes: &[Shape; SLOTS], lift: f32, color: [u8; 3]) -> Surface {
 	let mut vertices: Vec<Option<Vertex>> = vec![None; SAMPLES];
 	for x in 0..CUBES {
@@ -324,6 +348,7 @@ fn build(field: &Field, values: &[u16], slots: &[u8], shapes: &[Shape; SLOTS], l
 					surface.mesh.normals.push(normal.normalize_or(Vec3::Y).to_array());
 					let [r, g, b] = color;
 					surface.mesh.colors.push([r, g, b, 255]);
+					surface.corners.push(Corner { slot: vertex.slot, random: vertex.random, face: faced(normals[cube]) });
 					surface.mesh.positions.len() as u32 - 1
 				};
 				let id = if hard { push(flat) } else { *kept[cube].get_or_insert_with(|| push(normals[cube])) };

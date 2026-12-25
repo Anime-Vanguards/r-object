@@ -63,8 +63,10 @@ fn vertices<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<(Vec3, [u8; 4])> {
 	let mut out = Vec::new();
 	for part in parts {
 		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("terrain drawn as {:?}", part.geometry) };
+		// (a material's tint is its part's colour: its vertices' hold its height, super::layers)
+		let tint = (!mesh.corners.is_empty()).then(|| (part.color * 255.0).round().to_array().map(|channel| channel as u8)).map(|[r, g, b]| [r, g, b, 255]);
 		for (position, color) in mesh.positions.iter().zip(&mesh.colors) {
-			out.push((part.cframe.transform_point3(Vec3::from(*position)), *color));
+			out.push((part.cframe.transform_point3(Vec3::from(*position)), tint.unwrap_or(*color)));
 		}
 	}
 	out
