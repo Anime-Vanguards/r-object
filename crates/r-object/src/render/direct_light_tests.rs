@@ -76,6 +76,8 @@ struct Plate {
 	use_2022: bool,
 	/// a normal map of one direction, its x and y
 	normal: Option<(u8, u8)>,
+	/// how many degrees the mesh's own normals lean from its face toward the sun, away from the camera, as a smoothed mesh's do
+	leans: f32,
 }
 
 /// Where a plate stands: the camera this many degrees from the sun, the plate's normal `turn` degrees from the half
@@ -88,11 +90,11 @@ struct Place {
 }
 
 fn maps(color: u8, metalness: u8, roughness: u8) -> Plate {
-	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, use_2022: true, normal: None }
+	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, use_2022: true, normal: None, leans: 0.0 }
 }
 
 fn part(material: u32, color: u8) -> Plate {
-	Plate { maps: None, material, color, decal: false, use_2022: true, normal: None }
+	Plate { maps: None, material, color, decal: false, use_2022: true, normal: None, leans: 0.0 }
 }
 
 fn sun() -> Vec3 {
@@ -112,12 +114,17 @@ fn frame(place: Place) -> (Vec3, [Vec3; 3]) {
 	(view, [x, normal.cross(x), normal])
 }
 
-/// The lobe every light's highlight has on a surface of a roughness (materials::HIGHLIGHT_LEAST).
-fn highlight(roughness: f32, nh: f32, nl: f32, nv: f32) -> f32 {
+/// A direction this many degrees further from the camera and nearer to the sun, or past it.
+fn toward_sun(view: Vec3, direction: Vec3, degrees: f32) -> Vec3 {
+	glam::Quat::from_axis_angle(view.cross(sun()).normalize(), degrees.to_radians()) * direction
+}
+
+/// The lobe every light's highlight has on a surface of a roughness (materials::HIGHLIGHT_LEAST), `mean` the mean of n·l and n·v.
+fn highlight(roughness: f32, nh: f32, mean: f32) -> f32 {
 	let alpha = (materials::HIGHLIGHT_LEAST + (1.0 - materials::HIGHLIGHT_LEAST) * roughness).powi(2);
 	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
 	let strength = materials::HIGHLIGHT_STRENGTH * (1.0 + materials::HIGHLIGHT_ROUGH * alpha * alpha);
-	strength * d * 0.25 / (materials::HIGHLIGHT_MASK + (1.0 - materials::HIGHLIGHT_MASK) * (nl + nv) / 2.0)
+	strength * d * 0.25 / (materials::HIGHLIGHT_MASK + (1.0 - materials::HIGHLIGHT_MASK) * mean)
 }
 
 /// The model: what a plate reflects of the sun at Brightness 1, EnvironmentSpecularScale `scale`.
@@ -142,14 +149,14 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		_ => Vec2::ZERO,
 	};
 	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
-	let n = (x * slope.x + y * slope.y + normal * up).normalize();
+	let n = toward_sun(view, (x * slope.x + y * slope.y + normal * up).normalize(), plate.leans);
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let m = metalness * scale * fade;
 	let f0 = 0.04 * (1.0 - m) + albedo * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
 	// per π of the sun's radiance, as the diffuse term is
-	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + highlight(roughness, nh, nl, nv) * f)
+	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + highlight(roughness, nh, (nl + nv) / 2.0) * f)
 }
 
 impl Kit {
@@ -160,14 +167,20 @@ impl Kit {
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let mut kit = Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, quad: String::new(), black: String::new() };
-		// a quad a stud wide facing +Z, u along +X and the image's up along +Y, its tangents the file's own
+		kit.quad = kit.quad_mesh("quad", 1.0, Vec3::Z);
+		kit.black = kit.image([0; 3]);
+		kit
+	}
+
+	/// A quad `side` studs wide facing +Z, u along +X and the image's up along +Y, its tangents the file's own and `normal` at every vertex.
+	fn quad_mesh(&self, name: &str, side: f32, normal: Vec3) -> String {
 		let mut bytes = b"version 2.00\n".to_vec();
 		bytes.extend_from_slice(&12u16.to_le_bytes());
 		bytes.extend_from_slice(&[40, 12]);
 		bytes.extend_from_slice(&4u32.to_le_bytes());
 		bytes.extend_from_slice(&2u32.to_le_bytes());
 		for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
-			for value in [x, y, 0.0, 0.0, 0.0, 1.0, x + 0.5, 0.5 - y] {
+			for value in [x * side, y * side, 0.0, normal.x, normal.y, normal.z, x + 0.5, 0.5 - y] {
 				bytes.extend_from_slice(&value.to_le_bytes());
 			}
 			bytes.extend_from_slice(&[254, 127, 127, 254]);
@@ -176,11 +189,9 @@ impl Kit {
 		for index in [0u32, 1, 2, 0, 2, 3] {
 			bytes.extend_from_slice(&index.to_le_bytes());
 		}
-		let path = kit.state.path().join("quad.mesh");
+		let path = self.state.path().join(format!("{name}.mesh"));
 		std::fs::write(&path, bytes).unwrap();
-		kit.quad = file_uri(&path);
-		kit.black = kit.image([0; 3]);
-		kit
+		file_uri(&path)
 	}
 
 	fn image(&self, rgb: [u8; 3]) -> String {
@@ -219,8 +230,15 @@ impl Kit {
 		if let Some((color, metalness, roughness)) = plate.maps {
 			let size = Vec3::new(4.0, 4.0, 0.1);
 			let part = model.part(&PartSpec { class: "MeshPart", name: "Plate".into(), cframe, size, color: [255; 3], material: 272, cast_shadow: false, ..Default::default() });
-			model.set(part, "MeshId", ContentId::from(self.quad.as_str()));
-			model.set(part, "InitialSize", Vector3::new(1.0, 1.0, 0.1));
+			// (a leaning mesh in its own size: stretched, its normals would turn)
+			let (mesh, side) = if plate.leans == 0.0 {
+				(self.quad.clone(), 1.0)
+			} else {
+				let lean = toward_sun(view, normal, plate.leans);
+				(self.quad_mesh(&format!("quad-{place:?}-{}", plate.leans).replace([':', ' ', '{', '}', ','], ""), 4.0, Vec3::new(lean.dot(x), lean.dot(y), lean.dot(normal))), 4.0)
+			};
+			model.set(part, "MeshId", ContentId::from(mesh.as_str()));
+			model.set(part, "InitialSize", Vector3::new(side, side, 0.1));
 			let gray = |level: u8| ContentId::from(self.image([level; 3]).as_str());
 			let mut surface = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", gray(color)).with_property("MetalnessMap", gray(metalness)).with_property("RoughnessMap", gray(roughness)).with_property("AlphaMode", Enum::from_u32(0));
 			if let Some((nx, ny)) = plate.normal {
@@ -340,6 +358,58 @@ fn normal_maps_lean_as_documented() {
 	}
 }
 
+/// Where a smoothed mesh's normal has turned from the eye, n·v under 0, its highlight goes on by the same law: 1.4 times what a masking
+/// that holds n·v at 0 gives it 20 degrees past, 1.8 times 30 degrees past.
+#[test]
+fn a_smoothed_mesh_shines_past_the_eye_by_the_same_law() {
+	let kit = Kit::new("past-the-eye");
+	// (the face 40 degrees from the eye and from the sun: the normals at 80, 100, 110 and 120 from the eye)
+	let place = Place { view: 80.0, turn: 0.0, about: 0.0 };
+	for leans in [40.0, 60.0, 70.0, 80.0] {
+		for roughness in [150u8, 190, 255] {
+			kit.check(&format!("a black mesh, its normals leaning {leans} degrees"), Plate { leans, ..maps(0, 0, roughness) }, place, 0.0, 0.03);
+		}
+	}
+}
+
+/// The sunlit edge of an R6 arm: the arm's corner is one flat quad 0.065 studs deep whose normal turns from the front to the side, a third
+/// of it past n·v 0. In the picture's outermost whole column of it, over the arm's upper 20 rows, a client has 9.9 thousandths more light
+/// (red, linear) than r-object drew with n·v held at 0 under a black and white shirt, and 9.0 under a red one, in both takes; the column
+/// inside it is the same. The law gives 7.7 and 0.3. What is left is bluer than the sun's light, 2 in red and 5 in blue.
+/// Source: studio-automation sim-53d9d2c, scene board avatars/R6-shirt-photo and R6-shirt-tint-red (Brightness 2, ClockTime 14.5,
+/// latitude 38, 640 x 360)
+#[test]
+fn a_limb_s_rounded_edge_shines_where_its_normal_has_turned_from_the_eye() {
+	const RECORDED: [f32; 2] = [0.0099, 0.0090];
+	let (eye, target, sun) = (Vec3::new(0.0, 3.2, -4.2), Vec3::new(0.0, 3.0, 0.0), environment::sun_direction(14.5, 38.0));
+	let forward = (target - eye).normalize();
+	let right = forward.cross(Vec3::Y).normalize();
+	let focal = 180.0 / 20f32.to_radians().tan();
+	let column = |point: Vec3| 320.0 + focal * (point - eye).dot(right) / (point - eye).dot(forward);
+	// the quad from the arm's front to its side, at the height of row 70, the middle of rows 60 to 80
+	let point = |along: f32| Vec3::new(-1.935 - 0.065 * along, 3.845, -0.5 + 0.065 * along);
+	let mut more = [0.0f32; 2];
+	const STEPS: usize = 4000;
+	for step in 0..STEPS {
+		let along = (step as f32 + 0.5) / STEPS as f32;
+		let normal = Vec3::new(-along, 0.0, along - 1.0).normalize();
+		let view = (eye - point(along)).normalize();
+		let half = (view + sun).normalize();
+		let (nl, nv, nh, vh) = (normal.dot(sun).max(0.0), normal.dot(view), normal.dot(half).max(0.0), view.dot(half));
+		// Plastic's roughness, 0.6
+		let lit = |mean: f32| 2.0 * nl * highlight(0.6, nh, mean) * (0.04 + 0.96 * (1.0 - vh).powi(5));
+		let wide = (column(point(1.0)) - column(point(0.0))) / STEPS as f32;
+		let at = column(point(along)) as usize;
+		if (583..585).contains(&at) {
+			more[at - 583] += (lit(nh * vh) - lit((nl + nv.max(0.0)) / 2.0)) * wide;
+		}
+	}
+	assert!(more[0] < 0.001, "the column inside the edge gains {}", more[0]);
+	for recorded in RECORDED {
+		assert!((0.7..1.0).contains(&(more[1] / recorded)), "the edge gains {}, a client's has {recorded}", more[1]);
+	}
+}
+
 /// What a SmoothPlastic plate reflects of a local light in the sun's direction (`sun()`), per unit of the diffuse light a
 /// white plate takes there (materials::HIGHLIGHT_LEAST): the lobe times the Fresnel term, by the
 /// angles alone, whatever a SurfaceLight's size adds to the light.
@@ -348,7 +418,7 @@ fn lamp_law(place: Place) -> f32 {
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let f = 0.04 + 0.96 * (1.0 - vh).powi(5);
-	highlight(0.4, nh, nl, nv) * f
+	highlight(0.4, nh, (nl + nv) / 2.0) * f
 }
 
 impl Kit {

@@ -145,18 +145,22 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 
 /// One law for the highlight of every light, the sun's and a PointLight's, SpotLight's and SurfaceLight's, on every surface, textured or
 /// not and Glass too (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next three). D V F: GGX at r' =
-/// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1, (n·l +
-/// n·v) / 2); Schlick's Fresnel term with its whole rise; [`HIGHLIGHT_STRENGTH`] (1 + [`HIGHLIGHT_ROUGH`] r'⁴) times that. n·l is the
-/// angle's, not the one a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`).
+/// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1,
+/// (n·h)(v·h)); Schlick's Fresnel term with its whole rise; [`HIGHLIGHT_STRENGTH`] (1 + [`HIGHLIGHT_ROUGH`] r'⁴) times that. The masking
+/// goes by the angles alone, not by the n·l a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`).
 ///
 /// The masking, and the width and strength at SmoothPlastic's roughness: fitted on the scene board's frames from our own automation tool
 /// (studio-automation sim-53d9d2c), in linear light, from what each pixel shows over r-object's own picture drawn with no highlight, at its
 /// own angles and down to a quarter of a level: 143 sunlit surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6,
 /// EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The sun's are 0.93 of 255 off (rms) and the lamps' 0.67. Fitted apart
 /// the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the sum of n·l and
-/// n·v: a product term gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and Torrance's and one
+/// n·v, which is 2 (n·h)(v·h): a product of the two gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and Torrance's and one
 /// over v·h fit worse. At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes,
 /// most of them at scale 0, 3.68 -> 3.56 % of the pixels were more than 2 of 255 off with it.
+///
+/// Those surfaces all face the eye. Where a smoothed mesh's normal has turned from it, n·v is under 0 and the sum goes on falling:
+/// with n·v held at 0 the sunlit edge of an R6 arm came out 9 to 10 thousandths darker than a client's
+/// (direct_light_tests.rs `a_limb_s_rounded_edge_shines_where_its_normal_has_turned_from_the_eye`).
 ///
 /// The width at other roughnesses is the straight line through SmoothPlastic's 0.4 -> 0.453 and Glass's 0.11 -> 0.18 (the highlight of
 /// six recordings of a Glass ball), and gives 1 at 1. On the scene board's red balls of the other materials (materials/*-ball-red, not in the

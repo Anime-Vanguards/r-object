@@ -155,17 +155,17 @@ fn direct_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 
 }
 
 // The highlight of the sun and of every local light, on every surface: GGX at a width of its own, r' = mix(HIGHLIGHT_LEAST, 1, r),
-// masked by the mean of n·l and n·v, HIGHLIGHT_STRENGTH (1 + HIGHLIGHT_ROUGH r'⁴) times as strong (render::materials
-// HIGHLIGHT_LEAST, where the recordings are named)
+// masked by (n·h)(v·h), HIGHLIGHT_STRENGTH (1 + HIGHLIGHT_ROUGH r'⁴) times as strong (render::materials HIGHLIGHT_LEAST, where the
+// recordings are named). (n·h)(v·h) is the mean of n·l and n·v, and goes on under n·v 0, where a smoothed mesh's normal has turned from the eye
 const HIGHLIGHT_LEAST: f32 = 0.0884;
 const HIGHLIGHT_MASK: f32 = 0.145;
 const HIGHLIGHT_STRENGTH: f32 = 1.12;
 const HIGHLIGHT_ROUGH: f32 = 1.0;
-fn highlight_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 {
+fn highlight_lobe(n_dot_h: f32, v_dot_h: f32, roughness: f32) -> f32 {
 	let r = mix(HIGHLIGHT_LEAST, 1.0, roughness);
 	let alpha = r * r;
 	let strength = HIGHLIGHT_STRENGTH * (1.0 + HIGHLIGHT_ROUGH * alpha * alpha);
-	return strength * distribution_ggx(n_dot_h, alpha) * 0.25 / mix(HIGHLIGHT_MASK, 1.0, 0.5 * (n_dot_l + n_dot_v));
+	return strength * distribution_ggx(n_dot_h, alpha) * 0.25 / mix(HIGHLIGHT_MASK, 1.0, n_dot_h * v_dot_h);
 }
 
 // The highlight on a SurfaceLight's own face, which its light reaches from straight behind (lights.wgsl `LightShare.behind`): as strong
@@ -842,7 +842,7 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	if (behind) {
 		lobe = behind_lobe(v_dot_h) * diffuse_cos;
 	} else {
-		lobe = highlight_lobe(max(dot(n, h), 0.0), max(dot(n, l), 0.0), max(dot(n, v), 1e-4), surface.roughness) * diffuse_cos;
+		lobe = highlight_lobe(max(dot(n, h), 0.0), v_dot_h, surface.roughness) * diffuse_cos;
 	}
 	lit.light = (diffuse + lobe * f * surface.glossy) * radiance;
 	if (bare) {
