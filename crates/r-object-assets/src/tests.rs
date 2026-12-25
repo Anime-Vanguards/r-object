@@ -2164,9 +2164,19 @@ fn a_file_a_rate_limit_held_back_is_drawn_once_it_passes() {
 			let replies: Vec<serde_json::Value> = requests.iter().map(|request| serde_json::json!({ "requestId": request["requestId"], "location": format!("{origin}/cdn/{}", request["assetId"]) })).collect();
 			Reply::json(&serde_json::to_string(&replies).unwrap())
 		});
-		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
+		let limit = Arc::new(crate::RateLimit::default().stopped());
+		let a = assets(AssetConfig::new(temp_state(name)), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
 		let (window, on_screen) = fetcher(&a);
 		window.request(7, &[crate::Download::Asset("rbxassetid://7".into())]);
+		// the lookup's pause, then the download's: each passes once it holds the file back
+		for pause in ["lookup", "download"] {
+			let asked = Instant::now();
+			while !limit.paused(limit.now(), false) {
+				assert!(asked.elapsed() < Duration::from_secs(60), "{name}: no pause after the {pause}'s 429");
+				std::thread::sleep(Duration::from_millis(1));
+			}
+			limit.pass(Duration::from_secs(75));
+		}
 		assert_eq!(next_ticket(&on_screen), 7);
 		assert_eq!(a.fetch("rbxassetid://7").unwrap().source, Source::DiskCache, "{name}: not downloaded");
 		assert_eq!(window.report().failed, 0, "{name}");
