@@ -227,8 +227,14 @@ fn blur_reach(pixel: vec2<i32>, step: vec2<i32>, last: vec2<i32>) -> vec2<i32> {
 	return reach;
 }
 
-// The half-resolution results blurred over the 5 x 5 round each, weighted 1 2 2 2 1 each way: along the rows, then the rows'
-// means along the columns, each way as far as the pixels are joined
+// What the pixel `at` along weighs in the blur, of 8: 1 2 2 2 1. The last one it reaches (`blur_reach`) also stands for those past an edge
+fn blur_weight(at: i32, reach: vec2<i32>) -> f32 {
+	let past = (2 - reach) * (3 - reach) / 2;
+	return f32(select(2, 1, abs(at) == 2) + select(0, past.x, at == -reach.x) + select(0, past.y, at == reach.y));
+}
+
+// The half-resolution results blurred over the 5 x 5 round each: along the rows, then the rows' means along the columns, each way
+// as far as the pixels are joined
 @fragment
 fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -238,23 +244,17 @@ fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	let rows = blur_reach(pixel, vec2<i32>(0, 1), last);
 	var sum = 0.0;
-	var weights = 0.0;
 	for (var dy = -rows.x; dy <= rows.y; dy++) {
 		let row = clamp(pixel + vec2<i32>(0, dy), vec2<i32>(0), last);
 		let columns = blur_reach(row, vec2<i32>(1, 0), last);
 		var part = 0.0;
-		var parts = 0.0;
 		for (var dx = -columns.x; dx <= columns.y; dx++) {
 			let q = clamp(row + vec2<i32>(dx, 0), vec2<i32>(0), last);
-			let w = select(2.0, 1.0, abs(dx) == 2);
-			part += w * textureLoad(occlusion, q, 0).x;
-			parts += w;
+			part += blur_weight(dx, columns) * textureLoad(occlusion, q, 0).x;
 		}
-		let w = select(2.0, 1.0, abs(dy) == 2);
-		sum += w * cut_average(part / parts);
-		weights += w;
+		sum += blur_weight(dy, rows) * cut_average(part / 8.0);
 	}
-	return vec4<f32>(cut_average(sum / weights), 0.0, 0.0, 1.0);
+	return vec4<f32>(cut_average(sum / 8.0), 0.0, 0.0, 1.0);
 }
 
 // A pixel's occlusion: of the four half-resolution results round it, bilinearly, each over the difference between its
