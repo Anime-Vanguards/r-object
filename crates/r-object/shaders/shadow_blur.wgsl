@@ -23,18 +23,23 @@ struct SunBlur {
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
-// The steps of the client's 16-bit shadow map in each unit of `warped_moments`' depth: 65,535 from -1 to 1
+// The steps of the client's 16-bit shadow map in each unit of `warped_moments`' depth, 65,535 from -1 to 1, and those of the 20 bits its card cuts a depth to before that
 const SUN_DEPTH_STEPS: f32 = 32767.5;
+const SUN_DEPTH_FINE_STEPS: f32 = 524288.0;
 
 // The warped moments of a depth (1 at the depth pass's eye, 0 at its far side and where nothing is drawn): 1 at the far side of the cascade's sphere,
 // -1 at its near side and 64 studs (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
 // (Studio's "pancaking").
-// The client's map keeps that depth in 16 bits, -1 to 1 in 65,535 equal steps, each depth at its nearest: 0.0016 studs a step in a first map of 104.
-// It is read here, before the warp and the blur; the depth pass itself keeps more (studio-automation 3d-light/lane-grain-a, -c: with the steps 87 and 89 %
-// of a close-up's pixels have the recorded light, 76 and 81 % without; steps over half or twice that range, a half later or rounded down all do worse).
+// The client's map keeps that depth in 16 bits, -1 to 1 in 65,535 equal steps: 0.0016 studs a step in a first map of 104. It is read here, before the warp
+// and the blur; the depth pass itself keeps more (studio-automation 3d-light/lane-grain-a, -c: without the steps far fewer of a close-up's pixels have the
+// recorded light; steps over half or twice that range, a half later or rounded down all do worse).
+// A graphics card first cuts the depth to 20 bits (1/16 of a step) and then takes the step nearest to that, so a depth goes up from 0.50 to 0.56 of a step,
+// by how deep it lies, not from a half (measured on triangles drawn into a 16-bit depth map: 99.98 % of their texels; to the nearest step alone 96.5 %).
+// The recorded soft edges have it (lane-grain-b, notes/render.md). In whole numbers, `fine` / 16 steps less `fine` / 2^20: 32-bit floats would blur the cut.
 fn warped_moments(depth: f32) -> vec4<f32> {
 	let exact = max(1.0 - depth * blur.depth.x, -1.0);
-	let z = floor((exact + 1.0) * SUN_DEPTH_STEPS + 0.5) / SUN_DEPTH_STEPS - 1.0;
+	let fine = u32((exact + 1.0) * SUN_DEPTH_FINE_STEPS);
+	let z = (f32(fine >> 4u) + floor(f32(fine & 15u) / 16.0 + 0.5 - f32(fine) / 1048576.0)) / SUN_DEPTH_STEPS - 1.0;
 	let positive = exp(blur.params.z * z);
 	let negative = -exp(-blur.params.z * z);
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);

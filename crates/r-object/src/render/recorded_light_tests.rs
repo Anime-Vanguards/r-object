@@ -1143,11 +1143,11 @@ fn levels_off(parts: &[(Vec3, Vec3)], softness: f32, camera: CameraSpec, pixels:
 	(off, sorted)
 }
 
-/// [`levels_off`] of the hard shadow edges of four thin blocks, seen from `height` studs above the floor.
-fn close_up_levels_off(height: f32, fov: f32, pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
+/// [`levels_off`] of the shadow edges of four thin blocks, seen from `height` studs above the floor.
+fn close_up_levels_off(softness: f32, height: f32, fov: f32, pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
 	const BLOCKS: [(f32, f32, f32); 4] = [(0.5, 0.35, 0.5), (0.3, 1.0, 0.4), (0.0, 1.62, 0.5), (-0.4, 2.2, 0.35)];
 	let parts = BLOCKS.map(|(x, z, side)| (Vec3::new(x, 1.0, z), Vec3::new(side, 2.0, side)));
-	levels_off(&parts, 0.0, CameraSpec::LookAt { eye: [1.46, height, 1.0], target: [1.45, 0.0, 1.0], fov }, pixels)
+	levels_off(&parts, softness, CameraSpec::LookAt { eye: [1.46, height, 1.0], target: [1.45, 0.0, 1.0], fov }, pixels)
 }
 
 /// The client's sun shadow map keeps its depth in 16 bits (shadow_blur.wgsl `warped_moments`). On a hard edge seen from close above, where one texel of the map is
@@ -1164,8 +1164,24 @@ fn a_hard_shadow_edge_has_the_steps_of_the_clients_16_bit_depth() {
 		(2343, 663, 53.0), (2247, 678, 95.0), (2172, 708, 47.0), (2181, 777, 40.0), (2277, 777, 97.0), (2229, 816, 61.0), (2283, 885, 83.0), (2280, 993, 64.0),
 		(2343, 1020, 95.0), (2274, 1080, 41.0), (2304, 1155, 49.0), (2358, 1224, 72.0), (2403, 1341, 76.0), (2412, 1461, 57.0), (2406, 1533, 41.0), (2595, 1593, 64.0),
 	];
-	let (off, sorted) = close_up_levels_off(1.2, 50.0, &PIXELS);
+	let (off, sorted) = close_up_levels_off(0.0, 1.2, 50.0, &PIXELS);
 	assert!(sorted[23] <= 1.0 && sorted[31] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// The client's card cuts a depth to 20 bits before it takes the nearest of the map's 65,535 steps, so a depth a little past the middle between two still goes down
+/// (shadow_blur.wgsl `warped_moments`). (x, y, level) are 30 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b, a soft edge from close above, drawn
+/// at random from those the cut moves by 3 to 20 levels, 40 or brighter and none within 60 pixels of another. In a calculation of the map with it half are within 0.3
+/// levels and all within 1.5; with each depth at its nearest step none are, and half are 4.5 off or more.
+#[test]
+fn a_soft_shadow_edge_has_the_steps_of_a_depth_cut_to_20_bits_first() {
+	const PIXELS: [(usize, usize, f32); 30] = [
+		(132, 0, 45.0), (9, 12, 72.0), (2727, 21, 48.0), (2877, 27, 91.0), (78, 33, 60.0), (2817, 48, 80.0), (2766, 90, 62.0), (51, 102, 67.0),
+		(135, 117, 49.0), (2832, 117, 78.0), (42, 165, 73.0), (2760, 165, 46.0), (102, 174, 59.0), (171, 183, 43.0), (2838, 189, 65.0), (123, 243, 57.0),
+		(2802, 246, 50.0), (171, 282, 50.0), (2859, 294, 60.0), (2790, 306, 54.0), (135, 333, 58.0), (222, 357, 42.0), (2877, 366, 58.0), (135, 399, 63.0),
+		(2871, 426, 52.0), (204, 432, 51.0), (237, 486, 44.0), (177, 510, 57.0), (255, 564, 42.0), (282, 624, 41.0),
+	];
+	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &PIXELS);
+	assert!(sorted[14] <= 1.0 && sorted[19] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
 /// The client reads the rows of its sun shadow map on a grid of 15/4096 of a row (shadow.wgsl `sun_row`), a little finer than the 256 steps its filter takes between two
@@ -1186,7 +1202,7 @@ fn a_hard_shadow_edge_is_read_on_the_clients_grid_of_rows() {
 		(222, 1224, 82.0), (189, 1335, 111.0), (297, 1440, 71.0), (165, 1515, 127.0), (225, 1527, 115.0), (288, 1545, 90.0), (366, 1602, 56.0), (135, 1614, 131.0),
 	];
 	for (height, fov, pixels) in [(1.6, 40.0, &NARROW), (0.8, 70.0, &WIDE)] {
-		let (off, sorted) = close_up_levels_off(height, fov, pixels);
+		let (off, sorted) = close_up_levels_off(0.0, height, fov, pixels);
 		assert!(sorted[11] <= 1.0 && sorted[15] <= 1.5, "levels off the recorded ones from {height} studs, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 	}
 }
