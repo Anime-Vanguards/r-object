@@ -33,7 +33,7 @@ pub(super) struct Kit {
 }
 
 /// How the card draws its texture.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Kind {
 	MeshPart,
 	SpecialMesh,
@@ -100,9 +100,9 @@ impl Kit {
 		}
 	}
 
-	/// `card`'s red MeshPart quad held as `holder` says (a character: a Model with a Humanoid of the rig type).
-	fn held_card(&self, model: &mut ModelBuilder, holder: Holder, texture: Option<&str>, transparency: f32, cframe: Affine3A) {
-		self.card(model, Kind::MeshPart, texture, transparency, cframe, false);
+	/// `card`'s red quad held as `holder` says (a character: a Model with a Humanoid of the rig type).
+	fn held_card(&self, model: &mut ModelBuilder, kind: Kind, holder: Holder, texture: Option<&str>, transparency: f32, cframe: Affine3A) {
+		self.card(model, kind, texture, transparency, cframe, false);
 		if holder == Holder::Alone {
 			return;
 		}
@@ -267,7 +267,7 @@ fn held_shadow_scene(kit: &Kit, card: Option<(Kind, Option<&str>, f32, bool)>, h
 		if holder == Holder::Alone {
 			kit.card(&mut model, kind, texture, transparency, cframe, editable);
 		} else {
-			kit.held_card(&mut model, holder, texture, transparency, cframe);
+			kit.held_card(&mut model, kind, holder, texture, transparency, cframe);
 		}
 	}
 	if lamp {
@@ -426,7 +426,7 @@ fn a_characters_parts_take_their_texture_alpha_past_0_and_show_the_stored_colour
 	let draw = |card: Option<(Holder, Option<&str>, f32)>| -> [f32; 3] {
 		let mut model = ModelBuilder::new("Model");
 		if let Some((holder, texture, transparency)) = card {
-			kit.held_card(&mut model, holder, texture, transparency, Affine3A::IDENTITY);
+			kit.held_card(&mut model, Kind::MeshPart, holder, texture, transparency, Affine3A::IDENTITY);
 		}
 		Kit::wall(&mut model);
 		middle_of(&kit, model)
@@ -455,39 +455,68 @@ fn a_characters_parts_take_their_texture_alpha_past_0_and_show_the_stored_colour
 	assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// The Head of an R6 character shows its SpecialMesh's texture over its Color by the texture's alpha at Transparency 0, where the same
-/// SpecialMesh on a part alone shows the stored colour (the scene board's tricks/head-mesh-texture-gradient and
-/// -gradient-no-humanoid, two Studio Edit takes).
+/// The Head of an R6 or R15 character shows its SpecialMesh's texture over its Color by the texture's alpha at Transparency 0, where
+/// the same SpecialMesh on a part alone shows the stored colour (R6: the scene board's tricks/head-mesh-texture-gradient and
+/// -gradient-no-humanoid, two Studio Edit takes; R15: studio-public-api character-head-textures, two Edit sessions and a play test's client in
+/// 0.751.0.7511605, where r-object 0.34.0 drew the stored colour, up to 154 levels off).
 #[test]
-fn an_r6_heads_special_mesh_shows_its_texture_over_the_heads_colour() {
-	let kit = Kit::new("r6-special-head");
-	let draw = |in_character: bool, texture: Option<&str>| -> [f32; 3] {
+fn a_characters_heads_special_mesh_shows_its_texture_over_the_heads_colour() {
+	let kit = Kit::new("special-head");
+	let draw_as = |rig: Option<u32>, texture: Option<&str>, tint: Vec3, transparency: f32| -> [f32; 3] {
 		let mut model = ModelBuilder::new("Model");
-		kit.card(&mut model, Kind::SpecialMesh, texture, 0.0, Affine3A::IDENTITY, false);
-		if in_character {
-			let card = *model.dom.get_by_ref(model.model).unwrap().children().last().unwrap();
+		kit.card(&mut model, Kind::SpecialMesh, texture, transparency, Affine3A::IDENTITY, false);
+		let card = *model.dom.get_by_ref(model.model).unwrap().children().last().unwrap();
+		let mesh = model.dom.get_by_ref(card).unwrap().children()[0];
+		model.set(mesh, "VertexColor", Vector3::new(tint.x, tint.y, tint.z));
+		if let Some(rig) = rig {
 			let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Avatar"));
-			model.child(character, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(0)));
+			model.child(character, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
 			model.dom.transfer_within(card, character);
 			model.dom.get_by_ref_mut(card).unwrap().name = "Head".into();
 		}
 		middle_of(&kit, model)
 	};
 	let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+	let draw = |rig: Option<u32>, texture: Option<&str>| draw_as(rig, texture, Vec3::ONE, 0.0);
 	let (zero, half, opaque) = (kit.map(0, 0), kit.map(128, 128), kit.map(255, 255));
-	let (red, tan) = (draw(true, None), draw(false, Some(&opaque)));
-	assert!(apart(red, tan) > 30.0, "red {red:?}, tan {tan:?}");
-	assert!(apart(draw(true, Some(&zero)), red) <= 2.0 && apart(draw(true, Some(&opaque)), tan) <= 2.0, "clear it shows the Color, opaque the texture");
-	let mixed = draw(true, Some(&half));
-	assert!(mixed[1] > red[1] + 10.0 && mixed[1] < tan[1] - 10.0, "half clear a mix: {mixed:?} between {red:?} and {tan:?}");
-	assert!(apart(draw(false, Some(&zero)), tan) <= 2.0, "alone the stored colour");
+	let tan = draw(None, Some(&opaque));
+	let tint = Vec3::new(0.5, 1.0, 0.8);
+	let tinted = draw_as(None, Some(&opaque), tint, 0.0);
+	for rig in [0, 1] {
+		let red = draw(Some(rig), None);
+		assert!(apart(red, tan) > 30.0, "RigType {rig}: red {red:?}, tan {tan:?}");
+		assert!(apart(draw(Some(rig), Some(&zero)), red) <= 2.0 && apart(draw(Some(rig), Some(&opaque)), tan) <= 2.0, "RigType {rig}: clear it shows the Color, opaque the texture");
+		let mixed = draw(Some(rig), Some(&half));
+		assert!(mixed[1] > red[1] + 10.0 && mixed[1] < tan[1] - 10.0, "RigType {rig}: half clear a mix: {mixed:?} between {red:?} and {tan:?}");
+		// VertexColor tints the Color as it does the texture, and past 1 brightens neither
+		assert_eq!(draw_as(Some(rig), None, tint, 0.0), red, "RigType {rig}: untextured VertexColor does nothing");
+		let clear = draw_as(Some(rig), Some(&zero), tint, 0.0);
+		assert!(clear[0] < red[0] * 0.6 && (clear[1] - red[1]).abs() <= 2.0, "RigType {rig}: the Color tinted: {clear:?} of {red:?}");
+		assert!(apart(draw_as(Some(rig), Some(&opaque), tint, 0.0), tinted) <= 2.0, "RigType {rig}: the texture tinted");
+		for transparency in [0.0, 0.00001] {
+			assert!(apart(draw_as(Some(rig), Some(&opaque), Vec3::splat(2.0), transparency), tan) <= 2.0, "RigType {rig}: a VertexColor of 2 is one of 1 at Transparency {transparency}");
+			// below 0 a channel wraps as a byte does: -0.5 is 128 of 255, -1 and -3 are 0, just under 0 is 255
+			for (odd, same) in [(Vec3::new(-0.5, 1.5, -0.002), Vec3::new(128.0 / 255.0, 1.0, 1.0)), (Vec3::new(-1.0, -3.0, -0.25), Vec3::new(0.0, 0.0, 192.0 / 255.0))] {
+				let (odd, same) = (draw_as(Some(rig), Some(&opaque), odd, transparency), draw_as(Some(rig), Some(&opaque), same, transparency));
+				assert!(apart(odd, same) <= 0.5, "RigType {rig} at Transparency {transparency}: {odd:?}, {same:?}");
+			}
+		}
+		// past Transparency 0 the texture alone shows, by its alpha
+		let faint = |texture: &str| draw_as(Some(rig), Some(texture), tint, 0.00001);
+		assert!(apart(faint(&zero), [0.0; 3]) <= 1.0, "RigType {rig}: clear it shows what is behind it at Transparency 0.00001");
+		assert!(apart(faint(&opaque), tinted) <= 2.0, "RigType {rig}: opaque the tinted texture at Transparency 0.00001");
+	}
+	assert!(apart(draw(None, Some(&zero)), tan) <= 2.0, "alone the stored colour");
+	for vertex_color in [2.0, -2.0] {
+		assert!(apart(draw_as(None, Some(&opaque), Vec3::splat(vertex_color), 0.0), tan) > 30.0, "alone a VertexColor of {vertex_color} brightens");
+	}
 }
 
 /// A part of a Humanoid's model at Transparency 0.00001 is cut out of its shadow where its texture is clear, and an R15
 /// Head at 0 as well, where an Accessory's Handle at 0 and a part alone at 0.00001 cast the whole shadow (views sun-r15-*,
 /// sun-handle-*, sun-mp-zero-t0.00001: under an image at alpha 0, of the opaque card's shadow the R15 Head leaves all of it
 /// lit at 0 and at 0.00001, the Handle all of it dark at 0 and lit at 0.00001, the MeshPart alone all of it dark at
-/// 0.00001).
+/// 0.00001). An R15 Head drawn by a SpecialMesh casts the whole one at 0 (studio-public-api character-head-textures).
 #[test]
 fn a_characters_parts_cut_their_shadow_by_their_texture_past_0() {
 	let kit = Kit::new("character-shadows");
@@ -499,11 +528,21 @@ fn a_characters_parts_cut_their_shadow_by_their_texture_past_0() {
 	let none = draw(None, Holder::Alone);
 	let opaque = draw(Some((Kind::MeshPart, None, 0.0, false)), Holder::Alone);
 	let mut wrong = Vec::new();
-	// (holder, Transparency, whether the client casts the whole shadow there)
-	for (holder, transparency, whole) in [(Holder::R15Head, 0.0f32, false), (Holder::R15Head, 0.00001, false), (Holder::Handle, 0.0, true), (Holder::Handle, 0.00001, false), (Holder::Alone, 0.00001, true)] {
-		let (dark, lit) = split(&none, &opaque, &draw(Some((Kind::MeshPart, Some(&zero), transparency, false)), holder));
+	// (kind, holder, Transparency, whether the client casts the whole shadow there)
+	for (kind, holder, transparency, whole) in [
+		(Kind::MeshPart, Holder::R15Head, 0.0f32, false),
+		(Kind::MeshPart, Holder::R15Head, 0.00001, false),
+		(Kind::MeshPart, Holder::Handle, 0.0, true),
+		(Kind::MeshPart, Holder::Handle, 0.00001, false),
+		(Kind::MeshPart, Holder::Alone, 0.00001, true),
+		(Kind::SpecialMesh, Holder::R15Head, 0.0, true),
+		(Kind::SpecialMesh, Holder::R15Head, 0.00001, false),
+		(Kind::SpecialMesh, Holder::R6Head, 0.0, true),
+		(Kind::SpecialMesh, Holder::R6Head, 0.00001, false),
+	] {
+		let (dark, lit) = split(&none, &opaque, &draw(Some((kind, Some(&zero), transparency, false)), holder));
 		if (whole && dark <= 0.95) || (!whole && lit <= 0.95) {
-			wrong.push(format!("{holder:?} at alpha 0, Transparency {transparency}: {dark} of the card's shadow dark, {lit} lit; the client all of it {}", if whole { "dark" } else { "lit" }));
+			wrong.push(format!("{kind:?} {holder:?} at alpha 0, Transparency {transparency}: {dark} of the card's shadow dark, {lit} lit; the client all of it {}", if whole { "dark" } else { "lit" }));
 		}
 	}
 	assert!(wrong.is_empty(), "{wrong:?}");
