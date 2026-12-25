@@ -29,7 +29,7 @@ static TERRAIN_MATERIALS: Shot = Shot::installed("audit-terrain-materials", [0.0
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [922, 552]: [145.9, 167.4, 167.8], Studio [114.75, 135.0, 96.5625]; [896, 528]: [145.3, 166.8, 167.2], Studio [161.75, 183.375, 178.0625]; [955, 534]: [143.6, 166.2, 166.7], Studio [98.5, 123.5625, 84.0625]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [922, 552]: [125.5, 146.0, 142.0], Studio [114.75, 135.0, 96.5625]; [896, 528]: [123.9, 144.3, 140.6], Studio [161.75, 183.375, 178.0625]; [955, 534]: [124.2, 144.9, 140.8], Studio [98.5, 123.5625, 84.0625]; and more"]
 fn recorded_terrain_material_asphalt() {
 	TERRAIN_MATERIALS.shows(&[
 		([922, 552], [114.75, 135.0, 96.5625]),
@@ -44,7 +44,7 @@ fn recorded_terrain_material_asphalt() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1098, 556]: [40.8, 51.6, 64.2], Studio [78.875, 95.375, 60.625]; [1053, 528]: [29.5, 39.6, 50.9], Studio [104.625, 129.5, 78.375]; [1161, 540]: [56.2, 67.4, 79.0], Studio [92.75, 118.5625, 77.125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1098, 556]: [51.8, 61.8, 65.4], Studio [78.875, 95.375, 60.625]; [1053, 528]: [50.1, 60.8, 64.2], Studio [104.625, 129.5, 78.375]; [1161, 540]: [55.2, 66.6, 69.9], Studio [92.75, 118.5625, 77.125]; and more"]
 fn recorded_terrain_material_basalt() {
 	TERRAIN_MATERIALS.shows(&[
 		([1098, 556], [78.875, 95.375, 60.625]),
@@ -59,7 +59,7 @@ fn recorded_terrain_material_basalt() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1332, 554]: [163.9, 133.6, 122.0], Studio [154.375, 127.6875, 109.9375]; [1269, 538]: [164.8, 136.4, 125.9], Studio [141.375, 114.375, 101.4375]; [1380, 538]: [152.7, 114.4, 101.2], Studio [144.625, 121.1875, 108.1875]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1332, 554]: [138.8, 113.6, 102.7], Studio [154.375, 127.6875, 109.9375]; [1269, 538]: [143.2, 121.2, 111.4], Studio [141.375, 114.375, 101.4375]; [1380, 538]: [139.6, 109.8, 98.9], Studio [144.625, 121.1875, 108.1875]; and more"]
 fn recorded_terrain_material_brick() {
 	TERRAIN_MATERIALS.shows(&[
 		([1332, 554], [154.375, 127.6875, 109.9375]),
@@ -75,7 +75,7 @@ fn recorded_terrain_material_brick() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1554, 556]: [127.9, 136.6, 119.8], Studio [115.0625, 142.5625, 142.3125]; [1494, 534]: [139.1, 147.2, 123.7], Studio [138.6875, 112.5, 97.3125]; [1609, 528]: [131.0, 140.7, 126.4], Studio [134.1875, 147.8125, 151.0625]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1554, 556]: [116.1, 122.7, 97.7], Studio [115.0625, 142.5625, 142.3125]; [1494, 534]: [109.9, 116.3, 90.1], Studio [138.6875, 112.5, 97.3125]; [1609, 528]: [137.5, 142.4, 109.6], Studio [134.1875, 147.8125, 151.0625]; and more"]
 fn recorded_terrain_material_cobblestone() {
 	TERRAIN_MATERIALS.shows(&[
 		([1554, 556], [115.0625, 142.5625, 142.3125]),
@@ -90,7 +90,7 @@ fn recorded_terrain_material_cobblestone() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1786, 550]: [125.1, 113.4, 79.6], Studio [120.8125, 137.3125, 128.5]; [1723, 536]: [129.1, 116.3, 81.5], Studio [129.3125, 141.9375, 144.875]; [1835, 530]: [135.3, 122.2, 85.7], Studio [126.0, 141.5625, 144.375]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1786, 550]: [136.7, 149.2, 151.9], Studio [120.8125, 137.3125, 128.5]; [1723, 536]: [142.2, 154.9, 158.0], Studio [129.3125, 141.9375, 144.875]; [1835, 530]: [136.9, 149.6, 152.6], Studio [126.0, 141.5625, 144.375]; and more"]
 fn recorded_terrain_material_concrete() {
 	TERRAIN_MATERIALS.shows(&[
 		([1786, 550], [120.8125, 137.3125, 128.5]),
@@ -106,7 +106,7 @@ fn recorded_terrain_material_concrete() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1960, 544]: [58.2, 63.2, 67.1], Studio [124.6875, 142.8125, 144.125]; [1915, 538]: [33.9, 45.9, 56.2], Studio [126.75, 141.75, 145.9375]; [1984, 528]: [45.5, 54.5, 69.8], Studio [37.1875, 41.0625, 47.5625]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1960, 544]: [67.9, 50.8, 55.4], Studio [124.6875, 142.8125, 144.125]; [1915, 538]: [38.3, 32.6, 40.5], Studio [126.75, 141.75, 145.9375]; [1984, 528]: [81.5, 52.1, 53.9], Studio [37.1875, 41.0625, 47.5625]; and more"]
 fn recorded_terrain_material_crackedlava() {
 	TERRAIN_MATERIALS.shows(&[
 		([1960, 544], [124.6875, 142.8125, 144.125]),
@@ -121,7 +121,7 @@ fn recorded_terrain_material_crackedlava() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [872, 658]: [101.4, 191.2, 228.8], Studio [143.3125, 169.875, 150.8125]; [863, 612]: [110.8, 194.1, 229.8], Studio [193.75, 211.1875, 221.125]; [925, 618]: [117.1, 199.5, 232.9], Studio [89.5, 116.3125, 66.3125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [872, 658]: [175.4, 206.3, 229.5], Studio [143.3125, 169.875, 150.8125]; [863, 612]: [199.2, 220.2, 237.6], Studio [193.75, 211.1875, 221.125]; [925, 618]: [173.7, 206.9, 230.1], Studio [89.5, 116.3125, 66.3125]; and more"]
 fn recorded_terrain_material_glacier() {
 	TERRAIN_MATERIALS.shows(&[
 		([872, 658], [143.3125, 169.875, 150.8125]),
@@ -136,7 +136,7 @@ fn recorded_terrain_material_glacier() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1063, 658]: [106.9, 141.7, 89.0], Studio [87.375, 101.375, 65.625]; [1015, 624]: [91.4, 122.1, 79.1], Studio [94.875, 113.6875, 71.5]; [1133, 622]: [112.8, 133.8, 97.9], Studio [78.5625, 95.5625, 61.0]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1063, 658]: [78.8, 97.9, 60.8], Studio [87.375, 101.375, 65.625]; [1015, 624]: [85.4, 105.2, 62.9], Studio [94.875, 113.6875, 71.5]; [1133, 622]: [89.7, 111.9, 66.7], Studio [78.5625, 95.5625, 61.0]; and more"]
 fn recorded_terrain_material_grass() {
 	TERRAIN_MATERIALS.shows(&[
 		([1063, 658], [87.375, 101.375, 65.625]),
@@ -151,7 +151,7 @@ fn recorded_terrain_material_grass() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1316, 658]: [83.9, 90.1, 71.6], Studio [81.8125, 103.5, 120.0]; [1263, 614]: [76.9, 84.6, 71.1], Studio [84.5625, 93.75, 70.0]; [1386, 612]: [74.6, 80.6, 65.6], Studio [97.8125, 105.875, 81.25]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1316, 658]: [92.8, 99.0, 72.9], Studio [81.8125, 103.5, 120.0]; [1263, 614]: [82.1, 87.6, 65.7], Studio [84.5625, 93.75, 70.0]; [1386, 612]: [88.4, 96.4, 73.8], Studio [97.8125, 105.875, 81.25]; and more"]
 fn recorded_terrain_material_ground() {
 	TERRAIN_MATERIALS.shows(&[
 		([1316, 658], [81.8125, 103.5, 120.0]),
@@ -166,7 +166,7 @@ fn recorded_terrain_material_ground() {
 /// right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and
 /// 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1562, 652]: [151.1, 213.8, 232.6], Studio [148.25, 216.5625, 235.5]; [1504, 618]: [156.5, 215.6, 234.0], Studio [91.1875, 106.6875, 95.625]; [1621, 614]: [141.3, 209.0, 230.7], Studio [148.9375, 213.3125, 234.125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1562, 652]: [143.5, 212.5, 232.6], Studio [148.25, 216.5625, 235.5]; [1504, 618]: [148.6, 215.6, 233.8], Studio [91.1875, 106.6875, 95.625]; [1621, 614]: [150.7, 217.1, 234.8], Studio [148.9375, 213.3125, 234.125]; and more"]
 fn recorded_terrain_material_ice() {
 	TERRAIN_MATERIALS.shows(&[
 		([1562, 652], [148.25, 216.5625, 235.5]),
@@ -182,7 +182,7 @@ fn recorded_terrain_material_ice() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1809, 654]: [91.2, 121.1, 76.9], Studio [161.625, 160.6875, 132.625]; [1747, 624]: [100.2, 125.3, 91.9], Studio [93.3125, 118.4375, 66.875]; [1865, 614]: [98.2, 129.3, 86.9], Studio [92.3125, 101.375, 62.875]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1809, 654]: [99.9, 114.2, 67.8], Studio [161.625, 160.6875, 132.625]; [1747, 624]: [95.8, 118.3, 69.8], Studio [93.3125, 118.4375, 66.875]; [1865, 614]: [98.4, 122.3, 77.5], Studio [92.3125, 101.375, 62.875]; and more"]
 fn recorded_terrain_material_leafygrass() {
 	TERRAIN_MATERIALS.shows(&[
 		([1809, 654], [161.625, 160.6875, 132.625]),
@@ -198,7 +198,7 @@ fn recorded_terrain_material_leafygrass() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [2004, 650]: [210.8, 202.6, 192.8], Studio [115.0625, 123.5, 75.25]; [1959, 622]: [208.4, 199.1, 188.1], Studio [120.625, 102.1875, 61.0625]; [2017, 616]: [212.4, 204.3, 196.1], Studio [157.5, 155.4375, 122.375]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [2004, 650]: [214.2, 210.2, 189.6], Studio [115.0625, 123.5, 75.25]; [1959, 622]: [214.3, 210.4, 189.2], Studio [120.625, 102.1875, 61.0625]; [2017, 616]: [216.1, 212.2, 192.2], Studio [157.5, 155.4375, 122.375]; and more"]
 fn recorded_terrain_material_limestone() {
 	TERRAIN_MATERIALS.shows(&[
 		([2004, 650], [115.0625, 123.5, 75.25]),
@@ -213,7 +213,7 @@ fn recorded_terrain_material_limestone() {
 /// right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and
 /// 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [813, 817]: [47.6, 54.6, 58.2], Studio [108.375, 134.9375, 136.875]; [794, 774]: [74.8, 77.2, 79.0], Studio [86.9375, 91.625, 86.125]; [869, 766]: [58.6, 62.4, 64.7], Studio [92.625, 100.3125, 95.8125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [813, 817]: [103.9, 106.6, 100.4], Studio [108.375, 134.9375, 136.875]; [794, 774]: [84.1, 88.1, 81.9], Studio [86.9375, 91.625, 86.125]; [869, 766]: [106.5, 109.5, 103.4], Studio [92.625, 100.3125, 95.8125]; and more"]
 fn recorded_terrain_material_mud() {
 	TERRAIN_MATERIALS.shows(&[
 		([813, 817], [108.375, 134.9375, 136.875]),
@@ -228,7 +228,7 @@ fn recorded_terrain_material_mud() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1030, 817]: [166.0, 179.2, 183.6], Studio [105.8125, 134.3125, 147.5]; [969, 774]: [163.9, 178.1, 182.8], Studio [110.1875, 130.9375, 124.375]; [1109, 774]: [166.1, 178.2, 181.6], Studio [89.6875, 113.9375, 126.375]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1030, 817]: [113.4, 134.1, 127.1], Studio [105.8125, 134.3125, 147.5]; [969, 774]: [99.5, 117.8, 113.9], Studio [110.1875, 130.9375, 124.375]; [1109, 774]: [123.0, 142.9, 137.8], Studio [89.6875, 113.9375, 126.375]; and more"]
 fn recorded_terrain_material_pavement() {
 	TERRAIN_MATERIALS.shows(&[
 		([1030, 817], [105.8125, 134.3125, 147.5]),
@@ -243,7 +243,7 @@ fn recorded_terrain_material_pavement() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1307, 817]: [110.8, 132.9, 147.4], Studio [49.375, 73.1875, 98.125]; [1240, 772]: [117.4, 138.8, 152.6], Studio [53.8125, 81.0625, 103.3125]; [1367, 772]: [104.1, 123.9, 137.5], Studio [73.625, 96.75, 113.4375]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1307, 817]: [69.2, 91.8, 109.8], Studio [49.375, 73.1875, 98.125]; [1240, 772]: [87.1, 111.2, 129.1], Studio [53.8125, 81.0625, 103.3125]; [1367, 772]: [57.2, 75.4, 89.3], Studio [73.625, 96.75, 113.4375]; and more"]
 fn recorded_terrain_material_rock() {
 	TERRAIN_MATERIALS.shows(&[
 		([1307, 817], [49.375, 73.1875, 98.125]),
@@ -258,7 +258,7 @@ fn recorded_terrain_material_rock() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1575, 801]: [209.7, 214.2, 218.7], Studio [197.75, 209.9375, 218.6875]; [1513, 760]: [204.6, 210.4, 215.4], Studio [58.8125, 83.5625, 103.9375]; [1647, 762]: [206.7, 212.1, 216.9], Studio [182.6875, 185.5625, 174.0]; and more"]
+#[ignore = "known failing: 4 of 5 differ: [1513, 760]: [203.5, 214.3, 221.9], Studio [58.8125, 83.5625, 103.9375]; [1647, 762]: [200.5, 211.9, 220.0], Studio [182.6875, 185.5625, 174.0]; [1504, 827]: [200.1, 212.1, 220.4], Studio [45.4375, 62.9375, 82.1875]; and more"]
 fn recorded_terrain_material_salt() {
 	TERRAIN_MATERIALS.shows(&[
 		([1575, 801], [197.75, 209.9375, 218.6875]),
@@ -273,7 +273,7 @@ fn recorded_terrain_material_salt() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1846, 797]: [149.9, 149.6, 130.9], Studio [152.25, 152.9375, 125.1875]; [1769, 754]: [157.2, 155.7, 136.3], Studio [157.1875, 154.3125, 123.0]; [1911, 756]: [157.5, 157.7, 138.2], Studio [166.0625, 165.6875, 139.125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [1846, 797]: [163.9, 162.3, 133.6], Studio [152.25, 152.9375, 125.1875]; [1769, 754]: [168.9, 167.6, 140.4], Studio [157.1875, 154.3125, 123.0]; [1911, 756]: [166.6, 164.4, 136.3], Studio [166.0625, 165.6875, 139.125]; and more"]
 fn recorded_terrain_material_sand() {
 	TERRAIN_MATERIALS.shows(&[
 		([1846, 797], [152.25, 152.9375, 125.1875]),
@@ -289,7 +289,7 @@ fn recorded_terrain_material_sand() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [2064, 799]: [164.7, 128.7, 116.8], Studio [145.125, 143.6875, 113.625]; [2007, 766]: [154.6, 117.2, 105.6], Studio [151.875, 150.0, 119.625]; [2091, 760]: [160.7, 123.6, 113.8], Studio [130.8125, 116.4375, 95.5]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [2064, 799]: [141.6, 108.0, 92.6], Studio [145.125, 143.6875, 113.625]; [2007, 766]: [141.4, 104.9, 90.0], Studio [151.875, 150.0, 119.625]; [2091, 760]: [148.0, 112.5, 96.1], Studio [130.8125, 116.4375, 95.5]; and more"]
 fn recorded_terrain_material_sandstone() {
 	TERRAIN_MATERIALS.shows(&[
 		([2064, 799], [145.125, 143.6875, 113.625]),
@@ -304,7 +304,7 @@ fn recorded_terrain_material_sandstone() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [740, 968]: [87.9, 162.6, 155.9], Studio [109.6875, 132.6875, 132.0625]; [708, 930]: [83.0, 158.2, 150.9], Studio [107.25, 130.25, 128.8125]; [789, 942]: [90.4, 163.1, 156.9], Studio [102.0, 126.9375, 128.125]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [740, 968]: [113.3, 135.9, 136.1], Studio [109.6875, 132.6875, 132.0625]; [708, 930]: [105.4, 128.1, 129.1], Studio [107.25, 130.25, 128.8125]; [789, 942]: [113.8, 135.8, 136.6], Studio [102.0, 126.9375, 128.125]; and more"]
 fn recorded_terrain_material_slate() {
 	TERRAIN_MATERIALS.shows(&[
 		([740, 968], [109.6875, 132.6875, 132.0625]),
@@ -319,7 +319,7 @@ fn recorded_terrain_material_slate() {
 /// back right; front left; front right. Recording: automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6
 /// and 2026-12-24-181727-e7f8b0 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [976, 970]: [201.9, 214.4, 229.0], Studio [195.875, 211.75, 230.375]; [915, 934]: [204.4, 216.4, 231.0], Studio [199.1875, 212.3125, 229.5]; [1059, 930]: [197.9, 211.5, 227.9], Studio [154.125, 160.125, 164.5]; and more"]
+#[ignore = "known failing: 5 of 5 differ: [976, 970]: [198.5, 212.5, 230.2], Studio [195.875, 211.75, 230.375]; [915, 934]: [195.5, 210.6, 229.1], Studio [199.1875, 212.3125, 229.5]; [1059, 930]: [202.0, 214.8, 231.1], Studio [154.125, 160.125, 164.5]; and more"]
 fn recorded_terrain_material_snow() {
 	TERRAIN_MATERIALS.shows(&[
 		([976, 970], [195.875, 211.75, 230.375]),
@@ -335,7 +335,7 @@ fn recorded_terrain_material_snow() {
 /// automation/3d-draw/audit-terrain-materials/2026-12-24-091023-4714d6 and 2026-12-24-181727-e7f8b0 (studio-automation),
 /// the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ: [1285, 972]: [132.1, 118.4, 97.2], Studio [151.25, 140.25, 102.875]; [1208, 942]: [153.5, 134.1, 107.8], Studio [138.6875, 123.875, 89.125]; [1361, 934]: [117.1, 98.4, 73.6], Studio [146.5, 134.8125, 100.625]; and more"]
+#[ignore = "known failing: 4 of 5 differ: [1208, 942]: [172.8, 156.8, 114.2], Studio [138.6875, 123.875, 89.125]; [1361, 934]: [139.9, 120.9, 80.4], Studio [146.5, 134.8125, 100.625]; [1201, 995]: [169.3, 157.3, 119.0], Studio [169.625, 152.3125, 117.125]; and more"]
 fn recorded_terrain_material_woodplanks() {
 	TERRAIN_MATERIALS.shows(&[
 		([1285, 972], [151.25, 140.25, 102.875]),
@@ -355,7 +355,7 @@ static TERRAIN_TERRAIN_WATERCOLOR_RED: Shot = Shot::installed("audit-terrain-ter
 /// default sky from an install.
 /// Not measured (recordings-disagree): the two recordings differ by up to 6.6 of 255 at its points.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [852, 655]: [150.2, 205.0, 222.6], Studio [208.021, 144.725, 161.134]; [1484, 647]: [129.9, 200.0, 222.1], Studio [211.521, 132.411, 149.757]; [702, 904]: [136.2, 196.6, 220.9], Studio [215.512, 127.414, 143.284]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [852, 655]: [152.0, 205.7, 222.1], Studio [208.021, 144.725, 161.134]; [1484, 647]: [130.6, 200.2, 221.2], Studio [211.521, 132.411, 149.757]; [702, 904]: [138.9, 197.9, 220.8], Studio [215.512, 127.414, 143.284]; and more"]
 fn recorded_terrain_watercolor_red() {
 	TERRAIN_TERRAIN_WATERCOLOR_RED.shows_on_average(&[
 		([852, 655], [208.021, 144.725, 161.134]),
@@ -376,7 +376,7 @@ static TERRAIN_TERRAIN_WATERREFLECTANCE_0: Shot = Shot::installed("audit-terrain
 /// default sky from an install.
 /// Not measured (recordings-disagree): the two recordings differ by up to 4.0 of 255 at its points.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [854, 657]: [75.9, 137.4, 148.5], Studio [81.923, 130.096, 134.335]; [1486, 647]: [65.5, 132.6, 144.6], Studio [80.142, 128.807, 133.046]; [704, 900]: [79.0, 135.0, 145.3], Studio [87.902, 133.648, 137.51]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [854, 657]: [78.9, 139.4, 147.6], Studio [81.923, 130.096, 134.335]; [1486, 647]: [66.5, 133.2, 142.3], Studio [80.142, 128.807, 133.046]; [704, 900]: [84.6, 139.1, 146.4], Studio [87.902, 133.648, 137.51]; and more"]
 fn recorded_terrain_waterreflectance_0() {
 	TERRAIN_TERRAIN_WATERREFLECTANCE_0.shows_on_average(&[
 		([854, 657], [81.923, 130.096, 134.335]),
@@ -397,7 +397,7 @@ static TERRAIN_TERRAIN_WATERREFLECTANCE_1: Shot = Shot::installed("audit-terrain
 /// default sky from an install.
 /// Not measured (recordings-disagree): the two recordings differ by up to 3.0 of 255 at its points.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [852, 655]: [150.2, 205.0, 222.6], Studio [95.469, 162.251, 179.944]; [1484, 647]: [129.9, 200.0, 222.1], Studio [91.237, 154.257, 173.008]; [702, 904]: [136.2, 196.6, 220.9], Studio [91.835, 151.909, 170.214]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [852, 655]: [152.0, 205.7, 222.1], Studio [95.469, 162.251, 179.944]; [1484, 647]: [130.6, 200.2, 221.2], Studio [91.237, 154.257, 173.008]; [702, 904]: [138.9, 197.9, 220.8], Studio [91.835, 151.909, 170.214]; and more"]
 fn recorded_terrain_waterreflectance_1() {
 	TERRAIN_TERRAIN_WATERREFLECTANCE_1.shows_on_average(&[
 		([852, 655], [95.469, 162.251, 179.944]),
@@ -438,7 +438,7 @@ static TERRAIN_TERRAIN_WATERTRANSPARENCY_1: Shot = Shot::installed("audit-terrai
 /// default sky from an install.
 /// Not measured (recordings-disagree): the two recordings differ by up to 2.4 of 255 at its points.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [858, 653]: [161.1, 162.1, 145.9], Studio [152.52, 177.698, 179.803]; [1502, 661]: [155.8, 157.2, 140.2], Studio [150.54, 171.835, 173.077]; [700, 900]: [153.2, 153.9, 135.7], Studio [155.566, 173.034, 172.801]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [858, 653]: [167.9, 168.1, 143.4], Studio [152.52, 177.698, 179.803]; [1502, 661]: [165.7, 164.8, 139.2], Studio [150.54, 171.835, 173.077]; [700, 900]: [163.8, 163.2, 137.6], Studio [155.566, 173.034, 172.801]; and more"]
 fn recorded_terrain_watertransparency_1() {
 	TERRAIN_TERRAIN_WATERTRANSPARENCY_1.shows_on_average(&[
 		([858, 653], [152.52, 177.698, 179.803]),
@@ -458,7 +458,7 @@ static TERRAIN_TERRAIN_WATERWAVESIZE_0: Shot = Shot::installed("audit-terrain-te
 /// 2026-12-24-181034-133230 (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [856, 653]: [151.8, 205.4, 222.6], Studio [95.59, 160.962, 178.54]; [1486, 647]: [129.5, 200.2, 222.0], Studio [89.74, 153.634, 172.956]; [700, 904]: [135.6, 196.2, 220.6], Studio [89.447, 150.895, 169.056]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [856, 653]: [153.8, 206.3, 222.2], Studio [95.59, 160.962, 178.54]; [1486, 647]: [130.4, 200.5, 221.4], Studio [89.74, 153.634, 172.956]; [700, 904]: [138.3, 197.8, 220.8], Studio [89.447, 150.895, 169.056]; and more"]
 fn recorded_terrain_waterwavesize_0() {
 	TERRAIN_TERRAIN_WATERWAVESIZE_0.shows_on_average(&[
 		([856, 653], [95.59, 160.962, 178.54]),
@@ -479,7 +479,7 @@ static TERRAIN_TERRAIN_WATERWAVESIZE_1: Shot = Shot::installed("audit-terrain-te
 /// default sky from an install.
 /// Not measured (recordings-disagree): the two recordings differ by up to 9.1 of 255 at its points.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [850, 653]: [147.1, 204.7, 222.9], Studio [98.954, 162.785, 179.208]; [1502, 661]: [135.5, 199.4, 221.4], Studio [93.736, 156.107, 173.91]; [700, 898]: [136.5, 197.1, 220.8], Studio [95.556, 152.978, 171.202]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [850, 653]: [149.4, 205.8, 222.7], Studio [98.954, 162.785, 179.208]; [1502, 661]: [139.0, 200.8, 221.3], Studio [93.736, 156.107, 173.91]; [700, 898]: [137.9, 197.5, 220.2], Studio [95.556, 152.978, 171.202]; and more"]
 fn recorded_terrain_waterwavesize_1() {
 	TERRAIN_TERRAIN_WATERWAVESIZE_1.shows_on_average(&[
 		([850, 653], [98.954, 162.785, 179.208]),

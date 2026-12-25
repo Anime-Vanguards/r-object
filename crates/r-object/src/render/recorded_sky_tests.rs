@@ -206,7 +206,7 @@ fn recorded_atmosphere_density_0_3() {
 /// automation/3d-light/audit-atmosphere-atmosphere-density-0-6/2026-12-24-061947-ab0179 and 2026-12-24-070446-d4d0c3
 /// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 9 differ: [1557, 839]: [118.5, 187.0, 203.0], Studio [122.0, 187.9375, 203.0]"]
+#[ignore = "known failing: 1 of 9 differ: [1557, 839]: [118.6, 187.0, 203.0], Studio [122.0, 187.9375, 203.0]"]
 fn recorded_atmosphere_density_0_6() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_6.shows(&[
 		([976, 971], [127.75, 147.25, 158.5]),

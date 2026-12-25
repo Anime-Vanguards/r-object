@@ -69,7 +69,7 @@ fn smoke_at_defaults() {
 /// pictures) and automation/3d-draw/doc-smoke-size-5/2026-12-24-075437-8c3d9c (24 pictures). Needs Roblox's default sky from
 /// an install.
 #[test]
-#[ignore = "known failing: 3 of 3 differ: its largest z is 10.9 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.60, Roblox 182.44, stray 5.08, Roblox 1.82); its mean z is 6.9 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.60, Roblox 182.44, stray 5.08, Roblox 1.82); its mean z of what the numbers don't share is 7.0 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.60, Roblox 182.44, stray 5.08, Roblox 1.82)"]
+#[ignore = "known failing: 3 of 3 differ: its largest z is 10.9 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.59, Roblox 182.44, stray 5.08, Roblox 1.82); its mean z is 6.9 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.59, Roblox 182.44, stray 5.08, Roblox 1.82); its mean z of what the numbers don't share is 7.0 times what chance allows (stray squared 14.93, Roblox 1.62, row 8 165.59, Roblox 182.44, stray 5.08, Roblox 1.82)"]
 fn smoke_size_5() {
 	SMOKE_SIZE_5.shows_cell("Smoke.Size 5");
 }
@@ -90,7 +90,7 @@ fn sparkles_sparklecolor_red() {
 /// automation/3d-draw/doc-explosion-moved/2026-12-24-080534-b6d3e9 (10 pictures). Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 3 of 3 differ: its largest z is 1.9 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 9.00, Roblox -6.08); its mean z is 2.0 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 9.00, Roblox -6.08); its mean z of what the numbers don't share is 2.9 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 9.00, Roblox -6.08)"]
+#[ignore = "known failing: 3 of 3 differ: its largest z is 1.9 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 8.97, Roblox -6.08); its mean z is 2.0 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 8.97, Roblox -6.08); its mean z of what the numbers don't share is 2.9 times what chance allows (warmth 2 53.49, Roblox 27.06, bluest pixels 17.83, Roblox 2.61, blue over green 8.97, Roblox -6.08)"]
 fn explosion_position_moved() {
 	EXPLOSION_MOVED.shows_cell("Explosion.Position moved");
 }
