@@ -415,7 +415,6 @@ fn recorded_bloomeffect_threshold_0_5() {
 /// Decides "BloomEffect.Threshold 2". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
 /// brightness above which things glow.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-threshold-2/2026-12-17-232308-7d56c0 (repeat 1).
-#[ignore = "known failing: 1 of 9 points differ: [-8.87, 0, -0.5]: [109.0, 109.0, 107.2], Studio [108.5, 108.5, 105.0] (blue 2.2 off where 2 is allowed)"]
 #[test]
 fn recorded_bloomeffect_threshold_2() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
@@ -435,7 +434,6 @@ fn recorded_bloomeffect_threshold_2() {
 /// Decides "BloomEffect.Enabled false". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
 /// brightness above which things glow.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-enabled-false/2026-12-17-231810-0075e9 (repeat 1).
-#[ignore = "known failing: 1 of 9 points differ: [-8.87, 0, -0.5]: [109.0, 109.0, 107.2], Studio [108.5, 108.5, 105.0] (blue 2.2 off where 2 is allowed)"]
 #[test]
 fn recorded_bloomeffect_enabled_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];

@@ -21,15 +21,18 @@ use crate::scene::environment::PostEffect;
 
 /// What a white surface that shines at Brightness 1 shows, in tone-curve input units, and what the bloom counts in: a BloomEffect's
 /// Threshold is so many of these (13 Thresholds from 0 to 4), the built-in glow's is 2 and the scene target
-/// holds at most 4 ([`BLOOM_CAP`]). 1.935 fits as well, 1.930 and 1.945 worse.
-const LIGHT_UNIT: f32 = 1.9375;
+/// holds at most 4 ([`BLOOM_CAP`]). 1.935 fits as well, 1.930 and 1.945 worse. The glow's levels are stored in it too (shaders/bloom.wgsl
+/// `stored`, the same number there), so the finished glow is multiplied by it (render/mod.rs `bloom_weight`).
+#[doc(hidden)]
+pub const LIGHT_UNIT: f32 = 1.9375;
 pub(super) const BLOOM_THRESHOLD: f32 = 2.0 * LIGHT_UNIT;
 const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
 /// Size x √(width x height) of the picture, in pixels, over this is 2 to the number of levels a bloom keeps ([`bloom_levels`]).
 /// Read off two sets of recordings, worked out with a halving's nine samples 1.5 texels beside the middle and 1.414 both ways across the corners.
-/// Of the 1673 pixels beside 41 upright bars that glow, 498 have another green level at 2515, 404 at 2518, 370 at 2520, 352 at 2521 and 2522 and
-/// 373 at 2525. Five views of dots and two of turned bars are 0.418 levels of 255 off in green (root mean square) at 2515, 0.390 at 2519, 0.391 at 2520
-/// and 0.402 at 2522. Both count the fog's faint light on the wall behind (0.002 at the bars' 143 studs); without it the dots ask for 2515.
+/// Of the 1673 pixels beside 41 upright bars that glow, 486 have another green and 360 another blue level at 2515, 365 and 273 at 2518, 303 and 202
+/// at 2520, 296 and 210 at 2522 and 317 and 275 at 2525. Five views of dots and two of turned bars are 0.418 levels of 255 off in green (root mean
+/// square) at 2515, 0.390 at 2519, 0.391 at 2520 and 0.402 at 2522 (counted with the levels' steps in this renderer's light). Both count the fog's
+/// faint light on the wall behind (0.002 at the bars' 143 studs); without it the dots ask for 2515.
 /// It shows where a level has only just begun, as at Size 40 in a 644 x 404 picture (3.02 levels).
 const BLOOM_SIZE_SCALE: f32 = 2520.0;
 /// The least BloomEffect.Size: a smaller one draws what this one does. Size 0 needs 1.09 levels in a 966 x 606 picture, 1.50 in 1288 x 808

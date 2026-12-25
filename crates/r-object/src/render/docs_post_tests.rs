@@ -286,6 +286,11 @@ const BEHIND_THE_BAR: f32 = 0.0021;
 /// The row through the middle of a 644 x 404 picture of a SurfaceGui 16 pixels wide, white at Brightness 3, its pixels 320 to 336,
 /// before the light that lies behind the recorded one, with `effects` in the Lighting.
 fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32> {
+	across_a_bright_bar_in(views, effects, 1)
+}
+
+/// [`across_a_bright_bar`] in one channel: 0 red, 1 green, 2 blue.
+fn across_a_bright_bar_in(views: &Views, effects: Vec<InstanceBuilder>, channel: usize) -> Vec<f32> {
 	super::plain_frames::draw();
 	// 8 pixels a stud
 	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
@@ -303,7 +308,7 @@ fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32>
 	model.child(root, lighting(&[], effects));
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	scene.environment.sky = None;
-	views.draw(&scene, &request)[644 * 202..644 * 203].iter().map(|pixel| pixel[1]).collect()
+	views.draw(&scene, &request)[644 * 202..644 * 203].iter().map(|pixel| pixel[channel]).collect()
 }
 
 /// Whether the pixels left of the bar's edge and from the edge in are within `levels` of 255 of the recorded ones.
@@ -337,8 +342,8 @@ fn a_bars_glow_is_the_one_studio_draws() {
 }
 
 /// How far the glow of the same bar reaches, to a fraction of a level, against three of the recorded bars. Worked out for the 64 pixels beside
-/// them, both pictures in whole levels: counting the levels from 2520 (render/bloom.rs BLOOM_SIZE_SCALE) leaves 14 one level of 255 off, 0.47 rms;
-/// from 2515 the glow is a little too strong all the way out and 27 are off, 0.69 rms.
+/// them, both pictures in whole levels: counting the levels from 2520 (render/bloom.rs BLOOM_SIZE_SCALE) leaves 11 one level of 255 off, 0.41 rms;
+/// from 2515 the glow is a little too strong all the way out and 32 are off, 0.74 rms.
 /// Source: studio-automation, the recordings render/bloom.rs names
 #[test]
 fn a_bars_glow_reaches_as_far_as_studio_draws_it() {
@@ -358,6 +363,30 @@ fn a_bars_glow_reaches_as_far_as_studio_draws_it() {
 	}
 	let error = (squares / pixels).sqrt();
 	assert!(error < 0.6, "{error} of a level beside the three bars");
+}
+
+/// The glow's blue, whose stored steps are the coarsest (1.6 to 3.1 % of the light), against three of the recorded bars. Which step a texel
+/// falls on goes by the unit the levels count in (shaders/bloom.wgsl LIGHT_UNIT). Worked out for the 67 pixels beside them: in Roblox's unit 4
+/// are one level of 255 off, 0.24 rms; with the steps in this renderer's light 23 are off by up to 2, 0.72 rms.
+/// Source: studio-automation, the recordings render/bloom.rs names
+#[test]
+fn a_bars_glow_falls_on_the_steps_studio_stores() {
+	const RECORDED: [(f32, f32, &[f32]); 3] = [
+		(28.0, 2.0, &[170.0, 151.0, 132.0, 112.0, 94.0, 77.0, 62.0, 50.0, 43.0, 36.0, 30.0, 25.0, 20.0, 16.0, 13.0, 10.0, 7.0, 6.0, 4.0, 3.0, 2.0, 2.0]),
+		(32.0, 2.0, &[180.0, 164.0, 146.0, 127.0, 110.0, 94.0, 79.0, 66.0, 57.0, 48.0, 40.0, 33.0, 27.0, 22.0, 17.0, 13.0, 10.0, 7.0, 5.0, 4.0, 3.0, 2.0]),
+		(24.0, 1.5, &[207.0, 181.0, 163.0, 142.0, 121.0, 100.0, 80.0, 63.0, 51.0, 41.0, 32.0, 25.0, 21.0, 17.0, 14.0, 11.0, 9.0, 7.0, 5.0, 4.0, 3.0, 2.0, 2.0]),
+	];
+	let views = Views::new();
+	let (mut squares, mut pixels) = (0.0, 0.0);
+	for (size, threshold, recorded) in RECORDED {
+		let bloom = effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", size.into()), ("Threshold", threshold.into())]);
+		let blue = across_a_bright_bar_in(&views, vec![bloom], 2);
+		shows_within(1.0, &format!("Size {size}, Threshold {threshold}, blue"), &blue, recorded, &[]);
+		squares += recorded.iter().enumerate().map(|(by, level)| (blue[319 - by] - level).powi(2)).sum::<f32>();
+		pixels += recorded.len() as f32;
+	}
+	let error = (squares / pixels).sqrt();
+	assert!(error < 0.5, "{error} of a level in blue beside the three bars");
 }
 
 /// A BlurEffect blurs the bloom along with the scene that glows (render::post Lit), and nothing it wholly blurs is brighter than the

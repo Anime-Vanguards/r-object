@@ -9039,7 +9039,7 @@ impl Renderer {
 		let mut bloom_views: Vec<wgpu::TextureView> = Vec::new();
 		let mut bloom_steps: Vec<(wgpu::BindGroup, &wgpu::RenderPipeline, usize, &str)> = Vec::new();
 		let mut bloom_output = usize::MAX;
-		// the weight the resolve gives the first level (its own when it is the only one)
+		// the weight the resolve gives the first level (its own when it is the only one), and with it back from the levels' unit into light
 		let mut bloom_weight = 1.0f32;
 		if bloom_on {
 			// (a supersampled render's pixels are averaged onto the picture's: the glow is the picture's, not the render's)
@@ -9086,7 +9086,7 @@ impl Renderer {
 				bloom_steps.push((step(&bloom_views[upper], Some(&bloom_views[level]), sum), self.pipelines.get(Key::BloomUp), up, "bloom up"));
 				(upper, weight) = (up, 1.0);
 			}
-			(bloom_output, bloom_weight) = (upper, weight);
+			(bloom_output, bloom_weight) = (upper, weight * bloom::LIGHT_UNIT);
 		}
 		spans.mark("post setup");
 		resolve_uniform.bloom[0] = bloom_weight;

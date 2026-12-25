@@ -3,7 +3,8 @@
 // levels down and back up. Down, a texel takes nine bilinear samples of the finer level, three an axis and all alike; the
 // first level squares each of the scene's and keeps only its brightest channel's excess over the threshold. Up, each level
 // adds the coarser one, blurred by (1 2 1) / 4 an axis at its own resolution and enlarged bilinearly. Every level is stored
-// as Studio stores it, in R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on the picture's
+// as Studio stores it, in R11G11B10 floats that count in light units (LIGHT_UNIT). The resolve samples the first level bilinearly
+// and turns it back into light (render/mod.rs `bloom_weight`). The chain runs on the picture's
 // own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the bloom's Size and the
 // square root of the picture's area (render/bloom.rs bloom_levels).
 
@@ -32,6 +33,10 @@ struct BloomParams {
 // bits for red and green, 5 for blue), each level written once on the way down (fs_down) and once on
 // the way up (fs_up). Around white sources Studio's halo has blue / green 0.97 1-3 px out and
 // 0.96 24-48 px out, as this gives (bloom-size, bloom-kernel, bloom-lines)
+//
+// Their steps are Studio's only in Studio's unit: a step of blue is 1.6 to 3.1 % of the light, and which side of one a texel falls on
+// shows as up to 2 levels of 255. Beside 41 recorded bars 520 of 1673 pixels had another blue level with the steps in this renderer's
+// light and 202 with them in LIGHT_UNITs, nothing else changed; of 25 units tried from 1 to 2 only 1.9375 and the one beside it, 1.943, do.
 fn stored(color: vec3<f32>) -> vec4<f32> {
 	let bits = bitcast<vec3<u32>>(max(color, vec3<f32>(0.0)));
 	return vec4<f32>(bitcast<vec3<f32>>(bits & vec3<u32>(0xfffe0000u, 0xfffe0000u, 0xfffc0000u)), 1.0);
@@ -97,13 +102,17 @@ fn brightness(color: vec3<f32>, share: f32) -> f32 {
 const DOWN_REACH_BESIDE: f32 = 1.5;
 const DOWN_REACH_ACROSS: f32 = 1.41421356;
 
+// What a level counts in, in tone-curve input units: render/bloom.rs LIGHT_UNIT, which says where it comes from. The scene target holds at
+// most 4 of them and a BloomEffect's Threshold is so many
+const LIGHT_UNIT: f32 = 1.9375;
+
 // What the first level divides a texel's excess over the threshold by is its peak and this, a thousandth of a light unit
-// (render/bloom.rs LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
+// (LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
 // everything recorded at a Threshold of 0 (simulator recordings, Roblox Studio 0.751): 250 gray tiles at an exposure of -2 in a
 // picture of 1644 x 1116 are drawn within 0.26 of a level of 255 (rms; 0.34 at 0.0016, 0.33 at 0.0023, 1.31 without it and
 // 0.34 at best with a threshold a little higher instead), six faint sheets in one of 644 x 404 to the level from 0.0016 to
 // 0.0023, and four bright bars there. At a Threshold of 1 and up it changes nothing that shows.
-const GLOW_SOFTENING: f32 = 0.0019375;
+const GLOW_SOFTENING: f32 = 0.001;
 
 @fragment
 fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
@@ -119,8 +128,8 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 			let position = (center + vec2<f32>(f32(x), f32(y)) * reach) * texel;
 			let held = textureSampleLevel(input, bloom_sampler, position, 0.0).rgb;
 			// the scene is filtered as √x, so a sample across a bright edge reads less than the mean light
-			let light = select(held, held * held, first);
-			let weight = 1.0 / (1.0 + bloom.footprint.w * brightness(light, bloom.footprint.z));
+			let light = select(held, held * held / LIGHT_UNIT, first);
+			let weight = 1.0 / (1.0 + bloom.footprint.w * LIGHT_UNIT * brightness(light, bloom.footprint.z));
 			lowest = min(lowest, light);
 			color += light * weight;
 			total += weight;
@@ -132,9 +141,9 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (first) {
 		// the brightest channel's excess over the threshold, the colour's ratios kept (an orange source's
 		// halo keeps the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold
-		// glows (render/bloom.rs LIGHT_UNIT), and what is faint glows less than its excess (GLOW_SOFTENING)
+		// glows (render/bloom.rs BLOOM_THRESHOLD), and what is faint glows less than its excess (GLOW_SOFTENING)
 		let peak = brightness(color, bloom.source.w - 1.0);
-		let excess = max(peak - bloom.source.y, 0.0);
+		let excess = max(peak - bloom.source.y / LIGHT_UNIT, 0.0);
 		color *= excess / (peak + GLOW_SOFTENING);
 	}
 	return stored(color);
