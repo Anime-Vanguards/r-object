@@ -147,7 +147,8 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 /// not and Glass too (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next three). D V F: GGX at r' =
 /// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1,
 /// (n·h)(v·h)); Schlick's Fresnel term with its whole rise; [`HIGHLIGHT_STRENGTH`] (1 + [`HIGHLIGHT_ROUGH`] r'⁴) times that. The masking
-/// goes by the angles alone, not by the n·l a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`).
+/// goes by the angles alone, not by the n·l a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`): where such a light reaches
+/// past n·l 0 the highlight is slightly stronger for it, which no recording has been read for.
 ///
 /// The masking, and the width and strength at SmoothPlastic's roughness: fitted on the scene board's frames from our own automation tool
 /// (studio-automation sim-53d9d2c), in linear light, from what each pixel shows over r-object's own picture drawn with no highlight, at its

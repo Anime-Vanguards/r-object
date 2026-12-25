@@ -341,7 +341,8 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels), has_alpha: false }
 		}
 	};
-	let (wide, high, rgba) = mirrored_level(&image);
+	// (an image without levels: the chain already made for the light. One with some of its own keeps them, though its light may need a made one)
+	let (wide, high, rgba) = mirrored_level(if image.levels.len() == 1 { lit } else { &image });
 	let mirror = environment::SkyFace { width: wide, height: high, pixels: environment::SkyPixels::Texels { rgba, radiance: table.clone() }, has_alpha: image.has_alpha };
 	let (width, height) = (image.width, image.height);
 	let rgba = std::mem::take(&mut image.levels[0]);

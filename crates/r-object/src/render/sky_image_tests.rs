@@ -30,6 +30,25 @@ impl SkyTest {
 		format!("rbxasset://textures/{name}.png")
 	}
 
+	/// A square grey image of its first `levels` levels as an uncompressed 32 bit DDS content file, each texel's value from its level's
+	/// side and its column; its rbxasset:// address.
+	fn image_with_levels(&self, name: &str, side: u32, levels: u32, value: impl Fn(u32, u32) -> u8) -> String {
+		let mut file = vec![0u8; 128];
+		file[..4].copy_from_slice(b"DDS ");
+		let fields = [(0, 124), (4, 0x2_100f), (8, side), (12, side), (16, side * 4), (24, levels), (72, 32), (76, 0x41), (84, 32), (88, 0xff_0000), (92, 0xff00), (96, 0xff), (100, 0xff00_0000), (104, 0x40_1008)];
+		for (offset, field) in fields {
+			file[4 + offset..8 + offset].copy_from_slice(&u32::to_le_bytes(field));
+		}
+		for level in (0..levels).map(|level| side >> level) {
+			for index in 0..level * level {
+				let grey = value(level, index % level);
+				file.extend([grey, grey, grey, 255]);
+			}
+		}
+		std::fs::write(self.content.join("textures").join(format!("{name}.dds")), file).unwrap();
+		format!("rbxasset://textures/{name}.dds")
+	}
+
 	/// A solid `width` x `height` PNG of `value` grey at `relative` within the content folder (any name: the image is read
 	/// by its bytes, so a .tex name serves), its rbxasset:// address.
 	fn solid_at(&self, relative: &str, width: u32, height: u32, value: u8) -> String {
@@ -170,22 +189,9 @@ fn a_skyboxs_light_averages_its_stored_values() {
 #[test]
 fn a_skybox_image_of_four_texels_a_side_lights_from_itself() {
 	let sky = SkyTest::new();
-	// an uncompressed 32 bit DDS file with every level down to 1 x 1, each level's texels from its side and column
 	let light = |name: &str, side: u32, value: fn(u32, u32) -> u8| {
-		let mut file = vec![0u8; 128];
-		file[..4].copy_from_slice(b"DDS ");
-		let fields = [(0, 124), (4, 0x2_100f), (8, side), (12, side), (16, side * 4), (24, side.ilog2() + 1), (72, 32), (76, 0x41), (84, 32), (88, 0xff_0000), (92, 0xff00), (96, 0xff), (100, 0xff00_0000), (104, 0x40_1008)];
-		for (offset, field) in fields {
-			file[4 + offset..8 + offset].copy_from_slice(&u32::to_le_bytes(field));
-		}
-		for level in (0..=side.ilog2()).map(|level| side >> level) {
-			for index in 0..level * level {
-				let grey = value(level, index % level);
-				file.extend([grey, grey, grey, 255]);
-			}
-		}
-		std::fs::write(sky.content.join("textures").join(format!("{name}.dds")), file).unwrap();
-		let face = super::decode_sky_face(&sky.renderer.assets, &format!("rbxasset://textures/{name}.dds"), None).expect("a face");
+		let uri = sky.image_with_levels(name, side, side.ilog2() + 1, value);
+		let face = super::decode_sky_face(&sky.renderer.assets, &uri, None).expect("a face");
 		face.light.texel(0, 0).x / super::SKY_RADIANCE
 	};
 	let own = light("four", 4, |level, x| if level < 4 { 50 } else if x == 0 { 200 } else { 0 });
@@ -652,6 +658,12 @@ fn a_mirror_starts_from_the_sky_images_own_level_of_128() {
 	let mut image = r_object_image::Image::from_rgba8(512, 512, [200, 200, 200, 255].repeat(512 * 512));
 	image.levels.extend([(256, 90), (128, 60), (64, 30)].map(|(side, value): (usize, u8)| [value, value, value, 255].repeat(side * side)));
 	assert_eq!(mirrored_level(&image), (128, 128, [60, 60, 60, 255].repeat(128 * 128)));
+	// the same in a file, whose levels end above the 4 x 4 the light reads: the light's chain is made, the mirror keeps the file's own
+	let uri = test.image_with_levels("some-levels", 512, 4, |level, _| if level == 128 { 60 } else { 200 });
+	let face = decode_sky_face(&test.renderer.assets, &uri, None).unwrap();
+	let own = linear(Vec3::splat(60.0 / 255.0)) * SKY_RADIANCE;
+	assert_eq!((face.mirror.width, face.mirror.height), (128, 128));
+	assert!((face.mirror.texel(64, 64) - own).abs().max_element() < 1e-4, "{:?}, its own level's {own:?}", face.mirror.texel(64, 64));
 	// a smaller image: itself
 	let small = r_object_image::Image::from_rgba8(64, 64, [7, 7, 7, 255].repeat(64 * 64));
 	assert_eq!(mirrored_level(&small), (64, 64, small.levels[0].clone()));
