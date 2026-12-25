@@ -1591,25 +1591,25 @@ pub(crate) use in_test_kit::block;
 		}
 	}
 
-	/// studio-automation 3d-light/lane-voxel-parts: a 4-stud WedgePart filling its voxel holds back 0.32, 0.30 and 0.30 of the
-	/// light crossing it along X, Y and Z, and 0.28, 0.30 and 0.30 turned by 90 degrees. Under a larger wedge's slope a voxel is
-	/// covered as by a block; one the slope only touches from under is not.
+	/// studio-automation 3d-light/lane-voxel-parts: a 4-stud WedgePart filling its voxel holds back 0.243 of the light crossing it along X,
+	/// and 0.245 turned by 90 degrees. 3d-light/lane-voxel-depth-x and -depth-y: a 12-stud one holds back 0.263 along X and 0.258 along
+	/// Y in the voxels its slope cuts. Under a larger wedge's slope a voxel is covered as by a block; one the slope only touches from
+	/// under is not.
 	#[test]
-	fn a_wedge_covers_three_tenths_of_the_voxel_its_slope_cuts_as_recorded() {
+	fn a_wedge_covers_a_quarter_of_the_voxel_its_slope_cuts_as_recorded() {
 		use crate::scene::build::PartSpec;
 		let wedge = |size: f32, centre: Vec3, degrees: f32| {
 			let cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(degrees.to_radians()), centre);
 			covered(PartSpec { class: "WedgePart", cframe, size: Vec3::splat(size), ..Default::default() })
 		};
-		for (degrees, recorded) in [(0.0, [0.32, 0.30, 0.30]), (90.0, [0.28, 0.30, 0.30])] {
-			let cover = wedge(4.0, Vec3::new(6.0, 2.0, 2.0), degrees).expect("the wedge's voxel");
-			for (axis, (share, recorded)) in cover.into_iter().zip(recorded).enumerate() {
-				assert!((share - recorded).abs() < 0.025, "{degrees} degrees, axis {axis}: {share}, {recorded} recorded");
-			}
+		for (degrees, recorded) in [(0.0, 0.243), (90.0, 0.245)] {
+			let [share, ..] = wedge(4.0, Vec3::new(6.0, 2.0, 2.0), degrees).expect("the wedge's voxel");
+			assert!((share - recorded).abs() < 0.015, "{degrees} degrees: {share}, {recorded} recorded");
 		}
 		// a 12-stud wedge, full height at +Z: this voxel under its slope, on it and over it
 		assert_eq!(wedge(12.0, Vec3::new(6.0, 6.0, -2.0), 0.0), Some([1.0; 3]));
-		assert_eq!(wedge(12.0, Vec3::new(6.0, 6.0, 6.0), 0.0), Some([WEDGE_COVER; 3]));
+		let [x, y, _] = wedge(12.0, Vec3::new(6.0, 6.0, 6.0), 0.0).expect("a voxel the slope cuts");
+		assert!((x - 0.263).abs() < 0.015 && (y - 0.258).abs() < 0.015, "{x} along X and {y} along Y, 0.263 and 0.258 recorded");
 		assert_eq!(wedge(12.0, Vec3::new(6.0, -2.0, 6.0), 0.0), None);
 	}
 

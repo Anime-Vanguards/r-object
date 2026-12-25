@@ -1265,11 +1265,13 @@ pub struct LocalFiller {
 	pub hash: u64,
 }
 
-/// What a voxel cut by a wedge's slope is covered along every axis, of what the wedge's box covers: 0.32, 0.30 and 0.30 along X, Y and Z for a
-/// 4-stud WedgePart filling its voxel, 0.28, 0.30 and 0.30 for the same turned by 90 degrees (3d-light/lane-voxel-parts). A voxel
-/// wholly under the slope counts as the box's and one wholly over it as empty, and a CornerWedgePart as a wedge: not measured.
+/// What a voxel cut by a wedge's slope is covered along every axis, of what the wedge's box covers. Along X, 0.243 for a 4-stud WedgePart
+/// filling its voxel and 0.245 for the same turned by 90 degrees (3d-light/lane-voxel-parts), and 0.263 for a 12-stud one, whose
+/// slope cuts three voxels corner to corner (3d-light/lane-voxel-depth-x); along Y, 0.258 for the 12-stud one
+/// (3d-light/lane-voxel-depth-y). A voxel wholly under the slope counts as the box's and one wholly over it as empty, as the 12-stud
+/// wedge's are; along Z, a slope that cuts a voxel elsewhere, and a CornerWedgePart as a wedge: not measured.
 #[doc(hidden)]
-pub const WEDGE_COVER: f32 = 0.3;
+pub const WEDGE_COVER: f32 = 0.25;
 
 /// How many columns a turned box's cover of a voxel is taken at ([`LocalFiller::turned_share`]), and the step between them in the
 /// Fibonacci lattice they stand in: an edge along either side of the voxel passes them one by one, so the cover changes by a
