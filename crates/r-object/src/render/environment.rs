@@ -450,6 +450,8 @@ pub fn stored(color: Vec3) -> Vec3 {
 /// Split-sum BRDF table (Karis 2013): x = roughness, y = N·V (texel centres) → (scale, bias) of F0. GGX with
 /// α = roughness² and the height-correlated Smith visibility (Heitz 2014).
 pub fn brdf_lut(size: u32) -> Vec<[f32; 2]> {
+	// (so few that the mirrored share is up to 6.5 % over the exact one at a low angle: mesh.wgsl's `sky_fresnel_by_angle` is measured over
+	// this table and goes with it)
 	let samples = 512;
 	// (a column's texels share their roughness, so its half vectors)
 	let halves: Vec<Vec<Vec3>> = (0..size).into_par_iter().map(|x| ggx_halves((x as f32 + 0.5) / size as f32, samples)).collect();
@@ -1414,6 +1416,48 @@ mod tests {
 			}
 		}
 		assert!(std::ptr::eq(table, brdf_table()));
+	}
+
+	/// The share of an even white sky a black surface mirrors, by roughness and n·v, is Studio's within 2 %
+	/// (studio-automation parity-opus-1223-ro-text/20261225T0140Z-lowang: panels with their normals set by hand, one brightness of
+	/// the sky for all of them), n·v 0 included. The table alone is up to 3.7 % off, for its 512 samples: `sky_fresnel_by_angle` makes
+	/// up for that and belongs to this table. Work the table out more finely and the rule has to go or be measured again.
+	#[test]
+	fn a_dark_surface_mirrors_studios_share_of_an_even_sky() {
+		let shader = include_str!("../../shaders/mesh.wgsl");
+		assert!(shader.contains("let rise = saturate((n_dot_v - 0.2) / 0.12) - saturate((n_dot_v - 0.4) / 0.1);"));
+		assert!(shader.contains("return 1.0 - 0.3 * max(0.12 - n_dot_v, 0.0) + 0.011 * rise;"));
+		let by_angle = |n_dot_v: f32| {
+			let rise = ((n_dot_v - 0.2) / 0.12).clamp(0.0, 1.0) - ((n_dot_v - 0.4) / 0.1).clamp(0.0, 1.0);
+			1.0 - 0.3 * (0.12 - n_dot_v).max(0.0) + 0.011 * rise
+		};
+		// as the sampler reads the table: between the four texels round a place, the outermost held
+		let table = brdf_lut(BRDF_TEXELS);
+		let read = |roughness: f32, n_dot_v: f32| {
+			let last = BRDF_TEXELS - 1;
+			let place = |at: f32| {
+				let at = (at * BRDF_TEXELS as f32 - 0.5).clamp(0.0, last as f32);
+				(at as u32, (at as u32 + 1).min(last), at.fract())
+			};
+			let ((x0, x1, fx), (y0, y1, fy)) = (place(roughness), place(n_dot_v));
+			let texel = |x: u32, y: u32| Vec2::from(table[(y * BRDF_TEXELS + x) as usize]);
+			texel(x0, y0).lerp(texel(x1, y0), fx).lerp(texel(x0, y1).lerp(texel(x1, y1), fx), fy)
+		};
+		let angles = [0.0f32, 0.0217, 0.0401, 0.0583, 0.0764, 0.1019, 0.1518, 0.2016, 0.2993, 0.4536, 0.6498, 0.9041];
+		let measured = [
+			(0.2f32, [0.4927f32, 0.4908, 0.4814, 0.4694, 0.452, 0.4234, 0.3577, 0.2925, 0.1861, 0.0886, 0.0471, 0.0406]),
+			(0.4, [0.26, 0.2521, 0.2449, 0.2377, 0.23, 0.2189, 0.1955, 0.1721, 0.1297, 0.0784, 0.0486, 0.0407]),
+			(0.502, [0.1934, 0.1871, 0.1811, 0.1753, 0.1695, 0.1616, 0.1461, 0.1313, 0.1032, 0.0698, 0.048, 0.0408]),
+			(0.6, [0.1508, 0.146, 0.1412, 0.1366, 0.1322, 0.1263, 0.1152, 0.104, 0.085, 0.0624, 0.0468, 0.0409]),
+			(0.8, [0.1035, 0.1, 0.097, 0.0941, 0.0913, 0.0876, 0.0799, 0.0733, 0.0636, 0.0527, 0.0445, 0.0408]),
+		];
+		for (roughness, shares) in measured {
+			for (n_dot_v, share) in angles.into_iter().zip(shares) {
+				let ab = read(0.1 + 0.9 * roughness, n_dot_v);
+				let ours = (0.04 * ab.x + ab.y) / (ab.x + ab.y) * by_angle(n_dot_v);
+				assert!((ours / share - 1.0).abs() < 0.02, "roughness {roughness}, n·v {n_dot_v}: {ours:.4}, Studio {share:.4}");
+			}
+		}
 	}
 
 	/// The split sum's scale and bias: a smooth surface reflects all of a white F0 and Schlick's share of a black one, a
