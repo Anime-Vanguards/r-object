@@ -384,6 +384,8 @@ const TEX_WANG: u32 = 262144u;
 const TEX_VERTEX_TINT: u32 = 524288u;
 // Part.Reflectance masked by a MaterialVariant's metalness map
 const TEX_CUSTOM_METAL_MASK: u32 = 1048576u;
+// the normal map is flat between bytes 127 and 128 (mesh.wgsl `normal_range`)
+const TEX_PACK_NORMAL: u32 = 2097152u;
 // a decal on a Ball or Cylinder: through the uv of the primitive's face it names, on that face alone
 const TEX_DECAL_FACE_ONLY: u32 = 4194304u;
 // a MeshPart in a ViewportFrame: its FileMesh's vertex alpha is the frame image's alpha (render::guis

@@ -707,6 +707,14 @@ pub fn color_level(material: u32, use_2022: bool) -> f32 {
 	}
 }
 
+/// Whether a built-in material's own normal map runs from -1 at 0 to 1 at 255, so that its flat byte 127 leans a surface by 1/255
+/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal, CeramicTiles and
+/// ClayRoofTiles, the three a client was recorded showing it on. Wood's plates in the same recording fit 127 as no slope better, as
+/// every other map is read; the other materials weren't in it.
+pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
+	matches!((material, use_2022), (1088, true) | (2306 | 2307, _))
+}
+
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
 /// terrain always does: the pre-2022 maps the Materials guide lists are those of parts, and the terrain's materials take the
 /// guide's 2022 maps (scene::terrain), whether or not the place uses the 2022 materials on its parts (own choice where it doesn't,
@@ -907,6 +915,14 @@ mod tests {
 		assert_eq!(color_level(1088, true), METAL_COLOR_LEVEL);
 		for (material, generation) in [(1056, false), (1088, false), (1072, true), (848, true), (256, true)] {
 			assert_eq!(color_level(material, generation), 1.0, "{material} {generation}");
+		}
+	}
+
+	/// A client was recorded showing three materials' normal maps flat between bytes 127 and 128, and Wood's at 127.
+	#[test]
+	fn only_the_recorded_materials_normal_maps_are_flat_between_bytes() {
+		for (material, generation, between) in [(1088, true, true), (2306, true, true), (2307, false, true), (1088, false, false), (512, true, false), (272, true, false)] {
+			assert_eq!(normal_flat_between_bytes(material, generation), between, "{material} {generation}");
 		}
 	}
 

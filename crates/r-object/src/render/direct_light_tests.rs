@@ -13,6 +13,9 @@ const DISTANCE: f32 = 20.0;
 
 /// The roughness map the Glass of these tests and of glass_tests has, of 255: Roblox's own is not there offline, and a missing map reads as 1.
 const GLASS_ROUGHNESS: u8 = 13;
+/// Even maps for 2022 Metal, whose own are not there offline: white, flat as its normal map mostly is (127.1 and 127.4 on average), all
+/// metal, at its average roughness.
+const EVEN_METAL: [[u8; 3]; 4] = [[255; 3], [127, 127, 255], [255; 3], [45; 3]];
 /// The brightest a surface is drawn, once exposed (common.wgsl's EXPOSED_CAP).
 const EXPOSED_CAP: f32 = super::SCENE_CAP;
 
@@ -150,11 +153,14 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 			(0.0, metalness, roughness)
 		}
 		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, GLASS_ROUGHNESS as f32 / 255.0),
+		// (a material's packed colour map: shaders/common.wgsl MATERIAL_ALBEDO_SCALE)
+		None if plate.material == 1088 => (0.9735 * materials::color_level(1088, true) * (plate.color as f32 / 255.0).powi(2), 1.0, EVEN_METAL[3][0] as f32 / 255.0),
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
 		(Some(_), Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 127.0 - 1.0,
+		(None, Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0,
 		_ => Vec2::ZERO,
 	};
 	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
@@ -170,9 +176,14 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 
 impl Kit {
 	fn new(name: &str) -> Self {
+		Self::with_metal(name, serve_metal)
+	}
+
+	/// A kit whose Metal has the maps `serve_metal_maps` puts in the asset cache.
+	fn with_metal(name: &str, serve_metal_maps: fn(&std::path::Path)) -> Self {
 		let state = FixtureState::new(name);
 		serve_glass_roughness(state.path());
-		serve_metal(state.path());
+		serve_metal_maps(state.path());
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let mut kit = Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, quad: String::new(), black: String::new() };
@@ -416,6 +427,23 @@ fn a_limb_s_rounded_edge_shines_where_its_normal_has_turned_from_the_eye() {
 	assert!(more[0] < 0.001, "the column inside the edge gains {}", more[0]);
 	for recorded in RECORDED {
 		assert!((0.7..1.0).contains(&(more[1] / recorded)), "the edge gains {}, a client's has {recorded}", more[1]);
+	}
+}
+
+/// The own normal maps of 2022 Metal, CeramicTiles and ClayRoofTiles run from -1 at 0 to 1 at 255, so their flat byte 127 leans a surface by
+/// 1/255, 3.9 thousandths, against u and against up. A client showed it on plates under the sun alone, turned by 0, 90, 180 and 270 degrees
+/// about the highlight's peak: what turns with a plate is its normal's lean, what doesn't is its strength. 15 plates of 2022 Metal lean by
+/// -2.4 along u and -0.8 along up; their map's mean gives -2.8 and -0.9 so, and 1.1 and 3.0 with 127 as no slope. SmoothPlastic leans by 0.0.
+/// Over the turns the plates' light leaves r-object's by 1.6 % on Metal, 1.3 % on CeramicTiles and 0.4 % on ClayRoofTiles, by 10.8, 4.8 and
+/// 0.7 % with 127 as no slope. Wood's leave it by 1.7 and 1.3 %, so Wood keeps 127.
+/// Source: studio-automation fleet-1224-ambient/plates-20261225T121106 (Studio 0.751.0.7511587)
+#[test]
+fn a_built_in_normal_map_s_flat_byte_leans_by_half_a_step() {
+	let kit = Kit::with_metal("pack-normals", |state| serve_even_maps(state, 1088, EVEN_METAL));
+	for about in [0.0, 90.0, 180.0, 270.0] {
+		// (3 degrees off, on the lobe's steepest slope, where 1/255 is a sixth of the light)
+		let metal = Plate { normal: Some((EVEN_METAL[1][0], EVEN_METAL[1][1])), ..part(1088, 255) };
+		kit.check("2022 Metal", metal, Place { view: 40.0, turn: 3.0, about }, 1.0, 0.04);
 	}
 }
 

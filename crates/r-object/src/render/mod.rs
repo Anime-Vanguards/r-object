@@ -681,7 +681,7 @@ fn scene_steps_from_env() -> bool {
 /// normal maps and colours are stored, and a texture's alpha where it is ignored. A draw with any other flag (one
 /// added later too) draws with the full shader.
 #[doc(hidden)]
-pub const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_VERTEX_COLOR | TEX_VERTEX_TINT | TEX_NORMAL_DXT5NM | TEX_NORMAL_RG | TEX_SRGB | TEX_ALPHA_IGNORED;
+pub const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_VERTEX_COLOR | TEX_VERTEX_TINT | TEX_NORMAL_DXT5NM | TEX_NORMAL_RG | TEX_PACK_NORMAL | TEX_SRGB | TEX_ALPHA_IGNORED;
 
 /// Whether `fs_opaque_simple` draws an opaque instance as `fs_opaque` would (within the render test's bounds,
 /// `mobile_tests`): standard shading, or Neon without maps (its full branch applies them first); only
@@ -1243,6 +1243,7 @@ const TEX_NORMAL_RG: u32 = 131072;
 const TEX_WANG: u32 = 262144;
 const TEX_VERTEX_TINT: u32 = 524288;
 const TEX_CUSTOM_METAL_MASK: u32 = 1048576;
+const TEX_PACK_NORMAL: u32 = 2097152;
 const TEX_VERTEX_ALPHA: u32 = 8388608;
 #[doc(hidden)]
 pub const TEX_DECAL_BIND: u32 = 16777216;
@@ -10620,6 +10621,9 @@ impl Renderer {
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
+				if normal.is_some() && materials::normal_flat_between_bytes(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
+					material.flags |= TEX_PACK_NORMAL;
+				}
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
 				let mut maps = [color, normal, metalness, roughness, None];
 				if textures.skip_color {

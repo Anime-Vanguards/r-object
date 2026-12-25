@@ -1280,16 +1280,22 @@ fn shading_term(bit: u32) -> bool {
 // A normal map's bytes go from -1 at 0 through exactly 0 at 127
 const NORMAL_RANGE: f32 = 255.0 / 127.0;
 
+// ...but some built-in materials' own from -1 at 0 to 1 at 255, so their flat byte 127 leans by 1/255 against u and against up
+// (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step` names the recordings)
+fn normal_range(flags: u32) -> f32 {
+	return select(NORMAL_RANGE, 2.0, (flags & TEX_PACK_NORMAL) != 0u);
+}
+
 // The channels a local light blacks out at the fragment (LightShare.blackout): `shade_surface` leaves them for `shade`
 var<private> blacked_out: vec3<f32> = vec3<f32>(0.0);
 
 // The normal a map stores in a texel, in its own tangent frame
 fn stored_relief(stored: vec4<f32>, flags: u32) -> vec3<f32> {
 	if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
-		let xy = select(stored.rg, vec2<f32>(stored.a, stored.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
+		let xy = select(stored.rg, vec2<f32>(stored.a, stored.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * normal_range(flags) - 1.0;
 		return vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 	}
-	return stored.xyz * NORMAL_RANGE - 1.0;
+	return stored.xyz * normal_range(flags) - 1.0;
 }
 
 // A terrain's normal with its normal map's relief: each corner's laid along its own face, then mixed as the other maps are
@@ -2069,9 +2075,9 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		}
 		if ((flags & TEX_NORMAL) != 0u) {
 			let ns = smooth_mips(input.instance, MAT_NORMAL, uv);
-			var nv = ns.xyz * NORMAL_RANGE - 1.0;
+			var nv = ns.xyz * normal_range(flags) - 1.0;
 			if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
-				let xy = select(ns.rg, vec2<f32>(ns.a, ns.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
+				let xy = select(ns.rg, vec2<f32>(ns.a, ns.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * normal_range(flags) - 1.0;
 				nv = vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 			}
 			if ((flags & TEX_MATERIAL) != 0u) {
