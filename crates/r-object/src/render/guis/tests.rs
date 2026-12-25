@@ -1808,7 +1808,7 @@ use crate::render::gui_letters::Look;
 	/// frame's edge crosses a green one: 159 and 89 pixels in both takes); without black's light they are 46 and 129. The scene board's
 	/// world-text textstroke-0 has the same on letters: four of its tiles failed without that light and none does with it.
 	/// The recorded half is half of a pixel's samples. Of a letter's 255 levels of cover 127 lies on the same whole step of the scene
-	/// target (257 of 1023, where a grey Frame of 128 lies too, recorded as 130); 128 lies two steps higher
+	/// target (257 of 1023, where a grey Frame of 128 lies too, recorded as 130 in recorded_gui_greys_tests); 128 lies two steps higher
 	/// and shows 131 with black's light, and 130 without it.
 	#[test]
 	fn a_black_text_stroke_keeps_its_light_under_a_letters_edge_as_recorded() {
