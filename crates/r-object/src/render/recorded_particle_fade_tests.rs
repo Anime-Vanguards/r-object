@@ -1,6 +1,6 @@
 // parity-page: measured-rules group="Particles fading over a floor"
 //! How opaque a particle is where it fades in front of a floor, row by row of the picture, against two takes each of the scene board's
-//! animated-textures/flipbook-Grid2x2-Loop-attachment, -OneShot-attachment and -PingPong-attachment (Roblox 0.751, graphics quality
+//! animated-textures/flipbook-Grid2x2-Loop-attachment, -OneShot-attachment and -PingPong-attachment (studio-automation, Roblox 0.751, graphics quality
 //! level 21, 640 x 360): a particle of Size 64 upright 48 studs over the floor, seen level from 112 studs off. Its texture is a grid of
 //! light cells and dark lines. The light between the two in one row, over what it is where the particle is whole, is the particle's
 //! opacity there, whatever the floor's own light and however the picture is rounded.

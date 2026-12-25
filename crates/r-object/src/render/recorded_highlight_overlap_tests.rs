@@ -1,6 +1,6 @@
 // parity-page: measured-rules group="Highlights over each other"
 //! Which of two Highlights has a pixel where they lie over each other, against Roblox's pictures of the scene board's composite/arena-day,
-//! -always-on-top, -behind-wall and -behind-wall-on-top (Roblox 0.751, graphics quality level 21, 640 x 360, two takes each, alike here): a figure
+//! -always-on-top, -behind-wall and -behind-wall-on-top (studio-automation, Roblox 0.751, graphics quality level 21, 640 x 360, two takes each, alike here): a figure
 //! of six blocks, filled red and outlined white, in a ring of eight cubes with a yellow outline each and no fill, over a floor and before a wall.
 
 use glam::{Affine3A, Vec3};
