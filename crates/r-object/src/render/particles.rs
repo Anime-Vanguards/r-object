@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use super::resources::TextureUse;
-use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
+use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, from_box, number_at, number_integral};
 use crate::scene::Scene;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -200,8 +200,6 @@ impl LayerVertex {
 #[derive(Clone, Copy, Debug)]
 pub struct Particle {
 	pub position: Vec3,
-	/// How far it moved since it spawned.
-	pub moved: Vec3,
 	pub velocity: Vec3,
 	pub age: f32,
 	/// Side of the square, studs, and Squash.
@@ -300,7 +298,7 @@ impl Rng {
 }
 
 /// The face normals of `Enum.NormalId`.
-const NORMALS: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
+pub(crate) const NORMALS: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
 
 /// A Cylinder's and a Disc's frame in the part for each EmissionDirection (`Enum.NormalId` order):
 /// its X axis, the Cylinder's (from its full end to the one ShapePartial scales), and its Y axis, the
@@ -1170,7 +1168,6 @@ impl CachedBirth {
 		};
 		Some(Particle {
 			position,
-			moved: position - self.start,
 			velocity,
 			age,
 			size: (match emitter.size_seconds {
@@ -1477,7 +1474,6 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	};
 	Some(Particle {
 		position,
-		moved: position - start,
 		velocity,
 		age,
 		size: (match emitter.size_seconds {
@@ -1823,12 +1819,10 @@ pub(super) struct EmitterSummary {
 	pub pos_bounds: Option<(Vec3, Vec3)>,
 	/// Maximum corner reach `size * (1 + |squash|) * sqrt(2)` across particles.
 	pub corner_reach: f32,
-	/// Average `particle.moved` across particles (`moved_along_view = avg_moved.dot(forward)`).
-	pub avg_moved: Vec3,
 	/// Maximum particle `size` across particles.
 	pub max_size: f32,
-	/// Cached `emitter.largest_size()` for O(1) transparent tie-break sorting.
-	pub largest_size: f32,
+	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance.
+	pub reach: (Vec3, Vec3),
 	/// Whether any particle is a burst (`!particle.rate`).
 	pub has_non_rate: bool,
 }
@@ -1836,7 +1830,7 @@ pub(super) struct EmitterSummary {
 /// Precomputed camera-independent CPU IEEE-754 trig/fade/velocity data per particle so
 /// `encode: particles` does zero trig/pow/sqrt while remaining bit-identical to the reference path.
 #[derive(Clone, Copy)]
-struct PrecomputedParticle {
+pub(super) struct PrecomputedParticle {
 	vel_norm: Vec3,
 	sin_r: f32,
 	cos_r: f32,
@@ -1908,9 +1902,9 @@ pub struct ParticleDraw {
 	/// AlphaErosion): drawn by the pipeline that reads them
 	pub layers: Option<u32>,
 	pub center: Vec3,
-	/// How far its particles moved along the view since they spawned, on average (away from the
-	/// camera positive): what orders emitters at one place before their sizes.
-	pub moved: f32,
+	/// How far the eye is from the box Studio reckons its particles by (`EmitterSummary::reach`), 0 within it: what orders
+	/// emitters at one distance.
+	pub reach: f32,
 	/// Whether it adds light (LightEmission above 0: what it leaves of the target and adds may pass the
 	/// target's cap) and whether it blends over what is there (below 1), and the box its quads cover in
 	/// clip space (x and y from, x and y to; the whole view where a corner is behind the eye): where the
@@ -1975,7 +1969,7 @@ pub(super) struct LayersLoaded {
 	pub warp: bool,
 }
 
-fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<PrecomputedParticle>, EmitterSummary, usize) {
+pub(super) fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<PrecomputedParticle>, EmitterSummary, usize) {
 	if list.is_empty() {
 		return (
 			Vec::new(),
@@ -1983,9 +1977,8 @@ fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<Prec
 				occlusion_box: None,
 				pos_bounds: None,
 				corner_reach: 0.0,
-				avg_moved: Vec3::ZERO,
 				max_size: 0.0,
-				largest_size: emitter.largest_size(),
+				reach: emitter.reach([]),
 				has_non_rate: false,
 			},
 			0,
@@ -1995,7 +1988,6 @@ fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<Prec
 	let mut occ_max = Vec3::splat(f32::NEG_INFINITY);
 	let mut pos_min = Vec3::splat(f32::INFINITY);
 	let mut pos_max = Vec3::splat(f32::NEG_INFINITY);
-	let mut moved_sum = Vec3::ZERO;
 	let mut max_size = 0.0f32;
 	let mut corner_reach = 0.0f32;
 	let mut has_non_rate = false;
@@ -2015,7 +2007,6 @@ fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<Prec
 		occ_max = occ_max.max(p.position + half);
 		pos_min = pos_min.min(p.position);
 		pos_max = pos_max.max(p.position);
-		moved_sum += p.moved;
 		max_size = max_size.max(sz);
 		let stretch = squash_stretch(p.squash);
 		corner_reach = corner_reach.max(sz * stretch.max(1.0 / stretch) * std::f32::consts::SQRT_2);
@@ -2064,9 +2055,8 @@ fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<Prec
 			occlusion_box: Some((occ_min, occ_max)),
 			pos_bounds: Some((pos_min, pos_max)),
 			corner_reach,
-			avg_moved: moved_sum / list.len() as f32,
 			max_size,
-			largest_size: emitter.largest_size(),
+			reach: emitter.reach([pos_min, pos_max]),
 			has_non_rate,
 		},
 		drawn_count,
@@ -2211,7 +2201,6 @@ impl super::Renderer {
 		let mut vertices = Vec::new();
 		let mut layer_vertices = Vec::new();
 		let mut draws = Vec::new();
-		let forward = -Vec3::from(camera.world.matrix3.z_axis);
 		// the frame's own projection (render_view's frame uniform): quads off the view are left out
 		let view_proj = camera.view_projection(aspect);
 		for (index, (emitter, particles)) in emitters().enumerate() {
@@ -2219,7 +2208,6 @@ impl super::Renderer {
 			let layer_start = layer_vertices.len() as u32;
 			quads_at(emitter, particles, camera, rate, keep, Some(&view_proj), true, &mut vertices, emitter.layers.is_some().then_some((&mut layer_vertices, prepared.groups[index].layers)));
 			if vertices.len() as u32 > start {
-				let moved = particles.iter().map(|particle| particle.moved.dot(forward)).sum::<f32>() / particles.len().max(1) as f32;
 				let cross_fades = vertices[start as usize..].iter().any(|vertex| vertex.params[3] != 0.0);
 				let screen = clip_box(vertices[start as usize..].iter().map(|vertex| Vec3::from(vertex.position)), &view_proj);
 				let light_emission = emitter.light_emission;
@@ -2232,7 +2220,7 @@ impl super::Renderer {
 					cross_fades,
 					layers: emitter.layers.is_some().then_some(layer_start),
 					center: Vec3::from(emitter.cframe.translation),
-					moved,
+					reach: from_box(prepared.summaries[index].reach, camera.eye - Vec3::from(emitter.cframe.translation)),
 					adds: light_emission > 0.0,
 					over: light_emission < 1.0,
 					screen,
@@ -2416,7 +2404,7 @@ impl super::Renderer {
 							cross_fades,
 							layers: emitter.layers.is_some().then_some(layer_start),
 							center: em_center,
-							moved: summary.avg_moved.dot(forward),
+							reach: from_box(summary.reach, camera.eye - em_center),
 							adds: light_emission > 0.0,
 							over: light_emission < 1.0,
 							screen,
@@ -2587,7 +2575,7 @@ impl super::Renderer {
 						cross_fades,
 						layers: None,
 						center: em_center,
-						moved: summary.avg_moved.dot(forward),
+						reach: from_box(summary.reach, camera.eye - em_center),
 						adds: light_emission > 0.0,
 						over: light_emission < 1.0,
 						screen: if screen_behind { [-1.0, -1.0, 1.0, 1.0] } else { screen },
@@ -4484,7 +4472,7 @@ mod tests {
 	fn legacy_systems_draw_back_to_front() {
 		let camera = super::super::camera::CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0, 0.0, 0.0], fov: 40.0 }.place(None, 640, 480);
 		// three particles: the oldest nearest the camera, the newest farthest
-		let particle = |z: f32, age: f32| Particle { position: Vec3::new(0.0, 0.0, z), moved: Vec3::ZERO, velocity: Vec3::ZERO, age, size: 0.5, squash: 0.0, rotation: 0.0, color: Vec3::ONE, opacity: 1.0, frames: (0, 0, 0.0), rate: false, stream: 0 };
+		let particle = |z: f32, age: f32| Particle { position: Vec3::new(0.0, 0.0, z), velocity: Vec3::ZERO, age, size: 0.5, squash: 0.0, rotation: 0.0, color: Vec3::ONE, opacity: 1.0, frames: (0, 0, 0.0), rate: false, stream: 0 };
 		let particles = [particle(-2.0, 3.0), particle(0.0, 2.0), particle(2.0, 1.0)];
 		let depths = |emitter: &ParticleEmitter| {
 			let mut vertices = Vec::new();
@@ -4925,7 +4913,6 @@ mod tests {
 			assert_eq!(got.len(), want.len(), "{ctx}: len mismatch");
 			for (i, (a, b)) in got.iter().zip(want).enumerate() {
 				assert!(vec3_bits_eq_p(a.position, b.position), "{ctx}[{i}] position {:?} != {:?}", a.position, b.position);
-				assert!(vec3_bits_eq_p(a.moved, b.moved), "{ctx}[{i}] moved {:?} != {:?}", a.moved, b.moved);
 				assert!(vec3_bits_eq_p(a.velocity, b.velocity), "{ctx}[{i}] velocity {:?} != {:?}", a.velocity, b.velocity);
 				assert_eq!(a.age.to_bits(), b.age.to_bits(), "{ctx}[{i}] age");
 				assert_eq!(a.size.to_bits(), b.size.to_bits(), "{ctx}[{i}] size");
