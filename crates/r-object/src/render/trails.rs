@@ -8,6 +8,7 @@ use glam::Vec3;
 
 use super::beams::{BEAM_RADIANCE, BeamVertex};
 use crate::scene::particles::{color_at, number_at};
+use crate::scene::trails::TrailPoint;
 use crate::scene::Trail;
 
 
@@ -43,6 +44,34 @@ fn resampled(at: impl Fn(f32) -> f32, f: f32) -> f32 {
 	a + (b - a) * (position - index as f32)
 }
 
+/// The width direction of a FaceCamera trail at each of its points. A segment lies square to the sight of its older point and to
+/// the way the trail's middle goes; where only the middle stays, between the Attachments. A point turns halfway from the point
+/// before it to its own segment, so a trail that turns a corner takes several points to follow, and has no width where those two
+/// are opposite. The newest point of a strip turns as the one before it, and so does a point the trail rests at
+/// (recorded_trail_turn_tests). What Studio draws right after a trail is enabled again is not settled: its first segment or two
+/// are odd shapes there.
+///
+/// A recording's places have five decimals, so a middle that stays seems to move by up to 2e-5 studs, and one that goes
+/// straight back turns by not quite half a turn. Neither counts.
+fn camera_sides(points: &[TrailPoint], middles: &[Vec3], eye: Vec3) -> Vec<Vec3> {
+	let mut side = Vec3::ZERO;
+	(0..points.len())
+		.map(|index| {
+			let point = &points[index];
+			let starts = index == 0 || point.starts_strip;
+			if points.get(index + 1).is_some_and(|next| !next.starts_strip && (starts || (point.position0, point.position1) != (next.position0, next.position1))) {
+				let across = (point.position0 - point.position1).normalize_or_zero();
+				let way = middles[index + 1] - middles[index];
+				let stays = way.length() <= 2e-5 + f32::EPSILON * middles[index].abs().max_element();
+				let square = if stays { across } else { (eye - middles[index]).cross(way).normalize_or(across) };
+				let turned = side + square;
+				side = if starts { square } else if turned.length() > 1e-3 { turned.normalize() } else { Vec3::ZERO };
+			}
+			side
+		})
+		.collect()
+}
+
 /// Appends a trail's triangles (a list) seen from `eye`; returns the point it sorts by among the
 /// transparent geometry (the middle of its newest point), `None` without at least two points.
 pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<Vec3> {
@@ -62,6 +91,7 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	let texture_length = if trail.texture_length.abs() > 1e-6 { trail.texture_length } else { 1e-6 };
 	let emission = trail.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, trail.light_influence.clamp(0.0, 1.0), trail.light_emission, 0.0];
+	let sides = if trail.face_camera { camera_sides(points, &middles, eye) } else { Vec::new() };
 	let mut rows = Vec::with_capacity(points.len());
 	for (index, point) in points.iter().enumerate() {
 		let life = ((trail.time - point.time) / lifetime).clamp(0.0, 1.0);
@@ -74,19 +104,13 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 			a.lerp(b, position - sample as f32)
 		};
 		let center = middles[index];
-		let tangent = {
-			// A strip's ends take their direction from their own segment alone.
-			let previous = if index == 0 || point.starts_strip { center } else { middles[index - 1] };
-			let next = if index + 1 == points.len() || points[index + 1].starts_strip { center } else { middles[index + 1] };
-			(next - previous).normalize_or(Vec3::X)
-		};
 		let across = (point.position0 - point.position1) * 0.5;
 		// FaceCamera: the attachments' distance across the view; else between the attachments.
 		// WidthScale narrows a trail but never widens it: a Roblox client draws 1.5, 2 and 4 as 1, a
 		// FaceCamera trail too, and a ramp from 0 to 4 reaches full width where it passes 1 (clamped
 		// after the sequence is read, not per keypoint: a 0.747 client's trails at 0.5-4 and a 0-4 ramp)
 		let half = if trail.face_camera {
-			(eye - center).cross(tangent).normalize_or(across.normalize_or(Vec3::Y)) * across.length()
+			sides[index] * across.length()
 		} else {
 			across
 		} * width_scale.clamp(0.0, 1.0);
@@ -119,7 +143,6 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::scene::trails::TrailPoint;
 
 	fn trail(points: Vec<TrailPoint>) -> Trail {
 		Trail {
