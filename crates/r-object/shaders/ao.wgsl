@@ -14,7 +14,7 @@ struct AoParams {
 	// xyz what a unit of ndc y adds, w the strength
 	up: vec4<f32>,
 	// x how much lower a sample counts than it is over the pixel's plane (studs a stud of view depth), y the reach (studs),
-	// z the power of its place along the spiral that a sample's distance goes by, w the quarter turns each place is seen in
+	// z the cosine up to which one counts nothing, w the quarter turns each place is seen in
 	params: vec4<f32>,
 	// y the difference in depth that counts as none (studs), z the fade's view depth and w its width (studs); x unused
 	extra: vec4<f32>,
@@ -139,11 +139,15 @@ const SAMPLES: i32 = 16;
 const CLOSEST: f32 = 0.005;
 // the order in which 4 x 4 pixels share a sample's step along the spiral (Bayer 1973)
 const ORDER: array<f32, 16> = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+// the angle from one place of the spiral to the next: half a turn less the golden angle, pi (3 - sqrt 5)
+const TURN: f32 = 0.7416294;
+// the angle of the spiral's start
+const START: f32 = -0.865;
 
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n:
-// A = max(0, 1 - strength mean(max(0, c) max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
-// places along a spiral of 1.8 turns, each seen in 4 quarter turns, the places shifted per pixel; a sample's depth is read between
+// A = max(0, 1 - strength mean(max(0, c - bias) max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
+// evenly spaced places along a spiral, each seen in 4 quarter turns, the places shifted per pixel; a sample's depth is read between
 // the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One past the right
 // or bottom edge lies at the last place inside, which is two half-resolution pixels before the picture ends (measured to a quarter of a
 // pixel on the right; why isn't known). One past the left or top edge stays where it is, at the depth of the outermost pixel beside it: a
@@ -172,8 +176,8 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = 0.0;
 	for (var i = 0; i < SAMPLES; i++) {
 		let place = f32(i) + phase;
-		let radius = pow(max(place, 0.0) / f32(SAMPLES), ao.params.z) * ao.right.w + CLOSEST;
-		let angle = 0.7234 * place - 0.8636;
+		let radius = max(place, 0.0) / f32(SAMPLES) * ao.right.w + CLOSEST;
+		let angle = TURN * place + START;
 		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
 		for (var turn = 0; turn < turns; turn++) {
 			offset = vec2<f32>(-offset.y, offset.x);
@@ -186,7 +190,7 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
 			let v = point(at, extent, there) - origin;
 			let d2 = max(dot(v, v), 1e-12);
-			sum += max(0.0, dot(v, n)) * inverseSqrt(d2) * max(0.0, 1.0 - d2 * reach);
+			sum += max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z) * max(0.0, 1.0 - d2 * reach);
 		}
 	}
 	let a = max(0.0, 1.0 - ao.up.w * sum / f32(turns * SAMPLES));

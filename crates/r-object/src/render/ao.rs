@@ -2,11 +2,9 @@
 //! to the farthest of 2 x 2 pixels, the occlusion of each half-resolution pixel by what the 64 samples of a turned spiral see in
 //! front of it, held a little below the pixel's plane and faded with the view depth, a blur among neighbours near its depth, then
 //! each pixel's of the four results round it by their distance and depth; the forward pass multiplies the flat ambient and the
-//! sky's diffuse light by its square. The passes are the open literature's, the figures measured on Roblox's pictures: 33 of a
-//! square plate, turned by 1 in 40, 0.1 to 9 studs before a flat wall 5, 12 and 36 studs from the camera under flat white light
-//! (its edges cross every place in a pixel), and the scene board's bars and balls before a wall and views of other sizes and
-//! fields of view. The figures keep the digits their search ended on: each pass cuts its result to 8 bits, so a grey wall beside a bar
-//! can lie right on a step, and rounding them to three digits moves a hundred such pixels of the board's bars.
+//! sky's diffuse light by its square. The passes are the open literature's, the figures measured on Roblox's pictures under flat
+//! white light: floors, walls, boxes and stairs that meet (17 views at 40, 50 and 70 degrees), plates turned by 1 in 40 before a wall, and
+//! boxes 0.1 to 1 studs before one. The spiral's and the weight's were fitted to those together, and to no scene of the scene board.
 
 use bytemuck::{Pod, Zeroable};
 use parking_lot::Mutex;
@@ -17,25 +15,25 @@ use super::pipelines::{AO_FORMAT, AO_NORMAL_FORMAT, AO_SURFACE_FORMAT, AO_SAMPLE
 use super::reuse::Lease;
 
 /// The disk's radius in pixels of the render, the same at every distance, field of view and picture height.
-const RADIUS: f32 = 38.177;
-/// The power of its place along the spiral that a sample's distance from the pixel goes by: a little closer in than evenly.
-const SPREAD: f32 = 1.1276;
+const RADIUS: f32 = 36.5;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
 /// The same on the mobile path (render::mobile_fast_from_env): a quarter of the pixels of a 720p view, its contact
 /// shading still soft (a Galaxy A30's 1280 x 720 turntable, SSIM 0.999 against the full path's)
 pub const MOBILE_HEIGHT: f32 = 360.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, c) max(0, 1 - (|v| / REACH)^2))): v = P - n t - C from the pixel's point C to a sample's
-/// P held t lower along the normal n, c the cosine of v with n. The light kept is A^2.
+/// A = max(0, 1 - STRENGTH mean(max(0, c - BIAS) max(0, 1 - (|v| / REACH)^2))): v = P - n t - C from the pixel's point C to a
+/// sample's P held t lower along the normal n, c the cosine of v with n. The light kept is A^2.
 ///
 /// Solved from the plates with each sample's place known: the light Roblox leaves is linear in what a sample counts, and the
 /// free weights by distance (least squares on knots from 0 to 13 studs) follow this curve and are nothing past 4 studs.
-const STRENGTH: f32 = 1.2615;
-const REACH: f32 = 3.916;
+const STRENGTH: f32 = 1.26;
+const REACH: f32 = 4.04;
+/// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane.
+const BIAS: f32 = 0.035;
 /// How much lower a sample counts than it is over the pixel's plane, in heights of a half-resolution pixel at its depth: a
 /// crease's occlusion goes with distance and comes back in a narrow field of view.
-const LIFT: f32 = 2.473;
+const LIFT: f32 = 2.0;
 /// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)): a Roblox client keeps it whole at 538 studs (the
 /// scene board's camera/fov-1) and has none at 600 (coplanar/gap-0.0005-d600, gap-0.003-d600). Nothing measured lies between: 570 is the middle.
 const FADE_DEPTH: f32 = 570.0;
@@ -52,7 +50,7 @@ const ON_MOST: f32 = 4.65e-3;
 /// A pixel takes the four round it by their distance over OWN studs and the difference in depth.
 const OWN: f32 = 2.7e-3;
 /// A pixel with none of the four on its side takes theirs, over 1 + ACROSS times the step in depth.
-const ACROSS: f32 = 1.94;
+const ACROSS: f32 = 2.19;
 /// The quarter turns each of the 16 places along the spiral is seen in; one on the mobile path.
 const TURNS: f32 = 4.0;
 /// How far the last pass and the blur reach: a result round the pixel's, two more round that, and the depth one further on.
@@ -62,12 +60,12 @@ const HISTORY_TILE: u32 = 16;
 /// Where the disk's and the blur's list of tiles starts in a kept occlusion's lists (ao.wgsl `DISK_LIST`, words)
 const DISK_LIST: u64 = 64;
 
-/// The model's parameters: `R_OBJECT_TUNE_AO="radius=38,strength=1.26,..."` (keys radius, spread, strength, reach, lift, step,
+/// The model's parameters: `R_OBJECT_TUNE_AO="radius=36,strength=1.26,..."` (keys radius, bias, strength, reach, lift, step,
 /// own, across, on, on_most, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
-	spread: f32,
+	bias: f32,
 	strength: f32,
 	reach: f32,
 	lift: f32,
@@ -99,7 +97,7 @@ fn tune() -> Tune {
 	*TUNE.get_or_init(|| {
 		let mut tune = Tune {
 			radius: RADIUS,
-			spread: SPREAD,
+			bias: BIAS,
 			strength: STRENGTH,
 			reach: REACH,
 			lift: LIFT,
@@ -122,7 +120,7 @@ fn tune() -> Tune {
 			};
 			match key.trim() {
 				"radius" => tune.radius = value,
-				"spread" => tune.spread = value,
+				"bias" => tune.bias = value,
 				"strength" => tune.strength = value,
 				"reach" => tune.reach = value,
 				"lift" => tune.lift = value,
@@ -152,7 +150,7 @@ pub struct AoUniform {
 	right: [f32; 4],
 	/// xyz what a unit of ndc y adds, w the strength
 	up: [f32; 4],
-	/// x how much lower a sample counts than it is (studs a stud of view depth), y the reach, z the spread, w the quarter turns
+	/// x how much lower a sample counts than it is (studs a stud of view depth), y the reach, z the bias, w the quarter turns
 	params: [f32; 4],
 	/// y the difference in depth that counts as none, z the fade's depth, w its width; x unused
 	extra: [f32; 4],
@@ -174,7 +172,7 @@ impl AoUniform {
 			forward: axis(-matrix.z_axis, camera.near),
 			right: axis(matrix.x_axis * (tan * aspect), radius),
 			up: axis(matrix.y_axis * tan, tune.strength),
-			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.spread, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
+			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.bias, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
 			extra: [0.0, tune.own, tune.fade_depth, tune.fade_width],
 			across: [tune.across, tune.on, tune.on_most, tune.step],
 			planes: [camera.far_share(), 0.0, 0.0, 0.0],
