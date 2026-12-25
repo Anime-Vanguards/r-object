@@ -8,10 +8,18 @@
 //! PointLight (96 x 96); two takes in fresh sessions that agree at every pixel (automation/rules/texture-alpha, 2026-12-19).
 
 use super::fixture_state::{FixtureState, file_uri};
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Content, ContentId, Enum, Vector3};
+
+// SpecialMeshes of the install's own square mesh under its gradient.png, whose alpha runs from 0 at the edges, stored black, to 255 in the
+// middle. Two recordings of our own automation tool (studio-automation), a level the mean of both over 3 x 3 pixels
+static MESH_ALPHA_WALL: Shot = Shot::installed("doc-mesh-alpha-wall", [0.0, 50.0, 24.0], [0.0, 50.0, 0.0], 50.0);
+static MESH_ALPHA_SUN: Shot = Shot::installed("doc-mesh-alpha-sun", [0.0, 58.0, 22.0], [0.0, 50.0, 0.0], 50.0);
+static MESH_ALPHA_LAMP: Shot = Shot::installed("doc-mesh-alpha-lamp", [0.0, 58.0, 22.0], [0.0, 50.0, 0.0], 50.0);
+static MESH_ALPHA_VIEWPORT: Shot = Shot::installed_at_gui_scale("doc-mesh-alpha-viewport", [0.0, 50.0, 24.0], [0.0, 50.0, 0.0], 50.0, 1.5);
 
 pub(super) struct Kit {
 	pub(super) renderer: Renderer,
@@ -126,7 +134,10 @@ impl Kit {
 /// at alpha 128 and 0.5 as alpha 255 at 0.75). r-object revealed a MeshPart's Color under alpha (red at alpha 0)
 /// and drew a SpecialMesh's texture alpha at any Transparency (the wall at alpha 0). The MeshPart half is so in the new
 /// recordings (views mp-*: the image's 147 / 103.8 / 56 at 0 and 0.01 under alpha 0 and 128, the wall's 10 / 103 / 10 at 0.02
-/// and 0.5, alpha 128 at 0.5 as alpha 255 at 0.75, 38 / 103 / 19). Not measured: a SpecialMesh can't be given an image of ours from an allowed source (its TextureId takes an asset id, and an EditableImage set as its TextureContent is not drawn).
+/// and 0.5, alpha 128 at 0.5 as alpha 255 at 0.75, 38 / 103 / 19). So is the SpecialMesh half (`MESH_ALPHA_WALL`): the image's
+/// stored colours at 0 and 0.01, the wall through its alpha from 0.02 on. Recording:
+/// automation/3d-surface/doc-mesh-alpha-wall/2026-12-25-024424-7679cd and 2026-12-25-040118-7f46b9.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_parts_own_texture_alpha_is_coverage_only_past_opaque_transparency() {
 	let kit = Kit::new("colour");
@@ -147,6 +158,34 @@ fn a_parts_own_texture_alpha_is_coverage_only_past_opaque_transparency() {
 		}
 		same(&format!("{name}, alpha 128 at Transparency 0.5"), draw(kind, Some(&half), 0.5), draw(kind, Some(&opaque), 0.75));
 	}
+	MESH_ALPHA_WALL.shows_in_threes(&[
+		([897, 493], [0.0, 0.0, 0.0]), // transparency 0, v 0.03
+		([897, 557], [180.89, 180.89, 181.0]), // transparency 0, v 0.25
+		([897, 574], [181.0, 181.0, 181.0]), // transparency 0, v 0.31
+		([897, 629], [181.0, 180.89, 181.0]), // transparency 0, v 0.5
+		([1259, 493], [0.0, 0.0, 0.0]), // transparency 0.01, v 0.03
+		([1259, 557], [180.89, 180.89, 181.0]), // transparency 0.01, v 0.25
+		([1259, 574], [181.0, 180.89, 181.0]), // transparency 0.01, v 0.31
+		([1259, 629], [181.0, 181.0, 181.0]), // transparency 0.01, v 0.5
+		([897, 855], [10.33, 103.0, 10.33]), // transparency 0.02, v 0.03
+		([897, 919], [66.67, 133.33, 66.67]), // transparency 0.02, v 0.25
+		([897, 936], [97.22, 146.0, 97.22]), // transparency 0.02, v 0.31
+		([897, 991], [176.89, 178.89, 176.89]), // transparency 0.02, v 0.5
+		([1259, 855], [10.33, 103.0, 10.33]), // transparency 0.3, v 0.03
+		([1259, 919], [47.56, 124.78, 47.56]), // transparency 0.3, v 0.25
+		([1259, 936], [69.0, 134.44, 69.0]), // transparency 0.3, v 0.31
+		([1259, 991], [135.44, 161.0, 135.44]), // transparency 0.3, v 0.5
+		([1621, 855], [10.33, 103.0, 10.33]), // transparency 0.5, v 0.03
+		([1621, 919], [35.0, 119.0, 35.0]), // transparency 0.5, v 0.25
+		([1621, 936], [49.11, 125.44, 49.11]), // transparency 0.5, v 0.31
+		([1621, 991], [98.11, 146.0, 98.11]), // transparency 0.5, v 0.5
+		([1983, 855], [10.33, 103.0, 10.33]), // transparency 0.75, v 0.03
+		([1983, 919], [21.11, 110.67, 21.11]), // transparency 0.75, v 0.25
+		([1983, 936], [27.33, 114.56, 27.33]), // transparency 0.75, v 0.31
+		([1983, 991], [48.44, 125.11, 48.44]), // transparency 0.75, v 0.5
+		([1440, 629], [10.0, 101.33, 10.0]), // bare wall, upper row
+		([1440, 991], [10.22, 103.0, 10.22]), // bare wall, lower row
+	]);
 }
 
 /// The middle pixel of a view of `card` (`Kit::card`'s kind, texture and Transparency, or none) before a green
@@ -172,9 +211,10 @@ fn middle(kit: &Kit, card: Option<(Kind, Option<&str>, f32)>) -> [f32; 3] {
 /// a texture's alpha 0 show the part at 0.01 and the wall behind it at 0.0101 and 0.011 (a Roblox 0.747 client:
 /// a flat Neon card whose vertex alpha fades out from its middle is a solid disc at 0.01 and a soft glow from
 /// 0.0101 up, Plastic and one-sided alike, and a texture at alpha 64 the same). r-object drew both opaque up to
-/// 0.0125, so such a glow card at 0.011 was a solid disc. The new recordings show it for a MeshPart's texture and for an
-/// EditableMesh quad's vertex alpha (views mp-zero-*, clear-*). Not measured: a SpecialMesh can't be given an image of ours from an allowed source (its TextureId takes an asset id, and an EditableImage set as its TextureContent is not drawn), and a file mesh's vertex alpha has no
-/// allowed stand-in.
+/// 0.0125, so such a glow card at 0.011 was a solid disc. The new recordings show it for a MeshPart's texture, for
+/// the vertex alpha of a MeshPart that shows an EditableMesh (views mp-zero-*, clear-*) and for a SpecialMesh's texture
+/// (`MESH_ALPHA_WALL`). Recording: automation/3d-surface/doc-mesh-alpha-wall/2026-12-25-024424-7679cd and 2026-12-25-040118-7f46b9.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_part_is_transparent_just_past_transparency_0_01() {
 	let kit = Kit::new("cut");
@@ -190,6 +230,20 @@ fn a_part_is_transparent_just_past_transparency_0_01() {
 			same(&format!("{name} at Transparency {transparency}"), middle(&kit, Some((kind, texture, transparency))), wall);
 		}
 	}
+	MESH_ALPHA_WALL.shows_in_threes(&[
+		([1259, 493], [0.0, 0.0, 0.0]), // transparency 0.01, v 0.03
+		([1259, 557], [180.89, 180.89, 181.0]), // transparency 0.01, v 0.25
+		([1259, 574], [181.0, 180.89, 181.0]), // transparency 0.01, v 0.31
+		([1259, 629], [181.0, 181.0, 181.0]), // transparency 0.01, v 0.5
+		([1621, 493], [10.33, 103.0, 10.33]), // transparency 0.0101, v 0.03
+		([1621, 557], [67.11, 133.67, 67.11]), // transparency 0.0101, v 0.25
+		([1621, 574], [98.33, 146.22, 98.33]), // transparency 0.0101, v 0.31
+		([1621, 629], [178.0, 179.11, 178.0]), // transparency 0.0101, v 0.5
+		([1983, 493], [10.33, 103.0, 10.33]), // transparency 0.011, v 0.03
+		([1983, 557], [67.0, 133.44, 67.0]), // transparency 0.011, v 0.25
+		([1983, 574], [98.33, 146.33, 98.22]), // transparency 0.011, v 0.31
+		([1983, 629], [177.89, 179.11, 177.78]), // transparency 0.011, v 0.5
+	]);
 }
 
 /// The sun's floor under a card 6 studs up (from between the card and its shadow), or a shadowed PointLight's
@@ -244,12 +298,15 @@ fn split(none: &[f32], opaque: &[f32], case: &[f32]) -> (f32, f32) {
 /// texture's alpha; past it the texture's alpha times 1 - Transparency cuts it at 0.252, as a
 /// SurfaceAppearance's in AlphaMode Transparency does (fixtures/texture-alpha.luau in a Roblox 0.747 client,
 /// from the sun and a shadowed PointLight: alpha 0 casts the full shadow at Transparency 0, none at 0.3; a card
-/// opaque on one half at 0.3 shades the floor under that half; a MeshPart's vertex alpha cuts it alike). A
+/// opaque on one half at 0.3 shades the floor under that half). A
 /// MeshPart showing an EditableMesh casts none. r-object cast no sun shadow from a SpecialMesh whose texture has
-/// alpha, and a MeshPart's full shadow at any texture or vertex alpha. The new recordings show the MeshPart's and the
+/// alpha, and a MeshPart's full shadow at any texture alpha. The new recordings show the MeshPart's and the
 /// EditableMesh's part of it from the sun and the PointLight (views sun-*, lamp-*: alpha 0 at 0 all of the card's shadow
-/// dark, at 0.3 all of it lit, the half-opaque map 0.40-0.49 dark and 0.49-0.51 lit, the EditableMesh card none). Not
-/// measured: a SpecialMesh can't be given an image of ours from an allowed source (its TextureId takes an asset id, and an EditableImage set as its TextureContent is not drawn), and a file mesh's vertex alpha has no allowed stand-in (an EditableMesh's casts no shadow at all).
+/// dark, at 0.3 all of it lit, the half-opaque map 0.40-0.49 dark and 0.49-0.51 lit, the EditableMesh card none). A SpecialMesh's
+/// is so too (`MESH_ALPHA_SUN`, `MESH_ALPHA_LAMP`): whole at 0 and 0.01, cut along the image's alpha at 0.02 and 0.3. Recordings:
+/// automation/3d-surface/doc-mesh-alpha-sun/2026-12-25-024506-9249e1 and 2026-12-25-040105-3a26b7,
+/// automation/3d-surface/doc-mesh-alpha-lamp/2026-12-25-024641-192de8 and 2026-12-25-040049-ad91b6.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_parts_own_texture_cuts_its_shadow_past_opaque_transparency_and_editable_meshes_cast_none() {
 	let kit = Kit::new("shadow");
@@ -273,7 +330,81 @@ fn a_parts_own_texture_cuts_its_shadow_past_opaque_transparency_and_editable_mes
 		}
 		let (_, lit) = split(&none, &opaque, &draw(Some((Kind::MeshPart, None, 0.0, true))));
 		assert!(lit > 0.95, "{by}, an EditableMesh's MeshPart: {lit} of the card's shadow lit; all of it expected");
-		// a MeshPart's vertex alpha the same way: whole up to 0.01, cut past it
+	}
+	MESH_ALPHA_SUN.shows_in_threes(&[
+		([606, 770], [48.11, 47.67, 49.11]), // transparency 0, v 0.03
+		([595, 778], [29.44, 29.0, 30.0]), // transparency 0, v 0.12
+		([584, 785], [29.56, 29.0, 30.0]), // transparency 0, v 0.2
+		([570, 796], [29.44, 29.0, 30.0]), // transparency 0, v 0.31
+		([543, 815], [29.56, 29.0, 30.0]), // transparency 0, v 0.5
+		([1023, 770], [48.33, 47.78, 49.11]), // transparency 0.01, v 0.03
+		([1017, 778], [29.44, 29.0, 30.0]), // transparency 0.01, v 0.12
+		([1012, 785], [29.44, 29.0, 30.0]), // transparency 0.01, v 0.2
+		([1005, 796], [29.44, 29.0, 30.0]), // transparency 0.01, v 0.31
+		([991, 815], [29.44, 29.0, 30.0]), // transparency 0.01, v 0.5
+		([1440, 770], [177.0, 176.0, 179.0]), // transparency 0.02, v 0.03
+		([1440, 778], [172.67, 171.78, 174.56]), // transparency 0.02, v 0.12
+		([1440, 785], [123.78, 122.78, 125.44]), // transparency 0.02, v 0.2
+		([1440, 796], [29.44, 29.0, 30.0]), // transparency 0.02, v 0.31
+		([1440, 815], [29.44, 29.0, 30.0]), // transparency 0.02, v 0.5
+		([1857, 770], [177.0, 176.11, 179.0]), // transparency 0.3, v 0.03
+		([1863, 778], [177.0, 176.11, 179.0]), // transparency 0.3, v 0.12
+		([1868, 785], [165.67, 164.67, 167.67]), // transparency 0.3, v 0.2
+		([1875, 796], [29.67, 29.33, 30.33]), // transparency 0.3, v 0.31
+		([1889, 815], [29.44, 29.0, 30.0]), // transparency 0.3, v 0.5
+		([2274, 770], [47.89, 47.33, 49.0]), // plain block, v 0.03
+		([2285, 778], [29.44, 29.0, 30.0]), // plain block, v 0.12
+		([2296, 785], [29.44, 29.0, 30.0]), // plain block, v 0.2
+		([2310, 796], [29.44, 29.0, 30.0]), // plain block, v 0.31
+		([2337, 815], [29.56, 29.0, 30.0]), // plain block, v 0.5
+		([560, 1010], [177.0, 176.67, 179.0]), // lit floor, left
+		([2320, 1010], [177.0, 176.67, 179.0]), // lit floor, right
+	]);
+	MESH_ALPHA_LAMP.shows_in_threes(&[
+		([653, 736], [38.67, 38.22, 39.67]), // transparency 0, v 0.03
+		([635, 749], [60.44, 60.0, 61.67]), // transparency 0, v 0.12
+		([619, 761], [81.0, 80.33, 82.67]), // transparency 0, v 0.2
+		([595, 778], [101.56, 100.56, 103.11]), // transparency 0, v 0.31
+		([550, 810], [114.89, 114.11, 116.78]), // transparency 0, v 0.5
+		([1047, 736], [47.22, 46.44, 48.33]), // transparency 0.01, v 0.03
+		([1038, 749], [84.33, 83.33, 86.0]), // transparency 0.01, v 0.12
+		([1029, 761], [114.44, 113.56, 116.33]), // transparency 0.01, v 0.2
+		([1017, 778], [142.0, 141.0, 143.78]), // transparency 0.01, v 0.31
+		([995, 810], [158.56, 157.78, 160.44]), // transparency 0.01, v 0.5
+		([1440, 736], [225.56, 225.0, 226.67]), // transparency 0.02, v 0.03
+		([1440, 749], [232.11, 231.67, 233.0]), // transparency 0.02, v 0.12
+		([1440, 761], [228.0, 227.33, 228.89]), // transparency 0.02, v 0.2
+		([1440, 778], [142.0, 141.0, 143.78]), // transparency 0.02, v 0.31
+		([1440, 810], [158.67, 157.67, 160.44]), // transparency 0.02, v 0.5
+		([1833, 736], [225.67, 225.0, 226.67]), // transparency 0.3, v 0.03
+		([1842, 749], [232.11, 231.67, 233.0]), // transparency 0.3, v 0.12
+		([1851, 761], [236.0, 235.44, 236.67]), // transparency 0.3, v 0.2
+		([1863, 778], [142.0, 141.0, 143.78]), // transparency 0.3, v 0.31
+		([1885, 810], [158.67, 157.78, 160.44]), // transparency 0.3, v 0.5
+		([2227, 736], [38.0, 37.56, 38.89]), // plain block, v 0.03
+		([2245, 749], [59.22, 58.67, 60.44]), // plain block, v 0.12
+		([2261, 761], [79.89, 79.0, 81.22]), // plain block, v 0.2
+		([2285, 778], [100.11, 99.44, 101.67]), // plain block, v 0.31
+		([2330, 810], [113.56, 112.78, 115.44]), // plain block, v 0.5
+		([560, 1010], [68.44, 67.89, 69.67]), // lit floor, left
+		([2320, 1010], [68.56, 67.89, 69.67]), // lit floor, right
+	]);
+}
+
+/// A MeshPart's vertex alpha cuts its shadow as its texture's does: whole up to Transparency 0.01, cut past it
+/// (fixtures/texture-alpha.luau in a Roblox 0.747 client). r-object cast the full shadow at any vertex alpha.
+/// Not measured: a file mesh's vertex alpha has no allowed stand-in (an EditableMesh's casts no shadow at all).
+#[test]
+fn a_meshparts_vertex_alpha_cuts_its_shadow_past_opaque_transparency() {
+	let kit = Kit::new("shadow-vertex-alpha");
+	for lamp in [false, true] {
+		let by = if lamp { "a PointLight" } else { "the sun" };
+		let draw = |card: Option<(Kind, Option<&str>, f32, bool)>| {
+			let (scene, request) = shadow_scene(&kit, card, lamp);
+			kit.render(&scene, &request)
+		};
+		let none = draw(None);
+		let opaque = draw(Some((Kind::MeshPart, None, 0.0, false)));
 		let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.0, false))));
 		assert!(dark > 0.95, "{by}, vertex alpha 0 at Transparency 0: {dark} of the card's shadow dark; all of it expected");
 		let (_, lit) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.3, false))));
@@ -396,10 +527,50 @@ fn a_characters_parts_cut_their_shadow_by_their_texture_past_0() {
 /// too, where in the world it keeps the stored colour up to 0.01 (fixtures/character-transparency.luau "viewport" in
 /// a Roblox 0.747 client: a MeshPart's and a SpecialMesh's image of alpha 0 show the stored colour at 0 and the
 /// frame's background at 0.005 and 0.01). r-object kept the world's rule there. The MeshPart half is so in the new
-/// recordings (views viewport-mp-*: the image's 204 / 152.9 / 102 at 0, the frame's 0 / 150 / 0 at 0.005 and 0.01). Not
-/// measured: a SpecialMesh can't be given an image of ours from an allowed source (its TextureId takes an asset id, and an EditableImage set as its TextureContent is not drawn).
+/// recordings (views viewport-mp-*: the image's 204 / 152.9 / 102 at 0, the frame's 0 / 150 / 0 at 0.005 and 0.01). So is the
+/// SpecialMesh half (`MESH_ALPHA_VIEWPORT`): the image's stored black at 0, the frame's green from 0.00001 on. Recording:
+/// automation/3d-surface/doc-mesh-alpha-viewport/2026-12-25-024928-849c4b and 2026-12-25-040017-3d79ba.
+/// Needs Roblox's default sky from an install.
 #[test]
+#[ignore = "known failing: 1 of 8 differ: [390, 600]: [6.0, 6.0, 6.0], Studio [2.0, 2.0, 2.0] (the image's stored black at Transparency 0: VIEWPORT_FLOOR; a_viewport_frames_texture_alpha_but_for_its_black holds the other seven)"]
 fn a_viewport_frames_parts_take_their_texture_alpha_past_0() {
+	a_kits_texture_alpha_in_a_viewport_frame();
+	super::plain_frames::draw();
+	MESH_ALPHA_VIEWPORT.shows_in_threes(&[
+		([390, 600], [2.0, 2.0, 2.0]), // transparency 0, v 0.03
+		([390, 810], [254.0, 254.0, 254.11]), // transparency 0, v 0.5
+		([1080, 600], [0.0, 150.0, 0.0]), // transparency 1e-05, v 0.03
+		([1080, 810], [252.33, 253.11, 252.33]), // transparency 1e-05, v 0.5
+		([1770, 600], [0.0, 150.0, 0.0]), // transparency 0.005, v 0.03
+		([1770, 810], [251.0, 252.44, 251.44]), // transparency 0.005, v 0.5
+		([2460, 600], [0.0, 150.0, 0.0]), // transparency 0.01, v 0.03
+		([2460, 810], [250.33, 252.11, 250.33]), // transparency 0.01, v 0.5
+	]);
+}
+
+/// The rule above but for its one open point: the image's stored black at Transparency 0 is 6 here and 2 in Roblox, as a surface in a
+/// ViewportFrame shows at least VIEWPORT_FLOOR, measured on untextured parts in an older client. It may get no worse, and once it matches this fails: then this
+/// test and the other's `ignore` go. Needs Roblox's default sky from an install.
+#[test]
+fn a_viewport_frames_texture_alpha_but_for_its_black() {
+	a_kits_texture_alpha_in_a_viewport_frame();
+	super::plain_frames::draw();
+	MESH_ALPHA_VIEWPORT.shows_but_one(
+		&[
+			([390, 810], [254.0, 254.0, 254.1875]), // transparency 0, v 0.5
+			([1080, 600], [0.0, 150.0, 0.0]), // transparency 1e-05, v 0.03
+			([1080, 810], [251.9375, 252.875, 251.9375]), // transparency 1e-05, v 0.5
+			([1770, 600], [0.0, 150.0, 0.0]), // transparency 0.005, v 0.03
+			([1770, 810], [250.5625, 252.4375, 250.875]), // transparency 0.005, v 0.5
+			([2460, 600], [0.0, 150.0, 0.0]), // transparency 0.01, v 0.03
+			([2460, 810], [249.9375, 252.125, 249.9375]), // transparency 0.01, v 0.5
+		],
+		([390, 600], [2.0, 2.0, 2.0]),
+		4.5,
+	);
+}
+
+fn a_kits_texture_alpha_in_a_viewport_frame() {
 	let kit = Kit::new("viewport");
 	let size = 32u32;
 	let background = [0.0, 150.0 / 255.0, 0.0];

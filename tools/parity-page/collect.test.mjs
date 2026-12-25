@@ -289,6 +289,7 @@ test('a scene with one point known to be off is one open case, and the test that
 	const results = new Map([['render::m_tests::carpet', 'ignored'], ['render::m_tests::carpet_but_one_point', 'ok']]);
 	const { group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('carpet_but_one_point'), results);
 	assert.deepEqual([group.match, group.total, group.failing.map((t) => t.name)], [0, 1, ['carpet']]);
+	assert.equal(measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('carpet_but_one_point'), results, { installRun: true }).group.total, 2);
 	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('nothing'), results), /no test ignored as/);
 });
 

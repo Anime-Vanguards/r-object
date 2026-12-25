@@ -36,6 +36,9 @@ use crate::scene::playback::Playback;
 
 /// What the recordings count as a match: each channel within 2 of 255.
 const MATCH: f32 = 2.0;
+/// How far the mean difference between neighbouring pixels of a pattern of thin lines may be from Studio's: a texture read at the nearer
+/// of its two levels instead of a blend is 0.6 to 1.4 off.
+const LINES: f32 = 0.3;
 
 /// How many pictures a moving scene's levels are the means of (water; grass), and the seconds from one to the next
 /// ([`Shot::shows_on_average`], [`Shot::shows_on_long_average`]).
@@ -385,6 +388,39 @@ impl Shot {
 		// (a mean of 16 pixels is a whole number of sixteenths)
 		assert!(points.iter().flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording, so it can pass where its own levels would not");
 		self.judged(|picture| self.compare(picture, points));
+	}
+
+	/// [`Shot::shows`] with a level read over 3 x 3 pixels, Studio's the mean of two recordings.
+	#[track_caller]
+	pub(super) fn shows_in_threes(&'static self, points: &[([usize; 2], [f32; 3])]) {
+		assert!(points.len() >= 4);
+		self.judged(|picture| compared(points.iter().map(|&(at, studio)| (format!("{at:?}"), picture.mean(at, 3), studio))));
+	}
+
+	/// A pattern of thin lines has Studio's strength in the squares that reach `half` pixels from their middles: the mean level, held
+	/// as any other, and the mean difference between neighbouring pixels, held to [`LINES`].
+	#[track_caller]
+	pub(super) fn shows_lines(&'static self, squares: &[([usize; 2], usize, [f32; 2])]) {
+		assert!(squares.len() >= 4);
+		self.judged(|picture| {
+			let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: 0 };
+			for &([x, y], half, studio) in squares {
+				let side = 2 * half + 1;
+				let gray = |column: usize, row: usize| picture.at(x - half + column, y - half + row)[..3].iter().map(|&level| f64::from(level)).sum::<f64>() / 3.0;
+				let rows: Vec<Vec<f64>> = (0..side).map(|row| (0..side).map(|column| gray(column, row)).collect()).collect();
+				let mean = rows.iter().flatten().sum::<f64>() / (side * side) as f64;
+				let across: f64 = rows.iter().flat_map(|row| row.windows(2)).map(|pair| (pair[1] - pair[0]).abs()).sum();
+				let down: f64 = rows.windows(2).flat_map(|pair| pair[0].iter().zip(&pair[1])).map(|(above, below)| (below - above).abs()).sum();
+				let strength = (across + down) / (2 * side * (side - 1)) as f64;
+				let (off, lines) = ((mean as f32 - studio[0]).abs(), (strength as f32 - studio[1]).abs());
+				verdict.worst = verdict.worst.max(off).max(lines);
+				verdict.of += 1;
+				if off > MATCH || lines > LINES {
+					verdict.misses.push(format!("[{x}, {y}]: mean {mean:.2}, lines {strength:.2}, Studio {studio:?}"));
+				}
+			}
+			verdict
+		});
 	}
 
 	/// [`Shot::shows`] with one more point, `open`, that is known to be past a match until its cause is found: every other point matches, and this

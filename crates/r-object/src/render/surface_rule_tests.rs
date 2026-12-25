@@ -7,10 +7,15 @@
 //! (automation/rules/surface, 2026-12-19-mxu8bkhj and 2026-12-19-mxu8d64b).
 
 use super::fixture_state::{FixtureState, file_uri};
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, Vector3};
+
+// SpecialMeshes of the install's own square mesh under its grid16.png, a grid of thin lines: 1 to 2 texels a pixel facing the eye, and 0.7
+// tilted by 70 degrees. Two recordings of our own automation tool (studio-automation), a number the mean of both
+static MESH_OWN_LEVELS: Shot = Shot::installed("doc-mesh-own-levels", [0.0, 50.0, 40.0], [0.0, 50.0, 0.0], 30.0);
 
 struct Rules {
 	renderer: Renderer,
@@ -187,7 +192,12 @@ fn a_heads_texture_offsets_count_in_its_own_tiles() {
 	assert_eq!(decal_tiling(&scene.parts[0], 0, &tiles, false), [0.5, 0.8, 0.2, 0.3], "a box face's in studs");
 }
 
-/// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
+/// A texture's footprint on a tilted surface is an ellipse. A Decal reads it along its long axis (the scene board's
+/// grazing/texture-*), and a part's own texture reads the level of that axis: on `MESH_OWN_LEVELS`' cards tilted about 0, 45 and
+/// 20 degrees the client's lines have that level's strength, where the short axis' level would show 1.6 to 3.7 more and, about
+/// 45, the longer derivative's 1.1 more. Recording:
+/// automation/3d-surface/doc-mesh-own-levels/2026-12-25-024819-9dd74a and 2026-12-25-040030-d68f82.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
 	let rules = Rules::new("footprints");
@@ -218,6 +228,12 @@ fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
 		let own = middle(model);
 		assert!(own < if about == 0.0 { 20 } else { 64 }, "a MeshPart's own texture tilted about {about} degrees reads level 1: {own}");
 	}
+	MESH_OWN_LEVELS.shows_lines(&[
+		([420, 1112], 50, [128.78, 3.13]), // 0.7 texels a pixel, tilted 70 degrees about 0
+		([1100, 1112], 35, [127.14, 3.78]), // 0.7 texels a pixel, tilted 70 degrees about 45
+		([1780, 1112], 47, [130.81, 3.66]), // 0.7 texels a pixel, tilted 70 degrees about 20
+		([2460, 1112], 73, [131.67, 4.0]), // 0.7 texels a pixel, tilted 70 degrees about 70
+	]);
 }
 
 
@@ -490,7 +506,10 @@ fn a_forcefield_shows_its_texture_by_its_red_and_its_alpha() {
 	assert!(half > bare[0] + 15 && half < most(&red) - 15, "half clear it shows {half}, between {} and {}", bare[0], most(&red));
 }
 
-/// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
+/// A part's own texture blends the two levels its footprint falls between: on `MESH_OWN_LEVELS`' cards that face the eye the
+/// client's lines have the blend's strength, where the nearest level's would be 0.6 to 1.4 off. Recording:
+/// automation/3d-surface/doc-mesh-own-levels/2026-12-25-024819-9dd74a and 2026-12-25-040030-d68f82.
+/// Needs Roblox's default sky from an install.
 #[test]
 fn a_part_s_own_texture_blends_its_levels() {
 	let rules = Rules::new("own");
@@ -512,4 +531,11 @@ fn a_part_s_own_texture_blends_its_levels() {
 		let expected = at(&rules.flat(model, [0.0, 0.0, -distance], [0.0; 3], 20.0), 160, 90);
 		assert!((shown - expected).abs() <= 2, "{texels} texels a pixel: {shown}, {expected} expected");
 	}
+	MESH_OWN_LEVELS.shows_lines(&[
+		([382, 508], 85, [133.67, 4.37]), // 1 texels a pixel
+		([911, 508], 72, [133.9, 4.49]), // 1.19 texels a pixel
+		([1440, 508], 61, [134.14, 4.37]), // 1.41 texels a pixel
+		([1969, 508], 51, [134.21, 4.32]), // 1.68 texels a pixel
+		([2498, 508], 43, [134.35, 4.25]), // 2 texels a pixel
+	]);
 }

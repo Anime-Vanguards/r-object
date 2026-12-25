@@ -684,7 +684,7 @@ export function measuredGroup(module, name, path, source, results, { scored = nu
 	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));
 	const needing = new Map(recorded ? parsed.filter((t) => needsInstall(t, source)).map((t) => [t.fn, t]) : []);
 	const why = new Map(parsed.map((t) => [t.fn, installRun && needing.has(t.fn) ? null : unmeasured(t, path)]).filter(([, reason]) => reason));
-	const held = new Set(parsed.filter((t) => holdsOpenPoint(t, parsed)).map((t) => t.fn));
+	const held = new Set(parsed.filter((t) => holdsOpenPoint(t, parsed) && !installRun).map((t) => t.fn)); // (our own PC's run records both)
 	const fnOf = (test) => test.slice(prefix.length);
 	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && !held.has(fnOf(test)) && (result !== 'ignored' || ignored.has(fnOf(test))));
 	if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
