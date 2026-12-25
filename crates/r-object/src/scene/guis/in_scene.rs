@@ -141,7 +141,7 @@ pub struct Gui {
 	pub under: usize,
 }
 
-/// What a SurfaceGui that shows only text shows it on ([`text_panel`]). A Roblox client reads a letter's texture
+/// What a SurfaceGui or BillboardGui that shows only text shows it on ([`text_panel`]). A Roblox client reads a letter's texture
 /// filtered at each pixel's centre and draws frames as geometry, so an image of such a GUI can be read as the
 /// client reads its letters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

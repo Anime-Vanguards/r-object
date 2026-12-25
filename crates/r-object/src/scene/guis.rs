@@ -2166,9 +2166,11 @@ mod tests {
 		// (a background is drawn apart, [`super::Shaped`], and leaves the letters alone)
 		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Clear));
 		assert_eq!(panel("SurfaceGui", 0.5, None), Some(TextPanel::Clear));
+		// (a billboard's letters are drawn one by one as a SurfaceGui's are, for which its text has to be known as text: render/gui_letters.rs)
 		assert_eq!(panel("BillboardGui", 1.0, None), Some(TextPanel::Clear));
 		for class in ["Frame", "ImageLabel", "UIStroke", "TextButton", "CanvasGroup"] {
 			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
+			assert_eq!(panel("BillboardGui", 1.0, Some(class)), None, "{class} on a billboard");
 		}
 		// (a background's gradient goes with it)
 		assert_eq!(panel("SurfaceGui", 1.0, Some("UIGradient")), Some(TextPanel::Clear));

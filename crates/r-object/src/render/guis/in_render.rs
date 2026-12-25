@@ -1354,11 +1354,12 @@ impl Renderer {
 			let Some(texture) = textures.get(&draw.key) else {
 				continue;
 			};
-			// Only an image at the letters' scale still holds the original glyph texels.
+			// Only a SurfaceGui's image at its glyphs' scale still holds the original glyph texels. A billboard's text that isn't drawn
+			// letter by letter is read as the rest of an image is.
 			// A window can be showing a previous image while today's panel is drawn.
 			let mut params = draw.params;
 			if let Some(gui) = scene.guis.get(draw.gui)
-				&& at_letters_scale(gui, &draw.key, &texture.fit)
+				&& draw.key.glyph_scale() == Some(texture.fit.scale)
 				&& draw.key.content == gui.content_hash
 			{
 				params[3] = match gui.text {
@@ -1464,7 +1465,7 @@ impl Renderer {
 					} else {
 						edges.map_or(place.extent, |edges| union(place.extent, turned_box(placed.rect, viewport.rotation, edges.past(), canvas)))
 					};
-					let texels = over.as_ref().zip(scene.guis.get(draw.gui)).is_some_and(|(over, gui)| at_letters_scale(gui, &draw.key, &over.fit));
+					let texels = over.as_ref().is_some_and(|over| draw.key.glyph_scale() == Some(over.fit.scale));
 					let letters = if viewport.over_text() && texels { 2.0 } else { 0.0 };
 					layer(&place, extent, letters, &mut vertices)
 				};
