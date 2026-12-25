@@ -75,7 +75,7 @@ fn point_shadow_texel(texel: vec2<i32>, face: PointShadowFace) -> vec4<f32> {
 }
 
 // `moments` as a 16-bit float holds them, cut off (shadow_blur.wgsl's)
-const SUN_MOMENTS_SLACK: f32 = 1.5e-6;
+const SUN_MOMENTS_SLACK: f32 = 5.0e-7;
 fn stored_moments(moments: vec4<f32>) -> vec4<f32> {
 	let value = moments * (1.0 + SUN_MOMENTS_SLACK);
 	let cut = bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) & vec4<u32>(0xffffe000u));

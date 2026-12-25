@@ -47,8 +47,9 @@ fn warped_moments(depth: f32) -> vec4<f32> {
 
 // `moments` as a 16-bit float holds them, what lies past its last bit cut off: the client's card stores each of the blur's two passes so, and the
 // grain that leaves in a shadow's edge is in the client's pictures (render::SUN_WARP). Cut here, so that a card that rounds what it stores draws the same.
-// SUN_MOMENTS_SLACK keeps 32-bit rounding in the blur's sums from taking a whole last bit off a value that all its texels share.
-const SUN_MOMENTS_SLACK: f32 = 1.5e-6;
+// SUN_MOMENTS_SLACK keeps 32-bit rounding in the blur's sums from taking a whole last bit off a value that all its texels share. More than that is wrong too:
+// one stored number of studio-automation 3d-light/lane-grain-b lies 1.1e-6 under the next bit, and the client's is cut.
+const SUN_MOMENTS_SLACK: f32 = 5.0e-7;
 fn stored_moments(moments: vec4<f32>) -> vec4<f32> {
 	let value = moments * (1.0 + SUN_MOMENTS_SLACK);
 	let cut = bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) & vec4<u32>(0xffffe000u));

@@ -1184,6 +1184,19 @@ fn a_soft_shadow_edge_has_the_steps_of_a_depth_cut_to_20_bits_first() {
 	assert!(sorted[14] <= 1.0 && sorted[19] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
+/// What the blur of the sun's shadow map stores is cut to 16-bit floats, and what is added before the cut against 32-bit rounding (shadow_blur.wgsl SUN_MOMENTS_SLACK) must not
+/// lift a number over its next bit. (x, y, level) are 16 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b that hang on one such number, drawn at
+/// random from those it moves by 2.5 levels and more, none within 24 pixels of another. In a calculation of the map 15 are within 1.5 levels; with 1.5e-6 added one is.
+#[test]
+fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
+	const PIXELS: [(usize, usize, f32); 16] = [
+		(2775, 0, 62.0), (2820, 12, 79.0), (2841, 27, 86.0), (2742, 30, 57.0), (2766, 36, 62.0), (2817, 39, 81.0), (2862, 63, 86.0), (2775, 69, 62.0),
+		(2730, 90, 61.0), (2835, 117, 73.0), (2772, 123, 51.0), (2751, 138, 44.0), (2802, 147, 58.0), (2862, 177, 78.0), (2865, 225, 74.0), (2844, 285, 60.0),
+	];
+	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &PIXELS);
+	assert!(sorted[7] <= 1.0 && sorted[11] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
 /// The client reads the rows of its sun shadow map on a grid of 15/4096 of a row (shadow.wgsl `sun_row`), a little finer than the 256 steps its filter takes between two
 /// rows, so the light goes on to the next step up to a step later than by the filter alone, and that shows as whole levels. (x, y, level) are 24 of the 2880 x 1620 pixels of each of
 /// studio-automation 3d-light/lane-grain-c and lane-grain-d, drawn at random from those the grid moves by 3 to 20 levels, 40 or brighter and none within 60 pixels
