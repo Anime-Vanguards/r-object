@@ -44,8 +44,6 @@ const FADE_WIDTH: f32 = 4.1;
 /// depth squared: 0.3 studs at 12, 2.7 at 36. On two recordings of bars before a wall it goes on at 2.02e-3 and stops by 2.06e-3 at
 /// either distance, which no one step in 1 / depth does (2.07e-3 to 2.14e-3 at 12 studs, 2.17e-3 to 2.22e-3 at 36).
 const STEP: f32 = 2.05e-3;
-/// Of two such steps in a row the inverse view depths have to be within EDGE together (1 / stud): a floor's rows.
-const EDGE: f32 = 2.1e-3;
 /// It goes on over a larger step W too where the depth runs on the same way beside it, by W / (ON + W / ON_MOST) or more: at the
 /// foot of a ball or of a face seen almost edge-on Roblox's blur takes in the wall behind. Measured on bars with one face seen at 2 to
 /// 22 degrees, 1 to 2.3 studs before a wall 12 studs away: 19 of 4,156 places come out on the other side.
@@ -65,7 +63,7 @@ const HISTORY_TILE: u32 = 16;
 const DISK_LIST: u64 = 64;
 
 /// The model's parameters: `R_OBJECT_TUNE_AO="radius=38,strength=1.26,..."` (keys radius, spread, strength, reach, lift, step,
-/// edge, own, across, on, on_most, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// own, across, on, on_most, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
@@ -74,7 +72,6 @@ struct Tune {
 	reach: f32,
 	lift: f32,
 	step: f32,
-	edge: f32,
 	own: f32,
 	across: f32,
 	on: f32,
@@ -107,7 +104,6 @@ fn tune() -> Tune {
 			reach: REACH,
 			lift: LIFT,
 			step: STEP,
-			edge: EDGE,
 			own: OWN,
 			across: ACROSS,
 			on: ON,
@@ -131,7 +127,6 @@ fn tune() -> Tune {
 				"reach" => tune.reach = value,
 				"lift" => tune.lift = value,
 				"step" => tune.step = value,
-				"edge" => tune.edge = value,
 				"own" => tune.own = value,
 				"across" => tune.across = value,
 				"on" => tune.on = value,
@@ -159,7 +154,7 @@ pub struct AoUniform {
 	up: [f32; 4],
 	/// x how much lower a sample counts than it is (studs a stud of view depth), y the reach, z the spread, w the quarter turns
 	params: [f32; 4],
-	/// x EDGE, y the difference in depth that counts as none, z the fade's depth, w its width
+	/// y the difference in depth that counts as none, z the fade's depth, w its width; x unused
 	extra: [f32; 4],
 	/// x how fast a result fades with the step in depth it comes across; y ON, z ON_MOST, w STEP
 	across: [f32; 4],
@@ -180,7 +175,7 @@ impl AoUniform {
 			right: axis(matrix.x_axis * (tan * aspect), radius),
 			up: axis(matrix.y_axis * tan, tune.strength),
 			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.spread, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
-			extra: [tune.edge, tune.own, tune.fade_depth, tune.fade_width],
+			extra: [0.0, tune.own, tune.fade_depth, tune.fade_width],
 			across: [tune.across, tune.on, tune.on_most, tune.step],
 			planes: [camera.far_share(), 0.0, 0.0, 0.0],
 		}
