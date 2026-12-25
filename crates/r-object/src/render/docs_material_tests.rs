@@ -732,7 +732,6 @@ fn the_effective_variant_is_a_descendant_of_material_service() {
 /// Transparency "uses the ColorMap alpha channel to control the transparency of the surface", TintMask "to control the amount of
 /// Color tinting", Opaque "ignores the ColorMap alpha channel and assumes an opacity value of 1 everywhere".
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn a_variants_alpha_mode_decides_what_its_colour_maps_alpha_does() {
 	// a red map, clear above and opaque below, before a black background
 	let shown = |alpha_mode: Option<u32>, color: [u8; 3]| {
@@ -803,7 +802,6 @@ fn see_through(color_map: &str, transparency: f32, background: f32) -> Picture {
 /// MaterialVariant.AlphaMode: "When set to Transparency and the MeshPart.Transparency is set to `0`, opaque pixels in the ColorMap renders
 /// as completely opaque in the 3D scene."
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn opaque_pixels_of_a_transparency_variant_are_completely_opaque() {
 	let (dark, bright) = (see_through(RED, 0.0, 0.0).middle(), see_through(RED, 0.0, 1.0).middle());
 	assert_eq!(dark, bright, "what stands behind it shows through");
@@ -817,7 +815,6 @@ fn opaque_pixels_of_a_transparency_variant_are_completely_opaque() {
 /// is used that can better represent smooth transparency gradients and soft edges." A map from clear to opaque blends from the
 /// background to the surface without a step.
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn a_transparency_variant_blends_smooth_gradients() {
 	let row = see_through(FADE, 0.02, 0.0).row();
 	// from the row's darkest pixel on, where a tile begins
