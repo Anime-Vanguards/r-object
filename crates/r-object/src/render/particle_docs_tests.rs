@@ -1842,7 +1842,8 @@ fn a_switched_off_smoke_is_gone_after_its_puffs_lives() {
 }
 
 /// What a Smoke covers in its first 3 s: 40 Smokes of Size 1 and Opacity 0.1 hid 1.04, 5.90 and 16.24 studs² of a wall each 1, 2 and 3 s after they were switched on
-/// (RiseVelocity 0; simulator recordings, Roblox Studio 0.751). Their first puff leaves a seventh of a second in, then seven a second.
+/// (RiseVelocity 0; simulator recordings, Roblox Studio 0.751). Their first puff leaves a seventh of a second in, then seven a second,
+/// each on the first of the 60 steps a second that has reached its moment (scene::playback EMISSION_STEP): the first one after 9 of them.
 /// Puffs over each other hide a little less than their sum here, so the shares agree to a tenth. The test goes by how much more a Smoke covers a
 /// second later, which its Opacity doesn't change in that sum.
 #[test]
@@ -1851,7 +1852,7 @@ fn a_new_smoke_covers_as_much_as_in_studio() {
 	let cover = |time: f32| puffs(time).iter().map(|puff| (2.0 * puff.size).powi(2) * puff.opacity).sum::<f32>();
 	assert!(puffs(0.13).is_empty(), "none is out yet");
 	let first = puffs(0.2);
-	assert!(first.len() == 1 && (first[0].age - (0.2 - 1.0 / 7.0)).abs() < 1e-3 && (first[0].size - (1.0 + 2.0 * first[0].age)).abs() < 1e-3, "{} puffs, the first {} s old and {} wide", first.len(), first[0].age, 2.0 * first[0].size);
+	assert!(first.len() == 1 && (first[0].age - (0.2 - 9.0 / 60.0)).abs() < 1e-3 && (first[0].size - (1.0 + 2.0 * first[0].age)).abs() < 1e-3, "{} puffs, the first {} s old and {} wide", first.len(), first[0].age, 2.0 * first[0].size);
 	let (second, third) = (cover(2.0) / cover(1.0), cover(3.0) / cover(2.0));
 	assert!((second / (5.90 / 1.04) - 1.0).abs() < 0.1 && (third / (16.24 / 5.90) - 1.0).abs() < 0.1, "{second} and {third} times as much a second later, recorded 5.67 and 2.75");
 }
