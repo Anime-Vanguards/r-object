@@ -9,6 +9,7 @@
 //! 2026-12-19-mxu7015n; their largest changes 166 and 164, 182 and 182, 3 and 3).
 
 use super::fixture_state::{FixtureState, file_uri};
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -162,6 +163,43 @@ fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 		hold(format!("the quad at vertex alpha {alpha}"), middle(&image), client);
 	}
 	assert!(apart.is_empty(), "{}", apart.join("; "));
+}
+
+/// White Glass before what is as bright as the sky it mirrors can't be seen, whatever its Transparency from 0.5 up, and from any
+/// Transparency at Reflectance 1: the share of the sky it reflects takes the place of what is behind it and of its mirror image, and
+/// no light is made or lost. Before, a Ball's outline showed: what it passed gave up another share than it reflected, and its mirror
+/// image none.
+#[test]
+fn white_glass_before_what_is_as_bright_as_the_sky_cannot_be_seen() {
+	const SIZE: u32 = 640;
+	let bench = Bench::new("as-bright");
+	for (transparency, reflectance) in [(0.5, 0.0), (0.6, 0.0), (0.8, 0.0), (0.95, 0.0), (0.1, 1.0), (0.3, 1.0), (0.45, 1.0), (0.5, 1.0)] {
+		let mut model = ModelBuilder::new("Ball");
+		model.part(&PartSpec { name: "Ball".into(), size: Vec3::splat(6.0), color: [255; 3], material: GLASS, shape: Some(0), transparency, reflectance, cast_shadow: false, ..Default::default() });
+		let scene = bench.scene(model, true, |_| ());
+		let image = bench.image(&scene, [0.0, 0.0, -30.0], [0.0; 3], 15.0, SIZE, SIZE, None);
+		let sky = pixel(&image, SIZE, 5, 5);
+		let apart = |x: u32, y: u32| (0..3).map(|channel| (pixel(&image, SIZE, x, y)[channel] - sky[channel]).abs()).fold(0.0, f32::max);
+		let worst = (0..SIZE).step_by(3).flat_map(|y| (0..SIZE).step_by(3).map(move |x| (x, y))).map(|(x, y)| (apart(x, y), x, y)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+		assert!(sky[0] > 100.0 && worst.0 <= 1.5, "Transparency {transparency}, Reflectance {reflectance}: {worst:?} off the sky's {sky:?}");
+	}
+}
+
+/// Panes of Glass over a floor, one that mirrors (Transparency 0.3, Reflectance 0.6) and two at Transparency 0.8, a Metal block among
+/// them, under Roblox's default sky. Points: the mirroring pane's top and its front, where a pane at 0.8 lies before it; two
+/// sides of the panes at 0.8. They are the middles of the widest patches of the panes' faces that keep 8 pixels from any edge. Before, the mirroring pane's top
+/// read 66.7, 146.5, 195.0. Recording: the scene board's color/fuzz-18, 640 x 360, two takes, the first read (studio-automation
+/// sim-53d9d2c). Needs Roblox's default sky from an install.
+#[test]
+fn glass_mirrors_and_passes_as_recorded() {
+	static PANES: Shot = Shot::installed_at("glass-mirrors-and-passes", [7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0, (640, 360), 21);
+	PANES.shows(&[
+		([362, 141], [58.9375, 135.3125, 186.0625]),
+		([297, 157], [50.3125, 112.0625, 174.0]),
+		([319, 159], [158.9375, 190.0, 195.0]),
+		([328, 201], [96.0, 141.0, 166.0]),
+		([351, 166], [160.0, 190.0625, 195.0]),
+	]);
 }
 
 /// Glass at Reflectance 1 mirrors the sky blurred by its roughness: on a Ball under a sky white above and black all round, the

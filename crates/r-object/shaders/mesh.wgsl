@@ -2315,38 +2315,36 @@ const GLASS_REACH_CENTRE: f32 = 0.25;
 // colour (0..1 as stored), and adds no surface (material-glass: 5-stud panes over coloured stripes,
 // the stripes seen through each pane against the same stripes beside it; white 0.99 x at 0.5, 0.7
 // and 0.9; red's green 0.00 / 0.39 / 0.78 x; blue (13, 105, 172) at 0.5 0.05 / 0.40 / 0.66 x), and
-// passes 1 - F of it, F = (1 - T²) 0.97 (1 - n·v)², none head-on (glass-fresnel: balls over a gray
-// Neon panel pass 0.96 / 0.91 / 0.83 / 0.72 / 0.59 of it at r / R 0.6 / 0.75 / 0.85 / 0.925 / 0.97 at
-// T 0.5, losses 1 - T² scales to T 0.8, fit rms 0.005 over T 0.5-0.9), reflecting the sky by
-// glass_reflection (below), with the sun's and local lights' glint at full strength whatever T (the
+// reflects the sky in place of the share F of it, F = glass_reflection(T) (1 - n·v)² (below), none head-on,
+// with the sun's and local lights' glint at full strength whatever T (the
 // glint the same size at T 0.5 to 1; an effect's rings are a PointLight's glint on eight nested
-// spheres). Below 0.5 it blends linearly: out = (1 - 2T)² s + (1 - 2T) spec + 2T (1 - F) c d + R sky +
+// spheres). Below 0.5 it blends linearly: out = (1 - 2T)² s + (1 - 2T) spec + (1 - F) (2T c d + (1 - 2T) m) + F sky +
 // glint, s the surface as if opaque with the sky's diffuse light on it cut by a further 1 - 2T, spec its
-// sky specular, R glass_reflection's share, d what is behind (glass-low: facing panes
+// sky specular, m its Reflectance's mirror image, d what is behind (glass-low: facing panes
 // over gray Neon and black pass 0.200 / 0.407 / 0.604 / 0.806 / 0.903 of what is behind at T 0.1 /
-// 0.2 / 0.3 / 0.4 / 0.45, 2T, balls 2T (1 - F) ring by ring, reflecting 0.4-1.2 F of the sky at
-// their rims; glass-low-light: the opaque pane's light shows by 0.641 / 0.360 / 0.161 / 0.040 /
+// 0.2 / 0.3 / 0.4 / 0.45, 2T; glass-low-light: the opaque pane's light shows by 0.641 / 0.360 / 0.161 / 0.040 /
 // 0.012 under flat Ambient, the sun or OutdoorAmbient alone, (1 - 2T)², and by 0.513 / 0.217 /
 // 0.064 / 0.007 / 0.003 under the sky's diffuse light alone, (1 - 2T)³; material-glass's stripes
 // through its T 0.3 pane in flat light 0.597 behind + 0.161 s, rms 0.0006 over six stripe colours,
 // linear and not in √ space). Past Transparency 1 the tint stays white and the sky's reflection off
 // (glass-quirks: balls at T 1 / 1.5 / 3 with disabled Highlights show only the glint over a black
 // wall). The target holds √x.
-const GLASS_FRESNEL: f32 = 0.97;
+// That one F takes from what is behind and from the mirror image what it gives of the sky comes from the scene board (color/fuzz-18 and
+// -25, studio-automation sim-53d9d2c), where it leaves a pane of Transparency 0.3 and Reflectance 1 within 2.2 of 255 that was up to 16.8 too
+// bright. Of 70 faces of see-through Glass in the other scenes, 7 stay over 2 of 255 off, where it was 17. Before,
+// what it passes lost 0.97 (1 - T²) (1 - n·v)² (fitted on balls over a gray panel, glass-fresnel) and the mirror image lost nothing.
 // The sky Glass reflects, by its own Fresnel, (1 - n·v)² times GLASS_REFLECTION (1 - T) from Transparency
 // 0.5 and GLASS_REFLECTION / 2 below, opaque Glass too, whatever EnvironmentSpecularScale (glass-client
 // "fresnel": white Glass Balls over a black wall from T 0.5 to 0.9 reflect 1.21 / 1.14 / 1.07 / 1.03 / 0.98
 // times the old (1 - T²) law's sky, (1 - T) / (1 - T²) to 2 %; black ones' rims from T 0 to 0.4 as at 0.5;
 // glass-fresnel and glass-low in Studio 1.07-1.14 times the old law at T 0.3-0.6), tinted by
-// mix(GLASS_TINT_FLOOR, 1, albedo); what it passes still loses GLASS_FRESNEL (1 - T²) (1 - n·v)²
-// (glass-fresnel). Nothing past 1.
+// mix(GLASS_TINT_FLOOR, 1, albedo). Nothing past 1.
 const GLASS_REFLECTION: f32 = 1.6;
 // Black Glass reflects 0.48 of what white does (glass-client "fresnel" reads the same). 0.5, 0.48, 0.46 and 0.44 were tried on the scene
 // board's color/Glass-reflectance-0.1, -0.5, -0.9 and -1 (studio-automation sim-53d9d2c): 71.7, 57.3, 61.2 and 76.3 % of their pixels past the
 // recordings' spread, summed; on 184 other cases with Glass whose two recordings agree 0.48 is closer in 22 and further in 7
 const GLASS_TINT_FLOOR: f32 = 0.48;
 const GLASS_DIRECT_FRESNEL: f32 = 0.8;
-const GLASS_MIRROR_FADE: f32 = 0.8;
 fn glass_reflection(t: f32) -> f32 {
 	return GLASS_REFLECTION * min(0.5, max(1.0 - t, 0.0));
 }
@@ -2360,25 +2358,24 @@ struct GlassLight {
 
 fn glass_light(t: f32, surface: vec3<f32>, c: vec3<f32>) -> GlassLight {
 	let grazing = (1.0 - glass_facing) * (1.0 - glass_facing);
-	// what it passes loses F = GLASS_FRESNEL (1 - T²) (1 - n·v)²; the sky it reflects is glass_reflection(T) (1 - n·v)²
-	let fresnel = GLASS_FRESNEL * grazing * max(1.0 - t * t, 0.0);
+	// the share of the sky it reflects, which what is behind it and its Reflectance's mirror image give up
 	let reflected = glass_reflection(t) * grazing;
 	var light: GlassLight;
 	if (t >= 0.5) {
 		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * t - 1.0));
 		light.own = reflected * glass_sky + glass_glint;
-		light.passed = (1.0 - fresnel) * tint;
+		light.passed = (1.0 - reflected) * tint;
 	} else {
 		// the surface's light by (1 - 2T)², the sky's diffuse light on it by a further 1 - 2T, its sky
-		// specular by 1 - 2T, its Reflectance's mirror image by (1 - 2T)^GLASS_MIRROR_FADE (glass-client
-		// "fresnel": the sky specular a black Ball's middle shows at EnvironmentSpecularScale 1 falls as
-		// 1 - 2T, a white one's light under flat Ambient as (1 - 2T)²; "reflectance": lavender cubes at
-		// Transparency 0.1 and 0.3 keep 0.89 and 0.43 of the mirror image at 0)
+		// specular and its Reflectance's mirror image by 1 - 2T (glass-client "fresnel": the sky specular a
+		// black Ball's middle shows at EnvironmentSpecularScale 1 falls as 1 - 2T, a white one's light under
+		// flat Ambient as (1 - 2T)²; the mirror image: two panes of the scene board at Transparency 0.3, facing
+		// the camera, show 0.409 and 0.407 of it, and all of the 2T c they pass)
 		let cover = (1.0 - 2.0 * t) * (1.0 - 2.0 * t);
 		let body = surface - glass_glint - glass_specular - glass_mirror - glass_reflected;
 		let shown = cover * max(body - 2.0 * t * glass_sky_diffuse, vec3<f32>(0.0));
-		light.own = shown + (1.0 - 2.0 * t) * glass_specular + pow(1.0 - 2.0 * t, GLASS_MIRROR_FADE) * glass_mirror + reflected * glass_sky + glass_glint;
-		light.passed = 2.0 * t * (1.0 - fresnel) * c;
+		light.own = shown + (1.0 - 2.0 * t) * glass_specular + (1.0 - 2.0 * t) * (1.0 - reflected) * glass_mirror + reflected * glass_sky + glass_glint;
+		light.passed = 2.0 * t * (1.0 - reflected) * c;
 	}
 	return light;
 }
