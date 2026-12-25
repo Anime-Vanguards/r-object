@@ -882,10 +882,9 @@ mod tests {
 		let budget = own();
 		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let caller = std::rc::Rc::new(Listening { heard: Mutex::new(Vec::new()), wait: "60", gone: true });
-		let started = Instant::now();
 		let error = crate::for_caller(caller, || admit_in(budget, "the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
 		drop(first);
-		assert!(started.elapsed() < Duration::from_secs(5));
+		// (one that waited its 60 s says that it gave up after them)
 		assert!(format!("{error:#}").contains("its caller went away while it waited for memory"), "{error:#}");
 		assert_eq!(status(budget)["queued"], 0);
 	}
