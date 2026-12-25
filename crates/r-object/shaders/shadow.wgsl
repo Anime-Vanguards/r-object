@@ -91,8 +91,9 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	let sphere = frame.shadow_spheres[cascade];
 	let moments = sun_moments_at(region, frame.shadow_rects[cascade], frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0));
-	// the receiver's depth as the moments hold it
-	let z = clamp((region.z - dot(world_position - sphere.xyz, frame.sun_direction.xyz)) / region.w, -1.0, 1.0);
+	// the receiver's depth as the moments hold it: along the map's own way to the sun, not the sun's (render::sun_from). Between the two an open floor
+	// a million studs up would lose up to a fifth of its sun; the client's has all of it (scene board camera/far-y-1000000)
+	let z = clamp((region.z - dot(world_position - sphere.xyz, frame.shadow_axes[cascade].xyz)) / region.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
 	let least = exponent * exponent * SUN_LEAK * SUN_LEAK;
 	let lit = min(chebyshev(moments.xy, exp(exponent * z), least), chebyshev(moments.zw, -exp(-exponent * z), least));

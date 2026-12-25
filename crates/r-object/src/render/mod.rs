@@ -560,6 +560,9 @@ pub struct FrameUniform {
 	/// The texels of each cascade's square the atlas holds ([`SunPlace`]): the first's column and row, the last's
 	#[doc(hidden)]
 	pub shadow_rects: [[f32; 4]; 4],
+	/// The way to the sun each cascade's map is drawn along ([`sun_from`])
+	#[doc(hidden)]
+	pub shadow_axes: [[f32; 4]; 4],
 	#[doc(hidden)]
 	pub atmosphere: [f32; 4],
 	/// The metalness and the sky specular fading with the view depth ([`materials::SPECULAR_FADE`])
@@ -865,6 +868,11 @@ const SUN_CASTER_REACH: f32 = 2_004.0;
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
 #[doc(hidden)]
 pub const SUN_AXIS_TURN: f32 = 0.7;
+/// A map's texel as a share of its square's side over its texels: under a millionth less than 1, which only tells far from the world's origin, where the
+/// texels are counted from. Without it the first map's lie 0.2 texels off at 50,000 studs and 0.4 at 100,000 (the recording [`sun_from`] names; each
+/// distance on its own gives 4.4 to 5.6e-7).
+#[doc(hidden)]
+pub const SUN_TEXEL: f64 = 1.0 - 4.6e-7;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
 /// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up). The scene board's
 /// recordings (Studio 0.751, quality 21, a 644 x 404 view; studio-automation, 2026-12-18) fix the cut: on 317,000
@@ -1063,6 +1071,17 @@ pub fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 	}
 }
 
+/// The way to the sun as the shadow map round `center` has it: from the sphere's middle to that middle with the sun's direction added, both in 32
+/// bits. The further from the world's origin, the coarser the two points and the more the way between them turns, and a map's texels, which lie at
+/// whole ones from the origin, move with it: by 0.2 texels at 1,000 studs, by whole ones from 10,000. Read from the first map's texels in 57 views up to
+/// 100,000 studs out, at three hours and two latitudes (studio-automation fleet-1224 camera/sungrid); the other maps, taken to do the same, weren't
+/// measured. (Where the points are too coarse to give a way at all, past some millions of studs, the sun's own direction.)
+#[doc(hidden)]
+pub fn sun_from(center: Vec3, sun: Vec3, up: Vec3) -> DVec3 {
+	let way = ((center + sun) - center).as_dvec3();
+	if way.cross(up.as_dvec3()).length_squared() > 1e-6 { way.normalize() } else { sun.as_dvec3().normalize() }
+}
+
 /// The sun's cascades at `quality` whose spheres reach a receiver. The first's middle is its radius ahead of the camera (20 studs
 /// up to a field of view of 52), less half the blur's width, so that the sphere holds the camera and the blur round it, and a point reads this map
 /// up to half the blur's width inside the sphere's rim: the second map takes over 0.3 to 0.4 studs inside it at ShadowSoftness 0.2 (0.39 by this rule),
@@ -1090,14 +1109,14 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let texel = 2.0 * half / texels as f32;
 		// in 64 bits, as the map's matrix below: its eye stands 2,000 studs off, and with 32 bits a lookup lands up to half a step beside its place
 		// (a step is 1/256 of a texel), which shows in the grain of a shadow's edge
-		let axes = DMat4::look_at_rh(DVec3::ZERO, -sun.as_dvec3(), up.as_dvec3());
+		let sphere_axes = DMat4::look_at_rh(DVec3::ZERO, -sun.as_dvec3(), up.as_dvec3());
 		let step = f64::from(SunCascade::step(radius));
 		let rim = 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0));
 		let holds = if index == 0 { radius - rim } else { radius };
 		let center = if index == 0 {
 			camera.stand() + forward * holds
 		} else {
-			axes.inverse().transform_vector3((axes.transform_vector3((camera.stand() + forward * far).as_dvec3()) / step).round() * step).as_vec3()
+			sphere_axes.inverse().transform_vector3((sphere_axes.transform_vector3((camera.stand() + forward * far).as_dvec3()) / step).round() * step).as_vec3()
 		};
 		// The shader picks the first sphere containing the point. Skip this map if every receiver misses
 		// the sphere (nearest point on its box) or fits in an earlier sphere (farthest corner).
@@ -1114,8 +1133,12 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// frame: sliding with the camera by fractions of one, a thin caster's shadow drew a little
 		// darker and lighter in turn (a map's tree trunks, their long shadows across the track
 		// flickering as a camera turned). The sphere, which picks the cascade, stays where the client's is
+		let towards = sun_from(center, sun, up);
+		let axes = DMat4::look_at_rh(DVec3::ZERO, -towards, up.as_dvec3());
 		let across = axes.transform_vector3(center.as_dvec3());
-		let line = |at: f64| (at / f64::from(texel)).round() * f64::from(texel);
+		let square = f64::from(half) * SUN_TEXEL;
+		let apart = 2.0 * square / f64::from(texels);
+		let line = |at: f64| (at / apart).round() * apart;
 		let snapped = axes.inverse().transform_vector3(DVec3::new(line(across.x), line(across.y), across.z));
 		let (weights, taps) = SunCascade::kernel(texel, softness);
 		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
@@ -1124,10 +1147,9 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// (its map's far side: nothing past it is drawn. The sum stays in 64 bits: rounded to 32 it lies up to 0.12 thousandths of a stud beside the sphere's end, and
 		// every caster's depth with it, up to a fortieth of a step in the third map)
 		let far_plane = f64::from(reach) + f64::from(radius);
-		// (the sun's direction, brought to length 1 in 64 bits: in 32 bits it's up to 7e-8 off, and over 2,000 studs that moved the eye, and so every caster's
+		// (the way to the sun has length 1 in 64 bits, sun_from: in 32 bits it's up to 7e-8 off, and over 2,000 studs that moved the eye, and so every caster's
 		// depth in the first map, by up to a tenth of one of its 65,535 steps)
-		let view = DMat4::look_at_rh(snapped + sun.as_dvec3().normalize() * f64::from(reach), snapped, up.as_dvec3());
-		let square = f64::from(half);
+		let view = DMat4::look_at_rh(snapped + towards * f64::from(reach), snapped, up.as_dvec3());
 		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
 		let placed = DMat4::orthographic_rh(-square, square, -square, square, far_plane, 0.0) * view;
 		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
@@ -1140,6 +1162,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 			radius,
 			holds,
 			texels,
+			towards: towards.as_vec3(),
 			view_proj,
 			lookup,
 			far: far_plane as f32,
@@ -8202,6 +8225,7 @@ impl Renderer {
 				// (the atlas column of the square's texel x: x plus the place's column less its first)
 				frame.shadow_regions[cascade.index] = [place.column as f32 - place.low[0] as f32, cascade.texels as f32, SUN_DEPTH_AHEAD, cascade.span()];
 				frame.shadow_rects[cascade.index] = [place.low[0] as f32, place.low[1] as f32, place.high[0] as f32, place.high[1] as f32];
+				frame.shadow_axes[cascade.index] = cascade.towards.extend(0.0).to_array();
 			}
 		}
 		// the shadow maps reach to `gone` from the camera, fading into the light grid's voxel sun from `full`

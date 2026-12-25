@@ -48,6 +48,8 @@ struct Frame {
 	// reaches there). shadow_regions' x is then the atlas column of the first less its own column, and
 	// the atlas holds the square's row y at y less the first's
 	shadow_rects: array<vec4<f32>, 4>,
+	// xyz the way to the sun each cascade's map is drawn along (render::sun_from), which a point's depth in it goes by too
+	shadow_axes: array<vec4<f32>, 4>,
 	// the Atmosphere's fog: x extinction per stud, y the sky chain level the nearest surfaces fade
 	// into, z the sharpest level Offset allows, w the level's power of the transmission (0 without an
 	// Atmosphere, which replaces the fog)

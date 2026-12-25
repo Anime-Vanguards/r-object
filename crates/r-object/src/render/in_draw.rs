@@ -160,6 +160,9 @@ pub struct SunCascade {
 	pub holds: f32,
 	#[doc(hidden)]
 	pub texels: u32,
+	/// The way to the sun the map is drawn along, and a point's depth in it counted ([`sun_from`])
+	#[doc(hidden)]
+	pub towards: Vec3,
 	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	#[doc(hidden)]
 	pub view_proj: Mat4,

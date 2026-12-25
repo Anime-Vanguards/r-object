@@ -393,14 +393,15 @@ mod sun_shadow_tests {
 			let eye = Vec3::new((hour * 37 % 97) as f32 - 48.0, 1.0 + (hour * 5 % 23) as f32, (hour * 53 % 89) as f32 - 44.0);
 			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + Vec3::new(0.3, -0.4, 1.0)).to_array(), fov: 50.0 }.place(None, 640, 360);
 			let up = if sun.y.abs() > SUN_AXIS_TURN { DVec3::Z } else { DVec3::Y };
-			let across = up.cross(sun.as_dvec3()).normalize();
-			let axes = [across, sun.as_dvec3().cross(across).normalize()];
 			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
 			assert_eq!(cascades.len(), 4, "hour {hour}");
 			for cascade in &cascades {
 				let point = (eye + Vec3::new(3.0, -1.0, 7.0)).as_dvec3();
-				let texel = 2.0 * f64::from(cascade.half) / f64::from(cascade.texels);
+				let texel = 2.0 * f64::from(cascade.half) * SUN_TEXEL / f64::from(cascade.texels);
 				let place = cascade.view_proj.as_dmat4().project_point3(point);
+				let towards = sun_from(cascade.center, sun, up.as_vec3());
+				let across = up.cross(towards).normalize();
+				let axes = [across, towards.cross(across)];
 				for (axis, clip) in axes.into_iter().zip([place.x, place.y]) {
 					let off = clip * 0.5 * f64::from(cascade.texels) - axis.dot(point) / texel;
 					let steps = (off - off.round()) * 256.0;
@@ -437,14 +438,15 @@ mod sun_shadow_tests {
 		// map that no surface reaches isn't made)
 		let ground = culling::Bounds::new((Vec3::new(-2000.0, -2000.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
 		let sun = environment::sun_direction(16.5, 38.0);
-		let up = sun.as_dvec3().cross(DVec3::Y.cross(sun.as_dvec3()).normalize()).normalize();
 		let camera = CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }.place(None, 640, 360);
 		let smaller = SunShadowQuality { texels: &[256, 512, 512, 1024], ..SUN_SHADOWS };
 		for quality in [&SUN_SHADOWS, &smaller] {
 			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [ground].into_iter(), 0.2, quality);
 			assert_eq!(cascades.len(), 4);
 			for (cascade, (first, rows)) in cascades.iter().zip(SUN_ROW_FIRST) {
-				let texel = 2.0 * f64::from(cascade.half) / f64::from(cascade.texels);
+				let texel = 2.0 * f64::from(cascade.half) * SUN_TEXEL / f64::from(cascade.texels);
+				let towards = sun_from(cascade.center, sun, Vec3::Y);
+				let up = towards.cross(DVec3::Y.cross(towards).normalize());
 				let middle = (up.dot(cascade.center.as_dvec3()) / texel).round();
 				for point in [Vec3::new(1.4, 0.0, 1.0), Vec3::new(-3.0, 0.0, 6.5)] {
 					let at = cascade.lookup * point.extend(1.0);
@@ -490,6 +492,73 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// Where the texel lines of the client's first map lie round a point far from the world's origin, as shares of a texel along the map's two axes, by ClockTime,
+	/// latitude and the side the camera stands on: read from the hard shadow of a tilted square plate over the point (studio-automation fleet-1224
+	/// camera/sungrid, most of them good to 0.005).
+	type FarLines = [([f32; 3], [f64; 2])];
+	const FAR_LINES: [([f32; 3], &FarLines); 3] = [
+		([14.5, 38.0, 4.0], &[
+			([1e3, 0.0, 0.0], [0.254, 0.633]), ([0.0, 1e3, 0.0], [0.173, 0.109]), ([0.0, 0.0, 1e3], [0.000, 0.891]), ([1e3, 1e3, 1e3], [0.305, 0.687]), ([1e3, 0.0, -1e3], [0.251, 0.599]),
+			([-1e3, 0.0, 0.0], [0.746, 0.365]), ([0.0, 0.0, -1e3], [0.999, 0.104]), ([2e3, 0.0, 0.0], [0.509, 0.266]), ([0.0, 2e3, 0.0], [0.345, 0.225]), ([0.0, 0.0, 2e3], [0.000, 0.495]),
+			([4e3, 0.0, 0.0], [0.016, 0.535]), ([0.0, 4e3, 0.0], [0.694, 0.451]), ([0.0, 0.0, 4e3], [0.001, 0.128]), ([-4e3, 0.0, 0.0], [0.988, 0.464]), ([0.0, 0.0, -4e3], [0.999, 0.867]),
+			([8e3, 0.0, 0.0], [0.029, 0.068]), ([0.0, 8e3, 0.0], [0.388, 0.902]), ([0.0, 0.0, 8e3], [0.003, 0.271]), ([1e4, 0.0, -1e4], [0.158, 0.687]),
+			([16e3, 0.0, 0.0], [0.661, 0.682]), ([0.0, 16e3, 0.0], [0.365, 0.542]), ([0.0, 0.0, 16e3], [0.003, 0.352]), ([5e4, 0.0, 0.0], [0.763, 0.630]), ([0.0, 5e4, 0.0], [0.221, 0.617]),
+			([0.0, 0.0, 5e4], [0.010, 0.892]), ([1e5, 0.0, 0.0], [0.684, 0.587]), ([0.0, 1e5, 0.0], [0.202, 0.587]), ([0.0, 0.0, 1e5], [0.025, 0.783]),
+		]),
+		([16.5, 38.0, 4.0], &[
+			([1e3, 0.0, 0.0], [0.973, 0.035]), ([0.0, 1e3, 0.0], [0.000, 0.141]), ([0.0, 0.0, 1e3], [0.493, 0.931]), ([0.0, 4e3, 0.0], [0.000, 0.178]), ([0.0, 0.0, 4e3], [0.632, 0.525]),
+		]),
+		([9.25, 10.0, -4.0], &[
+			([1e3, 0.0, 0.0], [0.745, 0.414]), ([0.0, 1e3, 0.0], [0.333, 0.134]), ([0.0, 0.0, 1e3], [0.003, 0.273]), ([4e3, 0.0, 0.0], [0.977, 0.665]), ([0.0, 4e3, 0.0], [0.938, 0.427]),
+			([0.0, 0.0, 4e3], [0.005, 0.562]),
+		]),
+	];
+
+	/// The first map stands where the client's does up to 100,000 studs from the world's origin, in the 39 recorded views above: to 0.03 texels, and as much
+	/// more as 32 bits are coarse that far out. With the sun's own direction for the map's axes its lines are up to half a texel off from 1,000 studs on.
+	#[test]
+	fn the_suns_first_map_keeps_the_clients_texels_far_from_the_origin() {
+		for ([clock, latitude, side], views) in FAR_LINES {
+			let sun = environment::sun_direction(clock, latitude);
+			for (origin, lines) in views {
+				let middle = Vec3::from(*origin);
+				let floor = culling::Bounds::new((middle - Vec3::new(32.0, 1.0, 32.0), middle + Vec3::new(32.0, 0.0, 32.0)), Affine3A::IDENTITY);
+				let camera = CameraSpec::LookAt { eye: (middle + Vec3::new(side, 8.0, -1.5)).to_array(), target: *origin, fov: 26.0 }.place(None, 1288, 808);
+				let cascades = sun_cascades(&camera, 1288.0 / 808.0, sun, [floor].into_iter(), 0.0, &SUN_SHADOWS);
+				let first = cascades.iter().find(|cascade| cascade.index == 0).unwrap();
+				let place = first.view_proj.as_dmat4().project_point3(middle.as_dvec3());
+				let within = 0.03 + f64::from(middle.abs().max_element()) * 1.5e-6;
+				for (axis, (clip, line)) in [place.x, place.y].into_iter().zip(lines).enumerate() {
+					let off = -clip * 0.5 * f64::from(first.texels) - line;
+					let off = off - off.round();
+					assert!(off.abs() <= within, "{origin:?} at {clock} o'clock, axis {axis}: {off:.3} texels off");
+				}
+			}
+		}
+	}
+
+	/// A point's depth in a map goes by the map's own way to the sun ([`sun_from`]), so an open floor far from the world's origin lies at the depth the map holds
+	/// of it, to a tenth of what light leaks by (SUN_LEAK). By the sun's direction it lay up to 0.16 studs behind at a million studs up in the first map, which
+	/// takes a fifth of the sun there; the client's floor is within 0.4 levels of the one near the origin (scene board camera/far-y-1000000 and far-y-1000).
+	#[test]
+	fn the_suns_maps_hold_an_open_floor_at_its_own_depth_far_from_the_origin() {
+		let sun = environment::sun_direction(14.5, 38.0);
+		for middle in [Vec3::ZERO, Vec3::new(1e5, 0.0, 0.0), Vec3::new(0.0, 1e5, 0.0), Vec3::new(-3.3e4, 0.0, 3.3e4)] {
+			let floor = culling::Bounds::new((middle - Vec3::new(2000.0, 1.0, 2000.0), middle + Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+			let camera = CameraSpec::LookAt { eye: (middle + Vec3::new(6.0, 8.0, 8.0)).to_array(), target: (middle + Vec3::Y).to_array(), fov: 50.0 }.place(None, 640, 360);
+			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
+			assert_eq!(cascades.len(), 4);
+			for cascade in cascades {
+				for side in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+					let point = (cascade.center + side * cascade.radius * 0.9).with_y(middle.y);
+					let drawn = 1.0 - cascade.view_proj.as_dmat4().project_point3(point.as_dvec3()).z * f64::from(cascade.far / cascade.span());
+					let read = f64::from((SUN_DEPTH_AHEAD - (point - cascade.center).dot(cascade.towards)) / cascade.span());
+					assert!((read - drawn).abs() <= 0.1 * 0.0075, "{middle:?}, map {}: {:.3} studs behind", cascade.index, (read - drawn) * f64::from(cascade.span()));
+				}
+			}
+		}
+	}
+
 	/// A caster's depth reaches the client's 16 bits (65,535 steps) to a fiftieth of a step, in every map and wherever in its sphere the caster stands: a soft
 	/// shadow's edge changes on 5 to 11 % of its pixels when a depth is that little off and falls to the next step. With 1 at the maps' far side they were 0.03 off at the
 	/// median in the first map and 0.18 at most.
@@ -500,8 +569,8 @@ mod sun_shadow_tests {
 			let sun = environment::sun_direction(6.7 + hour as f32 * 0.27, 38.0);
 			let eye = Vec3::new((hour * 37 % 97) as f32 - 48.0, 1.0 + (hour * 5 % 23) as f32, (hour * 53 % 89) as f32 - 44.0);
 			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + Vec3::new(0.3, -0.4, 1.0)).to_array(), fov: 50.0 }.place(None, 640, 360);
-			let towards = sun.as_dvec3().normalize();
 			for cascade in sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS) {
+				let towards = cascade.towards.as_dvec3().normalize();
 				for corner in 0..8 {
 					let side = |bit: i32| if corner & bit == 0 { -0.5 } else { 0.5 };
 					let caster = cascade.center + Vec3::new(side(1), side(2), side(4)) * cascade.radius;
