@@ -133,8 +133,9 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 			_ => [way / texture_length; 2],
 		};
 		let opacity = 1.0 - transparency.clamp(0.0, 1.0);
-		let q = (half.length() * 2.0).max(1e-6);
-		let vertex = |position: Vec3, u: f32, v: f32| BeamVertex { position: position.into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], params };
+		// flat over each segment's two triangles, not in perspective as a beam's: a trail's stripes stay as far apart where it
+		// narrows (recorded_trail_flat_tests)
+		let vertex = |position: Vec3, u: f32, v: f32| BeamVertex { position: position.into(), uvq: [u, v, 1.0], color: [color.x, color.y, color.z, opacity], params };
 		rows.push((vertex(center + half, u[0], 0.0), vertex(center - half, u[1], 1.0)));
 	}
 	for (index, pair) in rows.windows(2).enumerate() {

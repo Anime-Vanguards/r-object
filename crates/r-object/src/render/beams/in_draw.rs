@@ -10,7 +10,7 @@ use r_object_scene::scene::Beam;
 pub struct BeamVertex {
 	pub position: [f32; 3],
 	/// (u, v) times q, and q (the local width, a beam's [`LEAST_WEIGHT`] at least): u runs along the beam (the image's y), v across it
-	/// (the image's x), projectively over each segment's trapezoid (beam-texture: taper)
+	/// (the image's x), projectively over each segment's trapezoid (beam-texture: taper); a trail's q is 1
 	pub uvq: [f32; 3],
 	/// sRGB Color and opacity (1 - Transparency) here
 	pub color: [f32; 4],
