@@ -1917,13 +1917,14 @@ mod tests {
 	fn a_batch_s_helpers_are_lent_from_the_limit() {
 		let (running, most, ran) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
 		let room = Arc::new(AtomicUsize::new(0));
+		let over = Arc::new(AtomicBool::new(false));
 		let job = {
-			let (running, most, ran, room) = (running.clone(), most.clone(), ran.clone(), room.clone());
+			let (running, most, ran, room, over) = (running.clone(), most.clone(), ran.clone(), room.clone(), over.clone());
 			move |id: usize| {
 				most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-				// (until every thread there is room for has been in a job at once: on a busy PC one starts late)
-				let begun = Instant::now();
-				while most.load(Ordering::SeqCst) < room.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(2) {
+				// (until every thread there is room for has been in a job at once, however late one starts, or the test
+				// has given up)
+				while most.load(Ordering::SeqCst) < room.load(Ordering::SeqCst) && !over.load(Ordering::SeqCst) {
 					std::thread::sleep(Duration::from_millis(1));
 				}
 				std::thread::sleep(Duration::from_millis(25));
@@ -1955,7 +1956,8 @@ mod tests {
 			}
 			let deadline = Instant::now() + Duration::from_secs(60);
 			while !(workers.resting() && ran.lock().len() == 4 + 24) {
-				assert!(Instant::now() < deadline, "limit {limit}: {} of 28 jobs ran", ran.lock().len());
+				over.store(Instant::now() >= deadline, Ordering::SeqCst);
+				assert!(!over.load(Ordering::SeqCst), "limit {limit}: {} of 28 jobs ran, {} at once", ran.lock().len(), most.load(Ordering::SeqCst));
 				std::thread::sleep(Duration::from_millis(2));
 			}
 			assert!(most.load(Ordering::SeqCst) <= limit, "limit {limit}: {} ran at once", most.load(Ordering::SeqCst));
