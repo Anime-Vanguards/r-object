@@ -152,6 +152,8 @@
 	/// SurfaceLight's the same (the scene board's pairs/row09 and row25: a face Decal's eyes and mouth on the floor). The alpha is the image's
 	/// at the level the shadow map's texels pick: lines of alpha 255 and 0 a third of a
 	/// texel wide are 0.5 there, over the cut, and cast a whole shadow (tricks/caster-hidden-circle-decal's rim by the same rule).
+	/// Alpha times 1 - Transparency casts from 0.25 on: a ramp of alpha did from 0.247 to 0.252, at Transparency 0 and at 0.5
+	/// (studio-automation 3d-light/sky-cut-gradient and -half); here 0.267 casts and 0.235 doesn't.
 	#[test]
 	fn a_hidden_parts_decal_casts_shadows_through_its_alpha() {
 		let (state, renderer) = offline_renderer("decal-shadow");
@@ -187,6 +189,10 @@
 				crate::output::write_png(&path, 256, 256, &lines, false).unwrap();
 				let (dark, lit) = split(&none, &opaque, &draw(1.0, Some((file_uri(&path).as_str(), 0.0))));
 				assert!(dark > 0.9 && lit < 0.02, "fine lines of alpha 255 and 0: {dark} of the plate's shadow dark, {lit} lit; all of it dark expected");
+				for (left, right, transparency) in [(68, 60, 0.0), (136, 120, 0.5)] {
+					let (dark, lit) = split(&none, &opaque, &draw(1.0, Some((image(left, right).as_str(), transparency))));
+					assert!((0.35..0.65).contains(&dark) && (0.35..0.65).contains(&lit), "alpha {left} | {right} at Transparency {transparency}: {dark} of the plate's shadow dark, {lit} lit; half of it each expected");
+				}
 			}
 		}
 	}

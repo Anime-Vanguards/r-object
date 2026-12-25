@@ -2692,7 +2692,9 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 // casts a full square, a face Decal faint shadows of its strokes, a Decal at Transparency 1 nothing. The cut is the
 // SurfaceAppearance's: an opaque Texture at Transparency 0.5 casts its whole shadow and at 0.9 none, a disc on a part at
 // Transparency 0.8 casts the disc alone and at 0.5 the part's own shadow covers it, and with CastShadow off nothing casts
-// (the scene board's tricks/caster-hidden-*; where between 0.5 and 0.9 a decal stops is not measured).
+// (the scene board's tricks/caster-hidden-*). An image whose alpha runs from 0 to 1 casts from 0.247 to 0.252 of alpha on, and at the
+// decal's Transparency 0.5 from the same share of alpha times 0.5; the part's own Transparency, 1 or 0.8, changes nothing
+// (studio-automation 3d-light/sky-cut-gradient, -half and -part, the shadow edge's own width taken off).
 // The alpha is read at the level the shadow map's own texels pick, as the decal's colour is at the picture's, not SHADOW_CUT_SHARPEN
 // finer as a mesh's: read finer, a disc's soft rim and a face's strokes cast another shadow than Studio's (tricks/caster-hidden-circle-decal
 // and caster-t-1-with-decal: 2,643 and 719 pixels wrong, 221 and 114 so; a quarter of a level coarser, without LEVEL_BIAS, 1,340 and
