@@ -462,7 +462,7 @@ impl CpuPrewarm {
 		// 5. Collect unique remote (cache_key, TextureUse) pairs and pre-open + OS-cache their `.tex` files.
 		let mut tex_keys: HashSet<(String, TextureUse)> = HashSet::new();
 		let push_tex = |set: &mut HashSet<(String, TextureUse)>, uri: String, usage: TextureUse| {
-			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) && !assets.is_provided(&uri) {
+			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) && !assets.is_provided(super::downloads::key_source(&uri)) {
 				set.insert((uri, usage));
 			}
 		};
@@ -1106,6 +1106,47 @@ mod tests {
 
 	/// A dusk sky's maps prewarmed draw what they draw made cold: the sky mirrored, which is dimmer than the one drawn
 	/// ([`environment::CubeImage::mirrored`]), and the one distant surfaces fade into through an Atmosphere.
+	/// An EmissiveMask the program supplies is drawn, prewarmed or not, where the disk has the texture of an older one.
+	#[test]
+	fn a_supplied_mask_is_not_prewarmed_from_the_disk() {
+		let state = FixtureState::new("prewarm-supplied-mask");
+		let gpu = crate::render::test_gpu();
+		let mesh = state.path().join("quad.mesh");
+		std::fs::write(&mesh, crate::render::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
+		let mut model = crate::scene::build::ModelBuilder::new("Mask");
+		let card = model.part(&crate::scene::build::PartSpec { name: "Card".into(), class: "MeshPart", size: Vec3::new(4.0, 4.0, 0.2), ..Default::default() });
+		model.set(card, "MeshContent", rbx_dom_weak::types::Content::from_uri(crate::render::fixture_state::file_uri(&mesh)));
+		model.set(card, "InitialSize", rbx_dom_weak::types::Vector3::new(4.0, 4.0, 0.2));
+		let maps = [("ColorMapContent", 6), ("EmissiveMaskContent", 7)].into_iter().fold(rbx_dom_weak::InstanceBuilder::new("SurfaceAppearance"), |maps, (map, id)| {
+			maps.with_property(map, rbx_dom_weak::types::Content::from_uri(format!("rbxassetid://{id}")))
+		});
+		model.child(card, maps.with_property("EmissiveStrength", 3.0f32));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let views = [ViewRequest { width: 160, height: 120, camera: CameraSpec::LookAt { eye: [0.0, 1.0, -7.0], target: [0.0, 0.0, 0.0], fov: 50.0 }, ..Default::default() }];
+		let image = |value: u8| crate::output::encode_png(16, 16, &[value, value, value, 255].repeat(16 * 16), true).unwrap();
+		let assets = |mask: u8| {
+			let assets = r_object_assets::Assets::with_provided(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+			assets.provide("rbxassetid://6", image(120)).unwrap();
+			assets.provide("rbxassetid://7", image(mask)).unwrap();
+			assets
+		};
+		let draw = |mask: u8, prewarm: Option<CpuPrewarm>| {
+			let renderer = Renderer::new_with_prewarm(gpu.clone(), assets(mask), prewarm).expect("a renderer");
+			renderer.render_kept(&scene, &views, &ClipKept::live()).expect("a picture").0.remove(0).rgba
+		};
+		let (dark, lit) = (draw(0, None), draw(255, None));
+		assert!(dark != lit, "the mask is drawn");
+		// the older one, dark, as a download of it leaves it
+		let folder = texture_files::directory_for(state.path());
+		std::fs::create_dir_all(&folder).unwrap();
+		let mut older = r_object_image::Image::from_rgba8(16, 16, [0, 0, 0, 255].repeat(16 * 16));
+		r_object_image::generate_mips(&mut older);
+		let key = crate::render::texels::mask_key("rbxassetid://7");
+		assert!(texture_files::write(&folder.join(texture_files::asset_name(&key, TextureUse::Color, gpu.supports_bc())), &older, TextureUse::Color));
+		assert!(draw(255, None) == lit, "a cold render");
+		assert!(draw(255, Some(CpuPrewarm::build(&scene, &views, &assets(255), gpu.supports_bc()))) == lit, "a prewarmed render");
+	}
+
 	#[test]
 	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
 		let state = FixtureState::new("cpu-prewarm-dusk");

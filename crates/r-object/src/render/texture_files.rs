@@ -82,7 +82,7 @@ fn name(key: &str, usage: TextureUse, bc: bool) -> String {
 }
 
 /// The file name of a downloaded asset's texture ([`name`]).
-fn asset_name(key: &str, usage: TextureUse, bc: bool) -> String {
+pub(super) fn asset_name(key: &str, usage: TextureUse, bc: bool) -> String {
 	name(key, usage, bc)
 }
 
