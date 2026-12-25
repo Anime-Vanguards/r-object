@@ -2625,12 +2625,14 @@ mod tests {
 		*state.last_wake.lock() = five_ago;
 		assert!(state.go_dormant_with(Duration::from_secs(10), false).is_none(), "must stay awake before quiet_release elapses");
 		assert!(state.awake_now().is_some());
+		let held = Arc::downgrade(&awake);
 		drop(awake);
-		// Once `quiet_release` elapses, `go_dormant_with(..., false)` drops the GPU device in-process
-		// immediately (no child process spawned, no 90 s handover wait).
-		let started = Instant::now();
+		// Once `quiet_release` elapses, `go_dormant_with(..., false)` drops the GPU device in-process, done
+		// when it returns. No child process is started and waited for (90 s): a start opens its log first.
+		// (How long the driver takes to close the device is its own: 13.8 s once, right after a game.)
 		let note = state.go_dormant_with(Duration::from_secs(1), false).expect("must drop awake device once quiet_release elapses");
-		assert!(started.elapsed() < Duration::from_secs(5), "in-process dormant release took too long: {:?}", started.elapsed());
+		assert_eq!(held.strong_count(), 0, "the renderer is gone once it returns");
+		assert!(!dir.join("serve.log").exists(), "handover=false must not try to start a dormant copy");
 		assert!(note.contains("dormant, the GPU device"), "unexpected dormant note: {note}");
 		assert!(!state.handed_over.load(Ordering::SeqCst), "handover=false must not spawn a dormant copy");
 		assert!(state.awake_now().is_none(), "device should be released once quiet_release elapses");
