@@ -181,11 +181,7 @@ pub struct BeamDraw {
 impl super::Renderer {
 	/// Each beam's texture bind group: white without a texture (a solid ribbon), `None` while its
 	/// texture cannot be loaded, as Studio then draws no ribbon (texture-missing "beam-*": a texture
-	/// missing, refused (HTTP 403) or no image).
-	pub(super) fn beam_textures(&self, scene: &Scene, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
-		self.beam_textures_with(scene, &HashMap::new(), missing)
-	}
-
+	/// missing, refused (HTTP 403) or no image). `preloaded`: those loaded already.
 	pub(super) fn beam_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::resources::GpuTexture>>, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
 		let mut groups: HashMap<Option<String>, Option<Arc<wgpu::BindGroup>>> = HashMap::new();
 		scene

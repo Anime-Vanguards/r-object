@@ -136,18 +136,18 @@ larger.
 downloaded textures: 99.99 % of the pixels within 2/255 of each other, the largest difference 4/255 (2026-12-24).
 
 Frames a second in Chrome with its limit on them taken off, 1280 x 720 window, NVIDIA RTX 3060 Ti, the camera turning around
-parts of random shape, colour and material (2026-12-24):
+parts of random shape, colour and material (2026-12-25):
 
 | Parts | Triangles | Frames a second | Script a frame |
 |---|---|---|---|
-| 1,000 | 140,972 | 261-294 | 3.1-3.5 ms |
-| 5,000 | 698,768 | 73-84 | 12-13 ms |
-| 20,000 | 2,796,580 | 15-25, by where the camera is | 39-65 ms |
+| 1,000 | 140,972 | 336-382 | 2.4-2.7 ms |
+| 5,000 | 698,768 | 97-99 | 10 ms |
+| 20,000 | 2,796,580 | 20-24, by where the camera is | 41-49 ms |
 
 The page's thread is what limits them, not the GPU. Such a scene is the slow case: neighbouring parts that share a mesh and a
-material are drawn together, and here none do. The module is 15.7 MB, 2.5 MB as Brotli sends it. On a first visit, with
-nothing in the browser's cache, the first picture of `shapes.rbxmx` comes 2.7-3.0 s after the page opens and that of the 1,000
-parts 3.0-3.5 s, most of it the browser compiling shaders (16-thread processor; files served from the same machine).
+material are drawn together, and here none do. The module is 15.4 MB, 2.4 MB as Brotli sends it. On a first visit, with
+nothing in the browser's cache, the first picture of `shapes.rbxmx` comes 2.9-3.0 s after the page opens and that of the 1,000
+parts 3.0-3.3 s, most of it the browser compiling shaders (16-thread processor; files served from the same machine).
 
 ## Limits
 
@@ -157,7 +157,7 @@ parts 3.0-3.5 s, most of it the browser compiling shaders (16-thread processor; 
   draws, and loading a model holds the page up while it is prepared.
 - **GUIs** (`BillboardGui`, `SurfaceGui`) are not drawn: r-interface is a program of its own.
 - **Nothing is kept** between visits but what the browser caches of the files.
-- Animation, particles and beams have not been tried in a browser yet.
+- Animation and particles have not been tried in a browser yet.
 
 ## Licence
 

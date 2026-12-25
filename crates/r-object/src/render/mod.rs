@@ -3019,6 +3019,37 @@ fn mesh_bytes(mesh: &geometry::CpuMesh) -> u64 {
 	(std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
 }
 
+/// `items` without repeats, in the order they first come.
+fn unique<T: Copy + Eq + std::hash::Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+	let mut seen = std::collections::HashSet::new();
+	items.into_iter().filter(|&item| seen.insert(item)).collect()
+}
+
+/// The texture key of `uri`, the image or a map of `decal`.
+fn decal_map_key(decal: &crate::scene::Decal, uri: &str) -> String {
+	if decal.surface.pixelated { texels::raw_key(uri) } else { uri.to_string() }
+}
+
+/// The textures `decal` is drawn with: its own, or those of the `pack` it draws ([`crate::scene::Decal::drawn_pack`]).
+fn decal_key(decal: &crate::scene::Decal, pack: Option<&TexturePack>) -> MaterialKey {
+	let surface = &decal.surface;
+	let key = |uri: &str| decal_map_key(decal, uri);
+	let (image, [normal, metalness, roughness, emissive]) = match pack {
+		Some(pack) => (pack.color.as_deref().unwrap_or_default(), [&pack.normal, &pack.metalness, &pack.roughness, &pack.emissive]),
+		None => (decal.texture.as_str(), [&surface.normal_map, &surface.metalness_map, &surface.roughness_map, &surface.emissive_mask]),
+	};
+	MaterialKey {
+		color: (!image.is_empty()).then(|| key(image)),
+		normal: normal.as_deref().map(key),
+		metalness: metalness.as_deref().map(key),
+		roughness: roughness.as_deref().map(key),
+		emissive: emissive.as_deref().map(|mask| key(&texels::mask_key(mask))),
+		// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
+		// on a ball's face, whose far edges r-object's repeating sampler drew red)
+		clamped: decal.tiling.is_none(),
+	}
+}
+
 /// What [`Renderer::prefetch_held`] loaded, which no cache lets go of while this is held.
 #[derive(Default)]
 pub struct Prefetched {
@@ -6863,15 +6894,20 @@ impl Renderer {
 		Prefetched { whole: !self.gpu.take_held_back(), ..held.into_inner() }
 	}
 
-	/// What `scene` draws with, loaded and let go of to the caches, or put in `held` until an upload finds no room.
+	/// What `scene` draws with, loaded and let go of to the caches, or put in `held` until an upload finds no room. In one order
+	/// every time: a turn after such an upload comes by all that the turns before it loaded, and holds it, before it loads more.
 	fn load_ahead(&self, scene: &Scene, held: Option<&Mutex<Prefetched>>) {
 		let stopped = || held.is_some() && self.gpu.held_back();
-		let load = |uri: &str, usage: TextureUse| {
-			if stopped() {
-				return;
+		let keep = |texture: &Arc<GpuTexture>| {
+			if let Some(held) = held {
+				held.lock().textures.push(texture.clone());
 			}
-			if let (Ok(texture), Some(held)) = (self.load_texture(uri, usage), held) {
-				held.lock().textures.push(texture);
+		};
+		let load = |uri: &str, usage: TextureUse| {
+			if !stopped()
+				&& let Ok(texture) = self.load_texture(uri, usage)
+			{
+				keep(&texture);
 			}
 		};
 		let meshes: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().filter(|_| !stopped()).map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
@@ -6880,29 +6916,35 @@ impl Renderer {
 			None => drop(meshes),
 		}
 		let materials: Vec<PartMaterial> = scene.parts.par_iter().map(|part| self.part_material(part, &scene.materials, &mut Vec::new(), None, None)).collect();
-		let keys: Vec<&MaterialKey> = materials.iter().map(|material| &material.key).collect::<std::collections::HashSet<_>>().into_iter().collect();
+		let decals = scene.parts.par_iter().filter(|part| !part.shadow_only).flat_map_iter(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0));
+		// (one whose pack is not there is not drawn)
+		let decals: Vec<MaterialKey> = decals.filter_map(|decal| Some(decal_key(decal, decal.drawn_pack().map(|pack| self.texture_pack(pack)).transpose().ok()?.as_deref()))).collect();
+		let keys: Vec<&MaterialKey> = unique(materials.iter().map(|material| &material.key).chain(&decals));
 		keys.par_iter().for_each(|key| {
 			for (uri, usage) in key.textures() {
 				load(uri, usage);
 			}
 		});
-		let images: Vec<String> = scene
-			.parts
-			.iter()
-			.filter(|part| !part.shadow_only)
-			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| decal.texture.to_string()))
-			.chain(scene.particles.iter().filter_map(|emitter| emitter.texture.clone()))
-			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(str::to_string))
-			.collect::<std::collections::HashSet<_>>()
-			.into_iter()
-			.collect();
+		let images: Vec<&str> = unique(scene.particles.iter().filter_map(|emitter| emitter.texture.as_deref()).chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0)));
 		images.par_iter().for_each(|uri| load(uri, TextureUse::Color));
 		// the particles' warps, read as data
-		let warps: Vec<String> = scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect::<std::collections::HashSet<_>>().into_iter().collect();
+		let warps: Vec<&str> = unique(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1));
 		warps.par_iter().for_each(|uri| load(uri, TextureUse::Data));
+		// the beams' and trails', whole as they are drawn
+		let ribbons: Vec<&String> = unique(scene.beams.iter().filter_map(|beam| beam.texture.as_ref()).chain(scene.trails.iter().filter_map(|trail| trail.texture.as_ref())));
+		let mut loaded = HashMap::new();
+		for uri in ribbons {
+			if stopped() {
+				return;
+			}
+			if let Ok(texture) = self.effect_image(uri, TextureUse::Color) {
+				keep(&texture);
+				loaded.insert(uri.clone(), texture);
+			}
+		}
 		let mut missing = Vec::new();
-		let _ = self.beam_textures(scene, &mut missing);
-		let _ = self.trail_textures(scene, &mut missing);
+		let _ = self.beam_textures_with(scene, &loaded, &mut missing);
+		let _ = self.trail_textures_with(scene, &loaded, &mut missing);
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
@@ -7513,7 +7555,7 @@ impl Renderer {
 				})
 				.flatten()
 				.filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty())
-				.map(|decal| decal.texture.to_string())
+				.map(|decal| decal_map_key(decal, &decal.texture))
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
 				.collect();
@@ -7977,10 +8019,7 @@ impl Renderer {
 				if !mesh_uv && matches!(special_mesh, Some(mesh_type::HEAD | mesh_type::FILE_MESH)) && decal.face != 5 {
 					continue;
 				}
-				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
-				// on a ball's face, whose far edges r-object's repeating sampler drew red)
 				let surface = &decal.surface;
-				let decal_map_key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
 				// a decal whose maps the engine packed, with no image or map of its own, draws the pack's (Decal.TexturePackContent:
 				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
 				// references it here")
@@ -7994,21 +8033,14 @@ impl Renderer {
 					},
 					_ => None,
 				};
-				let image = packed.as_ref().map_or_else(|| decal.texture.to_string(), |pack| pack.color.clone().unwrap_or_default());
-				let uri = decal_map_key(image.clone());
-				let (normal_map, metalness_map, roughness_map, emissive_mask) = match &packed {
-					Some(pack) => (pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()),
-					None => (surface.normal_map.clone(), surface.metalness_map.clone(), surface.roughness_map.clone(), surface.emissive_mask.clone()),
-				};
+				let decal_key = decal_key(decal, packed.as_deref());
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
-				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (decal_map_key(map.to_string()), usage)));
-				let emissive = emissive_mask.as_deref().map(|mask| decal_map_key(texels::mask_key(mask)));
-				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
-				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
+				let maps = || decal_key.textures().skip(usize::from(decal_key.color.is_some()));
+				if maps().any(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins).is_err_and(|error| error.is::<streaming::Pending>())) {
 					out.streaming = true;
 					continue;
 				}
-				let texture = match if image.is_empty() { Ok(None) } else { self.decal_texture(&uri, context.stand_ins).map(Some) } {
+				let texture = match decal_key.color.as_deref().map(|uri| self.decal_texture(uri, context.stand_ins)).transpose() {
 					Ok(texture) => texture,
 					Err(error) if error.is::<streaming::Pending>() => {
 						out.streaming = true;
@@ -8016,12 +8048,10 @@ impl Renderer {
 					}
 					Err(error) => {
 						missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
-						stable &= !names_local_file(&uri);
+						stable &= !decal_key.color.as_deref().is_some_and(names_local_file);
 						continue;
 					}
 				};
-				let [normal, metalness, roughness] = maps.map(|map| map.map(|(map, _)| map));
-				let decal_key = MaterialKey { color: texture.is_some().then_some(uri), normal, metalness, roughness, emissive, clamped: decal.tiling.is_none() };
 				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, texture);
 				// Blend the face into the skin before lighting. In Studio Edit 0.751, avatars R6-face-half
 				// and R15-face-half show the black eye at half skin colour with the full reflection.
@@ -15258,6 +15288,128 @@ mod camera_reuse_tests {
 		let held = renderer.prefetch_held(&scene);
 		assert!(held.whole);
 		assert_eq!(held.textures.iter().map(|texture| texture.bytes()).sum::<u64>(), (0..11).map(|level| (1024u64 >> level).pow(2) * 4).sum::<u64>());
+	}
+
+	/// A scene whose images are more than the cache keeps of what nothing draws gets to its first frame all the same, wherever they
+	/// are drawn: those of one turn are held for the next, and the frame has nothing left to load.
+	#[test]
+	fn images_past_the_idle_cache_are_all_there_after_some_turns() {
+		const IMAGES: usize = 8;
+		type Named = Vec<(&'static str, String)>;
+		let state = FixtureState::new("upload-past-the-cache");
+		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+		let gpu = Arc::new(gpu);
+		gpu.never_wait_for_tests();
+		let uri = |index: usize| format!("rbxassetid://{}", 100 + index);
+		let scene_of = |class: &str, properties: &dyn Fn(usize) -> Named, resample: u32| {
+			let mut model = ModelBuilder::new("Images");
+			let part = model.part(&PartSpec { name: "Part".into(), size: Vec3::splat(4.0), ..Default::default() });
+			let ends = [-4.0f32, 4.0].map(|x| model.child(part, rbx_dom_weak::InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(x, 3.0, 0.0))))));
+			for index in 0..IMAGES {
+				let drawn = model.child(part, rbx_dom_weak::InstanceBuilder::new(class).with_name(format!("{index}")));
+				for (name, uri) in properties(index) {
+					model.set(drawn, name, Content::from_uri(uri));
+				}
+				if class == "Decal" {
+					model.set(drawn, "ResampleMode", rbx_dom_weak::types::Enum::from_u32(resample));
+				} else {
+					model.set(drawn, "Attachment0", ends[0]);
+					model.set(drawn, "Attachment1", ends[1]);
+				}
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			// (no sun and moon, whose images only a frame loads and a cache this small lets go of)
+			scene.environment.sky = Some(crate::scene::environment::Sky { celestial_bodies_shown: false, ..Default::default() });
+			scene
+		};
+		let texture = |index: usize| vec![("TextureContent", uri(index))];
+		let maps = |index: usize| ["TextureContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent", "EmissiveMaskContent"].into_iter().enumerate().map(|(map, name)| (name, uri(index + map * IMAGES))).collect::<Named>();
+		let packed = |index: usize| vec![("TexturePackContent", format!("rbxassetid://{}", 10 + index))];
+		let scenes = [
+			("beams", scene_of("Beam", &texture, 0), 1),
+			("trails", scene_of("Trail", &texture, 0), 1),
+			("decals", scene_of("Decal", &maps, 0), 5),
+			("pixelated decals", scene_of("Decal", &maps, 1), 5),
+			("packed decals", scene_of("Decal", &packed, 0), 5),
+		];
+		let noise = |index: usize| {
+			let texels: Vec<u8> = (0..512 * 512 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761).wrapping_add(index as u32) >> 24) as u8).collect();
+			crate::output::encode_png(512, 512, &texels, true).unwrap()
+		};
+		let images: Vec<Vec<u8>> = (0..IMAGES * 5).map(noise).collect();
+		// (on one thread, as in a browser: several would each find the same room)
+		let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+		let done = || {
+			gpu.untold_for_tests(false);
+			gpu.wait_for(gpu.submit([])).unwrap();
+			assert_eq!(gpu.outstanding_uploads(), 0);
+		};
+		let leave = |room: u64| {
+			gpu.untold_for_tests(true);
+			gpu.uploaded(BUDGET - room);
+		};
+		for (what, scene, each) in &scenes {
+			let mut renderer = supplied_renderer(gpu.clone(), state.path());
+			Arc::get_mut(&mut renderer.inner).expect("no other user of it").textures = Cache::new(1 << 20);
+			for (index, image) in images.iter().enumerate() {
+				renderer.assets.provide(&uri(index), image.clone()).unwrap();
+			}
+			for index in 0..IMAGES {
+				let map = |name: &str, map: usize| format!("<{name}>{}</{name}>", 100 + index + map * IMAGES);
+				let pack = format!("<texturepack_version>2</texturepack_version>{}{}{}{}{}", map("color", 0), map("normal", 1), map("metalness", 2), map("roughness", 3), map("emissive", 4));
+				renderer.assets.provide(&format!("rbxassetid://{}", 10 + index), pack.into_bytes()).unwrap();
+			}
+			// what any frame has: the sky and its maps, the block and the detail maps
+			let mut bare = scene.clone();
+			(bare.beams, bare.trails) = Default::default();
+			Arc::make_mut(&mut bare.parts[0]).decals.clear();
+			let views = [view([7.0, 6.0, -14.0])];
+			one.install(|| renderer.render_kept(&bare, &views, &ClipKept::new())).unwrap();
+			assert!(!gpu.take_held_back());
+			let (mut held, mut turns) = (Prefetched::default(), 0);
+			while !held.whole {
+				assert!(turns <= IMAGES * each / 2, "{what}: no first frame after {turns} turns, with {} images held", held.textures.len());
+				done();
+				// (room for two of them more than the turn before)
+				leave(3 << 20);
+				held = one.install(|| renderer.prefetch_held(scene));
+				turns += 1;
+			}
+			let loaded: std::collections::HashSet<*const GpuTexture> = held.textures.iter().map(Arc::as_ptr).collect();
+			assert!(turns > 2 && loaded.len() >= IMAGES * each, "{what}: {} images in {turns} turns", loaded.len());
+			done();
+			// (none for another image)
+			leave(64 << 10);
+			let (_, stats) = one.install(|| renderer.render_kept(scene, &views, &ClipKept::new())).unwrap();
+			assert!(!gpu.take_held_back(), "{what}: the frame had more to load");
+			assert!(!stats.missing.iter().any(|reason| reason.contains("rbxassetid://")), "{what}: {:?}", stats.missing);
+			done();
+		}
+	}
+
+	/// A Pixelated decal is drawn with its image and maps, or its pack's, as they are stored; any other with them as textures are.
+	#[test]
+	fn a_pixelated_decal_has_its_maps_as_they_are_stored() {
+		let mut model = ModelBuilder::new("Decals");
+		let part = model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+		let maps = ["TextureContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent", "EmissiveMaskContent"];
+		for resample in [0, 1] {
+			let decal = model.child(part, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("ResampleMode", rbx_dom_weak::types::Enum::from_u32(resample)));
+			for (map, id) in maps.into_iter().zip(1..) {
+				model.set(decal, map, Content::from_uri(format!("rbxassetid://{id}")));
+			}
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let pack = texture_pack::parse(b"<texturepack_version>2</texturepack_version><color>1</color><normal>2</normal><metalness>3</metalness><roughness>4</roughness><emissive>5</emissive>").unwrap();
+		for (decal, stored) in scene.parts[0].decals.iter().zip([false, true]) {
+			for pack in [None, Some(&pack)] {
+				let key = decal_key(decal, pack);
+				let keys: Vec<&str> = key.textures().map(|(key, _)| key).collect();
+				assert_eq!(keys.iter().map(|key| downloads::key_source(key)).collect::<Vec<_>>(), [1, 2, 3, 4, 5].map(|id| format!("rbxassetid://{id}")));
+				assert!(keys.iter().all(|key| key.starts_with(texels::RAW_PREFIX) == stored), "{keys:?}");
+			}
+		}
 	}
 
 	/// Trusses of 2, 4 … 512 studs in one turn: a mesh each, all of them within the budget.
