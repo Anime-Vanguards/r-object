@@ -321,6 +321,37 @@
 			}
 		}
 	}
+	/// Two pixels a texel (NearIntensity over 0.2 in a view this small): what a near plate shows past its edges, and the light just within them, as
+	/// recorded ([`near_plates`]): two pixels within and six past the left, right, upper and lower edge of the plates 0.7 and 0.9 near.
+	#[test]
+	fn a_near_plate_shows_past_its_edges_as_in_studio() {
+		let state = FixtureState::new("dof-near-edges");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let picture = near_plates(&renderer, 0.35);
+		let studio: [(usize, [[u8; 8]; 4]); 2] = [
+			(5, [[147, 134, 49, 31, 23, 20, 18, 17], [159, 148, 99, 69, 43, 28, 21, 18], [163, 153, 83, 52, 34, 23, 19, 18], [152, 138, 69, 44, 29, 21, 19, 18]]),
+			(6, [[147, 133, 66, 41, 26, 20, 18, 18], [159, 148, 127, 90, 56, 34, 23, 19], [163, 152, 110, 70, 42, 27, 21, 18], [152, 138, 93, 58, 35, 24, 19, 18]]),
+		];
+		for (place, edges) in studio {
+			let [x, y] = near_plate(place);
+			// (the second pixel within each edge)
+			let ways = [("left", [x - 71, y]), ("right", [x + 70, y]), ("upper", [x, y - 91]), ("lower", [x, y + 90])];
+			for ((edge, [x, y]), levels) in ways.into_iter().zip(edges) {
+				let drawn: [f32; 8] = std::array::from_fn(|out| {
+					let [column, row] = match edge {
+						"left" => [x - out, y],
+						"right" => [x + out, y],
+						"upper" => [x, y - out],
+						_ => [x, y + out],
+					};
+					picture[row * 644 + column]
+				});
+				assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 10.0), "plate {place}, {edge} edge: {drawn:?}, Studio {levels:?}");
+			}
+		}
+	}
+
 	/// Just inside a near plate's edge the blur on the picture's own pixels takes in a little of the wall in focus beside it: the first pixel within
 	/// the right edge of the plates 0.7, 0.9 and 1 near, and within the lower edge of those 0.5 to 1 near, as recorded ([`near_plates`]). Taps that count
 	/// by the square of how near they are leave the nearest ones 3 to 4 levels too bright.
