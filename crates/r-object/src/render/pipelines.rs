@@ -108,6 +108,10 @@ pub enum Key {
 	BloomExtractFast,
 	BloomDown,
 	BloomUp,
+	/// The glow at graphics quality levels 6 to 11 (render::bloom::Bloom::low): its first picture, the coarser ones, the blur
+	BloomLowRead,
+	BloomLowDown,
+	BloomLowUp,
 	Resolve,
 	ResolveOpaque,
 	/// How much of a flat background each pixel hides (`fs_background_share`), before a BlurEffect and the resolve
@@ -165,7 +169,7 @@ pub enum Key {
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 95;
+	pub const COUNT: usize = 98;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -243,6 +247,9 @@ impl Key {
 			Key::BloomExtractFast => 93,
 			Key::SunMomentsArray => 57,
 			Key::BallOutline(samples) => [59, 60, 75][sample(samples)],
+			Key::BloomLowRead => 95,
+			Key::BloomLowDown => 96,
+			Key::BloomLowUp => 97,
 		}
 	}
 
@@ -264,6 +271,9 @@ impl Key {
 			Key::BloomExtractFast,
 			Key::BloomDown,
 			Key::BloomUp,
+			Key::BloomLowRead,
+			Key::BloomLowDown,
+			Key::BloomLowUp,
 			Key::Resolve,
 			Key::ResolveOpaque,
 			Key::BackgroundShare,
@@ -909,6 +919,9 @@ impl Pipelines {
 			Key::BloomExtractFast => self.bloom_pipeline("fs_extract_fast", &self.bloom_pipeline_layout),
 			Key::BloomDown => self.bloom_pipeline("fs_down", &self.bloom_pipeline_layout),
 			Key::BloomUp => self.bloom_pipeline("fs_up", &self.bloom_pipeline_layout),
+			Key::BloomLowRead => self.bloom_pipeline("fs_low_read", &self.bloom_pipeline_layout),
+			Key::BloomLowDown => self.bloom_pipeline("fs_low_down", &self.bloom_pipeline_layout),
+			Key::BloomLowUp => self.bloom_pipeline("fs_low_up", &self.bloom_pipeline_layout),
 			Key::Resolve => self.resolve_pipeline("fs_resolve", OUTPUT_FORMAT),
 			Key::ResolveOpaque => self.resolve_pipeline("fs_resolve_opaque", OUTPUT_FORMAT),
 			Key::BackgroundShare => self.resolve_pipeline("fs_background_share", HDR_FORMAT),

@@ -8699,9 +8699,12 @@ impl Renderer {
 				families.keys(samples, scene_depth.is_some(), lean.opaque, &mut wanted);
 				wanted.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }]);
 				if bloom_on {
-					wanted.extend([if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }, Key::BloomDown]);
-					if bloom_count > 1 {
-						wanted.push(Key::BloomUp);
+					wanted.push(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract });
+					match (bloom.low, bloom_count > 1) {
+						(false, false) => wanted.push(Key::BloomDown),
+						(false, true) => wanted.extend([Key::BloomDown, Key::BloomUp]),
+						(true, false) => wanted.extend([Key::BloomLowRead, Key::BloomLowUp]),
+						(true, true) => wanted.extend([Key::BloomLowRead, Key::BloomLowDown, Key::BloomLowUp]),
 					}
 				}
 				if flat.is_some() {
@@ -9045,11 +9048,9 @@ impl Renderer {
 			// (a supersampled render's pixels are averaged onto the picture's: the glow is the picture's, not the render's)
 			let footprint = supersample as f32;
 			let working = (width, height);
-			// (source.w past 1: how much of the threshold's peak reads the luminance; footprint.z how much of the
-			// weighting does)
 			let uniform = |threshold: bool, chain: [f32; 4]| BloomUniform {
-				source: [frame.environment[2], bloom.threshold, bloom.cap, if threshold { 1.0 + bloom.luminance[1] } else { 0.0 }],
-				footprint: [footprint, footprint, bloom.luminance[0], bloom.weighting[if threshold { 0 } else { 1 }]],
+				source: [frame.environment[2], bloom.threshold, bloom.cap, if threshold { 1.0 } else { 0.0 }],
+				footprint: [footprint, footprint, 0.0, 0.0],
 				chain,
 				background: resolve_uniform.background,
 			};
@@ -9057,8 +9058,9 @@ impl Renderer {
 			let scale = |from: (u32, u32), to: (u32, u32)| [from.0 as f32 / to.0 as f32, from.1 as f32 / to.1 as f32];
 			// the textures: the working grid, each level's texels, then for each level below the last its sum with the
 			// coarser one. A level is half the finer one's size, rounded down: 644 x 404 has 322 x 202, 161 x 101, 80 x 50
+			// (at graphics quality levels 6 to 11 the first is that third one, and the last level has a sum too: its blur)
 			bloom_views.push(bloom_target("bloom source", working));
-			let mut size = working;
+			let mut size = if bloom.low { (width / 4, height / 4) } else { working };
 			let mut levels = Vec::new();
 			for _ in 0..bloom_count {
 				size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
@@ -9066,7 +9068,7 @@ impl Renderer {
 				levels.push((bloom_views.len() - 1, size));
 			}
 			let mut sums = Vec::new();
-			for &(_, size) in &levels[..levels.len() - 1] {
+			for &(_, size) in &levels[..levels.len() - usize::from(!bloom.low)] {
 				bloom_views.push(bloom_target("bloom up", size));
 				sums.push(bloom_views.len() - 1);
 			}
@@ -9074,19 +9076,35 @@ impl Renderer {
 			let (mut previous, mut finer) = (0, working);
 			for (index, &(level, size)) in levels.iter().enumerate() {
 				let [across, down] = scale(finer, size);
-				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [across, down, bloom.intensity, 0.0])), self.pipelines.get(Key::BloomDown), level, "bloom down"));
+				let key = match (bloom.low, index) {
+					(false, _) => Key::BloomDown,
+					(true, 0) => Key::BloomLowRead,
+					(true, _) => Key::BloomLowDown,
+				};
+				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [across, down, bloom.intensity, 0.0])), self.pipelines.get(key), level, "bloom down"));
 				(previous, finer) = (level, size);
 			}
-			// the last level enters with its weight
-			let (mut upper, mut weight) = (previous, bloom.levels[levels.len() - 1]);
-			for index in (0..levels.len() - 1).rev() {
-				let (up, (level, size)) = (sums[index], levels[index]);
-				let [across, down] = scale(levels[index + 1].1, size);
-				let sum = uniform(false, [across, down, bloom.levels[index], weight]);
-				bloom_steps.push((step(&bloom_views[upper], Some(&bloom_views[level]), sum), self.pipelines.get(Key::BloomUp), up, "bloom up"));
-				(upper, weight) = (up, 1.0);
+			if bloom.low {
+				// each level blurred at its weight, with the sum of the coarser ones; the resolve samples the first one's
+				for index in (0..levels.len()).rev() {
+					let (coarser, weight) = sums.get(index + 1).map_or((&self.defaults.no_bloom, 0.0), |&sum| (&bloom_views[sum], 1.0));
+					let sum = uniform(false, [0.0, 0.0, bloom.levels[index], weight]);
+					bloom_steps.push((step(coarser, Some(&bloom_views[levels[index].0]), sum), self.pipelines.get(Key::BloomLowUp), sums[index], "bloom up"));
+				}
+				bloom_output = sums[0];
+			} else {
+				// the last level enters with its weight
+				let (mut upper, mut weight) = (previous, bloom.levels[levels.len() - 1]);
+				for index in (0..levels.len() - 1).rev() {
+					let (up, (level, size)) = (sums[index], levels[index]);
+					let [across, down] = scale(levels[index + 1].1, size);
+					let sum = uniform(false, [across, down, bloom.levels[index], weight]);
+					bloom_steps.push((step(&bloom_views[upper], Some(&bloom_views[level]), sum), self.pipelines.get(Key::BloomUp), up, "bloom up"));
+					(upper, weight) = (up, 1.0);
+				}
+				(bloom_output, bloom_weight) = (upper, weight);
 			}
-			(bloom_output, bloom_weight) = (upper, weight * bloom::LIGHT_UNIT);
+			bloom_weight *= bloom::LIGHT_UNIT;
 		}
 		spans.mark("post setup");
 		resolve_uniform.bloom[0] = bloom_weight;

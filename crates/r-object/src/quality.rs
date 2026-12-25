@@ -66,10 +66,9 @@ pub struct Quality {
 	/// under PrioritizeLightingQuality false 0 through 9, 3 at 10 ... 51 at 13, then about the maps' reach under false;
 	/// under LightingStyle Soft with it false 0 at every level, where no level draws the maps.
 	pub back_light_radius: f32,
-	/// The built-in glow round Neon: 0 at levels 1-5, 1 at 6-11, 2 from 12 (render/bloom.rs GLOW_TIERS).
+	/// The glow round Neon and very bright pixels, a BloomEffect's or the built-in one: 0 none at levels 1-5, 1 at 6-11
+	/// from a picture an eighth of the view's size (render/bloom.rs Bloom::low), 2 the whole chain from 12.
 	pub glow: u8,
-	/// BloomEffect (from 12).
-	pub bloom_effect: bool,
 	/// Ambient occlusion (from 20).
 	pub ambient_occlusion: bool,
 	/// Anti-aliasing samples: 1 at levels 1-16, 2 at 17, 4 from 18.
@@ -275,7 +274,6 @@ impl Quality {
 				6..=11 => 1,
 				_ => 2,
 			},
-			bloom_effect: level >= 12,
 			ambient_occlusion: level >= 20,
 			msaa: match level {
 				0..=16 => 1,
@@ -309,7 +307,7 @@ mod tests {
 		let top = Quality::top();
 		assert_eq!(top.sun_shadows, Some(SunReach { full: 587.5, gone: 587.5 }));
 		assert_eq!((top.light_reach, top.shading_radius), (f32::INFINITY, f32::INFINITY));
-		assert!(top.specular && top.bloom_effect && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
+		assert!(top.specular && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
 		assert_eq!((top.glow, top.msaa, top.particle_rate), (2, 4, 1.0));
 		// the shadow maps: none below 8, gone by 66 at 9 (full to 59), 587.5 from 19
 		assert_eq!(Quality::new(7, false, true).sun_shadows, None);
@@ -370,7 +368,6 @@ mod tests {
 			assert_eq!(Quality::new(level, true, false).back_light_radius, 0.0, "level {level}");
 		}
 		assert_eq!([5, 6, 11, 12].map(|level| Quality::new(level, false, true).glow), [0, 1, 1, 2]);
-		assert!(!Quality::new(11, false, true).bloom_effect && Quality::new(12, false, true).bloom_effect);
 		assert!(!Quality::new(19, false, true).ambient_occlusion && Quality::new(20, false, true).ambient_occlusion);
 		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 2, 4]);
 		assert!(!Quality::new(15, false, true).glass_refraction && Quality::new(16, false, true).sun_rays_depth_of_field);

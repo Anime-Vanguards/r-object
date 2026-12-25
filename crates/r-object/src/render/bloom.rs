@@ -43,27 +43,6 @@ const BLOOM_LEAST_SIZE: f32 = 7.0;
 #[doc(hidden)]
 pub const MAX_LEVELS: usize = 5;
 
-/// The built-in glow's three strengths by graphics quality level (crate::quality::Quality::glow: levels 1-5, 6-11,
-/// 12 and up), each [threshold, amplitude, the downsamples' brightness weighting, how much of it reads the
-/// luminance instead of the brightest channel, how much of the threshold's peak does]; 12 and up is the fit above.
-/// Measured in a Roblox client (0.747, fixtures/quality-levels.luau `bloom`: white, red and cyan Neon bars and a
-/// 0.4-stud speck in the dark, 1600 x 900, two sessions a level alike), each halo in linear light as a share of
-/// level 12's 0.8 / 1.5 studs out: at 6-11 white 0.67 / 0.67, red 0.94 / 0.84, cyan 0.70 / 0.60, the speck 0.58 (the
-/// red bar's least dimmed: the luminance weighs it down least); at 1-5 white 0.64 / 0.58, red 0.37 / 0.28, cyan 0.56
-/// / 0.46, the speck 0.24 (a red source's peak read partly as luminance glows least; a small one is weighed down
-/// most). Fitted on r-object's chain against those shares times r-object's own level-21 halo (rms of the log ratio over the
-/// seven: 6-11 0.38 drawn as 12 → 0.11, 1-5 0.92 → 0.21, its white bar 0.79 / 0.68 and the speck 1.33 of the
-/// client's share). The threshold stays 12's: a lower one fitted these Neon bars a little better (0.29 at 0.8) but
-/// made a daylight scene's sky and sunlit surfaces glow, 20 of 255 over the client at level 4.
-/// The amplitudes are shares of the built-in glow's ([`BUILT_IN_GLOW`]), so the levels below 12 keep their share of it.
-/// (Fitted on an earlier chain, which weighed a level's texels; level 12's own weighing turned out to be the scene's √x,
-/// shaders/bloom.wgsl fs_down.)
-const GLOW_TIERS: [[f32; 5]; 3] = [
-	[BLOOM_THRESHOLD, 0.8 * BUILT_IN_GLOW, 0.6, 0.0, 0.4],
-	[BLOOM_THRESHOLD, 0.8 * BUILT_IN_GLOW, 0.2, 1.0, 0.0],
-	[BLOOM_THRESHOLD, BUILT_IN_GLOW, 0.0, 0.0, 0.0],
-];
-
 /// The built-in glow is a BloomEffect at its defaults: Intensity 1, Size 24 and Threshold 2. In Studio 0.751 a BloomEffect with
 /// those leaves the picture as it is without one: the scene board's (tools/board) `neon/red` and `neon/red-bloom`,
 /// `neon/white` and `neon/white-bloom`, by day and at night, differ by under 0.003 in linear light at every distance
@@ -71,13 +50,6 @@ const GLOW_TIERS: [[f32; 5]; 3] = [
 const BUILT_IN_GLOW: f32 = 1.0;
 /// As a BloomEffect.Size.
 const BUILT_IN_GLOW_SIZE: f32 = 24.0;
-
-/// `R_OBJECT_TUNE_GLOW="threshold,amplitude,weighting,luminance weighting,luminance peak"` replaces the glow tier
-/// below 12 a view draws, for fits.
-fn tuned_glow() -> Option<[f32; 5]> {
-	let values: Vec<f32> = std::env::var("R_OBJECT_TUNE_GLOW").ok()?.split(',').filter_map(|part| part.trim().parse().ok()).collect();
-	values.try_into().ok()
-}
 
 /// `R_OBJECT_TUNE_BLOOM="scale=2520,view=510,glow=1,size=24"`, for fits: [`BLOOM_SIZE_SCALE`], the √(width x height)
 /// the levels are counted for instead of the picture's, and the built-in glow's strength and Size. Keys left out keep
@@ -104,12 +76,18 @@ pub struct Bloom {
 	pub levels: [f32; MAX_LEVELS],
 	/// The working grid's cap on the exposed radiance
 	pub cap: f32,
-	/// How much the first level's downsample, and the deeper ones', weigh a sample down by its brightness: 0 but on the
-	/// lower graphics quality levels
-	pub weighting: [f32; 2],
-	/// How much the downsamples' weighting, and the first level's peak against the threshold, read the
-	/// luminance instead of the brightest channel (0 for the brightest channel)
-	pub luminance: [f32; 2],
+	/// At graphics quality levels 6 to 11, whose glow is made another way (shaders/bloom.wgsl fs_low_read, fs_low_down, fs_low_up): the first
+	/// level is a picture an eighth of the view's size ([`LOW_SCALE`]) and holds at most one [`LIGHT_UNIT`], after the Intensity: white
+	/// Neon glows the same at Intensity 1 and 4, only wider at a larger Size. Its blur is a Gaussian of one texel, two texels out.
+	///
+	/// Read off Neon plates 2 to 160 pixels wide on black, white, 40 grays and 40 colours, in pictures of 644 x 404 and
+	/// 1280 x 720 at level 8, and at 6 and 11, under the built-in glow and three BloomEffects (simulator recordings, Roblox Studio
+	/// 0.751, `studio-automation`): this is within 0.3 to 0.4 of a level of 255 of them (rms), where rounding alone leaves 0.29. How much
+	/// of a texel must be lit took more to see: in Roblox a texel keeps what it held a frame before, between its two reads,
+	/// so plates on the same pixels glow differently from one recording to the next (of 45 texels with one read on a plate that the
+	/// scene before had lit, 44 stayed lit; of 21 dark ones none lit up). Not explained: under Intensity 4, Size 56 and Threshold 0.5 at
+	/// levels 8 and 11 six texels round two of the plates hold light though neither read is over the threshold.
+	pub low: bool,
 }
 
 impl Bloom {
@@ -121,6 +99,11 @@ impl Bloom {
 		self.levels.iter().rposition(|weight| *weight > 0.0).map_or(0, |last| last + 1)
 	}
 }
+
+/// What a picture's extent is divided by at graphics quality levels 6 to 11 before its levels are counted ([`bloom_levels`]): the first
+/// is an eighth of the view, a quarter of the first above. So a 644 x 404 picture has one level at Size 24 and 1.50 at 56, and one of
+/// 1280 x 720 1.19 at 24; the recorded ones fit 0.505 and 0.195 of a second level.
+const LOW_SCALE: f32 = 4.0;
 
 /// The levels a bloom of BloomEffect.Size `size` keeps in a picture of `extent` = √(width x height) pixels, and their
 /// weights: log2(size x extent / [`BLOOM_SIZE_SCALE`]) of them, from one to [`MAX_LEVELS`], each at its full weight but the last, which has
@@ -143,22 +126,12 @@ pub fn bloom_levels(size: f32, extent: f32) -> [f32; MAX_LEVELS] {
 /// Sizes 30 and 40 matched 40; a Camera's BloomEffect and ColorCorrectionEffect drew exactly as the
 /// Lighting's).
 ///
-/// At a graphics quality level (crate::quality::Quality) below 12 BloomEffects add nothing (a white
-/// Neon bar's halo in the dark 0.8 studs out reads 78 of 255 at level 11 with a BloomEffect of Threshold
-/// 0.8 and without, 145 with it at 12) and the built-in glow takes the level's strength (GLOW_TIERS).
+/// At graphics quality levels 1 to 5 nothing glows, with a BloomEffect or without, and at 6 to 11 the glow is made another
+/// way ([`Bloom::low`]).
 #[doc(hidden)]
 pub fn bloom_parameters(environment: &Environment, quality: &Quality, width: u32, height: u32) -> Bloom {
 	let extent = tuned_bloom("view").unwrap_or((width as f32 * height as f32).sqrt());
-	let (glow, glow_size) = (tuned_bloom("glow").unwrap_or(BUILT_IN_GLOW), tuned_bloom("size").unwrap_or(BUILT_IN_GLOW_SIZE));
-	let built_in = Bloom { threshold: BLOOM_THRESHOLD, intensity: glow, levels: bloom_levels(glow_size, extent), cap: BLOOM_CAP, weighting: [0.0; 2], luminance: [0.0; 2] };
-	if !quality.bloom_effect || quality.glow < 2 {
-		let [threshold, amplitude, weighting, luminance_weighting, luminance_peak] = match quality.glow {
-			tier @ 0..=1 => tuned_glow().unwrap_or(GLOW_TIERS[tier as usize]),
-			_ => GLOW_TIERS[2],
-		};
-		// (the deeper levels hold the light times the amplitude, and what they weigh a sample by was fitted on the light itself)
-		return Bloom { threshold, intensity: amplitude, weighting: [weighting, 0.625 * weighting / amplitude], luminance: [luminance_weighting, luminance_peak], ..built_in };
-	}
+	let built_in = (tuned_bloom("glow").unwrap_or(BUILT_IN_GLOW), tuned_bloom("size").unwrap_or(BUILT_IN_GLOW_SIZE), BLOOM_THRESHOLD / LIGHT_UNIT);
 	let mut combined: Option<(f32, f32, f32)> = None;
 	for effect in &environment.effects {
 		if let PostEffect::Bloom { intensity, size, threshold } = effect {
@@ -169,14 +142,9 @@ pub fn bloom_parameters(environment: &Environment, quality: &Quality, width: u32
 			});
 		}
 	}
-	match combined {
-		Some((intensity, size, threshold)) => Bloom {
-			threshold: LIGHT_UNIT * threshold,
-			intensity,
-			levels: bloom_levels(size, extent),
-			..built_in
-		},
-		None => built_in,
-	}
+	let (intensity, size, threshold) = combined.unwrap_or(built_in);
+	let low = quality.glow == 1;
+	let levels = if quality.glow == 0 { [0.0; MAX_LEVELS] } else { bloom_levels(size, if low { extent / LOW_SCALE } else { extent }) };
+	Bloom { threshold: LIGHT_UNIT * threshold, intensity, levels, cap: BLOOM_CAP, low }
 }
 

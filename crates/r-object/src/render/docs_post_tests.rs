@@ -422,6 +422,53 @@ fn a_blur_takes_the_glow_along() {
 	);
 }
 
+/// The glow round Neon at graphics quality levels 6 to 11 as Roblox draws it: white Neon plates before black in a 644 x 404 picture, with
+/// the green levels recorded 3, 8 and 14 pixels outside the left, right, upper and lower edge, on the lines through the plate's middle.
+/// Each texel of this glow reads two points of the picture; these plates cover both or neither, so the frames before don't change what
+/// it keeps (Bloom::low in render/bloom.rs). A BloomEffect of Intensity 1, Size 24 and Threshold 2 draws the same. At levels 1 to 5 nothing glows.
+/// Source: studio-automation (simulator recordings, Roblox Studio 0.751: Neon plates at quality levels 5, 6, 8 and 11; 6, 8 and 11 alike)
+#[test]
+fn neon_glows_at_low_quality_levels_as_recorded() {
+	// the plate's left and upper edge and its side, in pixels
+	const PLATES: [([f32; 3], [[f32; 3]; 4]); 4] = [
+		([426.0, 112.0, 32.0], [[149.0, 99.0, 30.0], [164.0, 115.0, 37.0], [144.0, 93.0, 28.0], [169.0, 121.0, 40.0]]),
+		([192.0, 185.0, 32.0], [[143.0, 92.0, 27.0], [169.0, 121.0, 39.0], [147.0, 97.0, 29.0], [167.0, 118.0, 38.0]]),
+		([353.0, 357.0, 16.0], [[113.0, 68.0, 19.0], [136.0, 92.0, 27.0], [137.0, 94.0, 29.0], [112.0, 68.0, 19.0]]),
+		([363.0, 122.0, 6.0], [[76.0, 51.0, 16.0], [78.0, 55.0, 17.0], [76.0, 52.0, 16.0], [78.0, 55.0, 17.0]]),
+	];
+	let views = Views::new();
+	// the plates face the camera from 40 studs, as recorded
+	let stud = 404.0 / 80.0 / 10f32.to_radians().tan();
+	for ([left, top, side], recorded) in PLATES {
+		let at = Vec3::new((left + side / 2.0 - 322.0) / stud, (202.0 - top - side / 2.0) / stud, -40.0);
+		let plate = PartSpec { material: 288, ..board("Plate", at, Vec3::new(side / stud, side / stud, 0.05), [255; 3]) };
+		let green = |level: u32, effects: Vec<InstanceBuilder>| {
+			let mut scene = place(&views, std::slice::from_ref(&plate), effects.into_iter().map(|effect| (Home::Lighting, effect)).collect(), &[]);
+			scene.environment.sky = None;
+			let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 20.0 };
+			let request = ViewRequest { width: 644, height: 404, bloom: true, quality: Some(level), camera, ..view(Vec3::ZERO, Vec3::NEG_Z) };
+			let picture = views.draw(&scene, &request);
+			let [middle_x, middle_y] = [(left + side / 2.0) as usize, (top + side / 2.0) as usize];
+			let [first_x, first_y, last_x, last_y] = [left, top, left + side - 1.0, top + side - 1.0].map(|edge| edge as usize);
+			let read = |x: usize, y: usize| picture[y * 644 + x][1];
+			[
+				[3, 8, 14].map(|out| read(first_x - out, middle_y)),
+				[3, 8, 14].map(|out| read(last_x + out, middle_y)),
+				[3, 8, 14].map(|out| read(middle_x, first_y - out)),
+				[3, 8, 14].map(|out| read(middle_x, last_y + out)),
+			]
+		};
+		let near = |drawn: [[f32; 3]; 4]| drawn.iter().flatten().zip(recorded.iter().flatten()).all(|(drawn, recorded)| (drawn - recorded).abs() <= 2.0);
+		for level in [6, 8, 11] {
+			let drawn = green(level, vec![]);
+			assert!(near(drawn), "level {level}, the plate at {left}, {top}: {drawn:?}, {recorded:?} recorded");
+		}
+		let drawn = green(8, vec![effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", 24.0f32.into()), ("Threshold", 2.0f32.into())])]);
+		assert!(near(drawn), "a BloomEffect as strong as the built-in glow, the plate at {left}, {top}: {drawn:?}, {recorded:?} recorded");
+		assert_eq!(green(5, vec![]), [[0.0; 3]; 4], "nothing glows at level 5");
+	}
+}
+
 /// BloomEffect.Threshold: "Threshold determines how bright a color can be before it blooms. If set to 1, only pure white colors will
 /// bloom. If set to 0, all colors will bloom."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect

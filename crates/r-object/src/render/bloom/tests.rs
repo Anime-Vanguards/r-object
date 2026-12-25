@@ -28,9 +28,6 @@
 		let built_in = bloom_of(Vec::new());
 		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 2.0 }]);
 		assert_eq!(effect, built_in);
-		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true), SIZE.0, SIZE.1);
-		assert!((at(6).intensity / built_in.intensity - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");
-		assert_eq!(at(12), built_in);
 	}
 
 	/// The levels follow Size times √(width x height): a view twice as wide keeps what one twice as tall does, and a Size twice
@@ -93,7 +90,7 @@
 		let pipelines = DevicePipelines::take(&gpu).0;
 		let device = &gpu.device;
 		let bloom = bloom_of(vec![PostEffect::Bloom { intensity: 0.4, size: 24.0, threshold: 1.0 }]);
-		let params = BloomUniform { source: [1.0, bloom.threshold, bloom.cap, 0.0], footprint: [1.0, 1.0, 0.0, bloom.weighting[1]], chain: [1.0, 1.0, 0.0, 0.0], background: [0.0; 4] };
+		let params = BloomUniform { source: [1.0, bloom.threshold, bloom.cap, 0.0], footprint: [1.0, 1.0, 0.0, 0.0], chain: [1.0, 1.0, 0.0, 0.0], background: [0.0; 4] };
 		let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&params), usage: wgpu::BufferUsages::UNIFORM });
 		let texture = |usage| wgpu::TextureDescriptor {
 			label: None,
@@ -149,23 +146,33 @@
 		assert_eq!(&*read.slice(..).get_mapped_range(), bytemuck::bytes_of(&pixel));
 	}
 
-	/// Below graphics quality level 12 a BloomEffect adds nothing and the built-in glow takes the level's tier:
-	/// weaker, its weighting reading the luminance (6-11) and its peak too (1-5); from 12 as without a level.
+	/// Nothing glows at graphics quality levels 1 to 5, 6 to 11 make the glow from smaller pictures with the Intensity before
+	/// their cap, and 12 and up draw as without a level, a BloomEffect's glow and the built-in one alike.
+	/// Source: studio-automation, the recordings [`Bloom::low`] names
 	#[test]
 	fn a_quality_level_picks_its_glow() {
-		let effect = vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 0.8 }];
-		let at = |level: u32, effects: Vec<PostEffect>| bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::new(level, false, true), SIZE.0, SIZE.1);
-		assert_eq!(at(12, effect.clone()), bloom_of(effect.clone()), "12 draws the BloomEffect");
-		assert_eq!(at(21, Vec::new()), bloom_of(Vec::new()));
-		for level in [1, 5, 6, 11] {
-			assert_eq!(at(level, effect.clone()), at(level, Vec::new()), "level {level}: the BloomEffect adds nothing");
+		let bloom = |intensity, size, threshold| vec![PostEffect::Bloom { intensity, size, threshold }];
+		let at = |level: u32, effects: Vec<PostEffect>, (width, height): (u32, u32)| bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::new(level, false, true), width, height);
+		for effects in [Vec::new(), bloom(4.0, 56.0, 0.5)] {
+			for level in [1, 3, 5] {
+				assert_eq!(at(level, effects.clone(), SIZE).level_count(), 0, "level {level}");
+			}
+			for level in [12, 21] {
+				assert_eq!(at(level, effects.clone(), SIZE), bloom_of(effects.clone()), "level {level}");
+			}
+			for level in [6, 8, 11] {
+				assert_eq!(at(level, effects.clone(), SIZE), at(8, effects.clone(), SIZE), "level {level}");
+			}
 		}
-		let (low, middle, top) = (at(5, Vec::new()), at(6, Vec::new()), at(12, Vec::new()));
-		assert_eq!(at(1, Vec::new()), low);
-		assert_eq!(at(11, Vec::new()), middle);
-		assert!(middle.intensity < top.intensity && low.intensity < top.intensity, "weaker below 12");
-		assert!(low.weighting[0] > middle.weighting[0] && middle.weighting[0] > top.weighting[0], "small sources weighed down most below 6");
-		assert_eq!((low.threshold, middle.threshold), (top.threshold, top.threshold), "no lower threshold: daylight does not glow");
-		assert_eq!((top.luminance, middle.luminance[1]), ([0.0; 2], 0.0));
-		assert!(middle.luminance[0] > 0.0 && low.luminance[1] > 0.0);
+		let small = (644, 404);
+		let built_in = at(8, Vec::new(), small);
+		assert!(built_in.low && built_in.levels[..2] == [1.0, 0.0], "{built_in:?}");
+		assert_eq!(at(8, bloom(1.0, 24.0, 2.0), small), built_in, "the built-in glow is that BloomEffect here too");
+		assert_eq!(at(8, bloom(0.0, 24.0, 2.0), small).level_count(), 0, "Intensity 0 removes every halo");
+		for (effects, size, second) in [(bloom(4.0, 56.0, 0.5), small, 0.505), (Vec::new(), (1280, 720), 0.195)] {
+			let bloom = at(8, effects, size);
+			assert!(bloom.levels[0] == 1.0 && (bloom.levels[1] - second).abs() < 0.02, "{size:?}: {:?} against {second} recorded", bloom.levels);
+		}
+		let strong = at(8, bloom(4.0, 56.0, 0.5), small);
+		assert_eq!((strong.intensity, strong.threshold), (4.0, 0.5 * LIGHT_UNIT));
 	}
