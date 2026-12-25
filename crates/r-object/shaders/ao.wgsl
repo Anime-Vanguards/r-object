@@ -145,9 +145,10 @@ const ORDER: array<f32, 16> = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n:
 // A = max(0, 1 - strength mean(max(0, c) max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
 // places along a spiral of 1.8 turns, each seen in 4 quarter turns, the places shifted per pixel; a sample's depth is read between
-// the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One outside the
-// picture lies at the nearest place inside, at the depth read there; on the right the inside ends two half-resolution pixels before the
-// picture does (measured to a quarter of a pixel; why isn't known).
+// the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One past the right
+// or bottom edge lies at the last place inside, which is two half-resolution pixels before the picture ends (measured to a quarter of a
+// pixel on the right; why isn't known). One past the left or top edge stays where it is, at the depth of the outermost pixel beside it: a
+// surface that runs away towards that edge darkens along it.
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -177,7 +178,7 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
 		for (var turn = 0; turn < turns; turn++) {
 			offset = vec2<f32>(-offset.y, offset.x);
-			let at = clamp(middle + offset, vec2<f32>(0.0), max(extent - vec2<f32>(2.0, 0.0), vec2<f32>(0.0)));
+			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
 			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
 			// the corner the four pixels round it share
 			let corner = floor(read - 0.5) + 1.0;
