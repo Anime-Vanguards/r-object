@@ -120,6 +120,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_forcefield_depth_tests;
     #[cfg(test)]
+    mod recorded_gui_greys_tests;
+    #[cfg(test)]
     mod recorded_gui_tests;
     #[cfg(test)]
     mod recorded_light_sources_tests;
