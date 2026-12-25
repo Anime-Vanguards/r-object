@@ -31,12 +31,13 @@
 	}
 
 	/// The levels follow Size times √(width x height): a view twice as wide keeps what one twice as tall does, and a Size twice
-	/// as large in a picture half as wide and tall the same levels (the recordings [`bloom_levels`] names).
+	/// as large in a picture half as wide and tall the same levels (the recordings [`bloom_levels`] names). The last level's shares are worked out from
+	/// [`BLOOM_SIZE_SCALE`], not read off a recording: a new scale needs them worked out again.
 	#[test]
 	fn a_larger_picture_keeps_more_levels() {
 		let at = |size: f32, width: u32, height: u32| bloom_parameters(&Environment { effects: vec![PostEffect::Bloom { intensity: 1.0, size, threshold: 2.0 }], ..Default::default() }, &Quality::top(), width, height);
 		let built_in = |width: u32, height: u32| bloom_parameters(&Environment::default(), &Quality::top(), width, height);
-		for (width, height, levels, last) in [(644, 404, 3, 0.285), (1288, 404, 3, 0.785), (1924, 1124, 4, 0.813), (2880, 1620, 5, 0.368)] {
+		for (width, height, levels, last) in [(644, 404, 3, 0.280), (1288, 404, 3, 0.780), (1924, 1124, 4, 0.808), (2880, 1620, 5, 0.363)] {
 			let bloom = built_in(width, height);
 			assert_eq!(bloom.level_count(), levels, "{width} x {height}");
 			assert!((bloom.levels[levels - 1] - last).abs() < 0.005, "{width} x {height}: the last level at {}", bloom.levels[levels - 1]);
