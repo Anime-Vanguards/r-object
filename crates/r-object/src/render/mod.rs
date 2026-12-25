@@ -5121,13 +5121,21 @@ impl Renderer {
 
 	/// [`Renderer::prepare_environment`] for a clip's frames whose parts are all the same (a playback that
 	/// changes nothing): their preparation key made by the first, shared by the rest (a map's
-	/// 3,710 parts encoded 1.5 MB a frame, 12 % of a busy service's samples under eight clips).
+	/// 3,710 parts encoded 1.5 MB a frame, 12 % of a busy service's samples under eight clips). With a
+	/// terrain's water or grass in it, which move by themselves, each frame has its own.
 	pub fn prepare_environment_sharing(&self, scene: &Scene, parts: &PartsKey) -> PreparedSky {
 		let env_start = Instant::now();
 		let mut missing = Vec::new();
 		let mut untrusted_hashes = 0usize;
 		let maps = self.environment(scene, &mut missing, &mut untrusted_hashes);
-		let key = if scene.environment.viewport.is_none() || !scene.has_more_than_parts() { parts.0.get_or_init(|| scene_key(scene).map(|key| self.shared_key(key))).clone() } else { None };
+		let own = || scene_key(scene).map(|key| self.shared_key(key));
+		let key = if scene.environment.viewport.is_some() && scene.has_more_than_parts() {
+			None
+		} else if crate::scene::terrain::moving(scene) {
+			own()
+		} else {
+			parts.0.get_or_init(own).clone()
+		};
 		let env_ms = env_start.elapsed().as_secs_f64() * 1000.0;
 		let particle_start = Instant::now();
 		let particles = particles::simulate_all(scene);

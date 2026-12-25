@@ -3934,6 +3934,74 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// A terrain's water and grass move with no playback: a clip draws them anew in every frame, and land alone but once.
+	#[test]
+	fn a_terrains_water_and_grass_move_in_a_clip() {
+		use crate::scene::terrain::{Cell, VOXELS, Voxels};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom, types::Variant};
+		let state = std::env::temp_dir().join(format!("r-object-terrain-clip-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		// (slot 1 is Water, 2 Grass)
+		for (name, cell, moves) in [("water", Cell { slot: 1, solid: 0, liquid: 255 }, true), ("grass", Cell { slot: 2, solid: 255, liquid: 0 }, true), ("land", Cell { slot: 2, solid: 255, liquid: 0 }, false)] {
+			let mut voxels = Voxels::default();
+			for (x, z) in (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z))) {
+				voxels.set(glam::IVec3::new(x, 0, z), cell);
+			}
+			let mut model = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = model.root_ref();
+			let terrain = InstanceBuilder::new("Terrain")
+				.with_name("Terrain")
+				.with_property(VOXELS, Variant::BinaryString(voxels.encode().into()))
+				.with_property("Decoration", name == "grass")
+				.with_property("WaterWaveSize", 1.0f32)
+				.with_property("WaterWaveSpeed", 60.0f32);
+			let terrain = model.insert(root, terrain);
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &model, &[terrain]).unwrap();
+			let input = state.join(format!("{name}.rbxm"));
+			std::fs::write(&input, bytes).unwrap();
+			let job = VideoJob {
+				input: input.display().to_string(),
+				select: None,
+				out: Some(state.join(name)),
+				view: ViewRequest { width: 128, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 10.0, 20.0], target: [0.0, 2.0, 0.0], fov: 60.0 }, ..Default::default() },
+				name: default_name(),
+				playback: None,
+				playback_file: None,
+				playback_overlay: None,
+				start: 0.0,
+				duration: 0.5,
+				fps: 8.0,
+				speed: 1.0,
+				times: None,
+				orbit: 0.0,
+				format: VideoFormat::Png,
+				sheet: 0,
+				materials_from: None,
+				lighting_from: None,
+				map: None,
+				frame: None,
+				focus: None,
+				ffmpeg: None,
+				camera_track: None,
+				keep_default_camera: false,
+				sheet_first: false,
+				copies: Vec::new(),
+				relative_to: None,
+				nvenc: None,
+			};
+			let result = run(&renderer, &SceneCache::default(), &job, None).unwrap();
+			assert_eq!(result.frames, 4);
+			let distinct: std::collections::HashSet<Vec<u8>> = (0..result.frames).map(|frame| std::fs::read(state.join(name).join(format!("frames/{frame:04}.png"))).unwrap()).collect();
+			assert_eq!(distinct.len(), if moves { result.frames } else { 1 }, "{name}: pictures that differ");
+		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	#[test]
 	fn helpers_make_frames_ahead_each_once_and_in_order() {
 		use std::sync::atomic::{AtomicUsize, Ordering};
