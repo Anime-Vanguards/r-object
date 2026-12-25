@@ -8,6 +8,8 @@ use std::path::Path;
 
 /// What the hashed files may use from outside them, none of which can change a kept file's bytes.
 const OUTSIDE: &[&str] = &[
+	// which asset a key stands for (texels::raw_key asks it whether a key gets RAW_PREFIX): the key is in the file's name
+	"downloads::key_source",
 	// types
 	"MaterialKey",
 	"Renderer",
