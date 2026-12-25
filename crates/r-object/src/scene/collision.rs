@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{SharedString, Variant};
 use serde::{Deserialize, Serialize};
@@ -129,8 +129,30 @@ pub struct Triangles {
 	pub colors: Vec<[u8; 4]>,
 	pub indices: Vec<u32>,
 	pub hulls: u32,
-	/// The boxes terrain fills of a lamp's voxels, their low and high corners in the mesh's space (scene::terrain)
-	pub filled: Vec<(Vec3, Vec3)>,
+	/// What terrain fills of a lamp's voxels, and the least corner of the first in the mesh's space (scene::terrain)
+	pub filled: Option<(Vec3, Arc<Cells>)>,
+}
+
+/// The cells of a piece of terrain as the voxels of lamps' shadows, which are as large as they are and lie on them
+#[derive(Debug, PartialEq)]
+pub struct Cells {
+	/// How many there are along X, Y and Z
+	pub count: IVec3,
+	/// What each covers of its voxel across X, Y and Z, in 255ths; Z runs first, then Y
+	pub shares: Vec<[u8; 3]>,
+	/// Of all of it
+	pub hash: u64,
+}
+
+impl Cells {
+	/// What one covers of its voxel across X, Y and Z; None past them and where there is no ground
+	pub fn share(&self, cell: IVec3) -> Option<[f32; 3]> {
+		if cell.min_element() < 0 || cell.cmpge(self.count).any() {
+			return None;
+		}
+		let share = self.shares[((cell.x * self.count.y + cell.y) * self.count.z + cell.z) as usize];
+		(share != [0; 3]).then(|| share.map(|share| f32::from(share) / 255.0))
+	}
 }
 
 /// Which parts the view draws: those that collide (the default), are queried, are touched, or all

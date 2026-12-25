@@ -30,7 +30,7 @@ use rayon::prelude::*;
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{MaterialColors, Ref, TerrainMaterials, Variant};
 
-use super::collision::Triangles;
+use super::collision::{Cells, Triangles};
 use super::load::Document;
 use super::{Geometry, Part, Scene, props};
 #[doc(hidden)]
@@ -463,7 +463,7 @@ pub struct ChunkMesh {
 	/// The slots of `solid`'s triangles (the cell each lies on: [`surface::Surface`])
 	faces: Vec<u8>,
 	/// What its cells fill of a lamp's voxels ([`surface::filled`])
-	filled: Vec<(Vec3, Vec3)>,
+	filled: Option<(Vec3, Arc<Cells>)>,
 	water: Triangles,
 	grass: Vec<Blade>,
 }
@@ -739,8 +739,8 @@ fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, tile: Option
 	for position in &mut local.positions {
 		*position = (Vec3::from(*position) - centre).to_array();
 	}
-	for (low, high) in &mut local.filled {
-		(*low, *high) = (*low - centre, *high - centre);
+	if let Some((low, _)) = &mut local.filled {
+		*low -= centre;
 	}
 	Some(Part {
 		path: path.to_string(),

@@ -27,7 +27,7 @@ use glam::{Mat3A, Vec3, Vec3A};
 use rayon::prelude::*;
 
 use super::light_box::LightBox;
-use crate::scene::collision::Solid;
+use crate::scene::collision::{Cells, Solid};
 use crate::scene::extract::mesh_type;
 use crate::scene::{Geometry, Part, Scene};
 
@@ -1234,6 +1234,8 @@ pub struct LocalFiller {
 	/// A wedge's shape, which covers less than its box
 	#[doc(hidden)]
 	pub slope: Option<Shape>,
+	/// A piece of terrain's cells, one a voxel, in place of its box
+	cells: Option<Arc<Cells>>,
 	/// Hash of this filler's exact geometry and opacity, for per-light visibility caching
 	#[doc(hidden)]
 	pub hash: u64,
@@ -1268,12 +1270,15 @@ impl LocalFiller {
 		let (lo, hi) = (filler.center - filler.extent, filler.center + filler.extent);
 		let turned = filler.inverse.abs();
 		let voxel_proj = (turned.x_axis + turned.y_axis + turned.z_axis) * (VOXEL * 0.5);
-		LocalFiller { filler, lo, hi, voxel_proj, slope, hash }
+		LocalFiller { filler, lo, hi, voxel_proj, slope, cells: None, hash }
 	}
 
 	/// Per axis, the share of the voxel from `at` (its least corner) the part covers across it ([`LocalFiller`]), opaque;
 	/// None where it does not reach into the voxel.
 	fn share(&self, at: Vec3A) -> Option<[f32; 3]> {
+		if let Some(cells) = &self.cells {
+			return cells.share(((at - self.lo) / VOXEL).round().as_ivec3());
+		}
 		let share = self.box_share(at)?;
 		let Some(shape) = self.slope else {
 			return Some(share);
@@ -1465,23 +1470,24 @@ impl LocalFillers {
 	#[doc(hidden)]
 	pub fn new(scene: &Scene) -> Self {
 		use std::hash::{Hash, Hasher};
-		let mut boxes: Vec<(&Part, (Vec3, Vec3A))> = Vec::with_capacity(scene.parts.len());
 		// (a MeshPart that collides as its box, CollisionFidelity Box, holds nothing back)
-		for part in scene.parts.iter().map(|part| &**part).filter(|part| is_local_filler(part)) {
-			match &part.geometry {
-				Geometry::Collision { mesh, .. } if part.class == "Terrain" => {
-					// (the voxels are its cells: scene::terrain knows how full each is)
-					for &(low, high) in &mesh.filled {
-						let center = part.cframe.transform_point3((low + high) * 0.5);
-						boxes.push((part, ((high - low).max(Vec3::splat(0.01)), center.into())));
-					}
-				}
-				_ => boxes.push((part, filled_box(part))),
-			}
-		}
-		let fillers: Vec<LocalFiller> = boxes
-			.into_iter()
-			.map(|(part, filled)| {
+		let fillers: Vec<LocalFiller> = scene
+			.parts
+			.iter()
+			.map(|part| &**part)
+			.filter(|part| is_local_filler(part))
+			.filter_map(|part| {
+				let ground = match &part.geometry {
+					Geometry::Collision { mesh, .. } if part.class == "Terrain" => Some(mesh.filled.as_ref()?),
+					_ => None,
+				};
+				let filled = ground.map_or_else(
+					|| filled_box(part),
+					|(low, cells)| {
+						let size = cells.count.as_vec3() * VOXEL;
+						(size, part.cframe.transform_point3(*low + size * 0.5).into())
+					},
+				);
 				let filler = Filler::filling(part, Fill::Box, filled);
 				let mut hasher = std::collections::hash_map::DefaultHasher::new();
 				for value in [filler.center.to_array(), filler.half.to_array(), filler.inverse.x_axis.to_array(), filler.inverse.y_axis.to_array(), filler.inverse.z_axis.to_array()].iter().flatten().chain([&filler.opacity]) {
@@ -1493,7 +1499,8 @@ impl LocalFillers {
 					_ => None,
 				};
 				slope.map(|shape| shape as u8).hash(&mut hasher);
-				LocalFiller::new(filler, slope, hasher.finish())
+				ground.map(|(_, cells)| cells.hash).hash(&mut hasher);
+				Some(LocalFiller { cells: ground.map(|(_, cells)| cells.clone()), ..LocalFiller::new(filler, slope, hasher.finish()) })
 			})
 			.collect();
 		let grid = LocalGrid::build(&fillers);

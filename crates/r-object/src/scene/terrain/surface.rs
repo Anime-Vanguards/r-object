@@ -340,67 +340,49 @@ pub(super) fn water(field: &Field, color: [u8; 3]) -> Surface {
 	build(field, &values, &[WATER_SLOT; SAMPLES], &[Shape::Soft; SLOTS], -0.5 * CELL, color)
 }
 
-/// The most boxes a chunk's solid cells are kept as ([`filled`])
-const FILLED: usize = 16;
-
 fn cells(low: IVec3, high: IVec3) -> impl Iterator<Item = IVec3> {
 	(low.x..=high.x).flat_map(move |x| (low.y..=high.y).flat_map(move |y| (low.z..=high.z).map(move |z| IVec3::new(x, y, z))))
 }
 
-/// The boxes a chunk's own solid cells fill of a lamp's voxels, as low and high corners in world studs. Those voxels are as large as
-/// the cells and lie on them, and a cell fills its own by its occupancy, from the side where the ground goes on (own). Cells of one
-/// occupancy that make a box are one, and a chunk with more than [`FILLED`] keeps one box round them all.
-pub(super) fn filled(field: &Field) -> Vec<(Vec3, Vec3)> {
-	let origin = (field.low + EDGE).as_vec3();
-	let occupancy = |cell: IVec3| field.solid[at(cell + EDGE)];
-	let own = |cell: IVec3| ((cell.x * CHUNK + cell.y) * CHUNK + cell.z) as usize;
-	let mut taken = vec![false; CHUNK_CELLS];
-	let mut boxes: Vec<(Vec3, Vec3)> = Vec::new();
-	for low in cells(IVec3::ZERO, IVec3::splat(CHUNK - 1)) {
-		let value = occupancy(low);
-		if value == 0 || taken[own(low)] {
-			continue;
-		}
-		let mut high = low;
-		for axis in 0..3 {
-			while high[axis] + 1 < CHUNK {
-				let (mut first, mut last) = (low, high);
-				last[axis] += 1;
-				first[axis] = last[axis];
-				if !cells(first, last).all(|cell| occupancy(cell) == value && !taken[own(cell)]) {
-					break;
-				}
-				high = last;
+/// What a chunk's own solid cells fill of a lamp's voxels, which are as large as the cells and lie on them, and the least corner of
+/// the first in world studs. A cell fills its own by its occupancy, from the side where the ground goes on (own), and covers it as a
+/// part of that size does (render::lightgrid `LocalFiller`): ground thinner than a voxel closes the whole of it across.
+///
+/// The faces between this chunk and the next one along an axis are drawn here. One that is solid as far as is seen from here may draw
+/// nothing itself, and hold nothing back then, so its first layer is filled here too.
+pub(super) fn filled(field: &Field) -> Option<(Vec3, Arc<Cells>)> {
+	let occupancy = |cell: IVec3| f32::from(field.solid[at(cell + EDGE)]) / 256.0;
+	let solid = |cell: IVec3| occupancy(cell) > 0.0;
+	let next: [bool; 3] = std::array::from_fn(|axis| {
+		let (mut low, mut high) = (IVec3::ZERO, IVec3::splat(CHUNK - 1));
+		low[axis] = CHUNK;
+		high[axis] = CHUNK + EDGE - 1;
+		cells(low, high).all(solid)
+	});
+	let counts = |cell: &IVec3| {
+		let mut past = (0..3).filter(|&axis| cell[axis] == CHUNK);
+		solid(*cell) && past.next().is_none_or(|axis| next[axis] && past.next().is_none())
+	};
+	let all = || cells(IVec3::ZERO, IVec3::splat(CHUNK)).filter(counts);
+	let (low, high) = (all().reduce(IVec3::min)?, all().reduce(IVec3::max)?);
+	let share = |cell: IVec3| -> [u8; 3] {
+		let own = occupancy(cell);
+		// along each axis how much of the voxel it fills, and how much of the ground's thickness there, a voxel of it at most
+		let [x, y, z] = [IVec3::X, IVec3::Y, IVec3::Z].map(|axis| match (solid(cell - axis), solid(cell + axis)) {
+			(true, true) => (1.0, 1.0),
+			(false, false) => (own, 1.0),
+			(below, _) => {
+				let on = if below { -axis } else { axis };
+				let behind = if solid(cell + 2 * on) { 1.0 } else { occupancy(cell + on) };
+				(own, own / (own + behind).min(1.0))
 			}
-		}
-		for cell in cells(low, high) {
-			taken[own(cell)] = true;
-		}
-		let (mut from, mut to) = (low.as_vec3(), (high + 1).as_vec3());
-		let empty = 1.0 - f32::from(value) / 256.0;
-		for axis in 0..3 {
-			let open = |side: i32| {
-				let (mut first, mut last) = (low, high);
-				first[axis] = side;
-				last[axis] = side;
-				cells(first, last).all(|cell| occupancy(cell) == 0)
-			};
-			let (below, above) = (open(low[axis] - 1), open(high[axis] + 1));
-			// (a layer of one cell with air on both sides lies in its middle)
-			let empty = if below && above && low[axis] == high[axis] { 0.5 * empty } else { empty };
-			if below {
-				from[axis] += empty;
-			}
-			if above {
-				to[axis] -= empty;
-			}
-		}
-		boxes.push(((origin + from) * CELL, (origin + to) * CELL));
-	}
-	if boxes.len() > FILLED {
-		return boxes.into_iter().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).into_iter().collect();
-	}
-	boxes
+		});
+		[x.1 * y.0 * z.0, x.0 * y.1 * z.0, x.0 * y.0 * z.1].map(|share| (share * 255.0).round() as u8)
+	};
+	let count = high - low + 1;
+	let shares: Vec<[u8; 3]> = cells(low, high).map(|cell| if counts(&cell) { share(cell) } else { [0; 3] }).collect();
+	let hash = hash_of((count.to_array(), &shares));
+	Some(((field.low + EDGE + low).as_vec3() * CELL, Arc::new(Cells { count, shares, hash })))
 }
 
 #[cfg(test)]

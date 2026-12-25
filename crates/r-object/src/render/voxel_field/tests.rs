@@ -155,7 +155,7 @@
 			let below = first + (-9 - x) + nx * (1 - z + nz * (-2 - y));
 			assert_eq!(seen.bytes[below as usize], if closed { 0 } else { 255 });
 			let candidates = grid.query(IVec3::new(x, y, z).as_vec3() * 4.0, [nx as usize, ny as usize, nz as usize]);
-			assert_eq!(candidates.len(), if closed { 3 } else { 2 });
+			assert_eq!(candidates.len(), 1);
 			grid.light_key(&candidates, lamp, 32.0)
 		};
 		let mut live = Live::new().without_screen();

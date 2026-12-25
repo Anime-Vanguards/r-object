@@ -127,36 +127,71 @@ fn flat_and_smooth_corners_as_recorded() {
 	assert!(own > 100 && shared > 100, "{own} flat, {shared} smooth");
 }
 
-/// Full cells fill their own voxels of a lamp's light grid to the sides, others as much of them as they are full, and pieces apart stay
-/// apart until there are too many of them.
+/// What the chunk at `chunk` fills of the voxel at a world cell, in 255ths, where blocks of cells are this full of 255
+fn filling(blocks: &[(IVec3, IVec3, u8)], chunk: IVec3) -> impl Fn(IVec3) -> [u8; 3] + use<> {
+	let mut voxels = Voxels::default();
+	for &(low, high, solid) in blocks {
+		for cell in super::cells(low, high) {
+			voxels.set(cell, Cell { slot: slot_of("Rock"), solid, liquid: 0 });
+		}
+	}
+	let kept = filled(&Field::of(&voxels, chunk));
+	move |cell| {
+		let Some((low, cells)) = &kept else { return [0; 3] };
+		cells.share(cell - (*low / CELL).round().as_ivec3()).map_or([0; 3], |share| share.map(|share| (share * 255.0).round() as u8))
+	}
+}
+
+/// Cells fill their own voxels of a lamp's light grid as much as they are full, and none of the air beside them.
 #[test]
 fn cells_fill_their_own_voxels() {
-	let boxes = |blocks: &[(IVec3, IVec3, u8)]| {
-		let mut voxels = Voxels::default();
-		for &(low, high, solid) in blocks {
-			for cell in super::cells(low, high) {
-				voxels.set(cell, Cell { slot: slot_of("Rock"), solid, liquid: 0 });
-			}
+	let at = IVec3::new;
+	let two = filling(&[(at(1, 2, 3), at(2, 3, 5), 255), (at(8, 2, 3), at(8, 3, 5), 255)], IVec3::ZERO);
+	for cell in super::cells(IVec3::ZERO, IVec3::splat(CHUNK - 1)) {
+		let inside = (1..=2).contains(&cell.x) || cell.x == 8;
+		let inside = inside && (2..=3).contains(&cell.y) && (3..=5).contains(&cell.z);
+		assert_eq!(two(cell), [if inside { 255 } else { 0 }; 3], "{cell}");
+	}
+	// ground past the chunk on all sides, its top layer 127 of 256 full: that covers half of each side of its voxels, and half of the
+	// ground's thickness there. Alone in the air such a layer closes what is above it from what is below.
+	let layers = |low: i32, high: i32, solid: u8| (at(-1, low, -1), at(CHUNK, high, CHUNK), solid);
+	let ground = filling(&[layers(-1, 1, 255), layers(2, 2, 127)], IVec3::ZERO);
+	assert_eq!([0, 1, 2, 3].map(|y| ground(at(5, y, 5))), [[255; 3], [255; 3], [127; 3], [0; 3]]);
+	assert_eq!(filling(&[layers(4, 4, 127)], IVec3::ZERO)(at(5, 4, 5)), [127, 255, 127]);
+}
+
+/// However rough a cave's floor and roof are, the air between them stays open.
+#[test]
+fn a_rough_cave_stays_open() {
+	let mut blocks = Vec::new();
+	let mut air = Vec::new();
+	for x in 0..CHUNK {
+		for z in 0..CHUNK {
+			let [floor, roof] = [(x, z), (z, x + CHUNK)].map(|column| 2 + (hash_of(column) % 3) as i32);
+			blocks.push((IVec3::new(x, 0, z), IVec3::new(x, floor - 1, z), 100 + (hash_of((x, z, 1)) % 156) as u8));
+			blocks.push((IVec3::new(x, CHUNK - roof, z), IVec3::new(x, CHUNK - 1, z), 100 + (hash_of((x, z, 2)) % 156) as u8));
+			air.extend((floor..CHUNK - roof).map(|y| IVec3::new(x, y, z)));
 		}
-		filled(&Field::of(&voxels, IVec3::ZERO))
-	};
-	let block = (IVec3::new(1, 2, 3), IVec3::new(2, 3, 5), 255);
-	let filling = (Vec3::new(4.0, 8.0, 12.0), Vec3::new(12.0, 16.0, 24.0));
-	assert_eq!(boxes(&[block]), [filling]);
-	let apart = (IVec3::new(8, 2, 3), IVec3::new(8, 3, 5), 255);
-	assert_eq!(boxes(&[block, apart]), [filling, (Vec3::new(32.0, 8.0, 12.0), Vec3::new(36.0, 16.0, 24.0))]);
-	// ground of full cells and a layer half as full on it, past the chunk on all sides
-	let layer = |y: i32| (IVec3::new(-1, y, -1), IVec3::new(CHUNK, y, CHUNK));
-	let side = CHUNK as f32 * CELL;
-	let half = 127.0 / 256.0 * CELL;
-	let ground = [(layer(-1).0, layer(1).1, 255), (layer(2).0, layer(2).1, 127)];
-	assert_eq!(boxes(&ground), [(Vec3::ZERO, Vec3::new(side, 8.0, side)), (Vec3::new(0.0, 8.0, 0.0), Vec3::new(side, 8.0 + half, side))]);
-	// alone in the air it lies in its cells' middle
-	let alone = (layer(0).0, layer(0).1, 127);
-	assert_eq!(boxes(&[alone]), [(Vec3::new(0.0, 2.0 - half / 2.0, 0.0), Vec3::new(side, 2.0 + half / 2.0, side))]);
-	let scattered: Vec<_> = (0..17).map(|index| IVec3::new(index % 5 * 2, 0, index / 5 * 2)).map(|cell| (cell, cell, 255)).collect();
-	assert_eq!(boxes(&scattered[..16]).len(), 16);
-	assert_eq!(boxes(&scattered), [(Vec3::ZERO, Vec3::new(36.0, 4.0, 28.0))]);
+	}
+	let cave = filling(&blocks, IVec3::ZERO);
+	assert!(air.len() > 2000 && air.iter().all(|&cell| cave(cell) == [0; 3]));
+	assert!(blocks.iter().all(|&(low, high, _)| super::cells(low, high).all(|cell| cave(cell).iter().all(|&share| share > 0))));
+}
+
+/// A block whose first chunk is solid throughout: that chunk draws none of its faces on the low sides, so the chunks that do fill
+/// the layer behind them.
+#[test]
+fn a_solid_chunk_is_filled_from_beside_it() {
+	let block = [(IVec3::ZERO, IVec3::splat(2 * CHUNK - 1), 255)];
+	for axis in [IVec3::X, IVec3::Y, IVec3::Z] {
+		let beside = filling(&block, -axis);
+		for cell in super::cells(IVec3::ZERO, IVec3::splat(CHUNK - 1)) {
+			assert_eq!(beside(cell), [if cell.dot(axis) == 0 { 255 } else { 0 }; 3], "{cell} from {axis}");
+		}
+	}
+	// one that has air in it draws faces of its own, and fills its own cells
+	let beside = filling(&[(IVec3::ZERO, IVec3::new(CHUNK - 1, 3, CHUNK - 1), 255)], -IVec3::X);
+	assert_eq!(beside(IVec3::new(0, 1, 5)), [0; 3]);
 }
 
 /// Two chunks that meet have the same vertices and normals along the seam

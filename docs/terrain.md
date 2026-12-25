@@ -63,7 +63,7 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - Normals are the mean of the triangles around a vertex, weighed by their areas. Concrete, Brick, WoodPlanks, Pavement,
   Cobblestone, Rock and Basalt keep each triangle flat instead (measured).
 - In the voxels that hold a lamp's shadow, a solid cell fills its own 4 studs by its occupancy, from the side where the ground
-  goes on (own).
+  goes on (own). Air between cells stays open, however rough the ground is.
 - Water is the surface between liquid cells and air. Its light was measured in Studio 0.751 (`shade_water` and `water_opacity` in
   `shaders/mesh.wgsl`):
   - WaterColor takes the sun's light whatever the sun's angle.
