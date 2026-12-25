@@ -38,7 +38,8 @@
 	/// alone, no sky light either time: the floor under it is as dark as under an opaque roof or as
 	/// lit as without one, by the roof's Transparency and not its Material (ForceField at 0.9 cast a full
 	/// shadow before). A roof with the shadow-only attribute shades the floor at any Transparency and is
-	/// not in the picture from below; without CastShadow it does nothing.
+	/// not in the picture from below; without CastShadow it does nothing. A ForceField one of Transparency NaN is
+	/// such a roof without the attribute (board tricks/caster-forcefield-t-nan).
 	#[test]
 	fn transparency_cuts_a_parts_shadows_and_a_shadow_only_part_casts_unseen() {
 		let (_state, renderer) = offline_renderer("shadow-caster");
@@ -83,7 +84,7 @@
 			assert!(roofed != sky, "{by}: an opaque roof is in the picture from below");
 			// (the roof, whether it shades the floor, whether it is in the picture from below: a ForceField one
 			// seen head-on shows nothing either way)
-			let cases: [(Roof, bool, Option<bool>); 9] = [
+			let cases: [(Roof, bool, Option<bool>); 11] = [
 				((SMOOTH_PLASTIC, 0.74, true, false), true, Some(true)),
 				((SMOOTH_PLASTIC, 0.75, true, false), false, Some(true)),
 				((GLASS, 0.74, true, false), true, Some(true)),
@@ -91,6 +92,8 @@
 				((FORCEFIELD, 0.5, true, false), true, None),
 				((FORCEFIELD, 0.9, true, false), false, None),
 				((FORCEFIELD, 0.999, true, true), true, Some(false)),
+				((FORCEFIELD, f32::NAN, true, false), true, Some(false)),
+				((SMOOTH_PLASTIC, f32::NAN, true, false), true, Some(true)),
 				((SMOOTH_PLASTIC, 1.0, true, true), true, Some(false)),
 				((SMOOTH_PLASTIC, 0.0, false, true), false, Some(false)),
 			];

@@ -436,8 +436,8 @@ pub struct Part {
 	pub reflectance: f32,
 	/// CastShadow, false for a MeshPart showing an EditableMesh ([`is_editable_mesh_uri`]).
 	pub cast_shadow: bool,
-	/// The [`SHADOW_ONLY`] attribute: nothing of the part is drawn, and with CastShadow it casts an
-	/// opaque part's shadows at any Transparency.
+	/// The [`SHADOW_ONLY`] attribute, or Material ForceField at Transparency NaN: nothing of the part is drawn,
+	/// and with CastShadow it casts an opaque part's shadows at any Transparency.
 	pub shadow_only: bool,
 	pub double_sided: bool,
 	/// `MeshPart.TextureID` / `SpecialMesh.TextureId`.

@@ -1200,7 +1200,7 @@ impl KeptWalk {
 		}
 		let part_idx = (self.bases[PARTS] + self.offsets[index][PARTS]) as usize;
 		let existing = &self.scene.parts[part_idx];
-		if existing.shadow_only || existing.in_character || existing.body_part.is_some() {
+		if existing.shadow_only || super::shadow_only(instance) || existing.in_character || existing.body_part.is_some() {
 			return false;
 		}
 		let new_transparency = props::transparency(instance);

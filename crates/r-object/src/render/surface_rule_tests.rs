@@ -410,7 +410,8 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	}
 }
 
-/// A ForceField of no finite Transparency shows nothing, however near the wall behind it, where one far below 0 is solid.
+/// A ForceField of no finite Transparency shows nothing, however near the wall behind it, where one far below 0 is solid
+/// (NaN: board tricks/caster-forcefield-t-nan, whose shadow render::mod's transparency_cuts_a_parts_shadows holds).
 #[test]
 fn a_forcefield_of_infinite_transparency_shows_nothing() {
 	let rules = Rules::new("forcefield-infinite");
@@ -422,6 +423,7 @@ fn a_forcefield_of_infinite_transparency_shows_nothing() {
 	};
 	assert_eq!(shown(f32::NEG_INFINITY), 0);
 	assert_eq!(shown(f32::INFINITY), 0);
+	assert_eq!(shown(f32::NAN), 0);
 	assert!(shown(-100.0) > 100, "{}", shown(-100.0));
 }
 

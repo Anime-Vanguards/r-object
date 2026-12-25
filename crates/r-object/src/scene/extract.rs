@@ -37,6 +37,15 @@ const NEON: u32 = 288;
 pub const GLASS: u32 = 1568;
 const FORCEFIELD: u32 = 1584;
 
+/// Whether nothing of a part is drawn while it casts ([`super::Part::shadow_only`]): one with the [`super::SHADOW_ONLY`] attribute, or one of
+/// Material ForceField whose Transparency is NaN. In Studio such a part shows nothing and its shadow is an opaque part's (board
+/// tricks/caster-forcefield-t-nan, two Edit takes), where a part of another Material shows as at 0 (`props::transparency`).
+/// Not measured: whether its Decals and Textures show.
+fn shadow_only(instance: &Instance) -> bool {
+	props::attribute_flag(instance, super::SHADOW_ONLY)
+		|| (props::enum_value(instance, "Material", 256) == FORCEFIELD && props::f32(instance, "Transparency", 0.0).is_nan())
+}
+
 /// What marks a layered clothing item's warning in the walk, until [`noted`] sums them up.
 const UNFITTED: &str = " (layered clothing item, unfitted)";
 /// The warning of a place without a MaterialService.
@@ -1414,7 +1423,7 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		transparency: props::transparency(instance),
 		reflectance: props::f32(instance, "Reflectance", 0.0),
 		cast_shadow: props::bool(instance, "CastShadow", true) && !editable_mesh,
-		shadow_only: props::attribute_flag(instance, super::SHADOW_ONLY),
+		shadow_only: shadow_only(instance),
 		double_sided: props::bool(instance, "DoubleSided", false),
 		texture: None,
 		vertex_color,
