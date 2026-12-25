@@ -169,6 +169,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_decal_material_tests;
     #[cfg(test)]
+    mod recorded_ties_tests;
+    #[cfg(test)]
     mod recorded_decal_order_tests;
     #[cfg(test)]
     mod recorded_upright_cards_tests;

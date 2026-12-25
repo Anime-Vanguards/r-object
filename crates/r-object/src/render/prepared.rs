@@ -968,7 +968,7 @@ fn draw_cell(part: &PreparedPart) -> i64 {
 /// of the cell edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21
 /// and -19, each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
 /// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides. See-through parts keep their
-/// places among each other whatever their material: what blends is sorted by distance and size, and ties go by these places.
+/// places among each other whatever their material: what blends is sorted by distance, and ties go by these places.
 pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
 	let mut order: Vec<((bool, i64), usize)> = parts.iter().enumerate().map(|(index, part)| (draw_group(part), index)).collect();
 	order.sort_unstable();

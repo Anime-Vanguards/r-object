@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, Tie, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
@@ -6364,6 +6364,7 @@ impl Renderer {
 					cuts_highlight: false,
 					glass: false,
 					with_glass: false,
+					tie: Tie::Made,
 					// (the layout adds the part's first draw)
 					decal_order: (0, decal.z_index, decal_index as u32),
 					highlight_only: false,
@@ -6659,6 +6660,11 @@ impl Renderer {
 				// (the terrain's water too: it mixes with what is behind it in linear light, which it reads as Glass does)
 				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && opacity < 1.0 && !part.shadow_only,
 				with_glass: part.decal_material() == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
+				tie: match part.material {
+					_ if piece => Tie::Size,
+					materials::SMOOTH_PLASTIC => Tie::MadeLast,
+					_ => Tie::Made,
+				},
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
 				on_top,
@@ -6750,6 +6756,7 @@ impl Renderer {
 					cuts_highlight: false,
 					glass: false,
 					with_glass: false,
+					tie: Tie::Made,
 					decal_order: (0, 0, 0),
 					highlight_only: false,
 					on_top: None,
@@ -8818,18 +8825,25 @@ impl Renderer {
 		// place: an effect's fire, its emitters a few studs apart, keeps the order of their places, and 0.002
 		// studs nearer wins over any box. Studio keeps to this while it draws 32 see-through things or fewer;
 		// from the 33rd on some pairs at one place turn round, by no rule we found.
-		// Parts at one distance draw the larger first too (an effect's rings: eight Glass spheres on one
-		// centre, 7.42 to 4.67 studs across in no order in the file, each ring drawn where no smaller
-		// sphere covers it). Parts tied in distance and size that a script made draw the one made first over
-		// the others, drawn last: two crossed half-transparent panes on one centre show the first-made one on top
-		// whichever way each is turned and from either side (Studio 0.751, the scene board's
-		// `sorting/crossed-SmoothPlastic`, and its side set `sorting-ties`: made in the other order, turns swapped,
-		// seen from the left and the right). Read from a file they tie the other way round, the one later in the
-		// file on top (`sorting/crossed-from-place`, the same panes saved in a place with the blue one first: red on
-		// top in a Studio 0.751 Edit view of the place and in our own automation tool's client, whose children list
-		// blue first). Decals tied in distance go by ZIndex, on parts of their own as on one part (recorded_decal_order_tests).
-		// Beams tied in distance keep their order in the file: Studio's order there follows no rule
-		// (beam-ties: the same pairs swap between a head-on and an oblique view)
+		// Parts at one distance that a script made draw the one made first over the others, drawn last, whatever their sizes, and
+		// SmoothPlastic over other materials (fleet-1224-worldtext/ties-1, 43 scenes in studio-automation, most in two sessions: two
+		// parts on one centre at Transparency 0.4, one 2 and one 1 stud across, or two crossed panes, each pair made in both
+		// orders). There the one made first lies on top in 44 of 44 pairs of one material (of SmoothPlastic the crossed ones) and
+		// 40 of 40 of two of Plastic, Wood and ForceField, and SmoothPlastic over each of those three in 40 of 40. Two
+		// crossed panes in Studio 0.751 agree (the scene board's `sorting/crossed-SmoothPlastic`, and its side set `sorting-ties`:
+		// made in the other order, turns swapped, seen from the left and the right).
+		// Two kinds of pairs follow no order known, and go by the same rule: Neon and another material (which of the two is on
+		// top changes from scene to scene, mostly not with which was made first; this rule has 22 of 56, the larger first 36) and
+		// SmoothPlastic parts of two sizes or shapes (some came out the other way round in the next session; 16 of 52, the larger first 26;
+		// the scene board's sorting/box-in-box-SmoothPlastic and ball-through-pane show the one made first).
+		// Read from a file parts tie the other way round, the one later in the file on top (`sorting/crossed-from-place`, the
+		// same panes saved in a place with the blue one first: red on top in a Studio 0.751 Edit view of the place and in our own
+		// automation tool's client, whose children list blue first).
+		// Glass draws before the rest, in a pass of its own, the larger first (an effect's rings: eight Glass spheres on one
+		// centre, 7.42 to 4.67 studs across in no order in the file, each ring drawn where no smaller sphere covers it). An
+		// adornment and the parts at its place go by size, as nothing was recorded for them. Decals tied in distance go by ZIndex, on parts of
+		// their own as on one part (recorded_decal_order_tests). Beams tied in distance keep their order
+		// in the file: Studio's order there follows no rule (beam-ties: the same pairs swap between a head-on and an oblique view)
 		// A built-in effect's systems (`ParticleEmitter::mount`) at one place keep their own order, back to front, whatever their boxes: an
 		// Explosion's smoke lies over its fireball (recording expl-1 of 2026-12-24: from 10 to 27 frames the fireball shows half the
 		// light it has with the smoke behind it). Among other emitters they count by the nearest of their boxes
@@ -8838,8 +8852,21 @@ impl Renderer {
 			let (before, after) = particle_view.draws.split_at(particle_view.draws.partition_point(|other| other.emitter < draw.emitter));
 			before.iter().rev().take_while(of_effect).chain(after.iter().take_while(of_effect)).map(|other| other.reach).fold(f32::MAX, f32::min)
 		};
-		let tie = |blended: &Blended, place: usize| match blended {
-			Blended::Part(draw) => (0, 0.0, -draw.bound.1, if scene.scripted { -(place as i64) } else { place as i64 }),
+		let by_size: std::collections::HashSet<u32> = transparent
+			.iter()
+			.filter(|(_, blended)| matches!(blended, Blended::Part(draw) if draw.tie == Tie::Size))
+			.map(|(depth, _)| depth.to_bits())
+			.collect();
+		let tie = |(depth, blended): &(f32, Blended), place: usize| match blended {
+			Blended::Part(draw) => {
+				let made = if scene.scripted { -(place as i64) } else { place as i64 };
+				match draw.tie {
+					_ if draw.glass || draw.with_glass => (0, -1.0, -draw.bound.1, made),
+					_ if by_size.contains(&depth.to_bits()) => (0, 0.0, -draw.bound.1, made),
+					Tie::MadeLast => (0, 0.0, -1.0, made),
+					Tie::Made | Tie::Size => (0, 0.0, -2.0, made),
+				}
+			}
 			Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
 			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
 			Blended::Particles(draw) if scene.particles[draw.emitter].mount.is_some() => (1, effect_reach(draw), 0.0, 0),
@@ -8851,7 +8878,7 @@ impl Renderer {
 		// (each item's place in the order the scene made them: what the sort keeps for ties but parts')
 		let mut placed: Vec<(usize, (f32, Blended))> = std::mem::take(&mut transparent).into_iter().enumerate().collect();
 		placed.sort_by(|(a_place, a), (b_place, b)| {
-			let (first, second) = (tie(&a.1, *a_place), tie(&b.1, *b_place));
+			let (first, second) = (tie(a, *a_place), tie(b, *b_place));
 			b.0.total_cmp(&a.0).then(first.0.cmp(&second.0)).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
 		});
 		transparent = placed.into_iter().map(|(_, item)| item).collect();
