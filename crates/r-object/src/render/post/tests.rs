@@ -448,7 +448,7 @@
 			// (f32::max passes over NaN)
 			assert!(drawn.iter().all(|share| share.is_finite()), "FarIntensity {far}: {drawn:?}");
 			let off = drawn.iter().zip(shares).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
-			assert!(off < if far < 0.2 { 25.0 } else { 4.0 }, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
+			assert!(off < if far < 0.2 { 12.0 } else { 4.0 }, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
 		}
 	}
 
@@ -490,19 +490,19 @@
 		}
 	}
 
-	/// White Neon squares, `side` view pixels wide, before black 1000 studs off: the upper left pixel and the distance of each. The camera has 20
+	/// Neon squares, `side` view pixels wide, before a wall 1000 studs off (`greys`: the wall's, theirs): the upper left pixel and the distance of each. The camera has 20
 	/// degrees, the field ends 10 studs off. The green of every pixel.
-	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], far: f32, exposure: f32) -> Vec<f32> {
+	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], greys: [u8; 2], far: f32, exposure: f32) -> Vec<f32> {
 		let pixel = 10f32.to_radians().tan() / (height as f32 / 2.0);
 		let mut model = ModelBuilder::new("Upright");
 		let mut flat = |name: &str, middle: Vec3, side: f32, grey: u8| {
 			model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(middle - Vec3::Z * 0.025), size: Vec3::new(side, side, 0.05), color: [grey; 3], material: 288, ..Default::default() });
 		};
-		flat("Wall", Vec3::NEG_Z * 1000.0, 800.0, 0);
+		flat("Wall", Vec3::NEG_Z * 1000.0, 800.0, greys[0]);
 		for ([x, y], distance) in squares {
 			let [right, up] = [x + side * 0.5 - width as f32 * 0.5, height as f32 * 0.5 - y - side * 0.5].map(|away| away * pixel * distance);
 			// (a hair smaller, so no pixel beside it is touched)
-			flat("Square", Vec3::new(right, up, -distance), (side - 0.04) * pixel * distance, 255);
+			flat("Square", Vec3::new(right, up, -distance), (side - 0.04) * pixel * distance, greys[1]);
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.environment.exposure_compensation = exposure;
@@ -528,7 +528,7 @@
 		let [width, height] = [160usize, 1660];
 		let dots = [[78.0, 686.0], [79.0, 782.0], [78.0, 879.0], [79.0, 975.0]];
 		for (far, shares) in studio {
-			let picture = upright(&renderer, [width, height], 4.0, &dots.map(|place| (place, 990.0)), far, 2.0);
+			let picture = upright(&renderer, [width, height], 4.0, &dots.map(|place| (place, 990.0)), [0, 255], far, 2.0);
 			let wall = light(picture[0]);
 			let mut drawn = vec![0.0; shares.len()];
 			for [x, y] in dots {
@@ -602,9 +602,35 @@
 		}
 	}
 
+	/// A FarIntensity under [`super::DOF_FAR_FINE_BELOW`] blurs on the picture's own pixels: three pixels before and two into the left side of squares in
+	/// focus and 0.1, 0.7 and 1.3 out of it (`s`), and the same three steps across their upper left corner, as recorded with our own automation tool (Roblox
+	/// Studio 0.751, 644 x 404, quality level 21). 0.1 is what a DepthOfFieldEffect has where nothing sets it.
+	#[test]
+	fn a_weak_far_blur_blurs_the_picture_s_own_pixels_as_in_studio() {
+		let state = FixtureState::new("dof-weak-far");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let squares = [([42usize, 46usize], 8.7247), ([170, 174], 13.2835), ([42, 302], 23.1502), ([298, 302], 43.7304)];
+		type Levels = ([u8; 5], [u8; 3]);
+		let studio: [(f32, [Levels; 4]); 3] = [
+			(0.06, [([23, 23, 52, 186, 186], [23, 26, 186]), ([23, 22, 54, 186, 186], [23, 26, 186]), ([23, 23, 57, 186, 186], [23, 31, 185]), ([23, 23, 58, 183, 186], [23, 27, 180])]),
+			(0.1, [([23, 23, 59, 186, 186], [23, 32, 186]), ([23, 23, 64, 186, 186], [23, 32, 186]), ([23, 23, 72, 185, 186], [23, 39, 184]), ([23, 23, 76, 181, 186], [23, 34, 177])]),
+			(0.2, [([23, 35, 52, 186, 186], [23, 36, 186]), ([23, 36, 72, 186, 186], [23, 41, 186]), ([23, 39, 93, 183, 186], [23, 53, 181]), ([23, 41, 101, 175, 186], [23, 52, 165])]),
+		];
+		for (far, levels) in studio {
+			let picture = upright(&renderer, [644, 404], 45.0, &squares.map(|([x, y], distance)| ([x as f32, y as f32], distance)), [51, 115], far, 0.0);
+			for (([x, y], distance), (row, corner)) in squares.into_iter().zip(levels) {
+				let drawn_row: [f32; 5] = std::array::from_fn(|i| picture[(y + 22) * 644 + x - 3 + i]);
+				let drawn_corner: [f32; 3] = std::array::from_fn(|i| picture[(y + i - 2) * 644 + x + i - 2]);
+				let off = drawn_row.iter().zip(row).chain(drawn_corner.iter().zip(corner)).map(|(drawn, studio)| (drawn - f32::from(studio)).abs()).fold(0.0, f32::max);
+				assert!(off <= 3.0, "FarIntensity {far}, {distance} studs off: {off} levels off, drawn {drawn_row:?} and {drawn_corner:?}, Studio {row:?} and {corner:?}");
+			}
+		}
+	}
+
 	/// The levels in the six pixels above, below, left and right of a square 20 pixels wide, from its edge out.
 	fn round_a_square(renderer: &Renderer, distance: f32, far: f32) -> [[f32; 6]; 4] {
-		let picture = upright(renderer, [100, 404], 20.0, &[([40.0, 192.0], distance)], far, 0.0);
+		let picture = upright(renderer, [100, 404], 20.0, &[([40.0, 192.0], distance)], [0, 255], far, 0.0);
 		// (the mean of the middle eight pixels of a side)
 		let side = |first: [i32; 2], along: [i32; 2], out: [i32; 2]| {
 			std::array::from_fn(|step| (6..14).map(|i| [0, 1].map(|axis| (first[axis] + i * along[axis] + step as i32 * out[axis]) as usize)).map(|[x, y]| picture[y * 100 + x]).sum::<f32>() / 8.0)

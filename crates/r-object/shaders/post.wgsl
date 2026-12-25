@@ -11,7 +11,8 @@ struct PostParams {
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
 	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
-	// orthographic one's, render::camera PULL), z the near plane over the far one (common.wgsl near_over_distance)
+	// orthographic one's, render::camera PULL), z the near plane over the far one (common.wgsl near_over_distance), in fs_post_dof w 1 where the
+	// far blur's level is as large as the view, else 0
 	lens: vec4<f32>,
 	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers and z the most √x it takes of one and holds; fs_post_far has
 	// its own
@@ -119,8 +120,8 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // Depth of field (render::post DOF_FAR_REACH names what was measured). Behind the sharp band (FocusDistance +- InFocusRadius) every
-// pixel spreads over a disc: dof_far is its size, in shares of FarIntensity's largest over DOF_FAR_SLOPE squared, and up to 1
-// also how much of the blurred picture shows. Before the band the near layer (fs_dof_near_*) comes last, over it all.
+// pixel spreads over a disc: dof_far_size is its size, in shares of FarIntensity's largest over DOF_FAR_SLOPE squared, and up to 1
+// also how much of the blurred picture shows, on a level half the view's size. Before the band the near layer (fs_dof_near_*) comes last, over it all.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 // The far blur takes nothing to be farther off than this, studs
@@ -146,10 +147,6 @@ fn dof_past(pixel: vec2<i32>) -> f32 {
 
 fn dof_far_size(past: f32) -> f32 {
 	return DOF_FAR_SLOPE * DOF_FAR_SLOPE * past * past;
-}
-
-fn dof_far(pixel: vec2<i32>) -> f32 {
-	return dof_far_size(dof_past(pixel));
 }
 
 // How near a pixel is: by how much of its distance (not of its view depth: a flat board blurs less towards the view's sides) it
@@ -187,7 +184,7 @@ fn far_view_root(place: vec2<i32>) -> vec3<f32> {
 	return sqrt(light / f32(pixel * pixel));
 }
 
-// The far blur's level: the scene's light, and at full size dof_far in the alpha (at half size fs_post_far_focus has it). post.texels: xy a texel's render pixels (the level spans the
+// The far blur's level: the scene's light, and at full size dof_past in the alpha (at half size fs_post_far_focus has it). post.texels: xy a texel's render pixels (the level spans the
 // view, whose size may be odd), z the view pixels a texel stands for (2, or 1: the level is then as large as the view), w the
 // render pixels of a view pixel.
 //
@@ -204,7 +201,7 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(source)) - 1;
 	if (post.texels.z < 1.5) {
 		let root = far_view_root(texel);
-		return half_stored(vec4<f32>(root * root, dof_far(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last))));
+		return half_stored(vec4<f32>(root * root, dof_past(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last))));
 	}
 	let middle = input.clip.xy * post.texels.xy / post.texels.w;
 	let first = i32(ceil(middle.y - 2.5));
@@ -315,35 +312,28 @@ fn fs_post_far_ring(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return half_stored(vec4<f32>(sum.rgb / sum.a, own.a));
 }
 
-// The mean of a level as large as the view over a disc of post.blur.x texels per unit of the texel's own size. A point counts by the size read
-// there, at most the texel's own. The points lie on a sunflower's spiral, four at a time. Reading them between texels blurs by a variance of up
-// to a sixth of a texel more, which Roblox's full level doesn't have: it comes off the disc's (a quarter of its radius squared)
+// The same disc on a level as large as the view, its only step: the mean of the pixel and the 45 points around it, each counting by how far out of
+// focus it is there (dof_past, read between pixels as the light is). So a surface in focus gives the wall behind it less the wider the disc, but never
+// nothing, and what is sharp takes nothing
 @fragment
 fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let own = textureLoad(source, vec2<i32>(input.clip.xy), 0);
-	let whole = own.a * post.blur.x;
-	let radius = sqrt(max(whole * whole - 4.0 / 6.0, 0.0));
-	if (radius < 0.02) {
+	if (own.a <= 0.0) {
 		return own;
 	}
-	// four samples a quarter turn apart at every radius: their middle is the texel's own, so the disc moves nothing, and they
-	// spread as an even disc does in every direction
-	let rings = min(ceil(4.0 + 0.25 * radius * radius), 64.0);
+	let reach = post.blur.x * dof_far_size(own.a);
 	let texel = 1.0 / vec2<f32>(textureDimensions(source));
-	var direction = vec2<f32>(1.0, 0.0);
-	var sum = vec4<f32>(0.0);
-	for (var i = 0.5; i < rings; i += 1.0) {
-		var offset = direction * radius * sqrt(i / rings);
-		for (var turn = 0; turn < 4; turn++) {
-			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + offset) * texel, 0.0);
-			sum += vec4<f32>(there.rgb, 1.0) * min(there.a, own.a);
-			offset = vec2<f32>(-offset.y, offset.x);
+	var rings = DOF_FAR_RINGS;
+	var sum = vec4<f32>(own.rgb, 1.0) * own.a;
+	for (var ring = 0; ring < 4; ring++) {
+		let points = rings[ring].x;
+		for (var i = 0.5 * f32(1 - ring % 2); i < points; i += 1.0) {
+			let turn = radians(360.0) * i / points;
+			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + reach * rings[ring].y * vec2<f32>(cos(turn), sin(turn))) * texel, 0.0);
+			sum += vec4<f32>(there.rgb, 1.0) * there.a;
 		}
-		// on by the golden angle
-		direction = vec2<f32>(-0.7373688 * direction.x - 0.6754903 * direction.y, 0.6754903 * direction.x - 0.7373688 * direction.y);
 	}
-	// (where all of the disc is in focus nothing counts)
-	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
+	return half_stored(vec4<f32>(sum.rgb / sum.a, own.a));
 }
 
 // The half-size level after the disc: each texel averaged with its neighbours by 1 2 1 along the rows and down the columns, but for
@@ -504,7 +494,9 @@ fn fs_post_dof(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var color = sharp;
 	if (post.focus.z > 0.0) {
 		let far = textureSampleLevel(level_mid, post_sampler, position / vec2<f32>(textureDimensions(source)), 0.0);
-		color = mix(sharp, far.rgb, min(dof_far(pixel), 1.0));
+		// (the level as large as the view shows by the square of how far out of focus a pixel is, whole only infinitely far)
+		let past = dof_past(pixel);
+		color = mix(sharp, far.rgb, select(min(dof_far_size(past), 1.0), past * past, post.lens.w > 0.0));
 	}
 	if (post.focus.w > 0.0) {
 		color = dof_near_over(color, position);

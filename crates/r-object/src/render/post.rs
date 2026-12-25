@@ -47,13 +47,13 @@ const BLUR_WHOLE_SIZE: f32 = 12.0;
 /// The largest Size recorded. What a larger one draws is not measured yet.
 const BLUR_LARGEST_SIZE: f32 = 56.0;
 
-/// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_ring, fs_post_far_gather). What lies `d` studs from the
+/// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far_size`, fs_post_far, fs_post_far_ring, fs_post_far_gather). What lies `d` studs from the
 /// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2,
 /// where nothing counts as farther off than DOF_FAR_LAST.
 /// Its light spreads evenly over a disc of radius DOF_FAR_REACH x the view's height x FarIntensity x s, on a level of half the
 /// view's pixels, and a little more whatever the height (DOF_FAR_REST): by how that level is made, by its texels' corners before the disc
 /// and by 1 2 1 after it; the result shows by the share s, all of it from 1. Under a FarIntensity of DOF_FAR_FINE_BELOW the level is
-/// as large as the view, and a second disc as large as the first stands for the rest.
+/// as large as the view and the disc the only step ([`DOF_FAR_FINE_RIM`]).
 ///
 /// Measured in Roblox Studio 0.752 at quality level 21, on linear light: grey boards 15 to 350 studs off with an edge and a 4 px line
 /// across each, 3 degrees aslant, in a view 1063 x 1189 at FarIntensity 0.25, 0.5, 0.75 and 1, the band ending 14 and 40 studs off
@@ -91,6 +91,12 @@ const DOF_FAR_FINE_BELOW: f32 = 0.215;
 /// percent, and the picture is 0.28 and 0.37 levels of 255 off, about what rounding leaves. The share is read
 /// off the boards at [`DOF_FAR_LAST`], 110 to 5000 studs away: with it they are 0.3 to 0.5 of a level off (root mean square), about what rounding leaves.
 const DOF_FAR_RIM: f32 = 0.00621;
+/// The same disc's outer radius on the level as large as the view. There a point counts by how far out of focus it is, and the result shows by the
+/// square of that (s over the largest). Read off squares of 45 pixels in focus and 0.004 to 1.3 (s) out of it before a wall 1000 studs off, in a view
+/// of 644 x 404 at FarIntensity 0.03, 0.06, 0.1, 0.15 and 0.2 (simulator recordings, Roblox Studio 0.751): around their edges the rule is 0.14 to 0.24
+/// levels of 255 off, about what rounding leaves, where the picture without the blur is 4 to 13 off. The line in
+/// the 1063 x 1189 view at 0.1, on which nothing was fitted, has 28 and 3 thousandths of its light three and four rows out, 29 and 4 in Studio.
+const DOF_FAR_FINE_RIM: f32 = 1.5 * DOF_FAR_RIM;
 
 /// The near layer (post.wgsl fs_dof_near_*), as read off Studio 0.752 through its public API: grey boards 1.5 to 33 studs off before a
 /// wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view 1063 x 1189. The
@@ -424,16 +430,26 @@ pub fn blur(effects: &[PostEffect], (width, height): (u32, u32), quality: u32) -
 /// The steps what blends takes its far blur in (render::mod: one layer each that a frame uses).
 pub const FAR_STEPS: u32 = 6;
 
+/// Whether the far blur of FarIntensity `intensity` is drawn on a level as large as the view.
+fn far_level_is_fine(intensity: f32) -> bool {
+	intensity < DOF_FAR_FINE_BELOW
+}
+
 /// How wide the far blur draws what lies `distance` studs from the camera in a view `height` pixels tall (focus: FocusDistance,
 /// InFocusRadius, FarIntensity, NearIntensity): the root mean square across a line of all its steps, by how much of it shows.
 fn far_sigma(focus: [f32; 4], distance: f32, height: f32) -> f32 {
 	let past = DOF_FAR_SLOPE * (1.0 - (focus[0] + focus[1] + DOF_FAR_START) / distance.clamp(1e-3, DOF_FAR_LAST)).clamp(0.0, 1.0);
 	let size = past * past;
-	let radius = DOF_FAR_REACH * height * focus[2] * size;
+	let radius = height * focus[2] * size;
+	if far_level_is_fine(focus[2]) {
+		// (the disc's 46 points read between pixels: within a pixel of the middle that alone spreads them, by their distance across the line)
+		let radius = DOF_FAR_FINE_RIM * radius;
+		let variance = if radius < 1.0 { 0.473 * radius } else { 0.309 * radius * radius + 1.0 / 6.0 };
+		return (size / (DOF_FAR_SLOPE * DOF_FAR_SLOPE) * variance).sqrt();
+	}
 	// (a disc's variance across a line is a quarter of its radius squared)
-	let disc = 0.25 * radius * radius;
-	let rest = if focus[2] < DOF_FAR_FINE_BELOW { disc } else { DOF_FAR_REST };
-	(size.min(1.0) * (disc + rest)).sqrt()
+	let radius = DOF_FAR_REACH * radius;
+	(size.min(1.0) * (0.25 * radius * radius + DOF_FAR_REST)).sqrt()
 }
 
 /// The widest [`far_sigma`] in a view `height` pixels tall.
@@ -624,14 +640,14 @@ impl<'a> PostPasses<'a> {
 	/// what [`Self::field`]'s passes share.
 	fn far_level(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), field: PostUniform, filler: &wgpu::TextureView) -> wgpu::TextureView {
 		let intensity = field.focus[2];
-		let fine = intensity < DOF_FAR_FINE_BELOW;
+		let fine = far_level_is_fine(intensity);
 		let cell = if fine { 1 } else { 2 };
 		let supersample = field.view[3];
 		let level = (size.0.div_ceil(cell * supersample as u32), size.1.div_ceil(cell * supersample as u32));
 		let reduce = PostUniform { texels: [size.0 as f32 / level.0 as f32, size.1 as f32 / level.1 as f32, cell as f32, supersample], ..field };
 		let mut target = self.target(lease, "dof far", level, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Far), color, reduce, filler, filler, depth, target);
-		// the fine level has its texels' sizes in its alpha
+		// the fine level has how far out of focus its texels are in its alpha
 		let mut focus = filler.clone();
 		if !fine {
 			let values = self.target(lease, "dof far", level, HDR_FORMAT);
@@ -639,7 +655,7 @@ impl<'a> PostPasses<'a> {
 			focus = self.views[values].clone();
 		}
 		let (reach, steps): (f32, &[Pass]) =
-			if fine { (DOF_FAR_REACH, &[Pass::FarGather, Pass::FarGather]) } else { (DOF_FAR_RIM, &[Pass::FarCorners, Pass::FarRing, Pass::FarSmooth]) };
+			if fine { (DOF_FAR_FINE_RIM, &[Pass::FarGather]) } else { (DOF_FAR_RIM, &[Pass::FarCorners, Pass::FarRing, Pass::FarSmooth]) };
 		for &step in steps {
 			let source = self.views[target].clone();
 			target = self.target(lease, "dof far", level, HDR_FORMAT);
@@ -671,7 +687,7 @@ impl<'a> PostPasses<'a> {
 	#[allow(clippy::too_many_arguments)]
 	fn field_of(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let focus = [focus[0], focus[1], focus[2], if has_near_layer(focus) { focus[3] } else { 0.0 }];
-		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, view.far_share, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
+		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, view.far_share, f32::from(far_level_is_fine(focus[2]))], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
 		let far = if focus[2] > 0.0 { self.far_level(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let near = if focus[3] > 0.0 { self.near_layer(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
