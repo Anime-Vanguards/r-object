@@ -1,15 +1,37 @@
 //! The blocks a Roblox client keeps a material's normal map in, read off a client's pictures (r-object's notes/materials.md, "Sharpness
 //! and relief"): x lies in the eight steps of a BC3 block's alpha ([`least_error_block`]), y in the four steps of the green of its colour
-//! block, a cluster fit as a colour map's ([`crate::material`]) with nothing in the other two channels; z is made from them when it is
+//! block, a cluster fit as a colour map's ([`green_blocks`]) with nothing in the other two channels; z is made from them when it is
 //! read.
 
 use crate::PixelFormat;
 use crate::encode::LevelEncoder;
-use crate::material::blocks;
+use crate::material::{LANES, green_blocks};
 
 /// A `width` x `height` level of a normal map (x in red, y in green), as BC3 blocks with x in alpha and y in green.
 pub fn normal_level(width: u32, height: u32) -> LevelEncoder {
-	LevelEncoder::with(PixelFormat::Bc3, |rgba, width, height| blocks(rgba, width, height, |[x, y, ..]| [u8::MAX, y, 0, x], least_error_block), width, height)
+	let encode = |rgba: &[u8], width, height| {
+		let greens = greens(&channel(rgba, width, height, 1), u8::MAX);
+		channel(rgba, width, height, 0).iter().zip(greens).flat_map(|(x, y)| [least_error_block(x), y].concat()).collect()
+	};
+	LevelEncoder::with(PixelFormat::Bc3, encode, width, height)
+}
+
+/// One channel of each block of RGBA8 texels: blocks past an edge repeat its last texels.
+fn channel(rgba: &[u8], width: u32, height: u32, channel: usize) -> Vec<[u8; 16]> {
+	let (width, height) = (width as usize, height as usize);
+	let across = width.div_ceil(4);
+	let block = |index: usize| {
+		std::array::from_fn(|texel| {
+			let (x, y) = ((index % across * 4 + texel % 4).min(width - 1), (index / across * 4 + texel / 4).min(height - 1));
+			rgba[(y * width + x) * 4 + channel]
+		})
+	};
+	(0..across * height.div_ceil(4)).map(block).collect()
+}
+
+/// The colour halves of blocks with these values in green, under an even red.
+fn greens(blocks: &[[u8; 16]], red: u8) -> Vec<[u8; 8]> {
+	blocks.chunks(LANES).flat_map(|blocks| green_blocks(blocks, red).into_iter().take(blocks.len())).collect()
 }
 
 /// The eight steps from a block's first value to its second, in the order its indices name them.
@@ -104,9 +126,9 @@ mod tests {
 	/// A block's x never lies further off, all told, than the plain least and most leave it, and its ends follow the rule worked out by hand:
 	/// 16 values from 100 to 168, four each at 100, 110, 158 and 168, begin 2 within (68 / 34) at 166 and 102, and end at the least
 	/// squares ends of the steps taken.
-	/// A client's own normal maps are packed so: sunlit relief on six materials is nearer to a client's with these blocks than with none,
-	/// than with the plain least and most, and than with the same blocks half a block aside (the share of the light left on Carpet 1.74,
-	/// 1.95, 1.86 and 2.37 %).
+	/// A client's own normal maps are packed so: sunlit relief is nearer to a client's with these blocks than with none on five of six
+	/// materials, and than with the same blocks half a block aside on all six (on Carpet 1.74 % of the light is left, 1.95 without blocks, 2.37
+	/// with them aside and 1.86 with the plain least and most).
 	/// Source: studio-automation sim-84ee404, mat-sun-s0 and mat-amb-s0 of 2026-12-24
 	#[test]
 	fn a_blocks_x_takes_the_ends_that_leave_the_least() {
@@ -129,6 +151,24 @@ mod tests {
 			assert!(off(drawn(block)) <= nearest(&values, [high - within, low + within]).1, "round {round}");
 		}
 		assert_eq!(least_error_block(&[131; 16]), [131, 131, 0, 0, 0, 0, 0, 0]);
+	}
+
+	/// The green fitted on its own is the fit of all three channels where the other two are even: block for block the same.
+	#[test]
+	fn a_green_fitted_alone_is_the_colour_fits() {
+		let mut seed = 11u32;
+		let blocks: Vec<[u8; 16]> = (0..400)
+			.map(|round| {
+				std::array::from_fn(|_| {
+					seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+					(40 + round / 4 + (seed >> 16) % (2 + round / 4)) as u8
+				})
+			})
+			.collect();
+		for (block, green) in blocks.iter().zip(greens(&blocks, 0)).filter(|(block, _)| block.iter().any(|value| *value != block[0])) {
+			let colours: crate::material::Colours = block.map(|value| [0.0, value as f32 / 255.0, 0.0]);
+			assert_eq!(green, crate::material::colour_blocks(&[(0, colours)])[0], "{block:?}");
+		}
 	}
 
 	/// A normal map's x comes back from its blocks' alpha and its y from their green, each near what went in.

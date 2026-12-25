@@ -268,30 +268,23 @@ fn linear() -> &'static [f32; 256] {
 }
 
 /// Blocks fitted side by side, a lane each.
-const LANES: usize = 8;
+pub(crate) const LANES: usize = 8;
 type Lanes = [f32; LANES];
 
-/// The BC3 blocks of a level of RGBA8 texels.
+/// The BC3 blocks of a level of RGBA8 texels: blocks past an edge repeat its last texels.
 fn encode_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-	blocks(rgba, width, height, |texel| texel, bc4_block)
-}
-
-/// The BC3 blocks of a level of RGBA8 texels, each taken as `texel` makes it, its alpha packed by `alpha`: blocks past an edge repeat its
-/// last texels.
-pub(crate) fn blocks(rgba: &[u8], width: u32, height: u32, texel: fn([u8; 4]) -> [u8; 4], alpha: fn(&[u8; 16]) -> [u8; 8]) -> Vec<u8> {
 	let (width, height) = (width as usize, height as usize);
 	let across = width.div_ceil(4);
 	let count = across * height.div_ceil(4);
 	let mut out = vec![0; count * 16];
 	let mut waiting: Vec<(usize, Colours)> = Vec::with_capacity(LANES);
 	for index in 0..count {
-		let block: [[u8; 4]; 16] = std::array::from_fn(|place| {
-			let (x, y) = ((index % across * 4 + place % 4).min(width - 1), (index / across * 4 + place / 4).min(height - 1));
-			let at = (y * width + x) * 4;
-			texel([rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]])
+		let block: [&[u8]; 16] = std::array::from_fn(|texel| {
+			let (x, y) = ((index % across * 4 + texel % 4).min(width - 1), (index / across * 4 + texel / 4).min(height - 1));
+			&rgba[(y * width + x) * 4..][..4]
 		});
 		let at = index * 16;
-		out[at..at + 8].copy_from_slice(&alpha(&block.map(|texel| texel[3])));
+		out[at..at + 8].copy_from_slice(&bc4_block(&block.map(|texel| texel[3])));
 		if block.iter().all(|texel| texel[..3] == block[0][..3]) {
 			out[at + 8..at + 16].copy_from_slice(&flat_block([block[0][0], block[0][1], block[0][2]]));
 		} else {
@@ -308,7 +301,7 @@ pub(crate) fn blocks(rgba: &[u8], width: u32, height: u32, texel: fn([u8; 4]) ->
 }
 
 /// A block's 16 colours (0 to 1).
-type Colours = [[f32; 3]; 16];
+pub(crate) type Colours = [[f32; 3]; 16];
 
 /// A split of 16 texels in order into the four steps from a block's first colour to its second: how many texels lie before the
 /// second, third and fourth step, the sums of the texels' shares of the two colours squared and multiplied, and what turns the
@@ -320,6 +313,13 @@ struct Split {
 	ab: f32,
 	first: f32,
 	second: f32,
+}
+
+impl Split {
+	/// The index of the step the texel at this place takes: a BC1 block counts its first colour, its second, then the steps between them.
+	fn step(&self, place: usize) -> u8 {
+		[0, 2, 3, 1][self.ends.iter().filter(|&&end| place >= end).count()]
+	}
 }
 
 /// Every split whose two colours the texels settle (965: all but the four that put every texel on one step).
@@ -349,7 +349,7 @@ fn splits() -> &'static [Split] {
 const STEPS: [f32; 3] = [31.0, 63.0, 31.0];
 
 /// The BC1 colour blocks of up to [`LANES`] blocks' texels.
-fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
+pub(crate) fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 	// each block's texels in order along its main axis, and the sums of the first of them, about their mean
 	let mut orders = [[0usize; 16]; LANES];
 	let mut means = [[0f32; LANES]; 3];
@@ -396,10 +396,55 @@ fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 		let codes: [[u32; 2]; 3] = std::array::from_fn(|c| colours_of(split, &sums, &means, c).0.map(|code| code[lane] as u32));
 		let mut indices = [0u8; 16];
 		for (place, &texel) in orders[lane].iter().enumerate() {
-			// a BC1 block counts its first colour, its second, then the steps between them
-			indices[texel] = [0, 2, 3, 1][split.ends.iter().filter(|&&end| place >= end).count()];
+			indices[texel] = split.step(place);
 		}
 		pack_colour(codes.map(|code| code[0]), codes.map(|code| code[1]), &indices)
+	})
+}
+
+/// The BC1 colour blocks of up to [`LANES`] blocks' green values under an even red (0 or 255) and no blue: [`colour_blocks`] of one
+/// channel in place of three.
+pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
+	let mut orders = [[0usize; 16]; LANES];
+	let mut means = [0f32; LANES];
+	let mut sums = [[0f32; LANES]; 17];
+	for (lane, block) in blocks.iter().enumerate() {
+		let values = block.map(|value| value as f32 / 255.0);
+		let mean = values.iter().sum::<f32>() / 16.0;
+		let mut order: [usize; 16] = std::array::from_fn(|texel| texel);
+		order.sort_by(|&a, &b| block[b].cmp(&block[a]));
+		for (place, &texel) in order.iter().enumerate() {
+			sums[place + 1][lane] = sums[place][lane] + (values[texel] - mean);
+		}
+		means[lane] = mean;
+		orders[lane] = order;
+	}
+	let steps = STEPS[1];
+	let ends = |split: &Split| ends_of(split, split.ends.map(|end| &sums[end]), &means, steps);
+	let mut least = [f32::MAX; LANES];
+	let mut best = [0f32; LANES];
+	for (index, split) in splits().iter().enumerate() {
+		let ([first, second], x) = ends(split);
+		for lane in 0..LANES {
+			let (a, b) = (first[lane] * (1.0 / steps) - means[lane], second[lane] * (1.0 / steps) - means[lane]);
+			let error = a * a * split.aa + b * b * split.bb + 2.0 * (a * b * split.ab - x[lane] * (a - b));
+			let better = error < least[lane];
+			least[lane] = if better { error } else { least[lane] };
+			best[lane] = if better { index as f32 } else { best[lane] };
+		}
+	}
+	std::array::from_fn(|lane| match blocks.get(lane) {
+		None => [0; 8],
+		Some(block) if block.iter().all(|value| *value == block[0]) => flat_block([red, block[0], 0]),
+		Some(_) => {
+			let split = &splits()[best[lane] as usize];
+			let codes = ends(split).0.map(|code| [red as u32 >> 3, code[lane] as u32, 0]);
+			let mut indices = [0u8; 16];
+			for (place, &texel) in orders[lane].iter().enumerate() {
+				indices[texel] = split.step(place);
+			}
+			pack_colour(codes[0], codes[1], &indices)
+		}
 	})
 }
 
@@ -407,13 +452,18 @@ fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 /// ([`STEPS`]), and the texels' sum by the first colour's share, about their mean.
 #[inline(always)]
 fn colours_of(split: &Split, sums: &[[Lanes; 3]; 17], means: &[Lanes; 3], c: usize) -> ([Lanes; 2], Lanes) {
-	let [i, j, k] = split.ends.map(|end| &sums[end][c]);
+	ends_of(split, split.ends.map(|end| &sums[end][c]), &means[c], STEPS[c])
+}
+
+/// [`colours_of`] a channel of `steps` steps, by the sums of the texels before each of the split's ends.
+#[inline(always)]
+fn ends_of(split: &Split, [i, j, k]: [&Lanes; 3], mean: &Lanes, steps: f32) -> ([Lanes; 2], Lanes) {
 	let (mut first, mut second, mut x) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
 	// (a number under 2^22 to the nearest whole one, without the rounding instruction plain x86-64 lacks)
 	const WHOLE: f32 = 8_388_608.0;
 	for lane in 0..LANES {
 		x[lane] = (i[lane] + j[lane] + k[lane]) * (1.0 / 3.0);
-		let code = |about: f32| ((about + means[c][lane]).clamp(0.0, 1.0) * STEPS[c] + WHOLE) - WHOLE;
+		let code = |about: f32| ((about + mean[lane]).clamp(0.0, 1.0) * steps + WHOLE) - WHOLE;
 		first[lane] = code(x[lane] * split.first);
 		second[lane] = code(x[lane] * split.second);
 	}
