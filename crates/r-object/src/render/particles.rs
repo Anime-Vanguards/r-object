@@ -139,11 +139,6 @@ const THIN_MARGIN: f32 = 0.2;
 /// How many evenly spaced values Size, Squash, Transparency and Color are sampled into.
 const SEQUENCE_SAMPLES: usize = 32;
 
-/// A VelocityPerpendicular particle moving within this angle (radians) of straight up or down takes
-/// its image's turn from its emitter's frame (`quads`): an effect's portal, 4.4e-8 off, draws nothing in
-/// Studio, a copy turned 1e-6 off draws as one tilted by that (vfx-tilt).
-const VERTICAL: f32 = 2.5e-7;
-
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct ParticleVertex {
@@ -299,8 +294,33 @@ impl Rng {
 	}
 }
 
-/// The face normals of `Enum.NormalId`.
-const NORMALS: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
+/// The directions of `Enum.NormalId` as Studio's emitters send particles along them: the look vector (Front) turned
+/// to the face in single precision, so all but Front lean by what the turn's sine or cosine leaves of zero. Only a
+/// VelocityPerpendicular particle going straight up or down shows it ([`perpendicular_up`]).
+const NORMALS: [Vec3; 6] = [
+	Vec3::new(1.0, 0.0, QUARTER_COS),
+	Vec3::new(0.0, 1.0, QUARTER_COS),
+	Vec3::new(-2.0 * QUARTER_COS, 0.0, 1.0),
+	Vec3::new(-1.0, 0.0, QUARTER_COS),
+	Vec3::new(0.0, -1.0, QUARTER_COS),
+	Vec3::NEG_Z,
+];
+/// The size of cos(π/2) in single precision; sin(π) is twice that.
+const QUARTER_COS: f32 = 4.371_139e-8;
+
+/// Which way is up in the image of a VelocityPerpendicular particle moving along `velocity` (unit length): the world's
+/// up less its share along the motion, however little of it is left. One going straight up or down so turns by the
+/// rounding in its emitter's rotation and face ([`NORMALS`]): 931 cards leaving up and down off attachments and parts
+/// turned by quarters, in exact numbers and as CFrame.Angles gives them, some with a negative Speed, LockedToPart, Drag
+/// or falling back (the image turns round with the motion), lie in Studio 0.751 as this puts them, to a degree
+/// (recorded_upright_cards_tests). None, and nothing drawn, where the squares of the motion's lean are too small for a
+/// normal number: Studio draws a lean of 1e-18 and none of 1e-19.
+#[inline]
+fn perpendicular_up(velocity: Vec3) -> Option<Vec3> {
+	let squared = |lean: f32| if (lean * lean).is_normal() { lean * lean } else { 0.0 };
+	let lean = squared(velocity.x) + squared(velocity.z);
+	(lean > 0.0).then(|| Vec3::new(-velocity.x * velocity.y, lean, -velocity.z * velocity.y).normalize())
+}
 
 /// A Cylinder's and a Disc's frame in the part for each EmissionDirection (`Enum.NormalId` order):
 /// its X axis, the Cylinder's (from its full end to the one ShapePartial scales), and its Y axis, the
@@ -2442,17 +2462,6 @@ impl super::Renderer {
 				let mut screen_behind = false;
 				let mut quad_count = 0u32;
 
-				let em_m = emitter.cframe.matrix3;
-				let (em_x, em_z, em_dir) = if orient == 3 {
-					(
-						Vec3::from(em_m.x_axis).normalize_or(Vec3::X),
-						Vec3::from(em_m.z_axis).normalize_or(Vec3::Z),
-						glam::Mat3::from(em_m) * NORMALS[emitter.emission_direction.min(5) as usize],
-					)
-				} else {
-					(Vec3::X, Vec3::Z, Vec3::ZERO)
-				};
-
 				for (particle, pre) in list.iter().zip(pre_list) {
 					let rate_val = if particle.rate && need_rate_rng { thinned(rate_share, draw(emitter, RATE_SEED, particle)) } else { 1.0 };
 					let keep_val = if need_keep_rng { thinned(keep, draw(emitter, OVERDRAW_SEED, particle)) } else { 1.0 };
@@ -2477,22 +2486,7 @@ impl super::Renderer {
 							(velocity, if up.length_squared() > 1e-8 { up.normalize() } else { camera_right })
 						}
 						3 => {
-							let residue = Vec3::Y - velocity * velocity.y;
-							let residue = residue - velocity * velocity.dot(residue);
-							let up = if residue.length_squared() > VERTICAL * VERTICAL {
-								residue.normalize()
-							} else {
-								let emitted = em_dir.normalize_or(velocity);
-								let across = |axis: Vec3| axis - velocity * velocity.dot(axis);
-								let tilt = if across(em_z).length_squared() > 1e-6 {
-									across(em_z)
-								} else if emitted.dot(em_z) > 0.0 {
-									across(-em_x)
-								} else {
-									continue;
-								};
-								(tilt * -emitted.y.signum()).normalize()
-							};
+							let Some(up) = perpendicular_up(velocity) else { continue };
 							(velocity.cross(up), up)
 						}
 						_ => (camera_right, camera_up),
@@ -2963,41 +2957,9 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 				(velocity, if up.length_squared() > 1e-8 { up.normalize() } else { camera_right })
 			}
 			// facing along the motion, up as near the world's up as it can be (particle-basic:
-			// perpendicular, moving at the camera, shows the image mirrored). Moving straight up or down
-			// (within VERTICAL), as if tilted towards its emitter's Z axis: up against that when emitted
-			// upwards and along it when emitted downwards, by the face it leaves from whatever the sign of
-			// its Speed (vfx-perpendicular-reversed: the thirteen frames at Speed -0.5, every image as its
-			// face puts it; an effect's aura discs, Top at a negative Speed, keep -Z: the black hole's run at
-			// 0.55 s 7.6 of 255 from Studio over the pixels taking the velocity's sign moved, 20.1 with it);
-			// along the motion that axis gives way to -X for an emitter moving along its +Z, and one moving
-			// along its look vector (-Z) draws nothing (vfx-perpendicular-frames:
-			// arrows moving up and down off attachments in thirteen exact frames, every image turned as
-			// this puts it, the two emitting Front missing; vfx-tilt: an effect's portal, on a part turned so
-			// its Front is the world's up, 4.4e-8 off, draws nothing, 1e-6 off it does). Unturned that is
-			// up along -Z either way (vfx-perpendicular-top: seen from above Studio's images point as when
-			// tilted towards +Z going up and towards -Z going down), and the residue left along the motion
-			// where its length rounds off 1 is taken out (an effect's Burn at 0.112 studs a second drew a
-			// quad of no width; 5,984 of one game's emitters move straight up or down)
+			// perpendicular, moving at the camera, shows the image mirrored)
 			3 => {
-				let residue = Vec3::Y - velocity * velocity.y;
-				let residue = residue - velocity * velocity.dot(residue);
-				let up = if residue.length_squared() > VERTICAL * VERTICAL {
-					residue.normalize()
-				} else {
-					// by the face it is emitted from, whichever way its Speed sends it
-					let m = emitter.cframe.matrix3;
-					let (x, z) = (Vec3::from(m.x_axis).normalize_or(Vec3::X), Vec3::from(m.z_axis).normalize_or(Vec3::Z));
-					let emitted = (glam::Mat3::from(m) * NORMALS[emitter.emission_direction.min(5) as usize]).normalize_or(velocity);
-					let across = |axis: Vec3| axis - velocity * velocity.dot(axis);
-					let tilt = if across(z).length_squared() > 1e-6 {
-						across(z)
-					} else if emitted.dot(z) > 0.0 {
-						across(-x)
-					} else {
-						continue;
-					};
-					(tilt * -emitted.y.signum()).normalize()
-				};
+				let Some(up) = perpendicular_up(velocity) else { continue };
 				(velocity.cross(up), up)
 			}
 			_ => (camera_right, camera_up),
@@ -3237,7 +3199,7 @@ mod tests {
 			let (point, direction) = spawn(&ring, &ring.launch(), size, &mut rng);
 			let radius = glam::Vec2::new(point.x, point.z).length();
 			assert!((2.0 - 1e-3..=3.0 + 1e-3).contains(&radius), "{point}");
-			assert_eq!(direction, Vec3::Y);
+			assert!(direction.abs_diff_eq(Vec3::Y, 1e-6), "{direction}");
 		}
 		// Studio's cone crowds its full end as u³: half of its particles within an eighth of its length
 		let near = (0..2000).filter(|_| taper(0.0, false, rng.unit()).0 < 0.125).count();

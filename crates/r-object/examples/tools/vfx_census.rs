@@ -321,10 +321,10 @@ fn vertical(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instanc
 		if props::bool(instance, "Enabled", true) || props::f32(instance, "Rate", 20.0) > 0.0 {
 			census.count("emitter: VelocityPerpendicular straight up or down, a Rate");
 		}
-		// within render::particles' VERTICAL of the world's up and along the emitter's look vector:
-		// Studio draws none of them (vfx-perpendicular-frames, vfx-tilt)
+		// along the emitter's look vector and off the vertical by nothing, or by less than a normal
+		// number's square (render::particles `perpendicular_up`): Studio draws none of them
 		let look = -(rotation * glam::Vec3::Z).normalize_or_zero();
-		if direction.cross(glam::Vec3::Y).length() < 2.5e-7 && direction.dot(look) > 0.999 {
+		if !(direction.x * direction.x).is_normal() && !(direction.z * direction.z).is_normal() && direction.dot(look) > 0.999 {
 			census.count("emitter: VelocityPerpendicular straight up or down along its look vector (not drawn)");
 		}
 	} else if tilt < 1.0 {
