@@ -299,7 +299,7 @@
 		let path = state.path().join("square.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://454545";
-		let key = uri.to_string();
+		let key = texels::image_key(uri);
 		let _texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap();
 		// the plate's front 9.5 studs from the camera: its half width in pixels
 		let (size, distance) = (128u32, 10.0f32);
@@ -346,7 +346,7 @@
 		let path = state.path().join("quadrants.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://464646";
-		let key = uri.to_string();
+		let key = texels::image_key(uri);
 		let _texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap();
 		let environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
 		// the colours at the view's upper left, upper right, lower left and lower right of the face's middle
