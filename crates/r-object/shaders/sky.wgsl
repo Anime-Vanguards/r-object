@@ -17,7 +17,7 @@ struct SkyParams {
 	moon: vec4<f32>,
 	// x the sun's weight, y the moon's: what a texel of value 1 adds to the √ radiance (0: not drawn)
 	bodies: vec4<f32>,
-	// the skybox's own images: x 1 when drawn from them (else the cube), y sample count, z the radiance of a texel
+	// the skybox's own images: x 1 when drawn from them (else the cube), y the view's samples a pixel with or without them, z the radiance of a texel
 	// of 1
 	images: vec4<f32>,
 	// SkyboxOrientation's rotation by columns: a direction looks along rotation · direction in them
@@ -160,11 +160,16 @@ const STAR_KEEPS = vec3<f32>(1.0, 0.25, 0.4);
 // Their colours, as shares of the white: white, blue, purple and orange, and the shares of stars up to each
 const STAR_COLOURS = array<vec3<f32>, 4>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.7, 0.8, 1.0), vec3<f32>(0.75, 0.5, 1.0), vec3<f32>(1.0, 0.8, 0.7));
 const STAR_SHARES = array<f32, 3>(0.4, 0.65, 0.85);
-// A pixel takes a quarter of a star's strength for each of these four points (pixels, y down, from its
-// centre: the usual 4x multisampling pattern) the star's square covers, four quarters in all wherever
-// it lies: the recorded stars' fullest pixels hold a half, three quarters or all of their strength and nothing between.
-// Supersampled (a star's side over one pixel) the share over each pixel stands in.
-const STAR_SAMPLES = array<vec2<f32>, 4>(vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125), vec2<f32>(-0.375, 0.125), vec2<f32>(0.125, 0.375));
+// Where a pixel's samples lie (pixels, y down, from its centre), the usual multisampling patterns: the one of a view without
+// anti-aliasing, the two, the four; those of n samples start at n - 1. A pixel takes an even share of a star's strength for each of its
+// samples the star's square covers, all of them in all wherever it lies: with four, the recorded stars' fullest pixels hold a half, three
+// quarters or all of their strength and nothing between, and with one (graphics quality levels 1 to 16) every recorded star is one pixel
+// with all of it. Supersampled (a star's side over one pixel) the share over each pixel stands in.
+const SAMPLES = array<vec2<f32>, 7>(
+	vec2<f32>(0.0, 0.0),
+	vec2<f32>(0.25, 0.25), vec2<f32>(-0.25, -0.25),
+	vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125), vec2<f32>(-0.375, 0.125), vec2<f32>(0.125, 0.375),
+);
 
 fn star_hash(value: u32) -> u32 {
 	let state = value * 747796405u + 2891336453u;
@@ -277,6 +282,7 @@ fn under_stars(under: vec3<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3
 	}
 	let strength = sky.stars.y;
 	let side = sky.stars.z;
+	let samples = clamp(u32(sky.images.y), 1u, 4u);
 	let state = u32(sky.stars.w);
 	var seen = array<u32, 4>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
 	var shown = under;
@@ -321,9 +327,9 @@ fn under_stars(under: vec3<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3
 		let offset = (clip.xy / clip.w - ndc) * vec2<f32>(0.5, -0.5) * frame.viewport.xy / side;
 		var cover = 0.0;
 		if (side <= 1.0) {
-			for (var sample = 0u; sample < 4u; sample++) {
-				let inside = abs(offset - STAR_SAMPLES[sample]) <= vec2<f32>(0.5);
-				cover += select(0.0, 0.25, inside.x && inside.y);
+			for (var sample = 0u; sample < samples; sample++) {
+				let inside = abs(offset - SAMPLES[samples - 1u + sample]) <= vec2<f32>(0.5);
+				cover += select(0.0, 1.0 / f32(samples), inside.x && inside.y);
 			}
 		} else {
 			cover = max(1.0 - abs(offset.x), 0.0) * max(1.0 - abs(offset.y), 0.0);
@@ -456,7 +462,7 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let border = min(at.xy, vec2<f32>(1.0) - at.xy);
 	let edge = min(border.x, border.y);
 	let span2 = max(dot(du, du), dot(dv, dv));
-	// The faces are drawn apart, four samples a pixel (STAR_SAMPLES): a pixel on a seam shows each face by the samples it
+	// The faces are drawn apart, four samples a pixel (SAMPLES): a pixel on a seam shows each face by the samples it
 	// covers, averaged in √ radiance, each face's picture taken at the pixel's middle. Our own recording of a sky with another
 	// picture on every face (studio-automation, the scene board's sky/fuzz-11) shows such pixels at 0.26, 0.50 and 0.75 of the
 	// bright face beside a black one. Roblox's own sky is drawn the same: no level of its images reaches across a seam
@@ -465,7 +471,7 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	if (sky.images.y == 4.0 && edge * edge < span2) {
 		var seen = vec4<f32>(0.0);
 		for (var sample = 0u; sample < 4u; sample++) {
-			let offset = STAR_SAMPLES[sample];
+			let offset = SAMPLES[3u + sample];
 			let image = roblox_sky(turned + rotation * (ddx * offset.x + ddy * offset.y)).z;
 			let on = roblox_sky_on(turned, image);
 			let along = roblox_sky_on(turned + rotation * ddx, image) - on;

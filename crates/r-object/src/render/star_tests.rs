@@ -67,6 +67,20 @@
 			let density = stars.count() as f32 / steradians;
 			assert!((density / recorded - 1.0).abs() < 0.1, "{density} stars a steradian, Roblox {recorded}");
 		}
+		// a star covers the view's own samples: without anti-aliasing, at graphics quality levels up to 16, each is one whole pixel (every one
+		// of the 73 to 109 stars in Roblox's recordings at levels 1 to 16, studio-automation quality/local-light-q1 to -q16; with four samples a
+		// pixel a third of them spread over two or more), so the pixels are fewer and the brightest as bright
+		let camera = CameraSpec::LookAt { eye: [0.0, 600.0, 0.0], target: [0.0, 700.0, 0.01], fov: 40.0 };
+		let at = |level: u32| {
+			let pixels = seen(&ViewRequest { width: side as u32, height: side as u32, camera: camera.clone(), quality: Some(level), ..request.clone() }, 0.0, true, 5000);
+			let lit = |x: usize, y: usize| pixels[y * side + x] > 2;
+			let beside = (0..side * (side - 1)).filter(|index| (index + 1) % side != 0 && lit(index % side, index / side) && (lit(index % side + 1, index / side) || lit(index % side, index / side + 1)));
+			(beside.count(), count(&pixels), pixels.iter().copied().max().unwrap_or(0))
+		};
+		let ((whole, pixels, brightest), (spread, more, bright)) = (at(16), at(21));
+		// (two stars side by side by chance: about 220 of them on 262,144 pixels)
+		assert!(whole <= 2 && spread > 40, "{whole} pixels beside another at level 16, {spread} at 21");
+		assert!(pixels < more && brightest >= bright, "{pixels} star pixels to {brightest} at level 16, {more} to {bright} at 21");
 	}
 
 	#[test]

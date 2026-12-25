@@ -8537,6 +8537,7 @@ impl Renderer {
 		sky_uniform.stars = star_uniform(environment, supersample);
 		let see_through = |texture: &Option<Arc<GpuTexture>>, bit: u32| u32::from(texture.as_ref().is_some_and(|texture| texture.has_alpha)) << bit;
 		sky_uniform.params[3] = (prepared.environment.images.as_ref().map_or(0, |images| images.see_through) | see_through(&bodies.sun_texture, 6) | see_through(&bodies.moon_texture, 7)) as f32;
+		sky_uniform.images[1] = samples as f32;
 		if let Some(images) = &prepared.environment.images {
 			sky_uniform.images = [1.0, samples as f32, SKY_RADIANCE, 0.0];
 			sky_uniform.rotation = [images.rotation.x_axis, images.rotation.y_axis, images.rotation.z_axis].map(|column| column.extend(0.0).to_array());
