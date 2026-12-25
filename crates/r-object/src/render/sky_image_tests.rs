@@ -219,18 +219,16 @@ static SKY_SEAM_NONE: Shot = Shot::installed("doc-sky-seam-none", [0.0, 50.0, 0.
 
 static SKY_SEAM_DEFAULT: Shot = Shot::installed("doc-sky-seam-default", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 2.0);
 
-/// The default sky's own images blend where two meet, as a cube's seamless filtering does, in whatever form they are
-/// uploaded: here texels (PNG images under its six file names), the form they take on a GPU without BC compression, where
-/// 16ecf936's blend first applied to BC blocks alone. The same images as a custom sky keep their edges, as Studio draws a
-/// custom sky of six square images (lane-sky-seam-custom-square: a step at the seam in two takes).
+/// The default sky's own images keep their edges where two meet, in whatever form they are uploaded: here texels (PNG images
+/// under its six file names), the form they take on a GPU without BC compression. The same images as a custom sky do so too, as
+/// Studio draws a custom sky of six square images (lane-sky-seam-custom-square: a step at the seam in two takes).
 /// The recordings look across the Front and Left seam through 2 degrees, in a place without a Sky object and in one whose
 /// Sky object holds the default pictures. The two are the same at every pixel, and neither blends: at the seam the red
 /// steps by 3 levels in the upper rows. Recording: automation/3d-light/doc-sky-seam-none/2026-12-24-090913-871b34 and
 /// 2026-12-24-095240-ce873b; automation/3d-light/doc-sky-seam-default/2026-12-24-064106-32d4eb and
 /// 2026-12-24-080935-6e7c67 (studio-automation), the first of each read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 1 differ: the step across the seam: [0.0, 0.0, 0.0], Studio [3.0, 0.0, 0.0]"]
-fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
+fn the_default_sky_keeps_its_seams_in_either_form_as_a_custom_sky_does() {
 	let sky = SkyTest::new();
 	let defaults = crate::scene::environment::Sky::default().skybox;
 	let value = |index: usize| match index {
@@ -246,10 +244,9 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 		custom_sky.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(&format!("textures/custom-{index}.png"), 8, 8, value(index));
 	}
 	assert_eq!(default_sky.environment.sky.as_ref().expect("a sky").skybox, defaults);
-	let blended = seam_row(&sky, &default_sky);
-	assert!(between(&blended) >= 4, "the default sky's images as texels blend across the seam: {blended:?}");
 	let stepped = seam_row(&sky, &custom_sky);
-	assert_eq!(between(&stepped), 0, "a custom sky of the same images keeps its edges: {stepped:?}");
+	assert!(between(&stepped) == 0 && stepped.contains(&0) && stepped.contains(&255), "a custom sky of the same images keeps its edges: {stepped:?}");
+	assert_eq!(seam_row(&sky, &default_sky), stepped, "and so does the default sky");
 	SKY_SEAM_NONE.shows(&[
 		([1436, 810], [159.0, 197.0, 208.0]),
 		([1444, 810], [159.0, 196.0, 208.0]),
@@ -282,49 +279,100 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 	});
 }
 
-fn minified_seam() -> (SkyTest, Scene) {
+/// Six 256 x 256 images, the Front one light and the rest dark, as the default sky's own files or as a custom sky's.
+fn minified_seam(default: bool) -> (SkyTest, Scene) {
 	let sky = SkyTest::new();
 	let mut scene = night(String::new(), 0, 12.0);
 	let defaults = crate::scene::environment::Sky::default().skybox;
 	for (index, address) in defaults.iter().enumerate() {
-		let relative = address.strip_prefix("rbxasset://").expect("an rbxasset address");
+		let custom = format!("textures/custom-{index}.png");
+		let relative = if default { address.strip_prefix("rbxasset://").expect("an rbxasset address") } else { custom.as_str() };
 		scene.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(relative, 256, 256, if index == 2 { 255 } else { 0 });
 	}
 	(sky, scene)
 }
 
-/// The same seam minified without MSAA. A pixel covers about six texels at the seam,
-/// so the sampler mixes levels 2 and 3. The middle two pixels are three texels either side:
-/// only level 3 reaches across, with weight (1/2 - 3/8) times the fractional part of log2(6).
-/// Not measured (not-recordable): A script can't replace the pictures of Roblox's own sky, and those hardly differ where they meet.
-#[test]
-fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
-	let (sky, scene) = minified_seam();
-	let fov = 2.0 * 0.75f32.atan().to_degrees();
-	let pixels = sky.shown_with_samples(&scene, [1.0, 0.0, -1.0], fov, 64, 1);
-	let red = |x: usize| pixels[32 * 64 + x][0];
-	// About 19 of 255 from the other face, allowing for the perspective across a pixel.
-	for share in [255 - red(31), red(32)] {
-		assert!((14..=24).contains(&share), "the coarser level's share across the seam: {share}");
-	}
-	assert_eq!([red(30), red(33)], [255, 0]);
+/// How much of the other face each of the two middle pixels shows, the seam between them moved by `offset` pixels: a pixel
+/// covers about six texels there, so the sampler mixes levels 2 and 3.
+fn seam_shares(sky: &SkyTest, scene: &Scene, offset: f32, samples: u32) -> [u8; 2] {
+	let shift = offset * 1.5 / 64.0;
+	let pixels = sky.shown_with_samples(scene, [1.0 + shift, 0.0, -1.0 + shift], 2.0 * 0.75f32.atan().to_degrees(), 64, samples);
+	assert_eq!([pixels[32 * 64 + 30][0], pixels[32 * 64 + 33][0]], [255, 0]);
+	[255 - pixels[32 * 64 + 31][0], pixels[32 * 64 + 32][0]]
 }
 
-/// A coarse tap reaches the neighbour in both middle columns, but the four samples stop
-/// 3/8 pixel from each centre. Move the seam 0.15 pixel to put just one sample across it.
-/// Not measured (not-recordable): A script can't replace the pictures of Roblox's own sky, and those hardly differ where they meet.
+/// The place without a Sky object through two views of the scene board, which draw the sky's pictures at a half to a quarter of
+/// their size: up past the Top picture's edges with the Front and Left ones, and towards the corner of the Back, Right and Top
+/// ones. The sun is in neither, and neither shows the board's floor.
+static SKY_SEAMS_UP: Shot = Shot::installed_at("doc-sky-seam-none", [0.0, 2.0, 0.0], [10.0, 12.0, -20.0], 70.0, (640, 360), 21);
+
+static SKY_SEAMS_CORNER: Shot = Shot::installed_at("doc-sky-seam-none", [0.0, 2.0, 0.0], [-20.0, 25.0, 25.0], 60.0, (640, 360), 21);
+
+/// The smaller levels of the default sky's images keep their edges too: none reaches across a seam into a pixel whose samples
+/// all lie on one face, as a cube's filtering would.
+/// The recorded pixels are those of the two views, about a pixel or less from a seam and with no sample across it, that such a
+/// blend would put more than 2 of 255 off the recording; they were chosen on the recordings, by that rule.
+/// Recording: the scene board's sky/fuzz-00 and sky/sun-size-1, 640 x 360, three takes each, alike at every pixel named
+/// (studio-automation). Needs Roblox's default sky from an install.
 #[test]
-fn the_default_sky_extends_the_blend_only_where_a_sample_crosses() {
-	let (sky, scene) = minified_seam();
-	let middle = |offset: f32| {
-		let shift = offset * 1.5 / 64.0;
-		let pixels = sky.shown_with_samples(&scene, [1.0 + shift, 0.0, -1.0 + shift], 2.0 * 0.75f32.atan().to_degrees(), 64, 4);
-		[255 - pixels[32 * 64 + 31][0], pixels[32 * 64 + 32][0]]
-	};
-	assert_eq!(middle(0.0), [0, 0]);
-	// At 2.08 texels from the seam only level 3 reaches across, contributing about 36/255.
-	let [left, right] = middle(0.15);
-	assert!((31..=41).contains(&left) && right == 0, "shares across the seam: {left}, {right}");
+fn the_default_sky_keeps_its_seams_at_each_mip_level() {
+	let (sky, scene) = minified_seam(true);
+	for samples in [1, 4] {
+		assert_eq!(seam_shares(&sky, &scene, 0.0, samples), [0, 0], "{samples} samples a pixel");
+	}
+	SKY_SEAMS_CORNER.shows_pixels(&[
+		([365, 169], [100, 168, 203]),
+		([352, 253], [103, 180, 209]),
+		([354, 284], [114, 189, 213]),
+		([356, 315], [132, 193, 213]),
+		([356, 316], [131, 193, 213]),
+		([357, 317], [114, 192, 213]),
+		([357, 318], [117, 192, 213]),
+	]);
+	SKY_SEAMS_UP.shows_pixels(&[
+		([402, 208], [118, 189, 213]),
+		([405, 230], [134, 193, 213]),
+		([405, 236], [114, 193, 214]),
+		// (one more beside the third seam, which the blend would put 1.4 off)
+		([120, 28], [128, 181, 203]),
+	]);
+}
+
+/// The default sky's faces are drawn apart, four samples a pixel, as a custom sky's are
+/// ([`a_custom_skys_seam_pixels_show_each_face_by_its_samples`]): a pixel on their seam shows each face by the samples it covers,
+/// and with one sample a pixel the seam is a step.
+/// The recorded pixels are all those of the two views that a blend of the faces' levels would change by more than 2 of 255 from
+/// that; they were chosen on the recordings, by that rule.
+/// Recording: the scene board's sky/fuzz-00 and sky/sun-size-1, 640 x 360, three takes each, alike at every pixel named
+/// (studio-automation). Needs Roblox's default sky from an install.
+#[test]
+fn the_default_skys_seam_pixels_show_each_face_by_its_samples() {
+	let (sky, scene) = minified_seam(true);
+	for (offset, share) in [(0.0, 0u8), (0.15, 64), (0.4, 128), (0.7, 191)] {
+		let [left, right] = seam_shares(&sky, &scene, offset, 4);
+		assert!(left.abs_diff(share) <= 1 && right == 0, "the seam moved by {offset} pixel: {left}, {right}, expected {share}, 0");
+	}
+	assert_eq!(seam_shares(&sky, &scene, 0.4, 1), [0, 0], "one sample a pixel leaves a step");
+	SKY_SEAMS_UP.shows_pixels(&[
+		([59, 6], [89, 165, 200]),
+		([72, 11], [124, 178, 202]),
+		([79, 13], [128, 179, 202]),
+		([112, 25], [125, 180, 202]),
+		([116, 26], [124, 178, 201]),
+		([119, 27], [121, 177, 202]),
+		([152, 39], [92, 166, 201]),
+		([401, 203], [113, 186, 213]),
+		([405, 232], [130, 192, 213]),
+		([405, 234], [119, 192, 214]),
+		([406, 241], [132, 193, 210]),
+	]);
+	SKY_SEAMS_CORNER.shows_pixels(&[
+		([582, 25], [114, 177, 202]),
+		([323, 169], [102, 172, 203]),
+		([324, 169], [102, 172, 203]),
+		([348, 181], [99, 171, 205]),
+		([349, 199], [90, 165, 205]),
+	]);
 }
 
 /// A custom sky's faces are drawn apart, four samples a pixel: a pixel on their seam shows each face by the samples it
@@ -333,29 +381,26 @@ fn the_default_sky_extends_the_blend_only_where_a_sample_crosses() {
 /// one, two and three of the left pixel's samples on the dark face.
 #[test]
 fn a_custom_skys_seam_pixels_show_each_face_by_its_samples() {
-	let sky = SkyTest::new();
-	let mut scene = night(String::new(), 0, 12.0);
-	for index in 0..6 {
-		scene.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(&format!("textures/custom-{index}.png"), 256, 256, if index == 2 { 255 } else { 0 });
-	}
-	let middle = |offset: f32, msaa: u32| {
-		let shift = offset * 1.5 / 64.0;
-		let pixels = sky.shown_with_samples(&scene, [1.0 + shift, 0.0, -1.0 + shift], 2.0 * 0.75f32.atan().to_degrees(), 64, msaa);
-		[255 - pixels[32 * 64 + 31][0], pixels[32 * 64 + 32][0]]
-	};
-	assert_eq!(middle(0.0, 4), [0, 0]);
+	let (sky, scene) = minified_seam(false);
+	assert_eq!(seam_shares(&sky, &scene, 0.0, 4), [0, 0]);
 	for (offset, share) in [(0.15, 64u8), (0.4, 128), (0.7, 191)] {
-		let [left, right] = middle(offset, 4);
+		let [left, right] = seam_shares(&sky, &scene, offset, 4);
 		assert!(left.abs_diff(share) <= 1 && right == 0, "the seam moved by {offset} pixel: {left}, {right}, expected {share}, 0");
 	}
-	assert_eq!(middle(0.4, 1), [0, 0], "one sample a pixel leaves a step");
+	assert_eq!(seam_shares(&sky, &scene, 0.4, 1), [0, 0], "one sample a pixel leaves a step");
 }
+
+/// The view of [`SKY_SEAMS_UP`] as a GPU without BC compression draws it.
+static SKY_AS_TEXELS: Shot = Shot::installed_at("doc-sky-seam-none", [0.0, 2.0, 0.0], [10.0, 12.0, -20.0], 70.0, (640, 360), 21).with_sky_as_texels();
 
 /// Roblox's default sky draws the same from its BC blocks and, as on a GPU without BC compression, from texels: within 3 of
 /// 255 at every pixel of a view across a seam, 0.5 on average (what a GPU may decode BC1 apart from this CPU). The view
 /// shrinks the images, so it reads their smaller levels, which both forms take from the file: with levels of its own making the
 /// texels drew it 0.84 apart on average and 8 at worst. Compared where an install has the default sky.
-/// Not measured (not-recordable): Roblox picks the form of its sky by the graphics card, so one computer shows only one of them.
+/// Roblox picks the form by the graphics card, so one computer records one of them; both of ours are held to that picture, at the
+/// 12 pixels where levels of our own making would differ most from the file's (by 6 to 8 of 255).
+/// Recording: the scene board's sky/fuzz-00, 640 x 360, three takes alike at every pixel named (studio-automation).
+/// Needs Roblox's default sky from an install.
 #[test]
 fn the_default_sky_draws_alike_from_blocks_and_texels() {
 	let state = FixtureState::new("sky-forms");
@@ -378,6 +423,22 @@ fn the_default_sky_draws_alike_from_blocks_and_texels() {
 	let worst = differences.iter().copied().fold(0.0f32, f32::max);
 	let mean = differences.iter().sum::<f32>() / differences.len() as f32;
 	assert!(worst <= 3.0 && mean <= 0.5, "the default sky from blocks and from texels: worst {worst}, mean {mean}");
+	let recorded = [
+		([321, 8], [124, 177, 200]),
+		([496, 263], [150, 193, 206]),
+		([181, 1], [125, 179, 203]),
+		([355, 120], [97, 171, 205]),
+		([293, 4], [143, 183, 205]),
+		([373, 142], [115, 180, 205]),
+		([244, 193], [90, 181, 212]),
+		([181, 176], [103, 183, 211]),
+		([543, 31], [120, 177, 204]),
+		([470, 238], [137, 192, 209]),
+		([596, 25], [125, 183, 205]),
+		([402, 151], [106, 177, 206]),
+	];
+	SKY_SEAMS_UP.shows_pixels(&recorded);
+	SKY_AS_TEXELS.shows_pixels(&recorded);
 }
 
 static CUSTOM_SQUARE_SEAM: Shot = Shot::installed("lane-sky-seam-custom-square", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 6.0);

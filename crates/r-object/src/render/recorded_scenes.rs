@@ -75,6 +75,8 @@ pub struct Shot {
 	/// Device pixels per GUI pixel where the recording's client drew at a display scale of its own (`--dpi-scale`); else the
 	/// view's default (ViewRequest::gui_scale).
 	gui_scale: Option<f32>,
+	/// Whether Roblox's default sky goes to the GPU as texels, as on one without BC compression ([`Shot::with_sky_as_texels`]).
+	sky_as_texels: bool,
 	playback: Option<fn() -> Playback>,
 	/// Which random draws its particles take: 0 for those the place's own instances give, any other number for draws of their own.
 	draw: u64,
@@ -237,13 +239,13 @@ impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	#[doc(hidden)]
 	pub const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	#[doc(hidden)]
 	pub const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// Device pixels per logical pixel from the recording, independent of the scene's sky.
@@ -256,14 +258,14 @@ impl Shot {
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	#[doc(hidden)]
 	pub const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
 	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
 	#[doc(hidden)]
 	pub const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// Recorded at another view size (`size`, pixels) and graphics quality level.
@@ -271,6 +273,13 @@ impl Shot {
 	pub const fn seen_at(mut self, size: (u32, u32), quality: u32) -> Self {
 		self.size = size;
 		self.quality = Some(quality);
+		self
+	}
+
+	/// Drawn as on a GPU without BC compression: Roblox's default sky from texels instead of its blocks.
+	#[doc(hidden)]
+	pub const fn with_sky_as_texels(mut self) -> Self {
+		self.sky_as_texels = true;
 		self
 	}
 
@@ -325,13 +334,23 @@ impl Shot {
 
 	/// The scene's picture and the Roblox files it lacks. `last`: no other picture of this scene follows, so what the renderer keeps of it goes.
 	fn render(&self, scene: &crate::scene::Scene, request: ViewRequest, last: bool) -> (Vec<u8>, Vec<String>) {
-		let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
+		let bench = bench(self.installed);
+		if self.sky_as_texels {
+			// (a renderer picks the form when it is made)
+			let renderer = Renderer::new(super::test_gpu(), bench.assets.clone()).expect("a renderer").without_sky_blocks();
+			return self.render_with(&renderer, scene, request, false);
+		}
+		let renderer = bench.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+		self.render_with(&renderer, scene, request, last)
+	}
+
+	fn render_with(&self, renderer: &Renderer, scene: &crate::scene::Scene, request: ViewRequest, last: bool) -> (Vec<u8>, Vec<String>) {
 		let one = one_at_a_time();
 		let (mut images, stats) = renderer.render(scene, &[request]).expect("a render");
 		if last {
-			let_go(&renderer);
+			let_go(renderer);
 		}
-		drop((one, renderer));
+		drop(one);
 		let (missing, other): (Vec<_>, Vec<_>) = stats.missing.into_iter().partition(|what| roblox_file(what).is_some());
 		if !other.is_empty() {
 			say(&format!("{}: drawn without {} of its own images: {}", self.scene, other.len(), other[0]));
@@ -445,6 +464,14 @@ impl Shot {
 			}
 			verdict
 		});
+	}
+
+	/// Every pixel shows the level Studio recorded there. For what no 4x4 pixels share, as where two pictures of a sky meet.
+	#[track_caller]
+	#[doc(hidden)]
+	pub fn shows_pixels(&'static self, pixels: &[([usize; 2], [u8; 3])]) {
+		assert!(pixels.len() >= 4);
+		self.judged(|picture| compared(pixels.iter().map(|&(at, studio)| (format!("{at:?}"), picture.mean(at, 1), studio.map(f32::from)))));
 	}
 
 	/// [`Shot::shows`] with one more point, `open`, that is known to be past a match until its cause is found: every other point matches, and this

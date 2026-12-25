@@ -1551,8 +1551,9 @@ pub struct SkyBase {
 	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
 	alpha: SkyAlpha,
-	/// The sky pass's images, their size in bytes, and whether they are the default sky's own (SkyImages::seamless)
-	images: Option<(wgpu::TextureView, u64, bool)>,
+	/// The sky pass's images and their size in bytes
+	#[doc(hidden)]
+	pub images: Option<(wgpu::TextureView, u64)>,
 	bytes: u64,
 	/// True when every local skybox face was proven to match its snapshot (`false` if any moved).
 	stable: bool,
@@ -4659,7 +4660,7 @@ impl Renderer {
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
-		let images = base.images.clone().map(|(view, _, seamless)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless, see_through: base.alpha.faces });
+		let images = base.images.clone().map(|(view, _)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, see_through: base.alpha.faces });
 		let reflected = shown.as_ref().unwrap_or(mirrored);
 		// what distant surfaces fade into is the sky that lights them: a chain of its own where the one mirrored differs from it
 		let faded = upright.as_deref().or(tint.map(|_| cube)).map(|drawn| match &hazed {
@@ -4705,22 +4706,19 @@ impl Renderer {
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(width, height)| *width == size && *height == size);
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(|first| first.len());
-		let default_images = sky.skybox == crate::scene::environment::Sky::default().skybox;
 		let images = if square && self.sky_blocks && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
-			let (view, bytes) = self.upload_sky_blocks(&blocks, size);
-			Some((view, bytes, default_images))
+			Some(self.upload_sky_blocks(&blocks, size))
 		} else {
 			let (width, height, levels) = sky_texels(&faces, below, &sizes);
-			let (view, bytes) = self.upload_sky_rgba_levels(&levels, width, height);
-			Some((view, bytes, default_images))
+			Some(self.upload_sky_rgba_levels(&levels, width, height))
 		};
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let alpha = SkyAlpha::of(&faces, sky.skybox_orientation);
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light), alpha.turned.as_ref(), alpha.upright.as_ref()];
-		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes, _)| *bytes);
+		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes)| *bytes);
 		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, alpha, images, bytes, stable }, keep: stable })
 	}
 
@@ -4816,14 +4814,14 @@ impl Renderer {
 	fn upload_prewarmed_environment(&self, mut pre: prewarm::PrewarmedEnvironment) -> EnvironmentMaps {
 		pre.decompress_in_place();
 		let images = pre.images.map(|img| {
-			let ((view, bytes), seamless) = match img {
-				prewarm::PrewarmedSkyImages::Blocks { blocks, size, seamless } => (self.upload_sky_blocks(&blocks, size), seamless),
-				prewarm::PrewarmedSkyImages::Rgba { levels, width, height, seamless } => (self.upload_sky_rgba_levels(&levels, width, height), seamless),
+			let (view, bytes) = match img {
+				prewarm::PrewarmedSkyImages::Blocks { blocks, size } => self.upload_sky_blocks(&blocks, size),
+				prewarm::PrewarmedSkyImages::Rgba { levels, width, height } => self.upload_sky_rgba_levels(&levels, width, height),
 				prewarm::PrewarmedSkyImages::CompressedBlocks { .. } | prewarm::PrewarmedSkyImages::CompressedRgba { .. } => {
 					unreachable!("decompressed above")
 				}
 			};
-			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, seamless, see_through: pre.see_through }
+			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, see_through: pre.see_through }
 		});
 		let sky_halves = pre.sky_halves.into_raw();
 		let specular_levels: Vec<SpecularLevel> = pre.specular_levels.into_iter().map(|(s, h)| (s, h.into_raw())).collect();
@@ -8508,7 +8506,7 @@ impl Renderer {
 		let see_through = |texture: &Option<Arc<GpuTexture>>, bit: u32| u32::from(texture.as_ref().is_some_and(|texture| texture.has_alpha)) << bit;
 		sky_uniform.params[3] = (prepared.environment.images.as_ref().map_or(0, |images| images.see_through) | see_through(&bodies.sun_texture, 6) | see_through(&bodies.moon_texture, 7)) as f32;
 		if let Some(images) = &prepared.environment.images {
-			sky_uniform.images = [1.0, samples as f32, SKY_RADIANCE, if images.seamless { 1.0 } else { 0.0 }];
+			sky_uniform.images = [1.0, samples as f32, SKY_RADIANCE, 0.0];
 			sky_uniform.rotation = [images.rotation.x_axis, images.rotation.y_axis, images.rotation.z_axis].map(|column| column.extend(0.0).to_array());
 			if let Some((above, below)) = images.tint {
 				sky_uniform.tint_above = above.extend(1.0).to_array();

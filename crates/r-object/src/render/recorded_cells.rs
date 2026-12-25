@@ -212,7 +212,8 @@ impl Drawn {
 
 	/// Holds all the scene's pictures at once to what `judge` finds in them: for a figure that is none of [`NAMES`].
 	#[track_caller]
-	pub(super) fn judged(&'static self, judge: impl FnOnce(&[Picture]) -> Verdict) {
+	#[doc(hidden)]
+	pub fn judged(&'static self, judge: impl FnOnce(&[Picture]) -> Verdict) {
 		self.shots[0].judged(|_| judge(&self.shots.iter().map(Shot::picture).collect::<Vec<_>>()));
 	}
 

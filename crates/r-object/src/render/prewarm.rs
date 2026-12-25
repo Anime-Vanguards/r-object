@@ -148,28 +148,20 @@ pub enum PrewarmedSkyImages {
 	Blocks {
 		blocks: Vec<Vec<Vec<u8>>>,
 		size: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	CompressedBlocks {
 		blocks: Vec<Vec<(usize, Vec<u8>)>>,
 		size: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	Rgba {
 		levels: Vec<Vec<Vec<u8>>>,
 		width: u32,
 		height: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	CompressedRgba {
 		levels: Vec<Vec<(usize, Vec<u8>)>>,
 		width: u32,
 		height: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 }
 
@@ -253,7 +245,7 @@ impl PrewarmedEnvironment {
 		}
 		if let Some(img) = self.images.take() {
 			let decoded = match img {
-				PrewarmedSkyImages::CompressedRgba { levels, width, height, seamless } => {
+				PrewarmedSkyImages::CompressedRgba { levels, width, height } => {
 					let raw: Vec<Vec<Vec<u8>>> = levels
 						.par_iter()
 						.map(|face| {
@@ -268,9 +260,9 @@ impl PrewarmedEnvironment {
 								.collect()
 						})
 						.collect();
-					PrewarmedSkyImages::Rgba { levels: raw, width, height, seamless }
+					PrewarmedSkyImages::Rgba { levels: raw, width, height }
 				}
-				PrewarmedSkyImages::CompressedBlocks { blocks, size, seamless } => {
+				PrewarmedSkyImages::CompressedBlocks { blocks, size } => {
 					let raw: Vec<Vec<Vec<u8>>> = blocks
 						.par_iter()
 						.map(|face| {
@@ -285,7 +277,7 @@ impl PrewarmedEnvironment {
 								.collect()
 						})
 						.collect();
-					PrewarmedSkyImages::Blocks { blocks: raw, size, seamless }
+					PrewarmedSkyImages::Blocks { blocks: raw, size }
 				}
 				other => other,
 			};
@@ -739,14 +731,13 @@ fn repack_environment(e: PrewarmedEnvironment) -> PrewarmedEnvironment {
 		vvv.into_iter().map(|face| face.into_iter().map(|(len, bytes)| (len, copy_vec(&bytes))).collect()).collect()
 	};
 	let images = e.images.map(|im| match im {
-		PrewarmedSkyImages::Blocks { blocks, size, seamless } => PrewarmedSkyImages::Blocks { blocks: copy_vvv(blocks), size, seamless },
-		PrewarmedSkyImages::CompressedBlocks { blocks, size, seamless } => PrewarmedSkyImages::CompressedBlocks { blocks: copy_comp(blocks), size, seamless },
-		PrewarmedSkyImages::Rgba { levels, width, height, seamless } => PrewarmedSkyImages::Rgba { levels: copy_vvv(levels), width, height, seamless },
-		PrewarmedSkyImages::CompressedRgba { levels, width, height, seamless } => PrewarmedSkyImages::CompressedRgba {
+		PrewarmedSkyImages::Blocks { blocks, size } => PrewarmedSkyImages::Blocks { blocks: copy_vvv(blocks), size },
+		PrewarmedSkyImages::CompressedBlocks { blocks, size } => PrewarmedSkyImages::CompressedBlocks { blocks: copy_comp(blocks), size },
+		PrewarmedSkyImages::Rgba { levels, width, height } => PrewarmedSkyImages::Rgba { levels: copy_vvv(levels), width, height },
+		PrewarmedSkyImages::CompressedRgba { levels, width, height } => PrewarmedSkyImages::CompressedRgba {
 			levels: copy_comp(levels),
 			width,
 			height,
-			seamless,
 		},
 	});
 	PrewarmedEnvironment {
@@ -881,7 +872,6 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		let lights: [environment::SkyFace; 6] = lights.try_into().ok()?;
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(w, h)| *w == size && *h == size);
-		let seamless = sky.skybox == crate::scene::environment::Sky::default().skybox;
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(Vec::len);
 		let sky_images = if square && supports_bc && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(Vec::len) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
@@ -890,9 +880,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 					.par_iter()
 					.map(|face| face.iter().map(|level| (level.len(), zstd::bulk::compress(level, 3).expect("prewarm sky blocks zstd"))).collect())
 					.collect();
-				Some(PrewarmedSkyImages::CompressedBlocks { blocks: compressed, size, seamless })
+				Some(PrewarmedSkyImages::CompressedBlocks { blocks: compressed, size })
 			} else {
-				Some(PrewarmedSkyImages::Blocks { blocks, size, seamless })
+				Some(PrewarmedSkyImages::Blocks { blocks, size })
 			}
 		} else {
 			let (out_w, out_h, mips) = super::sky_texels(&faces, below, &sizes);
@@ -901,9 +891,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 					.par_iter()
 					.map(|face| face.iter().map(|level| (level.len(), zstd::bulk::compress(level, 3).expect("prewarm sky rgba zstd"))).collect())
 					.collect();
-				Some(PrewarmedSkyImages::CompressedRgba { levels: compressed, width: out_w, height: out_h, seamless })
+				Some(PrewarmedSkyImages::CompressedRgba { levels: compressed, width: out_w, height: out_h })
 			} else {
-				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h, seamless })
+				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h })
 			}
 		};
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);

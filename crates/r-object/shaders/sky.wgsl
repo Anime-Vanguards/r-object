@@ -18,7 +18,7 @@ struct SkyParams {
 	// x the sun's weight, y the moon's: what a texel of value 1 adds to the √ radiance (0: not drawn)
 	bodies: vec4<f32>,
 	// the skybox's own images: x 1 when drawn from them (else the cube), y sample count, z the radiance of a texel
-	// of 1, w 1 when they are the default sky's own, blended where two meet (render::SkyImages::seamless)
+	// of 1
 	images: vec4<f32>,
 	// SkyboxOrientation's rotation by columns: a direction looks along rotation · direction in them
 	rotation: array<vec4<f32>, 3>,
@@ -433,37 +433,6 @@ fn through_atmosphere(direction: vec3<f32>, skybox: vec3<f32>) -> vec3<f32> {
 	return skybox * (1.0 - haze) + sky.haze_color.rgb * light * haze + glare * (haze * haze);
 }
 
-// The face across the closest edge, at the same point along that edge. Dropping the major axis
-// picks the next face. Its projection divides by the second-largest component, so scale it back
-// by the ratio of the two components to land on the edge in both images.
-fn skybox_neighbour(turned: vec3<f32>, edge: f32) -> vec3<f32> {
-	let major = abs(turned);
-	var across = turned;
-	if (major.x >= major.y && major.x >= major.z) {
-		across.x = 0.0;
-	} else if (major.y >= major.z) {
-		across.y = 0.0;
-	} else {
-		across.z = 0.0;
-	}
-	let face = roblox_sky(across).z;
-	let uv = (roblox_sky_on(turned, face) - 0.5) * (1.0 - 2.0 * edge) + 0.5;
-	return vec3<f32>(uv, face);
-}
-
-// A bilinear tap reaches the next face within half a texel of this level, before the two levels
-// are mixed. Using the full-size face's half texel misses the wider seam in a wide view
-// (the scene board's default-9, celestial-hidden and sky-horizon-clock9).
-fn skybox_level(at: vec3<f32>, other: vec3<f32>, edge: f32, level: f32) -> vec4<f32> {
-	let own = with_alpha(textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), level), u32(at.z));
-	let weight = 0.5 - edge * f32(textureDimensions(sky_images, i32(level)).x);
-	if (weight <= 0.0) {
-		return own;
-	}
-	let neighbour = with_alpha(textureSampleLevel(sky_images, sky_sampler, other.xy, i32(other.z), level), u32(other.z));
-	return mix(own, neighbour, weight);
-}
-
 // The skybox drawn from its own images, as the cube would hold it with all their detail. Each
 // pixel's mip from its own footprint on the image it samples, as a GPU picks it: the direction's
 // screen derivatives `ddx` and `ddy` projected onto that image (continuous across the images' seams,
@@ -479,18 +448,16 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let du = roblox_sky_on(turned + rotation * ddx, at.z) - at.xy;
 	let dv = roblox_sky_on(turned + rotation * ddy, at.z) - at.xy;
 	var texel = with_alpha(textureSampleGrad(sky_images, sky_sampler, at.xy, i32(at.z), du, dv), u32(at.z));
-	// Only the default sky's images blend across faces. A custom sky's keep their edges, even square
-	// ones (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
-	// at most one footprint. Check the actual levels only in that narrow strip.
-	let size = f32(textureDimensions(sky_images).x);
 	let border = min(at.xy, vec2<f32>(1.0) - at.xy);
 	let edge = min(border.x, border.y);
 	let span2 = max(dot(du, du), dot(dv, dv));
-	// A custom sky's faces are drawn apart, four samples a pixel (STAR_SAMPLES): a pixel on a seam shows each face by the
-	// samples it covers, averaged in √ radiance, each face's picture taken at the pixel's middle. Our own recording of a sky
-	// with another picture on every face (studio-automation, the scene board's sky/fuzz-11) shows such pixels at 0.26, 0.50
-	// and 0.75 of the bright face beside a black one.
-	if (sky.images.w < 0.5 && sky.images.y == 4.0 && edge * edge < span2) {
+	// The faces are drawn apart, four samples a pixel (STAR_SAMPLES): a pixel on a seam shows each face by the samples it
+	// covers, averaged in √ radiance, each face's picture taken at the pixel's middle. Our own recording of a sky with another
+	// picture on every face (studio-automation, the scene board's sky/fuzz-11) shows such pixels at 0.26, 0.50 and 0.75 of the
+	// bright face beside a black one. Roblox's own sky is drawn the same: no level of its images reaches across a seam
+	// (studio-automation, 17 of the board's sky scenes: of the 96 seam pixels that a blend across the faces would change by over
+	// 2 of 255, 95 are within 2 of this and 10 within 2 of the blend).
+	if (sky.images.y == 4.0 && edge * edge < span2) {
 		var seen = vec4<f32>(0.0);
 		for (var sample = 0u; sample < 4u; sample++) {
 			let offset = STAR_SAMPLES[sample];
@@ -502,22 +469,6 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 			seen += 0.25 * vec4<f32>(face.rgb * face.a, face.a);
 		}
 		texel = vec4<f32>(seen.rgb / max(seen.a, 1e-6), seen.a);
-	}
-	if (sky.images.w > 0.5 && (edge * size < 0.5 || edge * edge < span2)) {
-		let lod = min(0.5 * log2(max(1.0, span2 * size * size)), f32(textureNumLevels(sky_images) - 1u));
-		let coarse = ceil(lod);
-		// A coarse mip can reach past a seam even when all four samples stay on this face
-		// (fog-gradient-end60 and straight-up). Only extend the base blend where a sample
-		// crosses. The four offsets come in opposite pairs, so two projections suffice.
-		let reach = max(abs(du * STAR_SAMPLES[0].x + dv * STAR_SAMPLES[0].y), abs(du * STAR_SAMPLES[1].x + dv * STAR_SAMPLES[1].y));
-		let covered = select(reach.y, reach.x, border.x <= border.y) >= edge;
-		if ((sky.images.y != 4.0 || edge * size < 0.5 || covered) && edge * f32(textureDimensions(sky_images, i32(coarse)).x) < 0.5) {
-			let other = skybox_neighbour(turned, edge);
-			texel = skybox_level(at, other, edge, floor(lod));
-			if (fract(lod) > 0.0) {
-				texel = mix(texel, skybox_level(at, other, edge, coarse), fract(lod));
-			}
-		}
 	}
 	var radiance = texel.rgb * texel.rgb * sky.images.z;
 	if (sky.tint_above.w > 0.5) {

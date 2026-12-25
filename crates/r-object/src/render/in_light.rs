@@ -450,12 +450,6 @@ pub struct SkyImages {
 	pub tint: Option<(Vec3, Vec3)>,
 	#[doc(hidden)]
 	pub atmosphere: Option<environment::AtmosphereParams>,
-	/// The default sky's own images (Sky::default's six sky512 files), blocks or texels alike: a cube's seamless filtering
-	/// blends them where two meet (sky.wgsl `skybox`). A custom sky's images, square or not, are each sampled on their own,
-	/// edges clamped: Studio draws a custom sky of six square 256 x 256 images with a step at its seams
-	/// (lane-sky-seam-custom-square), softened only by the pixel's own four samples (sky.wgsl `skybox`).
-	#[doc(hidden)]
-	pub seamless: bool,
 	/// Which of the six images have see-through parts, by bits. The others' alpha is not read: a BC1 image without alpha can
 	/// hold blocks whose fourth colour is black, which the GPU, taking them for BC1 with alpha, reads as clear
 	#[doc(hidden)]
