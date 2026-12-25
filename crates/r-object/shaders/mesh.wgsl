@@ -90,14 +90,16 @@ fn closed_room(r: vec3<f32>, sky_lod: f32, metalness: f32) -> vec3<f32> {
 }
 // LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient and
 // sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel: of a light L
-// where Realistic leaves the plain light `seen`, Soft leaves L seen^(1 - SOFT_OCCLUSION_LIGHT L^SOFT_OCCLUSION_POWER). Nearly all of the
-// darkening on a dark surface, two thirds on a white one under an Ambient of 0.8. The two constants are fitted on four greys behind black bars that
-// Studio drew under both styles, lit by a flat Ambient; that the sun and the reflection go with it was found on a block on a floor in fourteen
-// lights, nothing fitted there (notes/render.md)
+// where Realistic leaves the plain light `seen`, Soft leaves L seen^(1 - SOFT_OCCLUSION_LIGHT L^SOFT_OCCLUSION_POWER), L in the exponent as
+// ExposureCompensation leaves it. Nearly all of the darkening on a dark surface, two thirds on a white one under an Ambient of 0.8. The two
+// constants are fitted on four greys behind black bars that Studio drew under both styles, lit by a flat Ambient; that the sun and the
+// reflection go with it was found on a block on a floor in fourteen lights, nothing fitted there (notes/render.md). The exposure: a corner
+// under one flat Ambient at four exposures (studio-automation 3d-light/lane-voxel-lamps), where green at 0 is the same light on the screen as
+// red at -1 and as blue at 1, and is darkened alike: 0.3 and 1.0 of 255 apart on average over 112,000 shaded pixels
 const SOFT_OCCLUSION_LIGHT: f32 = 0.298;
 const SOFT_OCCLUSION_POWER: f32 = 0.609;
 fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
-	let share = vec3<f32>(1.0) - SOFT_OCCLUSION_LIGHT * pow(max(light, vec3<f32>(0.0)), vec3<f32>(SOFT_OCCLUSION_POWER));
+	let share = vec3<f32>(1.0) - SOFT_OCCLUSION_LIGHT * pow(max(light, vec3<f32>(0.0)) * frame.environment.z, vec3<f32>(SOFT_OCCLUSION_POWER));
 	return pow(vec3<f32>(max(seen, 1e-4)), max(share, vec3<f32>(0.0)));
 }
 
