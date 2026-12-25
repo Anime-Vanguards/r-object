@@ -84,6 +84,8 @@ pub struct Shot {
 	picture: Place,
 	/// The scene again with every part's texture at another of the places Studio may start it ([`Shot::judged_over_starts`]).
 	starts: [Place; STARTS - 1],
+	/// The part whose texture starts are known for the recording's takes, by where it stands, and those starts ([`Shot::starting_as_recorded`]).
+	recorded_starts: Option<([f32; 3], [[u8; 2]; STARTS])>,
 }
 
 /// The starts a texture is judged at that Studio places anew on every part it makes: as many as the recordings have takes.
@@ -240,13 +242,13 @@ impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	#[doc(hidden)]
 	pub const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1], recorded_starts: None }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	#[doc(hidden)]
 	pub const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1], recorded_starts: None }
 	}
 
 	/// Device pixels per logical pixel from the recording, independent of the scene's sky.
@@ -259,14 +261,14 @@ impl Shot {
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	#[doc(hidden)]
 	pub const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1], recorded_starts: None }
 	}
 
 	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
 	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
 	#[doc(hidden)]
 	pub const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, sky_as_texels: false, playback: None, draw: 0, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1], recorded_starts: None }
 	}
 
 	/// Recorded at another view size (`size`, pixels) and graphics quality level.
@@ -298,6 +300,15 @@ impl Shot {
 		self
 	}
 
+	/// The texture of the part at `at` starts where the recording's takes have it, one picture for each: whole tiles right and down
+	/// ([`super::materials::texture_start`]). For a block that shows so few bricks that its average over five other starts lies as far from
+	/// the takes' as the test allows.
+	#[doc(hidden)]
+	pub const fn starting_as_recorded(mut self, at: [f32; 3], starts: [[u8; 2]; STARTS]) -> Self {
+		self.recorded_starts = Some((at, starts));
+		self
+	}
+
 	#[doc(hidden)]
 	pub fn picture(&'static self) -> Picture {
 		self.picture_at(0)
@@ -312,6 +323,11 @@ impl Shot {
 				// (materials::texture_start draws from six bits of the seed for each axis)
 				let seed = part.seed.rotate_right(6 * start as u32);
 				std::sync::Arc::make_mut(part).seed = seed;
+			}
+			if let Some((at, starts)) = self.recorded_starts {
+				let part = scene.parts.iter_mut().find(|part| glam::Vec3::from(part.cframe.translation).distance(at.into()) <= 1e-3).unwrap_or_else(|| panic!("{}: no part at {at:?}", self.scene));
+				let part = std::sync::Arc::make_mut(part);
+				part.seed = super::materials::seed_with_start(part.seed, starts[start]);
 			}
 			let (rgba, missing) = self.render(&scene, request, true);
 			(rgba, self.size.0, missing)

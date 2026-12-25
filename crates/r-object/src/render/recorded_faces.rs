@@ -12,8 +12,9 @@
 //! A case matches when every measure of every face, the average over five starts of the texture (Shot::judged_over_starts), is
 //! within 2 of the average of Studio's five takes, and the texture's also within 35 % of it. One start alone is no match for that
 //! average: over 16 starts of the 16 stud Granite and Wood blocks r-object's own average is Studio's within 1 level, averages of
-//! five pass in 97 and 92 % of 2,000 draws, and single starts in 50 and 31 %. It counts only where each of Studio's takes passes too and where the rule refuses, for that very block,
-//! every other material of its scene, a flat face, noise, the lit face without a texture and the texture at 1.5 and 2 times
+//! five pass in 97 and 92 % of 2,000 draws, and single starts in 50 and 31 %. Where the recorded takes' own starts are known, the
+//! five are those (Shot::starting_as_recorded). It counts only where each of Studio's takes passes too and where the rule refuses,
+//! for that very block, every other material of its scene, a flat face, noise, the lit face without a texture and the texture at 1.5 and 2 times
 //! its size. The rule and its points were fixed before the first recording it judges (fixtures/recorded/faces.json holds the
 //! averages, as the program that judged the recordings wrote them).
 

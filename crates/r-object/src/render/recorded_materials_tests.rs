@@ -904,12 +904,18 @@ fn materials_soft_pre_2022_material_pavement_lightingstyle_soft_pre_2022_materia
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Pavement, LightingStyle Soft (pre-2022 materials)");
 }
 
+/// The scene of [`MATERIALS_SOFT_PRE_2022`] with its Brick block's texture where each of the recording's takes 2 to 6 has it, the five that
+/// fixtures/recorded/faces.json averages: the only whole tiles whose cells fit all six quarter tiles in view (or others that look the same there).
+/// Four studs show so few bricks that the front's average colour differs by 2.0 of 255 from take to take (standard deviation, nine takes; 1.8 with
+/// LightingStyle Realistic, nine more): as much as the test allows.
+static BRICK_SOFT_PRE_2022: Shot = Shot::installed("audit-materials-soft-pre-2022", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0).starting_as_recorded([0.0, 1.0, -6.0], [[27, 1], [25, 0], [16, 22], [25, 24], [5, 27]]);
+
 /// Decides "Material.Brick, LightingStyle Soft (pre-2022 materials)". Compares the statistics of its faces (mean, contrast and
-/// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
+/// texture measures; recorded_faces.rs), its texture where each of the recording's takes has it. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
 fn materials_soft_pre_2022_material_brick_lightingstyle_soft_pre_2022_materials() {
-	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Brick, LightingStyle Soft (pre-2022 materials)");
+	shows_faces(&BRICK_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Brick, LightingStyle Soft (pre-2022 materials)");
 }
 
 /// Decides "Material.Pebble, LightingStyle Soft (pre-2022 materials)". Compares the statistics of its faces (mean, contrast
