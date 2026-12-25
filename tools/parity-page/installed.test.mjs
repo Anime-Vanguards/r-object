@@ -30,18 +30,24 @@ fn sunlit_b() {
 	shows_faces(&SUNLIT, "b");
 }
 
+/// "Each of b and c reflects sunlight differently." ${NEEDS_SKY}
+#[test]
+fn sunlit_b_and_c() {
+	shows_faces_of(&SUNLIT, &["b", "c"], &["top"], 2);
+}
+
 /// Decides "c". Points: its top.
 #[test]
 fn lamplit_c() {
 	LAMPLIT.shows(&[]);
 }
 `;
-const [SUNLIT_A, SUNLIT_B, LAMPLIT_C] = sourceTests(FILE);
+const [SUNLIT_A, SUNLIT_B, SUNLIT_BOTH, LAMPLIT_C] = sourceTests(FILE);
 const PATH = 'crates/r-object/src/render/recorded_x_tests.rs';
 const named = (t) => ({ name: t.fn.replaceAll('_', ' '), path: PATH, line: t.line });
 
 test('a test needs an install exactly when its scene is made with Shot::installed, and its comment must say so', () => {
-	assert.deepEqual([SUNLIT_A, SUNLIT_B, LAMPLIT_C].map((t) => needsInstall(t, FILE)), [true, true, false]);
+	assert.deepEqual([SUNLIT_A, SUNLIT_B, SUNLIT_BOTH, LAMPLIT_C].map((t) => needsInstall(t, FILE)), [true, true, true, false]);
 	// a comparison that would be skipped unannounced, and an announcement nothing stands behind
 	assert.throws(() => needsInstall({ ...SUNLIT_A, doc: 'Decides "a".' }, FILE), /does not say/);
 	assert.throws(() => needsInstall({ ...LAMPLIT_C, doc: `Decides "c". ${NEEDS_SKY}` }, FILE), /reads no scene made with Shot::installed/);

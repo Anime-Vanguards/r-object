@@ -187,26 +187,40 @@ const NAMES: [&str; MEASURES] = ["mean", "contrast", "texture", "steps along", "
 fn misses(ours: &[Color], studio: &[Color]) -> (Vec<String>, f64) {
 	let off = |index: usize| (0..3).map(|channel| (ours[index][channel] - studio[index][channel]).abs()).fold(0.0, f64::max);
 	let far = |index: usize| (0..3).any(|channel| (ours[index][channel] - studio[index][channel]).abs() > limit(index, studio[index][channel]));
-	let words = (0..MEASURES).filter(|&index| far(index)).map(|index| format!("{} {:.2?}, Studio {:.2?}", NAMES[index], ours[index], studio[index])).collect();
-	(words, (0..MEASURES).map(off).fold(0.0, f64::max))
+	let words = (0..ours.len()).filter(|&index| far(index)).map(|index| format!("{} {:.2?}, Studio {:.2?}", NAMES[index], ours[index], studio[index])).collect();
+	(words, (0..ours.len()).map(off).fold(0.0, f64::max))
 }
 
 /// The block of `case` ("<scene> | <case>", a key of fixtures/recorded/faces.json) looks as Studio draws it, by its faces.
 #[track_caller]
 pub(super) fn shows_faces(shot: &'static Shot, case: &str) {
-	let block = blocks().get(case).unwrap_or_else(|| panic!("no recorded faces of {case}"));
-	assert_eq!(block.faces.len(), block.measures.len());
-	let eye = DVec3::from(block.camera.eye);
+	shows_faces_of(shot, &[case], &["top", "front", "ball"], MEASURES);
+}
+
+/// The blocks of several cases of one scene look as Studio draws them, by those of their faces that `faces` names and the first
+/// `count` of [`NAMES`] (all of them past their number): 2 are the mean and the contrast, how much light a face sends back and how much
+/// of it its texture moves.
+#[track_caller]
+pub(super) fn shows_faces_of(shot: &'static Shot, cases: &[&str], faces: &[&str], count: usize) {
+	let count = count.min(MEASURES);
 	shot.judged_over_starts(|pictures| {
-		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: block.faces.len() * MEASURES };
-		for (face, studio) in block.faces.iter().zip(&block.measures) {
-			let points = points(face, block.centre.into(), block.size.into(), eye);
-			let takes: Vec<Vec<Color>> = pictures.iter().map(|picture| measures(&read(picture, &block.camera, &points))).collect();
-			let ours: Vec<Color> = (0..MEASURES).map(|index| [0, 1, 2].map(|channel| takes.iter().map(|take| take[index][channel]).sum::<f64>() / takes.len() as f64)).collect();
-			let (far, worst) = misses(&ours, studio);
-			verdict.worst = verdict.worst.max(worst as f32);
-			verdict.misses.extend(far.into_iter().map(|miss| format!("{face}: {miss}")));
+		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: 0 };
+		for &case in cases {
+			let block = blocks().get(case).unwrap_or_else(|| panic!("no recorded faces of {case}"));
+			assert_eq!(block.faces.len(), block.measures.len());
+			let eye = DVec3::from(block.camera.eye);
+			for (face, studio) in block.faces.iter().zip(&block.measures).filter(|(face, _)| faces.contains(&face.as_str())) {
+				let points = points(face, block.centre.into(), block.size.into(), eye);
+				let takes: Vec<Vec<Color>> = pictures.iter().map(|picture| measures(&read(picture, &block.camera, &points))).collect();
+				let ours: Vec<Color> = (0..count).map(|index| [0, 1, 2].map(|channel| takes.iter().map(|take| take[index][channel]).sum::<f64>() / takes.len() as f64)).collect();
+				let (far, worst) = misses(&ours, &studio[..count]);
+				verdict.of += count;
+				verdict.worst = verdict.worst.max(worst as f32);
+				let block = if cases.len() > 1 { format!("{case}, ") } else { String::new() };
+				verdict.misses.extend(far.into_iter().map(|miss| format!("{block}{face}: {miss}")));
+			}
 		}
+		assert!(verdict.of > 0, "no recorded face of {cases:?} among {faces:?}");
 		verdict
 	});
 }

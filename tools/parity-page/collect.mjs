@@ -408,7 +408,7 @@ export function needsInstall(test, source) {
 	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)(?:_through_its_camera|_at)?\(/g)].map((m) => [m[1], m[2]]));
 	const makers = new Map([...source.matchAll(/\bconst fn (\w+)\([^)]*\)\s*->\s*Shot\s*\{\s*Shot::(new|installed)(?:_through_its_camera|_at)?\(/g)].map((m) => [m[1], m[2]]));
 	for (const [, name, maker] of source.matchAll(/\bstatic\s+(\w+)\s*:\s*Drawn\s*=\s*Drawn::new\(\s*draws!\(\s*(\w+)\s*\)/g)) if (makers.has(maker)) kinds.set(name, makers.get(maker));
-	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\w*\(|\bshows_faces\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
+	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\w*\(|\bshows_faces(?:_of)?\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
 	const unknown = read.filter((name) => !kinds.has(name));
 	if (unknown.length) throw new Error(`collect: ${test.fn} reads ${unknown.join(', ')}, which its file makes with neither Shot::new nor Shot::installed`);
 	const installed = read.some((name) => kinds.get(name) === 'installed');

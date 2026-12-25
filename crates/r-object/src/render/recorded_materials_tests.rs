@@ -5,7 +5,7 @@
 //! how a block is judged whose texture Studio places differently each time). Written by a script from the recordings: change
 //! r-object, not a level.
 
-use super::recorded_faces::shows_faces;
+use super::recorded_faces::{shows_faces, shows_faces_of};
 use super::recorded_scenes::Shot;
 
 static MATERIALS_REALISTIC_2022: Shot = Shot::installed("audit-materials-realistic-2022", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
@@ -1772,4 +1772,39 @@ fn newer_materials_pre_2022_rubber() {
 		([2273, 1152], [83.1875, 115.6875, 138.875]),
 		([2449, 1152], [86.0, 118.5, 141.875]),
 	]);
+}
+
+// The two sentences below were written by hand.
+
+/// The materials of the recorded row whose blocks are judged by their faces: one colour, one size, one sun.
+const ONE_SUN: [&str; 8] = [
+	"audit-materials-realistic-2022 | Material.Foil, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.DiamondPlate, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.Mud, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.LeafyGrass, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.Slate, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.Salt, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.Fabric, LightingStyle Realistic (2022 materials)",
+	"audit-materials-realistic-2022 | Material.Metal, LightingStyle Realistic (2022 materials)",
+];
+
+/// BasePart.Material: "Each material's texture reflects sunlight differently, especially Foil." The sunlit tops of eight blocks of one
+/// colour under one sun: how much light each sends back (its mean) and how much of it the texture moves (its contrast). In Roblox the
+/// means run from Metal's 94.8 to DiamondPlate's 186.9 of 255 in red, and Foil's contrast is the largest by far: 30.9, where
+/// DiamondPlate, the next, has 16.4, Mud 11.9, LeafyGrass 10.7, Slate 5.3, Salt 4.5, Fabric 2.2 and Metal 1.7. Each must be within 2 of
+/// Roblox's. Recording: 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: its top's mean is 16.9 too low (Foil; DiamondPlate 12.6 and Metal 6.4 too low)"]
+fn each_material_reflects_sunlight_differently_and_foil_most() {
+	shows_faces_of(&MATERIALS_REALISTIC_2022, &ONE_SUN, &["top"], 2);
+}
+
+/// Materials guide: "Roblox's materials are unlike materials on other platforms, in that their visual appearance and their physical
+/// properties reflect those of materials in the real world." The visual half, on the same eight blocks: every measure of their tops and
+/// fronts, so each material shows the texture it has in Roblox. (r-object draws; what a material weighs is r-engine's.) Recording:
+/// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: its top's mean is 16.9 too low (Foil; DiamondPlate 12.6 and Metal 6.4 too low)"]
+fn materials_look_like_robloxs_real_ones() {
+	shows_faces_of(&MATERIALS_REALISTIC_2022, &ONE_SUN, &["top", "front"], usize::MAX);
 }
