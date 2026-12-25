@@ -80,7 +80,8 @@ pub mod render {
     pub mod live_gpu {
         pub use r_object_scene::render::live_gpu::in_scene;
     }
-    pub mod materials;
+    pub use r_object_scene::render::materials;
+    pub use r_object_scene::render::scene_scale;
     #[doc(hidden)]
     pub mod megabuffer;
     #[doc(hidden)]

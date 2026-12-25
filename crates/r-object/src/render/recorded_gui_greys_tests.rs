@@ -49,7 +49,7 @@ fn board(greys: &[(u8, i32)], brightness: f32) -> ModelBuilder {
 	model
 }
 
-/// An unlit GUI's white (gui.wgsl `GUI_RADIANCE`) gives the recorded levels: by calculation 42 of these 49 exactly and the others next to
+/// An unlit GUI's white (common.wgsl `WHITE_RADIANCE`) gives the recorded levels: by calculation 42 of these 49 exactly and the others next to
 /// them, where a white of 1.935 gives 38. (The card cuts what it stores to a half float below it; stored to the nearest, 44 and 40.)
 #[test]
 fn grey_frames_show_the_recorded_levels() {

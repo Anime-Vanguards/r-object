@@ -4,8 +4,9 @@ use glam::Vec3;
 
 /// Unlit particles emit Color² · Brightness at this radiance, like beams. Gray squares and beams at LightInfluence 0.25 and 0.5 in a
 /// Roblox 0.751 client (studio-automation particle-light and particle-day, 13,210 levels, two takes, in the default fog) are best at
-/// 1.9368 to 1.9372 ± 0.0002: 96 % of the levels exactly, 93.6 % at 1.935.
-pub const PARTICLE_RADIANCE: f32 = 1.937;
+/// 1.9368 to 1.9372 ± 0.0002 with each particle's light rounded to the nearest step and at 1.9373 to 1.9381 with it going up from 0.55 of
+/// one: 96 % of the levels exactly either way, 93.6 % at 1.935.
+pub const PARTICLE_RADIANCE: f32 = crate::render::scene_scale::WHITE_RADIANCE;
 
 /// The longest a particle lives, whatever its emitter's Lifetime (seconds): a Roblox client draws a particle
 /// of a longer Lifetime as one of 20 s, its sequences over life, its OneShot sheet and its end alike, though

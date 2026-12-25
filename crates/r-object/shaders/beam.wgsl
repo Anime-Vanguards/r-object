@@ -60,7 +60,7 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 			lit += voxel_lights(input.lit_at) * VOXEL_LIGHT_PARTICLES;
 		}
 	}
-	// LightInfluence mixes the emission (Color² · Brightness · 1.937) and the lit colour by its square
+	// LightInfluence mixes the emission (Color² · Brightness · render::WHITE_RADIANCE) and the lit colour by its square
 	// root (beam-brightness: LightInfluence 0.25 / 0.5 / 0.75 weigh the lit colour 0.50 / 0.70 / 0.87)
 	let weight = sqrt(input.params.y);
 	var radiance = albedo * (vec3<f32>(input.params.x) * (1.0 - weight) + lit * weight);

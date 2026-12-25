@@ -19,11 +19,13 @@
 		assert_ne!(part_offset(&other), part_offset(&rock));
 	}
 
-	/// tests/materials builds materials.rs alone, with no other module and no other crate.
+	/// tests/materials builds materials.rs alone but for scene_scale.rs, with no other module and no other crate.
 	#[test]
 	fn the_material_rules_stand_alone() {
-		let rules = include_str!("materials.rs");
-		assert!(["crate::", "glam::", "super::super"].iter().all(|other| !rules.contains(other)), "materials.rs uses another module or crate, which tests/materials doesn't have");
+		for (file, rules) in [("materials.rs", include_str!("materials.rs")), ("scene_scale.rs", include_str!("scene_scale.rs"))] {
+			let rules = rules.replace("super::scene_scale::", "").replace("use super::*;", "");
+			assert!(["crate::", "glam::", "super::"].iter().all(|other| !rules.contains(other)), "{file} uses another module or crate, which tests/materials doesn't have");
+		}
 	}
 
 	/// Each axis of a part draws every one of the 64 places a texture may start at ([`materials::texture_start`]) about as often as the others.

@@ -49,7 +49,7 @@ pub struct System {
 	pub transparency: Vec<(f32, f32)>,
 	/// Each particle's opacity is drawn within this share of the keys' above or below it.
 	pub opacity_spread: f32,
-	/// Emitted light: Brightness (x = 1.935 · Brightness · colour² · texel²), LightEmission,
+	/// Emitted light: Brightness (x = render::WHITE_RADIANCE · Brightness · colour² · texel²), LightEmission,
 	/// LightInfluence.
 	pub brightness: f32,
 	pub light_emission: f32,

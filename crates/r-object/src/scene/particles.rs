@@ -36,7 +36,7 @@ pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
 
 /// The most light a ParticleEmitter's particle emits per channel, as every surface: what Roblox's scene target holds
 /// (shaders/common.wgsl EXPOSED_CAP; notes/render.md "Particles": particle-bright).
-pub const EMISSION_CAP: f32 = 7.75;
+pub const EMISSION_CAP: f32 = crate::render::scene_scale::SCENE_CAP;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {

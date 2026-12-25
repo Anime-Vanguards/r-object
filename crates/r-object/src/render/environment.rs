@@ -1485,7 +1485,8 @@ mod tests {
 	#[test]
 	fn every_level_of_the_chain_is_stored() {
 		// level 0 as it is, the filtered levels at SKY_LEVEL_SCALE of their light
-		let white = Vec3::splat(1.935);
+		// (a little under a white sky's, which is stored as it is)
+		let white = Vec3::splat(1.93);
 		let sky = cube_from(8, |_, _, _| white);
 		let chain = prefilter_specular(&sky, 3);
 		let first = stored(white);

@@ -293,6 +293,7 @@ pub mod lightgrid {
     pub(crate) use r_object_scene::render::lightgrid::in_scene::{is_filler, is_local_filler};
 }
 pub use r_object_draw::render::materials;
+pub use r_object_draw::render::scene_scale;
 pub mod particles {
     pub use r_object_effects::render::particles::*;
     #[doc(hidden)]
@@ -403,6 +404,7 @@ use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT
 use resources::{Cache, GpuMesh, GpuTexture, TextureUse, Weighed};
 use texels::is_editable_image_uri;
 use texture_pack::TexturePack;
+use scene_scale::SCENE_CAP;
 
 pub struct ViewImage {
 	pub width: u32,
@@ -657,12 +659,17 @@ pub(crate) fn mobile_fast_from_env() -> bool {
 	cfg!(target_os = "android") || std::env::var("R_OBJECT_MOBILE_FAST").is_ok_and(|value| value == "1")
 }
 
-/// How high a step of a Roblox client's scene target is, in √light after the exposure: it holds 1023 of them up to 2.784. Its surfaces
+/// How high a step of a Roblox client's scene target is, in √light after the exposure: it holds 1023 of them up to the root of
+/// [`SCENE_CAP`]. Its surfaces
 /// get up to half a step of fixed noise either way (mesh.wgsl `grain`), about a third of a level of 255 on a dark surface and an eighth
 /// on a bright one: enough to choose the level of a pixel near the middle between two. Recorded the same in windows of 644 x 404 at
 /// quality 8, 1000 x 620 at 21 and 1600 x 900; a phone's window and quality 3 are not recorded yet.
 #[doc(hidden)]
-pub const SCENE_STEP: f32 = 2.784 / 1023.0;
+pub const SCENE_STEP: f32 = 2.783_882 / 1023.0;
+const _: () = {
+	let top = SCENE_STEP * 1023.0;
+	assert!(top * top > SCENE_CAP - 1e-5 && top * top < SCENE_CAP + 1e-5);
+};
 
 /// Whether surfaces get the noise of a Roblox client's scene target ([`SCENE_STEP`]): `R_OBJECT_SCENE_STEPS=0` leaves it out. The tests
 /// leave it out too, as they compare exact values; the noise's own ask for it ([`Renderer::with_scene_steps`]).
@@ -8219,7 +8226,7 @@ impl Renderer {
 		frame.ambient = Vec4::from((ambient, floor)).into();
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
 		// the sky light: Roblox lights with the sky 4.6 % brighter than it shows it (white skies light a white floor and box with
-		// 1.034 of the sky's 1.9377 through the open grid's 252 of 255, and the default sky fits the same share: studio-automation
+		// 1.034 of the sky's own light through the open grid's 252 of 255, and the default sky fits the same share: studio-automation
 		// ro-sky-1224/takeE, takeF, takeA)
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
 			let light = *light * SKY_LIGHT_SCALE;

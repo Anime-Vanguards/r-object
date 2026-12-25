@@ -22,6 +22,7 @@ pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
     pub use r_object_scene::render::camera;
+    pub(crate) use r_object_scene::render::scene_scale;
     pub mod environment {
         pub use r_object_scene::render::environment::in_scene;
         #[allow(unused_imports)]

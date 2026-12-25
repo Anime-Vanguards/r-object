@@ -33,11 +33,11 @@ pub const GLASS: u32 = 1568;
 /// (Studio 0.751.0.7511587, two takes each). Alone where a ForceField is opaque, its rim on a floor seen almost edge-on
 /// (materials/ForceField-floor-grazing): 1.85 reads it 2 to 3 of 255 dark, 1.95 is closest and 1.93 to 1.97 within 1. The
 /// opacity then on 11 glass scenes of thin blocks (Ball-t0, Ball-t0.6, Block-t0.3, Block-t0.9, Cylinder-t0, Cylinder-t0.6,
-/// layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): 0.049 to 0.05 is best for 1.93 and 1.95 alike. 1.935, what the sky,
-/// beams and particles give for white, lies in that range. Checked on the board's other 25 ForceField scenes: pixels past the
-/// board's floor, summed, 203 -> 146 % of a picture (crowds/forcefield-layers-8 34.6 -> 3.2 %), where 1.85 with 0.052 had
+/// layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): 0.049 to 0.05 is best for 1.93 and 1.95 alike. These
+/// recordings can't tell it from white's own (render::scene_scale::WHITE_RADIANCE), which lies in that range. Checked on the board's other 25
+/// ForceField scenes: pixels past the board's floor, summed, 203 -> 146 % of a picture (crowds/forcefield-layers-8 34.6 -> 3.2 %), where 1.85 with 0.052 had
 /// been fitted on the thin blocks alone.
-pub const FORCEFIELD_RADIANCE: f32 = 1.935;
+pub const FORCEFIELD_RADIANCE: f32 = super::scene_scale::WHITE_RADIANCE;
 
 /// [`FORCEFIELD_RADIANCE`], or `R_OBJECT_TUNE_FORCEFIELD=<radiance>` for fits.
 fn forcefield_radiance() -> f32 {
@@ -265,11 +265,12 @@ pub const VARIANT_UNLOADED_ALBEDO: f32 = 0.25;
 
 /// A MaterialVariant's emission per unit of part colour (decoded), colour map, mask (as stored, not
 /// squared), EmissiveTint (as stored) and EmissiveStrength: a white part with a uniform mask of 255 at
-/// strength 1 emits 1.94 in darkness, 0.97 at strength 0.5, 0.506 and 0.299 of it with masks of 130
+/// strength 1 emits 1.94 in darkness (1.937 by a SurfaceAppearance's mask: white's own, render::scene_scale::WHITE_RADIANCE),
+/// 0.97 at strength 0.5, 0.506 and 0.299 of it with masks of 130
 /// and 76; a gray (128) part 0.25 of it, a purple one its colour squared; a tint (1, 0.5, 0.25) as
 /// stored; a colour map of 130 0.223 (variant-emission). In AlphaMode Overlay it takes the overlaid colour
 /// (render::Renderer::part_material).
-pub const VARIANT_EMISSION: f32 = 1.94;
+pub const VARIANT_EMISSION: f32 = super::scene_scale::WHITE_RADIANCE;
 
 /// A colour map's second, larger tiling, blended in with view depth.
 #[derive(Clone, Copy, Debug, PartialEq)]

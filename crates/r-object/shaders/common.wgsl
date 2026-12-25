@@ -454,14 +454,17 @@ const PI: f32 = 3.14159265359;
 // 0.9767 +- 0.0009 of their maps' decode against SmoothPlastic (with maps packed as BC3, which draws them 0.25 % too light, 0.9742)
 const TEXTURE_ALBEDO_SCALE: f32 = 0.977;
 const MAP_ALBEDO_SCALE: f32 = 0.977;
-// The most light a surface shows per channel, once exposed: what Roblox's scene target holds. It counts √light in 1023 whole steps up to
-// 2.784 (render::SCENE_STEP, from the noise of lit floors and from stacks of see-through layers), 4 of its light units (render/bloom.rs
+// The most light a surface shows per channel, once exposed: what Roblox's scene target holds (render::SCENE_CAP). It counts √light in
+// 1023 whole steps up to its root, 2.784 (TARGET_STEP, from the noise of lit floors and from stacks of see-through layers), 4 of its light units (render/bloom.rs
 // LIGHT_UNIT, from the glow of bars far brighter than it), and such a target limits a colour before it blends it or the MSAA resolve
 // averages it. So a see-through surface gives its share of 2.784 at most: under a black square of Transparency 0.2 the brightest white
 // shows 97 of 255 in a Roblox client. (It was 7.84 here, read off to two digits, which gives 98.) The limit is one of exposed light: a Neon
 // line's quarter-covered edge row reads about a sixteenth of it at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the
 // bloom sees the limited edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
 const EXPOSED_CAP: f32 = 7.75;
+// What white shines with at Brightness 1 (render::WHITE_RADIANCE). No other shader writes one of these numbers down again
+// (scene_scale_tests.rs)
+const WHITE_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 
 // The line's cross section is in pixels. Use the same tube for colour, ids and layer counts.
 fn line_position(frame: Frame, instance: Instance, position: vec3<f32>) -> vec3<f32> {
@@ -631,7 +634,8 @@ const EVEN_LIT_SCALE: f32 = 0.98;
 // level of the same stack of particles beside them within one, at -2, 0 and +2 EV). r-object's target is float and unexposed: each
 // one's own light is rounded so. The steps are the surfaces' (render::SCENE_STEP): 1023 of them up to 2.784 give 95.5 % of 5,231
 // recorded levels of gray lit particles exactly, up to 2.7821 88.9 % (studio-automation particle-light and particle-day).
-const TARGET_STEP: f32 = 2.784 / 1023.0;
+// (√EXPOSED_CAP over 1023)
+const TARGET_STEP: f32 = 2.783882 / 1023.0;
 
 fn target_steps(frame: Frame, light: vec3<f32>) -> vec3<f32> {
 	let step = TARGET_STEP / sqrt(frame.environment.z);

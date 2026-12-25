@@ -47,15 +47,6 @@
 		assert_eq!(at(48.0, 640, 360).levels, at(24.0, 1280, 720).levels);
 	}
 
-	/// The most light Roblox's scene target holds is one number wherever light is limited: the glow's cap, a surface's (common.wgsl), a
-	/// particle's, and the top of the target's 1023 steps of √light.
-	#[test]
-	fn what_the_scene_target_holds_is_one_number() {
-		assert!(include_str!("../../../shaders/common.wgsl").contains(&format!("const EXPOSED_CAP: f32 = {BLOOM_CAP:?};")), "common.wgsl's EXPOSED_CAP isn't {BLOOM_CAP}");
-		assert_eq!(crate::scene::particles::EMISSION_CAP, BLOOM_CAP);
-		assert!(((super::super::SCENE_STEP * 1023.0).powi(2) - BLOOM_CAP).abs() < 0.002);
-	}
-
 	/// A BloomEffect of Size 0 glows as one of Size 7: the levels a bar's recorded glow needs at Size 0 in three pictures, and at Size 4 in
 	/// a fourth.
 	/// Source: studio-automation, a white bar 48 pixels wide under a BloomEffect of Threshold 1 at display scale 1

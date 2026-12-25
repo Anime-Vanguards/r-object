@@ -53,6 +53,8 @@ pub mod render {
         #[allow(unused_imports)]
         pub(crate) use crate::scene::Part;
     }
+    pub mod materials;
+    pub mod scene_scale;
     pub mod particles {
         #[doc(hidden)]
         pub mod in_scene;

@@ -24,10 +24,10 @@ use crate::scene::environment::PostEffect;
 /// holds at most 4 ([`BLOOM_CAP`]). 1.935 fits as well, 1.930 and 1.945 worse. The glow's levels are stored in it too (shaders/bloom.wgsl
 /// `stored`, the same number there), so the finished glow is multiplied by it (render/mod.rs `bloom_weight`).
 #[doc(hidden)]
-pub const LIGHT_UNIT: f32 = 1.9375;
+pub const LIGHT_UNIT: f32 = super::WHITE_RADIANCE;
 pub(super) const BLOOM_THRESHOLD: f32 = 2.0 * LIGHT_UNIT;
 #[doc(hidden)]
-pub const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
+pub const BLOOM_CAP: f32 = super::SCENE_CAP;
 /// Size x √(width x height) of the picture, in pixels, over this is 2 to the number of levels a bloom keeps ([`bloom_levels`]).
 /// Read off two sets of recordings, worked out with a halving's nine samples 1.5 texels beside the middle and 1.414 both ways across the corners.
 /// Of the 1673 pixels beside 41 upright bars that glow, 486 have another green and 360 another blue level at 2515, 365 and 273 at 2518, 303 and 202

@@ -215,6 +215,10 @@ pub mod render {
     #[cfg(test)]
     mod reflectance_tests;
     #[cfg(test)]
+    mod scene_scale_tests;
+    #[cfg(test)]
+    pub(crate) use r_object_scene::render::scene_scale::{SCENE_CAP, WHITE_RADIANCE};
+    #[cfg(test)]
     mod scene_step_tests;
     #[cfg(test)]
     mod shadow_caster_tests;

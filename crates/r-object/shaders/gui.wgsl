@@ -65,10 +65,6 @@ struct GuiOutput {
 // A SurfaceGui lies on its part's face: drawn a hair nearer (relative depth), it passes the depth test
 // the coplanar face set
 const GUI_DEPTH_BIAS: f32 = 1e-5;
-// An unlit GUI colour c shows at radiance GUI_RADIANCE · Brightness · c², like a sky texel (gui-surface-
-// basics: white 223 of 255 at Brightness 1; gui-brightness: linear over 0.5-8 at -3 and -2 EV). White is half of what the scene
-// target holds in √light, as the sky's and a particle's white are (render/mod.rs SKY_RADIANCE)
-const GUI_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 // The lit colour: what a white Lambert surface facing the GUI's normal takes, times GUI_LIT_SCALE
 // (fixtures/world-guis.luau in a Roblox client: frames facing the sun, under flat ambient, the sky and beside
 // local lights; Studio's gui-light: a white frame facing a Brightness-1 sun reads 0.98, under Ambient 0.5 0.482
@@ -496,7 +492,9 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 	// LightInfluence mixes the unlit and the lit colour by its square root, like a beam's (gui-light:
 	// the unlit share at LightInfluence 0.25 / 0.5 / 0.75 is 0.50 / 0.29 / 0.13 with no light)
 	let weight = sqrt(saturate(input.params.x));
-	let unlit = GUI_RADIANCE * input.params.y * (1.0 - weight);
+	// (an unlit colour c shows at WHITE_RADIANCE · Brightness · c², like a sky texel: gui-surface-basics, white 223 of 255 at
+	// Brightness 1; gui-brightness, linear over 0.5-8 at -3 and -2 EV)
+	let unlit = WHITE_RADIANCE * input.params.y * (1.0 - weight);
 	var radiance = c * c * (vec3<f32>(unlit) + gui_light(input) * weight);
 	if (frame.atmosphere.w > 0.0) {
 		radiance = atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, radiance, 0.0);
