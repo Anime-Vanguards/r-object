@@ -1,17 +1,17 @@
 //! A model, its assets and the camera around it, apart from the page's canvas ([`crate::viewer`]), so that it can be tested on
 //! any machine with a GPU.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use r_object::r_object_assets::{AssetConfig, Assets, ContentId, Download, unpacked_within};
 use r_object::render::gpu::Gpu;
-use r_object::render::{Background, ClipKept, Prefetched, RenderStats, Renderer, ViewImage, ViewRequest, texture_pack, texture_packs, view_downloads};
+use r_object::render::{Background, ClipKept, Prefetched, RenderStats, Renderer, ViewImage, ViewRequest, name_bytes, texture_pack, texture_packs, view_downloads};
 use r_object::scene::{Scene, extract, load};
 
 use crate::orbit::Orbit;
-use crate::weigh::{self, MOST_ASSET, MOST_ASSETS};
+use crate::weigh::{self, MOST_ASSET, MOST_ASSETS, MOST_NAMES};
 
 pub struct Model {
 	gpu: Arc<Gpu>,
@@ -24,6 +24,10 @@ pub struct Model {
 	asked: HashSet<String>,
 	/// The bytes its assets take, decoded
 	brought: u64,
+	/// The texture packs it draws with ([`one_name`]), and how many surfaces each is on
+	packs: HashMap<String, u64>,
+	/// The bytes of the names its surfaces are drawn with, those the packs given so far name included
+	names: u64,
 	/// An asset came since the last frame
 	given: bool,
 	/// Its meshes and textures are on the GPU, or have failed
@@ -49,6 +53,8 @@ impl Model {
 			scene: None,
 			asked: HashSet::new(),
 			brought: 0,
+			packs: HashMap::new(),
+			names: 0,
 			given: false,
 			loaded: false,
 			ahead: None,
@@ -65,6 +71,7 @@ impl Model {
 		let mut document = load::read_bytes(bytes)?;
 		weigh::check_document(&mut document)?;
 		let scene = extract::extract(&document);
+		weigh::check_scene(&scene, MOST_NAMES)?;
 		self.kept = ClipKept::new();
 		(self.ahead, self.waits_at) = (None, None);
 		self.asked.clear();
@@ -72,6 +79,11 @@ impl Model {
 		self.renderer.forget_failures();
 		self.renderer.release_assets();
 		(self.brought, self.given, self.loaded, self.orbit) = (0, false, false, Orbit::default());
+		self.names = name_bytes(&scene);
+		self.packs.clear();
+		for (uri, surfaces) in texture_packs(&scene) {
+			*self.packs.entry(one_name(uri)).or_default() += surfaces;
+		}
 		self.scene = Some(scene);
 		Ok(())
 	}
@@ -121,8 +133,17 @@ impl Model {
 		if self.brought + takes > MOST_ASSETS {
 			bail!("{uri}: past the {} MB all of a model's assets may take", MOST_ASSETS >> 20);
 		}
+		// (what a pack names is written out for every surface it is on)
+		let names = match self.packs.get(&one_name(uri)) {
+			Some(surfaces) => texture_pack::parse(&bytes).map_or(0, |pack| surfaces * pack.maps().map(|name| name.len() as u64).sum::<u64>()),
+			None => 0,
+		};
+		if self.names + names > MOST_NAMES {
+			bail!("{uri}: a texture pack whose names take the model's past {} MB", MOST_NAMES >> 20);
+		}
 		self.assets.provide(uri, bytes)?;
 		self.brought += takes;
+		self.names += names;
 		self.given = true;
 		Ok(())
 	}
@@ -294,7 +315,9 @@ mod tests {
 		let named = |length: usize| format!("<string name=\"Name\">{}</string>", "N".repeat(length));
 		let long = file(&item("Model", &named(1 << 20), &item("Part", "", "").repeat(70)));
 		let deep = file(&(0..201).fold(String::new(), |inside, _| item("Model", "", &inside)));
-		for (bytes, why) in [(&b"PK\x03\x04"[..], "Roblox archive"), (&long, "written out in full"), (&deep, "nested more than 200 deep"), (b"<roblox", "")] {
+		let variant = item("MaterialVariant", &(named(1) + &format!("<Content name=\"ColorMap\"><url>{}</url></Content><token name=\"BaseMaterial\">256</token>", "n".repeat(1 << 20))), "");
+		let worn = file(&(variant + &item("Part", "<token name=\"Material\">256</token><string name=\"MaterialVariantSerialized\">N</string>", "").repeat(70)));
+		for (bytes, why) in [(&b"PK\x03\x04"[..], "Roblox archive"), (&long, "written out in full"), (&worn, "written out for each"), (&deep, "nested more than 200 deep"), (b"<roblox", "")] {
 			let error = model.load(bytes).unwrap_err().to_string();
 			assert!(error.contains(why), "{error}");
 		}
@@ -311,6 +334,21 @@ mod tests {
 		model.provide("rbxassetid://60", pack.into()).unwrap();
 		assert_eq!(ids(&model.wanted()), [61, 62]);
 		assert!(model.wanted().is_empty());
+	}
+
+	/// A few names in a pack are a name for every surface it is on.
+	#[test]
+	fn a_pack_whose_names_go_on_too_many_surfaces_is_refused() {
+		let mut model = model("pack-names");
+		let decals = item("Decal", &content("TexturePackContent", 60), "").repeat(900);
+		model.load(&file(&(item("Part", "", &decals) + &item("Part", "", &item("Decal", &content("TexturePackContent", 63), ""))))).unwrap();
+		assert_eq!(ids(&model.wanted()), [60, 63]);
+		let pack = format!("version 2.00\n<texturepack_version>2</texturepack_version><color>{}</color><normal>62</normal>", "n".repeat(100_000));
+		let error = model.provide("rbxassetid://60", pack.clone().into()).unwrap_err().to_string();
+		assert!(error.contains("whose names take the model's past 64 MB"), "{error}");
+		assert!(!model.assets.is_provided("rbxassetid://60"));
+		model.provide("rbxassetid://63", pack.into()).unwrap();
+		assert_eq!(model.wanted().len(), 2);
 	}
 
 	fn item(class: &str, properties: &str, children: &str) -> String {

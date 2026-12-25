@@ -103,10 +103,14 @@ the model is drawn without it.
 | All of a model's assets | 512 MB | 1 GB |
 
 **The model.** The four formats above are read, told by their bytes and not by the file's name; a Roblox archive (`.rbx`) is
-refused, whatever it is called. A model has 200,000 instances at most, 64 MB of paths (every instance's is written out from the
-top of the file, so a long name counts again for all that is under it) and, as XML, 200 levels of instances in one another. The
-terrain of a recording is left out, and `warnings` says so. These are checked before the scene is made. They are no proof
-against a file made to break the parser: one that does ends the module, and the page has to be opened again.
+refused, whatever it is called. A model has 200,000 instances at most and, as XML, 200 levels of them in one another. It is drawn
+as 200,000 parts, lights and effects at most, which can be more than it has instances: an `Explosion` is five effects, a spring's
+coil a hundred parts or more. The paths of those take 64 MB at most, each written out from the top of the file, so a long name
+counts again for all that is under it, and for an effect the paths of all that holds it. The terrain of a recording is left out, and
+`warnings` says so. These are checked before the scene is made. The names of the images and meshes its parts are drawn with take
+64 MB at most too, a name counted again for every part it is on; `provide` counts those a texture pack names, and refuses the pack
+that goes past it. None of this is proof against a file made to break the parser: one that does ends the module, and the page has
+to be opened again.
 
 **Images.** An image counts as RGBA8 with every level down to 1 x 1, whatever its file has, since that is what a GPU without its
 format is given: 4096 x 4096 is 85 MB. Cube maps, arrays, volumes and sides past 8192 are refused before anything of them is decoded. A sky

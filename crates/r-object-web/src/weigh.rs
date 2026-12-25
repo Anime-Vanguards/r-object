@@ -1,8 +1,10 @@
 //! What a file takes once it is read or decoded, told before it is: a small download can hold more than a tab has.
 
 use anyhow::{Result, anyhow, bail};
+use r_object::render::name_bytes;
 use r_object::scene::load::Document;
-use r_object::scene::terrain;
+use r_object::scene::made::{Made, made};
+use r_object::scene::{Scene, terrain};
 use r_object_archive::{Limits, SceneFormat};
 
 /// The most one asset may take, unpacked and decoded: a 4096 x 4096 texture with its levels is 85 MB.
@@ -15,8 +17,12 @@ pub const MOST_MODEL: u64 = 512 << 20;
 pub const MOST_INSTANCES: u64 = 200_000;
 /// The most levels an XML model's instances may be nested: the parser calls itself for each, on a stack of 1 MB.
 pub const MOST_DEPTH: u64 = 200;
-/// The most the paths of a model's instances may take, each written out from the top of the file as a scene has them.
+/// The most parts, lights, effects and GUIs a model's instances may be drawn as: a spring alone can be thousands of parts.
+pub const MOST_THINGS: u64 = 200_000;
+/// The most the paths of those may take, each written out from the top of the file as a scene has them.
 pub const MOST_PATHS: u64 = 64 << 20;
+/// The most the names of the images and meshes its parts are drawn with may take, each written out for every part.
+pub const MOST_NAMES: u64 = 64 << 20;
 /// The most texels a side of an image may have, which is what a browser's GPU has to offer.
 pub const MOST_SIDE: u32 = 8192;
 
@@ -52,33 +58,28 @@ pub fn check_file(bytes: &[u8]) -> Result<()> {
 /// Refuses a model that is read but would grow past a tab as its scene is made, and takes a recording's terrain out of it: a few
 /// bytes of that are any number of voxels. What it takes out is said among the scene's warnings.
 pub fn check_document(document: &mut Document) -> Result<()> {
-	// each instance with the bytes of the path of what holds it, and of the paths of all that hold it
-	let mut above = vec![(document.dom.root_ref(), 0u64, 0u64)];
-	let (mut paths, mut recorded) = (0u64, Vec::new());
-	while let Some((referent, path, lineage)) = above.pop() {
-		let Some(instance) = document.dom.get_by_ref(referent) else { continue };
-		for &child in instance.children() {
-			let Some(instance) = document.dom.get_by_ref(child) else { continue };
-			// (a dot, or brackets and quotes)
-			let path = path + instance.name.len() as u64 + 5;
-			let lineage = lineage + path;
-			// (the scene has the path of an effect and those of all that hold it: render::lints)
-			let effect = matches!(instance.class.as_str(), "ParticleEmitter" | "Beam" | "Trail" | "Fire" | "Smoke" | "Sparkles");
-			paths += if effect { path + lineage } else { path };
-			if instance.properties.contains_key(&terrain::VOXELS.into()) {
-				recorded.push(child);
-			}
-			above.push((child, path, lineage));
-		}
+	let Made { things, text } = made(document, Made { things: MOST_THINGS, text: MOST_PATHS });
+	if things > MOST_THINGS {
+		bail!("the model is drawn as more than {MOST_THINGS} parts, lights and effects");
 	}
-	if paths > MOST_PATHS {
-		bail!("the names of the model's instances take {} MB written out in full, of {} at most", paths >> 20, MOST_PATHS >> 20);
+	if text > MOST_PATHS {
+		bail!("the names of the model's instances take more than {} MB written out in full", MOST_PATHS >> 20);
 	}
+	let recorded: Vec<_> = document.dom.descendants().filter(|instance| instance.properties.contains_key(&terrain::VOXELS.into())).map(|instance| instance.referent()).collect();
 	for referent in recorded {
 		if let Some(instance) = document.dom.get_by_ref_mut(referent) {
 			instance.properties.remove(&terrain::VOXELS.into());
 			document.notes.push(format!("{}: recorded terrain is not drawn in a browser", instance.name));
 		}
+	}
+	Ok(())
+}
+
+/// Refuses a scene whose parts are drawn with names of more than `most` bytes together ([`name_bytes`]).
+pub fn check_scene(scene: &Scene, most: u64) -> Result<()> {
+	let names = name_bytes(scene);
+	if names > most {
+		bail!("the names of what the model's parts are drawn with take {} KB written out for each, of {} at most", names >> 10, most >> 10);
 	}
 	Ok(())
 }
@@ -259,15 +260,48 @@ pub mod tests {
 		};
 		check_document(&mut model(100, 1000)).unwrap();
 		check_document(&mut model(60_000, 1000)).unwrap();
-		assert!(refused(check_document(&mut model(70_000, 1000))).contains("66 MB written out in full, of 64"));
-		// an effect has the paths of all that holds it as well
-		let effects = |class: &str| {
-			let nested = "<Item class=\"Folder\"><Properties><string name=\"Name\">".to_string() + &"N".repeat(10_000) + "</string></Properties>";
-			let xml = format!("<roblox version=\"4\">{}{}{}</roblox>", nested.repeat(20), format!("<Item class=\"{class}\"></Item>").repeat(40), "</Item>".repeat(20));
-			check_document(&mut load::read_bytes(xml.as_bytes()).unwrap())
-		};
-		effects("Attachment").unwrap();
-		assert!(effects("ParticleEmitter").is_err());
+		assert!(refused(check_document(&mut model(70_000, 1000))).contains("more than 64 MB written out in full"));
+	}
+
+	fn nested(class: &str, count: usize, depth: usize) -> Result<()> {
+		let folder = "<Item class=\"Folder\"><Properties><string name=\"Name\">".to_string() + &"N".repeat(10_000) + "</string></Properties>";
+		let xml = format!("<roblox version=\"4\">{}{}{}</roblox>", folder.repeat(depth), format!("<Item class=\"{class}\"></Item>").repeat(count), "</Item>".repeat(depth));
+		check_document(&mut load::read_bytes(xml.as_bytes()).unwrap())
+	}
+
+	/// An Explosion is five emitters. A scene has each one's path, and by it the paths of all that holds it, their own last.
+	#[test]
+	fn an_effect_counts_with_all_its_emitters() {
+		nested("PointLight", 200, 20).unwrap();
+		assert!(refused(nested("ParticleEmitter", 200, 20)).contains("written out in full"));
+		// (a path here is 200 KB: 30 of them are 68 MB with all five, and 56 with four, as these 90 are)
+		nested("ParticleEmitter", 90, 20).unwrap();
+		assert!(refused(nested("Explosion", 30, 20)).contains("written out in full"));
+		nested("Explosion", 40_000, 0).unwrap();
+		assert!(refused(nested("Explosion", 40_001, 0)).contains("more than 200000 parts, lights and effects"));
+	}
+
+	/// The names a scene has once are written out for every part drawn with them.
+	#[test]
+	fn names_on_too_many_parts_are_refused_before_they_are_written_out() {
+		let mut model = ModelBuilder::new("Names");
+		let maps = ["ColorMapContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent"];
+		let variant = maps.into_iter().zip(1..).fold(rbx_dom_weak::InstanceBuilder::new("MaterialVariant").with_name("Mine"), |variant, (map, id)| {
+			variant.with_property(map, rbx_dom_weak::types::Content::from_uri(format!("rbxassetid://{id}{}", "0".repeat(1000))))
+		});
+		model.child(model.model, variant.with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256)));
+		for _ in 0..30 {
+			let part = model.part(&PartSpec { material: 256, ..Default::default() });
+			model.set(part, "MaterialVariantSerialized", "Mine");
+		}
+		let mut document = load::read_bytes(&model.to_rbxm().unwrap()).unwrap();
+		check_document(&mut document).unwrap();
+		let scene = r_object::scene::extract::extract(&document);
+		let names = name_bytes(&scene);
+		assert!((30 * 4 * 1000..30 * 4 * 1100).contains(&names), "{names} bytes");
+		check_scene(&scene, names).unwrap();
+		assert!(refused(check_scene(&scene, names - 1)).contains("KB written out for each"));
+		assert!(check_scene(&scene, 4 * 1100).is_err(), "the variant's own names alone fit");
 	}
 
 	#[test]

@@ -961,7 +961,7 @@ fn stands(document: &Document, referent: Ref, roots: &FastSet<Ref>, trees: &Fast
 
 /// The instances at or under `roots` in the order a walk through them meets them: depth first, each
 /// instance before its children in their order, a GUI's root without what is under it ([`walk_stops`]).
-fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
+pub(super) fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
 	let mut order = Vec::new();
 	let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
 	while let Some(referent) = stack.pop() {

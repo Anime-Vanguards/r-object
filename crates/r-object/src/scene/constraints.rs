@@ -42,16 +42,28 @@ pub(crate) fn is_piece(part: &Part) -> bool {
 
 /// The pieces a client draws of the constraint `instance` (none when it draws none).
 pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
-	let class = instance.class.as_str();
-	if !DRAWN.contains(&class) || !props::bool(instance, "Visible", false) || !props::bool(instance, "Enabled", true) {
+	if !shows(instance) {
 		return Vec::new();
 	}
+	pieces(document, instance, Some(&document.path_of(referent))).parts
+}
+
+/// How many [`parts`] has, told without making them.
+pub(super) fn count(document: &Document, instance: &Instance) -> usize {
+	if shows(instance) { pieces(document, instance, None).count } else { 0 }
+}
+
+fn shows(instance: &Instance) -> bool {
+	DRAWN.contains(&instance.class.as_str()) && props::bool(instance, "Visible", false) && props::bool(instance, "Enabled", true)
+}
+
+fn pieces<'a>(document: &Document, instance: &'a Instance, path: Option<&'a str>) -> Pieces<'a> {
+	let class = instance.class.as_str();
+	let mut pieces = Pieces { path, class, color: props::color(instance, "Color", Vec3::ONE), count: 0, parts: Vec::new() };
 	let attachment = |name: &str| props::reference(instance, name).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
 	let (Some((ref0, a0)), Some((ref1, a1))) = (attachment("Attachment0"), attachment("Attachment1")) else {
-		return Vec::new();
+		return pieces;
 	};
-	let path = document.path_of(referent);
-	let mut pieces = Pieces { path: &path, class, color: props::color(instance, "Color", Vec3::ONE), parts: Vec::new() };
 	let (p0, p1) = (Vec3::from(a0.translation), Vec3::from(a1.translation));
 	match class {
 		"RopeConstraint" => pieces.tube(&rope(p0, p1, props::f32(instance, "Length", 5.0)), props::f32(instance, "Thickness", 0.1)),
@@ -99,7 +111,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		}
 		_ => {}
 	}
-	pieces.parts
+	pieces
 }
 
 /// A rope's curve from `p0` to `p1`: when `length` is longer than the distance between them, the catenary of
@@ -171,9 +183,11 @@ fn spring(a0: Affine3A, p1: Vec3, radius: f32, coils: f32) -> Vec<Vec3> {
 }
 
 struct Pieces<'a> {
-	path: &'a str,
+	/// `None`: the pieces are counted alone.
+	path: Option<&'a str>,
 	class: &'a str,
 	color: Vec3,
+	count: usize,
 	parts: Vec<Part>,
 }
 
@@ -182,8 +196,10 @@ impl Pieces<'_> {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() {
 			return;
 		}
+		self.count += 1;
+		let Some(path) = self.path else { return };
 		self.parts.push(Part {
-			path: self.path.to_string(),
+			path: path.to_string(),
 			class: self.class.to_string(),
 			cframe,
 			size,
@@ -277,7 +293,7 @@ mod tests {
 		let turn = 0.08f32;
 		let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO, Vec3::new(turn.cos(), -turn.sin(), 0.0)];
 		let path = String::new();
-		let mut pieces = super::Pieces { path: &path, class: "RopeConstraint", color: Vec3::ONE, parts: Vec::new() };
+		let mut pieces = super::Pieces { path: Some(&path), class: "RopeConstraint", color: Vec3::ONE, count: 0, parts: Vec::new() };
 		pieces.tube(&points, 0.3);
 		assert_eq!(pieces.parts.len(), 2, "no ball at a turn under BEND_BALL");
 		// the outer edge (+Y, the bend turns down) of the first rod's far face and of the second's near face

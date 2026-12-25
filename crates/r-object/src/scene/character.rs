@@ -202,6 +202,14 @@ impl Character {
 		self.meshes.get(&(body_part_index(limb)? as u32))
 	}
 
+	/// The most bytes of names a body part takes over: its images' ([`Character::composite`]) and its mesh's ([`Character::limb_mesh`]).
+	pub(super) fn most_text(&self) -> u64 {
+		let worn: usize = [&self.shirt, &self.pants, &self.graphic].into_iter().flatten().map(|layer| layer.image.len()).sum();
+		let texture = self.textures.values().map(String::len).max().unwrap_or(0);
+		let limb = |limb: &LimbMesh| limb.mesh.len() + limb.base.as_ref().map_or(0, String::len).max(limb.overlay.as_ref().map_or(0, String::len));
+		(worn + texture + self.meshes.values().map(limb).max().unwrap_or(0)) as u64
+	}
+
 	/// The composited texture a body part samples, when the character wears clothing.
 	pub fn composite(&self, limb: &str) -> Option<Composite> {
 		let color = |name: &str| self.colors.get(name).copied().unwrap_or(Vec3::splat(163.0 / 255.0)).to_array();

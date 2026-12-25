@@ -24,6 +24,7 @@ pub mod guis;
 pub mod legacy;
 pub mod live;
 pub mod load;
+pub mod made;
 pub(crate) mod nonfinite;
 pub mod particles;
 pub mod playback;

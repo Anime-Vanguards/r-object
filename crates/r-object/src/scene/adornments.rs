@@ -78,7 +78,7 @@ pub(super) fn attachment(document: &Document, referent: Ref, instance: &Instance
 	}
 	let at = super::beams::world_cframe(document, referent)?.translation;
 	let path = document.path_of(referent);
-	let mut pieces = Pieces { path: &path, class: instance.class.as_str(), adorned: Adorned::default(), double_sided: false, parts: Vec::new() };
+	let mut pieces = Pieces { path: Some(&path), class: instance.class.as_str(), adorned: Adorned::default(), double_sided: false, count: 0, parts: Vec::new() };
 	pieces.piece(Affine3A::from_translation(at.into()), Vec3::splat(ATTACHMENT_WIDTH), Geometry::Ball, Vec3::Y, 0.0, 1.0);
 	pieces.parts.pop()
 }
@@ -389,17 +389,25 @@ const SELECTION_SURFACE_ADDS: f32 = 0.01;
 
 /// Every piece of the adornment `instance`.
 pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
-	let class = instance.class.as_str();
-	if !DRAWN.contains(&class) || !visible(document, instance) {
+	if !DRAWN.contains(&instance.class.as_str()) || !visible(document, instance) {
 		return Vec::new();
 	}
-	let path = document.path_of(referent);
+	pieces(document, instance, Some(&document.path_of(referent))).parts
+}
+
+/// How many [`parts`] has, told without making them.
+pub(super) fn count(document: &Document, instance: &Instance) -> usize {
+	if DRAWN.contains(&instance.class.as_str()) && visible(document, instance) { pieces(document, instance, None).count } else { 0 }
+}
+
+fn pieces<'a>(document: &Document, instance: &'a Instance, path: Option<&'a str>) -> Pieces<'a> {
+	let class = instance.class.as_str();
 	let color = props::color(instance, "Color3", Vec3::new(13.0, 105.0, 172.0) / 255.0);
 	let transparency = props::f32(instance, "Transparency", 0.0);
-	let mut pieces = Pieces { path: &path, class, adorned: Adorned::default(), double_sided: props::bool(instance, "DoubleSided", false), parts: Vec::new() };
+	let mut pieces = Pieces { path, class, adorned: Adorned::default(), double_sided: props::bool(instance, "DoubleSided", false), count: 0, parts: Vec::new() };
 	if matches!(class, "SelectionPartLasso" | "SelectionPointLasso") {
 		lasso(&mut pieces, document, instance, color);
-		return pieces.parts;
+		return pieces;
 	}
 	// (a WireframeHandleAdornment draws "onto a BasePart (including Terrain) or into the Workspace": the Workspace's points are
 	// the world's)
@@ -407,7 +415,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		&& props::reference(instance, "Adornee").and_then(|target| document.dom.get_by_ref(target)).is_some_and(|target| target.class == "Workspace");
 	let placed = if into_workspace { Some((Affine3A::IDENTITY, Vec3::ZERO)) } else { props::reference(instance, "Adornee").and_then(|target| adornee(document, target)) };
 	let Some((frame, size)) = placed else {
-		return Vec::new();
+		return pieces;
 	};
 	match class {
 		"SelectionBox" => {
@@ -555,7 +563,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 			}
 		}
 	}
-	pieces.parts
+	pieces
 }
 
 /// The lines a WireframeHandleAdornment holds, which its methods draw and no property keeps: a recording writes them as this
@@ -598,10 +606,12 @@ const SURFACE_BAR: f32 = 0.4;
 const DEFAULT_IMAGE: &str = "rbxasset://textures/SurfacesDefault.png";
 
 struct Pieces<'a> {
-	path: &'a str,
+	/// `None`: the pieces are counted alone.
+	path: Option<&'a str>,
 	class: &'a str,
 	adorned: Adorned,
 	double_sided: bool,
+	count: usize,
 	parts: Vec<Part>,
 }
 
@@ -623,8 +633,10 @@ impl Pieces<'_> {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() || transparency >= 1.0 {
 			return;
 		}
+		self.count += 1;
+		let Some(path) = self.path else { return };
 		self.parts.push(Part {
-			path: self.path.to_string(),
+			path: path.to_string(),
 			class: self.class.to_string(),
 			cframe,
 			size,
