@@ -99,17 +99,10 @@ const DOF_FAR_RIM: f32 = 0.00621;
 /// the 1063 x 1189 view at 0.1, on which nothing was fitted, has 28 and 3 thousandths of its light three and four rows out, 29 and 4 in Studio.
 const DOF_FAR_FINE_RIM: f32 = 1.5 * DOF_FAR_RIM;
 
-/// The near layer (post.wgsl fs_dof_near_*), as read off Studio 0.752 through its public API: grey boards 1.5 to 33 studs off before a
-/// wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view 1063 x 1189. The
-/// level and its own blur are in view pixels; the last spread's reach goes with the view's height: two boards side by side at NearIntensity
-/// 0.2, where it is the only blur, have an edge of variance 6.3 px in that view, 6.1 in one of 581 x 1163 and 1.45 in one of 1037 x 580.
-///
-/// The level's own blur, as variances in square pixels (along the rows, down the columns) on the level of 2 pixels a texel and on the
-/// one of 4. How the level is made (on the first as the far blur's of half size), its reading back and fs_dof_near_rows add to it:
-/// Studio's whole step is 13 both ways on the first, 65 and 29 on the second. The rows of the second are 5 over that here, for four recorded scenes (studio-harness 3d-light/
-/// audit-depthoffieldeffect-depthoffieldeffect-{focusdistance-10, focusdistance-40, infocusradius-30, nearintensity-1}, 0.751, 2880 x
-/// 1620), whose edges reach a little further.
-const DOF_NEAR_OWN_BLUR: [[f32; 2]; 2] = [[13.1, 13.1], [41.0, 28.4]];
+/// The near layer (post.wgsl fs_dof_near_*, which has the weights of its own blur), as read off Studio 0.752 through its public API: grey boards
+/// 1.5 to 33 studs off before a wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view
+/// 1063 x 1189. The level and its own blur are in view pixels; the last spread's reach goes with the view's height: two boards side by side at
+/// NearIntensity 0.2, where it is the only blur, have an edge of variance 6.3 px in that view, 6.1 in one of 581 x 1163 and 1.45 in one of 1037 x 580.
 /// The last spread's reach a unit of NearIntensity, as a share of the view's height; on the picture's own pixels, where that is the only
 /// blur, wider.
 const DOF_NEAR_REACH: f32 = 14.1 / 1189.0;
@@ -129,6 +122,14 @@ fn near_level(near_intensity: f32, height: u32) -> u32 {
 	} else {
 		4
 	}
+}
+
+/// The texels of the near layer's level along a side of `pixels` view pixels, `level` of them a texel: the nearest whole number, the lower one halfway
+/// between two. They span the side, so a texel is a little more or less than `level` pixels. Views 721, 722 and 723 pixels tall and 647 wide have
+/// 180, 180, 181 and 162 on the level of 4 (simulator recordings, Roblox Studio 0.751).
+#[doc(hidden)]
+pub fn near_size(pixels: u32, level: u32) -> u32 {
+	((2 * pixels + level - 1) / (2 * level)).max(1)
 }
 
 
@@ -225,12 +226,11 @@ enum Pass {
 	FarGather,
 	FarSmooth,
 	Dof,
-	/// The depth of field's near layer: the radiance and how near it is on a coarser level, its own blur, the spread by
-	/// NearIntensity and the coarsest level's rows
+	/// The depth of field's near layer: the radiance and how near it is on a coarser level, its own blur and the spread by
+	/// NearIntensity
 	NearLevel,
 	NearBlur,
 	NearSpread,
-	NearRows,
 	/// A premultiplied layer (the level binding) over the source
 	Over,
 	/// Over a flat background: what the scene covers as a picture, and that picture as the alpha of the scene's
@@ -329,7 +329,6 @@ impl PostPipelines {
 				Pass::NearLevel => "fs_dof_near_level",
 				Pass::NearBlur => "fs_dof_near_blur",
 				Pass::NearSpread => "fs_dof_near_spread",
-				Pass::NearRows => "fs_dof_near_rows",
 				Pass::Over => "fs_post_over",
 				Pass::Cover => "fs_post_cover",
 				Pass::Covered => "fs_post_covered",
@@ -701,23 +700,20 @@ impl<'a> PostPasses<'a> {
 	fn near_layer(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), field: PostUniform, filler: &wgpu::TextureView) -> wgpu::TextureView {
 		let intensity = field.focus[3];
 		let level = field.view[2] as u32;
-		let texel = level * field.view[3] as u32;
-		let working = (size.0.div_ceil(texel), size.1.div_ceil(texel));
+		let supersample = field.view[3] as u32;
+		let working = (near_size(size.0 / supersample, level), near_size(size.1 / supersample, level));
+		let texels = [size.0 as f32 / working.0 as f32, size.1 as f32 / working.1 as f32, 0.0, 0.0];
 		let reach = if level > 1 { DOF_NEAR_REACH } else { DOF_NEAR_FINE_REACH } * size.1 as f32 / field.view[3];
 		let mut steps = vec![(Pass::NearLevel, [0.0; 4])];
 		if level > 1 {
-			steps.extend([0, 1].map(|direction| (Pass::NearBlur, [DOF_NEAR_OWN_BLUR[level as usize / 4][direction].sqrt() / level as f32, direction as f32, 0.0, 0.0])));
+			steps.extend([0.0, 1.0].map(|direction| (Pass::NearBlur, [0.0, direction, 0.0, 0.0])));
 		}
 		let spread = |direction: f32| (Pass::NearSpread, [reach * intensity / level as f32, direction, 0.0, 0.0]);
-		steps.push(spread(1.0));
-		if level == 4 {
-			steps.push((Pass::NearRows, [0.0; 4]));
-		}
-		steps.push(spread(0.0));
+		steps.extend([1.0, 0.0].map(spread));
 		let mut source = color.clone();
 		for (pass, blur) in steps {
 			let target = self.target(lease, "dof near", working, HDR_FORMAT);
-			self.pass(lease, self.pipelines.pipeline(pass), &source, PostUniform { blur, ..field }, filler, filler, depth, target);
+			self.pass(lease, self.pipelines.pipeline(pass), &source, PostUniform { blur, texels, ..field }, filler, filler, depth, target);
 			source = self.views[target].clone();
 		}
 		source

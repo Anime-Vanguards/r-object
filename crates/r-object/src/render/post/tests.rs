@@ -119,25 +119,27 @@
 	}
 
 	fn near_board_outline(renderer: &Renderer) {
-		let (width, height, pixels) = (320usize, 1189usize, 1275.0f32);
+		// (as wide as recorded: how the near layer reads the picture goes by the view's shape; the board is looked at in its middle column)
+		let (width, height, pixels, middle) = (1063usize, 1189usize, 1275.0f32, 160usize);
 		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 10.0], fov: 2.0 * (height as f32 / 2.0 / pixels).atan().to_degrees() }, ..Default::default() };
 		// the share of the board's light in the rows from the edge up (and the first two within), with a board along the bottom border or none
 		let across = |distance: f32, near_intensity: f32, border: bool| {
 			let mut model = ModelBuilder::new("Near");
 			let mut board = |name: &str, z: f32, [left, right, top, bottom]: [f32; 4], grey: u8| {
 				let at = |pixel: f32, size: usize| (pixel - size as f32 / 2.0) / pixels * z;
-				let (x, y) = ([at(left, width), at(right, width)], [-at(top, height), -at(bottom, height)]);
+				// (the camera looks along +Z: its right is -X)
+				let (x, y) = ([-at(right, width), -at(left, width)], [-at(top, height), -at(bottom, height)]);
 				model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0, z + 0.025)), size: Vec3::new(x[1] - x[0], y[0] - y[1], 0.05), color: [grey; 3], cast_shadow: false, ..Default::default() });
 			};
-			board("Wall", 40.0, [-200.0, 520.0, -200.0, 1400.0], 38);
+			board("Wall", 40.0, [-200.0, 1263.0, -200.0, 1400.0], 38);
 			board("Board", distance, [100.0, 220.0, 565.37, 690.0], 178);
 			if border {
-				board("Border", 8.0, [-100.0, 420.0, 1174.0, 1300.0], 178);
+				board("Border", 8.0, [-100.0, 1163.0, 1174.0, 1300.0], 178);
 			}
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 5.0, near_intensity }];
 			let rgba = renderer.render(&scene, std::slice::from_ref(&request)).unwrap().0.pop().unwrap().rgba;
-			let light = |row: usize| (rgba[(row * width + width / 2) * 4 + 1] as f32).powi(2);
+			let light = |row: usize| (rgba[(row * width + middle) * 4 + 1] as f32).powi(2);
 			let share = |row: usize| (light(row) - light(500)) / (light(630) - light(500));
 			([1, 2, 3, 4].map(|out| share(565 - out)), [1, 2].map(|within| share(565 + within)), share(565 - 11))
 		};
@@ -245,24 +247,32 @@
 	/// Neon plates of 144 x 184 pixels in two rows of four, [`NEAR_PLATES`] studs off, before a dark wall 40 studs off that is in focus as all from 30
 	/// studs on. Each has a dark square of 48 x 60 pixels turned by 3 degrees near its middle.
 	fn near_plates(renderer: &Renderer, near_intensity: f32) -> Vec<f32> {
+		plates_in_rows(renderer, &NEAR_PLATES, 202, near_intensity)
+	}
+
+	/// [`near_plates`] at these `distances`, four to a row of `row` pixels, in a view as tall as the rows
+	fn plates_in_rows(renderer: &Renderer, distances: &[f32], row: usize, near_intensity: f32) -> Vec<f32> {
+		let height = row * distances.len() / 4;
+		let middle = height as f32 / 2.0;
 		let stud = 10f32.to_radians().tan() / 202.0;
 		let mut model = ModelBuilder::new("Plates");
 		// (the camera looks along +Z: its right is -X)
 		let mut board = |name: String, [x, y]: [f32; 2], [w, h]: [f32; 2], z: f32, grey: u8, turn: f32| {
-			let place = Vec3::new((322.0 - x) * stud * z, (202.0 - y) * stud * z, z + 0.025);
+			let place = Vec3::new((322.0 - x) * stud * z, (middle - y) * stud * z, z + 0.025);
 			let turned = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(turn.to_radians()), place);
 			model.part(&PartSpec { name, cframe: turned, size: Vec3::new(w * stud * z, h * stud * z, 0.05), color: [grey; 3], material: 288, cast_shadow: false, ..Default::default() });
 		};
-		board("Wall".into(), [322.0, 202.0], [700.0, 440.0], 40.0, 51, 0.0);
-		for (place, distance) in NEAR_PLATES.into_iter().enumerate() {
-			let [x, y] = near_plate(place).map(|at| at as f32);
-			let z = distance / (1.0 + ((x - 322.0) * stud).powi(2) + ((y - 202.0) * stud).powi(2)).sqrt();
+		board("Wall".into(), [322.0, middle], [700.0, height as f32 + 40.0], 40.0, 51, 0.0);
+		for (place, &distance) in distances.iter().enumerate() {
+			let [x, y] = [80 + 160 * (place % 4), row / 2 + row * (place / 4)].map(|at| at as f32);
+			let z = distance / (1.0 + ((x - 322.0) * stud).powi(2) + ((y - middle) * stud).powi(2)).sqrt();
 			board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 114, 0.0);
 			board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 25, 3.0);
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
-		let request = ViewRequest { width: 644, height: 404, bloom: false, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 20.0 }, ..Default::default() };
+		let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 2.0 * (stud * middle).atan().to_degrees() };
+		let request = ViewRequest { width: 644, height: height as u32, bloom: false, camera, ..Default::default() };
 		let sky = renderer.prepare_environment(&scene);
 		let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
 		let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
@@ -348,6 +358,108 @@
 					picture[row * 644 + column]
 				});
 				assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 6.0), "plate {place}, {edge} edge: {drawn:?}, Studio {levels:?}");
+			}
+		}
+	}
+
+	/// Four pixels a texel (NearIntensity over 0.35 in a view taller than 540 pixels, so the default in a full window): plates in a view of 644 x 720,
+	/// the levels three pixels apart from the third pixel within the left, right, upper and lower edge of those 0.5, 0.6 and 0.9 near, as recorded
+	/// (parity-opus-1223/post/20261225T0415Z-near-tall, view tall-n0_75, Roblox Studio 0.751).
+	#[test]
+	fn a_near_plate_in_a_tall_view_shows_past_its_edges_as_in_studio() {
+		let state = FixtureState::new("dof-near-tall");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let distances = [36.0, 30.0 / 1.1, 25.0, 30.0 / 1.3, 30.0 / 1.4, 20.0, 30.0 / 1.6, 30.0 / 1.7, 30.0 / 1.8, 30.0 / 1.9, 15.0, 12.0];
+		let picture = plates_in_rows(&renderer, &distances, 240, 0.75);
+		let studio: [(usize, [[u8; 8]; 4]); 3] = [
+			(5, [[168, 161, 99, 90, 87, 89, 95, 174], [171, 164, 112, 106, 108, 115, 127, 147], [179, 169, 25, 18, 17, 17, 17, 17], [172, 159, 22, 18, 17, 17, 17, 17]]),
+			(6, [[156, 143, 122, 111, 106, 108, 115, 166], [165, 154, 133, 126, 122, 124, 132, 146], [174, 159, 29, 18, 17, 17, 17, 17], [164, 142, 25, 18, 18, 17, 17, 17]]),
+			(9, [[153, 140, 128, 121, 122, 130, 141, 155], [162, 149, 135, 124, 119, 121, 130, 143], [174, 158, 118, 41, 20, 17, 17, 17], [159, 132, 32, 18, 17, 17, 18, 17]]),
+		];
+		for (place, edges) in studio {
+			let [x, y] = [80 + 160 * (place % 4), 120 + 240 * (place / 4)];
+			let pixels = |edge: usize, out: usize| [[x - 69 - out, y], [x + 68 + out, y], [x, y - 89 - out], [x, y + 88 + out]][edge];
+			for (edge, levels) in edges.into_iter().enumerate() {
+				let drawn: [f32; 8] = std::array::from_fn(|step| {
+					let [column, row] = pixels(edge, 3 * step);
+					picture[row * 644 + column]
+				});
+				let name = ["left", "right", "upper", "lower"][edge];
+				assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 6.0), "plate {place}, {name} edge: {drawn:?}, Studio {levels:?}");
+			}
+		}
+	}
+
+	/// The near layer's texels are a whole number and span the view: 721, 722 and 723 rows have 180, 180 and 181 of them, 647 columns 162.
+	#[test]
+	fn the_near_layer_has_the_nearest_whole_number_of_texels() {
+		let rows = [404, 720, 721, 722, 723, 724, 1189, 1620].map(|pixels| super::near_size(pixels, 4));
+		assert_eq!(rows, [101, 180, 180, 180, 181, 181, 297, 405]);
+		assert_eq!(super::near_size(647, 4), 162);
+		assert_eq!([1, 2, 404].map(|pixels| super::near_size(pixels, 1)), [1, 2, 404]);
+		assert_eq!([super::near_size(1, 4), super::near_size(404, 2)], [1, 202]);
+	}
+
+	/// Light plates of 100 x 90 pixels in views of four shapes, 647 x 722 no multiple of 4 either way: the levels two pixels apart from the third pixel
+	/// within the upper and lower edge, and three apart from the third within the left and right, as recorded (parity-opus-1223/post/
+	/// 20261225T1430Z-near-odd and 20261225T1530Z-near-wide, NearIntensity 0.75, Roblox Studio 0.751). With texels of exactly 4 pixels they are up to 89
+	/// levels off in the first view, with one distance up and down for every shape up to 57 in the narrow one and 38 in the wide one.
+	#[test]
+	fn the_near_layer_reads_a_view_of_any_shape_as_in_studio() {
+		let state = FixtureState::new("dof-near-shapes");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		type Plate = ([usize; 2], [[u8; 6]; 4]);
+		let odd: &[Plate] = &[
+			([256, 273], [[233, 226, 127, 48, 9, 2], [225, 212, 158, 70, 21, 3], [224, 212, 192, 155, 50, 7], [227, 217, 201, 149, 40, 5]]),
+			([259, 432], [[235, 229, 208, 136, 52, 12], [227, 216, 146, 70, 16, 4], [221, 207, 184, 121, 25, 3], [230, 221, 207, 181, 72, 11]]),
+			([258, 592], [[234, 227, 197, 117, 41, 7], [227, 216, 104, 38, 6, 2], [224, 212, 193, 167, 103, 21], [227, 217, 201, 177, 93, 18]]),
+			([467, 593], [[236, 230, 219, 158, 66, 18], [229, 219, 187, 108, 35, 8], [223, 210, 190, 158, 112, 30], [229, 219, 205, 170, 60, 8]]),
+		];
+		let wide: &[Plate] = &[
+			([578, 271], [[236, 230, 212, 143, 56, 14], [230, 219, 192, 115, 38, 9], [222, 210, 190, 163, 89, 16], [228, 219, 205, 183, 114, 25]]),
+			([581, 430], [[233, 226, 185, 97, 32, 5], [225, 213, 124, 52, 11, 3], [221, 207, 187, 155, 61, 10], [227, 217, 201, 177, 125, 30]]),
+			([49, 593], [[233, 227, 185, 106, 37, 6], [219, 203, 113, 37, 9, 2], [221, 207, 187, 155, 58, 9], [231, 224, 212, 193, 157, 50]]),
+			([1111, 591], [[236, 230, 214, 147, 59, 14], [230, 219, 191, 113, 37, 9], [226, 216, 200, 176, 131, 35], [227, 217, 202, 177, 79, 14]]),
+		];
+		let narrow: &[Plate] = &[
+			([51, 508], [[234, 226, 103, 35, 4, 2], [227, 216, 177, 92, 28, 5], [221, 207, 185, 113, 24, 2], [229, 220, 205, 183, 89, 16]]),
+			([465, 507], [[235, 228, 201, 124, 45, 9], [225, 212, 89, 30, 4, 2], [223, 211, 191, 161, 66, 10], [227, 217, 201, 177, 123, 30]]),
+			([50, 785], [[235, 230, 175, 95, 26, 6], [224, 210, 145, 57, 16, 2], [222, 210, 190, 163, 88, 16], [229, 220, 205, 184, 117, 26]]),
+		];
+		for ([width, height], plates) in [([647usize, 722usize], odd), ([1280, 720], wide), ([644, 1189], narrow)] {
+			let [across, down] = [width, height].map(|side| side as f32 / 2.0);
+			let stud = 10f32.to_radians().tan() / 202.0;
+			let mut model = ModelBuilder::new("Shapes");
+			// (the camera looks along +Z: its right is -X)
+			let mut board = |name: String, [x, y]: [f32; 2], [w, h]: [f32; 2], z: f32, grey: u8| {
+				let place = Vec3::new((across - x) * stud * z, (down - y) * stud * z, z + 0.025);
+				model.part(&PartSpec { name, cframe: Affine3A::from_translation(place), size: Vec3::new(w * stud * z, h * stud * z, 0.05), color: [grey; 3], material: 288, cast_shadow: false, ..Default::default() });
+			};
+			board("Wall".into(), [across, down], [width as f32 + 60.0, height as f32 + 60.0], 40.0, 25);
+			for (index, (plate, _)) in plates.iter().enumerate() {
+				let [x, y] = [plate[0] as f32 + 50.0, plate[1] as f32 + 45.0];
+				let z = 30.0 / 1.9 / (1.0 + ((x - across) * stud).powi(2) + ((y - down) * stud).powi(2)).sqrt();
+				board(format!("Plate {index}"), [x, y], [100.0, 90.0], z, 153);
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity: 0.75 }];
+			let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 2.0 * (stud * down).atan().to_degrees() };
+			let request = ViewRequest { width: width as u32, height: height as u32, bloom: false, camera, ..Default::default() };
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			for &([x, y], edges) in plates {
+				let (column, row) = (x + 50, y + 45);
+				for (edge, levels) in edges.into_iter().enumerate() {
+					let drawn: [u8; 6] = std::array::from_fn(|step| {
+						let [at, line] = [[column, y + 2 - 2 * step], [column, y + 87 + 2 * step], [x + 2 - 3 * step, row], [x + 97 + 3 * step, row]][edge];
+						rgba[(line * width + at) * 4 + 1]
+					});
+					let name = ["upper", "lower", "left", "right"][edge];
+					assert!(drawn.iter().zip(levels).all(|(drawn, level)| drawn.abs_diff(level) <= 9), "{width} x {height}, plate at {x}, {y}, {name} edge: {drawn:?}, Studio {levels:?}");
+				}
 			}
 		}
 	}
