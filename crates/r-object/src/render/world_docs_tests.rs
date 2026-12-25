@@ -336,7 +336,8 @@ fn an_adornment_is_its_color() {
 			if class == "SurfaceSelection" {
 				adornment = adornment.with_property("TargetSurface", Enum::from_u32(5));
 			}
-			let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(2.0), adornment)), FRONT);
+			// (turned: a surface selection's bar that faces the camera shows a white highlight over its color)
+			let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::from_rotation_y(30f32.to_radians()), Vec3::splat(2.0), adornment)), FRONT);
 			// (a surface selection is a frame round the face: its lower bar)
 			let [r, g, b] = if class == "SurfaceSelection" { shot.studs(0.0, -1.0) } else { shot.middle() };
 			assert_eq!([r > 120, g > 120], shown, "{class}: {r} {g} {b}");

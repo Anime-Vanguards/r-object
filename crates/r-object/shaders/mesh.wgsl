@@ -132,7 +132,7 @@ struct VertexOutput {
 	@location(5) object_position: vec3<f32>,
 	@location(6) object_normal: vec3<f32>,
 	@location(7) @interpolate(flat) instance: u32,
-	// Vertex lighting (the lowest shading's glint or a joint's light). The AO prepass
+	// Vertex lighting (the lowest shading's glint, a joint's light or a SurfaceSelection's). The AO prepass
 	// needs no lighting, so it uses this slot for camera-relative world position.
 	@location(8) light_or_ao_position: vec3<f32>,
 	// The world position inside what the triangle covers of the pixel, which local lights are measured from: a lit floor shows its two
@@ -224,6 +224,16 @@ fn joint_light(normal: vec3<f32>) -> vec3<f32> {
 	return frame.ambient.rgb + LIGHT_GRID_SKY_CLOSED * (JOINT_SKY_SHARE * frame.environment.x) + sun;
 }
 
+// What a SurfaceSelection's bar takes of the camera's own light, by vertex, in colours as shown: the share of its colour, 0.5 + 0.5 n·v,
+// and a white highlight over it, (n·v)⁶⁴ (SHADING_FACING). The scene's light doesn't reach it. Recorded (studio-automation 3d-light/sky-bars-black,
+// -grey and -white): the black bars' highlight, fitted, comes to 0.999 at a power of 64 by vertex, within 0.3 of 255 (rms). The bar of the
+// scene board's tricks/surfacesel-sphere-turned, which had no part in that, is within 0.5 of 255 at each of twelve points by vertex, and
+// up to 20 off by pixel. Bars that follow another adornment take other light in Roblox (scene/adornments.rs)
+fn bar_light(world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+	let facing = max(dot(normal, normalize(frame.camera_position.xyz - world)), 0.0);
+	return vec3<f32>(0.5 + 0.5 * facing, pow(facing, 64.0), 0.0);
+}
+
 // The tube clips the edge fade. In line-widths and audit-adornments the fade spans one
 // logical pixel along X and the squared inverse aspect along Y, in the projected normal.
 // Cross the homogeneous centre and direction to keep the axis valid across the near plane.
@@ -264,6 +274,9 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	output.light_or_ao_position = vertex_glint(world.xyz, output.world_normal, instance);
 	if (instance.flags.x == SHADING_JOINT) {
 		output.light_or_ao_position = joint_light(output.world_normal);
+	}
+	if (instance.flags.x == SHADING_FACING) {
+		output.light_or_ao_position = bar_light(world.xyz, output.world_normal);
 	}
 	return output;
 }
@@ -1532,11 +1545,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		return vec4<f32>(surface.albedo * instance.params.w, alpha);
 	}
 	if (shading == SHADING_FACING) {
-		// a SurfaceSelection's bar: its colour as shown times 0.5 + 0.5 n·v, under any light (the scene board's
-		// tricks/surfacesel-*, by day, under another sun and at night, in two Studio Edit sessions and a client: each face within
-		// 2 of 255)
-		let facing = 0.5 + 0.5 * abs(dot(normalize(input.world_normal), normalize(frame.camera_position.xyz - input.world_position)));
-		return vec4<f32>(surface.albedo * instance.params.w * facing * facing, alpha);
+		// a SurfaceSelection's bar, in colours as shown (`bar_light`)
+		let shown = sqrt(surface.albedo) * input.light_or_ao_position.x + input.light_or_ao_position.y;
+		return vec4<f32>(shown * shown * instance.params.w, alpha);
 	}
 	if (shading == SHADING_FORCEFIELD) {
 		// both faces draw; the interpolated normal against the view ray (instance.color.a holds 1 -

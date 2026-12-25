@@ -122,7 +122,7 @@ pub struct Adorned {
 	pub pixels: f32,
 	/// A ball's outline ([`outline`]): the hole in its middle, as a share of its radius, 0 for none.
 	pub outline: Option<f32>,
-	/// Darker the more a face turns from the camera (render::materials::SHADING_FACING).
+	/// Lit from the camera: darker the more a face turns from it, with a highlight where one faces it (render::materials::SHADING_FACING).
 	pub facing: bool,
 }
 
@@ -330,6 +330,20 @@ static LINE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
 	shape.geometry()
 });
 
+/// A SurfaceSelection's bar: a box whose faces are cut in two from their lower left to their upper right, seen from outside, where a
+/// Part's go from the upper left. Its light is worked out at its corners, so the cut shows. On the side towards the camera of the scene
+/// board's tricks/surfacesel-sphere-turned this cut is within 0.5 of 255 (0.3 rms) and the other up to 5 off (2.2 rms). Tops and right
+/// sides agree in 3d-light/sky-bars-black, by 0.4 against 0.55 of 255 and 0.3 against 0.5; the other three sides are taken alike.
+static BAR_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
+	let mut shape = Shape::new(&[6]);
+	for out in FACES {
+		let up = if out.y == 0.0 { Vec3::Y } else { Vec3::NEG_Z };
+		let right = up.cross(out);
+		shape.face(&[out - right - up, out + right - up, out + right + up, out - right + up].map(|corner| corner * 0.5), out);
+	}
+	shape.geometry()
+});
+
 /// The frame whose -Z points along `direction` from `at`.
 fn towards(at: Vec3, direction: Vec3) -> Affine3A {
 	Affine3A::from_rotation_translation(Quat::from_rotation_arc(Vec3::NEG_Z, direction), at)
@@ -471,6 +485,9 @@ pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Par
 			// its Transparency does nothing, whatever GuiBase3d.Transparency's docs say: the bars read the same at 0 and 0.5 (the
 			// scene board's tricks/surfacesel-Top and -transparent, two Studio Edit takes) and show whole at 1 (tricks/surfacesel-t-1)
 			let transparency = 0.0;
+			// (not drawn: bars made after another adornment take what light that one left. After a SelectionBox, a BoxHandleAdornment or a
+			// SphereHandleAdornment they show their plain colour, after a SelectionSphere their colour times 0.1 + n·l of the sun or the
+			// moon: studio-automation 3d-light/sky-bars-after-*)
 			pieces.adorned.facing = true;
 			for along in [(axis + 1) % 3, (axis + 2) % 3] {
 				let side = 3 - axis - along;
@@ -479,7 +496,7 @@ pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Par
 					at[side] = sign * size[side] * 0.5;
 					let mut bar = Vec3::splat(SURFACE_BAR);
 					bar[along] = size[along] + SURFACE_BAR;
-					pieces.piece(frame * Affine3A::from_translation(at), bar, Geometry::Block, color, transparency, 1.0);
+					pieces.piece(frame * Affine3A::from_translation(at), bar, BAR_HANDLE.clone(), color, transparency, 1.0);
 				}
 			}
 		}

@@ -470,28 +470,72 @@ fn a_forcefield_of_infinite_transparency_shows_nothing() {
 	assert!(shown(-100.0) > 100, "{}", shown(-100.0));
 }
 
-/// A SurfaceSelection's bars are lit from the camera alone: their colour as shown times 0.5 + 0.5 n·v, whatever the scene's light (the
-/// scene board's tricks/surfacesel-*). An unlit BoxHandleAdornment of the same Color gives the colour as it would be square on.
+/// A SurfaceSelection's bars are lit from the camera alone, whatever the scene's light: their colour as shown times 0.5 + 0.5 n·v, and a
+/// white highlight over it, (n·v)⁶⁴, which black bars show alone. The levels are the client's (studio-automation 3d-light/sky-bars-black,
+/// -grey and -white, Roblox 0.751: slabs like this one, 60 studs away, turned -75 to 75 degrees, the median of the pixels at that angle;
+/// without grey and white nearest the eye, which that place's own glow brightens).
 #[test]
-fn a_surface_selections_bars_darken_as_they_turn_from_the_camera() {
+fn a_surface_selections_bars_are_lit_from_the_camera() {
 	let rules = Rules::new("selection-facing");
-	let shown = |class: &str, grey: f32, turn: f32| {
+	let shown = |grey: f32, turn: f32| {
 		let mut model = ModelBuilder::new("Selected");
 		let frame = Affine3A::from_rotation_y(turn.to_radians());
-		let part = model.part(&PartSpec { name: "Part".into(), cframe: frame, size: Vec3::new(8.0, 8.0, 1.0), color: [0; 3], material: 272, cast_shadow: false, ..Default::default() });
+		let part = model.part(&PartSpec { name: "Part".into(), cframe: frame, size: Vec3::new(1.6, 1.6, 0.4), color: [0; 3], material: 272, cast_shadow: false, ..Default::default() });
 		let root = model.model;
-		let mut selection = InstanceBuilder::new(class).with_property("Color3", Color3::new(grey, grey, grey));
-		selection = if class == "SurfaceSelection" { selection.with_property("TargetSurface", Enum::from_u32(5)) } else { selection.with_property("Size", Vector3::new(8.4, 8.4, 1.4)) };
-		let selection = model.child(root, selection);
+		let selection = model.child(root, InstanceBuilder::new("SurfaceSelection").with_property("Color3", Color3::new(grey, grey, grey)).with_property("TargetSurface", Enum::from_u32(2)));
 		model.set(selection, "Adornee", part);
-		// the middle of the upper bar's face, on the turned part's axis
-		let eye = Vec3::new(0.0, 4.0, -40.0);
-		at(&rules.flat(model, eye.to_array(), [0.0, 4.0, 0.0], 10.0), 160, 90)
+		// the middle of the upper bar's face
+		at(&rules.flat(model, [0.0, 0.8, 60.0], [0.0, 0.8, 0.0], 1.0), 160, 90)
 	};
-	for turn in [0.0f32, 40.0, 70.0] {
-		let share = 0.5 + 0.5 * turn.to_radians().cos();
-		let (bar, expected) = (shown("SurfaceSelection", 0.6, turn), shown("BoxHandleAdornment", 0.6 * share, 0.0));
-		assert!((bar - expected).abs() <= 2, "turned {turn} degrees a bar shows {bar}, {expected} expected");
+	// n·v; black, grey 0.5 and white
+	for (n_dot_v, black, grey, white) in [
+		(0.9994f32, 219, None, None),
+		(0.9983, 211, Some(244), None),
+		(0.992, 157, Some(231), None),
+		(0.966, 10, Some(158), Some(231)),
+		(0.944, 1, Some(133), Some(223)),
+		(0.922, 0, Some(125), Some(220)),
+		(0.884, 0, Some(121), Some(217)),
+		(0.7868, 0, Some(113), Some(212)),
+		(0.669, 0, Some(103), Some(204)),
+		(0.4546, 0, Some(84), Some(186)),
+		(0.208, 0, Some(64), Some(159)),
+	] {
+		let turn = n_dot_v.acos().to_degrees();
+		for (color, recorded) in [(0.0, Some(black)), (0.5, grey), (1.0, white)] {
+			let Some(recorded) = recorded else { continue };
+			let bar = shown(color, turn);
+			assert!((bar - recorded).abs() <= 2, "a bar of {color} turned {turn} degrees shows {bar}, {recorded} in the client");
+		}
+	}
+}
+
+/// A SurfaceSelection's bars are lit at their corners and blend between them, each face cut from its lower left to its upper right: along a
+/// bar 3.4 studs long and 10 away the highlight falls off evenly, where one worked out for each pixel is 15 to 20 brighter in its middle.
+/// The levels are a client's (studio-automation, the scene board's tricks/surfacesel-sphere-turned).
+#[test]
+fn a_surface_selections_bars_are_lit_at_their_corners() {
+	let rules = Rules::new("selection-corners");
+	let mut model = ModelBuilder::new("Selected");
+	let frame = Affine3A::from_translation(Vec3::Y) * Affine3A::from_rotation_y(40f32.to_radians());
+	let part = model.part(&PartSpec { name: "Part".into(), cframe: frame, size: Vec3::new(3.0, 1.0, 1.5), color: [217; 3], material: 256, cast_shadow: false, ..Default::default() });
+	let root = model.model;
+	let selection = model.child(root, InstanceBuilder::new("SurfaceSelection").with_property("Color3", Color3::new(0.05, 0.4, 0.75)).with_property("TargetSurface", Enum::from_u32(5)));
+	model.set(selection, "Adornee", part);
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let camera = CameraSpec::LookAt { eye: [5.0, 4.0, 7.0], target: [0.0, 1.5, 0.0], fov: 50.0 };
+	let request = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = rules.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+	for ((x, y), recorded) in [
+		((285, 168), [11, 117, 199]),
+		((309, 168), [9, 112, 196]),
+		((333, 168), [7, 107, 194]),
+		((357, 168), [5, 102, 191]),
+		((290, 172), [9, 112, 196]),
+		((330, 172), [5, 104, 192]),
+	] {
+		let pixel = &images[0].rgba[(y * 640 + x) * 4..][..3];
+		assert!(pixel.iter().zip(recorded).all(|(&shown, level)| (i32::from(shown) - level).abs() <= 1), "({x}, {y}) shows {pixel:?}, {recorded:?} in the client");
 	}
 }
 
