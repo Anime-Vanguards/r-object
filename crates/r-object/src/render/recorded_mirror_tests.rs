@@ -13,7 +13,7 @@
 //! independent match. The scenes are lit by Roblox's default sky, which r-object reads from the user's own install
 //! (recorded_scenes.rs).
 
-use super::recorded_scenes::Shot;
+use super::recorded_scenes::{Shot, Verdict};
 
 static THE_LAST_LIGHT_BEFORE_DUSK: Shot = Shot::installed("lane-sky-balls-clock-17-75", [64.0, 22.0, -46.0], [64.0, 20.0, -64.0], 50.0);
 static DUSK: Shot = Shot::installed("lane-sky-balls-clock-18", [64.0, 22.0, -46.0], [64.0, 20.0, -64.0], 50.0);
@@ -127,4 +127,48 @@ fn surfaces_mirror_the_sky_of_sunrise() {
 		([561, 755], [4.0, 7.0625, 10.875]),
 		([1313, 740], [5.0, 8.25, 12.1875]),
 	]);
+}
+
+static WHITE_OF_64: Shot = Shot::installed("lane-sky-mirror-sun-w64", [0.0, 2.0, 0.0], [10.0, 1.0, -20.0], 70.0);
+static WHITE_OF_8: Shot = Shot::installed("lane-sky-mirror-sun-w8", [0.0, 2.0, 0.0], [10.0, 1.0, -20.0], 70.0);
+
+/// One small image dims and blurs the sky mirrored from all six sides (environment.rs `mirrored_sky_cube`): a SmoothPlastic
+/// floor under a Sky of the install's own 128 x 128 picture on four sides and plain white on the other two, once white images
+/// of 64 texels a side and once of 8. The levels are the green of the recordings' first takes, at a grid of points over the
+/// floor fixed before r-object drew it. Held to 2 of 255 is the second floor against the first: how sharply a floor mirrors any
+/// sky is another matter, and not judged here. Without the rule every point differs, by 3 to 15. Recordings:
+/// automation/3d-light/sky-mirror-sun-w64/2026-12-25-032942-50d213 and 3d-light/sky-mirror-sun-w8/2026-12-25-032920-2ac957
+/// (studio-automation). Needs Roblox's default sky from an install.
+#[test]
+fn one_small_image_dims_the_whole_mirrored_sky() {
+	const RECORDED: [([usize; 2], f32, f32); 15] = [
+		([288, 1080], 140.0, 127.6875),
+		([864, 1080], 145.8125, 133.125),
+		([1440, 1080], 88.25, 78.0),
+		([2016, 1080], 54.4375, 49.0),
+		([2592, 1080], 130.0, 115.3125),
+		([288, 1260], 104.0, 95.0),
+		([864, 1260], 96.8125, 85.0),
+		([1440, 1260], 49.0, 42.9375),
+		([2016, 1260], 34.875, 30.6875),
+		([2592, 1260], 92.9375, 81.75),
+		([288, 1440], 72.0, 65.5625),
+		([864, 1440], 54.6875, 48.8125),
+		([1440, 1440], 28.25, 24.75),
+		([2016, 1440], 22.8125, 20.125),
+		([2592, 1440], 60.125, 52.5),
+	];
+	WHITE_OF_8.judged(|small| {
+		let large = WHITE_OF_64.picture();
+		let mut verdict = Verdict { worst: 0.0, misses: large.missing().to_vec(), of: RECORDED.len() };
+		for (at, of_64, of_8) in RECORDED {
+			let (level, due) = (small.level(at)[1], large.level(at)[1] * of_8 / of_64);
+			let off = (level - due).abs();
+			verdict.worst = verdict.worst.max(off);
+			if off > 2.0 {
+				verdict.misses.push(format!("{at:?}: {level:.1}, by Studio's share {due:.1}"));
+			}
+		}
+		verdict
+	});
 }

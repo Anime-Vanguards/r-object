@@ -899,9 +899,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h })
 			}
 		};
-		let cube = environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
+		let cube = environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
-		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 
 		let alpha = super::SkyAlpha::of(&faces, sky.skybox_orientation);
 

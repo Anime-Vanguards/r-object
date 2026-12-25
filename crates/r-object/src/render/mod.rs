@@ -4729,9 +4729,9 @@ impl Renderer {
 			let (width, height, levels) = sky_texels(&faces, below, &sizes);
 			Some(self.upload_sky_rgba_levels(&levels, width, height))
 		};
-		let cube = environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
+		let cube = environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
-		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let alpha = SkyAlpha::of(&faces, sky.skybox_orientation);
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light), alpha.turned.as_ref(), alpha.upright.as_ref()];
 		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes)| *bytes);

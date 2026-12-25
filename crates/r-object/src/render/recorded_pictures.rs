@@ -61,7 +61,8 @@ impl Picture {
 		Self { packed, bands }
 	}
 
-	pub(super) fn missing(&self) -> &[String] {
+	#[doc(hidden)]
+	pub fn missing(&self) -> &[String] {
 		&self.packed.missing
 	}
 

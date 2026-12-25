@@ -117,7 +117,7 @@ impl SkyFace {
 	}
 
 	fn sample(&self, u: f32, v: f32) -> Vec3 {
-		self.filtered(u, v, |x, y| self.texel(x, y))
+		self.between(u, v, |x, y| self.texel(x, y))
 	}
 
 	/// The alpha at (u, v), filtered on its own as the colour is; 1 for an image without see-through parts, whose texels can hold
@@ -127,10 +127,11 @@ impl SkyFace {
 			return Vec3::ONE;
 		}
 		let texels = self.texels().unwrap_or_default();
-		self.filtered(u, v, |x, y| Vec3::splat(texels.get(((y * self.width + x) * 4 + 3) as usize).map_or(1.0, |&alpha| alpha as f32 / 255.0)))
+		self.between(u, v, |x, y| Vec3::splat(texels.get(((y * self.width + x) * 4 + 3) as usize).map_or(1.0, |&alpha| alpha as f32 / 255.0)))
 	}
 
-	fn filtered(&self, u: f32, v: f32, texel: impl Fn(u32, u32) -> Vec3) -> Vec3 {
+	/// What `texel` gives at (u, v), linearly between the middles of the four texels round it, the face's edges held.
+	fn between(&self, u: f32, v: f32, texel: impl Fn(u32, u32) -> Vec3) -> Vec3 {
 		let x = (u * self.width as f32 - 0.5).clamp(0.0, self.width as f32 - 1.0);
 		let y = (v * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
 		let (x0, y0) = (x.floor() as u32, y.floor() as u32);
@@ -139,6 +140,48 @@ impl SkyFace {
 		let top = texel(x0, y0).lerp(texel(x1, y0), fx);
 		let bottom = texel(x0, y1).lerp(texel(x1, y1), fx);
 		top.lerp(bottom, fy)
+	}
+
+	/// The radiance at (u, v) with the image's stored values read between its texels, and made light after.
+	fn sample_stored(&self, u: f32, v: f32) -> Vec3 {
+		let SkyPixels::Texels { rgba, radiance } = &self.pixels else {
+			return self.sample(u, v);
+		};
+		let stored = self.between(u, v, |x, y| {
+			let index = ((y * self.width + x) * 4) as usize;
+			Vec3::new(rgba[index] as f32, rgba[index + 1] as f32, rgba[index + 2] as f32)
+		});
+		// (between two steps of 255 the table's own chord, which is less than 0.00001 of white off the square)
+		let light = |value: f32| {
+			let step = (value as usize).min(254);
+			radiance[step] + (radiance[step + 1] - radiance[step]) * (value - step as f32)
+		};
+		Vec3::new(light(stored.x), light(stored.y), light(stored.z))
+	}
+
+	/// The image at `width` x `height` texels, neither more than its own: its stored values averaged over each one's part of
+	/// it (whole texels where a side doesn't divide, our own choice), to a whole step of 255. None without stored values.
+	fn reduced(&self, width: u32, height: u32) -> Option<SkyFace> {
+		let SkyPixels::Texels { rgba, radiance } = &self.pixels else {
+			return None;
+		};
+		let span = |at: u32, own: u32, new: u32| at * own / new..(at + 1) * own / new;
+		let mut reduced = Vec::with_capacity((width * height * 4) as usize);
+		for y in 0..height {
+			for x in 0..width {
+				let (across, down) = (span(x, self.width, width), span(y, self.height, height));
+				let count = (across.len() * down.len()) as u32;
+				let mut sums = [0u32; 4];
+				for (row, column) in down.flat_map(|row| across.clone().map(move |column| (row, column))) {
+					let index = ((row * self.width + column) * 4) as usize;
+					for (sum, &value) in sums.iter_mut().zip(&rgba[index..index + 4]) {
+						*sum += u32::from(value);
+					}
+				}
+				reduced.extend(sums.map(|sum| ((sum + count / 2) / count) as u8));
+			}
+		}
+		Some(SkyFace { width, height, pixels: SkyPixels::Texels { rgba: reduced, radiance: radiance.clone() }, has_alpha: self.has_alpha })
 	}
 }
 
@@ -171,6 +214,30 @@ pub fn sky_alpha(images: &[SkyFace; 6], size: u32, orientation_degrees: Vec3) ->
 			let (image, u, v) = roblox_sky_direction(rotation * direction);
 			images[image].sample_alpha(u, v)
 		})
+	})
+}
+
+/// The sky surfaces mirror, a cube of `size` texels a face, from the six images' mirrored levels. All six are taken at the
+/// smallest width and height among them, the larger ones averaged as stored, and read between their texels as stored, the light
+/// after: so one small image blurs and dims the whole mirrored sky, whichever side it is on, while the sky drawn keeps each
+/// image's detail and the sky's light stays the same. Measured on a floor under a custom sky (studio-automation,
+/// 3d-light/sky-mirror-sun-w8, -w64, -w256, -bk8, -rt8): one picture of 128 x 128 on four sides and white on the other two shows
+/// the same floor with white images of 64 and of 256 texels (within 0.4 of 255), and a floor 9 to 13 % darker with white images
+/// of 8. That is 2 % of the light more than there, where today's light between the texels would be 11 % more; six images of
+/// other kinds and sizes (-mixed) agree within 1 %. Images smaller than 8 x 8 weren't recorded.
+pub fn mirrored_sky_cube(images: &[SkyFace; 6], size: u32, orientation_degrees: Vec3) -> CubeImage {
+	let smallest = |side: fn(&SkyFace) -> u32| images.iter().map(side).min().unwrap_or(1).max(1);
+	let (width, height) = (smallest(|image| image.width), smallest(|image| image.height));
+	// (images of one size, none smaller than the cube's faces, are read at their texels' middles: nothing lies between)
+	let as_they_are = width.min(height) >= size && images.iter().all(|image| (image.width, image.height) == (width, height));
+	let reduced: Option<Vec<SkyFace>> = if as_they_are { None } else { images.iter().map(|image| image.reduced(width, height)).collect() };
+	let Some(reduced) = reduced else {
+		return sky_cube(images, size, orientation_degrees);
+	};
+	let rotation = sky_rotation(orientation_degrees);
+	cube_from(size, |_, _, direction| {
+		let (image, u, v) = roblox_sky_direction(rotation * direction);
+		reduced[image].sample_stored(u, v)
 	})
 }
 
@@ -1220,6 +1287,37 @@ mod tests {
 		}
 		assert!((moon_disc(18.0, 0.5) - 0.5 * (moon_disc(18.0, 0.0) + moon_disc(18.0, 1.0))).abs() < 1e-6);
 		assert_eq!(moon_disc(24.0, 1.0), moon_disc(0.0, 1.0));
+	}
+
+	/// A sky of images of 128 texels and one of 8: every side is mirrored at 8 texels, each the average of the stored values, and
+	/// between them the stored values blend, not their light. Six images of 128 are mirrored as they are.
+	#[test]
+	fn a_mirrored_sky_takes_every_image_at_the_smallest_ones_size() {
+		let image = |side: u32, value: fn(u32, u32) -> u8| {
+			let rgba = (0..side * side).flat_map(|texel| [value(texel % side, texel / side); 4]).collect();
+			let radiance = Box::new(std::array::from_fn(|step| (step as f32 / 255.0).powi(2)));
+			SkyFace { width: side, height: side, pixels: SkyPixels::Texels { rgba, radiance }, has_alpha: false }
+		};
+		let mirrored = |other: u32| {
+			let images = std::array::from_fn(|side| match side {
+				// Ft: white on its left half; Lf: a checker of single texels, white and black
+				2 => image(128, |x, _| if x < 64 { 255 } else { 0 }),
+				3 => image(128, |x, y| if (x + y) % 2 == 0 { 255 } else { 0 }),
+				_ => image(other, |_, _| 0),
+			});
+			mirrored_sky_cube(&images, 128, Vec3::ZERO)
+		};
+		// (`across` Ft, 0 its left edge and 1 its right)
+		let front = |cube: &CubeImage, across: f32| cube.sample(Vec3::new(2.0 * across - 1.0, 0.0, -1.0)).x;
+		let (alike, small) = (mirrored(128), mirrored(8));
+		for (cube, across, light) in [(&alike, 0.2, 1.0), (&alike, 0.49, 1.0), (&alike, 0.51, 0.0), (&alike, 0.8, 0.0), (&small, 0.2, 1.0), (&small, 0.8, 0.0)] {
+			assert!((front(cube, across) - light).abs() < 0.001, "{across}: {}, not {light}", front(cube, across));
+		}
+		assert!(alike.faces[0].iter().all(|light| light.x < 0.001 || light.x > 0.999), "the checker's own texels");
+		// halfway from white to black the stored value is half of white's, a quarter of its light
+		let halfway = (front(&small, 0.499) + front(&small, 0.501)) / 2.0;
+		assert!((halfway - 0.25).abs() < 0.01, "{halfway}");
+		assert!(small.faces[0].iter().all(|light| (light.x - 0.25).abs() < 0.003), "the checker's average, {}", small.faces[0][0]);
 	}
 
 	/// What one bright texel in 16 of the upper face lights a floor with: a Roblox client's weights, fitted to its recorded
