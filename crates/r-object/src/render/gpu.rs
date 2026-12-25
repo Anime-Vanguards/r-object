@@ -901,6 +901,8 @@ impl Gpu {
 			| wgpu::Features::TIMESTAMP_QUERY
 			| wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
 			| wgpu::Features::PIPELINE_CACHE
+			// (the sun's depth passes, pipelines::sun_depth_primitive)
+			| wgpu::Features::DEPTH_CLIP_CONTROL
 			| wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
 			| wgpu::Features::INDIRECT_FIRST_INSTANCE
 			| wgpu::Features::TEXTURE_BINDING_ARRAY

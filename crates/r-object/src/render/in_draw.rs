@@ -308,14 +308,15 @@ impl SunCascade {
 		[low, [high[0].max(low[0]), high[1].max(low[1])]]
 	}
 
-	/// Whether the caster's doubled sphere reaches the cascade's square from the sun side.
+	/// Whether the caster's doubled sphere reaches the cascade's square from the sun side, no further off than SUN_CASTER_REACH (cull_indirect.wgsl
+	/// `sun_cascade_reaches` tells the same).
 	#[doc(hidden)]
 	pub fn reaches(&self, draw: &DrawItem, sun: Vec3) -> bool {
 		let (center, radius) = draw.shadow_bound();
 		let radius = radius * 2.0;
 		let offset = center - self.center;
 		let along = offset.dot(sun);
-		along >= -(self.radius + radius) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
+		(-(self.radius + radius)..=self.reach + radius).contains(&along) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
 	}
 }
 

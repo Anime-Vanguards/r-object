@@ -860,9 +860,9 @@ pub(crate) const PART_SORT_BACK: f32 = 0.10;
 /// How far beyond a cascade's sphere towards the sun a part can cast into it, in studs. The client's limit is 2,000: of 120 small plates up the
 /// sun, 0.4 to 1.4 studs apart, the last to shadow the floor lay within 1.2 studs of it in six views of the second map and five of the third
 /// (studio-public-api sun-maps/caster-reach, Studio 0.751, quality 21); in a sixth of the third it lay 15 studs short, not explained. A part that the limit cuts
-/// casts whole there. The depth pass here cuts off what lies past it, a cube's sunward faces first, so 4 studs are added, what a 5-stud cube takes
-/// along the sun from its middle: the last of those cubes to cast into the third map (studio-automation far-parts/20261221-214051) lay across the limit.
-const SUN_CASTER_REACH: f32 = 2_004.0;
+/// casts whole: the last of a row of 5-stud cubes to cast into the third map (studio-automation far-parts/20261221-214051) lay across it. So parts are left out
+/// by their bounds ([`SunCascade::reaches`], the depth pass's planes), and the depth pass itself cuts none (pipelines::sun_depth_primitive).
+const SUN_CASTER_REACH: f32 = 2_000.0;
 /// The sun's maps lie along the world's Z with the sun's direction higher than this (its Y), along the world's Y with it
 /// lower. The scene board's recordings (Studio 0.751) at 172 suns other than the default, each drawn both ways: at all
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.

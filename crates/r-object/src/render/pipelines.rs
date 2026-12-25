@@ -12,6 +12,16 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// caster's depth then takes the step of the client's 16 bits it should (shadow_blur.wgsl `warped_moments`). They start from SUN_DEPTH_CLEAR.
 const SUN_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::GreaterEqual;
 pub const SUN_DEPTH_CLEAR: f32 = 0.0;
+
+/// How the sun's depth passes fill a caster's triangles: not clipped at the map's near and far side, as in the client, where the graphics card can leave
+/// that out. The picture's shape stays the same: what lies nearer the sun than the map flattens onto its near side either way, and what lies past the far
+/// side is no more than SUN_DEPTH_CLEAR. But where a floor runs out past the far side, clipping gives it new corners there, and a card puts every corner at
+/// the nearest 1/256 of a texel before it fills a triangle, which tilts it. Under a sun 22 degrees up an 80-stud floor lay 0.11 of a step (of the client's 16 bits)
+/// beside the client's that way, 0.3 at most, and the edges of poles' shadows came out up to 12 levels off (studio-automation 3d-light/lane-sun-map-1-s020,
+/// recorded_light_tests `a_soft_shadow_edge_reads_the_blurs_columns_on_the_clients_grid_of_rows`); without the clipping they are within a level.
+fn sun_depth_primitive(device: &wgpu::Device, cull: Option<wgpu::Face>) -> wgpu::PrimitiveState {
+	wgpu::PrimitiveState { cull_mode: cull, unclipped_depth: device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL), ..Default::default() }
+}
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad. 16-bit floats, as the client's: their last bits are the fine grain in
 /// its shadows' edges (render::SUN_WARP)
@@ -965,7 +975,7 @@ impl Pipelines {
 			label: Some("sun depth"),
 			layout: Some(&self.shadow_pipeline_layout),
 			vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-			primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+			primitive: sun_depth_primitive(&self.device, cull),
 			depth_stencil: Some(wgpu::DepthStencilState {
 				format: SHADOW_FORMAT,
 				depth_write_enabled: true,
@@ -1360,7 +1370,7 @@ impl Pipelines {
 					label: Some("shadow cutout"),
 					layout: Some(&self.mesh_pipeline_layout),
 					vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow_cutout"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-					primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+					primitive: sun_depth_primitive(device, cull),
 					depth_stencil: Some(wgpu::DepthStencilState {
 						format: SHADOW_FORMAT,
 						depth_write_enabled: true,
@@ -1414,9 +1424,10 @@ impl Pipelines {
 	/// the rest, only the faces turned towards the light casting, as a client's: a Decal or Texture on a hidden part's
 	/// Bottom casts nothing (the scene board's tricks/caster-hidden-*-bottom).
 	pub fn decal_shadow(&self, device: &wgpu::Device, of: DecalShadowPass) -> &wgpu::RenderPipeline {
-		let (label, vertex, fragment, compare) = match of {
-			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", SUN_DEPTH_COMPARE),
-			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow", wgpu::CompareFunction::LessEqual),
+		let front = Some(wgpu::Face::Back);
+		let (label, vertex, fragment, compare, primitive) = match of {
+			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", SUN_DEPTH_COMPARE, sun_depth_primitive(device, front)),
+			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow", wgpu::CompareFunction::LessEqual, wgpu::PrimitiveState { cull_mode: front, ..Default::default() }),
 		};
 		self.decal_shadow[of as usize].get_or_init(|| {
 			let _making = making(&self.made, &label);
@@ -1424,7 +1435,7 @@ impl Pipelines {
 				label: Some(label),
 				layout: Some(&self.mesh_pipeline_layout),
 				vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some(vertex), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-				primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+				primitive,
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
 					depth_write_enabled: true,
@@ -1682,7 +1693,7 @@ impl Pipelines {
 				label: Some("sun shadow cutout bindless"),
 				layout: Some(layout),
 				vertex: wgpu::VertexState { module, entry_point: Some("vs_shadow_cutout"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-				primitive: wgpu::PrimitiveState { cull_mode: (!double_sided).then_some(wgpu::Face::Back), ..Default::default() },
+				primitive: sun_depth_primitive(&self.device, (!double_sided).then_some(wgpu::Face::Back)),
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
 					depth_write_enabled: true,
