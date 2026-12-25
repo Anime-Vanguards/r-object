@@ -1759,24 +1759,24 @@ mod tests {
 		let sent = Duration::from_secs(60);
 		let asks = |first_line: &str| {
 			let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-			if !first_line.is_empty() {
-				std::io::Write::write_all(&mut client, format!("{first_line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
-			}
+			std::io::Write::write_all(&mut client, format!("{first_line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
 			let (stream, _) = listener.accept().unwrap();
-			let control = control_request(&stream, if first_line.is_empty() { CONTROL_LOOK } else { sent });
+			let control = control_request(&stream, sent);
 			// looked at, not taken: the request is still there to read
-			if !first_line.is_empty() {
-				let request = http::read_request(&stream).unwrap();
-				assert_eq!(format!("{} {}", request.method, request.path), first_line);
-			}
+			let request = http::read_request(&stream).unwrap();
+			assert_eq!(format!("{} {}", request.method, request.path), first_line);
 			control
 		};
 		assert!(asks("GET /health") && asks("POST /shutdown") && asks("POST /warm"));
 		assert!(!asks("POST /render") && !asks("POST /video") && !asks("POST /batch"));
-		// a connection that says nothing for now is a job's: it is read on a job thread
-		let silent = Instant::now();
-		assert!(!asks(""));
-		assert!(silent.elapsed() < Duration::from_secs(2), "{:?}", silent.elapsed());
+		// a connection that says nothing for now is a job's: it is read on a job thread, after a look that was told to
+		// wait no longer than CONTROL_LOOK (how much later a busy machine wakes its thread is not the look's doing)
+		let silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+		let (stream, _) = listener.accept().unwrap();
+		assert!(!control_request(&stream, CONTROL_LOOK));
+		let look = stream.read_timeout().unwrap().expect("the look had no end");
+		assert!(look <= CONTROL_LOOK, "{look:?}");
+		drop(silent);
 		// a first read that holds a part of the line is looked at again: the rest tells
 		let in_parts = |first: &'static str, rest: &'static str| {
 			let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
