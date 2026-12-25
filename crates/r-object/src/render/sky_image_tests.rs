@@ -519,6 +519,8 @@ fn an_open_field_keeps_three_steps_of_the_closed_grid() {
 		let environment = &mut scene.environment;
 		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.exposure_compensation) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
 		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows, environment.clock_time) = (diffuse, 0.0, true, 12.0);
+		// (a picture of 4 x 4 is all edge, and a floor running away towards the top edge takes contact shade along it: ao.wgsl)
+		environment.ambient_occlusion_intensity = 0.0;
 		environment.sky = night(sky.solid_at(&format!("textures/grey-{grey}.png"), 8, 8, grey), 0, 12.0).environment.sky;
 		// (eight pictures a little brighter each: a byte's step is 0.8 % of the light)
 		let views: Vec<_> = (0..8).map(|i| ViewRequest { width: 4, height: 4, camera: CameraSpec::LookAt { eye, target, fov: 2.0 }, background: Background::Sky, bloom: false, linear_scale: Some((1.0 - 0.01 * i as f32) / full), ..Default::default() }).collect();
