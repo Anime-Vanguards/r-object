@@ -534,6 +534,8 @@ fn linear_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>
 // A MeshPart's or SpecialMesh's own texture (TEX_ISOTROPIC) at `uv`: the sampler's own trilinear read, without
 // anisotropy (fixtures/oblique-textures.luau as SpecialMeshes: 91.6 % of a client's pixels within 2 of 255 so,
 // 69 % with the levels and weights material maps took then). Its colour map alone, so the other maps' reads carry none of it.
+// A character's composited texture is read so too: on the limbs of the scene board's fuzz-19 (avatars) 470 pixels are 6 to 40 of 255
+// off with anisotropy and within 2 without, and none the other way round.
 fn own_texture(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	return mat_sample_own(inst, uv, dx, dy);
 }

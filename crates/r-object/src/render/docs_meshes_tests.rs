@@ -1140,3 +1140,20 @@ fn clothing_and_faces_keep_their_finest_level() {
 	let contrast = contrast_from_afar(&studio, torso, [10, 10]);
 	assert!(contrast > 80, "the shirt keeps its bars: {contrast}");
 }
+
+/// A character's clothing is read without anisotropy: on a torso half as wide as it is tall a pixel takes one point of the bars, where the
+/// graphics card's anisotropic filter averages them along it. On the scene board's avatars/fuzz-19 a row of a limb's grid reads 141, 158, 119,
+/// 168 and 161 of 255 on its lines; r-object read 141, 158, 120, 168 and 160 so, and 150, 157, 150, 178 and 178 with anisotropy.
+/// Source: studio-automation board/sim-53d9d2c avatars (fuzz-19, fuzz-13, R6-shirt-grid-whole)
+#[test]
+fn clothing_is_read_without_anisotropy() {
+	let studio = Studio::without_an_install("composite-anisotropy");
+	let mut torso = ModelBuilder::new("Rig");
+	let root = torso.model;
+	torso.child(root, Made::new("Humanoid").with_property("DisplayDistanceType", Enum::from_u32(2)));
+	torso.child(root, Made::new("Shirt").with_property("ShirtTemplate", bars(&studio, 2)));
+	// a pixel is 4.4 of the template's across, a pair of bars 4
+	torso.part(&PartSpec { name: "Torso".into(), size: Vec3::new(6.5, 13.0, 7.0), color: [255; 3], ..Default::default() });
+	let contrast = contrast_from_afar(&studio, torso, [4, 10]);
+	assert!(contrast > 80, "the shirt keeps its bars: {contrast}");
+}

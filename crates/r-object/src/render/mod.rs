@@ -10329,10 +10329,10 @@ impl Renderer {
 			}
 		} else if let Some(key) = composite_key {
 			// a dressed character's body part draws its composited texture: the body colours under
-			// the pants, shirt and T-shirt, a colour texture (decoded with a square); without it
-			// (a template failed) the body colour
+			// the pants, shirt and T-shirt, a colour texture (decoded with a square), read without anisotropy as a
+			// MeshPart's own is; without it (a template failed) the body colour
 			material.key.color = Some(key);
-			material.flags |= TEX_COLOR | TEX_ALPHA_OVERLAY;
+			material.flags |= TEX_COLOR | TEX_ALPHA_OVERLAY | TEX_ISOTROPIC;
 		} else if let Some(texture) = &part.texture {
 			material.key.color = Some(texels::image_key(texture));
 			// a MeshPart's or SpecialMesh's texture replaces its colour, Color showing nowhere (a MeshPart's
