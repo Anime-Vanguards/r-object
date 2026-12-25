@@ -10311,7 +10311,10 @@ impl Renderer {
 		} else {
 			part.material
 		};
-		let params = if head_material == Some(materials::GLASS) { materials::HEAD_GLASS } else { materials::params(shading_material) };
+		let mut params = if head_material == Some(materials::GLASS) { materials::HEAD_GLASS } else { materials::params(shading_material) };
+		if crate::scene::terrain::is_grass(part) {
+			(params.roughness, params.f0) = (1.0, 0.0);
+		}
 		let mut material = PartMaterial {
 			streaming: false,
 			key: MaterialKey::default(),

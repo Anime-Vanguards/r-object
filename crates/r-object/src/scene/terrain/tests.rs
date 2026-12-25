@@ -358,15 +358,21 @@ fn decoration_grows_grass_on_grass_only() {
 /// G:terrain "Adjust the grass length by entering a value between 0.1 and 1 for the GrassLength property."
 #[test]
 fn grass_length_sets_the_blades_height() {
-	let tallest = |length: f32| {
+	let grown = |length: f32| {
 		let scene = drawn(&meadow(GRASS), vec![("Decoration", Variant::Bool(true)), ("GrassLength", length.into())]);
-		blades(&scene).chunks_exact(3).map(|blade| blade[2].0.y - blade[0].0.y).fold(f32::NEG_INFINITY, f32::max)
+		let heights: Vec<f32> = blades(&scene).chunks_exact(3).map(|blade| blade[2].0.y - blade[0].0.y).collect();
+		(heights.iter().copied().fold(f32::INFINITY, f32::min), heights.iter().copied().fold(0.0, f32::max), heights.len())
 	};
-	let (short, long, past) = (tallest(0.2), tallest(1.0), tallest(5.0));
-	assert!(short > 0.0 && short <= 0.2 + 1e-3, "{short}");
-	assert!(long > 0.5 && long <= 1.0 + 1e-3, "{long}");
-	assert_eq!(past, long, "GrassLength is at most 1");
-	assert!(tallest(0.0) > 0.0 && tallest(0.0) <= 0.1 + 1e-3, "GrassLength is at least 0.1");
+	let (short, long) = (grown(0.1), grown(1.0));
+	// (how tall Roblox's are at both, and that short grass stands about twice as thick: scene::terrain::GRASS_SIZES)
+	for ((least, most, _), tallest) in [(short, 1.65), (long, 4.42)] {
+		assert!(least >= tallest * 0.499 && most > tallest * 0.95 && most <= tallest * 1.001, "{least} to {most} studs tall, not half to all of {tallest}");
+	}
+	assert!((1.7..2.3).contains(&(short.2 as f32 / long.2 as f32)), "{} short blades for {} long ones", short.2, long.2);
+	let middle = grown(0.5).1;
+	assert!(middle > short.1 && middle < long.1, "{middle}");
+	assert_eq!(grown(5.0), long, "GrassLength is at most 1");
+	assert_eq!(grown(0.0), short, "GrassLength is at least 0.1");
 }
 
 /// G:terrain "By default, grass sways gently in a simulated wind, and you can adjust the direction/strength of its animation

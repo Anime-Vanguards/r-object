@@ -222,7 +222,8 @@ fn grass_grows_on_its_own_face_at_a_material_boundary() {
 	voxels.slots.push(SlotEntry { slot: 40, base: 1280, color: [0, 255, 0], cleared: false, variant: String::new() });
 	let grass = blades(&drawn(&voxels, vec![("Decoration", Variant::Bool(true))]));
 	// Two flat triangles, each eight square studs. Dropping either one loses half the blades.
-	assert_eq!(grass.len(), 3 * (16.0 * GRASS_PER_STUD2) as usize);
+	let [_, _, per_stud2] = grown(0.7);
+	assert!((grass.len() as f32 / 3.0 - 16.0 * per_stud2).abs() < 2.0, "{} blades", grass.len() / 3);
 	for blade in grass.chunks_exact(3) {
 		let foot = (blade[0].0 + blade[1].0) * 0.5;
 		assert!((64.0..=68.0).contains(&foot.x) && (64.0..=68.0).contains(&foot.z), "{foot}");

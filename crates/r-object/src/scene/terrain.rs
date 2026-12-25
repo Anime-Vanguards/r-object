@@ -15,7 +15,8 @@
 //! Our own choices where the docs say nothing: the surface is a surface net (Gibson, "Constrained elastic surface nets", 1998)
 //! over occupancy sampled at the cell centres, crossing at 0.5; a base material shows the maps the Materials guide lists for it
 //! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part; waves are two crossed sine trains whose crest-to-trough
-//! height is WaterWaveSize; grass is thin blades, [`GRASS_PER_STUD2`] per square stud, GrassLength studs tall.
+//! height is WaterWaveSize. Grass is measured at the shortest and the longest GrassLength ([`grown`]); where each blade stands, how it
+//! sways and what lies between the two lengths are ours.
 //!
 //! The voxels: a Terrain in a place file keeps them in `SmoothGrid`, whose format is not documented and not read here (the
 //! scene says so). r-engine's recorder writes them in the [`VOXELS`] property instead, a format of our own ([`Voxels::encode`]).
@@ -82,10 +83,18 @@ pub const WATER_REFLECTANCE: f32 = 1.0;
 /// terrain's chunks are placed a whole number of tiles apart, so their textures meet without a seam
 #[doc(hidden)]
 pub const BUILT_IN_TILE: f32 = 8.0;
-/// Grass blades per square stud of grass facing up (own)
-pub const GRASS_PER_STUD2: f32 = 1.5;
-/// A blade's width at its foot in studs (own)
-const BLADE_WIDTH: f32 = 0.2;
+/// Grass of the shortest and the longest GrassLength (0.1 and 1): how tall its tallest blades are, how wide each is at its foot, in studs,
+/// and how many stand on a square stud that faces up. studio-automation 3d-draw/audit-terrain-terrain-decoration-true-grasslength-0-1 and
+/// -1, two takes each: blades strewn on the recorded block's top, fitted to how much of it they cover by distance, how wide the runs of
+/// blade are across a row and how high they stand over its back edge. Roblox thins them with distance, from 5.2 or more and 2.4 at 38 studs;
+/// these are the numbers at 62.
+const GRASS_SIZES: [[f32; 3]; 2] = [[1.65, 0.21, 2.1], [4.42, 0.53, 1.05]];
+/// The shortest blade, of the tallest (the same takes)
+const SHORTEST_BLADE: f32 = 0.5;
+/// A blade's colour, of its Grass's MaterialColor, a tenth more or less from blade to blade: the light of the blades in the same takes by
+/// that of a yellow part's top beside them, the tone curve undone (0.66 to 0.68 in red, 0.60 to 0.62 in green; blue has nothing beside it
+/// to go by and takes the same)
+const BLADE_SHADE: f32 = 0.64;
 /// Steps a wave or sway cycle is drawn in: a mesh per step is kept, not one per frame (own)
 const WAVE_STEPS: f32 = 64.0;
 const SWAY_STEPS: f32 = 32.0;
@@ -398,10 +407,10 @@ impl Look {
 
 	/// What the solid surfaces and their blades are made with ([`mesh_chunk`]): the water's colour is its part's alone ([`water_part`])
 	#[doc(hidden)]
-	pub fn ground(&self) -> ([[u8; 3]; SLOTS], [bool; SLOTS], bool, [Shape; SLOTS]) {
+	pub fn ground(&self) -> ([[u8; 3]; SLOTS], [bool; SLOTS], Option<u32>, [Shape; SLOTS]) {
 		let mut colors = self.colors;
 		colors[usize::from(WATER_SLOT)] = [0; 3];
-		(colors, self.grass, self.decoration, self.shapes)
+		(colors, self.grass, self.decoration.then(|| self.grass_length.to_bits()), self.shapes)
 	}
 }
 
@@ -431,6 +440,7 @@ impl std::fmt::Debug for Drawn {
 struct Blade {
 	foot: Vec3,
 	side: Vec3,
+	/// Of the tallest
 	height: f32,
 	phase: f32,
 	color: [u8; 3],
@@ -612,7 +622,7 @@ pub fn grass_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, phas
 	}
 	let triangles = blade_mesh(&mesh.grass, look.grass_length, sway(look.wind).1, phase);
 	let key = hash_of((mesh.key, "grass", look.grass_length.to_bits(), look.wind.to_array().map(f32::to_bits), phase.to_bits()));
-	part(&format!("{path}{GRASS_SUFFIX}"), referent, &triangles, key, None, 0.0, 0.0, false, true)
+	part(&format!("{path}{GRASS_SUFFIX}"), referent, &triangles, key, None, 0.0, 0.0, false, false)
 }
 
 /// Where in its cycle (0 to 1) a motion of `hz` cycles a second is at `time`, rounded to one of `steps`
@@ -773,26 +783,6 @@ fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, tile: Option
 	})
 }
 
-/// A gentle brightness variation of our own (value noise, 8 studs across), 0.94 to 1.06
-fn variation(position: Vec3) -> f32 {
-	let scaled = position / 8.0;
-	let base = scaled.floor();
-	let fraction = scaled - base;
-	let smooth = fraction * fraction * (Vec3::splat(3.0) - 2.0 * fraction);
-	let corner = |offset: Vec3| {
-		let point = (base + offset).as_ivec3();
-		(hash_of(point.to_array()) >> 40) as f32 / (1u64 << 24) as f32
-	};
-	let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-	let x0 = lerp(lerp(corner(Vec3::ZERO), corner(Vec3::X), smooth.x), lerp(corner(Vec3::Y), corner(Vec3::new(1.0, 1.0, 0.0)), smooth.x), smooth.y);
-	let x1 = lerp(lerp(corner(Vec3::Z), corner(Vec3::new(1.0, 0.0, 1.0)), smooth.x), lerp(corner(Vec3::new(0.0, 1.0, 1.0)), corner(Vec3::ONE), smooth.x), smooth.y);
-	0.94 + 0.12 * lerp(x0, x1, smooth.z)
-}
-
-fn scaled(color: [u8; 3], by: f32) -> [u8; 3] {
-	color.map(|channel| (f32::from(channel) * by).round().clamp(0.0, 255.0) as u8)
-}
-
 /// Every chunk's surfaces, in the chunks' order
 fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 	// An edge belongs to the chunk of its lower sample, so a chunk's surface may be drawn by the chunk below or behind it
@@ -827,6 +817,7 @@ pub fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMes
 /// Grass blades take the same slot as the face they grow on, even where several materials share its vertices.
 fn grass(solid: &Triangles, faces: &[u8], look: &Look) -> Vec<Blade> {
 	let mut blades = Vec::new();
+	let [_, _, per_stud2] = grown(look.grass_length);
 	for (triangle, &slot) in solid.indices.chunks_exact(3).zip(faces) {
 		let slot = usize::from(slot);
 		if !look.grass[slot] {
@@ -839,9 +830,9 @@ fn grass(solid: &Triangles, faces: &[u8], look: &Look) -> Vec<Blade> {
 			continue;
 		}
 		let seed = hash_of([a, b, c].map(|p| p.to_array().map(f32::to_bits)));
-		let wanted = area * GRASS_PER_STUD2;
+		let wanted = area * per_stud2;
 		let count = wanted.floor() as u64 + u64::from(unit(seed, 0) < wanted.fract());
-		let color = scaled(look.colors[slot], variation(a));
+		let color = Vec3::from(look.colors[slot].map(f32::from)) * BLADE_SHADE;
 		for index in 0..count {
 			let (mut u, mut v) = (unit(seed, 1 + index * 4), unit(seed, 2 + index * 4));
 			if u + v > 1.0 {
@@ -851,13 +842,26 @@ fn grass(solid: &Triangles, faces: &[u8], look: &Look) -> Vec<Blade> {
 			blades.push(Blade {
 				foot: a + (b - a) * u + (c - a) * v,
 				side: Vec3::new(angle.cos(), 0.0, angle.sin()),
-				height: 0.6 + 0.4 * unit(seed, 4 + index * 4),
+				height: SHORTEST_BLADE + (1.0 - SHORTEST_BLADE) * unit(seed, 4 + index * 4),
 				phase: unit(seed ^ 0x5bd1_e995, index),
-				color,
+				color: (color * (0.9 + 0.2 * unit(seed ^ 0x1b87_3593, index))).round().to_array().map(|channel| channel as u8),
 			});
 		}
 	}
 	blades
+}
+
+/// The tallest blade, a blade's width and the blades on a square stud at a GrassLength: on straight lines between the two of [`GRASS_SIZES`]
+#[doc(hidden)]
+pub fn grown(length: f32) -> [f32; 3] {
+	let along = (length - 0.1) / 0.9;
+	std::array::from_fn(|number| GRASS_SIZES[0][number] + (GRASS_SIZES[1][number] - GRASS_SIZES[0][number]) * along)
+}
+
+/// Whether a part is a terrain's grass: its blades mirror next to nothing (the takes of [`GRASS_SIZES`]: half of them show a
+/// hundredth of the light in blue at most, where a black SmoothPlastic part shows five times that)
+pub fn is_grass(part: &Part) -> bool {
+	part.class == "Terrain" && part.path.ends_with(GRASS_SUFFIX)
 }
 
 /// A number from 0 to 1 drawn from a seed and an index
@@ -875,22 +879,22 @@ fn sway(wind: Vec3) -> (f32, Vec3) {
 }
 
 fn blade_mesh(blades: &[Blade], length: f32, lean: Vec3, phase: f32) -> Triangles {
+	let [tallest, width, _] = grown(length);
 	let mut mesh = Triangles::default();
 	for blade in blades {
-		let height = length * blade.height;
+		let height = tallest * blade.height;
 		let swing = (std::f32::consts::TAU * (phase + blade.phase)).sin() * 0.15;
-		let tip_offset = (lean + blade.side.cross(Vec3::Y) * swing) * height;
-		let tip = blade.foot + Vec3::Y * height + tip_offset;
-		let half = blade.side * (BLADE_WIDTH * 0.5);
-		let normal = blade.side.cross(tip - blade.foot).normalize_or(Vec3::X);
+		let tip = blade.foot + (Vec3::Y + lean + blade.side.cross(Vec3::Y) * swing) * height;
+		let half = blade.side * (width * 0.5);
 		let first = mesh.positions.len() as u32;
-		for (position, shade) in [(blade.foot - half, 0.8), (blade.foot + half, 0.8), (tip, 1.05)] {
+		let [r, g, b] = blade.color;
+		for position in [blade.foot - half, blade.foot + half, tip] {
 			mesh.positions.push(position.to_array());
-			mesh.normals.push(normal.to_array());
-			let [r, g, b] = scaled(blade.color, shade);
+			// (lit from above on both sides, as the ground is: the takes' blades are of one hue, whichever way they face)
+			mesh.normals.push([0.0, 1.0, 0.0]);
 			mesh.colors.push([r, g, b, 255]);
 		}
-		mesh.indices.extend_from_slice(&[first, first + 1, first + 2]);
+		mesh.indices.extend([0, 1, 2, 0, 2, 1].map(|corner| first + corner));
 	}
 	mesh
 }

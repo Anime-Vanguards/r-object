@@ -75,5 +75,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - Waves are two crossed sine trains whose trough-to-crest height is WaterWaveSize (at most 1) and which go up and down
   WaterWaveSpeed times a minute (at most 100), drawn in 64 steps per cycle.
 - With Decoration on, each upward-facing Grass triangle grows blades in its own slot's tint, even at a boundary with another
-  material. There are 1.5 blades per square stud, GrassLength studs tall (0.1 to 1).
-  They sway gently with no wind and lean along GlobalWind as it grows.
+  material. At GrassLength 0.1 the tallest are 1.65 studs, 0.21 studs wide at the foot, and 2.1 stand on a square stud. At 1 they are
+  4.42 studs tall and 0.53 wide, and 1.05 stand on a square stud (measured; straight lines between the two are our own). The shortest are
+  half as tall. Roblox grows them thicker near the camera, which r-object does not. Where each blade stands is our own choice.
+  They take their colour from the slot's tint and their light from above, as the ground does (measured), sway gently with no wind and
+  lean along GlobalWind as it grows (own).
