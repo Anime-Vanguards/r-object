@@ -10165,6 +10165,12 @@ impl Renderer {
 	}
 }
 
+/// How large the moon is without a Sky, as a share of a Sky's default MoonAngularSize (11 degrees). Fitted on the whole disc of four
+/// recorded scenes without a Sky from 18.2 to 6.2 o'clock (the scene board's sun/fuzz-10, -21, -25 and atmosphere-toward-sun-6.2):
+/// against 0.963, which edges read to a pixel of 350 had given, it is 0.142 % smaller, 0.127 to 0.153 % in the four. In a scene
+/// with a Sky (sky/fuzz-16) the same fit gives the size its MoonAngularSize says to 0.001 %.
+const MOON_WITHOUT_SKY: f32 = 0.9617;
+
 /// The sun's and the moon's discs for the sky pass (shaders/sky.wgsl).
 #[doc(hidden)]
 pub struct CelestialBodies {
@@ -10221,9 +10227,7 @@ impl Renderer {
 			bodies.sun_texture = load(&sky.sun_texture);
 		}
 		let moon = environment::moon_direction(lighting.clock_time, lighting.geographic_latitude);
-		// without a Sky the moon is a little smaller (sky-elements moon-default: its edges 6-7 px inside
-		// those of a Sky's default MoonAngularSize 11, 350 px across)
-		let moon_size = if lighting.sky.is_some() { sky.moon_angular_size } else { sky.moon_angular_size * 0.963 };
+		let moon_size = if lighting.sky.is_some() { sky.moon_angular_size } else { sky.moon_angular_size * MOON_WITHOUT_SKY };
 		if moon_size > 0.0 {
 			bodies.weights[1] = moon_weight(lighting);
 			bodies.moon = [moon.x, moon.y, moon.z, (moon_size.min(BODY_WIDEST) * 0.5).to_radians().tan()];

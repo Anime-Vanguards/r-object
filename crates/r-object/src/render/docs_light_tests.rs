@@ -360,6 +360,20 @@ fn the_sun_and_moon_are_at_most_60_degrees_wide() {
 	}
 }
 
+/// Without a Sky the moon's disc is 0.9615 as wide as a Sky's default one, the sun's as wide: fitted on the whole disc of four recorded
+/// scenes (`MOON_WITHOUT_SKY`), each within 0.00015 of it.
+#[test]
+fn without_a_sky_the_moon_is_a_little_smaller() {
+	let views = Views::new();
+	let widths = |sky: Option<Sky>| {
+		let environment = |clock_time: f32| crate::scene::Environment { clock_time, sky: sky.clone(), ..Default::default() };
+		(views.renderer.celestial_bodies(&environment(12.0), &mut Vec::new()).sun[3], views.renderer.celestial_bodies(&environment(0.0), &mut Vec::new()).moon[3])
+	};
+	let ((sun, moon), (own_sun, own_moon)) = (widths(None), widths(Some(Sky::default())));
+	assert_eq!(sun, own_sun);
+	assert!((moon / own_moon - 0.9615).abs() < 0.0003, "{moon} of {own_moon}");
+}
+
 #[test]
 fn the_skybox_turns_about_y_then_x_then_z() {
 	// environment/skybox.md: "rotation is **applied** first around the **Y** axis, then **X**, and then **Z**"
