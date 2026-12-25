@@ -247,11 +247,12 @@
 	/// Neon plates of 144 x 184 pixels in two rows of four, [`NEAR_PLATES`] studs off, before a dark wall 40 studs off that is in focus as all from 30
 	/// studs on. Each has a dark square of 48 x 60 pixels turned by 3 degrees near its middle.
 	fn near_plates(renderer: &Renderer, near_intensity: f32) -> Vec<f32> {
-		plates_in_rows(renderer, &NEAR_PLATES, 202, near_intensity)
+		plates_in_rows(renderer, &NEAR_PLATES, 202, near_intensity, false)
 	}
 
-	/// [`near_plates`] at these `distances`, four to a row of `row` pixels, in a view as tall as the rows
-	fn plates_in_rows(renderer: &Renderer, distances: &[f32], row: usize, near_intensity: f32) -> Vec<f32> {
+	/// [`near_plates`] at these `distances`, four to a row of `row` pixels, in a view as tall as the rows. A `strip` as light over the last 7 rows,
+	/// 13.6 studs off, widens the spread of the whole view (post.wgsl dof_near_reach).
+	fn plates_in_rows(renderer: &Renderer, distances: &[f32], row: usize, near_intensity: f32, strip: bool) -> Vec<f32> {
 		let height = row * distances.len() / 4;
 		let middle = height as f32 / 2.0;
 		let stud = 10f32.to_radians().tan() / 202.0;
@@ -268,6 +269,9 @@
 			let z = distance / (1.0 + ((x - 322.0) * stud).powi(2) + ((y - middle) * stud).powi(2)).sqrt();
 			board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 114, 0.0);
 			board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 25, 3.0);
+		}
+		if strip {
+			board("Strip".into(), [322.0, height as f32 + 23.0], [684.0, 60.0], 30.0 / 2.2, 114, 0.0);
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
@@ -371,7 +375,7 @@
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let distances = [36.0, 30.0 / 1.1, 25.0, 30.0 / 1.3, 30.0 / 1.4, 20.0, 30.0 / 1.6, 30.0 / 1.7, 30.0 / 1.8, 30.0 / 1.9, 15.0, 12.0];
-		let picture = plates_in_rows(&renderer, &distances, 240, 0.75);
+		let picture = plates_in_rows(&renderer, &distances, 240, 0.75, false);
 		let studio: [(usize, [[u8; 8]; 4]); 3] = [
 			(5, [[168, 161, 99, 90, 87, 89, 95, 174], [171, 164, 112, 106, 108, 115, 127, 147], [179, 169, 25, 18, 17, 17, 17, 17], [172, 159, 22, 18, 17, 17, 17, 17]]),
 			(6, [[156, 143, 122, 111, 106, 108, 115, 166], [165, 154, 133, 126, 122, 124, 132, 146], [174, 159, 29, 18, 17, 17, 17, 17], [164, 142, 25, 18, 18, 17, 17, 17]]),
@@ -462,6 +466,20 @@
 				}
 			}
 		}
+	}
+
+	/// Where the near blur spreads wide, a tap counts by the square of how near it is: the levels just within the side edges of the plates 0.7, 0.9 and
+	/// 1 near, with a strip along the bottom border that is wholly near, as recorded (parity-opus-1223/post/20261225T0500Z-near-iso, view low1-n0_75,
+	/// Roblox Studio 0.751). Counted by the cover they come out 3 to 6 levels too dark.
+	#[test]
+	fn a_wide_near_blur_keeps_a_plate_s_edge_as_light_as_in_studio() {
+		let state = FixtureState::new("dof-near-wide");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let picture = plates_in_rows(&renderer, &NEAR_PLATES, 202, 0.75, true);
+		let studio: [(usize, f32); 9] = [(328, 158.0), (330, 170.0), (470, 158.0), (472, 142.0), (486, 141.0), (488, 157.0), (490, 169.0), (630, 158.0), (632, 142.0)];
+		let drawn = studio.map(|(x, _)| picture[300 * 644 + x]);
+		assert!(drawn.iter().zip(studio).all(|(drawn, (_, level))| (drawn - level).abs() <= 3.0), "{drawn:?}, Studio {studio:?}");
 	}
 
 	/// Just inside a near plate's edge the blur on the picture's own pixels takes in a little of the wall in focus beside it: the first pixel within

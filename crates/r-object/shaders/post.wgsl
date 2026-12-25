@@ -384,6 +384,7 @@ fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // distances, NearIntensity 0.03 to 0.2; 0.5 pixels to the right and up at 0.22, 0.35 and 0.5).
 const DOF_NEAR_COVER: f32 = 2.5;
 const DOF_NEAR_LEAST: f32 = 0.01;
+const DOF_NEAR_LEAST_COARSE: f32 = 0.004;
 const DOF_NEAR_GAIN: f32 = 1.028;
 const DOF_NEAR_OFF: f32 = 0.25;
 
@@ -500,10 +501,11 @@ fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return half_stored(sum);
 }
 
-// One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side, each counting by
-// its cover on the coarser levels and by how near it is on the picture's own pixels. There a tap between a near pixel and one in focus so
-// counts by its share of the near one: just inside the right and lower edges of four plates, NearIntensity 0.07, 0.12 and 0.2, the plate's light is
-// then 0.004 off Studio's, about what rounding leaves, and 0.018 by the square (simulator recordings, 0.751)
+// One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side. On the coarser levels each counts by
+// the square of how near it is, DOF_NEAR_LEAST_COARSE at the least: over five views that took the picture from 1.5 to 6.0 levels off
+// Studio's to 1.3 to 5.3, against counting by its cover (simulator recordings, 0.751; how the level reads the picture was refined after). On the picture's own pixels it counts by how near it is. There a tap between
+// a near pixel and one in focus so counts by its share of the near one: just inside the right and lower edges of four plates, NearIntensity 0.07,
+// 0.12 and 0.2, the plate's light is then 0.004 off Studio's, about what rounding leaves, and 0.018 by the square (simulator recordings, 0.751)
 @fragment
 fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let size = vec2<f32>(textureDimensions(source));
@@ -517,7 +519,7 @@ fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	for (var i = -4; i <= 4; i++) {
 		let place = abs(input.clip.xy + step * f32(i));
 		let texel = textureSampleLevel(source, post_sampler, min(place, 2.0 * size - place) / size, 0.0);
-		let weight = max(select(dof_near_cover(texel.a), texel.a, post.view.z <= 1.0), DOF_NEAR_LEAST);
+		let weight = select(max(texel.a * texel.a, DOF_NEAR_LEAST_COARSE), max(texel.a, DOF_NEAR_LEAST), post.view.z <= 1.0);
 		sum += texel * weight;
 		total += weight;
 	}
