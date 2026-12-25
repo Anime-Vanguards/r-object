@@ -28,7 +28,8 @@ impl CullPair {
 }
 
 pub struct IdPipelines {
-	ids_layout: wgpu::BindGroupLayout,
+	/// the instances' ids (also a cut-out's Highlight: [`super::pipelines::Pipelines::highlight_cutout`])
+	pub ids_layout: wgpu::BindGroupLayout,
 	/// every opaque part's depth (for Highlights' DepthMode Occluded), no ids
 	pub highlight_depth: CullPair,
 	/// Highlight ids where nothing nearer covers them
@@ -45,7 +46,7 @@ impl IdPipelines {
 			label: Some("ids"),
 			entries: &[wgpu::BindGroupLayoutEntry {
 				binding: 0,
-				visibility: wgpu::ShaderStages::VERTEX,
+				visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
 				ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
 				count: None,
 			}],

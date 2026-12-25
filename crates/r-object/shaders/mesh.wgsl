@@ -2377,6 +2377,31 @@ fn shadow_cut(input: ShadowCutoutOutput) -> bool {
 	return alpha * instances[input.instance].texture.z <= SHADOW_CUT_OPACITY;
 }
 
+// The Highlights' mask (render::highlights) on a cut-out part, one that draws opaque under a SurfaceAppearance in AlphaMode
+// Transparency (render::DrawItem::cuts_highlight): each instance's Highlight, as in ids.wgsl
+@group(2) @binding(0) var<storage, read> highlight_ids: array<u32>;
+
+// Its Highlight covers the texels whose alpha is over the shadows' cut: Studio's begins at 64.25 of 255. The map's alpha alone, not the
+// mesh's vertex alpha nor the part's Transparency, and blended between texels even where a ResampleMode of Pixelated shows them as
+// squares (recorded_highlight_cutout_tests)
+@fragment
+fn fs_highlight_cutout(input: VertexOutput) -> @location(0) u32 {
+	if (studio_mips(input.instance, MAT_COLOR, input.uv, dpdx(input.uv), dpdy(input.uv)).a <= SHADOW_CUT_OPACITY) {
+		discard;
+	}
+	return highlight_ids[input.instance];
+}
+
+// It hides an Occluded Highlight behind it where it covers half of Studio's four samples or more, from alpha 95.6 of 255 on
+// (recorded_highlight_cutout_tests; coverage_samples), however many samples the view has. Depth alone.
+@fragment
+fn fs_highlight_cutout_depth(input: VertexOutput) -> @location(0) u32 {
+	if (surface_alpha(input) < 0.375) {
+		discard;
+	}
+	return 0u;
+}
+
 @fragment
 fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 	if (shadow_cut(input)) {

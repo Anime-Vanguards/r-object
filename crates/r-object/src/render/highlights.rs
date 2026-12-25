@@ -46,6 +46,15 @@ impl PreparedHighlights {
 	}
 }
 
+/// What the mask takes of the renderer for the parts drawn as cut-outs ([`super::DrawItem::cuts_highlight`]), whose colour map's alpha
+/// cuts their Highlight and what they hide of others'.
+pub struct Cutouts<'a> {
+	pub device: &'a wgpu::Device,
+	pub pipelines: &'a super::pipelines::Pipelines,
+	/// A draw's material as the view binds it
+	pub material: &'a dyn Fn(&super::DrawItem) -> wgpu::BindGroup,
+}
+
 /// Encodes the id mask (`width` x `height`) and its copy into a readback buffer. `draws` are the
 /// scene's draws: the opaque ones and Glass give the depth that Occluded Highlights test against.
 #[allow(clippy::too_many_arguments)]
@@ -56,12 +65,13 @@ pub fn encode_mask(
 	prepared: &PreparedHighlights,
 	frame_group: &wgpu::BindGroup,
 	draws: &[super::DrawItem],
+	cutouts: &Cutouts,
 	width: u32,
 	height: u32,
 	profile: &super::profile::Profile,
 ) -> Readback {
 	let (mask, mask_view, depth_view, readback) = ids::targets(device, "highlight mask", MASK_FORMAT, width, height);
-	draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask_view, &depth_view), (width, height), profile);
+	draw_mask(encoder, pipelines, prepared, frame_group, draws, cutouts, (&mask_view, &depth_view), (width, height), profile);
 	ids::copy_out(encoder, &mask, &readback, width, height);
 	readback
 }
@@ -69,7 +79,7 @@ pub fn encode_mask(
 /// Draws the id mask (`width` x `height`, moved by [`MASK_OFFSET`]) into `mask_view` (cleared first; its depth into
 /// `depth_view`).
 #[allow(clippy::too_many_arguments)]
-fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepared: &PreparedHighlights, frame_group: &wgpu::BindGroup, draws: &[super::DrawItem], (mask_view, depth_view): (&wgpu::TextureView, &wgpu::TextureView), (width, height): (u32, u32), profile: &super::profile::Profile) {
+fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepared: &PreparedHighlights, frame_group: &wgpu::BindGroup, draws: &[super::DrawItem], cutouts: &Cutouts, (mask_view, depth_view): (&wgpu::TextureView, &wgpu::TextureView), (width, height): (u32, u32), profile: &super::profile::Profile) {
 	let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 		label: Some("highlight mask"),
 		color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -95,6 +105,14 @@ fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepar
 		pass.set_index_buffer(item.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 		pass.draw_indexed(item.indices.clone(), 0, item.instance..item.instance + 1);
 	};
+	// a cut-out, by its own pipelines (their groups: the material, then the ids)
+	let draw_cutout = |pass: &mut wgpu::RenderPass, item: &super::DrawItem, of: fn(&super::pipelines::HighlightCutout) -> &ids::CullPair| {
+		pass.set_pipeline(of(cutouts.pipelines.highlight_cutout(cutouts.device, &pipelines.ids_layout)).get(item.double_sided));
+		pass.set_bind_group(1, &(cutouts.material)(item), &[]);
+		pass.set_bind_group(2, &prepared.ids, &[]);
+		draw(pass, item);
+		pass.set_bind_group(1, &prepared.ids, &[]);
+	};
 	let occluded = prepared.draws.iter().any(|&(_, highlight)| prepared.styles[highlight].depth_mode == 1);
 	if occluded {
 		// (see-through Glass hides an Occluded Highlight, see-through SmoothPlastic doesn't: an unmodified Studio, a box behind a
@@ -103,19 +121,30 @@ fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepar
 			pass.set_pipeline(pipelines.highlight_depth.get(item.double_sided));
 			draw(&mut pass, item);
 		}
+		for item in draws.iter().filter(|item| item.cuts_highlight) {
+			draw_cutout(&mut pass, item, |pipelines| &pipelines.depth);
+		}
 		for &(index, highlight) in &prepared.draws {
 			if prepared.styles[highlight].depth_mode == 1 {
 				let item = &draws[index];
-				pass.set_pipeline(pipelines.highlight_occluded.get(item.double_sided));
-				draw(&mut pass, item);
+				if item.cuts_highlight {
+					draw_cutout(&mut pass, item, |pipelines| &pipelines.occluded);
+				} else {
+					pass.set_pipeline(pipelines.highlight_occluded.get(item.double_sided));
+					draw(&mut pass, item);
+				}
 			}
 		}
 	}
 	for &(index, highlight) in &prepared.draws {
 		if prepared.styles[highlight].depth_mode != 1 {
 			let item = &draws[index];
-			pass.set_pipeline(pipelines.highlight_on_top.get(item.double_sided));
-			draw(&mut pass, item);
+			if item.cuts_highlight {
+				draw_cutout(&mut pass, item, |pipelines| &pipelines.on_top);
+			} else {
+				pass.set_pipeline(pipelines.highlight_on_top.get(item.double_sided));
+				draw(&mut pass, item);
+			}
 		}
 	}
 }
@@ -188,6 +217,7 @@ impl GpuComposite {
 		prepared: &PreparedHighlights,
 		frame_group: &wgpu::BindGroup,
 		draws: &[super::DrawItem],
+		cutouts: &Cutouts,
 		(image, out): (&wgpu::TextureView, &wgpu::TextureView),
 		(width, height): (u32, u32),
 		profile: &super::profile::Profile,
@@ -206,7 +236,7 @@ impl GpuComposite {
 		};
 		let mask = target(MASK_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
 		let depth = target(super::pipelines::DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
-		draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask, &depth), (width, height), profile);
+		draw_mask(encoder, pipelines, prepared, frame_group, draws, cutouts, (&mask, &depth), (width, height), profile);
 		let table = lease.buffer("highlight styles", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&style_table(&prepared.styles)));
 		let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("highlight composite"),

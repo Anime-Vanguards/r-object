@@ -204,6 +204,8 @@ mod glass_highlight_tests;
 #[cfg(test)]
 mod recorded_forcefield_decal_tests;
 #[cfg(test)]
+mod recorded_highlight_cutout_tests;
+#[cfg(test)]
 mod recorded_forcefield_depth_tests;
 #[cfg(test)]
 mod mobile_tests;
@@ -3088,6 +3090,9 @@ struct DrawItem {
 	forcefield: bool,
 	/// A transparent part that also writes depth where it is opaque (`fs_cutout_depth`)
 	write_depth: bool,
+	/// A cut-out by its SurfaceAppearance: its colour map's alpha cuts its Highlight and what it hides of others'
+	/// ([`highlights::Cutouts`]). Not one by its MaterialVariant's AlphaMode: a Highlight covers that part whole
+	cuts_highlight: bool,
 	/// Glass with Transparency: tints what is behind it (`fs_glass_multiply`, then `fs_glass_add`)
 	glass: bool,
 	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
@@ -3130,6 +3135,7 @@ impl DrawItem {
 			&& self.instance == other.instance
 			&& (self.transparent, self.double_sided, self.casts_shadow, self.casts_light_shadow, self.shadow_cutout, self.decal, self.forcefield, self.write_depth, self.glass, self.highlight_only, self.occludes, self.simple_opaque)
 				== (other.transparent, other.double_sided, other.casts_shadow, other.casts_light_shadow, other.shadow_cutout, other.decal, other.forcefield, other.write_depth, other.glass, other.highlight_only, other.occludes, other.simple_opaque)
+			&& self.cuts_highlight == other.cuts_highlight
 			&& self.with_glass == other.with_glass
 			&& self.on_top == other.on_top
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
@@ -7990,6 +7996,7 @@ impl Renderer {
 					decal: true,
 					forcefield: false,
 					write_depth: false,
+					cuts_highlight: false,
 					glass: false,
 					with_glass: false,
 					decal_order: (part_index, decal.z_index, decal_index as u32),
@@ -8280,6 +8287,7 @@ impl Renderer {
 				// particles inside its legs' clothes, but the sparks pulled out in front of them
 				// (particle-model on a character; particle-occlusion still to be captured)
 				write_depth: !forcefield && opacity >= 1.0 && flags & TEX_ALPHA_TRANSPARENCY != 0 && !part.shadow_only,
+				cuts_highlight: !forcefield && opacity >= 1.0 && flags & (TEX_ALPHA_TRANSPARENCY | TEX_MATERIAL) == TEX_ALPHA_TRANSPARENCY && !part.shadow_only,
 				glass: params.shading == materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only,
 				with_glass: part.material == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				decal_order: (0, 0, 0),
@@ -8370,6 +8378,7 @@ impl Renderer {
 					decal: false,
 					forcefield: false,
 					write_depth: false,
+					cuts_highlight: false,
 					glass: false,
 					with_glass: false,
 					decal_order: (0, 0, 0),
@@ -11559,7 +11568,9 @@ impl Renderer {
 		spans.mark("post");
 		// ViewRequest::texture: the image stays on the GPU, without what is composited after a readback
 		let keep = request.texture;
-		let highlight_mask = if keep { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, width, height, &profile)) };
+		let material = |draw: &DrawItem| groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material));
+		let cutouts = highlights::Cutouts { device, pipelines: &self.pipelines, material: &material };
+		let highlight_mask = if keep { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, width, height, &profile)) };
 		// Without CPU Highlights between the scene and AlwaysOnTop GUIs, composite the overlay layer
 		// directly on the GPU so video frames keep the compact GPU NV12 readback path.
 		let gui_layer = if keep {
@@ -11577,7 +11588,7 @@ impl Renderer {
 					let _making = pipelines::making(&self.gpu.pipelines_made, &"highlight composite");
 					highlights::GpuComposite::new(device, self.gpu.pipeline_cache.as_ref())
 				});
-				composite.encode(lease, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, (&output_view, &highlighted_view), (width, height), &profile);
+				composite.encode(lease, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, (&output_view, &highlighted_view), (width, height), &profile);
 				(output, output_view) = (highlighted, highlighted_view);
 			}
 			if let Some(overlay) = &kept_overlay {
