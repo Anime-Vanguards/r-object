@@ -175,6 +175,9 @@ struct Tracker {
 	lost: std::sync::atomic::AtomicBool,
 	/// Called once the device is lost, with why ([`Gpu::on_lost`])
 	on_lost: Mutex<Vec<LostHook>>,
+	/// How often a waiter has gone to sleep ([`Gpu::wait_for`])
+	#[cfg(test)]
+	slept: std::sync::atomic::AtomicUsize,
 }
 
 /// A hook told why the device was lost ([`Gpu::on_lost`])
@@ -997,6 +1000,8 @@ impl Gpu {
 			timeline_off: std::sync::atomic::AtomicBool::new(false),
 			lost: std::sync::atomic::AtomicBool::new(false),
 			on_lost: Mutex::new(Vec::new()),
+			#[cfg(test)]
+			slept: std::sync::atomic::AtomicUsize::new(0),
 		});
 		// (a lost device names what it was given; every GPU call after it fails, and wgpu's default handler panics on
 		// each: after the loss they are noted once and let go, so each thread stops at its own next check)
@@ -1204,6 +1209,8 @@ impl Gpu {
 			if self.tracker.is_lost() {
 				return Err(wgpu::PollError::Timeout);
 			}
+			#[cfg(test)]
+			self.tracker.slept.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 			if self.tracker.changed.wait_until(&mut state, deadline).timed_out() && state.done < submission.0 {
 				return Err(wgpu::PollError::Timeout);
 			}
@@ -1864,9 +1871,10 @@ mod lost_tests {
 		let _ = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("after the loss"), size: 16, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 		let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 		let after = gpu.submit([encoder.finish()]);
-		let waited = Instant::now();
+		let slept = || gpu.tracker.slept.load(std::sync::atomic::Ordering::SeqCst);
+		let before = slept();
 		let _ = gpu.wait_for(after);
-		assert!(waited.elapsed() < Duration::from_secs(1), "a wait on a lost device returns at once: {:?}", waited.elapsed());
+		assert_eq!(slept(), before, "a wait on a lost device returns at once, without going to sleep");
 		assert!(gpu.poll(wgpu::PollType::Poll).is_err(), "nothing polls a lost device");
 		assert!(super::super::gpu_lost::any_lost());
 		assert_eq!(told.lock().len(), 1, "told once");
