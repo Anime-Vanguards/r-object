@@ -64,6 +64,28 @@ fn a_plate_flush_in_a_floor_shows_in_the_pixels_recorded() {
 	assert!(wrong <= 16, "{wrong} of 1,620 pixels show another share of the plate than recorded");
 }
 
+/// Eight rows of the scene board's camera/far-y-1000000 as a client draws them (studio-automation, sim-53d9d2c, two takes alike): (row of a 644 x 404
+/// view, the first and the last pixel in which the plate shows).
+const HIGH_PLATE: [(usize, usize, usize); 8] = [(276, 274, 330), (284, 263, 323), (292, 251, 311), (300, 240, 299), (308, 228, 286), (316, 217, 274), (324, 205, 261), (332, 210, 249)];
+
+/// A plate 0.05 studs thick on a floor a million studs up: both tops round to one height, and the rounding of the corners' clip positions leaves the
+/// strip of the plate that a client shows (common.wgsl `clip_position`). Summed with two roundings a term, another strip showed, 75 pixels to the left.
+#[test]
+fn a_plate_a_million_studs_up_shows_in_the_strip_recorded() {
+	const WIDTH: usize = 644;
+	let mut model = ModelBuilder::new("High");
+	plate(&mut model, "Floor", Vec3::new(0.0, 999_999.5, 0.0), Vec3::new(64.0, 1.0, 64.0), [0; 3]);
+	plate(&mut model, "Plate", Vec3::new(0.0, 1_000_000.025, 3.0), Vec3::new(3.0, 0.05, 3.0), [255; 3]);
+	let light = drawn("high-plate", model, CameraSpec::LookAt { eye: [6.0, 1_000_004.0, 8.0], target: [0.0, 1_000_001.2, 0.0], fov: 55.246_2 }, (WIDTH as u32, 404));
+	// (the two pixels at either end of the strip hold a part of it)
+	let wrong = |(row, first, last): (usize, usize, usize)| {
+		let shows = |x: usize| light[row * WIDTH + x] > 60.0;
+		(first + 2..=last - 2).filter(|x| !shows(*x)).count() + (120..first - 1).chain(last + 2..345).filter(|x| shows(*x)).count()
+	};
+	let wrong = HIGH_PLATE.map(wrong);
+	assert!(wrong.iter().sum::<usize>() <= 8, "{wrong:?} pixels of the rows show the other face than recorded");
+}
+
 /// The far plane is a client's camera's alone, and depth turns back into distance with it: a buffer's depth is 1 at the near plane and 0 at the
 /// far one, and [`Camera::nearness`] is near over distance for either kind of camera.
 #[test]

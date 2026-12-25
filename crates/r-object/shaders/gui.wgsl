@@ -134,7 +134,7 @@ fn gui_read(uv: vec2<f32>, count: u32) -> GuiRead {
 @vertex
 fn vs_gui(input: GuiInput) -> GuiOutput {
 	var output: GuiOutput;
-	let clip = frame.view_proj * vec4<f32>(input.position, 1.0);
+	let clip = clip_position(frame.view_proj, input.position);
 	output.clip = vec4<f32>(clip.xy, clip.z * (1.0 + GUI_DEPTH_BIAS), clip.w);
 	output.uv = input.uv;
 	output.normal = input.normal;

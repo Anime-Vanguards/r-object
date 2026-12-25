@@ -33,7 +33,7 @@ struct BeamOutput {
 @vertex
 fn vs_beam(input: BeamInput) -> BeamOutput {
 	var output: BeamOutput;
-	output.clip = frame.view_proj * vec4<f32>(input.position, 1.0);
+	output.clip = clip_position(frame.view_proj, input.position);
 	output.uvq = input.uvq;
 	output.color = input.color;
 	output.params = input.params;

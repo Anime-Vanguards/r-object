@@ -260,7 +260,7 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 		world = vec4<f32>(line_position(frame, instance, input.position), 1.0);
 	}
 	var output: VertexOutput;
-	output.clip = frame.view_proj * world;
+	output.clip = clip_position(frame.view_proj, world.xyz);
 	output.world_position = world.xyz;
 	output.covered_position = world.xyz;
 	output.world_normal = normalize((instance.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz);

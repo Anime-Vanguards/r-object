@@ -466,6 +466,14 @@ const EXPOSED_CAP: f32 = 7.75;
 // (scene_scale_tests.rs)
 const WHITE_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 
+// The clip position of a place in the world, summed as a client sums it: x, then y, then z, then the translation, each product and its sum
+// rounded once. The rounding shows where two faces lie in one plane: a million studs up, where heights go in steps of 0.0625, it decides which
+// strip of a thin plate shows through the floor under it (far_plane_tests.rs `a_plate_a_million_studs_up_shows_in_the_strip_recorded`; of 480
+// orders and roundings only this order, fused, gives the recorded strip). Every pass that asks which face is in front goes through here.
+fn clip_position(view_proj: mat4x4<f32>, at: vec3<f32>) -> vec4<f32> {
+	return fma(view_proj[2], vec4<f32>(at.z), fma(view_proj[1], vec4<f32>(at.y), view_proj[0] * at.x)) + view_proj[3];
+}
+
 // The line's cross section is in pixels. Use the same tube for colour, ids and layer counts.
 fn line_position(frame: Frame, instance: Instance, position: vec3<f32>) -> vec3<f32> {
 	let axis = (instance.model * vec4<f32>(0.0, 0.0, position.z, 1.0)).xyz;
@@ -489,9 +497,9 @@ fn near_over_distance(stored: f32, far_share: f32) -> f32 {
 // Ids and layers sample geometry at the pixel centre. Only the colour pass fades the line's edge.
 fn id_layer_clip(frame: Frame, instance: Instance, position: vec3<f32>) -> vec4<f32> {
 	if (instance.flags.x == SHADING_UNLIT && instance.texture.y < 0.0) {
-		return frame.view_proj * vec4<f32>(line_position(frame, instance, position), 1.0);
+		return clip_position(frame.view_proj, line_position(frame, instance, position));
 	}
-	return frame.view_proj * instance.model * vec4<f32>(position, 1.0);
+	return clip_position(frame.view_proj, (instance.model * vec4<f32>(position, 1.0)).xyz);
 }
 
 // Where a pixel's first of 4 samples lies from its middle, in pixels left and up (Direct3D's standard pattern): what is drawn over the
