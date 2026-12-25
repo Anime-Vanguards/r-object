@@ -464,7 +464,7 @@ impl Assets {
 			return unknown();
 		};
 		let url = format!("{}/v1/assets/batch", self.inner.client.endpoints().assetdelivery);
-		let sent = std::time::Instant::now();
+		let sent = self.inner.client.endpoints().limit.now();
 		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, http::MAX_ATTEMPTS, self.when_limited) else {
 			return unknown();
 		};

@@ -444,13 +444,13 @@ impl Client {
 
 	/// Whether a limit holds back a request to Roblox's services: a lookup.
 	pub(crate) fn lookups_limited(&self, ahead: bool) -> bool {
-		let now = Instant::now();
-		self.endpoints.limit.paused(now, ahead) || self.key_limit.paused(now, ahead)
+		[&*self.endpoints.limit, &self.key_limit].iter().any(|limit| limit.paused(limit.now(), ahead))
 	}
 
 	/// Whether a limit holds back a download from the CDN.
 	pub(crate) fn downloads_limited(&self, ahead: bool) -> bool {
-		self.endpoints.cdn_limit.paused(Instant::now(), ahead)
+		let limit = &self.endpoints.cdn_limit;
+		limit.paused(limit.now(), ahead)
 	}
 
 	/// The limit a request without the API key to `url` keeps to: Roblox's services', or the CDN's for any
@@ -466,7 +466,8 @@ impl Client {
 
 	/// How long the download ahead's next lookup waits first ([`RateLimit::lookup_ahead`]); `None`: it goes now.
 	pub(crate) fn lookup_ahead(&self) -> Option<Duration> {
-		self.endpoints.limit.lookup_ahead(Instant::now())
+		let limit = &self.endpoints.limit;
+		limit.lookup_ahead(limit.now())
 	}
 
 	/// Whether a request that met a rate limit is still to be answered.
@@ -474,9 +475,10 @@ impl Client {
 		self.endpoints.limit.awaited() || self.endpoints.cdn_limit.awaited() || self.key_limit.awaited()
 	}
 
-	/// Takes in a rate limit that the body of a reply told of.
+	/// Takes in a rate limit that the body of a reply told of, to a request sent at `sent` ([`RateLimit::now`]).
 	pub(crate) fn note_limit(&self, sent: Instant) {
-		self.endpoints.limit.observe_status(sent, Instant::now(), 429, None, random());
+		let limit = &self.endpoints.limit;
+		limit.observe_status(sent, limit.now(), 429, None, random());
 	}
 
 	pub(crate) fn endpoints(&self) -> &Endpoints {
@@ -669,7 +671,7 @@ impl Client {
 		let mut waiting = None;
 		let mut attempt = 0u32;
 		loop {
-			while let Some(wait) = limit.admit(Instant::now(), when == WhenLimited::Ahead) {
+			while let Some(wait) = limit.admit(limit.now(), when == WhenLimited::Ahead) {
 				if when != WhenLimited::Wait || started.elapsed() + wait > LONGEST_WAIT {
 					return Ok(Reply::unsent(wait));
 				}
@@ -678,12 +680,12 @@ impl Client {
 				std::thread::sleep(wait + Duration::from_millis(250).mul_f64(random()));
 			}
 			attempt += 1;
-			let sent = Instant::now();
+			let sent = limit.now();
 			let result = request();
 			if let Ok(reply) = &result {
 				// what is left of a window is the key's: the others ask several services
 				let limits = ratelimit::Headers { remaining: reply.limits.remaining.filter(|_| with_key), ..reply.limits };
-				limit.observe(sent, Instant::now(), reply.status, &limits, reply.retry_after, random());
+				limit.observe(sent, limit.now(), reply.status, &limits, reply.retry_after, random());
 			}
 			let limited = matches!(&result, Ok(reply) if reply.limited());
 			let again = match &result {

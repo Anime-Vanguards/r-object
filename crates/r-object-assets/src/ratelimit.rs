@@ -114,11 +114,21 @@ pub struct RateLimit {
 	probe_after: Duration,
 	/// [`AHEAD_APART`] (shorter in tests)
 	ahead_apart: Duration,
+	/// The time a test's clock shows ([`RateLimit::stopped`]); `None`: the computer's
+	#[cfg(test)]
+	clock: Mutex<Option<Instant>>,
 }
 
 impl Default for RateLimit {
 	fn default() -> Self {
-		Self { state: Mutex::default(), waiting: AtomicUsize::new(0), probe_after: PROBE_AFTER, ahead_apart: AHEAD_APART }
+		Self {
+			state: Mutex::default(),
+			waiting: AtomicUsize::new(0),
+			probe_after: PROBE_AFTER,
+			ahead_apart: AHEAD_APART,
+			#[cfg(test)]
+			clock: Mutex::default(),
+		}
 	}
 }
 
@@ -144,6 +154,44 @@ impl RateLimit {
 	#[cfg(test)]
 	pub(crate) fn ahead_apart(apart: Duration) -> Self {
 		Self { ahead_apart: apart, ..Self::default() }
+	}
+
+	/// This one on a clock that stands still until a test moves it ([`RateLimit::pass`]): a pause lasts as long as
+	/// the test needs, however busy the machine is.
+	#[cfg(test)]
+	pub(crate) fn stopped(self) -> Self {
+		*self.clock.lock() = Some(Instant::now());
+		self
+	}
+
+	/// Has `time` pass on a [`RateLimit::stopped`] clock.
+	#[cfg(test)]
+	pub(crate) fn pass(&self, time: Duration) {
+		let mut clock = self.clock.lock();
+		*clock = clock.map(|now| now + time);
+	}
+
+	/// The time its requests and replies are taken in at: the computer's.
+	pub(crate) fn now(&self) -> Instant {
+		#[cfg(test)]
+		if let Some(clock) = self.clock.lock().as_mut() {
+			// (a nanosecond for each look, so that what comes later is later)
+			*clock += Duration::from_nanos(1);
+			return *clock;
+		}
+		Instant::now()
+	}
+
+	/// Whether a request has met the limit yet, its pause over or not.
+	#[cfg(test)]
+	pub(crate) fn met(&self) -> bool {
+		self.state.lock().refused_at.is_some()
+	}
+
+	/// The requests [`RateLimit::waiting`] counts.
+	#[cfg(test)]
+	pub(crate) fn waiters(&self) -> usize {
+		self.waiting.load(Ordering::Acquire)
 	}
 
 	/// One whose every pause is waited out to its end: the API key's, whose limit is its own quota.

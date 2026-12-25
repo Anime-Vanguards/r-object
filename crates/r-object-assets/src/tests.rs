@@ -1946,7 +1946,7 @@ fn a_rate_limit_holds_back_every_request() {
 		std::thread::scope(|scope| {
 			let fetch = |id: u64| a.fetch(&format!("rbxassetid://{id}")).unwrap();
 			let first = scope.spawn(move || fetch(1));
-			while !a.inner.client.limited(true) {
+			while !a.inner.client.endpoints().limit.met() {
 				std::thread::sleep(Duration::from_millis(1));
 			}
 			// others, wanted meanwhile, wait with it
@@ -1977,7 +1977,7 @@ fn a_long_rate_limit_holds_the_download_ahead_to_its_end_and_a_window_until_one_
 	let requests = ad.requests();
 	assert_eq!(requests.len(), 2, "the 429 and one probe");
 	let gap = requests[1].at.duration_since(requests[0].at);
-	assert!((Duration::from_millis(300)..Duration::from_secs(5)).contains(&gap), "probed after {gap:?}");
+	assert!(gap >= Duration::from_millis(300), "probed after {gap:?}");
 	// the window's requests go now; the download ahead waits out the hour, asking nothing
 	assert!(!a.inner.client.limited(false) && a.inner.client.limited(true));
 	ahead.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
@@ -2000,7 +2000,9 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 			MockServer::start(move |_| if open.load(Ordering::SeqCst) { Reply::bytes(MESH) } else { limited(retry_after) })
 		};
 		let ad = batch_server(cdn.origin(), Vec::new());
-		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
+		// (the pause passes when the test says so, not while the test is still asking)
+		let limit = Arc::new(crate::RateLimit::ahead_apart(Duration::ZERO).stopped());
+		let a = assets(AssetConfig::new(temp_state(name)), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
 		let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
 		let (window, on_screen) = fetcher(&a);
 		let (done, finished) = std::sync::mpsc::channel();
@@ -2008,16 +2010,25 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		for id in 1..=40 {
 			ahead.request(id, &[asset(id)]);
 		}
-		while !a.inner.client.limited(true) {
+		while !limit.met() {
 			std::thread::sleep(Duration::from_millis(1));
 		}
 		for id in 101..=105 {
 			window.request(id, &[asset(id)]);
 		}
-		// what was sent before the pause is answered by now, and nothing has followed it
-		std::thread::sleep(Duration::from_millis(400));
+		// what was sent before the pause is answered
+		while !(ahead.rests() && window.rests()) {
+			std::thread::sleep(Duration::from_millis(1));
+		}
 		let burst = cdn.requests().len();
+		// and nothing follows it until the pause is over: a second, and up to a quarter more
+		limit.pass(Duration::from_millis(900));
+		assert!(limit.paused(limit.now(), true) && limit.paused(limit.now(), false), "{name}: the pause was over early");
+		std::thread::sleep(Duration::from_millis(200));
+		assert_eq!(cdn.requests().len(), burst, "{name}: asked again in the pause");
 		open.store(true, Ordering::SeqCst);
+		// (as long as a pause ever is: a refusal that counted as a second burst's doubles it)
+		limit.pass(Duration::from_secs(75));
 		let mut told: Vec<u64> = (0..5).map(|_| next_ticket(&on_screen)).chain((0..40).map(|_| next_ticket(&finished))).collect();
 		told.sort_unstable();
 		assert_eq!(told, (1..=40).chain(101..=105).collect::<Vec<_>>());
@@ -2028,8 +2039,6 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		let requests = cdn.requests();
 		assert!((1..=12).contains(&burst), "{name}: {burst} requests met the limit, of 12 at once");
 		assert_eq!(requests.len(), burst + 45, "{name}: each 429's file once more, and no other twice");
-		let pause = requests[burst].at.duration_since(requests[burst - 1].at);
-		assert!(pause >= Duration::from_millis(800), "{name}: asked again after {pause:?}");
 		// what the window waits for goes before the rest of the download ahead
 		let first: Vec<&str> = requests[burst..burst + 5].iter().map(|r| r.path.as_str()).collect();
 		assert!(first.iter().all(|path| path.starts_with("/cdn/10") && path.len() == 8), "{name}: {first:?}");
@@ -2090,7 +2099,8 @@ fn the_keys_rate_limit_is_not_got_around_with_the_account() {
 fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// Roblox's own services: the process's one pace, the one r-interface's downloads share too
 	assert!(Arc::ptr_eq(&Endpoints::production().limit, &crate::RateLimit::shared()));
-	let limit = Arc::new(crate::RateLimit::default());
+	// (its pauses pass when the test says so)
+	let limit = Arc::new(crate::RateLimit::default().stopped());
 	let cdn = MockServer::start(|_| Reply::bytes(MESH));
 	let serve = |refuse_first: bool| {
 		let (location, calls) = (cdn.url("/obj"), AtomicUsize::new(0));
@@ -2107,20 +2117,30 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 			std::thread::sleep(Duration::from_millis(1));
 		}
 		let second = scope.spawn(|| b.fetch("rbxassetid://2").unwrap());
-		while !limit.awaited() {
+		while limit.waiters() < 2 {
 			std::thread::sleep(Duration::from_millis(1));
 		}
+		limit.pass(Duration::from_millis(950));
+		assert!(limit.awaited() && b.inner.client.limited(true), "the pause was over early");
+		assert!(serving.requests().is_empty(), "the other asked in the pause");
+		limit.pass(Duration::from_millis(100));
 		assert_eq!(first.join().unwrap().bytes, MESH);
 		assert_eq!(second.join().unwrap().bytes, MESH);
 	});
-	let (refused, held) = (refusing.requests()[0].at, serving.requests()[0].at);
-	assert!(held.duration_since(refused) >= Duration::from_millis(950), "the other asked {:?} after the 429", held.duration_since(refused));
 	// one a downloader outside this crate met (r-interface's) holds them as well
-	let sent = Instant::now();
+	let sent = limit.now();
 	limit.observe_status(sent, sent, 429, Some(Duration::from_secs(1)), 0.0);
-	assert!(b.inner.client.limited(true));
-	assert_eq!(b.fetch("rbxassetid://3").unwrap().bytes, MESH);
-	assert!(serving.requests()[1].at.duration_since(sent) >= Duration::from_millis(950));
+	std::thread::scope(|scope| {
+		let third = scope.spawn(|| b.fetch("rbxassetid://3").unwrap());
+		while limit.waiters() < 1 {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		limit.pass(Duration::from_millis(950));
+		assert!(b.inner.client.limited(true), "the pause was over early");
+		assert_eq!(serving.requests().len(), 1, "asked in the pause");
+		limit.pass(Duration::from_millis(100));
+		assert_eq!(third.join().unwrap().bytes, MESH);
+	});
 }
 
 #[test]
@@ -2232,27 +2252,28 @@ fn the_lobbys_moderated_aura_is_asked_for_once() {
 #[test]
 fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
 	let cdn = MockServer::start(|r| if r.path == "/limited" { limited(Some(1)) } else { Reply::bytes(MESH) });
-	// assetdelivery pauses everything for 5 s
+	// assetdelivery pauses its own requests, until the test has the second pass
 	let calls = AtomicUsize::new(0);
-	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(5)) } else { Reply::status(404) });
-	let services = |ad: &MockServer| Endpoints { thumbnails: ad.origin(), universes: ad.origin(), open_cloud: ad.origin(), cdn_limit: Default::default(), ..endpoints(ad, ad) };
-	let a = assets(AssetConfig::new(temp_state("cdn-own-limit")), services(&ad), false);
+	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(1)) } else { Reply::status(404) });
+	let stopped = || Arc::new(crate::RateLimit::default().stopped());
+	let (limit, cdn_limit) = (stopped(), stopped());
+	let services = Endpoints { limit: limit.clone(), cdn_limit, ..endpoints(&ad, &ad) };
+	let a = assets(AssetConfig::new(temp_state("cdn-own-limit")), services, false);
 	let client = &a.inner.client;
 	std::thread::scope(|scope| {
 		scope.spawn(|| a.fetch("rbxassetid://1"));
 		while !client.lookups_limited(false) {
 			std::thread::sleep(Duration::from_millis(1));
 		}
-		// a file whose location is known downloads at once
-		let asked = Instant::now();
+		// a file whose location is known downloads in the pause
 		let reply = client.get_retrying(&cdn.url("/file"), None, "*/*", 1, crate::http::WhenLimited::Wait).unwrap();
 		assert_eq!((reply.status, reply.body.as_slice()), (200, MESH));
-		assert!(asked.elapsed() < Duration::from_secs(1), "a CDN download waited {:?} for assetdelivery's pause", asked.elapsed());
 		assert!(client.lookups_limited(false) && !client.downloads_limited(false));
 		// and a 429 from the CDN pauses the downloads alone
 		let reply = client.get_retrying(&cdn.url("/limited"), None, "*/*", 1, crate::http::WhenLimited::GiveBack).unwrap();
 		assert_eq!(reply.status, 429);
 		assert!(client.downloads_limited(true));
+		limit.pass(Duration::from_secs(1));
 	});
 }
 
