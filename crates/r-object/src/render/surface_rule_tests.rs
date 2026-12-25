@@ -134,6 +134,23 @@ fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 	assert!((at(&bare, edge - 4, 90) - at(&bare, 160, 90)).abs() <= 1, "the block's own face takes none: {} against {}", at(&bare, edge - 4, 90), at(&bare, 160, 90));
 }
 
+/// The red levels (644 x 404) of a floor and a wall, its front `wall` studs off, from `up` studs over the floor, turned `yaw` to the left
+/// and `pitch` down (degrees), under a white Ambient alone: the open floor reads 160.
+fn turned_wall(rules: &Rules, wall: f32, up: f32, yaw: f32, pitch: f32) -> Vec<u8> {
+	let mut model = ModelBuilder::new("Turned");
+	let mut part = |name: &str, at: Vec3, size: Vec3| {
+		model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [153; 3], cast_shadow: false, ..Default::default() });
+	};
+	part("Floor", Vec3::new(0.0, -1.0, 0.0), Vec3::new(400.0, 2.0, 400.0));
+	part("Wall", Vec3::new(0.0, 60.0, -wall - 1.0), Vec3::new(400.0, 200.0, 2.0));
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = crate::scene::Environment { ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, brightness: 0.0, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+	let ((sin, cos), (down, level)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
+	let eye = Vec3::new(0.0, up, 0.0);
+	let target = eye + 20.0 * Vec3::new(-sin * level, -down, -cos * level);
+	rules.red(&scene, (644, 404), CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 })
+}
+
 /// A wall that runs away towards the picture's left or top edge darkens along it: the occlusion's samples past those edges stay where
 /// they are, at the outermost pixel's depth, and so lie before the wall. Roblox's levels, 160 on the open wall (the simulator's
 /// recordings crease1 of 2026-12-24, wall6-yaw30 and high-yaw40, white Ambient alone): medians over 64 rows and 40 columns. They
@@ -141,36 +158,67 @@ fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 #[test]
 fn a_wall_running_away_darkens_along_the_left_and_top_edge_of_the_picture() {
 	let rules = Rules::new("picture-edge");
-	let (width, height) = (644usize, 404usize);
-	// a floor and a wall, its front `wall` studs off, from `up` studs over the floor, turned `yaw` to the left and `pitch` down (degrees)
-	let picture = |wall: f32, up: f32, yaw: f32, pitch: f32| {
-		let mut model = ModelBuilder::new("Turned");
-		let mut part = |name: &str, at: Vec3, size: Vec3| {
-			model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [153; 3], cast_shadow: false, ..Default::default() });
-		};
-		part("Floor", Vec3::new(0.0, -1.0, 0.0), Vec3::new(400.0, 2.0, 400.0));
-		part("Wall", Vec3::new(0.0, 60.0, -wall - 1.0), Vec3::new(400.0, 200.0, 2.0));
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.environment = crate::scene::Environment { ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, brightness: 0.0, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
-		let ((sin, cos), (down, level)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
-		let eye = Vec3::new(0.0, up, 0.0);
-		let target = eye + 20.0 * Vec3::new(-sin * level, -down, -cos * level);
-		rules.red(&scene, (width as u32, height as u32), CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 })
-	};
+	let width = 644usize;
 	let median = |mut levels: Vec<u8>| {
 		levels.sort_unstable();
 		levels[levels.len() / 2] as i32
 	};
-	let left = picture(6.0, 3.0, 30.0, 20.0);
+	let left = turned_wall(&rules, 6.0, 3.0, 30.0, 20.0);
 	for (x, roblox) in [(0, 151), (4, 154), (8, 157), (12, 159), (40, 160)] {
 		let ours = median((60..124).map(|y| left[y * width + x]).collect());
 		assert!((ours - roblox).abs() <= 2, "{x} pixels from the left edge: {ours}, Roblox {roblox}");
 	}
-	let top = picture(12.0, 10.0, 40.0, 40.0);
+	let top = turned_wall(&rules, 12.0, 10.0, 40.0, 40.0);
 	for (y, roblox) in [(0, 142), (4, 144), (6, 147), (8, 149), (12, 153)] {
 		let ours = median((24..64).map(|x| top[y * width + x]).collect());
 		assert!((ours - roblox).abs() <= 2, "{y} pixels from the top edge: {ours}, Roblox {roblox}");
 	}
+}
+
+/// Where two surfaces meet along a line that is turned in the picture, the pixels beside it take the direction of their own surface: the
+/// steps go along the two diagonals, each to its nearer neighbour in depth (ao.wgsl `direction`). Roblox's levels, 160 on the open floor
+/// (the simulator's recording crease1 of 2026-12-24, view high-yaw40, white Ambient alone), across the wall's foot. With a corner of
+/// neighbours beside and above the pixels before the foot were up to 6 too dark.
+#[test]
+fn a_turned_walls_foot_is_shaded_as_recorded() {
+	let rules = Rules::new("turned-foot");
+	let picture = turned_wall(&rules, 12.0, 10.0, 40.0, 40.0);
+	// (row, column, one row and column further)
+	let strips: [(usize, usize, usize, [i32; 16]); 4] = [
+		(29, 88, 1, [141, 140, 139, 139, 137, 137, 136, 136, 134, 134, 133, 131, 130, 129, 127, 130]),
+		(39, 113, 1, [139, 137, 136, 136, 134, 134, 132, 132, 130, 130, 129, 127, 127, 124, 128, 127]),
+		(43, 140, 644, [130, 130, 129, 129, 130, 136, 133, 138, 137, 142, 140, 145, 143, 147, 147, 151]),
+		(64, 185, 644, [128, 124, 125, 125, 130, 130, 136, 133, 138, 138, 142, 142, 146, 146, 148, 148]),
+	];
+	for (row, column, step, roblox) in strips {
+		let ours: Vec<i32> = (0..roblox.len()).map(|i| picture[row * 644 + column + i * step] as i32).collect();
+		assert!(ours.iter().zip(&roblox).all(|(ours, roblox)| (ours - roblox).abs() <= 3), "from row {row}, column {column}: {ours:?}, Roblox {roblox:?}");
+	}
+}
+
+/// No dark spots along the foot of a face that runs steeply through the picture: both steps of a surface's direction stay on the
+/// pixel's own surface. Roblox's levels, 160 on the open floor (the simulator's recording crease1 of 2026-12-24, view box, white Ambient
+/// alone): of the 702 pixels within 6 rows of the block's left foot the darkest fiftieth reads 127 at most, the median 133. The darkest
+/// fiftieth read 122 with the shorter step of each way by itself.
+#[test]
+fn the_foot_of_a_slanted_face_has_no_dark_spots() {
+	let rules = Rules::new("slanted-foot");
+	let mut model = ModelBuilder::new("Turned");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -1.0, 0.0)), size: Vec3::new(400.0, 2.0, 400.0), color: [153; 3], cast_shadow: false, ..Default::default() });
+	let block = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(30f32.to_radians()), Vec3::new(0.0, 2.0, -14.0));
+	model.part(&PartSpec { name: "Block".into(), cframe: block, size: Vec3::splat(4.0), color: [153; 3], cast_shadow: false, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = crate::scene::Environment { ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, brightness: 0.0, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+	let (down, level) = 18f32.to_radians().sin_cos();
+	let eye = Vec3::new(0.0, 6.0, 0.0);
+	let target = eye + 20.0 * Vec3::new(0.0, -down, -level);
+	let picture = rules.red(&scene, (644, 404), CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 });
+	// the foot runs from row 241 in column 226 to row 289 in column 279
+	let mut levels: Vec<i32> = (226..280usize).flat_map(|x| (0..13).map(move |row| (x, 235 + (x - 226) * 48 / 53 + row))).map(|(x, y)| picture[y * 644 + x] as i32).collect();
+	levels.sort_unstable();
+	let (dark, median) = (levels[levels.len() / 50], levels[levels.len() / 2]);
+	assert!((126..=128).contains(&dark), "the darkest fiftieth along the foot: {dark}, Roblox 127");
+	assert!((median - 133).abs() <= 2, "the median along the foot: {median}, Roblox 133");
 }
 
 /// Against black, both centre lines of the white head have 78 pixels above 20 in red. Two fresh client sessions

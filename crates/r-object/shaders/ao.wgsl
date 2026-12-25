@@ -78,24 +78,27 @@ struct AoHalf {
 	@location(1) normal: vec4<f32>,
 }
 
-// the shorter of the steps along `step` between the point `p` that `pixel` shows and the points its two neighbours show
-fn along(pixel: vec2<i32>, step: vec2<i32>, size: vec2<i32>, p: vec3<f32>) -> vec3<f32> {
-	var shortest = vec3<f32>(1e9);
-	for (var way = -1; way <= 1; way += 2) {
-		let q = pixel + step * way;
-		if (any(q < vec2<i32>(0)) || any(q >= size)) {
-			continue;
-		}
-		let depth = textureLoad(depths, q, 0).x;
-		if (depth <= 0.0) {
-			continue;
-		}
-		let between = (point(vec2<f32>(q) + 0.5, vec2<f32>(size), view_depth(depth)) - p) * f32(way);
-		if (dot(between, between) < dot(shortest, shortest)) {
-			shortest = between;
+// The direction of the surface that `pixel` shows, at the point p: of the two neighbours on each diagonal the step to the one nearer to
+// it in depth, and the cross product of the two steps. (None where a diagonal has no surface: a pixel alone before the sky.)
+fn direction(pixel: vec2<i32>, size: vec2<i32>, p: vec3<f32>) -> vec3<f32> {
+	let own = textureLoad(depths, pixel, 0).x;
+	var steps = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+	for (var diagonal = 0; diagonal < 2; diagonal++) {
+		let way = vec2<i32>(1, 1 - diagonal * 2);
+		var least = 1e9;
+		for (var side = 1; side >= -1; side -= 2) {
+			let at = pixel + way * side;
+			if (any(at < vec2<i32>(0)) || any(at >= size)) {
+				continue;
+			}
+			let there = textureLoad(depths, at, 0).x;
+			if (there > 0.0 && abs(there - own) < least) {
+				least = abs(there - own);
+				steps[diagonal] = (point(vec2<f32>(at) + 0.5, vec2<f32>(size), view_depth(there)) - p) * f32(side);
+			}
 		}
 	}
-	return shortest;
+	return cross(steps[0], steps[1]);
 }
 
 @fragment
@@ -122,7 +125,7 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 	if (farthest > 0.0) {
 		let depth = view_depth(farthest);
 		let p = point(vec2<f32>(chosen) + 0.5, vec2<f32>(size), depth);
-		let n = cross(along(chosen, vec2<i32>(1, 0), size, p), along(chosen, vec2<i32>(0, -1), size, p));
+		let n = direction(chosen, size, p);
 		output.depth.x = held(1.0 / depth);
 		output.normal = vec4<f32>(n / max(length(n), 1e-20), 1.0);
 	}
