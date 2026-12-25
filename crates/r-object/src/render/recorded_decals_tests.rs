@@ -126,7 +126,6 @@ fn decals_textures_decal_transparency_0_5() {
 /// Recording: automation/3d-surface/audit-decals-textures/2026-12-24-070902-2cd7a8 and 2026-12-24-073704-00ca82
 /// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 6 differ: [1272, 785]: [30.1, 39.0, 45.0], Studio [32.5, 41.0, 47.25]"]
 fn decals_textures_decal_zindex_over_a_second_decal() {
 	DECALS_TEXTURES.shows(&[
 		([1078, 676], [231.875, 238.0, 242.0]),

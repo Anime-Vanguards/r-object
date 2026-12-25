@@ -95,7 +95,6 @@ fn part_edges_basepart_castshadow_true() {
 /// automation/3d-surface/audit-part-edges/2026-12-24-070749-a7f16c and 2026-12-24-073848-c09099 (studio-automation), the
 /// first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1778, 758]: [19.8, 28.9, 241.8], Studio [21.75, 31.0, 241.5]"]
 fn part_edges_basepart_transparency_1_casts_no_shadow() {
 	PART_EDGES.shows(&[
 		([1778, 758], [21.75, 31.0, 241.5]),
@@ -110,7 +109,6 @@ fn part_edges_basepart_transparency_1_casts_no_shadow() {
 /// automation/3d-surface/audit-part-edges/2026-12-24-070749-a7f16c and 2026-12-24-073848-c09099 (studio-automation), the
 /// first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 6 differ: [2289, 940]: [231.8, 164.6, 31.7], Studio [231.0625, 164.5, 33.8125]"]
 fn part_edges_basepart_color_outside_0_1_color3_new_2_0_5_minus_1() {
 	PART_EDGES.shows(&[
 		([2235, 839], [231.0, 164.5, 34.25]),
@@ -403,7 +401,6 @@ fn surface_types_surfacetype_inlet_on_the_top_face() {
 /// front, left; front, right. Recording: automation/3d-surface/audit-surface-types/2026-12-24-070826-fbda9b and
 /// 2026-12-24-073743-62f364 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 6 differ: [108, 817]: [158.8, 171.1, 184.1], Studio [156.5, 169.5625, 182.875]"]
 fn surface_types_surfacetype_universal_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
 		([254, 884], [198.25, 208.5, 218.5]),
