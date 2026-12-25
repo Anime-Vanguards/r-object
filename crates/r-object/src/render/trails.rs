@@ -96,7 +96,7 @@ impl super::Renderer {
 			}
 		}
 		let buffer = (!vertices.is_empty()).then(|| lease.buffer("trails", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)));
-		ViewTrails { buffer, draws, lit: super::beams::lit_bounds(&vertices) }
+		ViewTrails { buffer, draws, lit: super::beams::lit_bounds(&vertices, Vec3::ZERO) }
 	}
 
 	/// Draws one trail of `view` into the main pass (the frame bind group is set).
@@ -117,6 +117,15 @@ fn resampled(at: impl Fn(f32) -> f32, f: f32) -> f32 {
 	let index = (position.floor() as usize).min(SEQUENCE_SAMPLES - 2);
 	let (a, b) = (at(index as f32 / (SEQUENCE_SAMPLES - 1) as f32), at((index + 1) as f32 / (SEQUENCE_SAMPLES - 1) as f32));
 	a + (b - a) * (position - index as f32)
+}
+
+/// The box holding a trail from any side: each of its points' middles, half the distance between its ends all round. `None` when nothing
+/// of it is drawn.
+pub(super) fn extent(trail: &Trail) -> Option<(Vec3, Vec3)> {
+	if trail.points.len() < 2 || !trail.lifetime.is_finite() {
+		return None;
+	}
+	trail.points.iter().map(|point| ((point.position0 + point.position1) * 0.5, Vec3::splat(point.position0.distance(point.position1) * 0.5))).map(|(middle, half)| (middle - half, middle + half)).reduce(|(low, high), (a, b)| (low.min(a), high.max(b)))
 }
 
 /// Appends a trail's triangles (a list) seen from `eye`; returns the point it sorts by among the

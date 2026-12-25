@@ -487,7 +487,7 @@ fn a_beam_or_trail_without_its_image_is_solid() {
 }
 
 /// Particles, beams and trails lit by the world take the sky's light from all sides alike, whichever way they face, as a world GUI does
-/// (common.wgsl `even_light`): under a sky white in one image of six they read the same whichever of the six it is.
+/// (shadow.wgsl `even_light`): under a sky white in one image of six they read the same whichever of the six it is.
 #[test]
 fn particles_beams_and_trails_take_the_skys_light_from_every_side_alike() {
 	let studio = Studio::new("even-sky");

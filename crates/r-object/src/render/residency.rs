@@ -293,7 +293,8 @@ impl Renderer {
 			rasters.push(Raster { width: render.0, height: render.1, samples: 1, draws: by_texels });
 		}
 		rasters.push(Raster { width: render.0, height: render.1, samples, draws });
-		let shadows = self.shadow_texels(scene, prepared, &camera, width as f32 / height as f32, &super::view_quality(request, &scene.environment), planned.map(|(_, bounds)| bounds));
+		let ribbons: Vec<super::culling::Bounds> = super::lit_ribbons(scene).map(|bounds| super::culling::Bounds::new(bounds, glam::Affine3A::IDENTITY)).collect();
+		let shadows = self.shadow_texels(scene, prepared, &camera, width as f32 / height as f32, &super::view_quality(request, &scene.environment), planned.map(|(_, bounds)| bounds).chain(ribbons.iter().copied()));
 		ViewPlan { camera, render, rasters, shadows }
 	}
 
