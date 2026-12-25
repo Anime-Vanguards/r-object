@@ -908,7 +908,6 @@ fn materials_soft_pre_2022_material_pavement_lightingstyle_soft_pre_2022_materia
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 2.5 too low"]
 fn materials_soft_pre_2022_material_brick_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Brick, LightingStyle Soft (pre-2022 materials)");
 }
@@ -1229,7 +1228,6 @@ fn materials_realistic_pre_2022_large_1_material_asphalt_lightingstyle_realistic
 /// studs a side, where its own scene's 4 stud block could not decide it. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022-large-1/2026-12-18-061935-38a77a. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's steps across is 4.7 too low"]
 fn materials_realistic_pre_2022_large_1_material_brick_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.Brick, LightingStyle Realistic (pre-2022 materials)");
 }

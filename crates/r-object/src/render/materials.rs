@@ -312,8 +312,10 @@ pub struct BuiltInTextures {
 	pub normal_far: Option<FarTiling>,
 	/// The texture starts at a place of its own on every part ([`texture_start`]), a new one each time Studio makes the part
 	/// (material-offsets); r-object draws it from the part's seed. The Organic materials too (organic-anchor, organic-reset), and every
-	/// pre-2022 pack but Brick, WoodPlanks and the newer materials': those two start in every side's corner.
+	/// pre-2022 pack but the newer materials'.
 	pub random_offset: bool,
+	/// Its start is a whole number of tiles: pre-2022 Brick's and WoodPlanks' ([`WANG_TILES`]).
+	pub whole_starts: bool,
 	/// How many of its tiles the start counts for one: 0.65 for pre-2022 Grass, whose start goes by tiles of 20/3 studs.
 	pub start_tiles: f32,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
@@ -353,6 +355,14 @@ const TEXTURE_STARTS: [f32; 64] = [
 /// the same start in its own tiles.
 const START_WRAPS: f32 = 20.0;
 
+/// The tiles after which the Wang index comes round again, right and down: its 128 cells of a quarter tile. Pre-2022 Brick and WoodPlanks start
+/// at one of these whole tiles, the same for all sides of a part and another one each time it is made: in Studio's recordings of a WoodPlanks slab of 16
+/// x 2 x 16 studs (3d-surface/audit-materials-realistic-pre-2022-large-5) the 64 cells on its top name the start of each of the six takes, (15, -13),
+/// (4, 13), (-11, -5), (3, -14), (-9, -12) and (-13, 5), and those of a Brick slab (-large-1) (8, -14), (-4, 10), (-1, -1), (-4, 15), (-11, -1)
+/// and (-10, -13); in 18 takes of a Brick block of 4 x 2 x 4 (audit-materials-soft-pre-2022 and -realistic-pre-2022) the six cells in view fit whole
+/// tiles every time, on the top and the front alike. Unlike the other packs' starts ([`TEXTURE_STARTS`]) they reach far past the part's own size.
+const WANG_TILES: u64 = 32;
+
 /// Where `textures` start on a part of this `size`, drawn from its `seed`: tiles right and down from each side's top left corner, the same for
 /// all of its sides. Along each axis it is the mean of the part's three sides, in studs, times one of 64 numbers ([`TEXTURE_STARTS`]), which
 /// Studio draws anew for each axis every time a part is made, each as often as any other.
@@ -361,10 +371,13 @@ const START_WRAPS: f32 = 20.0;
 /// 3-stud cubes lie within 0.0012 of a tile of it (14 % would by chance), 98 % of 124 at 0.3 studs, and all of 48 of 64 x 1 x 64 floors, which
 /// it was not made from. The whole tiles show in the far tilings alone ("a quarter of the near tiling's offset (+ whole tiles)": [`GRANITE_FAR`]).
 pub fn texture_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	if textures.whole_starts {
+		return [seed, seed >> 16].map(|drawn| (drawn % WANG_TILES) as f32);
+	}
 	drawn_start(textures, size, seed).map(|start| start.rem_euclid(START_WRAPS))
 }
 
-/// `seed` with the start at the places `start` of [`TEXTURE_STARTS`], right and down ([`crate::job::Job::texture_starts`]).
+/// `seed` with the start at the places `start` of [`TEXTURE_STARTS`], right and down (a job's `texture_starts`).
 pub fn seed_with_start(seed: u64, start: [u8; 2]) -> u64 {
 	(seed & !(63 | (63 << 16))) | u64::from(start[0] % 64) | (u64::from(start[1] % 64) << 16)
 }
@@ -569,6 +582,7 @@ fn current(material: u32) -> BuiltInTextures {
 		far: None,
 		normal_far: None,
 		random_offset,
+		whole_starts: false,
 		start_tiles: 1.0,
 		skip_color: material == 1056,
 		normal_strength: 1.0,
@@ -579,7 +593,7 @@ fn current(material: u32) -> BuiltInTextures {
 
 /// A pre-2022 material, tiling regularly from a start of its own on every part.
 const fn pre(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
+	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, whole_starts: false, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
 }
 
 /// A pre-2022 material tiled in Wang cells.
@@ -587,10 +601,10 @@ const fn pre_wang(material: u32, studs_per_tile: f32) -> BuiltInTextures {
 	BuiltInTextures { wang: true, ..pre(material, studs_per_tile) }
 }
 
-/// A pre-2022 material in Wang cells that lie on whole quarter tiles of every side, from its corner: Brick and WoodPlanks, whose starts are whole
-/// quarter tiles on every part recorded (studio-automation sim-53d9d2c, measure-tex), where every other pack's differ.
-const fn pre_wang_still(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { random_offset: false, ..pre_wang(material, studs_per_tile) }
+/// A pre-2022 material in Wang cells whose bricks or planks lie alike from every side's corner, but in an order of their own on every part: its
+/// start is a whole number of tiles ([`WANG_TILES`]).
+const fn pre_wang_whole(material: u32, studs_per_tile: f32) -> BuiltInTextures {
+	BuiltInTextures { whole_starts: true, ..pre_wang(material, studs_per_tile) }
 }
 
 /// A pre-2022 material whose colour map blends to `1 / scale` times larger tiles by `depth` studs.
@@ -608,12 +622,12 @@ const CONCRETE_PRE2022_FAR_DEPTH: f32 = 75.0;
 /// [`DETAIL_PRE2022`]; SmoothPlastic, Neon and ForceField have no textures.
 const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(512, pre(512, 5.0)),                          // Wood
-	(528, pre_wang_still(528, 8.0)),               // WoodPlanks
+	(528, pre_wang_whole(528, 8.0)),               // WoodPlanks
 	(784, pre_wang(784, 10.0)),                    // Marble
 	(800, pre_far(800, 10.0, 0.25, 72.0)),         // Slate
 	(816, pre_far(816, 20.0 / 3.0, 0.25, CONCRETE_PRE2022_FAR_DEPTH)), // Concrete
 	(832, pre_far(832, 10.0, 0.25, FAR_DEPTH)),    // Granite
-	(848, pre_wang_still(848, 8.0)),               // Brick
+	(848, pre_wang_whole(848, 8.0)),               // Brick
 	(864, pre(864, 10.0)),                         // Pebble
 	(880, pre_wang(880, 400.0 / 27.0)),            // Cobblestone
 	(1040, pre_far(1040, 10.0, 0.5, FAR_DEPTH)),    // CorrodedMetal
@@ -834,6 +848,11 @@ mod tests {
 		for scale in TEXTURES_PRE2022.iter().map(|(_, textures)| *textures).chain(FAR_2022.iter().map(|&(material, _)| built_in_textures(material, true).unwrap())).flat_map(|textures| [textures.far, textures.normal_far]).flatten().map(|far| far.scale) {
 			assert!((START_WRAPS * scale).fract().abs() < 1e-4, "a far tiling of {scale}");
 		}
+		// pre-2022 Brick's bricks and WoodPlanks' planks lie alike on every part, their order doesn't: any of the 32 whole tiles, whatever the size
+		for material in [528, 848] {
+			assert_eq!([start(material, false, [3.0; 3], 63 << 16), start(material, false, [16.0, 2.0, 16.0], 5 | (19 << 16))], [[0.0, 31.0], [5.0, 19.0]]);
+			assert_eq!(built_in_textures(material, true).map(|textures| (textures.whole_starts, textures.random_offset)), Some((false, false)), "2022's start in the corner");
+		}
 	}
 
 	/// An Organic material's noise starts at the texture's start, before that is wrapped, times the noise's frequency.
@@ -858,7 +877,7 @@ mod tests {
 		assert_eq!(materials.len(), TEXTURES_PRE2022.len());
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
-		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, false));
+		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
 		// the newer materials look the same in both generations, and the ones that were terrain's alone
 		for material in [2306, 788, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
