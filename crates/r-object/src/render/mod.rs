@@ -304,6 +304,8 @@ mod recorded_camera_tests;
 #[cfg(test)]
 mod recorded_meshes_tests;
 #[cfg(test)]
+mod recorded_appearance_reflectance_tests;
+#[cfg(test)]
 mod recorded_mesh_sort_tests;
 #[cfg(test)]
 mod recorded_mesh_uv_tests;
@@ -8163,11 +8165,13 @@ impl Renderer {
 			let tint_w = if flags & TEX_ALPHA_OVERLAY != 0 { face.map_or(1.0, |decal| 1.0 - decal.transparency) } else { normal_falloff.0 };
 			// a mesh texture turns Part.Reflectance's mirror off (reflectance-meshes: a SpecialMesh or
 			// MeshPart with a TextureId at Reflectance 0.5 reads 0.98-1.03 of itself at 0, untextured
-			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky)
+			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky), and so does any
+			// SurfaceAppearance, one without maps too (recorded_appearance_reflectance_tests)
 			// most built-in materials show none either (materials::shows_reflectance); one drawn through a MaterialVariant keeps it, not
 			// measured
-			let reflectance = if part.texture.is_some() || (!varied && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
-			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && (varied || part.surface_appearance.is_some()) {
+			let covered = part.texture.is_some() || part.surface_appearance.is_some();
+			let reflectance = if covered || (!varied && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
+			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && varied {
 				flags |= TEX_CUSTOM_METAL_MASK;
 			}
 			let index = instances.len() as u32;
