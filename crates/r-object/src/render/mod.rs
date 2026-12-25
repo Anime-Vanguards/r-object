@@ -6335,13 +6335,7 @@ impl Renderer {
 					if (varied || part.surface_appearance.is_some()) && !matches!(part.decal_material(), materials::PLASTIC | materials::SMOOTH_PLASTIC) {
 						return (materials::DECAL_ROUGHNESS, 0.0);
 					}
-					let mean = |map: &str| match self.load_texture_in(&format!("rbxassetid://{map}"), TextureUse::Scalar, context.stand_ins) {
-						Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
-						Err(error) => {
-							out.streaming |= error.is::<streaming::Pending>();
-							None
-						}
-					};
+					let mean = |map: &str| self.map_mean(&format!("rbxassetid://{map}"), context.stand_ins, &mut out.streaming);
 					materials::decal_shine(part.decal_material(), materials::shows_2022(&part.class, context.use_2022), mean)
 				});
 				let own_maps = decal_key.normal.is_some() || decal_key.metalness.is_some() || decal_key.roughness.is_some();
@@ -6366,7 +6360,7 @@ impl Renderer {
 					material: [emission.x, emission.y, emission.z, 0.0],
 					texture: [0.0, surface.rotation.to_radians(), 0.0, 0.0],
 					tint: [1.0; 4],
-					lobe: [0.0; 4],
+					lobe: [shine, 0.0, 0.0, 0.0],
 					cluster_low: [0.0; 4],
 					cluster_high: [0.0; 4],
 				});
@@ -6619,6 +6613,9 @@ impl Renderer {
 			}
 			let index = instances.len() as u32;
 			let specular = specular_params(&params);
+			// the roughness map by its own key: the relief its smaller levels take in (texels::rough_key) has no part in this
+			let map_mean = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness)).and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming));
+			let vertex_roughness = materials::vertex_roughness(texture_material, params.roughness, map_mean);
 			instances.push(InstanceData {
 				model: model.to_cols_array_2d(),
 				normal_matrix: normal_matrix.to_cols_array_2d(),
@@ -6647,7 +6644,7 @@ impl Renderer {
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
 				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline.unwrap_or(0.0) } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, if unlit { adorned.steady as u8 as f32 } else { normal_falloff.1 }],
 				tint: [tint.x, tint.y, tint.z, tint_w],
-				lobe: [0.0, 0.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
+				lobe: [vertex_roughness, 0.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
 				cluster_high: [0.0; 4],
 			});
@@ -10367,6 +10364,18 @@ impl Renderer {
 			let error = self.load_texture_in(key.as_deref().unwrap_or(uri), usage, stand_ins).err()?;
 			refused_for_good(&self.assets.local_only().fetch(uri).err()?).then(|| format!("{error:#}"))
 		})
+	}
+
+	/// How rough or metallic the map at `uri` is as a whole ([`GpuTexture::mean`]); None for a stand-in, one that can't be loaded, and one that is
+	/// still on its way (then `streaming` is set).
+	fn map_mean(&self, uri: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
+		match self.load_texture_in(uri, TextureUse::Scalar, stand_ins) {
+			Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
+			Err(error) => {
+				*streaming |= error.is::<streaming::Pending>();
+				None
+			}
+		}
 	}
 
 	#[doc(hidden)]

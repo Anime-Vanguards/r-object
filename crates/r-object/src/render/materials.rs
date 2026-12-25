@@ -141,6 +141,14 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
 }
 
+/// How rough a part is to the highlight it has where it is lit by vertex, at graphics quality levels 1 to 4 and far off at others (mesh.wgsl
+/// `vertex_glint`, exp(2 (n·h - 1) / r²) / r²): the average of the roughness map it is drawn with (`map_mean`), SmoothPlastic what a Decal on it
+/// has ([`DECAL_ROUGHNESS_SMOOTH`]), else its own. Read off black plates at level 1: SmoothPlastic 0.240, Plastic 0.604, and where the map's
+/// average is 0.114, 0.177, 0.433, 0.629, 0.710 and 0.887 (Glass, Metal, Marble, Wood, Concrete, Fabric) 0.118, 0.184, 0.435, 0.631, 0.716 and 0.904.
+pub fn vertex_roughness(material: u32, own: f32, map_mean: Option<f32>) -> f32 {
+	map_mean.unwrap_or_else(|| own_texture_roughness(material, own))
+}
+
 /// One law for the highlight of every light, the sun's and a PointLight's, SpotLight's and SurfaceLight's, on every surface, textured or
 /// not and Glass too (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next three). D V F: GGX at r' =
 /// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1,

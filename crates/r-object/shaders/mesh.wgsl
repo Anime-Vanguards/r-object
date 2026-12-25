@@ -147,16 +147,6 @@ struct VertexOutput {
 // "ambsky", "halfsky", "eastsky", "easthalfsky", "outdoorsky": half of it at 0.5, the same at 8 and 14.5 o'clock)
 const JOINT_SKY_SHARE: f32 = 0.84;
 
-// The sun's glint lit by vertex at the lowest shading (`sun_glint`): the part of it the surface's
-// reflectance multiplies, per unit of radiance and of n·l. The microfacet model of the open literature: GGX of width
-// α = r² (Walter et al. 2007) seen through Smith's masking in Schlick's form with k = (r + 1)² / 8 (Karis, "Real Shading
-// in Unreal Engine 4", 2013), the roughness kept from 0 by ROUGHNESS_FLOOR.
-fn direct_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 {
-	let r = max(roughness, ROUGHNESS_FLOOR);
-	let k = (r + 1.0) * (r + 1.0) / 8.0;
-	return distribution_ggx(n_dot_h, r * r) * 0.25 / ((n_dot_l * (1.0 - k) + k) * (n_dot_v * (1.0 - k) + k));
-}
-
 // The highlight of the sun and of every local light, on every surface: GGX at a width of its own, r' = mix(HIGHLIGHT_LEAST, 1, r),
 // masked by (n·h)(v·h), HIGHLIGHT_STRENGTH (1 + HIGHLIGHT_ROUGH r'⁴) times as strong (render::materials HIGHLIGHT_LEAST, where the
 // recordings are named). (n·h)(v·h) is the mean of n·l and n·v, and goes on under n·v 0, where a smoothed mesh's normal has turned from the eye
@@ -187,33 +177,28 @@ fn schlick_rise(v_dot_h: f32) -> f32 {
 	return m2 * m2 * m;
 }
 
-// The sun's direct specular on a dielectric at one point, as the lowest shading has it
-fn sun_glint(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {
-	let l = frame.sun_direction.xyz;
-	let n_dot_l = dot(n, l);
-	if (n_dot_l <= 0.0) {
-		return vec3<f32>(0.0);
-	}
-	let h = normalize(v + l);
-	let v_dot_h = max(dot(v, h), 0.0);
-	let f = f0 + (1.0 - f0) * schlick_rise(v_dot_h);
-	return vec3<f32>(direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), clamp(roughness, 0.0, 1.0)) * f * n_dot_l) * frame.sun_color.rgb;
-}
-
 // The lowest shading lights by vertex (notes/render.md "Graphics quality levels": a client's floor shows no sun glare
 // at levels 1-4 where small plates on it do, a plate 4 studs wide 0.95 of the glare lit per pixel at its middle and
-// one 8 wide 0.92): the sun's glint at this vertex, unshadowed (the fragment takes the sun's shade at its own point),
-// for parts that take that shading (`shading_tier`, frame.quality_shading bit 256); metals' share does not glint
-// (a Metal plate in the glare 119 of 255 by vertex, 212 per pixel)
+// one 8 wide 0.92): the sun's or the moon's highlight at this vertex, unshadowed (the fragment takes the sun's shade at its own
+// point), for parts that take that shading (`shading_tier`, frame.quality_shading bit 256).
+//
+// It has a law of its own, a round one: F0 / 4 exp(2 (n·h - 1) / r²) / r² n·l of the light, r the part's `instance.lobe.x` (render::materials::
+// vertex_roughness). No Fresnel rise, no masking, and Metal's is as strong as any other material's of its width. Read off black plates of eight
+// materials, each turned by its own angle, 0 to 70 degrees, from the half vector, at level 1 (render/quality_tests.rs): 500 plates
+// within 0.36 of 255 (rms) with the strength of the sun as it is everywhere else and r alone fitted, and SmoothPlastic's under the moon and seen
+// from 65 degrees, in no fit, within 0.3. GGX and Beckmann of any width don't fit, a power of n·h does to 0.43.
 fn vertex_glint(world: vec3<f32>, normal: vec3<f32>, instance: Instance) -> vec3<f32> {
-	if (frame.quality_shading.z > 1e8 || (u32(frame.quality_shading.w) & 256u) == 0u || instance.flags.x != SHADING_STANDARD) {
+	if (frame.quality_shading.z > 1e8 || (u32(frame.quality_shading.w) & 256u) == 0u || (instance.flags.x != SHADING_STANDARD && instance.flags.x != SHADING_GLASS)) {
 		return vec3<f32>(0.0);
 	}
-	if (shading_tier(world, instance).y < 0.5) {
+	let n_dot_l = dot(normal, frame.sun_direction.xyz);
+	if (n_dot_l <= 0.0 || shading_tier(world, instance).y < 0.5) {
 		return vec3<f32>(0.0);
 	}
-	let v = normalize(frame.camera_position.xyz - world);
-	return sun_glint(normal, v, instance.params.x, instance.specular.x) * (1.0 - saturate(instance.params.y));
+	let h = normalize(normalize(frame.camera_position.xyz - world) + frame.sun_direction.xyz);
+	let width = max(instance.lobe.x, ROUGHNESS_FLOOR);
+	let around = exp(2.0 * (dot(normal, h) - 1.0) / (width * width)) / (width * width);
+	return frame.sun_color.rgb * (0.25 * instance.specular.x * around * n_dot_l);
 }
 
 // The light a Hinge's or Motor's pin and disc (render::Renderer::push_joints) take, by vertex, at a vertex's normal: the

@@ -117,6 +117,71 @@ fn the_sun_glares_where_a_level_lights_per_pixel() {
 	assert!((glare(Some(1), Vec3::ZERO) - lowest).abs() < 0.5, "1 to 4 alike");
 }
 
+/// The highlight a part has where it is lit by vertex (mesh.wgsl `vertex_glint`, materials::vertex_roughness), at graphics quality level 1: black
+/// plates 0.7 studs wide, 80 studs from the camera, the light straight overhead. Each stands on its spot of a grid that faces the camera and is
+/// turned from the half vector towards the light (1), towards the camera (2) or sideways (3). The levels, of 255, are the medians of the
+/// plates' middles in the recordings (glint/take-1, a client at identity 2): the highlight is as wide seen 8, 30 or 65 degrees from the light's
+/// mirror angle and grows with neither, and the moon's is the sun's by its strength.
+///
+/// Two controls at level 21, where the highlight is worked out per pixel by a law already known (`highlight_lobe`), say how far the plates can be
+/// trusted. The first did not pass as it was set: every SmoothPlastic plate with a light over 0.02 was to be within 5 %, and 191 of 200 were. The
+/// nine others stood at levels 3 to 10 of 255, where half a level is 5 to 17 % of the light. For the second (glint/take-c1, -c2) the 22 plates that
+/// had been that dark stood there again at ExposureCompensation 2 to 4, two of them at three exposures: all 52 readings of two takes are
+/// within 2.4 %, the condition, set before the pictures, being 5 % or half a level.
+#[test]
+fn the_highlight_lit_by_vertex_is_round_and_as_strong_from_every_side() {
+	let views = Views::new();
+	let mut apart = Vec::new();
+	let mut plates = 0;
+	for (seen, clock_time, eye, wanted) in [
+		(
+			"30 degrees",
+			12.0,
+			Vec3::new(0.0, 540.0, 69.282),
+			&[(1, 272, 0.0, 3, 127.0), (6, 272, 5.0, 3, 116.0), (11, 272, 10.0, 3, 87.0), (14, 272, 16.0, 3, 44.0), (17, 272, 22.0, 3, 14.0), (41, 272, 8.0, 2, 96.0), (45, 272, 14.0, 2, 51.0), (73, 272, 8.0, 1, 108.0), (77, 272, 14.0, 1, 66.0), (80, 272, 20.0, 1, 26.0)][..],
+		),
+		("30 degrees", 12.0, Vec3::new(0.0, 540.0, 69.282), &[(13, 256, 0.0, 3, 30.0), (16, 256, 7.0, 3, 28.0), (18, 256, 14.0, 3, 24.0), (21, 256, 28.0, 3, 14.0), (23, 256, 45.0, 3, 4.0)]),
+		("8 degrees", 12.0, Vec3::new(0.0, 576.9009, 22.051), &[(1, 272, 0.0, 3, 138.0), (11, 272, 10.0, 3, 97.0), (16, 272, 20.0, 3, 25.0)]),
+		("65 degrees", 12.0, Vec3::new(0.0, 448.577, 61.2836), &[(1, 272, 0.0, 3, 74.0), (11, 272, 10.0, 3, 47.0), (16, 272, 20.0, 3, 11.0)]),
+		("30 degrees, the moon", 0.0, Vec3::new(0.0, 540.0, 69.282), &[(1, 272, 0.0, 3, 14.0), (11, 272, 10.0, 3, 8.0)]),
+	] {
+		let mut model = ModelBuilder::new("Plates");
+		let look = (eye - Vec3::Y * 500.0).normalize();
+		let right = look.cross(Vec3::Y).normalize();
+		let up = right.cross(look);
+		let mut spots = Vec::new();
+		for &(index, material, turn, way, client) in wanted {
+			let (column, row) = (((index - 1) % 12) as f32, ((index - 1) / 12) as f32);
+			let at = Vec3::Y * 500.0 + right * (5.5 - column) * 1.8 + up * (3.5 - row) * 1.65;
+			let towards = (eye - at).normalize();
+			let half = (towards + Vec3::Y).normalize();
+			let axis = match way {
+				1 => half.cross(Vec3::Y),
+				2 => half.cross(towards),
+				_ => half.cross(Vec3::Y.cross(towards)),
+			};
+			let normal = glam::Quat::from_axis_angle(axis.normalize(), f32::to_radians(turn)) * half;
+			let along = normal.any_orthonormal_vector();
+			let cframe = Affine3A::from_mat3_translation(glam::Mat3::from_cols(along, normal.cross(along), normal), at);
+			model.part(&PartSpec { name: format!("Plate{index}"), cframe, size: Vec3::new(0.7, 0.7, 0.05), color: [0; 3], material, cast_shadow: false, ..Default::default() });
+			spots.push((at, format!("{seen}, material {material} turned {turn} degrees ({way})"), client));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (clock_time, 23.5, 1.0, false);
+		environment.sky = Some(views.sky([0, 0, 0]));
+		for (at, plate, client) in spots {
+			plates += 1;
+			let level = views.level(&scene, view(eye, at, 0.1, Some(1)));
+			if (level - client).abs() > 1.5 {
+				apart.push(format!("{plate}: {level:.1}, the client {client}"));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of {plates} plates differ: {}", apart.len(), apart.join("; "));
+}
+
 /// Below the high-quality shading, which draws no sky specular, the sun's diffuse keeps what that specular would reflect,
 /// where r-object's had given up the 0.04 a level-21 surface gives the sky specular and read 2 of 255 darker at 1-5. A grey
 /// Plastic floor under the sun alone, the sun behind the camera (views diffuse-*): at 4 (by vertex) 77 at

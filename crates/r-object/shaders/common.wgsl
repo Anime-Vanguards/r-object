@@ -140,7 +140,8 @@ struct Instance {
 	// rgb the colour map's tint where it overlays the part colour (SurfaceAppearance.Color in
 	// AlphaMode Overlay, linear), else 1; a the view depth where the material normal map's falloff ends
 	tint: vec4<f32>,
-	// z a pre-2022 material's detail normal map's studs a tile (0: none) and w its strength (render::materials::DetailNormal); x and y unused
+	// z a pre-2022 material's detail normal map's studs a tile (0: none) and w its strength (render::materials::DetailNormal); x the
+	// roughness its highlight lit by vertex has (render::materials::vertex_roughness), y unused
 	lobe: vec4<f32>,
 	// the box round the part's cluster, xyz low and high corners (render::cluster_boxes; mesh.wgsl `near_sun`)
 	cluster_low: vec4<f32>,
