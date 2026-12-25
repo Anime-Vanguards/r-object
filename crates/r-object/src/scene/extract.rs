@@ -2059,6 +2059,27 @@ mod tests {
 		assert_eq!(super::super::truss_box(Vec3::new(2.0, 2.0, 7.0)), (Vec3::new(2.0, 2.0, 6.0), -0.5, 2, 3));
 	}
 
+	/// A client's trusses just short of an even length: 0.01 studs or less short they draw the segment that doesn't quite fit, from the
+	/// same end, 0.011 and more short they don't.
+	/// Source: studio-automation recording fleet-1224-worldtext/truss-1 truss-fine, truss-far (56 trusses from 400 studs above)
+	#[test]
+	fn a_truss_a_hundredth_short_of_a_segment_draws_it_as_recorded() {
+		use glam::Vec3;
+
+		for even in [4.0f32, 6.0, 8.0, 20.0] {
+			for (short, whole) in [(0.015, false), (0.013, false), (0.011, false), (0.01, true), (0.009, true), (0.005, true), (0.001, true), (0.0005, true)] {
+				for axis in 0..3 {
+					let mut size = Vec3::splat(2.0);
+					size[axis] = even - short;
+					let (drawn, offset, along, segments) = super::super::truss_box(size);
+					let length = if whole { even } else { even - 2.0 };
+					assert_eq!((drawn[axis], along, segments), (length, axis, (length / 2.0) as u32), "{size}");
+					assert!((offset - (length - size[axis]) / 2.0).abs() < 1e-5, "{size}: {offset}");
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn highlights_cover_their_adornee() {
 		use crate::scene::build::PartSpec;
