@@ -78,7 +78,8 @@ pub struct Shot {
 	/// Whether Roblox's default sky goes to the GPU as texels, as on one without BC compression ([`Shot::with_sky_as_texels`]).
 	sky_as_texels: bool,
 	playback: Option<fn() -> Playback>,
-	/// Which random draws its particles take: 0 for those the place's own instances give, any other number for draws of their own.
+	/// Which random draws its particles take: 0 for those the place's own instances give, any other number for draws of their own, and
+	/// with them the noise a client gives its surfaces ([`Renderer::with_scene_steps`]).
 	draw: u64,
 	picture: Place,
 	/// The scene again with every part's texture at another of the places Studio may start it ([`Shot::judged_over_starts`]).
@@ -346,7 +347,10 @@ impl Shot {
 
 	fn render_with(&self, renderer: &Renderer, scene: &crate::scene::Scene, request: ViewRequest, last: bool) -> (Vec<u8>, Vec<String>) {
 		let one = one_at_a_time();
-		let (mut images, stats) = renderer.render(scene, &[request]).expect("a render");
+		// a random effect's pictures are judged by all their box shows (recorded_cells.rs), the client's fixed noise on the surfaces
+		// behind it too; other tests leave that out
+		let noisy = (self.draw > 0).then(|| renderer.with_scene_steps(true));
+		let (mut images, stats) = noisy.as_ref().unwrap_or(renderer).render(scene, &[request]).expect("a render");
 		if last {
 			let_go(renderer);
 		}

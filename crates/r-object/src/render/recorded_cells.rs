@@ -1,6 +1,7 @@
 //! The third way a recorded scene (recorded_scenes.rs) decides a case. A particle effect is new in every picture, so no point of it
 //! can be compared. What many pictures of it have in common can be: how much of the effect there is, its colour, its place, its
-//! height and width, its bands of brightness, its grain, and how far one picture strays from the next.
+//! height and width, its bands of brightness, its grain, and how far one picture strays from the next. The grain is also that of the
+//! surfaces behind it, so r-object's pictures have the client's fixed noise here, which other tests leave out (Shot::with_draw).
 //!
 //! The rule is the scene board's for its random scenes, over one box of the picture (a cell). Each picture of a cell gives 54 numbers
 //! ([`NAMES`]); pixels that never change between Roblox's pictures by more than a level are left out. The average over r-object's

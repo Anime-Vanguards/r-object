@@ -101,7 +101,6 @@ fn particleemitter_squash_1() {
 /// automation/3d-draw/audit-particles/2026-12-24-064509-e64b6e (12 pictures) and
 /// automation/3d-draw/audit-particles/2026-12-24-080611-83c32e (12 pictures). Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 3 differ: its largest z is 1.2 times what chance allows (grain at 1 pixel 1.73, Roblox 1.93, grain at 2 3.39, Roblox 3.50, grain at 4 6.72, Roblox 6.86)"]
 fn particleemitter_brightness_5() {
 	PARTICLES.shows_cell("ParticleEmitter.Brightness 5");
 }
