@@ -202,7 +202,7 @@
 		let [refused, awaited, rough] = ["rbxassetid://7474751", "rbxassetid://7474752", "rbxassetid://7474753"];
 		let texels: Vec<u8> = (0..16 * 16).flat_map(|index: usize| [(index * 7 % 256) as u8, 0, 0, 255]).collect();
 		let (state, offline) = seeded("relief-refused", rough, &texels);
-		std::fs::write(cached_file(state.path(), refused, "refused"), br#"{"status":403,"until":4102444800}"#).unwrap();
+		std::fs::write(cached_file(state.path(), refused, "refused"), br#"{"status":404,"until":4102444800}"#).unwrap();
 		// (a store that is online but may not wait for a download: offline it does not tell a refusal from a map still to come)
 		let online = r_object_assets::Assets::new(r_object_assets::AssetConfig { studio_content: Some(state.path().join("no-studio")), ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = offline.with_assets(online.local_only());

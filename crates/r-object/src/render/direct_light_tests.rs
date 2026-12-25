@@ -16,10 +16,13 @@ const GLASS_ROUGHNESS: u8 = 13;
 /// The brightest a surface is drawn, once exposed (common.wgsl's EXPOSED_CAP).
 const EXPOSED_CAP: f32 = 7.75;
 
-/// Puts an even roughness map of GLASS_ROUGHNESS in the place of Glass's own, in the asset cache under `state`, before the Assets
-/// that read it are made.
+/// Puts an even roughness map of GLASS_ROUGHNESS and a normal map without relief in the place of Glass's own, in the asset cache under
+/// `state`, before the Assets that read them are made: a material's roughness map is made from both.
 pub(super) fn serve_glass_roughness(state: &std::path::Path) {
-	serve_even_map(state, materials::built_in_textures(1568, true).and_then(|glass| glass.maps[3]).expect("Glass has a roughness map"), [GLASS_ROUGHNESS; 3]);
+	let maps = materials::built_in_textures(1568, true).expect("Glass has maps").maps;
+	for (id, level) in [(maps[1], [127, 127, 255]), (maps[3], [GLASS_ROUGHNESS; 3])] {
+		serve_even_map(state, id.expect("Glass has a normal and a roughness map"), level);
+	}
 }
 
 /// Puts even maps of these levels in the place of a material's own 2022 maps: colour, normal, metalness and roughness.
