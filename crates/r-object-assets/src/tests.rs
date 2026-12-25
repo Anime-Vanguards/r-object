@@ -1667,9 +1667,11 @@ fn a_local_only_view_reads_the_disk_and_never_waits_for_the_network() {
 
 #[test]
 fn with_offline_shares_caches_and_isolates_inflight_misses() {
-	let cdn = MockServer::start(|r| {
+	let (release, gate) = std::sync::mpsc::channel::<()>();
+	let gate = Mutex::new(gate);
+	let cdn = MockServer::start(move |r| {
 		if r.path == "/cdn/slow" {
-			std::thread::sleep(std::time::Duration::from_millis(120));
+			let _ = gate.lock().recv_timeout(Duration::from_secs(20));
 		}
 		Reply::bytes(PNG)
 	});
@@ -1702,8 +1704,12 @@ fn with_offline_shares_caches_and_isolates_inflight_misses() {
 	// Concurrent online + offline fetch on the same uncached URI: neither breaks the other.
 	let (on_res, off_res) = std::thread::scope(|scope| {
 		let on = scope.spawn(|| online.fetch("rbxassetid://777"));
-		std::thread::sleep(std::time::Duration::from_millis(20));
+		// the offline one asks while the online one's download is on its way
+		while cdn.requests().len() == before.1 {
+			std::thread::sleep(Duration::from_millis(1));
+		}
 		let off = offline.fetch("rbxassetid://777");
+		release.send(()).unwrap();
 		(on.join().unwrap(), off)
 	});
 	assert_eq!(on_res.unwrap().bytes, PNG);
