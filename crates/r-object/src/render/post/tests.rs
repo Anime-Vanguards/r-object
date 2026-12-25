@@ -233,6 +233,82 @@
 		}
 	}
 
+	/// The near layer drawn on the picture's own pixels (NearIntensity up to 0.2) leaves the picture where it is, blurs it by the square of how
+	/// near it is and shows by that square: plates at five distances before a sharp band from 30 studs, each with a dark square of 48 x 60 pixels
+	/// turned by 3 degrees, whose middle and width (the variance across) are told from the same view without the effect. Drawn on two pixels a
+	/// texel (0.22 and up) the picture lies half a pixel to the right and up. What Studio shows: simulator recording
+	/// parity-opus-1223/post/20261225T0000Z-near (Roblox Studio 0.751), views near-n0_12, near-n0_2 and near-n0_35.
+	#[test]
+	fn a_near_blur_on_the_picture_s_own_pixels_leaves_it_where_it_is() {
+		let state = FixtureState::new("dof-near-fine");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let (width, height) = (644usize, 404usize);
+		let stud = 10f32.to_radians().tan() / (height as f32 / 2.0);
+		const NEARNESS: [f32; 5] = [0.3, 0.5, 0.7, 0.9, 1.0];
+		let middle = |place: usize| [80.0 + 160.0 * (place % 4) as f32, 101.0 + 202.0 * (place / 4) as f32];
+		let squares = |near_intensity: f32| -> [[f32; 3]; 5] {
+			let mut model = ModelBuilder::new("Plates");
+			// (the camera looks along +Z: its right is -X)
+			let mut board = |name: String, [x, y]: [f32; 2], [w, h]: [f32; 2], z: f32, grey: u8, turn: f32| {
+				let place = Vec3::new((width as f32 / 2.0 - x) * stud * z, (height as f32 / 2.0 - y) * stud * z, z + 0.025);
+				let turned = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(turn.to_radians()), place);
+				model.part(&PartSpec { name, cframe: turned, size: Vec3::new(w * stud * z, h * stud * z, 0.05), color: [grey; 3], material: 288, cast_shadow: false, ..Default::default() });
+			};
+			board("Wall".into(), [322.0, 202.0], [700.0, 440.0], 40.0, 51, 0.0);
+			for (place, near) in NEARNESS.into_iter().enumerate() {
+				let [x, y] = middle(place);
+				let away = [(x - width as f32 / 2.0) * stud, (y - height as f32 / 2.0) * stud];
+				let z = 30.0 / (1.0 + near) / (1.0 + away[0] * away[0] + away[1] * away[1]).sqrt();
+				board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 115, 0.0);
+				board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 26, 3.0);
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
+			let request = ViewRequest { width: width as u32, height: height as u32, bloom: false, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 20.0 }, ..Default::default() };
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			let levels: Vec<f32> = (0..256).map(|level| light(level as f32)).collect();
+			std::array::from_fn(|place| {
+				let [x, y] = middle(place).map(|at| at as usize);
+				let at = |column: usize, row: usize| levels[rgba[(row * width + column) * 4 + 1] as usize];
+				let plate = at(x - 44, y - 50);
+				let mut sums = [0.0f64; 4];
+				for row in y - 50..y + 50 {
+					for column in x - 44..x + 44 {
+						let dark = (plate - at(column, row)) as f64;
+						let [across, down] = [column as f64 - x as f64, row as f64 - y as f64];
+						for (sum, by) in sums.iter_mut().zip([1.0, across, down, across * across]) {
+							*sum += dark * by;
+						}
+					}
+				}
+				let [across, down, square] = [1, 2, 3].map(|by| sums[by] / sums[0]);
+				[across as f32, down as f32, (square - across * across) as f32]
+			})
+		};
+		let sharp = squares(0.0);
+		let studio: [(f32, [[f32; 3]; 5]); 3] = [
+			(0.12, [[0.0, 0.0, -0.03], [0.002, -0.001, -0.02], [0.0, 0.0, 0.09], [0.0, 0.0, 0.30], [0.0, -0.001, 0.46]]),
+			(0.2, [[0.0, 0.0, -0.05], [0.001, -0.001, -0.02], [0.0, -0.001, 0.16], [0.0, -0.001, 0.56], [0.0, 0.0, 0.94]]),
+			(0.35, [[0.225, -0.171, 9.71], [0.346, -0.340, 10.56], [0.504, -0.497, 15.43], [0.499, -0.495, 17.25], [0.492, -0.484, 17.79]]),
+		];
+		for (near_intensity, shown) in studio {
+			let drawn = squares(near_intensity);
+			let moved: [[f32; 3]; 5] = std::array::from_fn(|place| std::array::from_fn(|by| drawn[place][by] - sharp[place][by]));
+			println!("NearIntensity {near_intensity}: {moved:.3?}, Studio {shown:?}");
+			if near_intensity > 0.2 {
+				assert!(moved[2..].iter().all(|by| (by[0] - 0.5).abs() < 0.03 && (by[1] + 0.5).abs() < 0.03), "NearIntensity {near_intensity}, right and down: {moved:.3?}, Studio {shown:?}");
+				continue;
+			}
+			for ((moved, shown), near) in moved.iter().zip(shown).zip(NEARNESS) {
+				assert!(moved[..2].iter().all(|by| by.abs() < 0.02), "NearIntensity {near_intensity}, {near} near, moved right and down: {moved:.3?}, Studio {shown:?}");
+				assert!((moved[2] - shown[2]).abs() < 0.12, "NearIntensity {near_intensity}, {near} near, the variance across: {moved:.3?}, Studio {shown:?}");
+			}
+		}
+	}
+
 	/// The light (before the tone curve, resolve.wgsl) that shows as `level` of 255.
 	fn light(level: f32) -> f32 {
 		let shown = |x: f32| (x * x * (2.86323 - 0.12587 * x) / (x * (1.98625 * x + 2.2946) + 1.0)).sqrt() * 255.0;

@@ -154,15 +154,16 @@ fn dof_far(pixel: vec2<i32>) -> f32 {
 
 // How near a pixel is: by how much of its distance (not of its view depth: a flat board blurs less towards the view's sides) it
 // falls short of the sharp band's near edge, 1 from half that edge's distance on. The distance counts from DOF_NEAR_FROM
-// studs before the camera.
+// studs before the camera, from DOF_NEAR_FINE_FROM where the near layer is drawn on the picture's own pixels.
 const DOF_NEAR_FROM: f32 = 0.6;
+const DOF_NEAR_FINE_FROM: f32 = 0.3;
 
 fn dof_near_amount(pixel: vec2<i32>) -> f32 {
 	let near_edge = post.focus.x - post.focus.y;
 	if (post.focus.w <= 0.0 || near_edge <= 0.0) {
 		return 0.0;
 	}
-	let distance = max(dof_distance(pixel) - DOF_NEAR_FROM, 1e-3);
+	let distance = max(dof_distance(pixel) - select(DOF_NEAR_FROM, DOF_NEAR_FINE_FROM, post.view.z <= 1.0), 1e-3);
 	return saturate((near_edge - distance) / distance);
 }
 
@@ -371,7 +372,10 @@ fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // as far to the right as the level is coarse, and that squared as far down, held at the border (dof_near_reach). On a coarse
 // level most of a view so goes by what stands along its bottom and right borders: a near board before a wall in focus is
 // blurred little while the wall shows there, and twice as wide once a near thing covers them, wherever the board is.
-// Where nothing is spread the picture is DOF_NEAR_GAIN brighter and lies DOF_NEAR_OFF of a texel to the right and up.
+// Where nothing is spread the picture is DOF_NEAR_GAIN brighter and lies DOF_NEAR_OFF of a texel to the right and up, and it hides
+// the sharp one DOF_NEAR_COVER times as much as the square of how near a pixel is. On the picture's own pixels it does none of the
+// three: it lies within 0.002 pixels of its place and hides by the square alone (simulator recordings: a square on a plate at eight
+// distances, NearIntensity 0.03 to 0.2; 0.5 pixels to the right and up at 0.22, 0.35 and 0.5).
 const DOF_NEAR_COVER: f32 = 2.5;
 const DOF_NEAR_COVER_DOWN: f32 = 0.2;
 const DOF_NEAR_LEAST: f32 = 0.01;
@@ -413,7 +417,7 @@ fn fs_dof_near_level(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // How much of the picture the near layer hides where it is this near
 fn dof_near_cover(amount: f32) -> f32 {
-	return saturate(DOF_NEAR_COVER * amount * amount);
+	return saturate(select(1.0, DOF_NEAR_COVER, post.view.z > 1.0) * amount * amount);
 }
 
 // The coarsest level's rows blurred once more: the mean of two texels to either side, as near as the nearest of them
@@ -478,7 +482,8 @@ fn dof_near_over(below: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
 	let texel = level * post.view.w;
 	let still = 1.0 - dof_near_reach(position);
 	let size = vec2<f32>(textureDimensions(level_near)) * texel;
-	let near = textureSampleLevel(level_near, post_sampler, (position - vec2<f32>(1.0, -1.0) * DOF_NEAR_OFF * still * texel) / size, 0.0).rgb;
+	let off = select(0.0, DOF_NEAR_OFF * still, level > 1.0);
+	let near = textureSampleLevel(level_near, post_sampler, (position - vec2<f32>(1.0, -1.0) * off * texel) / size, 0.0).rgb;
 	var amount = dof_near_amount(vec2<i32>(position));
 	if (level > 1.0) {
 		amount = max(amount, textureSampleLevel(level_near, post_sampler, (position - vec2<f32>(0.0, DOF_NEAR_COVER_DOWN) * texel) / size, 0.0).a);
