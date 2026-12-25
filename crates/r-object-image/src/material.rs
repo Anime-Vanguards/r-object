@@ -660,7 +660,7 @@ mod tests {
 		assert_eq!(chain(&pattern(12, 6), 12, true, true).format, PixelFormat::Rgba8);
 	}
 
-	/// How long a 1024 x 1024 map takes (for a person: `--ignored --nocapture`).
+	/// How long a 1024 x 1024 map takes, beside the 1-3-3-1 levels in BC7 that materials had before (for a person: `--ignored --nocapture`).
 	#[test]
 	#[ignore = "a timing"]
 	fn a_maps_time() {
@@ -668,7 +668,12 @@ mod tests {
 		for _ in 0..5 {
 			let start = std::time::Instant::now();
 			let image = chain(&rgba, 1024, true, true);
-			println!("{:?} for {} levels", start.elapsed(), image.levels.len());
+			let packed = start.elapsed();
+			let start = std::time::Instant::now();
+			let mut before = crate::ChainEncoder::new(1024, 1024, crate::MipFilter::Triangle, crate::MipSpace::Linear, PixelFormat::Bc7, true).unwrap();
+			rgba.chunks_exact(1024 * 4).for_each(|row| before.push(row));
+			let before = before.finish(true);
+			println!("{packed:?} for {} levels, {:?} for {} in BC7", image.levels.len(), start.elapsed(), before.levels.len());
 		}
 	}
 }
