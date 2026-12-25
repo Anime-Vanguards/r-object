@@ -4694,6 +4694,7 @@ impl Renderer {
 			return Err(if moved { resources::LoadError::Uncached(err) } else { resources::LoadError::Cached(err) });
 		}
 		let mut cubes = Vec::new();
+		let mut mirrors = Vec::new();
 		let mut lights = Vec::new();
 		let mut sizes = Vec::new();
 		let mut blocks = Vec::new();
@@ -4702,12 +4703,14 @@ impl Renderer {
 		for face in faces.into_iter().flatten() {
 			stable &= face.verified;
 			cubes.push(face.radiance);
+			mirrors.push(face.mirror);
 			lights.push(face.light);
 			sizes.push((face.width, face.height));
 			blocks.push(face.blocks);
 			below.push(face.below);
 		}
 		let faces: [environment::SkyFace; 6] = cubes.try_into().map_err(|_| resources::LoadError::Cached(anyhow!("six sky faces")))?;
+		let mirrors: [environment::SkyFace; 6] = mirrors.try_into().map_err(|_| resources::LoadError::Cached(anyhow!("six sky faces")))?;
 		let lights: [environment::SkyFace; 6] = lights.try_into().map_err(|_| resources::LoadError::Cached(anyhow!("six sky faces")))?;
 		// the sky pass draws the images themselves: BC1 images of one square size (the default sky's
 		// DXT1 .tex files) as their blocks and mips, which the GPU decodes as it does Studio's (decoded
@@ -4726,9 +4729,9 @@ impl Renderer {
 			let (width, height, levels) = sky_texels(&faces, below, &sizes);
 			Some(self.upload_sky_rgba_levels(&levels, width, height))
 		};
-		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
+		let cube = environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
-		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let alpha = SkyAlpha::of(&faces, sky.skybox_orientation);
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light), alpha.turned.as_ref(), alpha.upright.as_ref()];
 		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes)| *bytes);

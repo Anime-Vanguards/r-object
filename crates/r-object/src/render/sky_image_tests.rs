@@ -5,6 +5,7 @@
 use super::fixture_state::FixtureState;
 use super::recorded_scenes::{Shot, Verdict};
 use super::*;
+use crate::render::in_light::{linear, mirrored_level};
 
 struct SkyTest {
 	renderer: Renderer,
@@ -630,4 +631,28 @@ fn a_sky_of_a_wide_and_a_tall_image_draws() {
 		shown.sort_unstable();
 		assert!(shown.iter().zip([60, 60, 60, 60, 120, 200]).all(|(shown, wanted)| shown.abs_diff(wanted) <= 1), "each image fills its face: {shown:?}");
 	}
+}
+
+/// A mirror's sky starts from the image's level of 128 texels, an average of the stored values and not of their light. Decided by the scene
+/// board's mirror ball (color/SmoothPlastic-reflectance-1, studio-automation sim-53d9d2c): with the default sky's own level of 128 what is
+/// left is 0.72, 0.93 and 0.76 of 255 (RMS in red, green and blue), with the light of its finer texels averaged 1.66, 1.24 and 0.95.
+#[test]
+fn a_mirror_starts_from_the_sky_images_own_level_of_128() {
+	let test = SkyTest::new();
+	// an image without levels: columns of black and white a texel wide are the grey 128 (127.5 rounded up), a quarter of white's light
+	let columns: Vec<[u8; 3]> = (0..512u32 * 512).map(|at| [if at % 2 == 0 { 0 } else { 255 }; 3]).collect();
+	let face = decode_sky_face(&test.renderer.assets, &test.image("columns", 512, 512, &columns), None).unwrap();
+	assert_eq!((face.mirror.width, face.mirror.height), (128, 128));
+	let grey = linear(Vec3::splat(128.0 / 255.0)) * SKY_RADIANCE;
+	for (x, y) in [(0, 0), (64, 31), (127, 127)] {
+		assert!((face.mirror.texel(x, y) - grey).abs().max_element() < 1e-4, "{:?} at {x}, {y}, the grey's {grey:?}", face.mirror.texel(x, y));
+	}
+	assert_eq!((face.width, face.height), (512, 512), "the sky pass keeps the whole image");
+	// an image with levels of its own: the one of 128 as it is stored
+	let mut image = r_object_image::Image::from_rgba8(512, 512, [200, 200, 200, 255].repeat(512 * 512));
+	image.levels.extend([(256, 90), (128, 60), (64, 30)].map(|(side, value): (usize, u8)| [value, value, value, 255].repeat(side * side)));
+	assert_eq!(mirrored_level(&image), (128, 128, [60, 60, 60, 255].repeat(128 * 128)));
+	// a smaller image: itself
+	let small = r_object_image::Image::from_rgba8(64, 64, [7, 7, 7, 255].repeat(64 * 64));
+	assert_eq!(mirrored_level(&small), (64, 64, small.levels[0].clone()));
 }

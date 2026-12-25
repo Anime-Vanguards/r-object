@@ -107,12 +107,12 @@ pub fn view_quality(request: &ViewRequest, environment: &crate::scene::Environme
 #[doc(hidden)]
 pub const SKY_LIGHT_TEXELS: u32 = 4;
 
-/// The sky cube the reflections and the sky's irradiance start from, texels a face side.
+/// The sky cube the reflections start from, texels a face side: as many as the sharpest level a client mirrors ([`mirrored_level`]).
 #[doc(hidden)]
-pub const SKY_CUBE_TEXELS: u32 = 256;
+pub const SKY_CUBE_TEXELS: u32 = 128;
 
 /// The sky pass draws the skybox's images themselves, up to this many texels a side (a place's
-/// 1024² skybox drawn from the 256 cube lost its clouds' edges: the lobby-sky experiment's "sky" runs 64-85 % within
+/// 1024² skybox drawn from a cube of 256 lost its clouds' edges: the lobby-sky experiment's "sky" runs 64-85 % within
 /// 2 of 255, 98.8-99.9 % from the images).
 #[doc(hidden)]
 pub const SKY_IMAGE_TEXELS: u32 = 1024;
@@ -208,6 +208,9 @@ pub struct SkyFaceImages {
 	pub radiance: environment::SkyFace,
 	#[doc(hidden)]
 	pub light: environment::SkyFace,
+	/// The level of the image its reflections start from ([`mirrored_level`])
+	#[doc(hidden)]
+	pub mirror: environment::SkyFace,
 	#[doc(hidden)]
 	pub blocks: Option<Vec<Vec<u8>>>,
 	/// A BC1 image's levels under the first as RGBA8 texels, for a GPU that can't take its blocks ([`sky_texel_levels`])
@@ -250,6 +253,31 @@ pub fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::Path
 	let sky_key = format!("{skybox:?}|{:?}", sky.skybox_orientation);
 	let key = format!("{sky_key}|{atmosphere_key:?}|{tint_key:?}");
 	(sky_key, key, tint, atmosphere, glare_light, glare_tint)
+}
+
+/// The level of a skybox image (RGBA8) its reflections start from, with its size: the last with at least SKY_CUBE_TEXELS a side, one of
+/// the image's own, or of the levels a client makes for an image that has none. The levels are averages of the stored values, so bright
+/// clouds in a mirror are darker and softer than an average of their light: on the scene board's mirror ball
+/// (color/SmoothPlastic-reflectance-1, studio-automation sim-53d9d2c) the default sky's own level of 128 leaves 0.72, 0.93 and 0.76 of 255
+/// (RMS in red, green and blue), hardly more than r-object's own picture read back in the same way (0.69, 0.87 and 0.75), where the light
+/// of the finer texels averaged leaves 1.66, 1.24 and 0.95. A share of the 256 or the 64 level brings it no closer.
+#[doc(hidden)]
+pub fn mirrored_level(image: &r_object_image::Image) -> (u32, u32, Vec<u8>) {
+	let level = |image: &r_object_image::Image| {
+		let level = (0..image.levels.len()).rev().find(|&level| {
+			let (width, height, _) = image.level_size(level);
+			width.min(height) >= SKY_CUBE_TEXELS
+		});
+		let level = level.unwrap_or(0);
+		let (width, height, _) = image.level_size(level);
+		(width, height, image.levels[level].clone())
+	};
+	if image.levels.len() == 1 && image.width.min(image.height) >= 2 * SKY_CUBE_TEXELS {
+		let mut image = image.clone();
+		r_object_image::generate_mips_client(&mut image);
+		return level(&image);
+	}
+	level(image)
 }
 
 /// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
@@ -313,11 +341,13 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels), has_alpha: false }
 		}
 	};
+	let (wide, high, rgba) = mirrored_level(&image);
+	let mirror = environment::SkyFace { width: wide, height: high, pixels: environment::SkyPixels::Texels { rgba, radiance: table.clone() }, has_alpha: image.has_alpha };
 	let (width, height) = (image.width, image.height);
 	let rgba = std::mem::take(&mut image.levels[0]);
 	let below = blocks.is_some().then(|| image.levels.split_off(1));
 	let face = environment::SkyFace { width, height, pixels: environment::SkyPixels::Texels { rgba, radiance: table }, has_alpha: image.has_alpha };
-	Ok(SkyFaceImages { radiance: face, light, blocks, below, width, height, verified })
+	Ok(SkyFaceImages { radiance: face, light, mirror, blocks, below, width, height, verified })
 }
 
 /// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:

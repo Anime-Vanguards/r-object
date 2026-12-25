@@ -857,18 +857,21 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			return None;
 		}
 		let mut cubes = Vec::with_capacity(6);
+		let mut mirrors = Vec::with_capacity(6);
 		let mut lights = Vec::with_capacity(6);
 		let mut sizes = Vec::with_capacity(6);
 		let mut blocks = Vec::with_capacity(6);
 		let mut below = Vec::with_capacity(6);
 		for face in faces_res.into_iter().flatten() {
 			cubes.push(face.radiance);
+			mirrors.push(face.mirror);
 			lights.push(face.light);
 			sizes.push((face.width, face.height));
 			blocks.push(face.blocks);
 			below.push(face.below);
 		}
 		let faces: [environment::SkyFace; 6] = cubes.try_into().ok()?;
+		let mirrors: [environment::SkyFace; 6] = mirrors.try_into().ok()?;
 		let lights: [environment::SkyFace; 6] = lights.try_into().ok()?;
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(w, h)| *w == size && *h == size);
@@ -896,9 +899,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h })
 			}
 		};
-		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
+		let cube = environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
-		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 
 		let alpha = super::SkyAlpha::of(&faces, sky.skybox_orientation);
 
