@@ -804,8 +804,9 @@ impl Filler {
 		};
 		match shape {
 			Shape::Ball | Shape::Ellipsoid => {
-				// (an ellipsoid as the ball that reaches as far as it does towards the voxel's middle)
-				let half = if matches!(shape, Shape::Ball) { Vec3A::splat(size.min_element() * 0.5) } else { Vec3A::from(size * 0.5) };
+				// (an ellipsoid as the ball that reaches as far as it does towards the voxel's middle; a Ball by its Size.X alone, though it is drawn as wide as
+				// its smallest side, in the voxels its box reaches or touches: the_sky_and_the_suns_light_see_a_ball_as_wide_as_its_size_x)
+				let half = if matches!(shape, Shape::Ball) { Vec3A::splat(size.x * 0.5) } else { Vec3A::from(size * 0.5) };
 				let away = at.length();
 				let across = if away > 1e-3 { 2.0 * away / (at / half).length() } else { 2.0 * half.min_element() };
 				let wide = |row: Vec3A| (2.0 * (row * half).length()).min(VOXEL);

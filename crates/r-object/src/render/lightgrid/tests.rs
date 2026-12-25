@@ -447,6 +447,45 @@ pub(crate) use in_test_kit::block;
 		assert!(upright < 0.3 && leaning < 0.3, "the floor under the rows: upright {upright}, leaning 10 degrees {leaning}");
 	}
 
+	/// A Ball of unequal sides is drawn as wide as its smallest one and closes the grid as wide as its Size.X, in the voxels the upright box round
+	/// it reaches or touches: so its own surface is dark but where that box comes near it. The sky's light on it at corners of the drawn ball, by the way they
+	/// face in thirds, recorded under OutdoorAmbient alone (studio-automation fleet-1224 camera/huge ball-900, ball-wide, ball-board-yaw45 and
+	/// ball-small, Roblox 0.751; the levels through the client's tone curve, 165 of 255 in the open; Y 240 or Z 300 beside an X of 200 change nothing).
+	#[test]
+	fn the_sky_and_the_suns_light_see_a_ball_as_wide_as_its_size_x() {
+		type Row = ([f32; 3], f32, &'static [([f32; 3], f32)]);
+		let balls: [Row; 4] = [
+			([400.0, 300.0, 200.0], 0.0, &[([0.0, 0.0, 3.0], 0.563), ([1.0, 0.0, 3.0], 0.162), ([2.0, 0.0, 3.0], 0.0), ([0.0, 1.0, 3.0], 0.174), ([1.0, 1.0, 3.0], 0.0), ([0.0, 2.0, 3.0], 0.0)]),
+			([400.0, 200.0, 200.0], 0.0, &[([0.0, 0.0, 3.0], 0.579), ([1.0, 0.0, 3.0], 0.182), ([2.0, 0.0, 3.0], 0.0), ([0.0, 1.0, 3.0], 0.199), ([1.0, 1.0, 3.0], 0.0)]),
+			([400.0, 300.0, 200.0], 45.0, &[([0.0, 0.0, 3.0], 0.0), ([2.0, 0.0, 3.0], 0.0), ([3.0, 1.0, 3.0], 0.0), ([0.0, -1.0, 3.0], 0.0)]),
+			([60.0, 40.0, 20.0], 0.0, &[([0.0, 0.0, 3.0], 0.924), ([1.0, 0.0, 3.0], 0.889), ([2.0, 0.0, 3.0], 0.791), ([3.0, 1.0, 3.0], 0.618), ([2.0, 2.0, 3.0], 0.695), ([0.0, -2.0, 3.0], 0.722)]),
+		];
+		for (size, turn, recorded) in balls {
+			let (size, middle) = (Vec3::from(size), if size[0] > 100.0 { Vec3::new(0.0, 0.0, -260.0) } else { Vec3::ZERO });
+			let mut part = block(-size * 0.5, size * 0.5);
+			part.geometry = Geometry::Ball;
+			part.cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(f32::to_radians(turn)), middle);
+			// (in the recorded views' box, whose top is where the sky's light starts)
+			let light_box = LightBox::at(Vec3::new(0.0, 0.0, if size.x > 100.0 { -256.0 } else { 0.0 }), Vec3::ZERO);
+			let state = build_in(&Scene { parts: vec![Arc::new(part)], ..Default::default() }, None, false, None, Some(light_box)).unwrap();
+			let grid = LightGrid { origin: state.origin, dims: state.dims, values: state.values, sun: None };
+			for &(facing, light) in recorded {
+				let normal = Vec3::from(facing).normalize();
+				let point = middle + normal * (size.min_element() * 0.5 + 6.0);
+				let voxel = (point - grid.origin) / VOXEL - Vec3::splat(0.5);
+				let (base, share) = (voxel.floor(), voxel - voxel.floor());
+				let read: f32 = (0..8)
+					.map(|corner| {
+						let beside = Vec3::new((corner & 1) as f32, ((corner >> 1) & 1) as f32, ((corner >> 2) & 1) as f32);
+						let weight = (beside * share + (Vec3::ONE - beside) * (Vec3::ONE - share)).to_array().iter().product::<f32>();
+						weight * at(&grid, grid.origin + (base + beside + 0.5) * VOXEL)
+					})
+					.sum();
+				assert!((read - light).abs() <= 0.02, "a Ball {size:?} turned {turn} degrees, facing {facing:?}: {read:.3}, {light} in the client");
+			}
+		}
+	}
+
 	/// The light-grid fixture's "shapes" in the engine (0.747), floors under 24 x 4 x 24 parts drawn by SpecialMeshes, 10 studs
 	/// up: a Brick at Scale 0.5 across leaves the floor nearly open (the part's box closed it), a Cylinder (along X,
 	/// 4 across) leaves it open, a Wedge closes the floor under its high side and not its low one, a Head closes a disc;
