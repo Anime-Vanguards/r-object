@@ -894,9 +894,9 @@ pub fn tint_at((above, below): (Vec3, Vec3), direction: Vec3) -> Vec3 {
 
 /// How much of the skybox Studio's Atmosphere haze hides by elevation e (atmosphere-haze: a white
 /// skybox through an orange Color, the blue channel keeps the skybox's share alone): the share
-/// left is exp(-τ0 · (sin(e) + [`HAZE_HORIZON`])^-b) above the horizon, none below it. Fitted per Haze
+/// left is exp(-τ0 · (sin(e) + o)^-b) above the horizon, none below it: with o the haze ends a little below the horizon. Fitted per Haze
 /// within 0.0044 rms up to Haze 2 (a step of those captures there is 0.012) and 0.0002 from 3;
-/// (Haze, τ0, b), interpolated linearly between. Up to Haze 2 only the exponent grows, 2 % hidden at
+/// (Haze, τ0, b, o), interpolated linearly between. Up to Haze 2 only the exponent grows, 2 % hidden at
 /// the zenith; from 2 to 3 the haze thickens (τ0 to 1.02) and above 3 it climbs up the sky, leaving a
 /// hole of 36 % skybox straight up.
 ///
@@ -904,33 +904,35 @@ pub fn tint_at((above, below): (Vec3, Vec3), direction: Vec3) -> Vec3 {
 /// Haze fitted worse (rms 0.0060 for 0.0036 at 0.05, 0.0018 for 0.0002 at 10), and the recorded Atmosphere case Color red (Haze 2; its green and blue show the skybox's share alone) had
 /// 0.934 of the skybox left 27 degrees up, 0.133 at 3 and 0.029 at 2 where that gave 0.921, 0.124 and 0.021; now 0.930, 0.132
 /// and 0.027. The glare, which follows the haze's square, says the same ([`AtmosphereSky::sky`]).
-const HAZE_PROFILE: [(f32, f32, f32); 22] = [
-	(0.05, 0.0233, 0.61),
-	(0.1, 0.0228, 0.642),
-	(0.25, 0.022, 0.729),
-	(0.5, 0.021, 0.869),
-	(0.75, 0.0206, 1.001),
-	(1.0, 0.0201, 1.132),
-	(1.5, 0.0207, 1.365),
-	(2.0, 0.0208, 1.602),
-	(2.05, 0.0737, 1.616),
-	(2.1, 0.1251, 1.644),
-	(2.15, 0.1764, 1.668),
-	(2.2, 0.2271, 1.693),
-	(2.4, 0.4286, 1.797),
-	(2.6, 0.6325, 1.891),
-	(2.8, 0.8327, 1.999),
-	(3.0, 1.0154, 2.098),
-	(3.5, 1.0168, 2.347),
-	(4.0, 1.0178, 2.597),
-	(5.0, 1.0202, 3.096),
-	(6.0, 1.0232, 3.591),
-	(8.0, 1.0283, 4.586),
-	(10.0, 1.0332, 5.582),
+///
+/// The rows at 1.5 and 2 are read finer, from pictures of a Roblox client against the same sky without the haze: 1.5 from two hours
+/// of the scene board (banding/sky-horizon-atmosphere-clock9 and -clock17, green and blue; 0.40 of a `SCENE_STEP` rms for 0.87
+/// before), 2 from the case Color red (0.50 for 1.08), checked on the grey haze of the case Glare 0, which it isn't fitted on
+/// (0.03 of a step off in the mean for 0.72). At both the haze hid up to 0.006 too much of the sky 6 to 13 degrees up.
+const HAZE_PROFILE: [(f32, f32, f32, f32); 22] = [
+	(0.05, 0.0233, 0.61, 0.005),
+	(0.1, 0.0228, 0.642, 0.005),
+	(0.25, 0.022, 0.729, 0.005),
+	(0.5, 0.021, 0.869, 0.005),
+	(0.75, 0.0206, 1.001, 0.005),
+	(1.0, 0.0201, 1.132, 0.005),
+	(1.5, 0.01938, 1.3794, 0.00424),
+	(2.0, 0.01932, 1.6535, 0.00785),
+	(2.05, 0.0737, 1.616, 0.005),
+	(2.1, 0.1251, 1.644, 0.005),
+	(2.15, 0.1764, 1.668, 0.005),
+	(2.2, 0.2271, 1.693, 0.005),
+	(2.4, 0.4286, 1.797, 0.005),
+	(2.6, 0.6325, 1.891, 0.005),
+	(2.8, 0.8327, 1.999, 0.005),
+	(3.0, 1.0154, 2.098, 0.005),
+	(3.5, 1.0168, 2.347, 0.005),
+	(4.0, 1.0178, 2.597, 0.005),
+	(5.0, 1.0202, 3.096, 0.005),
+	(6.0, 1.0232, 3.591, 0.005),
+	(8.0, 1.0283, 4.586, 0.005),
+	(10.0, 1.0332, 5.582, 0.005),
 ];
-
-/// What the haze profile adds to the sine of the elevation: the haze ends a little below the horizon.
-const HAZE_HORIZON: f32 = 0.005;
 
 /// The haze light: Studio lights the haze with the sky light's ambient cube of the skybox (a white
 /// skybox's haze is 1.024 x its radiance; one-image skies blend by n² like the sky light,
@@ -1010,8 +1012,8 @@ pub struct AtmosphereParams {
 /// the haze, the sky diffuse does not).
 #[derive(Clone, Copy, Debug)]
 pub struct AtmosphereSky {
-	/// The haze profile (τ0, b) for the Haze; None without haze
-	haze: Option<(f32, f32)>,
+	/// The haze profile (τ0, b, o) for the Haze; None without haze
+	haze: Option<(f32, f32, f32)>,
 	/// Color², the haze's tint of the sky light
 	color: Vec3,
 	/// The skybox's ambient cube times the haze light scale: +X, -X, +Y, -Y, +Z, -Z
@@ -1052,21 +1054,21 @@ impl AtmosphereSky {
 
 	/// The share of the skybox the haze hides looking along `direction`.
 	pub fn haze(&self, direction: Vec3) -> f32 {
-		let Some((tau, exponent)) = self.haze else {
+		let Some((tau, exponent, horizon)) = self.haze else {
 			return 0.0;
 		};
 		if direction.y <= 0.0 {
 			return 1.0;
 		}
-		1.0 - (-tau * (direction.y + HAZE_HORIZON).powf(-exponent)).exp()
+		1.0 - (-tau * (direction.y + horizon).powf(-exponent)).exp()
 	}
 
 	/// These parameters for the sky pass, which draws the same [`Self::sky`] from the skybox's images
 	/// (shaders/sky.wgsl `through_atmosphere`).
 	pub fn shader_params(&self) -> AtmosphereParams {
-		let (tau, exponent) = self.haze.unwrap_or((0.0, 0.0));
+		let (tau, exponent, horizon) = self.haze.unwrap_or_default();
 		AtmosphereParams {
-			haze: [tau, exponent, HAZE_HORIZON, if self.haze.is_some() { 1.0 } else { 0.0 }],
+			haze: [tau, exponent, horizon, if self.haze.is_some() { 1.0 } else { 0.0 }],
 			color: self.color.extend(0.0).to_array(),
 			light: self.light.map(|light| light.extend(0.0).to_array()),
 			glare: self.glare.extend(0.0).to_array(),
@@ -1092,21 +1094,21 @@ impl AtmosphereSky {
 	}
 }
 
-/// (τ0, b) of [`HAZE_PROFILE`] at a Haze.
-fn haze_profile(haze: f32) -> (f32, f32) {
+/// (τ0, b, o) of [`HAZE_PROFILE`] at a Haze.
+fn haze_profile(haze: f32) -> (f32, f32, f32) {
 	let first = HAZE_PROFILE[0];
 	if haze <= first.0 {
-		return (first.1, first.2);
+		return (first.1, first.2, first.3);
 	}
 	for pair in HAZE_PROFILE.windows(2) {
-		let ((h0, t0, b0), (h1, t1, b1)) = (pair[0], pair[1]);
+		let ((h0, t0, b0, o0), (h1, t1, b1, o1)) = (pair[0], pair[1]);
 		if haze <= h1 {
 			let t = (haze - h0) / (h1 - h0);
-			return (t0 + (t1 - t0) * t, b0 + (b1 - b0) * t);
+			return (t0 + (t1 - t0) * t, b0 + (b1 - b0) * t, o0 + (o1 - o0) * t);
 		}
 	}
 	let last = HAZE_PROFILE[HAZE_PROFILE.len() - 1];
-	(last.1, last.2)
+	(last.1, last.2, last.3)
 }
 
 /// The glare lobe's exponent for a channel's Decay D: 2^(5 (1 - D) / (1 + 0.225 D)) - 1. Measured where the haze hides the whole
@@ -1125,6 +1127,24 @@ pub fn atmosphere_cube(sky: &CubeImage, atmosphere: &AtmosphereSky) -> CubeImage
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// What the haze hides of the sky by the sine of the elevation, read from pictures of a Roblox client with and without the haze:
+	/// at Haze 1.5 (the scene board's sky-horizon-atmosphere-clock9 over sky-horizon-clock9, the mean of green and blue) and at Haze 2
+	/// (the documented case Color red over Haze 0, the mean of green and blue; studio-automation measure-doc 2026-12-24).
+	#[test]
+	fn haze_hides_as_much_sky_as_recorded() {
+		let recorded: [(f32, &[(f32, f32)]); 2] = [
+			(1.5, &[(0.0218, 0.9482), (0.0333, 0.8351), (0.0554, 0.6127), (0.0767, 0.4615), (0.1105, 0.3196), (0.1489, 0.2292), (0.2134, 0.1464), (0.288, 0.1004)]),
+			(2.0, &[(0.0341, 0.9738), (0.0433, 0.9288), (0.055, 0.847), (0.07, 0.7324), (0.0889, 0.6004), (0.1131, 0.4683), (0.1437, 0.3516), (0.2323, 0.1857)]),
+		];
+		for (haze, shares) in recorded {
+			let (tau, exponent, horizon) = haze_profile(haze);
+			for &(height, hidden) in shares {
+				let share = 1.0 - (-tau * (height + horizon).powf(-exponent)).exp();
+				assert!((share - hidden).abs() < 0.003, "Haze {haze} at {height}: {share} for {hidden}");
+			}
+		}
+	}
 
 	/// The night's direct light is the same from dusk to dawn.
 	#[test]
