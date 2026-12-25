@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use glam::Vec3;
 
-use super::beams::{BEAM_RADIANCE, BeamVertex};
+use super::beams::{BEAM_RADIANCE, BeamVertex, SEGMENT};
 use crate::scene::particles::{color_at, number_at};
 use crate::scene::Trail;
 
@@ -110,18 +110,18 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 		if points[index + 1].starts_strip {
 			continue;
 		}
-		let ((a, b), (c, d)) = (pair[0], pair[1]);
-		out.extend_from_slice(&[a, b, d, a, d, c]);
+		let corners = [pair[0].0, pair[0].1, pair[1].0, pair[1].1];
+		out.extend(SEGMENT.map(|corner| corners[corner]));
 	}
 	Some(middles[middles.len() - 1])
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
 	use super::*;
 	use crate::scene::trails::TrailPoint;
 
-	fn trail(points: Vec<TrailPoint>) -> Trail {
+	pub fn trail(points: Vec<TrailPoint>) -> Trail {
 		Trail {
 			path: "Test.Trail".into(),
 			referent: rbx_dom_weak::types::Ref::none(),

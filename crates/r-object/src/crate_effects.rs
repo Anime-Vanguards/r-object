@@ -105,6 +105,8 @@ pub mod render {
 
     #[cfg(test)]
     mod recorded_beam_tip_tests;
+    #[cfg(test)]
+    mod recorded_segment_split_tests;
     pub use r_object_draw::render::renderdoc;
     pub mod residency {
         pub use r_object_draw::render::residency::in_draw;
