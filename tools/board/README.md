@@ -250,6 +250,7 @@ images of the Materials page.
   doesn't decide.
 - **Every part counts for itself.** A part without a clear start keeps the place r-object gives it, as all parts did before: a texture too faint or too
   small to tell, Glass, a MaterialVariant, an atlas of the older set, anything that isn't a plain part. Each scene's row says which take was used and for how many parts (`textureStarts`).
+  r-object finds a part by its place alone, so of two parts with the same centre (a box in a box) only the first can have a start of its own, and the second is drawn with it.
 
 **Checked** on r-object's own pictures, whose starts are known. Of 477 parts with a plain material (not blended) in 467 scenes, 216 had a clear start. 214 of these
 are the start the part was drawn with, and the other two lie 0.0002 and 0.007 of a tile from it, which is less than half a pixel. 124 of the 216 are in scenes

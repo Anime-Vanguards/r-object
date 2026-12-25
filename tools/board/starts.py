@@ -2,7 +2,7 @@
 
 The client starts many materials' textures at a random place on every part it makes: along each axis one of 64 numbers (textures.TABLE) times the
 mean of the part's three sides. A take shows one draw of them. This finds it from the take alone, once, and keeps it beside the take as
-take-<n>.start.json; the board then draws the scene with the starts of its take (board.py render --starts).
+take-<n>.start.json; the board then draws the scene with the starts of its take (board.py render --texture-starts).
 
   the sides of a part are laid out flat and the images the Materials page lists are slid over them, as textures.py does;
   of the 4,096 starts the client can pick, the one that leaves the least over on all sides together is the part's, if it is clearly the best:
