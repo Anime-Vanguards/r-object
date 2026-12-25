@@ -690,18 +690,6 @@ pub fn shows_material(part: &Part) -> bool {
 	!matches!(part.geometry, Geometry::Special { mesh_type: FILE_MESH | HEAD, .. }) && !draws_nothing(&part.geometry)
 }
 
-/// How a see-through part takes its place among those at one distance from the camera (where the draws are sorted: `submit_views`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum Tie {
-	/// The larger one first, and so all that lies where it does: an adornment's piece
-	Size,
-	/// By the order they were made in, whatever their sizes
-	Made,
-	/// The same, after those of other materials: SmoothPlastic
-	MadeLast,
-}
-
 /// A part's draw: which mesh and index range, its instance slot and material bind group.
 #[derive(Clone)]
 #[doc(hidden)]
@@ -775,9 +763,9 @@ pub struct DrawItem {
 	/// everything else that blends, and writes no depth, so what is behind it draws over it too
 	#[doc(hidden)]
 	pub with_glass: bool,
-	/// Its place among see-through parts at one distance
+	/// An adornment's piece: it and the see-through parts at its distance draw the larger first (`submit_views`)
 	#[doc(hidden)]
-	pub tie: Tie,
+	pub by_size: bool,
 	/// (part index, ZIndex, decal index): decals of one part in ZIndex order, and of see-through parts at one distance too
 	#[doc(hidden)]
 	pub decal_order: (u32, i32, u32),
@@ -827,7 +815,7 @@ impl DrawItem {
 				== (other.transparent, other.double_sided, other.casts_shadow, other.casts_light_shadow, other.shadow_cutout, other.decal, other.forcefield, other.write_depth, other.glass, other.highlight_only, other.occludes, other.simple_opaque)
 			&& self.cuts_highlight == other.cuts_highlight
 			&& self.with_glass == other.with_glass
-			&& self.tie == other.tie
+			&& self.by_size == other.by_size
 			&& self.on_top == other.on_top
 			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)

@@ -297,7 +297,7 @@ impl KeptWalk {
 	#[doc(hidden)]
 	pub fn new(document: &Document, without_screen: bool) -> Self {
 		let mut walk = Self {
-			scene: Scene { setting: document.setting.as_deref().map(super::super::load::path_segment), play: document.play, scripted: document.scripted, ..Default::default() },
+			scene: Scene { setting: document.setting.as_deref().map(super::super::load::path_segment), play: document.play, ..Default::default() },
 			slots: Vec::new(),
 			ids: FastMap::default(),
 			at: Vec::new(),
