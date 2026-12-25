@@ -260,8 +260,8 @@
 				let [x, y] = middle(place);
 				let away = [(x - width as f32 / 2.0) * stud, (y - height as f32 / 2.0) * stud];
 				let z = 30.0 / (1.0 + near) / (1.0 + away[0] * away[0] + away[1] * away[1]).sqrt();
-				board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 115, 0.0);
-				board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 26, 3.0);
+				board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 114, 0.0);
+				board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 25, 3.0);
 			}
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
@@ -604,7 +604,8 @@
 
 	/// A FarIntensity under [`super::DOF_FAR_FINE_BELOW`] blurs on the picture's own pixels: three pixels before and two into the left side of squares in
 	/// focus and 0.1, 0.7 and 1.3 out of it (`s`), and the same three steps across their upper left corner, as recorded with our own automation tool (Roblox
-	/// Studio 0.751, 644 x 404, quality level 21). 0.1 is what a DepthOfFieldEffect has where nothing sets it.
+	/// Studio 0.751, 644 x 404, quality level 21). 0.1 is what a DepthOfFieldEffect has where nothing sets it. The squares' Color3.new(0.45, 0.45, 0.45)
+	/// is 114 of 255 there: the part shows 186, Neon's level for 114, where 115 gives 188 to 189.
 	#[test]
 	fn a_weak_far_blur_blurs_the_picture_s_own_pixels_as_in_studio() {
 		let state = FixtureState::new("dof-weak-far");
@@ -618,7 +619,7 @@
 			(0.2, [([23, 35, 52, 186, 186], [23, 36, 186]), ([23, 36, 72, 186, 186], [23, 41, 186]), ([23, 39, 93, 183, 186], [23, 53, 181]), ([23, 41, 101, 175, 186], [23, 52, 165])]),
 		];
 		for (far, levels) in studio {
-			let picture = upright(&renderer, [644, 404], 45.0, &squares.map(|([x, y], distance)| ([x as f32, y as f32], distance)), [51, 115], far, 0.0);
+			let picture = upright(&renderer, [644, 404], 45.0, &squares.map(|([x, y], distance)| ([x as f32, y as f32], distance)), [51, 114], far, 0.0);
 			for (([x, y], distance), (row, corner)) in squares.into_iter().zip(levels) {
 				let drawn_row: [f32; 5] = std::array::from_fn(|i| picture[(y + 22) * 644 + x - 3 + i]);
 				let drawn_corner: [f32; 3] = std::array::from_fn(|i| picture[(y + i - 2) * 644 + x + i - 2]);
