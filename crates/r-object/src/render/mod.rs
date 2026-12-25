@@ -280,6 +280,8 @@ mod recorded_sun_tests;
 #[cfg(test)]
 mod recorded_truss_tests;
 #[cfg(test)]
+mod recorded_upright_cards_tests;
+#[cfg(test)]
 mod recorded_clothing_tests;
 #[cfg(test)]
 mod recorded_decals_tests;

@@ -736,9 +736,14 @@ fn rotation(transform: &Affine3A) -> Quat {
 
 /// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped. What a motion draws
 /// between two keys, and a camera track ([`crate::video::track_camera`]) the same way, so a camera that
-/// rides a moving part stays where it is on the part.
+/// rides a moving part stays where it is on the part. One rotation at both keys stays to its last bit, which
+/// a quaternion would round: it turns the image of a flat particle going straight up (render::particles
+/// `perpendicular_up`).
 pub fn between(a: &Affine3A, b: &Affine3A, alpha: f32) -> Affine3A {
 	let position = Vec3::from(a.translation).lerp(Vec3::from(b.translation), alpha);
+	if a.matrix3 == b.matrix3 {
+		return Affine3A { matrix3: a.matrix3, translation: position.into() };
+	}
 	Affine3A::from_rotation_translation(rotation(a).slerp(rotation(b), alpha), position)
 }
 
@@ -5681,6 +5686,17 @@ fn out_of_world_timeline(raw: &Timeline, spans: &[(f32, bool)], explosion: bool,
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A part that only moves keeps its rotation between two keys to the last bit: exact quarter turns, and those off by the rounding of a
+	/// sine or cosine.
+	#[test]
+	fn a_motion_without_a_turn_keeps_its_rotation_exactly() {
+		for lean in [0.0f32, -4.371139e-8] {
+			let quarter = glam::Mat3A::from_cols_array(&[1.0, 0.0, 0.0, 0.0, lean, 1.0, 0.0, -1.0, lean]);
+			let at = |x: f32| Affine3A { matrix3: quarter, translation: glam::Vec3A::new(x, 0.0, 0.0) };
+			assert_eq!(between(&at(1.0), &at(3.0), 0.5), at(2.0), "{lean}");
+		}
+	}
 
 	#[test]
 	fn easing_matches_tweenservice() {
