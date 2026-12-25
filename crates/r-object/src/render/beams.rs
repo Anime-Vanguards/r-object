@@ -18,9 +18,8 @@ use in_draw::control;
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 
-/// An unlit beam shows Color² · Brightness at this radiance, like a sky texel (beam-shape: a white
-/// Brightness-1 beam displays 223 of 255).
-pub const BEAM_RADIANCE: f32 = 1.935;
+/// An unlit beam shows Color² · Brightness at this radiance, a particle's (beam-shape: a white Brightness-1 beam displays 223 of 255).
+pub const BEAM_RADIANCE: f32 = super::particles::PARTICLE_RADIANCE;
 
 /// A segment's two triangles, for beams and trails: corners 0 and 1 are one row's sides, 2 and 3 the next row's. They meet along
 /// the line from the first row's second side to the next row's first, which shows wherever a segment's two ends aren't

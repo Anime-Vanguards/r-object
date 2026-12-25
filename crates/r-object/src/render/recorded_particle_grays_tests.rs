@@ -49,8 +49,9 @@ fn squares(white: &ContentId, influence: f32) -> ModelBuilder {
 	model
 }
 
-/// A particle's own light and the steps it is rounded to (common.wgsl `TARGET_STEP`) give the recorded levels: at least 82 of these 96
-/// exactly and the others next to them. Steps of 2.7821 / 1023 give 78.
+/// A particle's own light ([`PARTICLE_RADIANCE`](super::particles::PARTICLE_RADIANCE)) and the steps it is rounded to (common.wgsl
+/// `TARGET_STEP`) give the recorded levels: at least 89 of these 96 exactly and the others next to them. A white of 1.935 gives 84, and
+/// with steps of 2.7821 / 1023 it gave 78.
 #[test]
 fn gray_particles_show_the_recorded_levels() {
 	let studio = Studio::new("particle-grays");
@@ -81,7 +82,7 @@ fn gray_particles_show_the_recorded_levels() {
 			}
 		}
 	}
-	assert!(exact >= 82 && far == 0, "{exact} of 96 exact, {far} more than a level off:\n{}", off.join("\n"));
+	assert!(exact >= 89 && far == 0, "{exact} of 96 exact, {far} more than a level off:\n{}", off.join("\n"));
 }
 
 /// Particles, beams and trails are rounded to the same steps as the surfaces' noise is made for.
