@@ -428,13 +428,15 @@ mod sun_shadow_tests {
 	/// recorded edge shows (SUN_ROWS). Maps of another size are read at the filter's own 256 steps a row.
 	#[test]
 	fn a_point_is_read_on_the_clients_row_of_each_sun_map() {
-		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		// (ground 2,000 studs deep: the camera looks straight down at it from 1.2 studs, so the second map's sphere begins 5 studs under its top, the last's 65, and a
+		// map that no surface reaches isn't made)
+		let ground = culling::Bounds::new((Vec3::new(-2000.0, -2000.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
 		let sun = environment::sun_direction(16.5, 38.0);
 		let up = sun.as_dvec3().cross(DVec3::Y.cross(sun.as_dvec3()).normalize()).normalize();
 		let camera = CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }.place(None, 640, 360);
 		let smaller = SunShadowQuality { texels: &[256, 512, 512, 1024], ..SUN_SHADOWS };
 		for quality in [&SUN_SHADOWS, &smaller] {
-			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, quality);
+			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [ground].into_iter(), 0.2, quality);
 			assert_eq!(cascades.len(), 4);
 			for (cascade, (first, rows)) in cascades.iter().zip(SUN_ROW_FIRST) {
 				let texel = 2.0 * f64::from(cascade.half) / f64::from(cascade.texels);
@@ -443,7 +445,9 @@ mod sun_shadow_tests {
 					let at = cascade.lookup * point.extend(1.0);
 					let down = middle - up.dot(point.as_dvec3()) / texel;
 					if cascade.texels == SUN_SHADOWS.texels[cascade.index] {
-						assert_eq!(cascade.lookup.w_axis.y, ((first + 0.5 * rows + middle) / SUN_ROWS) as f32, "map {}", cascade.index);
+						// (the same 32-bit number: the last digits of the 64-bit sums, 1e-16, are left where it is 0, and two such numbers that differ are 1e-11 apart or more)
+						let start = ((first + 0.5 * rows + middle) / SUN_ROWS) as f32;
+						assert!((cascade.lookup.w_axis.y - start).abs() <= 1e-12, "map {}: {} for {start}", cascade.index, cascade.lookup.w_axis.y);
 						let cells = (f64::from(at.y) - (first + 0.5 * rows + down) / SUN_ROWS) * 2f64.powi(21);
 						assert!(cells.abs() <= 0.15, "map {}: {cells:.3} cells off", cascade.index);
 						assert_eq!([f64::from(at.z), f64::from(at.w)], [first - 0.5 * (f64::from(cascade.texels) - rows), 15.0], "map {}", cascade.index);
