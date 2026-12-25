@@ -755,6 +755,7 @@ pub(crate) fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		geometry,
 		color,
 		material,
+		own_material,
 		material_variant,
 		transparency,
 		reflectance,
@@ -783,6 +784,7 @@ pub(crate) fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		geometry: b_geometry,
 		color: b_color,
 		material: b_material,
+		own_material: b_own_material,
 		material_variant: b_material_variant,
 		transparency: b_transparency,
 		reflectance: b_reflectance,
@@ -805,6 +807,7 @@ pub(crate) fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 	} = b;
 	let core_same = *size == *b_size
 		&& *material == *b_material
+		&& *own_material == *b_own_material
 		&& *color == *b_color
 		&& reflectance.to_bits() == b_reflectance.to_bits()
 		&& *cast_shadow == *b_cast_shadow
@@ -2652,6 +2655,7 @@ mod tests {
 				geometry: Geometry::Block,
 				color: Vec3::ONE,
 				material: 256,
+				own_material: None,
 				material_variant: String::new(),
 				transparency: 0.0,
 				reflectance: 0.0,
@@ -2925,6 +2929,7 @@ mod tests {
 				geometry: Geometry::Block,
 				color,
 				material,
+				own_material: None,
 				material_variant: String::new(),
 				transparency,
 				reflectance: 0.0,
@@ -3300,6 +3305,7 @@ mod tests {
 				geometry: Geometry::Block,
 				color: Vec3::new(0.8, 0.3, 0.2),
 				material: 256,
+				own_material: None,
 				material_variant: String::new(),
 				transparency: 0.0,
 				reflectance: 0.0,
