@@ -2112,6 +2112,8 @@ class Loop(unittest.TestCase):
 		self.assertEqual({word for *_, word in still}, {"can't tell"})
 		self.assertIn("TOO FEW to go by", few.getvalue())
 		self.assertNotIn("nothing moved", few.getvalue())
+		self.assertIn("CAN'T TELL is not \"no change\": only --all says what the change does to AO, open floor, sky, part edges, part faces\n", few.getvalue())
+		self.assertEqual(few.getvalue().count("never replaces --all before a landing"), 2)
 		enough = mock.patch.object(loop, "FEW", 0)
 		enough.start()
 		self.addCleanup(enough.stop)
@@ -2124,6 +2126,8 @@ class Loop(unittest.TestCase):
 		self.assertIn("1 lost", said)
 		self.assertRegex(said, r"FIRST ANSWER: sun shadow: better, AO: nothing moved, .*all classes: better\n  the change shows in 2 of 2 scenes")
 		self.assertNotIn("TOO FEW to go by", said)
+		self.assertNotIn("CAN'T TELL", said)
+		self.assertIn("never replaces --all before a landing", said)
 		out = io.StringIO()
 		with contextlib.redirect_stdout(out):
 			loop.report(was, {**was, "c": now["c"] | {"split": [[0, 900, 0, 0]] + [[0] * 4] * 5}}, {}, [], None, None, 5, None, ({"a", "b"}, {"b", "c"}, "Glass"))

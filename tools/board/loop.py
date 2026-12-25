@@ -1730,7 +1730,11 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 			return first_answer(*(said(some, weight) for some in both))
 		answers = [[name or "all classes", name, None, answer(weigher(name))] for name in [*classes.CLASSES, None]] + ([[f"{cls} ({term})", cls, term, answer(weigher(cls, term))]] if term else [])
 		print("FIRST ANSWER: " + ", ".join(f"{name}: {word}" for name, _, _, word in answers))
-		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])) + "; --all has the last word")
+		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])))
+		unsure = [name for name, _, _, word in answers if word == "can't tell"]
+		if unsure:
+			print(f"  CAN'T TELL is not \"no change\": only --all says what the change does to {', '.join(unsure)}")
+		print("  This is for choosing between tries. It never replaces --all before a landing")
 		if sum(shown) < FEW:
 			print("  TOO FEW to go by: it may show in scenes that are not here. --with <a property, class or material it acts on> takes those that set it")
 	if group:
@@ -1894,7 +1898,7 @@ def main():
 	s = sub.add_parser("check", help="what a change does")
 	s.add_argument("--scenes", type=int, default=300, help="how many scenes that show the class (default 300); every scene that matches is drawn beside them")
 	s.add_argument("--all", action="store_true", help="every scored scene, those with GUI too")
-	s.add_argument("--small", action="store_true", help="a first answer: an even sample of the whole board and the matching scenes nearest their limit")
+	s.add_argument("--small", action="store_true", help="a first answer, for choosing between tries: an even sample of the whole board and the matching scenes nearest their limit. A landing needs --all")
 	s.add_argument("--with", dest="named", help="with --small: scenes that set these properties, classes or materials too, instead of those that the changed code names")
 	s.add_argument("--gui", action="store_true", help="the scenes with GUI alone")
 	s.add_argument("--keys", help="these scenes alone, as group/name or key")
