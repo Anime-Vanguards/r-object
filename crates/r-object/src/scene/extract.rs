@@ -2463,7 +2463,8 @@ mod tests {
 				let colors = model.child(root, InstanceBuilder::new("BodyColors").with_property("LeftArmColor", BrickColor::BrightBlue));
 				let expected = if precise {
 					model.set(colors, "LeftArmColor3", Color3::new(0.05, 0.41, 0.67));
-					glam::Vec3::new(0.05, 0.41, 0.67)
+					// (12.75, 104.55 and 170.85 of 255, cut: a_limb_takes_its_body_color_cut_to_whole_255ths)
+					glam::Vec3::new(12.0, 104.0, 170.0) / 255.0
 				} else {
 					glam::Vec3::new(13.0, 105.0, 172.0) / 255.0
 				};

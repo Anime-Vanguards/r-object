@@ -1301,7 +1301,8 @@
 
 		let precise = crate::scene::props::default(ustr("BodyColors"), ustr("TorsoColor3")).unwrap();
 		let Variant::Color3(rgb) = precise else { panic!("expected TorsoColor3") };
-		let expected = glam::Vec3::new(rgb.r, rgb.g, rgb.b);
+		// (whole 255ths, which the file and the default hold a last digit apart)
+		let expected = (glam::Vec3::new(rgb.r, rgb.g, rgb.b) * 255.0).round() / 255.0;
 		assert_ne!(expected, glam::Vec3::X);
 
 		for (rig, class, torso) in [(0, "Part", "Torso"), (1, "MeshPart", "UpperTorso")] {
