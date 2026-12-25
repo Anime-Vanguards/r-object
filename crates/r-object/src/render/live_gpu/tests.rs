@@ -297,7 +297,7 @@
 		let tile_uri = "rbxassetid://990011";
 		let fx_uri_a = "rbxassetid://990022";
 		let fx_uri_b = "rbxassetid://990033";
-		make_tex("tile.tex", tile_uri, [240, 200, 40, 255], [30, 50, 180, 255]);
+		make_tex("tile.tex", &crate::render::texels::image_key(tile_uri), [240, 200, 40, 255], [30, 50, 180, 255]);
 		make_tex("fx_a.tex", fx_uri_a, [255, 120, 80, 255], [255, 255, 255, 200]);
 		make_tex("fx_b.tex", fx_uri_b, [80, 220, 255, 255], [200, 255, 255, 200]);
 

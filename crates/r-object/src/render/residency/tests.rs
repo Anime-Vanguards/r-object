@@ -113,7 +113,7 @@
 		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
 		let path = state.path().join(format!("{seed}.tex"));
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
-		let key = uri.to_string();
+		let key = crate::render::texels::image_key(uri);
 		renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap()
 	}
 

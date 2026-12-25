@@ -489,7 +489,8 @@
 		let path = state.path().join("disc.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://550055";
-		let _texture = renderer.textures.get_or_load(&(content_key(uri), TextureUse::Color), || texture_files::open(&path, uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
+		let key = crate::render::texels::image_key(uri);
+		let _texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
 		// the left and right decals' Transparency
 		let scene = |left: f32, right: f32| {
 			let mut model = ModelBuilder::new("Decals");

@@ -54,7 +54,7 @@ fn a_normal_of_zero_points_against_all_three_axes() {
 	let state = FixtureState::new("zero-normal");
 	let gpu = crate::render::test_gpu();
 	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
-	let mut renderer = Renderer::new(gpu, assets).expect("a renderer");
+	let renderer = Renderer::new(gpu, assets).expect("a renderer");
 	let [one, two] = [false, true].map(|both| {
 		let path = state.path().join(format!("triangle-{both}.mesh"));
 		std::fs::write(&path, triangle(both)).unwrap();
