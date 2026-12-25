@@ -268,6 +268,8 @@ mod recorded_beams_tests;
 #[cfg(test)]
 mod recorded_effects_tests;
 #[cfg(test)]
+mod recorded_emitter_order_tests;
+#[cfg(test)]
 mod recorded_far_tile_tests;
 #[cfg(test)]
 mod recorded_cells;
@@ -10479,17 +10481,14 @@ impl Renderer {
 		// at one distance parts, beams and trails draw before particles and GUIs after them
 		// (particle-part-ties: a white particle at the centre of a red ball, ForceField or
 		// SmoothPlastic, draws over it whatever their sizes or their order in the file); emitters
-		// there draw the one whose particles moved further away from the camera since they spawned
-		// last, over the others (vfx-moving-ties: a white square sent 1 stud away or towards the
-		// camera from a red one's attachment, Sizes 0.8 against 1 and 1 against 0.8, Studio's top
-		// colour in all four the reverse of their depths, a sideways one by their sizes; Rule's aura:
-		// its black emitters on its part, their particles a little towards the camera, under the glow
-		// of those on its attachment; only at one place: an effect's fire, its emitters a few studs
-		// apart, keeps the order of their places), then their largest particles first, the smaller over
-		// them, and those of one size in their order in the file (particle-ties, -ties2, -ties3: the
-		// smaller of two squares at one place on top, whichever comes first; their largest Size over
-		// their life, not their size now; 0.002 studs nearer wins over any size; where they spawned
-		// in their part does not count, vfx-sibling-order's pairs on parts keeping their sizes' order).
+		// there draw the one first whose box is nearest to the eye, under the others: the box round where its
+		// properties could take a particle and round the places of those alive (`ParticleEmitter::reach`,
+		// recorded_emitter_order_tests). So a burst flying every way goes under a still glow on its Attachment,
+		// the larger of two still squares under the smaller, and one sent away from the camera over one that
+		// stays; those whose boxes are as near, or both hold the eye, keep their order in the file. Only at one
+		// place: an effect's fire, its emitters a few studs apart, keeps the order of their places, and 0.002
+		// studs nearer wins over any box. Studio keeps to this while it draws 32 see-through things or fewer;
+		// from the 33rd on some pairs at one place turn round, by no rule we found.
 		// Parts at one distance draw the larger first too (an effect's rings: eight Glass spheres on one
 		// centre, 7.42 to 4.67 studs across in no order in the file, each ring drawn where no smaller
 		// sphere covers it). Parts tied in distance and size that a script made draw the one made first over
@@ -10506,10 +10505,10 @@ impl Renderer {
 			Blended::Part(draw) => (0, 0.0, -draw.bound.1, if scene.scripted { -(place as i64) } else { place as i64 }),
 			Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
 			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
-			Blended::Particles(draw) => (1, draw.moved, -prepared.particles.summary(draw.emitter).map_or(0.0, |s| s.largest_size), 0),
-			// a legacy effect's systems at one place keep their own order (a Fire's wisps over its flame:
-			// legacy-fire-cover)
-			Blended::Legacy(_) => (1, 0.0, 0.0, 0),
+			Blended::Particles(draw) => (1, draw.reach, 0.0, 0),
+			// an Explosion's and a ForceField's systems at one place keep their own order, over the emitters there
+			// (Studio puts an emitter with a large enough box under an Explosion, one with a small box over it)
+			Blended::Legacy(_) => (1, f32::MAX, 0.0, 0),
 			Blended::Gui(_) => (2, 0.0, 0.0, 0),
 		};
 		// (each item's place in the order the scene made them: what the sort keeps for ties but parts')

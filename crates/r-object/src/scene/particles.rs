@@ -1,7 +1,7 @@
 //! ParticleEmitters: where particles spawn and every property of their look and motion (notes/render.md
 //! "Particles"). The renderer simulates them; nothing here is random.
 
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Mat3, Vec2, Vec3, Vec3A};
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{Ref, Variant};
 
@@ -19,6 +19,11 @@ const MAX_RATE: f32 = 400.0;
 
 /// The most columns or rows a Custom flipbook grid is read with.
 const MAX_FLIPBOOK_SIZE: i32 = 1024;
+
+/// How far `point` is from the box from `low` to `high`, 0 within it.
+pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
+	(low - point).max(point - high).max(Vec3::ZERO).length()
+}
 
 /// The most light a ParticleEmitter's particle emits per channel, as transparent Neon's
 /// (notes/render.md "Particles": particle-bright).
@@ -350,6 +355,52 @@ impl ParticleEmitter {
 	pub fn largest_size(&self) -> f32 {
 		let envelopes: Vec<f32> = self.size_keys.iter().map(|key| key.2.abs()).collect();
 		(0..32).map(|k| number_at(&self.size_keys, k as f32 / 31.0, &envelopes)).fold(0.0, f32::max)
+	}
+
+	/// The box Studio orders emitters at one distance by (recorded_emitter_order_tests), along the world's axes from where this one
+	/// emits. It holds where the properties as they are now could take a particle: its part's box, no less than 2 studs across (all an
+	/// Attachment has), and that part's box grown by its largest Size round each of five even steps of a flight over its longest
+	/// Lifetime, at either end of Speed, in every direction SpreadAngle allows round EmissionDirection, laid along the emitter's own
+	/// axes and turned with it. And it holds the places of the particles `alive`, whatever their Size. Shape, TimeScale, LockedToPart
+	/// and Squash leave it as it is; WindAffectsDrag and VelocityInheritance were not measured.
+	pub fn reach(&self, alive: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
+		// (an emitter of Size 0.999 on an Attachment ties with any smaller one, one of Size 1 lies under them)
+		const LEAST: f32 = 0.9995;
+		const STEPS: usize = 5;
+		// (a negative Drag speeds a flight up past what an f32 holds)
+		const FAR: f32 = 1e15;
+		let half = self.size * 0.5;
+		let grown = half + self.largest_size();
+		let (mut low, mut high) = (-half.max(Vec3::splat(LEAST)), half.max(Vec3::splat(LEAST)));
+		// the directions' box: each angle's least cosine and largest sine
+		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());
+		let ((least_x, side_x), (least_y, side_y)) = (turned(self.spread_angle.x), turned(self.spread_angle.y));
+		let forward = crate::render::particles::NORMALS[self.emission_direction.min(5) as usize];
+		let first = if forward.x != 0.0 { Vec3::Z } else { Vec3::X };
+		let sideways = forward.cross(first).abs() * side_x + first * side_y;
+		let back = forward * least_x.min(least_y).min(least_x * least_y);
+		let (from, to) = (forward.min(back) - sideways, forward.max(back) + sideways);
+		let acceleration = Vec3::from(self.cframe.matrix3.transpose() * Vec3A::from(self.acceleration));
+		let step = self.lifetime.0.max(self.lifetime.1) / STEPS as f32;
+		let kept = (-self.drag * step).exp2();
+		// how far a flight has gone, and its speed, for each stud a second it left at and for each of its acceleration
+		let (mut gone, mut pulled, mut speed, mut pull) = (0.0, 0.0, 1.0, 0.0);
+		for _ in 0..STEPS {
+			gone += speed * step;
+			pulled += (pull + 0.5 * step) * step;
+			speed = (speed * kept).min(FAR);
+			pull = ((pull + step) * kept).min(FAR);
+			for way in [self.speed.0 * gone, self.speed.1 * gone] {
+				let middle = acceleration * pulled;
+				low = low.min((from * way).min(to * way) + middle - grown);
+				high = high.max((from * way).max(to * way) + middle + grown);
+			}
+		}
+		let axes = Mat3::from(self.cframe.matrix3);
+		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
+		let flights = sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)));
+		let from = Vec3::from(self.cframe.translation);
+		alive.into_iter().fold(flights, |(min, max), place| (min.min(place - from), max.max(place - from)))
 	}
 
 	/// How far beyond its part's half diagonal (`size`) the emitter's particles can start: a Cylinder

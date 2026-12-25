@@ -1863,8 +1863,9 @@ fn check_puff(studio: Studio) {
 /// bottom (-Y) direction of the parent BasePart."
 #[test]
 fn rise_velocity_is_how_fast_smoke_rises() {
-	let rise = |velocity: f32| mean(&burst(effect(InstanceBuilder::new("Smoke").with_property("RiseVelocity", velocity)).remove(0), 1.0, 200), |particle| particle.moved.y);
-	let seen = [-10.0, -2.0, 0.0, 2.0, 10.0].map(rise);
+	let height = |velocity: f32, age: f32| mean(&burst(effect(InstanceBuilder::new("Smoke").with_property("RiseVelocity", velocity)).remove(0), age, 200), |particle| particle.position.y);
+	// (from where the same puffs were born, all over the part)
+	let seen = [-10.0, -2.0, 0.0, 2.0, 10.0].map(|velocity| height(velocity, 1.0) - height(velocity, 0.0));
 	assert!(seen[2].abs() < 1e-3 && seen[3] > 1.0 && seen[4] > 4.0 * seen[3] && (seen[1] + seen[3]).abs() < 0.05 && seen[0] < 4.0 * seen[1], "{seen:?}");
 }
 
