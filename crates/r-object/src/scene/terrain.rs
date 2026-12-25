@@ -528,6 +528,12 @@ pub fn moving(scene: &Scene) -> bool {
 	scene.terrain.is_some() && scene.parts.iter().any(|part| moves(part))
 }
 
+/// Where the scene's water and grass are in their cycles at `time`: they look alike at two times that share it
+#[cfg(test)]
+pub(crate) fn moves_at(scene: &Scene, time: f32) -> [f32; 2] {
+	scene.terrain.as_ref().map_or([0.0; 2], |drawn| phases(&drawn.look, time).into())
+}
+
 /// Where the water's waves and the grass's sway are in their cycles at `time`
 fn phases(look: &Look, time: f32) -> (f32, f32) {
 	let waves_hz = if look.water.wave_size > 0.0 { look.water.wave_speed / 60.0 } else { 0.0 };

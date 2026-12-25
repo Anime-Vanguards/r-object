@@ -1,7 +1,7 @@
 // parity-page: doc-tests area=terrain
 //! Terrain against recordings of Studio 0.751.0.7511587 at graphics quality level 21, as our own automation tool recorded them
-//! (studio-automation): one test a recorded case, its points chosen before the recordings. Water moves by itself, so its cases compare
-//! averages over 24 pictures ([`Shot::shows_on_average`]).
+//! (studio-automation): one test a recorded case, its points chosen before the recordings. Water and grass move by themselves, so
+//! their cases compare averages over 24 and 144 pictures ([`Shot::shows_on_average`], [`Shot::shows_on_long_average`]).
 
 use super::recorded_scenes::{Shot, Verdict};
 
@@ -533,4 +533,42 @@ fn terrain_colours_without_the_2022_materials_have_studios_means() {
 		}
 		verdict
 	});
+}
+
+static TERRAIN_TERRAIN_DECORATION_TRUE_GRASSLENGTH_0_1: Shot = Shot::installed("audit-terrain-terrain-decoration-true-grasslength-0-1", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
+
+/// Decides "Terrain.Decoration true, GrassLength 0.1". Grass beside the pool of water, with Terrain.Decoration on.
+/// Points: the grass, back left; the grass, back right; the grass, front left; the grass, front right; the grass's front
+/// side. Recording: automation/3d-draw/audit-terrain-terrain-decoration-true-grasslength-0-1/2026-12-24-204926-d0eb0d and
+/// 2026-12-25-023217-aa8ddf (studio-automation), the mean of both, each of 144 pictures 0.75 seconds apart. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 4 of 5 differ: [1934, 653]: [95.8, 116.4, 76.0], Studio [75.902, 95.276, 55.395]; [2243, 647]: [81.6, 106.8, 67.2], Studio [75.53, 97.818, 42.951]; [2215, 857]: [86.6, 107.8, 67.2], Studio [63.382, 82.206, 34.603]; and more"]
+fn recorded_terrain_decoration_true_grasslength_0_1() {
+	TERRAIN_TERRAIN_DECORATION_TRUE_GRASSLENGTH_0_1.shows_on_long_average(&[
+		([1934, 653], [75.902, 95.276, 55.395]),
+		([2243, 647], [75.53, 97.818, 42.951]),
+		([2215, 857], [63.382, 82.206, 34.603]),
+		([2541, 867], [76.672, 98.442, 56.626]),
+		([2726, 1267], [47.0, 74.562, 44.812]),
+	]);
+}
+
+static TERRAIN_TERRAIN_DECORATION_TRUE_GRASSLENGTH_1: Shot = Shot::installed("audit-terrain-terrain-decoration-true-grasslength-1", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
+
+/// Decides "Terrain.Decoration true, GrassLength 1". Grass beside the pool of water, with Terrain.Decoration on. Points:
+/// the grass, back left; the grass, back right; the grass, front left; the grass, front right; the grass's front side.
+/// Recording: automation/3d-draw/audit-terrain-terrain-decoration-true-grasslength-1/2026-12-24-230451-18ef25 and
+/// 2026-12-25-010832-ee26e9 (studio-automation), the mean of both, each of 144 pictures 0.75 seconds apart. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 5 of 5 differ: [1914, 645]: [86.2, 109.5, 67.7], Studio [55.469, 79.665, 37.085]; [2239, 649]: [93.3, 118.1, 72.1], Studio [65.897, 87.406, 28.109]; [2225, 865]: [76.7, 102.6, 60.8], Studio [59.158, 78.127, 24.952]; and more"]
+fn recorded_terrain_decoration_true_grasslength_1() {
+	TERRAIN_TERRAIN_DECORATION_TRUE_GRASSLENGTH_1.shows_on_long_average(&[
+		([1914, 645], [55.469, 79.665, 37.085]),
+		([2239, 649], [65.897, 87.406, 28.109]),
+		([2225, 865], [59.158, 78.127, 24.952]),
+		([2541, 867], [56.066, 74.97, 25.243]),
+		([2726, 1267], [45.423, 73.087, 44.137]),
+	]);
 }

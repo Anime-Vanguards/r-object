@@ -37,8 +37,10 @@ use crate::scene::playback::Playback;
 /// What the recordings count as a match: each channel within 2 of 255.
 const MATCH: f32 = 2.0;
 
-/// How many pictures a moving scene's levels are the means of, and the seconds from one to the next ([`Shot::shows_on_average`]).
+/// How many pictures a moving scene's levels are the means of (water; grass), and the seconds from one to the next
+/// ([`Shot::shows_on_average`], [`Shot::shows_on_long_average`]).
 const MOMENTS: usize = 24;
+const LONG: usize = 144;
 const APART: f32 = 0.75;
 
 /// The view Studio drew (a recording's manifest: view).
@@ -412,24 +414,45 @@ impl Shot {
 		compared(points.iter().map(|&(at, studio)| (format!("{at:?}"), picture.level(at), studio)))
 	}
 
-	/// [`Shot::shows`] for a Terrain's water and grass, which move by themselves: a point's level is its mean over [`MOMENTS`] pictures
-	/// [`APART`] seconds apart, in the recordings and here.
+	/// [`Shot::shows`] for a Terrain's water, which moves by itself: a point's level is its mean over [`MOMENTS`] pictures [`APART`] seconds
+	/// apart, in the recordings and here.
 	#[track_caller]
 	pub(super) fn shows_on_average(&self, points: &[([usize; 2], [f32; 3])]) {
+		self.averaged(MOMENTS, points);
+	}
+
+	/// [`Shot::shows_on_average`] for a Terrain's grass, whose sway takes [`LONG`] pictures: two recordings of 24 were up to 2.8 of 255 apart.
+	#[track_caller]
+	pub(super) fn shows_on_long_average(&self, points: &[([usize; 2], [f32; 3])]) {
+		self.averaged(LONG, points);
+	}
+
+	#[track_caller]
+	fn averaged(&self, moments: usize, points: &[([usize; 2], [f32; 3])]) {
 		assert!(points.len() >= 4);
 		self.held(|| {
 			let (mut scene, request) = self.read();
+			// (water and grass repeat: a picture two moments share is drawn once and counts twice)
+			let mut drawn: Vec<([f32; 2], f32, f32)> = Vec::new();
+			for moment in 0..moments {
+				let time = moment as f32 * APART;
+				let at = crate::scene::terrain::moves_at(&scene, time);
+				match drawn.iter_mut().find(|(other, ..)| *other == at) {
+					Some((.., count)) => *count += 1.0,
+					None => drawn.push((at, time, 1.0)),
+				}
+			}
 			let (mut sums, mut missing) = (vec![[0.0f32; 3]; points.len()], Vec::new());
-			for moment in 0..MOMENTS {
-				crate::scene::terrain::advance(&mut scene, moment as f32 * APART);
-				let (rgba, lacking) = self.render(&scene, request.clone(), moment + 1 == MOMENTS);
+			for (index, &(_, time, count)) in drawn.iter().enumerate() {
+				crate::scene::terrain::advance(&mut scene, time);
+				let (rgba, lacking) = self.render(&scene, request.clone(), index + 1 == drawn.len());
 				let picture = Picture::of(&rgba, self.size.0);
 				for (sum, &(at, _)) in sums.iter_mut().zip(points) {
-					*sum = std::array::from_fn(|channel| sum[channel] + picture.level(at)[channel]);
+					*sum = std::array::from_fn(|channel| sum[channel] + count * picture.level(at)[channel]);
 				}
 				missing = lacking;
 			}
-			let means = sums.iter().map(|sum| sum.map(|channel| channel / MOMENTS as f32));
+			let means = sums.iter().map(|sum| sum.map(|channel| channel / moments as f32));
 			(compared(points.iter().zip(means).map(|(&(at, studio), mean)| (format!("{at:?}"), mean, studio))), missing)
 		});
 	}
