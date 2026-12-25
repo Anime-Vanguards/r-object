@@ -193,6 +193,18 @@ const LOCAL_LIGHT_FAR_END: f32 = 600.0;
 const VOXEL_FADE_START: f32 = 0.713;
 const VOXEL_FADE_END: f32 = 1.007;
 const VOXEL_FADE_LENGTH: f32 = 4.35;
+// A voxel's scale: 41.69 steps for a white light of Brightness 1, whose voxel_color is 1.98 (studio-automation 3d-light/
+// lane-voxel-scales-01). Roblox rounds a voxel's light to a whole step after the blur; this doesn't yet.
+const VOXEL_STEPS: f32 = 41.69 / 1.98;
+// The most light a voxel holds as a colour, 255 steps (a white light of Brightness 6.1 beside it). A brighter voxel holds this much
+// and how many times it, and between two voxels Roblox mixes the colour and the times each by itself, so the light half way from a
+// dimmer to a brighter one is less than their mean, by a quarter of the two differences' product.
+// Measured on the six floors without parts of studio-automation 3d-light/lane-voxel-lamps (a white PointLight of Brightness 9 and
+// Range 16): with a colour and a factor left free for each of their voxels the factor is 1 up to 238 steps, and from 267 to 375 the
+// colour stays at 244 to 268 and the factor grows with the light. Of the ends tried every 8 to 32 steps 240 to 256 fit alike. On a floor
+// left out of that, 3d-light/lane-voxel-scales-01's under a light of 1,373 steps, means of 4x4 pixels of the picture are at most 0.9 of
+// 255 off; with the light itself mixed 3.6. Not measured: whether a coloured light's red, green and blue share the factor, as here.
+const VOXEL_FULL: f32 = 255.0 / VOXEL_STEPS;
 // what of it particles, beams and trails take (light-particle-voxels; beams 0.9655 in
 // light-particle-field) and surfaces: the same under every LightingStyle, whatever level or distance has them read the voxels
 const VOXEL_LIGHT_PARTICLES: f32 = 0.966;

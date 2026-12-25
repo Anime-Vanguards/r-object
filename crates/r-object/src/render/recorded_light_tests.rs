@@ -413,6 +413,25 @@ fn soft_lamp_lights_a_blocks_foot_as_recorded() {
 	]);
 }
 
+/// Under LightingStyle Soft a voxel brighter than 255 steps holds a colour and how many times it, which mix each by itself between two
+/// voxels (common.wgsl VOXEL_FULL): a dark grey floor 6 studs under a shadowed white PointLight of Brightness 32.925, up to 1,373 steps
+/// (studio-automation 3d-light/lane-voxel-scales-01, seen straight down from 291 studs, the place's Technology Voxel; means of 4x4 pixels, `dx` and `dz` studs from the lamp). The
+/// first two points are the middles of voxels, the others lie between them: with the light itself mixed those were 3.4 to 3.6 of 255
+/// brighter.
+#[test]
+fn a_bright_soft_lamps_light_mixes_between_voxels_as_recorded() {
+	let lamp = Vec3::new(-222.0, 34.0, -94.0);
+	let parts = [PartSpec { color: [25; 3], cast_shadow: false, ..floor(lamp - Vec3::Y * 7.0, Vec3::new(60.0, 2.0, 60.0)) }];
+	let mut scene = night_with(&parts, &[point(lamp.x, lamp.y, lamp.z, 32.925, 16.0, WHITE, true)], &[]);
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let (eye, target) = (Vec3::new(-126.0, 319.29, 2.01), Vec3::new(-126.0, 32.0, 2.0));
+	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
+	let recorded = [(0.0, 0.0, 149.75), (8.0, 0.0, 140.8125), (7.0, 14.0, 49.625), (14.0, -7.0, 50.6875), (-14.0, -7.0, 52.5625), (-7.0, -14.0, 52.4375), (9.0, 14.0, 37.125)];
+	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
+}
+
 /// Under LightingStyle Soft a lamp's light spreads outward from the lamp's own chunk of 32 x 16 x 32 voxels (`Visibility`,
 /// voxel_field.wgsl `kept_near`): a closed room round the corner of eight chunks, its shadowed warm PointLight 3 studs below the
 /// border along Z, with no other light (studio-automation 3d-light/lane-voxel-room-lamp, the place's Technology Voxel, Studio

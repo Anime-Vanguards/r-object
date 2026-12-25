@@ -13,7 +13,9 @@ fn voxel_field_light(position: vec3<f32>) -> vec4<f32> {
 	let at = vec3<i32>(base - frame.voxel_field.xyz);
 	let size = frame.voxel_field_size.xyz;
 	if (frame.voxel_field.w > 0.0 && all(at >= vec3<i32>(0)) && all(at + 1 < vec3<i32>(size))) {
-		return vec4<f32>(textureSampleLevel(voxel_field, linear_sampler, (grid - frame.voxel_field.xyz + 0.5) / size, 0.0).rgb, 1.0);
+		// (the colour and how many times it, each mixed between the voxels by itself: VOXEL_FULL)
+		let held = textureSampleLevel(voxel_field, linear_sampler, (grid - frame.voxel_field.xyz + 0.5) / size, 0.0);
+		return vec4<f32>(held.rgb * held.a, 1.0);
 	}
 	return vec4<f32>(0.0);
 }

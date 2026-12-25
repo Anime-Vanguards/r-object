@@ -1,8 +1,8 @@
 // The local lights' voxels baked for a view (render::voxel_field, notes/render.md "Local lights"):
 // each voxel of the field holds Σ over the lights of voxel_color · its 27 neighbours' fade / 27, the
 // blurred voxel `voxel_light` reads four of along each axis. Read trilinearly between two of them
-// (voxel_read.wgsl) it gives what `voxel_light`'s 64 voxels give, in one filtered sample a pixel
-// whatever the lights. Under LightingStyle Soft the chunks behind a SurfaceLight's face hold
+// (voxel_read.wgsl) it gives what `voxel_light`'s 64 voxels give, but for the light between voxels brighter
+// than VOXEL_FULL, in one filtered sample a pixel whatever the lights. Under LightingStyle Soft the chunks behind a SurfaceLight's face hold
 // none of it (`chunk_behind_face`), and a shadowed light's neighbours each keep their share of it past the parts round it
 // (render::voxel_field::visibility) before the blur.
 
@@ -115,5 +115,7 @@ fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
 		}
 		light_sum += light.voxel_color.rgb * (sum / 27.0);
 	}
-	textureStore(field, voxel - info.origin.xyz, vec4<f32>(light_sum, 0.0));
+	// a colour of at most VOXEL_FULL and, of a brighter voxel, how many times it (voxel_read.wgsl mixes the two apart)
+	let times = max(max(light_sum.r, max(light_sum.g, light_sum.b)) / VOXEL_FULL, 1.0);
+	textureStore(field, voxel - info.origin.xyz, vec4<f32>(light_sum / times, times));
 }
