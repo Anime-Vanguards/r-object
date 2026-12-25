@@ -437,6 +437,8 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 // it shows, and how much of the pixel this draw takes of what lies under it.
 struct TerrainCorners {
 	on: bool,
+	// all three have their map in one place, the first's
+	one: bool,
 	uv: array<vec2<f32>, 3>,
 	dx: array<vec2<f32>, 3>,
 	dy: array<vec2<f32>, 3>,
@@ -456,19 +458,45 @@ const TERRAIN_STEPS_DOWN: f32 = 2.666;
 // height 1, 0.044 of the way from one to the other off, half the pixels within 0.011)
 const TERRAIN_BORDER: f32 = 0.1374;
 
+// Where corner `i` has its map at a pixel, by its code
+fn place_corner(out: ptr<function, TerrainCorners>, i: i32, code: u32, at: vec3<f32>, spread: f32, tile: f32, across: vec3<f32>, down: vec3<f32>) {
+	let face = min((code >> 8u) & 7u, 5u);
+	let random = f32(code & 255u);
+	let u_axis = MATERIAL_FACE_U[face];
+	let v_axis = MATERIAL_FACE_V[face];
+	(*out).face[i] = face;
+	(*out).uv[i] = vec2<f32>(dot(at, u_axis), dot(at, v_axis)) / tile + spread * vec2<f32>(random, floor(random * TERRAIN_STEPS_DOWN));
+	(*out).dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis)) / tile;
+	(*out).dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis)) / tile;
+}
+
 // A vertex holds its own corner's code at its number in the triangle and 0 at the others, so what arrives over the corner's weight is
-// the code again: the random byte, 256 times the face, and 2048 where its material was drawn before this one, 4096 where it is to
-// come. The fourth number is the tiles a step of the byte moves the map by, and 2 more where the triangle has several materials. Its
-// colour holds its material's height in the same way, which arrives times the corner's weight.
+// the code again: the random byte, 256 times the face, and 2048 times what it is: 1 where its material was drawn before this one, 2
+// where it is to come, and for this one's own 3 in a triangle of several materials, 4 in one whose corners all have their map in one
+// place, 0 in others. The fourth number is the tiles a step of the byte moves the map by. Its colour holds its material's height in the
+// same way, which arrives times the corner's weight.
 fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, down: vec3<f32>) -> TerrainCorners {
 	var out: TerrainCorners;
 	out.on = true;
 	let near = vec3<f32>(1.0 - input.uv.x - input.uv.y, input.uv);
 	let high = input.color.rgb;
 	let highest = max(max(high.x, high.y), high.z);
-	let mixed = input.world_tangent.w > 1.5;
-	let spread = input.world_tangent.w - select(0.0, 2.0, mixed);
+	// (the heaviest corner tells best what the triangle is)
+	var heaviest = select(0, 1, near.y > near.x);
+	if (near.z > near[heaviest]) {
+		heaviest = 2;
+	}
+	let first = u32(round(input.world_tangent[heaviest] / near[heaviest]));
+	out.one = (first >> 11u) == 4u;
+	let mixed = (first >> 11u) != 0u && !out.one;
+	let spread = input.world_tangent.w;
 	let tile = max(instance.size.w, 1e-3);
+	if (out.one) {
+		place_corner(&out, 0, first, input.world_position, spread, tile, across, down);
+		out.share = vec3<f32>(1.0, 0.0, 0.0);
+		out.cover = 1.0;
+		return out;
+	}
 	var before = 0.0;
 	for (var i = 0; i < 3; i++) {
 		let weight = near[i];
@@ -483,18 +511,11 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 			share = left * left * left;
 		}
 		let kind = code >> 11u;
-		if (kind != 0u) {
+		if (kind == 1u || kind == 2u) {
 			before += select(0.0, share, kind == 1u);
 			continue;
 		}
-		let face = min((code >> 8u) & 7u, 5u);
-		let random = f32(code & 255u);
-		let u_axis = MATERIAL_FACE_U[face];
-		let v_axis = MATERIAL_FACE_V[face];
-		out.face[i] = face;
-		out.uv[i] = vec2<f32>(dot(input.world_position, u_axis), dot(input.world_position, v_axis)) / tile + spread * vec2<f32>(random, floor(random * TERRAIN_STEPS_DOWN));
-		out.dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis)) / tile;
-		out.dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis)) / tile;
+		place_corner(&out, i, code, input.world_position, spread, tile, across, down);
 		out.share[i] = share;
 	}
 	// (corners that have their map in one place, as all of a material's that doesn't move have on one face, are read once)
@@ -512,16 +533,25 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	return out;
 }
 
+// A corner's map at a pixel. In one place it runs on smoothly over the triangle, so the card takes the footprint itself; between
+// corners a pixel beside this one may leave one out, so there the footprint is told.
+fn corner_texel(inst: u32, slot: u32, i: i32, wang: bool) -> vec4<f32> {
+	if (corners.one && !wang) {
+		return smooth_mips(inst, slot, corners.uv[i]);
+	}
+	var at = corners.uv[i];
+	if (wang) {
+		at = wang_uv(at);
+	}
+	return studio_mips(inst, slot, at, corners.dx[i], corners.dy[i]);
+}
+
 // A terrain's map at a pixel
 fn terrain_texel(inst: u32, slot: u32, wang: bool) -> vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	for (var i = 0; i < 3; i++) {
 		if (corners.share[i] > 0.0) {
-			var at = corners.uv[i];
-			if (wang) {
-				at = wang_uv(at);
-			}
-			sum += corners.share[i] * studio_mips(inst, slot, at, corners.dx[i], corners.dy[i]);
+			sum += corners.share[i] * corner_texel(inst, slot, i, wang);
 		}
 	}
 	return sum;
@@ -1152,11 +1182,7 @@ fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wa
 	var sum = vec3<f32>(0.0);
 	for (var i = 0; i < 3; i++) {
 		if (corners.share[i] > 0.0) {
-			var at = corners.uv[i];
-			if (wang) {
-				at = wang_uv(at);
-			}
-			let relief = stored_relief(studio_mips(inst, MAT_NORMAL, at, corners.dx[i], corners.dy[i]), instance.flags.y);
+			let relief = stored_relief(corner_texel(inst, MAT_NORMAL, i, wang), instance.flags.y);
 			let u_axis = MATERIAL_FACE_U[corners.face[i]];
 			let up_axis = -MATERIAL_FACE_V[corners.face[i]];
 			let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));

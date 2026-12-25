@@ -71,11 +71,18 @@ pub(super) struct Layer {
 /// The six ways to number a triangle's corners
 static ROLES: [[usize; 3]; 6] = [[0, 1, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1], [2, 1, 0], [1, 0, 2]];
 
+/// What a corner of this layer's own material is to the shader, by its triangle: one of a single material, one of several, or one of a
+/// single material whose three corners have their map in one place, so that the card can take the pixel's footprint itself
+/// (`smooth_mips`)
+const ALONE: u32 = 0;
+const AMONG_OTHERS: u32 = 3;
+const ONE_PLACE: u32 = 4;
+
 /// What the shader reads of a corner (mesh.wgsl `terrain_corners`): its random byte, its face, and whether its material is this
-/// layer's, one drawn before it or one to come
-fn code(corner: &Corner, drawn: Ordering) -> f32 {
+/// layer's (`own`), one drawn before it or one to come
+fn code(corner: &Corner, drawn: Ordering, own: u32) -> f32 {
 	let kind = match drawn {
-		Ordering::Equal => 0,
+		Ordering::Equal => own,
 		Ordering::Less => 1,
 		Ordering::Greater => 2,
 	};
@@ -85,8 +92,8 @@ fn code(corner: &Corner, drawn: Ordering) -> f32 {
 #[derive(Default)]
 struct Made {
 	mesh: Triangles,
-	/// The vertices made so far: by the surface's own, the number it has in its triangle and whether that has several materials
-	kept: HashMap<(u32, usize, bool), u32>,
+	/// The vertices made so far: by the surface's own, the number it has in its triangle and what the layer's own corners are there
+	kept: HashMap<(u32, usize, u32), u32>,
 }
 
 /// A surface apart by material, in the order it is drawn in
@@ -95,18 +102,25 @@ pub(super) fn layers(solid: &Triangles, corners: &[Corner], dresses: &[Option<Dr
 	for triangle in solid.indices.as_chunks::<3>().0 {
 		let shows = triangle.map(|vertex| shown(&corners[vertex as usize], dresses));
 		let materials = BTreeSet::from(shows);
-		let mixed = materials.len() > 1;
 		for (rank, &material) in materials.iter().enumerate() {
 			let Made { mesh, kept } = made.entry((rank, material)).or_default();
 			mesh.over = rank > 0;
 			let dress = material.and_then(|(slot, _)| dresses[usize::from(slot)].as_ref());
 			let spread = dress.map_or(0.0, |dress| dress.spread);
+			let [one, two, three] = triangle.map(|vertex| &corners[vertex as usize]).map(|corner| (corner.face, if spread == 0.0 { 0 } else { corner.random }));
+			let own = if materials.len() > 1 {
+				AMONG_OTHERS
+			} else if one == two && two == three {
+				ONE_PLACE
+			} else {
+				ALONE
+			};
 			// (numbered so that as many vertices as possible are there already)
-			let there = |roles: &&[usize; 3]| (0..3).filter(|&corner| kept.contains_key(&(triangle[corner], roles[corner], mixed))).count();
+			let there = |roles: &&[usize; 3]| (0..3).filter(|&corner| kept.contains_key(&(triangle[corner], roles[corner], own))).count();
 			let roles = if dress.is_some() { ROLES.iter().max_by_key(there).unwrap_or(&ROLES[0]) } else { &[0; 3] };
 			for corner in 0..3 {
 				let (from, role) = (triangle[corner] as usize, roles[corner]);
-				let index = *kept.entry((triangle[corner], role, mixed)).or_insert_with(|| {
+				let index = *kept.entry((triangle[corner], role, own)).or_insert_with(|| {
 					mesh.positions.push(solid.positions[from]);
 					mesh.normals.push(solid.normals[from]);
 					if dress.is_some() {
@@ -115,8 +129,8 @@ pub(super) fn layers(solid: &Triangles, corners: &[Corner], dresses: &[Option<Dr
 						let mut heights = [0, 0, 0, 255];
 						heights[role] = (stands * 255.0).round() as u8;
 						mesh.colors.push(heights);
-						let mut codes = [0.0, 0.0, 0.0, spread + if mixed { 2.0 } else { 0.0 }];
-						codes[role] = code(&corners[from], shows[corner].cmp(&material));
+						let mut codes = [0.0, 0.0, 0.0, spread];
+						codes[role] = code(&corners[from], shows[corner].cmp(&material), own);
 						mesh.corners.push(([f32::from(u8::from(role == 1)), f32::from(u8::from(role == 2))], codes));
 					} else {
 						mesh.colors.push(solid.colors[from]);

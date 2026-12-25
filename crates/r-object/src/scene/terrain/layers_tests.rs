@@ -62,6 +62,26 @@ fn a_pixel_knows_its_three_vertices() {
 	}
 }
 
+/// A triangle whose corners all have their map in one place says so: those of a material that doesn't move wherever they have one face,
+/// those of one that does only where the random bytes are the same too.
+#[test]
+fn a_triangle_with_its_map_in_one_place_says_so() {
+	let surface = bumpy(&[SAND]);
+	for spread in [0.0, 0.25] {
+		let mut dresses = dressed(&[SAND]);
+		dresses[usize::from(SAND)].as_mut().unwrap().spread = spread;
+		let layers = layers(&surface.mesh, &surface.corners, &dresses);
+		let mut found = [0; 2];
+		for (triangle, from) in layers[0].mesh.indices.as_chunks::<3>().0.iter().zip(surface.mesh.indices.as_chunks::<3>().0) {
+			let places = from.map(|vertex| &surface.corners[vertex as usize]).map(|corner| (corner.face, if spread > 0.0 { corner.random } else { 0 }));
+			let one = places == [places[0]; 3];
+			found[usize::from(one)] += 1;
+			assert_eq!(read(&layers[0].mesh, triangle, [0.3, 0.3, 0.4]).map(|[.., kind]| kind), [if one { ONE_PLACE } else { ALONE }; 3]);
+		}
+		assert!(found[0] > 0 && (spread > 0.0 || found[1] > 0), "{found:?} at {spread}");
+	}
+}
+
 /// Where materials meet, a triangle is drawn once for each of them: the first whole, the next ones over it, each told which corners
 /// were drawn before it and which are to come. A slot without a look of its own lies under the others.
 #[test]
@@ -85,10 +105,11 @@ fn materials_lie_over_each_other() {
 			};
 			for triangle in layer.mesh.indices.as_chunks::<3>().0 {
 				let kinds = read(&layer.mesh, triangle, [0.3, 0.3, 0.4]).map(|[.., kind]| kind);
-				assert!(kinds.contains(&0), "a triangle without {slot}");
+				let several = kinds.contains(&1) || kinds.contains(&2);
+				let own: Vec<u32> = kinds.into_iter().filter(|kind| !(1..=2).contains(kind)).collect();
+				assert!(!own.is_empty(), "a triangle without {slot}");
+				assert!(own.iter().all(|kind| (*kind == AMONG_OTHERS) == several), "{kinds:?}");
 				assert_eq!(kinds.contains(&1), layer.mesh.over, "what lies under {slot}");
-				let mixed = triangle.map(|vertex| layer.mesh.corners[vertex as usize].1[3] > 1.5);
-				assert_eq!(mixed, [kinds != [0; 3]; 3]);
 			}
 		}
 	}
