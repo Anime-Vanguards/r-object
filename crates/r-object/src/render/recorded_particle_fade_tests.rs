@@ -19,11 +19,11 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 const ROBLOX: [f32; 12] = [0.7108, 0.6276, 0.5523, 0.4816, 0.4124, 0.3565, 0.2947, 0.2416, 0.1845, 0.1369, 0.0882, 0.0468];
 
 /// An unlit black particle at `transparency` before Neon, `floor` under it or a wall far behind it, at `msaa` samples a pixel: the red of each row of
-/// the picture, on average.
+/// the picture, on average. (The Neon is of a middling light, where each 0.02 of opacity is a level or more of 255: near white several show the same.)
 fn rows(studio: &Studio, transparency: f32, floor: bool, height: u32, msaa: u32) -> Vec<f32> {
 	let mut model = ModelBuilder::new("Fade");
 	let (middle, size) = if floor { (Vec3::new(0.0, -8.0, 0.0), Vec3::new(1024.0, 16.0, 1024.0)) } else { (Vec3::new(0.0, 48.0, 400.0), Vec3::new(1024.0, 1024.0, 16.0)) };
-	model.part(&PartSpec { name: "Neon".into(), cframe: Affine3A::from_translation(middle), size, color: [180; 3], material: 288, ..Default::default() });
+	model.part(&PartSpec { name: "Neon".into(), cframe: Affine3A::from_translation(middle), size, color: [127; 3], material: 288, ..Default::default() });
 	let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 48.0, 0.0)), transparency: 1.0, ..Default::default() });
 	let anchor = model.child(holder, InstanceBuilder::new("Attachment"));
 	let still = |value: f32| NumberRange::new(value, value);
