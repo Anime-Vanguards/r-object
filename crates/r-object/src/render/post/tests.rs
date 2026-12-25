@@ -233,6 +233,42 @@
 		}
 	}
 
+	/// How far the plates of [`near_plates`] are from the camera: from out of the near blur's reach to twice as near as it begins
+	const NEAR_PLATES: [f32; 8] = [36.0, 30.0 / 1.1, 25.0, 30.0 / 1.3, 20.0, 30.0 / 1.7, 30.0 / 1.9, 15.0];
+
+	/// The pixel at the middle of a plate of [`near_plates`]
+	fn near_plate(place: usize) -> [usize; 2] {
+		[80 + 160 * (place % 4), 101 + 202 * (place / 4)]
+	}
+
+	/// The green of every pixel of a recorded view of 644 x 404 (parity-opus-1223/post/20261225T0000Z-near, Roblox Studio 0.751, quality level 21): light
+	/// Neon plates of 144 x 184 pixels in two rows of four, [`NEAR_PLATES`] studs off, before a dark wall 40 studs off that is in focus as all from 30
+	/// studs on. Each has a dark square of 48 x 60 pixels turned by 3 degrees near its middle.
+	fn near_plates(renderer: &Renderer, near_intensity: f32) -> Vec<f32> {
+		let stud = 10f32.to_radians().tan() / 202.0;
+		let mut model = ModelBuilder::new("Plates");
+		// (the camera looks along +Z: its right is -X)
+		let mut board = |name: String, [x, y]: [f32; 2], [w, h]: [f32; 2], z: f32, grey: u8, turn: f32| {
+			let place = Vec3::new((322.0 - x) * stud * z, (202.0 - y) * stud * z, z + 0.025);
+			let turned = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(turn.to_radians()), place);
+			model.part(&PartSpec { name, cframe: turned, size: Vec3::new(w * stud * z, h * stud * z, 0.05), color: [grey; 3], material: 288, cast_shadow: false, ..Default::default() });
+		};
+		board("Wall".into(), [322.0, 202.0], [700.0, 440.0], 40.0, 51, 0.0);
+		for (place, distance) in NEAR_PLATES.into_iter().enumerate() {
+			let [x, y] = near_plate(place).map(|at| at as f32);
+			let z = distance / (1.0 + ((x - 322.0) * stud).powi(2) + ((y - 202.0) * stud).powi(2)).sqrt();
+			board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 114, 0.0);
+			board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 25, 3.0);
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
+		let request = ViewRequest { width: 644, height: 404, bloom: false, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 20.0 }, ..Default::default() };
+		let sky = renderer.prepare_environment(&scene);
+		let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+		let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+		rgba.iter().skip(1).step_by(4).map(|&green| f32::from(green)).collect()
+	}
+
 	/// The near layer drawn on the picture's own pixels (NearIntensity up to 0.2) leaves the picture where it is, blurs it by the square of how
 	/// near it is and shows by that square: plates at five distances before a sharp band from 30 studs, each with a dark square of 48 x 60 pixels
 	/// turned by 3 degrees, whose middle and width (the variance across) are told from the same view without the effect. Drawn on two pixels a
@@ -243,36 +279,13 @@
 		let state = FixtureState::new("dof-near-fine");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
-		let (width, height) = (644usize, 404usize);
-		let stud = 10f32.to_radians().tan() / (height as f32 / 2.0);
+		// (the last five plates)
 		const NEARNESS: [f32; 5] = [0.3, 0.5, 0.7, 0.9, 1.0];
-		let middle = |place: usize| [80.0 + 160.0 * (place % 4) as f32, 101.0 + 202.0 * (place / 4) as f32];
 		let squares = |near_intensity: f32| -> [[f32; 3]; 5] {
-			let mut model = ModelBuilder::new("Plates");
-			// (the camera looks along +Z: its right is -X)
-			let mut board = |name: String, [x, y]: [f32; 2], [w, h]: [f32; 2], z: f32, grey: u8, turn: f32| {
-				let place = Vec3::new((width as f32 / 2.0 - x) * stud * z, (height as f32 / 2.0 - y) * stud * z, z + 0.025);
-				let turned = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(turn.to_radians()), place);
-				model.part(&PartSpec { name, cframe: turned, size: Vec3::new(w * stud * z, h * stud * z, 0.05), color: [grey; 3], material: 288, cast_shadow: false, ..Default::default() });
-			};
-			board("Wall".into(), [322.0, 202.0], [700.0, 440.0], 40.0, 51, 0.0);
-			for (place, near) in NEARNESS.into_iter().enumerate() {
-				let [x, y] = middle(place);
-				let away = [(x - width as f32 / 2.0) * stud, (y - height as f32 / 2.0) * stud];
-				let z = 30.0 / (1.0 + near) / (1.0 + away[0] * away[0] + away[1] * away[1]).sqrt();
-				board(format!("Plate {place}"), [x, y], [144.0, 184.0], z, 114, 0.0);
-				board(format!("Square {place}"), [x - 0.3, y - 0.2], [48.0, 60.0], z - 0.01, 25, 3.0);
-			}
-			let mut scene = crate::scene::extract::extract(&model.into_document());
-			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: 0.0, focus_distance: 40.0, in_focus_radius: 10.0, near_intensity }];
-			let request = ViewRequest { width: width as u32, height: height as u32, bloom: false, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 20.0 }, ..Default::default() };
-			let sky = renderer.prepare_environment(&scene);
-			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
-			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
-			let levels: Vec<f32> = (0..256).map(|level| light(level as f32)).collect();
+			let picture = near_plates(&renderer, near_intensity);
 			std::array::from_fn(|place| {
-				let [x, y] = middle(place).map(|at| at as usize);
-				let at = |column: usize, row: usize| levels[rgba[(row * width + column) * 4 + 1] as usize];
+				let [x, y] = near_plate(place + 3);
+				let at = |column: usize, row: usize| light(picture[row * 644 + column]);
 				let plate = at(x - 44, y - 50);
 				let mut sums = [0.0f64; 4];
 				for row in y - 50..y + 50 {
@@ -308,6 +321,23 @@
 			}
 		}
 	}
+	/// Just inside a near plate's edge the blur on the picture's own pixels takes in a little of the wall in focus beside it: the first pixel within
+	/// the right edge of the plates 0.7, 0.9 and 1 near, and within the lower edge of those 0.5 to 1 near, as recorded ([`near_plates`]). Taps that count
+	/// by the square of how near they are leave the nearest ones 3 to 4 levels too bright.
+	#[test]
+	fn a_near_plate_s_first_pixels_are_as_dark_as_in_studio() {
+		let state = FixtureState::new("dof-near-rim");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let places: [[usize; 2]; 7] = [[311, 330], [471, 330], [631, 330], [80, 394], [240, 394], [400, 394], [560, 394]];
+		let studio: [(f32, [u8; 7]); 3] = [(0.07, [184, 181, 179, 185, 184, 181, 179]), (0.12, [183, 179, 179, 185, 183, 180, 179]), (0.2, [182, 181, 180, 185, 183, 181, 181])];
+		for (near_intensity, levels) in studio {
+			let picture = near_plates(&renderer, near_intensity);
+			let drawn = places.map(|[x, y]| picture[y * 644 + x]);
+			assert!(drawn.iter().zip(levels).all(|(drawn, level)| (drawn - f32::from(level)).abs() <= 2.0), "NearIntensity {near_intensity}: {drawn:?}, Studio {levels:?}");
+		}
+	}
+
 
 	/// The light (before the tone curve, resolve.wgsl) that shows as `level` of 255.
 	fn light(level: f32) -> f32 {

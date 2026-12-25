@@ -454,7 +454,9 @@ fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side, each counting by
-// its cover
+// its cover on the coarser levels and by how near it is on the picture's own pixels. There a tap between a near pixel and one in focus so
+// counts by its share of the near one: just inside the right and lower edges of four plates, NearIntensity 0.07, 0.12 and 0.2, the plate's light is
+// then 0.004 off Studio's, about what rounding leaves, and 0.018 by the square (simulator recordings, 0.751)
 @fragment
 fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let size = vec2<f32>(textureDimensions(source));
@@ -467,7 +469,7 @@ fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var total = 0.0;
 	for (var i = -4; i <= 4; i++) {
 		let texel = textureSampleLevel(source, post_sampler, (input.clip.xy + step * f32(i)) / size, 0.0);
-		let weight = max(dof_near_cover(texel.a), DOF_NEAR_LEAST);
+		let weight = max(select(dof_near_cover(texel.a), texel.a, post.view.z <= 1.0), DOF_NEAR_LEAST);
 		sum += texel * weight;
 		total += weight;
 	}
