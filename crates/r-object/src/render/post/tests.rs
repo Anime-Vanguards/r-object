@@ -39,7 +39,7 @@
 		assert_eq!(super::far_blur_share(cutscene, 100.0, 1116), 0.0, "in focus");
 		assert!(super::far_blur_share(cutscene, 160.0, 1116) < 0.25, "just past the field's far edge");
 		let default = [0.05, 10.0, 0.75, 0.75];
-		assert!(super::far_blur_share([0.05, 10.0, 1.0, 0.75], 1e6, 1116) > 0.999, "the largest");
+		assert!(super::far_blur_share([0.0, 0.0, 1.0, 0.75], 1e6, 1116) > 0.999, "the largest, where the field starts at the camera");
 		// post.wgsl has the same figures
 		let source = include_str!("../../../shaders/post.wgsl");
 		for (name, value) in [("DOF_FAR_START", super::DOF_FAR_START), ("DOF_FAR_SLOPE", super::DOF_FAR_SLOPE), ("DOF_FAR_LAST", super::DOF_FAR_LAST)] {

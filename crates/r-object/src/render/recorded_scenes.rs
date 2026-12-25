@@ -450,6 +450,7 @@ impl Shot {
 	/// [`Shot::shows`] with one more point, `open`, that is known to be past a match until its cause is found: every other point matches, and this
 	/// one is off by more than a match allows and by at most `worst` in any channel. So it fails where the point gets worse, and where it matches
 	/// again, as the test that is ignored for it can then run.
+	#[allow(dead_code, reason = "no point is held open now; tools/parity-page knows tests that use it")]
 	#[track_caller]
 	#[doc(hidden)]
 	pub fn shows_but_one(&'static self, points: &[([usize; 2], [f32; 3])], open: ([usize; 2], [f32; 3]), worst: f32) {
