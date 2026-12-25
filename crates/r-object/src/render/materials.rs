@@ -161,18 +161,23 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 /// The width at other roughnesses is the straight line through SmoothPlastic's 0.4 -> 0.453 and Glass's 0.11 -> 0.18 (the highlight of
 /// six recordings of a Glass ball), and gives 1 at 1. On the scene board's red balls of the other materials (materials/*-ball-red, not in the
 /// line) the highlight's width, by the angle from the half vector, is Studio's within 0.3 % on Plastic, Cardboard, Plaster, Rubber, Salt and
-/// ClayRoofTiles and within 4 % on Metal. The strength grows with the roughness there: 1.00 times SmoothPlastic's on Metal, 1.10 on Plastic,
-/// 1.19 on Concrete, 1.21 on Cardboard, 1.33 on RoofShingles and 1.71 on Plaster (r' 0.21, 0.60, 0.74, 0.71, 0.82 and 0.96), which the term in
-/// r'⁴ gives within 5 %. Checked on the same materials' floors seen at a grazing angle, in no fit: 0.98 to 1.15 times the law's.
+/// ClayRoofTiles and within 4 % on Metal. Checked on the same materials' floors seen at a grazing angle, in no fit: 0.98 to 1.15 times the
+/// law's.
+///
+/// The strength by roughness: black blocks of 24 materials under a sun of Brightness 10 and nothing else, whose colour maps let none of
+/// their own colour through (studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24). Fitted freely, the light over the
+/// lobe's of strength 1 is 1.113 (1 + 1.000 r'⁴), 2.3 % off (rms), and a term in r'⁸ or r'² gains nothing; 1.12 keeps SmoothPlastic's
+/// strength where its own 291 surfaces put it. The six rough ones, r'⁴ over 0.3, are within 1.1 %; 1.128 (1 + 0.82 r'⁴), fitted on
+/// six materials' balls before, left them 3 to 8 % too dark (direct_light_tests.rs).
 /// Before, a surface drawn from textures had a narrower and weaker highlight of its own in the sun, Glass a width of its own, and
 /// the 2022 materials kept all of the sun's diffuse light to make up for it.
 pub const HIGHLIGHT_LEAST: f32 = 0.0884;
 /// See [`HIGHLIGHT_LEAST`].
 pub const HIGHLIGHT_MASK: f32 = 0.145;
 /// See [`HIGHLIGHT_LEAST`].
-pub const HIGHLIGHT_STRENGTH: f32 = 1.128;
+pub const HIGHLIGHT_STRENGTH: f32 = 1.12;
 /// See [`HIGHLIGHT_LEAST`].
-pub const HIGHLIGHT_ROUGH: f32 = 0.82;
+pub const HIGHLIGHT_ROUGH: f32 = 1.0;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 pub const F0: f32 = 0.04;
