@@ -491,8 +491,8 @@
 	}
 
 	/// Neon squares, `side` view pixels wide, before a wall 1000 studs off (`greys`: the wall's, theirs): the upper left pixel and the distance of each. The camera has 20
-	/// degrees, the field ends 10 studs off. The green of every pixel.
-	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], greys: [u8; 2], far: f32, exposure: f32) -> Vec<f32> {
+	/// degrees; `blur`: FocusDistance, InFocusRadius and FarIntensity. The green of every pixel.
+	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], greys: [u8; 2], blur: [f32; 3], exposure: f32) -> Vec<f32> {
 		let pixel = 10f32.to_radians().tan() / (height as f32 / 2.0);
 		let mut model = ModelBuilder::new("Upright");
 		let mut flat = |name: &str, middle: Vec3, side: f32, grey: u8| {
@@ -506,7 +506,8 @@
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.environment.exposure_compensation = exposure;
-		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: far, focus_distance: 5.0, in_focus_radius: 5.0, near_intensity: 0.0 }];
+		let [focus_distance, in_focus_radius, far_intensity] = blur;
+		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity: 0.0 }];
 		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 20.0 }, bloom: false, ..Default::default() };
 		let sky = renderer.prepare_environment(&scene);
 		let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
@@ -528,7 +529,7 @@
 		let [width, height] = [160usize, 1660];
 		let dots = [[78.0, 686.0], [79.0, 782.0], [78.0, 879.0], [79.0, 975.0]];
 		for (far, shares) in studio {
-			let picture = upright(&renderer, [width, height], 4.0, &dots.map(|place| (place, 990.0)), [0, 255], far, 2.0);
+			let picture = upright(&renderer, [width, height], 4.0, &dots.map(|place| (place, 990.0)), [0, 255], [5.0, 5.0, far], 2.0);
 			let wall = light(picture[0]);
 			let mut drawn = vec![0.0; shares.len()];
 			for [x, y] in dots {
@@ -619,7 +620,7 @@
 			(0.2, [([23, 35, 52, 186, 186], [23, 36, 186]), ([23, 36, 72, 186, 186], [23, 41, 186]), ([23, 39, 93, 183, 186], [23, 53, 181]), ([23, 41, 101, 175, 186], [23, 52, 165])]),
 		];
 		for (far, levels) in studio {
-			let picture = upright(&renderer, [644, 404], 45.0, &squares.map(|([x, y], distance)| ([x as f32, y as f32], distance)), [51, 114], far, 0.0);
+			let picture = upright(&renderer, [644, 404], 45.0, &squares.map(|([x, y], distance)| ([x as f32, y as f32], distance)), [51, 114], [5.0, 5.0, far], 0.0);
 			for (([x, y], distance), (row, corner)) in squares.into_iter().zip(levels) {
 				let drawn_row: [f32; 5] = std::array::from_fn(|i| picture[(y + 22) * 644 + x - 3 + i]);
 				let drawn_corner: [f32; 3] = std::array::from_fn(|i| picture[(y + i - 2) * 644 + x + i - 2]);
@@ -631,7 +632,7 @@
 
 	/// The levels in the six pixels above, below, left and right of a square 20 pixels wide, from its edge out.
 	fn round_a_square(renderer: &Renderer, distance: f32, far: f32) -> [[f32; 6]; 4] {
-		let picture = upright(renderer, [100, 404], 20.0, &[([40.0, 192.0], distance)], [0, 255], far, 0.0);
+		let picture = upright(renderer, [100, 404], 20.0, &[([40.0, 192.0], distance)], [0, 255], [5.0, 5.0, far], 0.0);
 		// (the mean of the middle eight pixels of a side)
 		let side = |first: [i32; 2], along: [i32; 2], out: [i32; 2]| {
 			std::array::from_fn(|step| (6..14).map(|i| [0, 1].map(|axis| (first[axis] + i * along[axis] + step as i32 * out[axis]) as usize)).map(|[x, y]| picture[y * 100 + x]).sum::<f32>() / 8.0)
@@ -655,6 +656,21 @@
 			let [_, _, left, right] = round_a_square(&renderer, 79.085, far);
 			let off = [left, right].as_flattened().iter().zip(levels.as_flattened()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 2.5, "FarIntensity {far}: {off} levels off, drawn {left:.1?} {right:.1?}");
+		}
+	}
+
+	/// With the sharp band's end near the camera what is far away lies at its own limit, where every point of the disc counts: the edge between two
+	/// walls 990 and 1000 studs off is as wide at FarIntensity 1 as at 0.99, whose limit lies lower. It was 21 levels off where a point counted
+	/// whole only from 0.005 over the limit.
+	#[test]
+	fn a_far_wall_takes_its_own_light_from_every_point_of_the_disc() {
+		let state = FixtureState::new("dof-own-limit");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		for focus_distance in [0.05, 1.0] {
+			let [whole, nearly] = [1.0, 0.99].map(|far| upright(&renderer, [100, 404], 60.0, &[([50.0, 172.0], 990.0)], [0, 255], [focus_distance, 0.0, far], 0.0));
+			let off = whole.iter().zip(&nearly).map(|(whole, nearly)| (whole - nearly).abs()).fold(0.0, f32::max);
+			assert!(off < 3.0, "FocusDistance {focus_distance}: {off} levels between FarIntensity 1 and 0.99");
 		}
 	}
 

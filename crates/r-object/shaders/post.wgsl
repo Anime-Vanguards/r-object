@@ -286,7 +286,8 @@ fn fs_post_far_corners(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // sky far behind it what lies close to its edge, a surface nearly as far away as the texel gives nearly all of its light, and one in focus gives a
 // wide disc none.
 const DOF_FAR_LEAST: f32 = 0.25;
-// (from nothing to whole within so much of the past value, so that no edge flickers)
+// (from nothing this share under the limit to whole at it, so that no edge flickers. Whole at the limit itself: with the band's end near the camera
+// what is far away lies at its own limit)
 const DOF_FAR_RAMP: f32 = 0.005;
 // the points on each ring and its radius; every other ring starts half a step on
 const DOF_FAR_RINGS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(5.0, 0.2803), vec2<f32>(10.0, 0.5418), vec2<f32>(13.0, 0.7906), vec2<f32>(17.0, 1.0));
@@ -312,7 +313,7 @@ fn fs_post_far_ring(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			let turn = radians(360.0) * i / points;
 			let at = (input.clip.xy + radius * vec2<f32>(cos(turn), sin(turn))) * texel;
 			let there = textureSampleLevel(level_mid, post_sampler, at, 0.0).y;
-			let counts = saturate((there - least) / DOF_FAR_RAMP) * saturate(1.0 - post.blur.y * (own_past - there));
+			let counts = saturate((there - (1.0 - DOF_FAR_RAMP) * least) / max(DOF_FAR_RAMP * least, 1e-6)) * saturate(1.0 - post.blur.y * (own_past - there));
 			sum += vec4<f32>(textureSampleLevel(source, post_sampler, at, 0.0).rgb, 1.0) * counts;
 		}
 	}
