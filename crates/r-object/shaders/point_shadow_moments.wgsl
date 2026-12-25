@@ -41,7 +41,7 @@ fn point_shadow_reach(steps: f32, axis: i32) -> i32 {
 }
 
 // The weight of a texel `offset` texels from the middle against the middle's: row 2 `steps` of Pascal's triangle, or 1/4 with fewer than
-// two steps (render::SUN_BLUR_MOST)
+// two steps (render::SUN_BLUR_MOST). The sun's rows hold their outermost texel a little less (render::add_outermost); no lamp's shadow has been read for that.
 fn point_shadow_weight(offset: i32, steps: f32) -> f32 {
 	if (steps < 2.0) {
 		return select(0.25, 1.0, offset == 0);

@@ -98,7 +98,8 @@ pub const SUN_BLUR_WIDTH: (f32, f32) = (0.1, 3.42);
 /// out as n = 2, 3, 4, 5, 6, 7, 8, 10, 14, 16, 17 and 24 to 0.3 % of the light, some of them the same in two or three maps, none between two rows, and n = 12 as
 /// this said it would before it was recorded. In the last map ShadowSoftness 0.2 draws the same picture as 0, to the bit.
 const SUN_BLUR_MOST: f32 = 24.0;
-/// The weights of a blur of fewer than two steps, at a texel and beside it: 4/6 and 1/6, within 0.0005.
+/// The weights of a blur of fewer than two steps, at a texel and beside it: 4/6 and 1/6, within 0.0005 (what [`add_outermost`]
+/// makes of the row 1 2 1).
 #[doc(hidden)]
 pub const SUN_BLUR_HARD: [f32; 2] = [4.0, 1.0];
 /// How far a blur of n steps reaches along a map's rows, in its sigmas √(n / 2): to the nearest whole texel and at most so many. Along the columns it
@@ -117,6 +118,21 @@ pub fn blur_steps(texels: f32) -> f32 {
 #[doc(hidden)]
 pub fn blur_reach(steps: f32) -> u32 {
 	if steps < 2.0 { 1 } else { ((SUN_BLUR_REACH * (0.5 * steps).sqrt()).round() as u32).min(SUN_BLUR_TAPS as u32) }
+}
+
+/// Where a blur's reach along a map's rows is odd, its outermost texel on each side comes in after the others: those, whose weights in a row of Pascal's triangle
+/// add up to less than 1, are brought to 1 first, and it is added with its own weight in the row (then all of them are brought to 1 again, as the shader
+/// does). So it weighs less than the row says: 2.94 % of a blur of 4 steps instead of 3.15 %, and 0.840 % of one of 8 instead of 0.858 %. Read from the last bits
+/// of the client's shadows: with that weight left free the best one is this to 0.2 % of itself at 3, 8 and 17 steps (studio-automation 3d-light/lane-sun-map-1-s005, -1-s020,
+/// -3-s060, -1-s050), to 0.4 % at 4 (-3-s030, -4-s060) and to 0.5 % at 7 and 16 (-2-soft, -2-s050), and the row's own where the reach is even (2, 5, 6, 10, 11, 12 and
+/// 24 steps).
+/// Along the columns such a texel isn't read at all. `weights` are the row's from the middle on, times any number.
+#[doc(hidden)]
+pub fn add_outermost(weights: &mut [f32], steps: f32, reach: usize) {
+	// (the middle's share of row 2n: (2n)! / (n! n! 4^n))
+	let middle: f32 = (1..=steps as u32).map(|step| 1.0 - 0.5 / step as f32).product();
+	let others = weights[0] + 2.0 * weights[1..reach].iter().sum::<f32>();
+	weights[reach] *= middle * others / weights[0];
 }
 
 /// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR_WIDTH and SUN_BLUR_MOST in the blur, for fits: three numbers with commas between them.
@@ -202,6 +218,9 @@ impl SunCascade {
 			for offset in 1..=reach {
 				weights[offset] = weights[offset - 1] * (steps - offset as f32 + 1.0) / (steps + offset as f32);
 			}
+		}
+		if reach % 2 == 1 {
+			add_outermost(&mut weights[0], steps, reach);
 		}
 		(weights, reach as u32)
 	}

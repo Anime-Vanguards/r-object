@@ -180,7 +180,7 @@ fn parts_share_the_box_of_their_cell() {
 mod sun_shadow_tests {
 	use super::*;
 	use glam::DVec3;
-	use crate::render::in_draw::{SUN_DEPTH_AHEAD, SUN_ROWS, SUN_ROW_FIRST};
+	use crate::render::in_draw::{add_outermost, SUN_DEPTH_AHEAD, SUN_ROWS, SUN_ROW_FIRST};
 
 	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
 	#[test]
@@ -248,21 +248,26 @@ mod sun_shadow_tests {
 	}
 
 	/// The sun's blur as read from the client's shadows (SUN_BLUR_MOST): in the first map ShadowSoftness 0.2 is row 16 of Pascal's triangle, five
-	/// texels along the map's rows and four along its columns; from 1 on it is row 48, and eight texels both ways; and in the last map 0.2 draws as 0 does.
+	/// texels along the map's rows, the fifth with 0.9787 of its weight there (add_outermost), and four along its columns; from 1 on it is row 48, and eight texels both ways; and in the last map 0.2 draws as 0 does.
 	#[test]
 	fn the_suns_blur_is_as_wide_along_each_axis_as_measured() {
 		let (first, last) = (5.0 / 48.0, 0.5573);
 		let (weights, taps) = SunCascade::kernel(first, 0.2);
 		let row = [12870.0, 11440.0, 8008.0, 4368.0, 1820.0, 560.0f32];
 		assert_eq!(taps, 5);
-		for (weights, reach) in weights.iter().zip([5, 4]) {
+		for (weights, (reach, outermost)) in weights.iter().zip([(5, 1.0 - 2.0 * 697.0 / 65536.0), (4, 1.0)]) {
 			for (offset, weight) in weights.iter().enumerate() {
-				let expected = if offset <= reach { row[offset] / row[0] } else { 0.0 };
+				let share = if offset == reach { outermost } else { 1.0 };
+				let expected = if offset <= reach { share * row[offset] / row[0] } else { 0.0 };
 				assert!((weight / weights[0] - expected).abs() < 1e-5, "{offset} texels out: {weight}, {expected} expected");
 			}
 		}
 		let reach = |softness: f32| SunCascade::kernel(first, softness).0.map(|weights| weights.iter().rposition(|weight| *weight > 0.0).unwrap());
 		assert_eq!((reach(0.0), reach(0.05), reach(1.0)), ([1, 1], [3, 2], [8, 8]));
+		// (row 2 with its outermost texels as the others' would make the blur under two steps)
+		let mut narrow = [2.0, 1.0];
+		add_outermost(&mut narrow, 1.0, 1);
+		assert_eq!(narrow[0] / narrow[1], SUN_BLUR_HARD[0] / SUN_BLUR_HARD[1]);
 		assert_eq!(SunCascade::kernel(first, 1.0), SunCascade::kernel(first, 4.0));
 		assert_eq!(SunCascade::kernel(last, 0.2), SunCascade::kernel(last, 0.0));
 	}

@@ -2593,7 +2593,7 @@ pub fn light_shadow_side(spot: bool, range: f32, cos_half: f32, distance: f32, f
 }
 
 /// How wide the blur of a light's shadows is, in the tangent of its map's faces, by its `kind` (LightData position w). In its map's texels it is
-/// the steps of the blur, whose weights and reach are the sun's ([`blur_steps`], [`blur_reach`]).
+/// the steps of the blur, whose weights and reach are the sun's but for [`add_outermost`] ([`blur_steps`], [`blur_reach`]).
 ///
 /// Read from the shadows of boards 2 studs from a lamp on a wall 10 studs from it (studio-automation, Studio 0.751; 3d-light/lane-point-shadow-texels-*
 /// and lane-spot-shadow-texels-*), whose edges come out within 0.3 to 0.6 % of the light: a PointLight's are 5, 10 and 15 steps wide on

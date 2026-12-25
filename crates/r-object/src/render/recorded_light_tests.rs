@@ -1262,6 +1262,22 @@ fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
 	assert!(sorted[half] <= 1.0 && sorted[most] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
+/// Where the blur of the sun's shadow map reaches an odd number of texels along the rows, the outermost weighs a little less than its row of Pascal's triangle
+/// says (render::add_outermost). (x, y, level) are 30 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b, whose blur reaches 5, drawn at random from
+/// those that moves by 2.5 to 20 levels, 40 or brighter and none within 40 pixels of another. In a calculation of the map with it half are within 0.4 levels and 28
+/// within 1.5; with the row's own weight none are, and half are 3.8 off or more.
+#[test]
+fn a_soft_shadow_edge_weighs_the_blurs_outermost_texels_as_the_client_does() {
+	const PIXELS: [(usize, usize, f32); 30] = [
+		(2823, 9, 87.0), (2757, 21, 76.0), (111, 33, 54.0), (132, 69, 50.0), (2796, 69, 81.0), (84, 75, 61.0), (2859, 75, 89.0), (2811, 111, 70.0),
+		(165, 150, 45.0), (2862, 165, 80.0), (2787, 171, 70.0), (147, 189, 49.0), (2847, 249, 67.0), (2868, 297, 70.0), (2826, 312, 58.0), (216, 324, 45.0),
+		(165, 336, 53.0), (2877, 336, 63.0), (2865, 456, 54.0), (363, 936, 44.0), (312, 972, 60.0), (387, 1221, 56.0), (342, 1251, 70.0), (438, 1251, 46.0),
+		(393, 1263, 59.0), (420, 1308, 55.0), (468, 1308, 43.0), (465, 1407, 49.0), (501, 1467, 45.0), (510, 1521, 45.0),
+	];
+	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &PIXELS);
+	assert!(sorted[14] <= 1.0 && sorted[19] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
 /// The client reads the rows of its sun shadow map on a grid of 15/4096 of a row (shadow.wgsl `sun_row`), a little finer than the 256 steps its filter takes between two
 /// rows, so the light goes on to the next step up to a step later than by the filter alone, and that shows as whole levels. (x, y, level) are 24 of the 2880 x 1620 pixels of each of
 /// studio-automation 3d-light/lane-grain-c and lane-grain-d, drawn at random from those the grid moves by 3 to 20 levels, 40 or brighter and none within 60 pixels
