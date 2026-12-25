@@ -120,7 +120,8 @@ fn occupancies_keep_to_steps_of_a_256th() {
 	assert_eq!([0, 1, 77, 127, 128, 255].map(steps), [0, 1, 77, 127, 129, 256]);
 }
 
-/// The two rules that name a vertex's material and a quad's diagonal, on cases of each (studio-automation fl-terrain/g8)
+/// The two rules that name a vertex's material and a quad's diagonal, on cases of each (studio-automation fl-terrain/g8, and g6 for a quad
+/// of three materials whose second and fourth corner share one: all 17 in its three fields join the first and the third)
 #[test]
 fn one_material_leads_a_vertex() {
 	let (sand, planks) = ((6, 77), (7, 77));
@@ -132,8 +133,9 @@ fn one_material_leads_a_vertex() {
 	assert_eq!(leading(&[]), None);
 	let one_three = [[0, 1, 3], [1, 2, 3]];
 	assert_eq!(split([6; 4]), one_three);
-	assert_eq!(split([6, 7, 8, 7]), one_three);
-	for of in [[7, 6, 7, 6], [6, 7, 6, 8], [6, 7, 8, 9]] {
+	assert_eq!(split([6, 7, 7, 7]), one_three);
+	assert_eq!(split([7, 7, 6, 7]), one_three);
+	for of in [[6, 7, 8, 7], [7, 6, 7, 6], [6, 7, 6, 8], [6, 7, 8, 9]] {
 		assert_eq!(split(of), [[0, 1, 2], [0, 2, 3]], "{of:?}");
 	}
 }

@@ -127,10 +127,10 @@ pub(super) fn leading(corners: &[(u8, u16)]) -> Option<u8> {
 	(count == 1).then_some(left[0].0)
 }
 
-/// The two triangles of a quad whose corners' vertices take the slots `of`: the diagonal joins the second and the fourth corner in
-/// one material and where only those two share theirs, else the first and the third.
+/// The two triangles of a quad whose corners' vertices take the slots `of`: the diagonal joins the second and the fourth corner where
+/// they share their material with another one, which makes one triangle all of it, else the first and the third.
 pub(super) fn split(of: [u8; 4]) -> [[usize; 3]; 2] {
-	if of[1] == of[3] && (of[0] != of[2] || of[0] == of[1]) { [[0, 1, 3], [1, 2, 3]] } else { [[0, 1, 2], [0, 2, 3]] }
+	if of[1] == of[3] && (of[0] == of[1] || of[2] == of[1]) { [[0, 1, 3], [1, 2, 3]] } else { [[0, 1, 2], [0, 2, 3]] }
 }
 
 /// The samples one chunk is meshed from: its cells and [`EDGE`] more on every side, for its vertices' normals (the triangles around a
