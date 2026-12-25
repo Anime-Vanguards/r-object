@@ -1113,7 +1113,9 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let reach = radius + SUN_CASTER_REACH;
 		// (its map's far side: nothing past it is drawn)
 		let far_plane = reach + radius;
-		let view = DMat4::look_at_rh(snapped + sun.as_dvec3() * f64::from(reach), snapped, up.as_dvec3());
+		// (the sun's direction, brought to length 1 in 64 bits: in 32 bits it's up to 7e-8 off, and over 2,000 studs that moved the eye, and so every caster's
+		// depth in the first map, by up to a tenth of one of its 65,535 steps)
+		let view = DMat4::look_at_rh(snapped + sun.as_dvec3().normalize() * f64::from(reach), snapped, up.as_dvec3());
 		let square = f64::from(half);
 		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
 		let placed = DMat4::orthographic_rh(-square, square, -square, square, f64::from(far_plane), 0.0) * view;
