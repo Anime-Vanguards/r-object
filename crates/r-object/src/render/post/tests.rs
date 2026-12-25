@@ -477,6 +477,7 @@
 	/// wide before a dark one at the same distance, in steps of 4 pixels from 28 before the edge to 24 behind it, as Studio shows them (simulator recordings,
 	/// Roblox Studio 0.751, in a view drawn 2157 x 1660). The same with the sharp band ending 250 studs off, where a blur without a last distance would be 80
 	/// levels off. There much of the sharp picture still shows, and the recorded edge ran 3 degrees aslant, so the two steps beside it are left out (NaN).
+	/// A step is the mean of the light its pixels show (sRGB), and the recorded place had its fog moved behind everything.
 	#[test]
 	fn the_far_blur_grows_with_distance_up_to_500_studs_as_in_studio() {
 		let state = FixtureState::new("dof-last");
@@ -509,12 +510,17 @@
 			let lighting = &mut scene.environment;
 			(lighting.technology, lighting.ambient, lighting.outdoor_ambient, lighting.brightness) = (3, Vec3::ONE, Vec3::ONE, 0.0);
 			(lighting.environment_diffuse_scale, lighting.environment_specular_scale) = (0.0, 0.0);
+			(lighting.fog_start, lighting.fog_end) = (1_000_000.0, 10_000_000.0);
 			lighting.effects = vec![PostEffect::DepthOfField { far_intensity: far, focus_distance, in_focus_radius, near_intensity: 0.0 }];
 			let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 20.0 }, bloom: false, ..Default::default() };
 			let sky = renderer.prepare_environment(&scene);
 			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
 			let picture = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
-			let drawn: [f32; 13] = std::array::from_fn(|step| (810..850).flat_map(|y| (0..4).map(move |x| [32 + step * 4 + x, y])).map(|[x, y]| f32::from(picture[(y * width + x) * 4 + 1])).sum::<f32>() / 160.0);
+			let light = |[x, y]: [usize; 2]| ((f32::from(picture[(y * width + x) * 4 + 1]) / 255.0 + 0.055) / 1.055).powf(2.4);
+			let drawn: [f32; 13] = std::array::from_fn(|step| {
+				let mean = (810..850).flat_map(|y| (0..4).map(move |x| [32 + step * 4 + x, y])).map(light).sum::<f32>() / 160.0;
+				(mean.powf(1.0 / 2.4) * 1.055 - 0.055) * 255.0
+			});
 			let off = drawn.iter().zip(levels).filter(|(_, studio)| !studio.is_nan()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 1.5, "FocusDistance {focus_distance}, FarIntensity {far}, {distance} studs off: {off} levels off, drawn {drawn:.1?}");
 		}
