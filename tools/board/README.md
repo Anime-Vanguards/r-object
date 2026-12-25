@@ -233,6 +233,34 @@ What the rule can't see:
   (Foil-night-pointlight) 21 %.
 - **How often each place is drawn.** One picture shows one place, so r-object could draw the same one every time.
 
+### Where a take's textures start
+
+A scene that isn't judged by figures is compared pixel by pixel, and there r-object's own random start for a texture would never be the take's.
+`starts.py` finds the take's, once per take, and writes it beside the take (`take-1.start.json`). With `--texture-starts`, `render` draws every
+scene with the starts of the take that shows most of them (r-object's `--texture-starts`), and `score` holds the pictures to that: a scene is
+still drawn once, and the scene's own rule for takes that differ stays. Nothing about r-object goes into the search. It sees the take and the
+images of the Materials page.
+
+- **The candidates** are the 4,096 starts the client can pick (`TABLE`, above). A place in between is never taken.
+- **A blended material** shows two copies of its texture at a time, mixed by a noise image. The noise starts where the texture does, whole tiles
+  and all, times its own frequency: one start gives both. Found on cubes of Rock and Basalt, it held on nine cubes of eight other materials, where it
+  explained more of the pattern than any of 300 other starts.
+- **The best start** leaves the least of the pattern over, on all sides of the part that show enough. It counts only if it is ahead of every other
+  start that would draw another picture by 4 standard errors (`CLEAR`): the difference is taken in blocks of 8 x 8 samples, so one odd corner
+  doesn't decide.
+- **Every part counts for itself.** A part without a clear start keeps the place r-object gives it, as all parts did before: a texture too faint or too
+  small to tell, Glass, a MaterialVariant, an atlas of the older set, anything that isn't a plain part. Each scene's row says which take was used and for how many parts (`textureStarts`).
+
+**Checked** on r-object's own pictures, whose starts are known. Of 477 parts with a plain material (not blended) in 467 scenes, 216 had a clear start. 214 of these
+are the start the part was drawn with, and the other two lie 0.0002 and 0.007 of a tile from it, which is less than half a pixel. 124 of the 216 are in scenes
+that had no part in making the search. The limit was set before that, on the first half of the scenes. Most parts without a clear start are Metal, Foil or
+DiamondPlate, whose pattern hardly shows at that size. A first version read whole samples only when it chose which starts to compare. It could drop the right
+one and was then sure of a wrong one on two of 48 parts, so its files count no more (`VERSION`).
+
+A take recorded again makes its start file void (it names the picture's hash), and so does a new version of the search. Run it again then:
+
+    python tools/board/starts.py --cases <cases.json> --takes "<refs>/{key}/take-?.webp" --images <images.json> --noise <Studio>/content/textures/noise.dds
+
 ### Not measured
 
 A scene the client's frames cannot decide isn't measured: `unsettled`, `varies`, `uncaptured` (fewer than two takes), `unchecked`,

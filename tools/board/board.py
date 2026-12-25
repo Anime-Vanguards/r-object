@@ -57,6 +57,9 @@ CHECKED_TAKES = {}
 # how far the client's own pictures lie apart on each of the figures their textured parts are judged by. `images` reads the material images
 # Roblox's Materials page lists (score --texture-images).
 TEXTURES = {"scenes": {}, "images": None}
+# Whether a scene is drawn with its parts' textures where one of its takes shows them (render and score --texture-starts; starts.py, README.md
+# "Where a take's textures start")
+STARTS = {"on": False}
 SCHEMA = 1
 
 
@@ -548,6 +551,9 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 	# the script stops. r-object before 0ee386387 refuses the option.)
 	if any(name == "SmoothingAngle" for op in ctx.get("csg") or [] for name, _ in op.get("props") or []):
 		args += ["--mode", "edit"]
+	starts = "draw_key" not in c and texture_starts(c)      # (not flat_case's: it draws no texture)
+	if starts and "starts" in starts:
+		args += ["--texture-starts", json.dumps(starts["starts"])]
 	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
 	# when what r-object would be given now differs from what it was given then
@@ -755,6 +761,10 @@ def check_render_settings(c, run, res=None):
 			if values != [expected]:
 				raise SystemExit(f"board: {frame} needs {flag} {expected} for its selected takes, got {values}. "
 					"Render again with the same --refs-from and --checked-takes as score.")
+		starts = frame.stem == c["key"] and texture_starts(c)
+		starts = [json.dumps(starts["starts"])] if starts and "starts" in starts else []
+		if given.exists() and [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--texture-starts"] != starts:
+			raise SystemExit(f"board: {frame} was drawn with other texture starts than its takes have now. Render again with the same --texture-starts as score.")
 		try:
 			with Image.open(frame) as image:
 				if image.format != "PNG" or image.size != tuple(c["size"]):
@@ -775,6 +785,31 @@ def takes(c):
 		return [Path(t) for t in CHECKED_TAKES[c["key"]]]
 	d = ref_dir(c)
 	return sorted(d.glob("take-*.webp")) if d.exists() else []
+
+
+def texture_starts(c):
+	"""Where a case's parts' textures start in the take of it that shows most of them clearly (starts.py): {take, starts: what r-object is given,
+	parts: how many, of: how many could}; {why} where no take has a clear start, None where nothing was searched. A take's starts count only
+	while its picture is the one they were found in."""
+	if not STARTS["on"]:
+		return None
+	import starts
+	best, whys = None, []
+	for take in takes(c):
+		file = take.with_name(f"{take.stem}.start.json")
+		if not file.exists():
+			continue
+		got = json.loads(file.read_text(encoding="utf-8"))
+		if got["version"] != starts.VERSION or got["take_sha256"] != hashlib.sha256(take.read_bytes()).hexdigest():
+			whys.append("its take or the search is newer than its starts")
+			continue
+		clear = [p for p in got["parts"] if not p["why"]]
+		px = sum(p["px"] for p in clear)
+		if clear and (best is None or px > best[0]):
+			best = px, {"take": take.stem, "starts": [{"at": p["at"], "start": p["start"]} for p in clear], "parts": len(clear), "of": len(got["parts"]) + len(got["elsewhere"])}
+		if got["why"]:
+			whys.append(got["why"])
+	return best[1] if best else {"why": whys[0]} if whys else None
 
 
 def sides(c, run, held=None):
@@ -924,6 +959,7 @@ def note_drawn_with(run, programs, r_object, env):
 
 def cmd_render(a):
 	load_recordings(a)
+	STARTS["on"] = a.texture_starts
 	gate = ExclusiveGate()
 	gate.wait()
 	out = run_dir(a.run)
@@ -1431,6 +1467,9 @@ def _score_case(c, run, held=None):
 	# (the view both sides were drawn at, when the frames are the centre of a larger one: recorded_view)
 	if held is None and recorded_view(c):
 		out["view"] = list(recorded_view(c))
+	starts = held is None and texture_starts(c)
+	if starts:
+		out["textureStarts"] = {k: v for k, v in starts.items() if k != "starts"}
 	if len(tk) < 2 and checked_only(c):
 		out.update(status="unchecked", reason=UNCHECKED)
 		return out
@@ -1725,6 +1764,7 @@ def score_board(a, stage):
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = load_recordings(a)
+	STARTS["on"] = a.texture_starts
 	load_textures(a)
 	items = [(title, c) for _, title, cases in groups for c in cases]
 	gone = [f for f in thinned(run) if not (run / f).exists()]
@@ -1788,12 +1828,12 @@ def score_board(a, stage):
 	# (as the page counts them: a scene that isn't measured is in the total and not a match)
 	log(f"{'all':24s} {m:4d} / {len(results):4d} match, {len(scored) - m} differ, {len(results) - len(scored)} not measured: {m / max(len(results), 1):.2%}")
 	out = Path(a.out) if a.out else run / "scores.json"
-	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), "cases": results}
+	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), **({"textureStarts": True} if STARTS["on"] else {}), "cases": results}
 	scores = stage(out.parent) / "scores.json"
 	scores.write_text(json.dumps(doc, indent=1), encoding="utf-8")
 	if a.write:
 		board = {"schema": SCHEMA, "r_object": a.r_object_sha or "", "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE,
+			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE + (STARTS_RULE if STARTS["on"] else ""),
 			"groups": [{"id": gid, "title": title} for gid, title, _ in groups], "cases": [
 				{k: r[k] for k in r if k not in ("title",)} for r in results]}
 		if a.client_check:
@@ -1898,6 +1938,8 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are. "
 	"The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the "
 	"scene matches only when r-object's stars pass the night column's tests as well.")
+STARTS_RULE = (" The client also starts many materials' textures at one of 64 x 64 places on every part it makes, at random. r-object draws a part's texture where one of "
+	"the scene's takes shows it, if one of those places explains the take clearly better than all others; each such scene says how many of its parts.")
 
 
 def client_check(path, results):
@@ -1965,6 +2007,7 @@ def main():
 		if name in ("render", "score"):
 			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
 			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source, optional directory}, keys: [...]}: those scenes' frames from that recording")
+			s.add_argument("--texture-starts", action="store_true", help="draw each scene's textures where one of its takes shows them (take-<n>.start.json beside it, starts.py)")
 		if name == "render":
 			s.add_argument("--r-object", required=True)
 			s.add_argument("--parallel", type=int, default=2)

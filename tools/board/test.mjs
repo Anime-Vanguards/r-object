@@ -160,6 +160,11 @@ test('the page says how often Roblox itself passes the rule, on the scenes held 
 	assert.equal(said(board([scene('shapes', 'block')])), undefined);
 });
 
+test('the page says that textures are drawn where a recording shows them, only of a board drawn so', () => {
+	const said = (textureStarts) => boardCategory(board([scene('shapes', 'block', { textureStarts })])).category.how.filter((p) => /random spot/.test(p)).length;
+	assert.deepEqual([said({ take: 'take-1', parts: 1, of: 2 }), said({ why: 'no start is clearly the best' }), said(undefined)], [1, 0, 0]);
+});
+
 test('a scene the recordings cannot settle is not measured: in the total, with a reason of the list', () => {
 	const { category, results } = boardCategory(board([
 		scene('shapes', 'block'),

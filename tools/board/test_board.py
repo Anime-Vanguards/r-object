@@ -284,6 +284,45 @@ class Recordings(unittest.TestCase):
 			given.write_text(json.dumps({"args": self.args}))
 		board.check_render_settings(self.case, self.root, {"view": [324, 224]})
 
+	def start(self, take, parts, **other):
+		"""take-<n>.start.json beside a take, as starts.py writes it: `parts` as (x, pixels, start or None)."""
+		import starts
+		clear = [dict(at=[x, 0, 0], material="Slate", px=px, start=at or [0, 0], why=None if at else "no start is clearly the best") for x, px, at in parts]
+		got = {"version": starts.VERSION, "take_sha256": hashlib.sha256(take.read_bytes()).hexdigest(), "parts": clear, "elsewhere": [],
+			"why": None if any(p[2] for p in parts) else "no start is clearly the best", **other}
+		take.with_name(f"{take.stem}.start.json").write_text(json.dumps(got))
+
+	def test_a_scene_takes_the_starts_of_the_take_that_shows_most_of_them(self):
+		self.enter_patch(mock.patch.dict(board.STARTS, on=True))
+		one, two = (self.take("refs/default", n) for n in (1, 2))
+		self.assertIsNone(board.texture_starts(self.case))      # (nothing was searched)
+		self.start(one, [(0, 900, None), (4, 500, (3, 63))])
+		self.start(two, [(0, 900, (7, 8)), (4, 500, None)], elsewhere=["Wood on a WedgePart"])
+		self.assertEqual(board.texture_starts(self.case), {"take": "take-2", "starts": [{"at": [0, 0, 0], "start": [7, 8]}], "parts": 1, "of": 3})
+		# starts found in another picture than the take's, or by another version of the search, are none
+		two.write_bytes(b"recorded again")
+		self.assertEqual(board.texture_starts(self.case)["take"], "take-1")
+		self.start(one, [(4, 500, (3, 63))], version=0)
+		self.assertEqual(board.texture_starts(self.case), {"why": "its take or the search is newer than its starts"})
+		self.start(one, [(0, 900, None)])
+		self.assertEqual(board.texture_starts(self.case)["why"], "no start is clearly the best")
+		with mock.patch.dict(board.STARTS, on=False):
+			self.assertIsNone(board.texture_starts(self.case))
+
+	def test_a_picture_drawn_with_other_starts_than_its_takes_have_is_not_scored(self):
+		png, take = self.inputs(), self.root / "refs/default/x/take-1.webp"
+		board.check_render_settings(self.case, self.root)
+		self.enter_patch(mock.patch.dict(board.STARTS, on=True))
+		board.check_render_settings(self.case, self.root)      # (none stored)
+		self.start(take, [(0, 900, (7, 8))])
+		with self.assertRaisesRegex(SystemExit, "Render again with the same --texture-starts"):
+			board.check_render_settings(self.case, self.root)
+		drawn = ["--texture-starts", json.dumps([{"at": [0, 0, 0], "start": [7, 8]}])]
+		png.with_suffix(".given.json").write_text(json.dumps({"args": [*self.args, *drawn]}))
+		board.check_render_settings(self.case, self.root)
+		with mock.patch.dict(board.STARTS, on=False), self.assertRaisesRegex(SystemExit, "--texture-starts"):
+			board.check_render_settings(self.case, self.root)
+
 	def test_full_view_and_cropped_cameras(self):
 		case = dict(self.case, size=[640, 360])
 		self.assertAlmostEqual(board.render_camera(case, (644, 404))["fov"], 55.246198337765435)
@@ -502,7 +541,7 @@ class Kept(unittest.TestCase):
 		self.drawn, self.commands, self.colour, self.fails, self.real_run = 0, [], "red", None, board.subprocess.run
 		board.DRAWN_WITH.clear()
 		for patch in (mock.patch.object(board, "RUNS", self.root / "runs"), mock.patch.object(board, "CLIENT", None),
-				mock.patch.object(board.subprocess, "run", side_effect=self.draw)):
+				mock.patch.object(board.subprocess, "run", side_effect=self.draw), mock.patch.dict(board.STARTS)):
 			patch.start()
 			self.addCleanup(patch.stop)
 
@@ -750,7 +789,7 @@ class Kept(unittest.TestCase):
 	def test_a_run_whose_pictures_were_let_go_is_not_scored(self):
 		run, case = board.run_dir("one"), self.case("a")
 		board.render_case(case, "unused", run)
-		args = mock.Mock(run="one", client_take=None, write=False, frames=False, **{name: None for name in ("unscored", "notes", "unverified",
+		args = mock.Mock(run="one", client_take=None, write=False, frames=False, texture_starts=False, **{name: None for name in ("unscored", "notes", "unverified",
 			"texture_pending", "unchecked_notes", "variants_unverified")})
 		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "load_textures"), \
 				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [case])]), \
@@ -1415,6 +1454,64 @@ class MovingTextures(unittest.TestCase):
 				self.assertEqual(score(self.picture((.61, .8), wrong="turned"))["status"], "differs")
 
 
+class TextureStarts(unittest.TestCase):
+	"""starts.py on MovingTextures' made-up client, whose block starts its texture at one of the client's 64 places each way."""
+
+	@classmethod
+	def setUpClass(cls):
+		MovingTextures.setUpClass()
+		cls.addClassCleanup(MovingTextures.doClassCleanups)
+		import numpy as np
+		import starts
+		import textures
+		cls.np, cls.starts, cls.made = np, starts, MovingTextures
+		table = mock.patch.object(textures, "TABLE", MovingTextures.TABLE)
+		table.start()
+		cls.addClassCleanup(table.stop)
+
+	def found(self, picture):
+		(part,) = self.starts.take_starts(self.made.case, picture, self.made.images, None)["parts"]
+		return part
+
+	def test_it_finds_the_start_among_the_clients_4096(self):
+		for i, j in ((0, 63), (31, 7), (50, 50)):
+			part = self.found(self.made.picture(3 * self.made.TABLE[[i, j]]))
+			self.assertEqual((part["start"], part["why"]), ([i, j], None))
+			self.assertGreater(part["ahead"], 3 * self.starts.CLEAR)
+
+	def test_no_start_is_clear_without_a_texture_or_with_one_the_client_cannot_draw(self):
+		can = self.np.sort(3 * self.made.TABLE % 1)
+		k = self.np.diff(can).argmax()
+		off = can[k:k + 2].mean()      # (the middle of the widest gap between two starts, over 0.02 of a tile from either)
+		self.assertGreater(can[k + 1] - off, .02)
+		for picture in (self.made.picture((0, 0), wrong="flat"), self.made.picture((off, off)), self.made.picture((0, 0), wrong="turned")):
+			self.assertEqual(self.found(picture)["why"], "no start is clearly the best")
+
+	def test_a_blended_materials_noise_goes_with_the_start(self):
+		"""The noise's value at the texture's start, whole tiles and all, times its frequency, decides which two copies a place shows."""
+		np, T, made = self.np, self.starts.T, self.made
+		noise = np.random.default_rng(3).random((32, 32)).astype(np.float32)
+		read, rock = MovingTextures.read, json.loads(json.dumps(made.case).replace("Granite", "Rock"))
+		images = T.Images({"2022": {"Rock": ["1", "2", "3"]}, "old": {}}, made.images.files)
+
+		def blended(a, u, v):
+			l = self.starts.read(noise, u * .045, v * .045) * 8
+			i = l.astype(int)
+			return sum(np.where(i == k, 1 - l + i, np.where(i + 1 == k, l - i, 0)) * read(a, u + T.ROW[k][0], v + T.ROW[k][1]) for k in range(9))
+		with mock.patch.object(MovingTextures, "read", staticmethod(blended)):
+			picture = made.picture(3 * made.TABLE[[2, 60]])
+		(part,) = self.starts.take_starts(rock, picture, images, noise)["parts"]
+		self.assertEqual((part["start"], part["why"]), ([2, 60], None))
+
+	def test_glass_atlases_and_parts_that_show_little_keep_their_place(self):
+		case = json.loads(json.dumps(self.made.case))
+		case["context"]["world"][0]["props"][0][1]["$e"] = "Material.Glass"
+		case["context"]["world"].append({"class": "WedgePart", "props": [["Material", {"$e": "Material.Wood"}], ["Size", {"$v3": [1, 1, 1]}]]})
+		got = self.starts.take_starts(case, self.made.picture((0, 0)), self.made.images, None)
+		self.assertEqual((got["parts"][0]["why"], got["elsewhere"], got["why"]),
+			("what lies behind shows through it", ["Wood on a WedgePart"], "what lies behind shows through it"))
+
+
 class Classes(unittest.TestCase):
 	"""classes.py on a made-up frame: sky above a floor (part 1) with a block (part 2) on it, each class wrong in a patch."""
 
@@ -1498,6 +1595,13 @@ class Loop(unittest.TestCase):
 					theirs = board.score_case(case, root / "run")
 		self.assertEqual(int(past.sum()), row["past"])
 		return row, theirs
+
+	def test_a_scene_is_drawn_with_the_starts_the_board_gives_it(self):
+		import loop
+		starts = [{"at": [0.5, 1, -3], "start": [7, 63]}]
+		line = ["r-object", "render", "x.luau", "--camera", "{}", "--size", "644x404@1.5", "--quality", "21", "--texture-starts", json.dumps(starts), "--out", "o", "--json"]
+		self.assertEqual(loop.job_of(line, Path("."))[0]["textureStarts"], starts)
+		self.assertNotIn("textureStarts", loop.job_of([a for a in line if a != "--texture-starts" and not a.startswith("[")], Path("."))[0])
 
 	def test_a_night_scene_is_held_as_on_the_board(self):
 		takes = [night_sky(1), night_sky(2)]

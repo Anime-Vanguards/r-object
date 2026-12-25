@@ -230,10 +230,16 @@ def _surface(p, f, U, V):
 	return n * p["size"] / 2 + U[..., None] * uu + V[..., None] * vv
 
 
-def sides(c, listed):
+def sides(c, listed, gen=None, most=None):
 	"""The sides of the scene's textured parts that show enough, laid out flat: part, face, material, scale (samples per stud, about one for each
-	pixel), at (where each sample lies in the picture), ok (whether it shows), px (d picture / d stud), corner (studs from the side's corner to the first sample's edge)."""
-	v, ps, gen, out = View(c["camera"]), parts(c), generation(c), []
+	pixel), at (where each sample lies in the picture), ok (whether it shows), px (d picture / d stud), corner (studs from the side's corner to the first sample's edge).
+	`gen`: which materials the place shows, if not what its group says. `most`: no more samples a side than this, for floors that run on for hundreds of
+	studs: what shows of a flat side is then read from the picture's own pixels first, and a side that needs more is left out."""
+	v, ps, gen, out = View(c["camera"]), parts(c), gen or generation(c), []
+	if most and ps:
+		rays = v.rays()
+		far = np.stack([np.where(p["hidden"], np.inf, hit(p, v.eye, rays)) for p in ps])
+		front = np.where(np.isfinite(far.min(0)), far.argmin(0), -1)
 	for i, p in enumerate(ps):
 		if p["hidden"] or p["mat"] not in listed:
 			continue
@@ -270,7 +276,17 @@ def sides(c, listed):
 
 			whole = (-su / 2, -sv / 2, su / 2, sv / 2)
 			bands = [(0., 1e9, whole)]
-			if big:
+			if most and not round_:
+				m = front == i
+				z = far[i][m]
+				P = (v.eye + z[:, None] * rays[m] - p["pos"]) @ p["turn"]
+				m = P @ n > p["size"] @ np.abs(n) / 2 * (1 - 1e-6) - 1e-6
+				z, A, B = z[m], P[m] @ uu, P[m] @ vv
+				if len(z) < 16:
+					continue
+				bands = [(lo, hi, (A[m].min(), B[m].min(), A[m].max(), B[m].max())) for k in range(12 if big else 1)
+					for lo, hi in [(z.min() * 1.5 ** k, z.min() * 1.5 ** (k + 1)) if big else (0., 1e9)] for m in [(z >= lo) & (z < hi)] if m.sum() >= 16]
+			elif big:
 				reach = np.hypot(su, sv) / 2
 				A, B, on, P, at, z = grid((3, 3), (-reach, -reach, reach, reach))
 				seen = on & (z > .1) & (at[..., 0] > 0) & (at[..., 0] < W) & (at[..., 1] > 0) & (at[..., 1] < H)
@@ -283,13 +299,17 @@ def sides(c, listed):
 					if m.sum() >= 16:
 						bands.append((lo, hi, (A[m].min(), B[m].min(), A[m].max(), B[m].max())))
 			for lo, hi, span in bands:
-				_, _, on, P, at, z = grid((12, 12), span)
+				area = (span[2] - span[0]) * (span[3] - span[1])
+				first = 12 if not most else min(12, (most / 4 / max(area, 1e-9)) ** .5)      # (samples a stud, to see where it shows)
+				_, _, on, P, at, z = grid((first, first), span)
 				ok = on & shows(P, at, z) & (z >= lo) & (z < hi)
 				if ok.sum() < 16 or min(ok.shape) < 3:
 					continue
-				J = slopes(at, (12, 12))
+				J = slopes(at, (first, first))
 				S = [min(max(float(np.median(np.hypot(J[..., 2 * k], J[..., 2 * k + 1])[ok])), 2), 220) for k in (0, 1)]
 				S = [max(round(x * tile), 8) / tile for x in S]      # (a whole number of samples a tile, so that a tile can be slid round)
+				if most and area * S[0] * S[1] > most:
+					continue
 				A, B, on, P, at, z = grid(S, span)
 				ok = on & shows(P, at, z) & (z >= lo) & (z < hi)
 				if min(ok.shape) < 3:

@@ -82,6 +82,7 @@ def published():
 	board.UNVERIFIED.update(read("texture-load-unverified-keys.json"))
 	board.VARIANTS_UNVERIFIED.update(read("texture-load-variant-keys.json"))
 	board.CHECKED_TAKES.update(read("checked-takes.json"))
+	board.STARTS["on"] = bool(read(scores[-1].name).get("textureStarts"))
 	return name, {c["key"]: c for c in read(scores[-1].name)["cases"]}, read(f"unscored-{name}.json")
 
 
@@ -173,7 +174,7 @@ def job_of(cmd, record):
 	"""The render job r-object's command line makes of `cmd` (main.rs render), its script's recording in `record`. Returns (the
 	job, the recording's seconds and mode, or None for a place file)."""
 	source, rest = cmd[2], cmd[3:]
-	named = {"--camera", "--size", "--quality", "--time", "--mode", "--lighting-from", "--materials-from", "--out"}
+	named = {"--camera", "--size", "--quality", "--time", "--mode", "--lighting-from", "--materials-from", "--texture-starts", "--out"}
 	o, sets, i = {}, [], 0
 	while i < len(rest):
 		if rest[i] == "--json":
@@ -203,6 +204,8 @@ def job_of(cmd, record):
 			job["playbackOverlay"] = {"actions": actions}
 	elif sets or "time" in o:
 		raise SystemExit("loop: a place file with a playback, which loop.py's job_of does not know")
+	if "texture-starts" in o:
+		job["textureStarts"] = json.loads(o["texture-starts"])
 	for flag, key in (("materials-from", "materialsFrom"), ("lighting-from", "lightingFrom")):
 		if flag in o:
 			job[key] = str(Path(o[flag]).resolve())
