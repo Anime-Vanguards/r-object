@@ -6,14 +6,15 @@
 //!   averaged over each texel, in linear light and before that rounding, the map repeating at its edges;
 //! - a block's two colours are the least squares ends of the best of all splits of its 16 texels, in their order along the
 //!   block's main axis, into the four steps between them (a cluster fit, every channel counting the same), and a texel
-//!   takes the step its place in that split says.
+//!   takes the step its place in that split says;
+//! - a block's alpha takes the eight steps that leave the least ([`least_error_block`]), as a normal map's x does.
 //!
 //! The levels are made as the first one's rows come: a level's first rows read the last ones of the level above, so each
 //! level begins a few rows down and ends with the rows before that.
 
 use std::sync::OnceLock;
 
-use crate::encode::{EncodeLevel, LevelEncoder, bc4_block, encodable, flat_block, pack_colour};
+use crate::encode::{EncodeLevel, LevelEncoder, encodable, flat_block, pack_colour};
 use crate::relief::least_error_block;
 use crate::{Image, PixelFormat, layout};
 
@@ -280,8 +281,7 @@ fn encode_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 }
 
 /// [`encode_level`] of an image's: what a client keeps of a downloaded image on a Texture or a mesh (r-object's notes/materials.md, "An image
-/// is packed as a material's map"). Each texel counts for its block's colours as much as it is opaque, and the block's alpha takes the eight
-/// steps that leave the least ([`least_error_block`]).
+/// is packed as a material's map"). Each texel counts for its block's colours as much as it is opaque.
 pub(crate) fn encode_image_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 	encode_blocks(rgba, width, height, true)
 }
@@ -301,7 +301,7 @@ fn encode_blocks(rgba: &[u8], width: u32, height: u32, by_alpha: bool) -> Vec<u8
 		});
 		let at = index * 16;
 		let alpha = block.map(|texel| texel[3]);
-		out[at..at + 8].copy_from_slice(&if by_alpha { least_error_block(&alpha) } else { bc4_block(&alpha) });
+		out[at..at + 8].copy_from_slice(&least_error_block(&alpha));
 		let colours = || block.map(|texel| std::array::from_fn(|c| texel[c] as f32 / 255.0));
 		if block.iter().all(|texel| texel[..3] == block[0][..3]) {
 			out[at + 8..at + 16].copy_from_slice(&flat_block([block[0][0], block[0][1], block[0][2]]));
@@ -773,6 +773,17 @@ mod tests {
 			}
 		}
 		assert_eq!(chain(&pattern(12, 6), 12, true, true).format, PixelFormat::Rgba8);
+	}
+
+	/// A map's alpha takes the steps that leave the least. Before, eight steps between a block's least and most.
+	#[test]
+	fn a_maps_alpha_takes_the_steps_that_leave_the_least() {
+		// fifteen texels in a narrow band and one far off
+		let alpha: [u8; 16] = std::array::from_fn(|at| if at == 9 { 250 } else { 100 + 3 * at as u8 });
+		let rgba: Vec<u8> = alpha.iter().flat_map(|&alpha| [90, 120, 60, alpha]).collect();
+		let block = encode_level(&rgba, 4, 4);
+		assert_eq!(block[..8], least_error_block(&alpha));
+		assert_ne!(block[..8], crate::encode::bc4_block(&alpha));
 	}
 
 	/// A block of one alpha has a material map's colours, whatever that alpha is, and a clear texel's own colour (red among a ramp of greys)
