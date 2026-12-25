@@ -1248,8 +1248,12 @@ pub fn filler_count(scene: &Scene) -> usize {
 /// The shapes: a 12-stud ball beside a lamp (3d-light/lane-voxel-depth-x and -depth-y) leaves the floor 0.22 and 0.23 steps of the
 /// lamp's light off (rms; 5.0 and 5.7 by its box), a floor without a part 0.22 and 0.21. A 3-stud ball and a cylinder in the middle of
 /// their voxels cover the same by their boxes. A wedge covers a quarter of a voxel its slope cuts corner to corner:
-/// a_wedge_covers_a_quarter_of_the_voxel_its_slope_cuts_as_recorded. Not measured under a lamp: a small ball or a cylinder off its voxel's
-/// middle, a turned cylinder, a wedge that fills part of its voxel, a CornerWedgePart, and a SpecialMesh drawn as one of these.
+/// a_wedge_covers_a_quarter_of_the_voxel_its_slope_cuts_as_recorded. 3d-light/lane-voxel-turned: balls and cylinders of 2 to 6 studs off
+/// their voxel's middle, a turned cylinder and most wedges and corner wedges leave the floor 0.3 to 0.5 of a step off, as a bare one is.
+/// Not by this: a narrow wedge holds back more by its upper back edge (one of 1.5 x 6 x 1.5 studs 2.4 steps off). Not measured: a
+/// SpecialMesh drawn as one of these.
+///
+/// A turned box covers by its faces ([`LocalFiller::turned_share`]).
 #[doc(hidden)]
 pub struct LocalFiller {
 	#[doc(hidden)]
@@ -1268,7 +1272,7 @@ pub struct LocalFiller {
 	pub hash: u64,
 }
 
-/// How many columns a turned box's cover of a voxel is taken at ([`LocalFiller::turned_share`]), and the step between them in the
+/// How many columns a turned box's cover of a voxel is taken at ([`LocalFiller::column_share`]), and the step between them in the
 /// Fibonacci lattice they stand in: an edge along either side of the voxel passes them one by one, so the cover changes by a
 /// hundredth at a time as a part turns.
 const COLUMNS: usize = 89;
@@ -1296,6 +1300,52 @@ impl LocalFiller {
 		(share != [0.0; 3]).then_some(share)
 	}
 
+	/// [`LocalFiller::share`] for a lamp's light, a turned box by its faces ([`LocalFiller::turned_share`]; the sun's light is not
+	/// measured behind one).
+	#[doc(hidden)]
+	pub fn lamp_share(&self, at: Vec3A) -> Option<[f32; 3]> {
+		if self.cells.is_some() || self.filler.aligned || !matches!(self.filler.fill, Fill::Box) {
+			return self.share(at);
+		}
+		// (only the voxels its box in the world reaches into)
+		if (self.hi.min(at + VOXEL) - self.lo.max(at)).min_element() <= 1e-3 {
+			return None;
+		}
+		let share = self.turned_share(at);
+		(share != [0.0; 3]).then_some(share)
+	}
+
+	/// What a turned box holds back of a lamp's light in the voxel from `at`, per axis of the world: what each pair of its faces shows
+	/// along it (up to a voxel's length of each side), times how deep the voxel lies between them, times its shares along the faces.
+	/// How deep: the voxel counts from 2 studs either way of its middle, as for a straight box, and for a box thinner than a voxel from
+	/// farther out, by how far its corners reach towards the face: all of it for a sheet, none for a box 4 studs thick, and less for a
+	/// smaller face. A box of 4 studs or more all round covers by its depth in it along its own three axes, alike along each of the world's.
+	///
+	/// studio-automation 3d-light/lane-voxel-turned (Technology Voxel, Roblox 0.751, two takes alike): 67 floors each under one lamp with a
+	/// box turned about one axis (walls 0.2 to 8 thick at 13 angles, 7 distances and lying as roofs; boxes of 1 to 4 studs), the light 0.31
+	/// of a step (common.wgsl VOXEL_STEPS) off on average (rms), a bare floor's 0.39 and 0.53, and 2.2 by columns through the box. No number
+	/// here is fitted; the share of the reach by thickness and by the face's area is the simplest of the forms tried that gives them all. 28
+	/// floors drawn by lot, read after the rule was written down: 0.68 (columns 0.93), the 15 with a turned box 0.58 (1.04). Of those one
+	/// with two small boxes turned about two axes is 1.5 off (1.2).
+	fn turned_share(&self, at: Vec3A) -> [f32; 3] {
+		let filler = &self.filler;
+		let away = (filler.inverse * (at + VOXEL * 0.5 - filler.center)).abs();
+		let size = (filler.half * 2.0).max(Vec3A::splat(1e-3));
+		let side = size.min(Vec3A::splat(VOXEL));
+		// how much of each side lies in a voxel that reaches so far from its middle along it
+		let lies = |reach: Vec3A| ((reach + size * 0.5 - away) / side).clamp(Vec3A::ZERO, Vec3A::ONE);
+		let straight = Vec3A::splat(VOXEL * 0.5);
+		let own = lies(straight);
+		if size.min_element() >= VOXEL - 1e-3 {
+			return [own.element_product(); 3];
+		}
+		let across = |v: Vec3A| Vec3A::new(v.y * v.z, v.z * v.x, v.x * v.y);
+		let face = across(side) / (VOXEL * VOXEL);
+		let deep = lies(straight + (self.voxel_proj - straight) * (1.0 - side / VOXEL) * face);
+		let shown = face * deep * across(own);
+		std::array::from_fn(|axis| filler.inverse.col(axis).abs().dot(shown).min(1.0))
+	}
+
 	/// [`LocalFiller::share`] of the part's box.
 	#[doc(hidden)]
 	pub fn box_share(&self, at: Vec3A) -> Option<[f32; 3]> {
@@ -1317,13 +1367,13 @@ impl LocalFiller {
 		if (middle + self.voxel_proj + Vec3A::splat(margin) - filler.half).max_element() < 0.0 {
 			return Some([1.0; 3]);
 		}
-		let share = self.turned_share(at);
+		let share = self.column_share(at);
 		(share != [0.0; 3]).then_some(share)
 	}
 
 	/// [`LocalFiller::box_share`] of a turned box, column by column: how much of each column's run through the box lies in the
 	/// voxel.
-	fn turned_share(&self, at: Vec3A) -> [f32; 3] {
+	fn column_share(&self, at: Vec3A) -> [f32; 3] {
 		let (inverse, half) = (self.filler.inverse, self.filler.half);
 		let step = VOXEL / COLUMNS as f32;
 		std::array::from_fn(|axis| {
@@ -1588,7 +1638,7 @@ impl LocalFillers {
 						if (from_min + to_middle).length_squared() > radius * radius {
 							continue;
 						}
-						let Some(share) = local.share(Vec3A::from(min) + from_min) else {
+						let Some(share) = local.lamp_share(Vec3A::from(min) + from_min) else {
 							continue;
 						};
 						let cover = cover.get_or_insert_with(|| std::array::from_fn(|_| vec![0.0; nx * ny * nz]));

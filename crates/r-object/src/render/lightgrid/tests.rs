@@ -1591,6 +1591,46 @@ pub(crate) use in_test_kit::block;
 		}
 	}
 
+	/// studio-automation 3d-light/lane-voxel-turned: what walls 24 studs long and 12 tall, turned about Y, hold back of a lamp's light along X
+	/// in a voxel by the distance of its middle from the wall's middle plane (solved from the floors under them), and a block of 2 x 4 x 2
+	/// turned 45 degrees with its middle on the voxel's side.
+	#[test]
+	fn a_turned_box_covers_a_lamps_voxels_by_its_faces_as_recorded() {
+		use crate::scene::build::PartSpec;
+		let middle = Vec3::new(6.0, 2.0, 2.0);
+		let cover = |degrees: f32, size: Vec3, along: Vec3| {
+			let turn = glam::Quat::from_rotation_y(degrees.to_radians());
+			covered(PartSpec { cframe: Affine3A::from_rotation_translation(turn, middle + turn * along), size, ..Default::default() }).unwrap_or_default()
+		};
+		let walls = [
+			(45.0, 0.2, 0.0, 0.741),
+			(45.0, 0.2, 2.828, 0.202),
+			(45.0, 0.5, 2.828, 0.197),
+			(45.0, 1.0, 0.0, 0.876),
+			(45.0, 1.0, 1.414, 0.884),
+			(45.0, 1.0, 1.768, 0.834),
+			(45.0, 1.0, 2.121, 0.749),
+			(45.0, 1.0, 2.475, 0.435),
+			(45.0, 1.0, 2.828, 0.190),
+			(45.0, 1.0, 3.182, 0.003),
+			(45.0, 4.0, 2.828, 0.294),
+			(45.0, 8.0, 2.828, 0.804),
+			(45.0, 8.0, 5.657, 0.083),
+			(35.0, 1.0, 2.294, 0.645),
+			(30.0, 1.0, 2.0, 0.915),
+			(80.0, 1.0, 1.858, 0.311),
+			(80.0, 1.0, 2.084, 0.221),
+			(80.0, 1.0, 2.552, 0.034),
+		];
+		for (degrees, thick, away, recorded) in walls {
+			let [share, ..] = cover(degrees, Vec3::new(thick, 12.0, 24.0), Vec3::X * away);
+			assert!((share - recorded).abs() < 0.04, "{thick} thick at {degrees} degrees, {away} studs off: {share}, {recorded} recorded");
+		}
+		// its middle 2 studs from the voxel's along X
+		let [x, _, z] = cover(45.0, Vec3::new(2.0, 4.0, 2.0), Vec3::new(1.0, 0.0, 1.0) * std::f32::consts::SQRT_2);
+		assert!((x - 0.497).abs() < 0.02 && (z - 0.498).abs() < 0.02, "the block: {x} along X and {z} along Z, 0.497 and 0.498 recorded");
+	}
+
 	/// studio-automation 3d-light/lane-voxel-parts: a 4-stud WedgePart filling its voxel holds back 0.243 of the light crossing it along X,
 	/// and 0.245 turned by 90 degrees. 3d-light/lane-voxel-depth-x and -depth-y: a 12-stud one holds back 0.263 along X and 0.258 along
 	/// Y in the voxels its slope cuts. Under a larger wedge's slope a voxel is covered as by a block; one the slope only touches from
@@ -1614,8 +1654,8 @@ pub(crate) use in_test_kit::block;
 	}
 
 	/// [`LocalFillers::cover`] takes the same from the parts its grid of them finds as from every part, and what a box covers of a
-	/// voxel is what points along its columns count: aligned and turned boxes and sheets, overlapping transparent parts, and far
-	/// from the origin.
+	/// voxel is what points along its columns count: straight boxes and sheets, overlapping transparent parts, and far from the origin.
+	/// So does a turned one for the sun ([`LocalFiller::box_share`]); a lamp takes those by their faces ([`LocalFiller::turned_share`]).
 	#[test]
 	fn local_fillers_cover_what_points_through_the_parts_count() {
 		// the share of the voxel from `at` across `axis`, by points a tenth of a stud apart along 12 x 12 columns
@@ -1690,7 +1730,16 @@ pub(crate) use in_test_kit::block;
 				for (turn, voxel) in partial.enumerate() {
 					let axis = turn % 3;
 					let at = corner(voxel, min, dims);
-					let expected = local.fillers.iter().map(|part| part.filler.opacity * counted(&part.filler, at, axis)).sum::<f32>().min(1.0);
+					let expected = local.fillers.iter().map(|part| {
+						let points = counted(&part.filler, at, axis);
+						if part.filler.aligned {
+							return part.filler.opacity * points;
+						}
+						let columns = part.box_share(at).unwrap_or_default()[axis];
+						assert!((columns - points).abs() < 0.12, "origin {origin} voxel {voxel} axis {axis}: {columns} by columns, counted {points}");
+						part.filler.opacity * part.lamp_share(at).unwrap_or_default()[axis]
+					});
+					let expected = expected.sum::<f32>().min(1.0);
 					let share = cover[axis][voxel];
 					assert!((share - expected).abs() < 0.12, "origin {origin} offset {offset} radius {radius} voxel {voxel} axis {axis}: {share}, counted {expected}");
 					checked += 1;
