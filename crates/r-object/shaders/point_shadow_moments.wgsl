@@ -54,11 +54,10 @@ fn point_shadow_weight(offset: i32, steps: f32) -> f32 {
 }
 
 // Two texels of a column read in one step of the card's filter (shadow_blur.wgsl's)
-fn column_pair(one: vec4<f32>, two: vec4<f32>, first: f32, second: f32) -> vec4<f32> {
-	let part = floor(second / (first + second) * 256.0 + 0.5) / 256.0;
+fn column_pair(one: vec4<f32>, two: vec4<f32>, weight: f32, part: f32) -> vec4<f32> {
 	let value = one * (1.0 - part) + two * part;
 	let near = bitcast<vec4<f32>>((bitcast<vec4<u32>>(value) + vec4<u32>(0x1000u)) & vec4<u32>(0xffffe000u));
-	return (first + second) * select(near, round(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
+	return weight * select(near, round(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
 }
 
 // The warped moments (w, w², v, v²; shadow_blur.wgsl `point_shadow_warp`) of the depth at moment texel `texel`
@@ -148,7 +147,8 @@ fn cs_point_shadow_moments(
 				for (var side = -1; side <= 1; side += 2) {
 					let one = ring[(u32(i32(middle) + side * d) % RING_H) * TILE_W + lid.x];
 					let two = ring[(u32(i32(middle) + side * further) % RING_H) * TILE_W + lid.x];
-					sum += column_pair(one, two, weights[d], second);
+					// (to the nearest 1/256: no lamp's shadow has been read for the places the sun's pairs lie on)
+					sum += column_pair(one, two, weights[d] + second, floor(second / (weights[d] + second) * 256.0 + 0.5) / 256.0);
 				}
 			}
 			textureStore(point_moments, vec2<i32>(mx, my), out_layer, stored_moments(sum / norm_down));
