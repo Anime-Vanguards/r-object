@@ -1372,8 +1372,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// 0.751.0.7511587, far-tiles/far-corrodedmetal-off-wide*, far-cobblestone-on-wide*; 1.00-1.04 and 1.02-1.11 so)
 		raw_texel = mix(raw_texel, far_texel, saturate(view_depth * instance.texture.y));
 	}
-	// colour textures are stored raw; Roblox decodes them with a square (gamma 2.0), material colour
-	// maps with the sRGB curve (material-swatches: flat-lit swatches against their packs)
+	// colour textures are stored raw; Roblox decodes them with a square (gamma 2.0), and so a material's map, which it keeps
+	// as the square root of the map's light; a SurfaceAppearance's map takes the sRGB curve
 	// and every colour texture lands 2.3 % darker than its decode, a map 2.9 % (common.wgsl)
 	// (the sRGB curve's powers only for a map that takes it)
 	var decoded = raw_texel.rgb * raw_texel.rgb;

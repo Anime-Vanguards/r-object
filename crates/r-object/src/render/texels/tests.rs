@@ -60,13 +60,12 @@
 		drop(renderer);
 	}
 
-	/// Each smaller level of a material's downloaded colour map averages four texels of the one before each way, 1-3-3-1, in linear light: one white
-	/// texel on black shows in four texels of the next level, 9, 3, 3 and 1 parts of 64 (a 2 x 2 average gives one texel its 16). That
-	/// is how the 64 x 64 level of a 1024 map a client shows comes out of the map: fitted freely on a slab that repeats it 1,600 times, the
-	/// average falls off as 0.38, 0.30, 0.20, 0.08, 0.02 in steps of four texels from its middle, for 0.37, 0.30, 0.19, 0.10, 0.04 by
-	/// 1-3-3-1 and 0.5, 0.5, 0 by the 2 x 2 average. An image on a Decal or a mesh keeps the 2 x 2 average: a published image that a client
-	/// draws on a Texture follows it at the 256 x 256 and the 64 x 64 level, not 1-3-3-1.
-	/// Source: studio-automation sim-84ee404, organic-slab of 2026-12-24 16:32 UTC (reg4) and maps2 of 18:46 UTC (tex4, alp4w)
+	/// Each smaller level of a material's downloaded colour map takes eight texels of the one before each way, under a Mitchell filter, in
+	/// linear light: one white texel on black shows in four texels of the next level, 9.2, 3.3, 3.3 and 1.2 parts of 64 (a 2 x 2 average gives
+	/// one texel its 16). A client's levels of a published map come out of the map so (`r_object_image::MaterialChain`). They hold the
+	/// square root of light, and the material draws them squared; other colour maps are sRGB. An image on a Decal or a mesh keeps the 2 x 2
+	/// average: a published image that a client draws on a Texture follows it at the 256 x 256 and the 64 x 64 level.
+	/// Source: studio-automation sim-84ee404, maps2 of 2026-12-24 18:46 UTC (tex4, alp4w)
 	#[test]
 	fn a_materials_colour_map_spreads_as_a_clients_and_an_images_does_not() {
 		let uri = "rbxassetid://7373737";
@@ -74,11 +73,15 @@
 		let (_state, renderer) = seeded("colour-levels", uri, &rgba);
 		assert_eq!(super::super::downloads::key_source(&raw_key(&material_key(uri))), uri);
 		assert_eq!(material_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
-		for (key, spread) in [(material_key(uri), [9.0, 3.0, 3.0, 1.0]), (uri.to_string(), [16.0, 0.0, 0.0, 0.0])] {
+		for (key, spread) in [(material_key(uri), [9.21, 3.27, 3.27, 1.16]), (uri.to_string(), [16.0, 0.0, 0.0, 0.0])] {
+			assert_eq!(keeps_root_light(&raw_key(&key)), key != uri);
 			// uncompressed, to read the average itself
 			let image = renderer.texture_image(&raw_key(&key), TextureUse::Color).expect("the upload").into_image();
 			let linear = |x: usize, y: usize| {
 				let stored = image.levels[1][(y * 8 + x) * 4] as f32 / 255.0;
+				if keeps_root_light(&key) {
+					return stored * stored;
+				}
 				if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) }
 			};
 			for ((x, y), parts) in [(3, 3), (2, 3), (3, 2), (2, 2), (4, 3), (1, 3)].into_iter().zip(spread.into_iter().chain([0.0; 2])) {
@@ -110,7 +113,7 @@
 			assert!(!image.format.is_block_compressed(), "{usage:?}: {:?}", image.format);
 			match renderer.plan(usage, Colour::Asset, true) {
 				Plan::Chain(_, _, format) => assert!(!format.is_block_compressed(), "{usage:?}: {format:?}"),
-				Plan::Normal(bc) => assert!(!bc, "{usage:?}"),
+				Plan::Normal(bc) | Plan::Material(bc) => assert!(!bc, "{usage:?}"),
 				Plan::Client => {}
 			}
 		}
@@ -127,7 +130,7 @@
 	/// pre-2022 Granite (a flat normal map, roughness 0.04 to 0.85) is 5 % off a pixel, 13 % with the plain average.
 	/// Source: studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24
 	/// The normal map itself keeps the plain average of its normals: a single slope among level texels goes to the one texel over it,
-	/// where a material's colour map spreads it (1-3-3-1, [`material_key`]).
+	/// where a material's colour map spreads it ([`material_key`]).
 	#[test]
 	fn lost_relief_widens_a_materials_roughness_and_leaves_its_normal_map_alone() {
 		let [relief, flat, single, rough, small, mixed] = [1, 2, 3, 4, 5, 6].map(|n| format!("rbxassetid://747474{n}"));

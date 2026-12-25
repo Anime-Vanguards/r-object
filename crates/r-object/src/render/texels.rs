@@ -17,7 +17,7 @@ use anyhow::Result;
 
 
 /// What a texture is sampled as. All are uploaded raw (UNORM): the shader decodes colour itself (a
-/// square, or sRGB for material maps). Normal and single-channel maps from RGBA8 sources are
+/// square, or sRGB for a SurfaceAppearance's map). Normal and single-channel maps from RGBA8 sources are
 /// compressed on upload (BC5 / BC4: 4x / 8x smaller, error under one fourteenth of a block's range),
 /// so large scenes' textures fit the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -465,9 +465,9 @@ pub enum Colour {
 	/// A downloaded asset's: a box in linear light, stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
 	/// colour up to 2 levels of 255 off)
 	Asset,
-	/// A material's downloaded colour map ([`material_key`]), built in or a MaterialVariant's: as an asset's, but each level the 1-3-3-1
-	/// average of the one before, as a client's pictures show it (notes/materials.md "Sharpness and relief"). The same image on a
-	/// Texture doesn't show it
+	/// A material's downloaded colour map ([`material_key`]), built in or a MaterialVariant's, as a client keeps it
+	/// (`r_object_image::MaterialChain`; notes/materials.md "Smaller levels"): the square root of light. The same image on a Texture is
+	/// kept as an image's
 	Material,
 	/// A Texture's and a mesh's own downloaded image, and a Decal's by analogy ([`image_key`]): a box on the stored values, as an image
 	/// file's, packed as an asset's
@@ -482,12 +482,18 @@ pub const MASK_PREFIX: &str = "r-object-mask:";
 #[doc(hidden)]
 pub const MATERIAL_PREFIX: &str = "r-object-material:";
 
-/// The texture key of a material's colour map (an asset; other content by its own URI): the image with a material's smaller levels
-/// ([`Colour::Material`]), apart from the same image on a Decal or a mesh.
+/// The texture key of a material's colour map (an asset; other content by its own URI): the image packed as a material's
+/// ([`Colour::Material`]), apart from the same image on a Decal or a mesh. The shader squares its texels ([`keeps_root_light`]).
 #[doc(hidden)]
 pub fn material_key(uri: &str) -> String {
 	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
 	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
+}
+
+/// Whether a colour map's texels, by its key, are the square root of light ([`Colour::Material`]) and not sRGB.
+#[doc(hidden)]
+pub fn keeps_root_light(key: &str) -> bool {
+	key.strip_prefix(RAW_PREFIX).unwrap_or(key).starts_with(MATERIAL_PREFIX)
 }
 
 /// What [`image_key`] puts before a Decal's, Texture's or mesh's image's URI.
@@ -728,6 +734,8 @@ pub enum Plan {
 	Client,
 	/// r_object_image::generate_mips_encoded's chain: its filter, space and format
 	Chain(r_object_image::MipFilter, r_object_image::MipSpace, r_object_image::PixelFormat),
+	/// A material's colour map as a client keeps it (`r_object_image::MaterialChain`), in blocks where the device takes them
+	Material(bool),
 	/// [`normal_chain`], BC5 where the device takes it
 	Normal(bool),
 }
@@ -736,6 +744,7 @@ pub enum Plan {
 #[doc(hidden)]
 pub enum Rows {
 	Chain(r_object_image::ChainEncoder),
+	Material(r_object_image::MaterialChain),
 	Normal(NormalChain),
 }
 
@@ -746,6 +755,7 @@ impl Plan {
 		match self {
 			Plan::Client => None,
 			Plan::Chain(filter, space, format) => r_object_image::ChainEncoder::new(width, height, filter, space, format, true).map(Rows::Chain),
+			Plan::Material(bc) => Some(Rows::Material(r_object_image::MaterialChain::new(width, height, bc))),
 			Plan::Normal(bc) => NormalChain::new(width, height, bc, true).map(Rows::Normal),
 		}
 	}
@@ -756,6 +766,7 @@ impl Rows {
 	pub fn push(&mut self, row: &[u8]) {
 		match self {
 			Rows::Chain(chain) => chain.push(row),
+			Rows::Material(chain) => chain.push(row),
 			Rows::Normal(chain) => chain.push(row),
 		}
 	}
@@ -764,6 +775,7 @@ impl Rows {
 	pub fn finish(self, has_alpha: bool) -> r_object_image::Image {
 		match self {
 			Rows::Chain(chain) => chain.finish(has_alpha),
+			Rows::Material(chain) => chain.finish(has_alpha),
 			Rows::Normal(chain) => chain.finish(has_alpha),
 		}
 	}

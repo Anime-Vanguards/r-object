@@ -369,7 +369,8 @@ const ORGANIC_LEVELS: f32 = 8.0;
 const ORGANIC_SLOPE_SCALE: f32 = 0.99;
 // an emissive map (mask) lights the surface
 const TEX_EMISSIVE: u32 = 8192u;
-// the colour map decodes with the sRGB curve (material and SurfaceAppearance maps) instead of a square
+// the colour map decodes with the sRGB curve (a SurfaceAppearance's, and a material's image file) instead of a square (images, and
+// materials' downloaded maps, which render/texels.rs keeps as the square root of light)
 const TEX_SRGB: u32 = 16384u;
 // a decal mapped through the mesh's own uv (a classic head's face: its uv covers only the front)
 const TEX_DECAL_MESH_UV: u32 = 32768u;

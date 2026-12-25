@@ -28,7 +28,7 @@ const RECIP: [u32; 256] = {
 /// One BC4 block of a channel's 16 values (row-major 4x4): the 8-value mode with the block's
 /// extremes as endpoints, every value at its nearest palette entry.
 #[inline]
-fn bc4_block(values: &[u8; 16]) -> [u8; 8] {
+pub(crate) fn bc4_block(values: &[u8; 16]) -> [u8; 8] {
 	let mut low = u8::MAX;
 	let mut high = u8::MIN;
 	for &value in values {
@@ -210,7 +210,7 @@ fn single_colour_pairs() -> &'static (PairTable, PairTable) {
 /// Endpoint codes (r5, g6, b5) and indices into a BC1 colour block in four-colour order: `c0 > c1`
 /// (swapped, indices with them, where needed; one colour all index 0), so BC1, BC2 and BC3
 /// decoders read the same palette.
-fn pack_colour(c0: [u32; 3], c1: [u32; 3], indices: &[u8; 16]) -> [u8; 8] {
+pub(crate) fn pack_colour(c0: [u32; 3], c1: [u32; 3], indices: &[u8; 16]) -> [u8; 8] {
 	let code = |c: [u32; 3]| ((c[0] << 11) | (c[1] << 5) | c[2]) as u16;
 	let (mut a, mut b) = (code(c0), code(c1));
 	let mut bits = 0u32;
@@ -323,6 +323,13 @@ fn fit_codes(texels: &[[f32; 3]; 16], indices: &[u8; 16]) -> Option<([u32; 3], [
 	Some((q0, q1))
 }
 
+/// The BC1 colour block (four-colour mode) of one colour: the endpoint pair whose one-third point lies nearest it, for every texel.
+pub(crate) fn flat_block(colour: [u8; 3]) -> [u8; 8] {
+	let (five, six) = single_colour_pairs();
+	let (r, g, b) = (five[colour[0] as usize], six[colour[1] as usize], five[colour[2] as usize]);
+	pack_colour([r[0] as u32, g[0] as u32, b[0] as u32], [r[1] as u32, g[1] as u32, b[1] as u32], &[2; 16])
+}
+
 /// One BC1 colour block (four-colour mode) of 16 texels' RGB (row-major 4 x 4; alpha ignored): one
 /// colour from the endpoint pair whose one-third point is nearest it; otherwise endpoints along the
 /// texels' principal axis (the line through their mean, and the two texels furthest along it, the
@@ -331,10 +338,7 @@ fn fit_codes(texels: &[[f32; 3]; 16], indices: &[u8; 16]) -> Option<([u32; 3], [
 fn bc1_block(rgba: &[[u8; 4]; 16]) -> [u8; 8] {
 	let first = rgba[0];
 	if rgba.iter().all(|t| t[..3] == first[..3]) {
-		let (five, six) = single_colour_pairs();
-		let (r, g, b) = (five[first[0] as usize], six[first[1] as usize], five[first[2] as usize]);
-		// every texel at the one-third point: index 2
-		return pack_colour([r[0] as u32, g[0] as u32, b[0] as u32], [r[1] as u32, g[1] as u32, b[1] as u32], &[2; 16]);
+		return flat_block([first[0], first[1], first[2]]);
 	}
 	let texels: [[f32; 3]; 16] = std::array::from_fn(|i| [rgba[i][0] as f32, rgba[i][1] as f32, rgba[i][2] as f32]);
 	let planes: Planes = std::array::from_fn(|c| std::array::from_fn(|i| texels[i][c]));
@@ -704,6 +708,7 @@ pub fn encode_bc7(image: &Image) -> Option<Image> {
 /// 0.4 s instead of 1.7).
 pub struct LevelEncoder {
 	format: PixelFormat,
+	encode: EncodeLevel,
 	width: u32,
 	height: u32,
 	rows: Vec<u8>,
@@ -726,13 +731,18 @@ const COLOUR_THREADS: usize = 4;
 impl LevelEncoder {
 	/// A `width` x `height` level in `format` (RGBA8, BC3, BC4, BC5 or BC7).
 	pub fn new(format: PixelFormat, width: u32, height: u32) -> LevelEncoder {
+		LevelEncoder::with(format, level_encoder(format), width, height)
+	}
+
+	/// A level whose blocks of `format` `encode` makes.
+	pub(crate) fn with(format: PixelFormat, encode: EncodeLevel, width: u32, height: u32) -> LevelEncoder {
 		let size = crate::layout::surface_bytes(format, width, height).unwrap_or(0);
 		let held = match format {
 			PixelFormat::Rgba8 => 0,
 			_ if fits_colour(format) => width as usize * 4 * COLOUR_BATCH_ROWS.min(height) as usize,
 			_ => width as usize * 16,
 		};
-		LevelEncoder { format, width, height, rows: Vec::with_capacity(held), held: 0, received: 0, out: Vec::with_capacity(size) }
+		LevelEncoder { format, encode, width, height, rows: Vec::with_capacity(held), held: 0, received: 0, out: Vec::with_capacity(size) }
 	}
 
 	/// Takes the level's next row (`width` RGBA8 texels).
@@ -758,12 +768,12 @@ impl LevelEncoder {
 		let block_rows = self.held.div_ceil(4) as usize;
 		let threads = if fits_colour(self.format) { COLOUR_THREADS.min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(block_rows / 4).max(1) } else { 1 };
 		if threads == 1 {
-			self.out.extend(encode_rows(self.format, &self.rows, self.width, self.held));
+			self.out.extend((self.encode)(&self.rows, self.width, self.held));
 		} else {
-			let (format, width) = (self.format, self.width);
+			let (encode, width) = (self.encode, self.width);
 			let per = block_rows.div_ceil(threads) * 4 * row_bytes;
 			let parts: Vec<Vec<u8>> = std::thread::scope(|scope| {
-				let handles: Vec<_> = self.rows.chunks(per).map(|chunk| scope.spawn(move || encode_rows(format, chunk, width, (chunk.len() / row_bytes) as u32))).collect();
+				let handles: Vec<_> = self.rows.chunks(per).map(|chunk| scope.spawn(move || encode(chunk, width, (chunk.len() / row_bytes) as u32))).collect();
 				handles.into_iter().map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
 			});
 			for part in parts {
@@ -808,15 +818,17 @@ pub(crate) fn encodable(width: u32, height: u32) -> bool {
 	width.is_multiple_of(4) && height.is_multiple_of(4)
 }
 
-/// One level's rows of RGBA8 texels in `format`'s blocks (as [`encode_bc3`] and the others encode
-/// a level); RGBA8 as it is.
-pub(crate) fn encode_rows(format: PixelFormat, rgba: &[u8], width: u32, rows: u32) -> Vec<u8> {
+/// Makes one level's blocks (or some whole rows of them) of its RGBA8 texels, its width and its rows.
+pub(crate) type EncodeLevel = fn(&[u8], u32, u32) -> Vec<u8>;
+
+/// What makes `format`'s blocks of a level, as [`encode_bc3`] and the others encode one; RGBA8 as it is.
+fn level_encoder(format: PixelFormat) -> EncodeLevel {
 	match format {
-		PixelFormat::Bc3 => encode_level_bc3(rgba, width, rows),
-		PixelFormat::Bc4 => encode_level_bc4(rgba, width, rows),
-		PixelFormat::Bc5 => encode_level_bc5(rgba, width, rows),
-		PixelFormat::Bc7 => encode_level_bc7(rgba, width, rows),
-		_ => rgba.to_vec(),
+		PixelFormat::Bc3 => encode_level_bc3,
+		PixelFormat::Bc4 => encode_level_bc4,
+		PixelFormat::Bc5 => encode_level_bc5,
+		PixelFormat::Bc7 => encode_level_bc7,
+		_ => |rgba, _, _| rgba.to_vec(),
 	}
 }
 

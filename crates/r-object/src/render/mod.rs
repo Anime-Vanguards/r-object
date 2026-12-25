@@ -10647,7 +10647,11 @@ impl Renderer {
 			if material.key != MaterialKey::default() {
 				material.flags |= TEX_MATERIAL;
 				if material.key.color.is_some() {
-					material.flags |= TEX_COLOR | TEX_SRGB | variant_alpha;
+					material.flags |= TEX_COLOR;
+				}
+				if let Some(color) = &material.key.color {
+					// a client's own packing of the map holds the square root of light, not sRGB
+					material.flags |= variant_alpha | if texels::keeps_root_light(color) { 0 } else { TEX_SRGB };
 				}
 			} else {
 				material.flags &= !(TEX_ORGANIC | TEX_WANG);

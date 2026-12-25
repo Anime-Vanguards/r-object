@@ -20,11 +20,13 @@ mod encode;
 mod etc;
 mod ktx2;
 mod layout;
+mod material;
 mod mips;
 mod pixel;
 mod raster;
 
 pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
+pub use material::MaterialChain;
 pub use mips::Space as MipSpace;
 pub use raster::PngRows;
 

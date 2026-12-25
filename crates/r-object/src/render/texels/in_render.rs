@@ -115,7 +115,7 @@ impl super::super::Renderer {
 	}
 
 	/// How an upload drawn as `usage` (its colour by `colour`'s chain) takes its levels, block-compressed
-	/// where the device takes it: colour by `colour`, a normal map's renormalised normals as BC5, a single-channel map's
+	/// where the device takes it: colour by `colour` (a material's as BC1, BC3 with alpha), a normal map's renormalised normals as BC5, a single-channel map's
 	/// box as BC4, data
 	/// a box, RGBA8. A `raw` upload (a Pixelated map, [`raw_key`]) is never block-compressed.
 	#[doc(hidden)]
@@ -127,7 +127,7 @@ impl super::super::Renderer {
 			TextureUse::Color => match colour {
 				Colour::ImageFile => Plan::Client,
 				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
-				Colour::Material => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, compressed(PixelFormat::Bc7)),
+				Colour::Material => Plan::Material(bc),
 				Colour::Image => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc7)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
@@ -141,6 +141,13 @@ impl super::super::Renderer {
 	/// [`normal_chain`]): the same texels as their whole chains, without holding those (a 4096² map's
 	/// levels and float copies took 200-450 MB a map while its pack was made).
 	fn chain(&self, mut image: r_object_image::Image, usage: TextureUse, colour: Colour, raw: bool) -> r_object_image::Image {
+		if usage == TextureUse::Color && colour == Colour::Material && image.depth <= 1 && image.layers <= 1 {
+			// whatever it was uploaded as: the shader squares what a material's map holds
+			if image.format != r_object_image::PixelFormat::Rgba8 {
+				image = r_object_image::to_rgba8(&image);
+			}
+			image.levels.truncate(1);
+		}
 		if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() > 1 {
 			return image;
 		}
@@ -150,6 +157,11 @@ impl super::super::Renderer {
 				image
 			}
 			Plan::Chain(filter, space, format) => r_object_image::generate_mips_encoded(image, filter, space, format),
+			Plan::Material(bc) => {
+				let mut chain = r_object_image::MaterialChain::new(image.width, image.height, bc);
+				image.levels[0].chunks_exact(image.width as usize * 4).for_each(|row| chain.push(row));
+				chain.finish(image.has_alpha)
+			}
 			Plan::Normal(bc) => normal_chain(image, bc),
 		}
 	}
