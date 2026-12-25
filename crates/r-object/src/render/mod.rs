@@ -1447,6 +1447,18 @@ fn built_in_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 
 	if part.class == "Terrain" { part_offset(part) } else { materials::texture_start(textures, part.size.to_array(), part.seed) }
 }
 
+/// A stable pseudo-random Organic noise offset (noise uv) for a built-in part, standing in for the
+/// one Studio draws: where the part's texture starts ([`materials::noise_start`]). Terrain is drawn as parts of any size
+/// that share one seed for each material (scene::terrain): its noise goes by the seed alone, so that the mix runs on
+/// from one to the next.
+#[doc(hidden)]
+pub fn part_noise_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 2] {
+	if part.class == "Terrain" {
+		return part_offset(part).map(|start| start * textures.organic.unwrap_or(0.0));
+	}
+	materials::noise_start(textures, part.size.to_array(), part.seed)
+}
+
 
 struct EnvironmentUpload<'a> {
 	sky_size: u32,
@@ -10415,7 +10427,7 @@ impl Renderer {
 					material.flags |= TEX_ORGANIC;
 					// Leather and Plaster: frequency 0 and no random offsets (materials::ORGANIC_FIXED)
 					if textures.random_offset {
-						material.noise_offset = materials::noise_start(&textures, part.size.to_array(), part.seed);
+						material.noise_offset = part_noise_offset(part, &textures);
 					}
 					material.noise_frequency = frequency;
 					// offsets measured from a Studio capture, for seeded comparisons

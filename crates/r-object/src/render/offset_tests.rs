@@ -1,5 +1,18 @@
 	use super::*;
 
+	/// A chunk of Terrain that a hill makes taller mixes its material's copies as the flat one beside it does.
+	#[test]
+	fn terrain_chunks_of_every_size_share_one_mix() {
+		let mut model = crate::scene::build::ModelBuilder::new("Chunks");
+		model.part(&crate::scene::build::PartSpec { name: "Rock".into(), material: 896, ..Default::default() });
+		let part = Part::clone(&crate::scene::extract::extract(&model.into_document()).parts[0]);
+		let rock = materials::built_in_textures(896, true).unwrap();
+		let noise = |class: &str, height: f32| part_noise_offset(&Part { class: class.into(), size: Vec3::new(64.0, height, 64.0), seed: 7, ..part.clone() }, &rock);
+		assert_eq!(noise("Terrain", 4.0), noise("Terrain", 16.0));
+		// (a Part's goes with its size)
+		assert_ne!(noise("Part", 4.0), noise("Part", 16.0));
+	}
+
 	#[test]
 	fn random_offsets_travel_with_the_part() {
 		// CrackedLava as loaded, and moved, turned, resized and a bit off where it was loaded: the same
