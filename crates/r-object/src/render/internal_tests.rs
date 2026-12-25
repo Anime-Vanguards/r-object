@@ -411,6 +411,54 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// Texels of the client's first sun map whose middle lies within 0.002 texels of a caster's edge: the camera (eye, target, field of view), ClockTime,
+	/// latitude, two corners of the edge and one behind it, the texel by its place in whole ones from the world's origin, and whether the caster covers it.
+	/// Read from the shadow round it on the scene board's recordings of shadows/fuzz-04 and -26, shapes/wedge-shape-long, coplanar/order-minus-x-red-first,
+	/// tricks/surfacesel-in-part-sun, shadows/thin-roof-0.2, highlight/adorn-box-ontop-True-halfwall and shapes/fuzz-20.
+	type EdgeTexel = (([f32; 3], [f32; 3], f32), [f32; 2], [[f32; 3]; 3], [f64; 2], bool);
+	const EDGE_TEXELS: [EdgeTexel; 8] = [
+		(([6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 55.0), [16.02, 38.0], [[3.77164, 3.8900235, -0.6962088], [3.794827, 1.7853483, 0.070214756], [1.0883598, 1.4299766, -0.82379127]], [7.0, 35.0], true),
+		(([6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 55.0), [10.28, 38.0], [[1.6480503, 2.9201026, -0.83241624], [3.461254, 3.690466, 1.2956891], [1.7719498, 5.2998977, 2.1524162]], [-13.0, -1.0], true),
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 38.0], [[-11.389613, 0.9, -16.4404], [11.553444, 1.1, 16.325684], [11.389613, 0.9, 16.4404]], [-10.0, 3.0], true),
+		(([-20.0, 2.0, 10.0], [-20.0, 2.0, 0.0], 33.3985), [14.5, 38.0], [[-17.0, 4.0, 0.0], [-17.0, 0.0, 0.0], [-21.0, 0.0, -0.4]], [124.0, -27.0], false),
+		(([5.0, 4.0, 7.0], [0.0, 1.5, 0.0], 50.0), [14.5, 0.0], [[1.5, 0.5, -0.75], [1.5, 1.5, -0.75], [-1.5, 0.5, 0.75]], [-15.0, -9.0], false),
+		(([6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 55.0), [14.5, 38.0], [[-3.0, 4.1, -3.0], [3.0, 4.1, -3.0], [-3.0, 3.9, 3.0]], [-43.0, -29.0], true),
+		(([5.0, 4.0, 7.0], [0.0, 1.5, 0.0], 50.0), [14.5, 38.0], [[-0.3, 4.0, 2.85], [2.7, 4.0, 2.85], [-0.3, 0.0, 3.15]], [-22.0, 18.0], false),
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 38.0], [[4.6783867, 2.261164, 1.5553206], [4.5735884, 4.0073752, 3.6511886], [2.2416131, 1.858836, 5.3246794]], [-52.0, 21.0], true),
+	];
+
+	/// A caster's edge falls on the same side of a texel's middle in the sun's first map as in the client's once its corners are put at the nearest 1/256 of a
+	/// texel, as a graphics card does before it fills a triangle ([`EDGE_TEXELS`]). With the corners where they are, six of the eight come out the other way.
+	/// (The scene board draws 644 x 404 pixels and keeps the 640 x 360 in the middle.)
+	#[test]
+	fn a_casters_edge_covers_the_texels_the_clients_sun_map_does() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		for (index, ((eye, target, fov), [hour, latitude], corners, texel, covered)) in EDGE_TEXELS.into_iter().enumerate() {
+			let fov = 2.0 * ((fov * 0.5).to_radians().tan() * 404.0 / 360.0).atan().to_degrees();
+			let camera = CameraSpec::LookAt { eye, target, fov }.place(None, 644, 404);
+			let sun = environment::sun_direction(hour, latitude);
+			let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
+			let cascades = sun_cascades(&camera, 644.0 / 404.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
+			let map = &cascades[0];
+			let apart = 2.0 * f64::from(map.half) * SUN_TEXEL / f64::from(map.texels);
+			let towards = sun_from(map.center, sun, up);
+			let across = up.as_dvec3().cross(towards).normalize();
+			let axes = [across, towards.cross(across)];
+			let [a, b, behind] = corners.map(|corner| {
+				let corner = Vec3::from(corner);
+				let clip = map.view_proj * corner.extend(1.0);
+				let at = [clip.x, clip.y].map(|clip| f64::from(clip) * 0.5 * f64::from(map.texels));
+				// the corner on the map in 1/256 texels, counted from the world's origin (which lies at a whole texel)
+				glam::DVec2::from_array([0, 1].map(|side| (at[side] * 256.0).round() / 256.0 + (axes[side].dot(corner.as_dvec3()) / apart - at[side]).round()))
+			});
+			let middle = glam::DVec2::from_array(texel) + 0.5;
+			let side = |point: glam::DVec2| (b - a).normalize().perp_dot(point - a);
+			let inside = side(middle) * side(behind).signum();
+			assert!(inside.abs() < 0.003, "texel {index} lies {inside:.4} from the edge");
+			assert_eq!(inside > 0.0, covered, "texel {index} lies {inside:.5} inside the edge");
+		}
+	}
+
 	/// On a floor under a camera that looks straight down, one map gives way to the next on a circle, and the shadows of posts get wider there. (camera's height,
 	/// which map ends, how far the circle's middle is from below the camera towards the sun, its radius) from studio-automation 3d-light/lane-sun-map-end and
 	/// lane-sun-map-end3, in studs; the last two to 0.3. With the maps' middles not rounded to a quarter of their radius the circles stand round the camera.
