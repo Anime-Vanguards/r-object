@@ -101,7 +101,14 @@ pub fn read_file(path: &Path) -> Result<Document> {
 	read_bytes(&bytes).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// A model, place or archive as Studio opens it.
 pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
+	read_bytes_as(bytes, false)
+}
+
+/// As [`read_bytes`]; with `recorded`, a recording's scene ([`super::Playback::play`], a live frame), whose properties are the running
+/// game's own: a SpecialMesh keeps the MeshType a script gave it after its TextureId ([`file_mesh_types`]).
+pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 	// within the machine's free memory (crate::budget); a caller holding a reservation for the whole load adds none
 	let _budget = crate::budget::reserve(bytes.len() as u64);
 	// a Roblox archive (`.rbx`) is read as the place or model it holds, with the values it keeps in
@@ -133,6 +140,9 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 		}
 	};
 	fold_content_ids(&mut dom, reading);
+	if !recorded {
+		file_mesh_types(&mut dom);
+	}
 	let mut document = Document::new(dom);
 	document.notes = notes;
 	if document.is_place
@@ -256,7 +266,21 @@ fn fold_content_ids(dom: &mut WeakDom, reading: &Reading) {
 	}
 }
 
-/// Normalizes one newly inserted typed-delta instance to match `rbx_binary::to_writer` + [`read_bytes`]
+/// Makes each SpecialMesh with a texture a FileMesh, whatever MeshType its file keeps for it. In Studio a new TextureId (or MeshId)
+/// turns its mesh into one, and a file's properties are set in the order of their names, the MeshType between the two: a MeshId alone
+/// leaves the file's MeshType. Measured in Studio 0.751 on Sphere and Head meshes with a MeshId, a TextureId, both and neither, in an
+/// opened .rbxl and an opened .rbxlx and through SerializationService.
+fn file_mesh_types(dom: &mut WeakDom) {
+	let texture = rbx_dom_weak::ustr("TextureContent");
+	let textured: Vec<Ref> = dom.descendants().filter(|instance| instance.class == "SpecialMesh" && instance.properties.get(&texture).is_some_and(holds_content)).map(|instance| instance.referent()).collect();
+	for referent in textured {
+		if let Some(mesh) = dom.get_by_ref_mut(referent) {
+			mesh.properties.insert(rbx_dom_weak::ustr("MeshType"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(super::extract::mesh_type::FILE_MESH)));
+		}
+	}
+}
+
+/// Normalizes one newly inserted typed-delta instance to match `rbx_binary::to_writer` + [`read_bytes_as`] a recording
 /// bit-for-bit without `.rbxm` serialization: renames serialized aliases to canonical names, folds legacy
 /// `ContentId` properties into `Content`, quantizes `Color3uint8`-backed properties (`BasePart.Color`) to
 /// `Color3uint8`, and snaps axis-aligned `CFrame` orientations via `Matrix3::to_basic_rotation_id`.

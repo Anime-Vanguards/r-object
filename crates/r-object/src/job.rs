@@ -990,13 +990,8 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 	let (scene, cached) = if playback.is_some() || job.map.is_some() || job.cost.is_some() {
 		// every such job has a document of its own: its parse and scene within the machine's free memory, as one load
 		let _budget = crate::budget::reserve(std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0));
-		let mut document = if path.is_file() {
-			scene::load::read_file(path)?
-		} else {
-			let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-			let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
-			scene::load::read_bytes(&fetched.bytes)?
-		};
+		let bytes = input_bytes(renderer, &job.input)?;
+		let mut document = scene::load::read_bytes_as(&bytes, playback.as_ref().is_some_and(|playback| playback.play)).with_context(|| format!("parsing {}", job.input))?;
 		document.keep_invisible = job.collision.is_some();
 		if let Some(select) = &job.select {
 			document.select(select)?;

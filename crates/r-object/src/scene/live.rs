@@ -311,7 +311,7 @@ impl Live {
 	/// Adds a take.
 	pub fn push(&mut self, frame: LiveFrame<'_>) -> Result<()> {
 		if let Some(bytes) = frame.scene {
-			let mut fragment = super::load::read_bytes(bytes).context("a live frame's new instances")?;
+			let mut fragment = super::load::read_bytes_as(bytes, true).context("a live frame's new instances")?;
 			let mut parents = frame.parents.to_vec();
 			if !self.screen {
 				let tops: Vec<Ref> = fragment.dom.root().children().to_vec();
