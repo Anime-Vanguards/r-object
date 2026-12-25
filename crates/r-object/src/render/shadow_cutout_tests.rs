@@ -149,7 +149,9 @@
 	/// (`fs_decal_shadow`; Studio Edit takes of the tricks board's caster-t-1-with-texture and -decal: a floating
 	/// block at Transparency 1 casts a full square under a Top Texture of an opaque image, a face Decal's strokes),
 	/// and nothing through a Decal at Transparency 1 (caster-t-1-with-decal-t-1). A shadowed PointLight's and
-	/// SurfaceLight's the same (the scene board's pairs/row09 and row25: a face Decal's eyes and mouth on the floor).
+	/// SurfaceLight's the same (the scene board's pairs/row09 and row25: a face Decal's eyes and mouth on the floor). The alpha is the image's
+	/// at the level the shadow map's texels pick: lines of alpha 255 and 0 a third of a
+	/// texel wide are 0.5 there, over the cut, and cast a whole shadow (tricks/caster-hidden-circle-decal's rim by the same rule).
 	#[test]
 	fn a_hidden_parts_decal_casts_shadows_through_its_alpha() {
 		let (state, renderer) = offline_renderer("decal-shadow");
@@ -178,5 +180,13 @@
 			assert!((0.35..0.65).contains(&dark) && (0.35..0.65).contains(&lit), "{lamp:?}, alpha 255 | 0: {dark} of the plate's shadow dark, {lit} lit; half of it each expected");
 			let (_, lit) = split(&none, &opaque, &draw(1.0, Some((whole.as_str(), 1.0))));
 			assert!(lit > 0.95, "{lamp:?}, a Decal at Transparency 1: {lit} of the plate's shadow lit; all of it expected");
+			if lamp.is_none() {
+				// (the sun's first map has 0.21 studs a texel in this view, 13 of the image's; a line is 4)
+				let path = state.path().join("decal-lines.png");
+				let lines: Vec<u8> = (0..256 * 256).flat_map(|at| [255, 255, 255, if at / 256 / 4 % 2 == 0 { 255 } else { 0 }]).collect();
+				crate::output::write_png(&path, 256, 256, &lines, false).unwrap();
+				let (dark, lit) = split(&none, &opaque, &draw(1.0, Some((file_uri(&path).as_str(), 0.0))));
+				assert!(dark > 0.9 && lit < 0.02, "fine lines of alpha 255 and 0: {dark} of the plate's shadow dark, {lit} lit; all of it dark expected");
+			}
 		}
 	}

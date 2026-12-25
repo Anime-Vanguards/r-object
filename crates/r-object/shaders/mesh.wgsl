@@ -2392,7 +2392,7 @@ fn vs_shadow_cutout(input: VertexInput, @builtin(instance_index) instance_index:
 // alone at 0 and 0.005, where they all draw opaque; in Overlay, and untextured, all four cast there)
 const SHADOW_CUT_OPACITY: f32 = 0.252;
 
-// The cut reads the colour map's alpha two levels finer than the shadow map's texels pick (as far as level
+// The cut of a mesh reads its colour map's alpha two levels finer than the shadow map's texels pick (as far as level
 // 0; render::residency holds them): checkerboards of alpha 0 and 255 on cards 3 studs over a floor
 // (fixtures/sun-shadows.luau "patterns", a Roblox 0.747 client) shadow the floor as the same pattern built
 // from Parts does, holes 134.5 of 153 against 135 under 1.5-stud squares in the cascade 150 studs out;
@@ -2449,6 +2449,10 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 // SurfaceAppearance's: an opaque Texture at Transparency 0.5 casts its whole shadow and at 0.9 none, a disc on a part at
 // Transparency 0.8 casts the disc alone and at 0.5 the part's own shadow covers it, and with CastShadow off nothing casts
 // (the scene board's tricks/caster-hidden-*; where between 0.5 and 0.9 a decal stops is not measured).
+// The alpha is read at the level the shadow map's own texels pick, as the decal's colour is at the picture's, not SHADOW_CUT_SHARPEN
+// finer as a mesh's: read finer, a disc's soft rim and a face's strokes cast another shadow than Studio's (tricks/caster-hidden-circle-decal
+// and caster-t-1-with-decal: 2,643 and 719 pixels wrong, 221 and 114 so; a quarter of a level coarser, without LEVEL_BIAS, 1,340 and
+// 108, a whole one 2,978 and 1,078).
 @vertex
 fn vs_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
 	var output = vertex_output(input, instance_index);
@@ -2461,9 +2465,7 @@ fn decal_shadow_cut(input: VertexOutput) -> bool {
 	let instance = instances[input.instance];
 	// (the coordinate's derivatives before the discard, as in shade_surface)
 	let coordinates = material_coordinates(input, instance, true);
-	let dx = coordinates.organic.dx * SHADOW_CUT_SHARPEN;
-	let dy = coordinates.organic.dy * SHADOW_CUT_SHARPEN;
-	let alpha = studio_mips(input.instance, MAT_COLOR, coordinates.uv, dx, dy).a;
+	let alpha = studio_mips(input.instance, MAT_COLOR, coordinates.uv, coordinates.organic.dx, coordinates.organic.dy).a;
 	return decal_left_out(input, instance, coordinates) || alpha * instance.color.a <= SHADOW_CUT_OPACITY;
 }
 
