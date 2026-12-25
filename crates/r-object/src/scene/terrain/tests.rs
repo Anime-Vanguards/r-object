@@ -360,7 +360,7 @@ fn decoration_grows_grass_on_grass_only() {
 fn grass_length_sets_the_blades_height() {
 	let tallest = |length: f32| {
 		let scene = drawn(&meadow(GRASS), vec![("Decoration", Variant::Bool(true)), ("GrassLength", length.into())]);
-		blades(&scene).iter().map(|(p, _)| p.y).fold(f32::NEG_INFINITY, f32::max)
+		blades(&scene).chunks_exact(3).map(|blade| blade[2].0.y - blade[0].0.y).fold(f32::NEG_INFINITY, f32::max)
 	};
 	let (short, long, past) = (tallest(0.2), tallest(1.0), tallest(5.0));
 	assert!(short > 0.0 && short <= 0.2 + 1e-3, "{short}");
