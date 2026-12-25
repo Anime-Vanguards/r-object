@@ -1841,9 +1841,10 @@ fn a_switched_off_smoke_is_gone_after_its_puffs_lives() {
 	assert!(!left("Smoke", longest - 1.0).is_empty() && left("Smoke", longest + 0.1).is_empty());
 }
 
-/// What a Smoke covers in its first 3 s: 40 Smokes of Size 1 hid 1.04, 5.90 and 16.24 studs² of a wall each 1, 2 and 3 s after they were switched on
+/// What a Smoke covers in its first 3 s: 40 Smokes of Size 1 and Opacity 0.1 hid 1.04, 5.90 and 16.24 studs² of a wall each 1, 2 and 3 s after they were switched on
 /// (RiseVelocity 0; simulator recordings, Roblox Studio 0.751). Their first puff leaves a seventh of a second in, then seven a second.
-/// Puffs over each other hide a little less than their sum here, so the shares agree to a tenth.
+/// Puffs over each other hide a little less than their sum here, so the shares agree to a tenth. The test goes by how much more a Smoke covers a
+/// second later, which its Opacity doesn't change in that sum.
 #[test]
 fn a_new_smoke_covers_as_much_as_in_studio() {
 	let puffs = |time: f32| all(&effect_at(InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32), Vec::new(), Some(time)));

@@ -339,7 +339,7 @@ const SKY_FRESNEL_LOD_OFFSET: f32 = 0.14;
 // the faces are within 0.3 % at 0.2 to 0.9. A 2022 Metal floor seen at a low angle fits without it, so metals don't get it.
 // Most of it is our own table's error, not something Studio does: the table sums 512 samples and lies 2 to 6.5 % over the exact
 // integral at n·v 0 and up to 2 % at 0.1 (render::environment::brdf_lut). Under an even white sky the two together are within 0.6 % (rms) of Studio at
-// roughness 0.2 to 0.8, down to n·v 0 and under it (parity-opus-1223-ro-text/20261225T0140Z-lowang).
+// roughness 0.2 to 0.8, down to n·v 0 and under it (parity-opus-1223-ro-text/fxprobe/20261225T0140Z-lowang).
 fn sky_fresnel_by_angle(n_dot_v: f32) -> f32 {
 	let rise = saturate((n_dot_v - 0.2) / 0.12) - saturate((n_dot_v - 0.4) / 0.1);
 	return 1.0 - 0.3 * max(0.12 - n_dot_v, 0.0) + 0.011 * rise;

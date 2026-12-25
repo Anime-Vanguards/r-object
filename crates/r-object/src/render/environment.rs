@@ -1419,7 +1419,7 @@ mod tests {
 	}
 
 	/// The share of an even white sky a black surface mirrors, by roughness and n·v, is Studio's within 2 %
-	/// (studio-automation parity-opus-1223-ro-text/20261225T0140Z-lowang: panels with their normals set by hand, one brightness of
+	/// (studio-automation parity-opus-1223-ro-text/fxprobe/20261225T0140Z-lowang: panels with their normals set by hand, one brightness of
 	/// the sky for all of them), n·v 0 included. The table alone is up to 3.7 % off, for its 512 samples: `sky_fresnel_by_angle` makes
 	/// up for that and belongs to this table. Work the table out more finely and the rule has to go or be measured again.
 	#[test]

@@ -314,7 +314,8 @@ fn sparkles_systems() -> Vec<System> {
 /// (simulator recordings, Roblox Studio 0.751: black before a gray wall, RiseVelocity -4 to 25, Size 0.1 to 5, frozen 0.05 to 5.2 s
 /// after they were switched on), each of them the texture itself:
 /// - The first puff leaves a seventh of a second after the Smoke is switched on, as a ParticleEmitter's would at Rate 7 (their widths give 0.136 s
-///   between Enabled and the puff's first moment), then one every seventh: always-on Smokes all cover the same, 1.04, 5.9 and 16.2 after 1, 2 and 3 s.
+///   between Enabled and the puff's first moment), then one every seventh: always-on Smokes all cover the same, 1.04, 5.9 and 16.2 stud² after 1, 2 and 3 s
+///   at Opacity 0.1.
 /// - It leaves within a stud of the emitter each way, evenly, in a box that turns with it: from a point-sized part, an 8 x 2 x 8 and a 2 x 8 x 2
 ///   one and from an Attachment alike.
 /// - It leaves at 0.836 to 0.997 of RiseVelocity, up to 27.8 degrees off either way, and slows by a Drag of 0.1: that gives the mean and the scatter
