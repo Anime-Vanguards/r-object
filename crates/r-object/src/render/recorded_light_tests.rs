@@ -545,6 +545,29 @@ fn a_soft_lamps_light_past_its_chunk_is_weighed_as_recorded() {
 	}
 }
 
+/// Under LightingStyle Soft a ball holds back a lamp's light by its shape, as it does the sun's (lightgrid.rs `Filler::shape_seen`): a floor
+/// 6 studs under a shadowed white PointLight with a 12-stud Ball beside it, along the row 10 studs past the ball's middle (studio-automation
+/// 3d-light/lane-voxel-depth-x, the place's Technology Voxel, Studio 0.751). By the ball's box these are 10 to 16 of 255 darker. Over the
+/// whole floor, read a stud apart, the light is 7.5 off by the box and 0.8 by the shape (rms).
+#[test]
+fn a_ball_holds_back_a_soft_lamps_light_by_its_shape_as_recorded() {
+	let (eye, target) = (Vec3::new(-30.0, 319.29, 2.01), Vec3::new(-30.0, 32.0, 2.0));
+	let corner = Vec3::new(160.0, 32.0, 96.0);
+	let parts = [
+		PartSpec { color: [76; 3], cast_shadow: false, ..floor(corner + Vec3::new(2.0, -5.0, 2.0), Vec3::new(60.0, 2.0, 60.0)) },
+		// Enum.PartType.Ball
+		PartSpec { color: [76; 3], shape: Some(0), ..floor(corner + Vec3::new(-8.0, 2.0, 2.0), Vec3::splat(12.0)) },
+	];
+	let lamp = corner + Vec3::splat(2.0);
+	let mut scene = night_with(&parts, &[point(lamp.x, lamp.y, lamp.z, 4.5, 16.0, WHITE, true)], &[]);
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
+	let recorded = [(-12.0, 33.25), (-10.0, 52.6875), (-8.0, 78.6875), (-6.0, 99.75), (-4.0, 117.625)];
+	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, level)| (corner + Vec3::new(dx, -4.0, 12.0), [level; 3])));
+}
+
 /// Under LightingStyle Soft contact shade goes by the light as ExposureCompensation leaves it (mesh.wgsl `soft_occlusion`): a light grey
 /// corner with two blocks under an even Ambient of (255, 180, 128), at three exposures (studio-automation 3d-light/lane-voxel-lamps, its
 /// pictures `exposure-minus2`, `exposure-minus1` and `exposure-plus1`, the place's Technology Voxel, Studio 0.751). Behind the top of the

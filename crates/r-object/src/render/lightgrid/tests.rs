@@ -1886,7 +1886,7 @@ pub(crate) use in_test_kit::block;
 			let ref_sky_lists: Vec<Vec<(u32, f32)>> = fillers.iter().map(|f| ref_voxels(f, min, dims, top)).collect();
 			let ref_sky_tx = ref_combine(&fillers, &ref_sky_lists, (min, dims), top);
 			// (where a stud is a float's last digits a turned box's rounding passes its reach: there the voxels it reaches alone)
-			let local: Vec<_> = fillers.iter().map(|f| (LocalFiller::new(f.clone(), None, 0), reach(f, min, dims))).collect();
+			let local: Vec<_> = fillers.iter().map(|f| (LocalFiller::new(f.clone(), 0), reach(f, min, dims))).collect();
 			let near = origin.abs().max_element() < 1e5;
 			let reached = |span: &Option<([usize; 3], [usize; 3])>, voxel: usize| {
 				let at = [voxel % dims[0], voxel / dims[0] / dims[2], voxel / dims[0] % dims[2]];

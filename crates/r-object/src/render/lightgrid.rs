@@ -1233,17 +1233,23 @@ pub fn filler_count(scene: &Scene) -> usize {
 /// A part as a shadowed local light's voxels see it under LightingStyle Soft (render::voxel_field::visibility): along each axis it
 /// covers of a voxel the share of its cross-section the part's box takes up there, whatever its thickness and wherever in the
 /// voxel it stands; a box that reaches on into the next voxel along the axis covers each by its share of the box's thickness (of a
-/// voxel's, for a thicker one). Parts in one voxel add up, each by 1 - Transparency, to the whole of it at most. Every part that casts
-/// shadows counts by its box, MeshParts, unions, balls and cylinders too, but for MeshParts that collide as their box
-/// (CollisionFidelity Box), which hold nothing back (fixtures/lighting-style.luau "meshes" in a Roblox client: a sphere's
-/// shell round the light, a pyramid beside it and a bevelled block in the voxel next to it leave the light whole at Box
-/// fidelity; at Default or Hull the block darkens as a Part of its box does, so the client goes by what the MeshPart
-/// collides with: the lobby's foliage, all Box, holds nothing back), and wedges, which cover little where their slope cuts a voxel
-/// ([`WEDGE_COVER`]).
+/// voxel's, for a thicker one). Parts in one voxel add up, each by 1 - Transparency, to the whole of it at most. A ball, a cylinder and a
+/// wedge cover by their shape: the area they show along each axis times how deep the voxel lies in them ([`Filler::shape_seen`]). Every
+/// other part that casts shadows counts by its box, MeshParts, unions and SpecialMeshes too, but for MeshParts that collide as their box
+/// (CollisionFidelity Box), which hold nothing back (fixtures/lighting-style.luau "meshes" in a Roblox client: a sphere's shell round the
+/// light, a pyramid beside it and a bevelled block in the voxel next to it leave the light whole at Box fidelity; at Default or Hull the
+/// block darkens as a Part of its box does, so the client goes by what the MeshPart collides with: the lobby's foliage, all Box, holds
+/// nothing back).
 ///
 /// Measured with our own automation tool (studio-automation, Studio 0.751, Technology Voxel, quality 21;
 /// 3d-light/lane-voxel-parts): walls 0.6 thick at four places in their voxel, a plate at three heights, a ball, a cylinder and pairs of
 /// half blocks 4 studs from a lamp: the light lost on the floor within 0.0024 to 0.0035 of the lamp's, as the cells without a part are.
+///
+/// The shapes: a 12-stud ball beside a lamp (3d-light/lane-voxel-depth-x and -depth-y) leaves the floor 0.22 and 0.23 steps of the
+/// lamp's light off (rms; 5.0 and 5.7 by its box), a floor without a part 0.22 and 0.21. A 3-stud ball and a cylinder in the middle of
+/// their voxels cover the same by their boxes. A wedge covers a quarter of a voxel its slope cuts corner to corner:
+/// a_wedge_covers_a_quarter_of_the_voxel_its_slope_cuts_as_recorded. Not measured under a lamp: a small ball or a cylinder off its voxel's
+/// middle, a turned cylinder, a wedge that fills part of its voxel, a CornerWedgePart, and a SpecialMesh drawn as one of these.
 #[doc(hidden)]
 pub struct LocalFiller {
 	#[doc(hidden)]
@@ -1255,9 +1261,6 @@ pub struct LocalFiller {
 	/// Half-voxel (2 studs) projected onto each local axis of the box, for OBB-vs-voxel-AABB culling
 	#[doc(hidden)]
 	pub voxel_proj: Vec3A,
-	/// A wedge's shape, which covers less than its box
-	#[doc(hidden)]
-	pub slope: Option<Shape>,
 	/// A piece of terrain's cells, one a voxel, in place of its box
 	cells: Option<Arc<Cells>>,
 	/// Hash of this filler's exact geometry and opacity, for per-light visibility caching
@@ -1265,38 +1268,19 @@ pub struct LocalFiller {
 	pub hash: u64,
 }
 
-/// What a voxel cut by a wedge's slope is covered along every axis, of what the wedge's box covers. Along X, 0.243 for a 4-stud WedgePart
-/// filling its voxel and 0.245 for the same turned by 90 degrees (3d-light/lane-voxel-parts), and 0.263 for a 12-stud one, whose
-/// slope cuts three voxels corner to corner (3d-light/lane-voxel-depth-x); along Y, 0.258 for the 12-stud one
-/// (3d-light/lane-voxel-depth-y). A voxel wholly under the slope counts as the box's and one wholly over it as empty, as the 12-stud
-/// wedge's are; along Z, a slope that cuts a voxel elsewhere, and a CornerWedgePart as a wedge: not measured.
-#[doc(hidden)]
-pub const WEDGE_COVER: f32 = 0.25;
-
 /// How many columns a turned box's cover of a voxel is taken at ([`LocalFiller::turned_share`]), and the step between them in the
 /// Fibonacci lattice they stand in: an edge along either side of the voxel passes them one by one, so the cover changes by a
 /// hundredth at a time as a part turns.
 const COLUMNS: usize = 89;
 const COLUMN_STEP: usize = 55;
 
-/// Whether `u`, in a part's box (each coordinate in -1..1 spans the part), lies under the slope of a wedge.
-fn under_slope(shape: Shape, u: Vec3A) -> bool {
-	match shape {
-		// full height at +Z, the slope down to the front (-Z) edge
-		Shape::Wedge => u.y <= u.z,
-		// the apex above the +X, -Z corner
-		Shape::CornerWedge => u.y <= u.x && u.y <= -u.z,
-		_ => true,
-	}
-}
-
 impl LocalFiller {
 	#[doc(hidden)]
-	pub fn new(filler: Filler, slope: Option<Shape>, hash: u64) -> Self {
+	pub fn new(filler: Filler, hash: u64) -> Self {
 		let (lo, hi) = (filler.center - filler.extent, filler.center + filler.extent);
 		let turned = filler.inverse.abs();
 		let voxel_proj = (turned.x_axis + turned.y_axis + turned.z_axis) * (VOXEL * 0.5);
-		LocalFiller { filler, lo, hi, voxel_proj, slope, cells: None, hash }
+		LocalFiller { filler, lo, hi, voxel_proj, cells: None, hash }
 	}
 
 	/// Per axis, the share of the voxel from `at` (its least corner) the part covers across it ([`LocalFiller`]), opaque;
@@ -1305,25 +1289,11 @@ impl LocalFiller {
 		if let Some(cells) = &self.cells {
 			return cells.share(((at - self.lo) / VOXEL).round().as_ivec3());
 		}
-		let share = self.box_share(at)?;
-		let Some(shape) = self.slope else {
-			return Some(share);
+		let Fill::Shape(shape) = self.filler.fill else {
+			return self.box_share(at);
 		};
-		// which of the voxel's corners, brought onto the box, lie under the slope (a little inside the voxel: a slope that only
-		// touches it cuts nothing)
-		const INSET: f32 = 0.01;
-		let under = (0..8u32)
-			.filter(|corner| {
-				let corner = at + INSET + Vec3A::new((corner & 1) as f32, (corner >> 1 & 1) as f32, (corner >> 2) as f32) * (VOXEL - 2.0 * INSET);
-				let local = (self.filler.inverse * (corner - self.filler.center) / self.filler.half).clamp(Vec3A::NEG_ONE, Vec3A::ONE);
-				under_slope(shape, local)
-			})
-			.count();
-		match under {
-			0 => None,
-			8 => Some(share),
-			_ => Some(share.map(|share| share * WEDGE_COVER)),
-		}
+		let share = std::array::from_fn(|axis| self.filler.shape_seen(shape, at, axis, 0.0));
+		(share != [0.0; 3]).then_some(share)
 	}
 
 	/// [`LocalFiller::share`] of the part's box.
@@ -1514,19 +1484,21 @@ impl LocalFillers {
 						(size, part.cframe.transform_point3(*low + size * 0.5).into())
 					},
 				);
-				let filler = Filler::filling(part, Fill::Box, filled);
-				let mut hasher = std::collections::hash_map::DefaultHasher::new();
-				for value in [filler.center.to_array(), filler.half.to_array(), filler.inverse.x_axis.to_array(), filler.inverse.y_axis.to_array(), filler.inverse.z_axis.to_array()].iter().flatten().chain([&filler.opacity]) {
-					value.to_bits().hash(&mut hasher);
-				}
-				let slope = match part.geometry {
+				let shape = match part.geometry {
+					Geometry::Ball => Some(Shape::Ball),
+					Geometry::Cylinder => Some(Shape::Cylinder),
 					Geometry::Wedge => Some(Shape::Wedge),
 					Geometry::CornerWedge => Some(Shape::CornerWedge),
 					_ => None,
 				};
-				slope.map(|shape| shape as u8).hash(&mut hasher);
+				let filler = Filler::filling(part, shape.map_or(Fill::Box, Fill::Shape), filled);
+				let mut hasher = std::collections::hash_map::DefaultHasher::new();
+				for value in [filler.center.to_array(), filler.half.to_array(), filler.inverse.x_axis.to_array(), filler.inverse.y_axis.to_array(), filler.inverse.z_axis.to_array()].iter().flatten().chain([&filler.opacity]) {
+					value.to_bits().hash(&mut hasher);
+				}
+				shape.map(|shape| shape as u8).hash(&mut hasher);
 				ground.map(|(_, cells)| cells.hash).hash(&mut hasher);
-				Some(LocalFiller { cells: ground.map(|(_, cells)| cells.clone()), ..LocalFiller::new(filler, slope, hasher.finish()) })
+				Some(LocalFiller { cells: ground.map(|(_, cells)| cells.clone()), ..LocalFiller::new(filler, hasher.finish()) })
 			})
 			.collect();
 		let grid = LocalGrid::build(&fillers);
@@ -2670,9 +2642,8 @@ impl SunCover {
 	}
 }
 
-/// The voxels a filler covers for the sun, ascending, and what it covers of each ([`SunCover`]). A box as the older lamps' voxels see it
-/// ([`LocalFiller::box_share`]); a ball, cylinder or wedge by the area it shows along each axis times how deep the voxel lies in it, as the
-/// sky's takes that from above ([`Filler::shape_seen`]; not told apart from its sky's share by the one ball recorded under the sun); the
+/// The voxels a filler covers for the sun, ascending, and what it covers of each ([`SunCover`]). A box, ball, cylinder or wedge as the older
+/// lamps' voxels see it ([`LocalFiller::share`]; a ball's not told apart from its sky's share by the one ball recorded under the sun); the
 /// pieces of a collision shape by their share of the voxel along every axis.
 fn sun_voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Sides)> {
 	// (a share that is a whole 255th but for its sum's rounding is that one)
@@ -2684,7 +2655,7 @@ fn sun_voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Sides)>
 	let Some((first, last)) = reach(filler, min, dims) else {
 		return Vec::new();
 	};
-	let boxed = matches!(filler.fill, Fill::Box).then(|| LocalFiller::new(filler.clone(), None, 0));
+	let local = LocalFiller::new(filler.clone(), 0);
 	let [nx, _, nz] = dims;
 	let layer = |y: usize| {
 		let mut layer = Vec::new();
@@ -2692,12 +2663,7 @@ fn sun_voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Sides)>
 			for x in first[0]..=last[0] {
 				let voxel = x + nx * (z + nz * y);
 				let at = corner(voxel, min, dims);
-				let share = match (&boxed, filler.fill) {
-					(Some(boxed), _) => boxed.box_share(at).unwrap_or_default(),
-					(None, Fill::Shape(shape)) => std::array::from_fn(|axis| filler.shape_seen(shape, at, axis, 0.0)),
-					(None, Fill::Box | Fill::Hulls) => unreachable!(),
-				};
-				let sides = share.map(whole);
+				let sides = local.share(at).unwrap_or_default().map(whole);
 				if sides != [0; 3] {
 					layer.push((voxel as u32, sides));
 				}
