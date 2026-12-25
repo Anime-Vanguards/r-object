@@ -221,7 +221,8 @@
 		let path = state.path().join("face.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://434343".to_string();
-		let texture = renderer.textures.get_or_load(&(content_key(&uri), TextureUse::Color), || texture_files::open(&path, &uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
+		let key = texels::image_key(&uri);
+		let texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
 		assert!(texture.held().is_none());
 		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
 		renderer.render(&classic_head(Some(1), Vec3::ONE, Some(uri)), std::slice::from_ref(&request)).unwrap();
