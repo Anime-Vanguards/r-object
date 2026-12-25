@@ -12,10 +12,10 @@ impl super::super::Renderer {
 		if let Some(mask) = uri.strip_prefix(MASK_PREFIX) {
 			let fetched = self.assets.fetch(mask).map_err(|error| anyhow::anyhow!("{error}"))?;
 			let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
-			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
+			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw), lasting: true });
 		}
 		if let Some((normal, roughness)) = rough_maps(uri) {
-			return Ok(Made { image: self.rough_levels(normal, roughness, self.gpu.supports_bc() && !raw)? });
+			return self.rough_levels(normal, roughness, self.gpu.supports_bc() && !raw);
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
@@ -26,23 +26,29 @@ impl super::super::Renderer {
 			Ok(r_object_assets::ContentId::Asset { .. }) => Colour::Asset,
 			_ => Colour::ImageFile,
 		};
-		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)? })
+		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)?, lasting: true })
 	}
 
 	/// A material's roughness map ([`rough_key`]): each smaller level the plain average of the stored values, as a single-channel
 	/// map's ([`Self::plan`]), widened by the relief the normal map's level of its size has lost ([`relief_roughness`]); BC4 where
 	/// `bc`. One smaller than its normal map gets the levels it lacks above its own first, which stands for lost relief too (pre-2022
 	/// Foil's is 4 x 4 beside 512 x 512). The plain levels alone where either map brings its own or has a side that does not halve
-	/// evenly.
-	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<r_object_image::Image> {
+	/// evenly, and where Roblox will not give the normal map ([`super::super::refused_for_good`]), which a surface then draws without. One
+	/// that has only not come (offline, a timeout) fails this map too, or its plain levels would stay once the normal map is there.
+	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<Made> {
 		use r_object_image::{LevelEncoder, PixelFormat};
 		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
-		let (normals, bytes) = (fetch(normal)?, fetch(roughness)?);
+		let bytes = fetch(roughness)?;
+		let plain = || self.upload_levels(roughness, &bytes, TextureUse::Scalar, Colour::Asset, !bc);
+		let normals = match fetch(normal) {
+			Err(_) if self.assets.local_only().fetch(normal).is_err_and(|error| super::super::refused_for_good(&error)) => return Ok(Made { image: plain()?, lasting: false }),
+			normals => normals?,
+		};
 		let red = |width: u32, height: u32| Some((Averages::<1>::new(width, height)?, Vec::with_capacity(width as usize * height as usize)));
 		let relief = lost_relief(normal, &normals)?;
 		let stored = first_level(roughness, &bytes, red, |(_, stored), row| stored.extend(row.chunks_exact(4).map(|texel| texel[0])))?;
 		let (Some((normal_size, lost)), Some((mut averages, stored))) = (relief, stored) else {
-			return self.upload_levels(roughness, &bytes, TextureUse::Scalar, Colour::Asset, !bc);
+			return Ok(Made { image: plain()?, lasting: true });
 		};
 		let (width, height) = (averages.width, averages.height);
 		// how many halvings the normal map is larger by, where the two are alike in shape
@@ -88,7 +94,7 @@ impl super::super::Renderer {
 		}
 		let image = r_object_image::Image { has_alpha: false, srgb: Some(false), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
 		let levels = levels.into_iter().map(|(encoder, _)| encoder.finish()).collect();
-		Ok(r_object_image::Image { format, width: size.0, height: size.1, levels, ..image })
+		Ok(Made { image: r_object_image::Image { format, width: size.0, height: size.1, levels, ..image }, lasting: true })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit

@@ -58,13 +58,20 @@ impl Kept {
 pub struct Made {
 	#[doc(hidden)]
 	pub image: r_object_image::Image,
+	/// Whether the key always makes these texels: not where a map it reads is refused, which the store asks for again after a day
+	/// ([`super::Renderer::rough_levels`])
+	#[doc(hidden)]
+	pub lasting: bool,
 }
 
 impl Made {
 	/// The file to keep of it, drawn as `usage` (`bc`: the device takes block-compressed formats);
-	/// `None` when its levels are not whole (it is then made every time).
+	/// `None` when its levels are not whole or not [`Made::lasting`] (it is then made every time).
 	#[doc(hidden)]
 	pub fn kept(&self, usage: TextureUse, bc: bool) -> Option<Kept> {
+		if !self.lasting {
+			return None;
+		}
 		file_bytes(&uploadable(&self.image, bc), usage).map(Kept)
 	}
 
@@ -122,7 +129,7 @@ pub fn local_texture(uri: &str, bytes: &[u8], usage: TextureUse, supports_bc: bo
 			image = compressed;
 		}
 	}
-	Ok(Made { image })
+	Ok(Made { image, lasting: true })
 }
 
 /// A `.tex` file: this, then format, width, height, levels and flags (u32, little-endian), the bytes

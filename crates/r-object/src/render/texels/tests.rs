@@ -162,6 +162,30 @@
 		drop(renderer);
 	}
 
+	/// A roughness map beside a normal map that Roblox will not give reads as it does alone, and no file is kept of it: the normal map
+	/// may be given another day. Beside one that has only not been downloaded it fails, so nothing keeps its plain levels.
+	#[test]
+	fn a_refused_normal_map_leaves_a_materials_roughness_as_it_is() {
+		let [refused, awaited, rough] = ["rbxassetid://7474751", "rbxassetid://7474752", "rbxassetid://7474753"];
+		let texels: Vec<u8> = (0..16 * 16).flat_map(|index: usize| [(index * 7 % 256) as u8, 0, 0, 255]).collect();
+		let (state, offline) = seeded("relief-refused", rough, &texels);
+		std::fs::write(cached_file(state.path(), refused, "refused"), br#"{"status":403,"until":4102444800}"#).unwrap();
+		// (a store that is online but may not wait for a download: offline it does not tell a refusal from a map still to come)
+		let online = r_object_assets::Assets::new(r_object_assets::AssetConfig { studio_content: Some(state.path().join("no-studio")), ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = offline.with_assets(online.local_only());
+		let made = |key: &str| renderer.texture_image(key, TextureUse::Scalar);
+		let bc = renderer.gpu.supports_bc();
+		let alone = made(rough).expect("the roughness map alone");
+		assert!(alone.kept(TextureUse::Scalar, bc).is_some());
+		let beside = made(&rough_key(Some(refused), rough)).expect("the roughness map beside a refused normal map");
+		assert!(beside.kept(TextureUse::Scalar, bc).is_none(), "the plain levels are not kept on disk");
+		let (alone, beside) = (alone.into_image(), beside.into_image());
+		assert_eq!((beside.width, beside.height, beside.format), (alone.width, alone.height, alone.format));
+		assert!(beside.levels == alone.levels);
+		assert!(made(&rough_key(Some(awaited), rough)).is_err(), "a normal map still to come");
+		drop((renderer, offline));
+	}
+
 	#[test]
 	fn normal_mips_renormalise_the_averaged_normals() {
 		// unit normals (0, 0.707, 0.707) twice and (0, 0, 1) twice: their sum normalised has
