@@ -461,15 +461,29 @@ fn an_open_field_shares_the_ambient_colours_by_the_same_reading() {
 		model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [255; 3], material: 272, ..Default::default() });
 	}
 	let scene = crate::scene::extract::extract(&model.into_document());
+	// A picture keeps this light to a byte, 0.9 % of it, and the scene target before it √light in 16 bits, 0.14 % of the light: both more
+	// than what is asked for below, so a reading averages over both. Each exposure moves the byte by another 0.618 of a step, and the
+	// three channels of the four sets have colours a twelfth of a target's step apart.
 	let light = |ambient: f32, outdoor: f32, shadows: bool, eye: [f32; 3], target: [f32; 3]| {
-		let mut scene = scene.clone();
-		let environment = &mut scene.environment;
-		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.exposure_compensation) = (Vec3::splat(ambient), Vec3::splat(outdoor), 0.0, 0.0);
-		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, shadows);
-		// (forty pictures a little brighter each: a byte's step is 0.8 % of the light)
-		let views: Vec<_> = (0..40).map(|i| ViewRequest { width: 4, height: 4, camera: CameraSpec::LookAt { eye, target, fov: 2.0 }, background: Background::Sky, bloom: false, linear_scale: Some((1.0 + 0.005 * i as f32) / 0.8), ..Default::default() }).collect();
-		let (images, _) = sky.renderer.render(&scene, &views).unwrap();
-		images.iter().zip(&views).map(|(image, view)| (image.rgba[0] as f32 / 255.0).powi(2) / view.linear_scale.expect("a scale")).sum::<f32>() / images.len() as f32
+		let (mut sum, mut count) = (0.0f32, 0);
+		for set in 0..4 {
+			let tones: [f32; 3] = std::array::from_fn(|channel| 1.0 - (3 * set + channel) as f32 / (12.0 * 1440.0));
+			let mut scene = scene.clone();
+			let environment = &mut scene.environment;
+			(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.exposure_compensation) = (Vec3::from(tones) * ambient, Vec3::from(tones) * outdoor, 0.0, 0.0);
+			(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, shadows);
+			// (Ambient 0.5 gives 0.495 of light: bytes 200 to 240)
+			let scale = |view: usize| ((200.0 + (0.618_034 * (40 * set + view) as f32) % 40.0) / 255.0).powi(2) / 0.495;
+			let views: Vec<_> = (0..40).map(|view| ViewRequest { width: 4, height: 4, camera: CameraSpec::LookAt { eye, target, fov: 2.0 }, background: Background::Sky, bloom: false, linear_scale: Some(scale(view)), ..Default::default() }).collect();
+			let (images, _) = sky.renderer.render(&scene, &views).unwrap();
+			for (image, view) in images.iter().zip(&views) {
+				for (tone, value) in tones.iter().zip(&image.rgba) {
+					sum += (*value as f32 / 255.0 / tone).powi(2) / view.linear_scale.expect("a scale");
+					count += 1;
+				}
+			}
+		}
+		sum / count as f32
 	};
 	for (face, eye, target) in [("the floor", [-60.0, 30.0, -60.0], [-80.0, 0.5, -80.0]), ("+X", [40.0, 47.0, 0.5], [10.0, 47.0, 0.5]), ("+Z", [0.5, 47.0, 40.0], [0.5, 47.0, 10.0])] {
 		let whole = light(0.5, 0.0, true, eye, target);
