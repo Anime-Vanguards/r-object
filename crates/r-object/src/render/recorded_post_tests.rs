@@ -338,7 +338,6 @@ fn recorded_bloomeffect_intensity_0_4() {
 /// Decides "BloomEffect.Intensity 3". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
 /// brightness above which things glow.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-intensity-3/2026-12-17-231946-467147 (repeat 1).
-#[ignore = "known failing: 1 of 9 points differ: [-9.27, 0, -0.5]: [120.8, 120.8, 118.0], Studio [119.8, 119.8, 115.2] (blue 2.8 off where 2 is allowed)"]
 #[test]
 fn recorded_bloomeffect_intensity_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
@@ -353,6 +352,23 @@ fn recorded_bloomeffect_intensity_3() {
 		([9.0, -2.9, -0.5], [246.0, 154.5625, 3.75]),
 		([9.0, -3.4, -0.5], [129.5, 31.875, 1.0]),
 	]);
+}
+
+/// Where a BloomEffect's Intensity goes in: into the first level before that is stored (shaders/bloom.wgsl fs_down). Worked out for these
+/// points, the blue is then at most 0.75 levels off; with each level multiplied on the way up it is 1.5 off at Intensity 0.4 and 1.75 at 3.
+/// Points: the wall left of the white bar in the two tests above.
+/// Recordings: 3d-light/audit-bloomeffect-bloomeffect-intensity-0-4/2026-12-17-231901-834dfa and
+/// 3d-light/audit-bloomeffect-bloomeffect-intensity-3/2026-12-17-231946-467147 (repeat 1 of each).
+#[test]
+fn a_blooms_intensity_goes_into_its_first_level() {
+	let beside = |intensity: f32, points: &[([f32; 3], [f32; 3])]| {
+		let dark = Color3::new(0.0, 0.0, 0.0);
+		let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", dark.into()), ("OutdoorAmbient", dark.into()), ("ClockTime", 0.0f32.into())];
+		let bloom = InstanceBuilder::new("BloomEffect").with_property("Intensity", intensity).with_property("Size", 24.0f32).with_property("Threshold", 1.0f32);
+		Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![bloom] }.shows_within(1.25, points);
+	};
+	beside(0.4, &[([-8.57, 0.0, -0.5], [162.0, 162.0, 160.25]), ([-8.87, 0.0, -0.5], [77.0, 77.0, 75.25]), ([-9.27, 0.0, -0.5], [23.5, 23.5, 22.75]), ([-9.77, 0.0, -0.5], [4.25, 4.25, 4.25])]);
+	beside(3.0, &[([-8.57, 0.0, -0.5], [250.5, 250.5, 249.5]), ([-8.87, 0.0, -0.5], [216.25, 216.25, 214.0]), ([-9.27, 0.0, -0.5], [119.75, 119.75, 115.25]), ([-9.77, 0.0, -0.5], [28.0, 28.0, 27.0])]);
 }
 
 /// Decides "BloomEffect.Size 8". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the brightness

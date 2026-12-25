@@ -9074,7 +9074,7 @@ impl Renderer {
 			let (mut previous, mut finer) = (0, working);
 			for (index, &(level, size)) in levels.iter().enumerate() {
 				let [across, down] = scale(finer, size);
-				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [across, down, 0.0, 0.0])), self.pipelines.get(Key::BloomDown), level, "bloom down"));
+				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [across, down, bloom.intensity, 0.0])), self.pipelines.get(Key::BloomDown), level, "bloom down"));
 				(previous, finer) = (level, size);
 			}
 			// the last level enters with its weight

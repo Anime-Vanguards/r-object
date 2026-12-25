@@ -98,7 +98,9 @@ fn tuned_bloom(key: &str) -> Option<f32> {
 pub struct Bloom {
 	/// The brightest channel's excess over this (tone-curve input units) glows
 	pub threshold: f32,
-	/// Each level's weight, first to last (0 past the last level used, all 0 for no bloom)
+	/// What the first level is multiplied by before it is stored (shaders/bloom.wgsl fs_down): BloomEffect.Intensity, 0 for no bloom
+	pub intensity: f32,
+	/// Each level's weight, first to last (0 past the last level used)
 	pub levels: [f32; MAX_LEVELS],
 	/// The working grid's cap on the exposed radiance
 	pub cap: f32,
@@ -111,8 +113,11 @@ pub struct Bloom {
 }
 
 impl Bloom {
-	/// The levels the chain runs: up to the last with a weight
+	/// The levels the chain runs: up to the last with a weight, none at an intensity of 0
 	pub fn level_count(&self) -> usize {
+		if self.intensity <= 0.0 {
+			return 0;
+		}
 		self.levels.iter().rposition(|weight| *weight > 0.0).map_or(0, |last| last + 1)
 	}
 }
@@ -124,13 +129,13 @@ impl Bloom {
 /// at 40, 3.51 at 56, 4.02 at 80: each within 0.01 of this) and at Size 24 in pictures of 322 x 202 to 1924 x 1124. Sizes 0 to 8
 /// draw the same picture there, one level, whose glow ends within two pixels; in larger pictures the least Size ([`BLOOM_LEAST_SIZE`]) keeps more.
 #[doc(hidden)]
-pub fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; MAX_LEVELS] {
+pub fn bloom_levels(size: f32, extent: f32) -> [f32; MAX_LEVELS] {
 	let count = (size.max(BLOOM_LEAST_SIZE) * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE)).log2().max(1.0);
-	std::array::from_fn(|index| (count - index as f32).clamp(0.0, 1.0) * amplitude)
+	std::array::from_fn(|index| (count - index as f32).clamp(0.0, 1.0))
 }
 
 /// The bloom a scene draws. A BloomEffect replaces the built-in bloom (bloom-effect: Intensity 0
-/// removes every halo): its Threshold in [`LIGHT_UNIT`]s, its Intensity times each level's weight,
+/// removes every halo): its Threshold in [`LIGHT_UNIT`]s, its Intensity times the first level,
 /// and Size picks how many levels it keeps (bloom_levels). Several BloomEffects (in the Lighting
 /// or the Camera alike) act as one of their Intensities added, their largest Size and their lowest
 /// Threshold, whatever their order (bloom-combine in the capture Studio, 2026-10-17: 1 + 8 at Sizes 24
@@ -145,13 +150,14 @@ pub fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; MAX_LEVELS]
 pub fn bloom_parameters(environment: &Environment, quality: &Quality, width: u32, height: u32) -> Bloom {
 	let extent = tuned_bloom("view").unwrap_or((width as f32 * height as f32).sqrt());
 	let (glow, glow_size) = (tuned_bloom("glow").unwrap_or(BUILT_IN_GLOW), tuned_bloom("size").unwrap_or(BUILT_IN_GLOW_SIZE));
-	let built_in = Bloom { threshold: BLOOM_THRESHOLD, levels: bloom_levels(glow_size, extent, glow), cap: BLOOM_CAP, weighting: [0.0; 2], luminance: [0.0; 2] };
+	let built_in = Bloom { threshold: BLOOM_THRESHOLD, intensity: glow, levels: bloom_levels(glow_size, extent), cap: BLOOM_CAP, weighting: [0.0; 2], luminance: [0.0; 2] };
 	if !quality.bloom_effect || quality.glow < 2 {
 		let [threshold, amplitude, weighting, luminance_weighting, luminance_peak] = match quality.glow {
 			tier @ 0..=1 => tuned_glow().unwrap_or(GLOW_TIERS[tier as usize]),
 			_ => GLOW_TIERS[2],
 		};
-		return Bloom { threshold, levels: bloom_levels(glow_size, extent, amplitude), weighting: [weighting, 0.625 * weighting], luminance: [luminance_weighting, luminance_peak], ..built_in };
+		// (the deeper levels hold the light times the amplitude, and what they weigh a sample by was fitted on the light itself)
+		return Bloom { threshold, intensity: amplitude, weighting: [weighting, 0.625 * weighting / amplitude], luminance: [luminance_weighting, luminance_peak], ..built_in };
 	}
 	let mut combined: Option<(f32, f32, f32)> = None;
 	for effect in &environment.effects {
@@ -166,7 +172,8 @@ pub fn bloom_parameters(environment: &Environment, quality: &Quality, width: u32
 	match combined {
 		Some((intensity, size, threshold)) => Bloom {
 			threshold: LIGHT_UNIT * threshold,
-			levels: bloom_levels(size, extent, intensity),
+			intensity,
+			levels: bloom_levels(size, extent),
 			..built_in
 		},
 		None => built_in,

@@ -16,7 +16,8 @@ struct BloomParams {
 	// x, y render pixels per working pixel (fs_extract's footprint), z how much of a sample's brightness fs_down weighs it
 	// by reads the luminance, w how much fs_down lowers a sample's weight with its brightness
 	footprint: vec4<f32>,
-	// x, y texels of the input per texel drawn (fs_down, fs_up); fs_up: z this level's weight, w the coarser one's
+	// x, y texels of the input per texel drawn (fs_down, fs_up); fs_down's first level: z the bloom's Intensity; fs_up: z this level's
+	// weight, w the coarser one's
 	chain: vec4<f32>,
 	// fs_extract, fs_extract_fast: a flat background's colour as the scene target holds it (√x), 0 without one
 	background: vec4<f32>,
@@ -144,7 +145,9 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 		// glows (render/bloom.rs BLOOM_THRESHOLD), and what is faint glows less than its excess (GLOW_SOFTENING)
 		let peak = brightness(color, bloom.source.w - 1.0);
 		let excess = max(peak - bloom.source.y / LIGHT_UNIT, 0.0);
-		color *= excess / (peak + GLOW_SOFTENING);
+		// Intensity goes in here, before the level is stored, not on the way up: beside a white bar under Intensity 0.4 and 3 (Studio
+		// 0.751) 79 and 87 % of the pixels then have Studio's blue level, 37 and 56 % with each level multiplied on the way up
+		color *= bloom.chain.z * excess / (peak + GLOW_SOFTENING);
 	}
 	return stored(color);
 }

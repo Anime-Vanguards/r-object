@@ -17,8 +17,7 @@
 		for pair in [vec![bloom(1.0, 24.0, 2.0), bloom(8.0, 60.0, 1.0)], vec![bloom(8.0, 60.0, 1.0), bloom(1.0, 24.0, 2.0)]] {
 			assert_eq!(bloom_of(pair), one);
 		}
-		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).levels, [0.0; MAX_LEVELS], "Intensity 0 removes every halo");
-		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).level_count(), 0);
+		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).level_count(), 0, "Intensity 0 removes every halo");
 		assert_eq!(bloom_of(Vec::new()).level_count(), 4, "the built-in bloom keeps 3.69 levels at 1644 x 1116");
 	}
 
@@ -30,8 +29,8 @@
 		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 2.0 }]);
 		assert_eq!(effect, built_in);
 		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true), SIZE.0, SIZE.1);
-		assert!((at(6).levels[0] / built_in.levels[0] - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");
-		assert_eq!(at(12).levels, built_in.levels);
+		assert!((at(6).intensity / built_in.intensity - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");
+		assert_eq!(at(12), built_in);
 	}
 
 	/// The levels follow Size times √(width x height): a view twice as wide keeps what one twice as tall does, and a Size twice
@@ -55,7 +54,7 @@
 	/// Source: studio-automation, a white bar 48 pixels wide under a BloomEffect of Threshold 1 at display scale 1
 	#[test]
 	fn a_bloom_has_a_least_size() {
-		let count = |size: f32, width: f32, height: f32| bloom_levels(size, (width * height).sqrt(), 1.0).iter().sum::<f32>();
+		let count = |size: f32, width: f32, height: f32| bloom_levels(size, (width * height).sqrt()).iter().sum::<f32>();
 		for (size, width, height, recorded) in [(0.0, 966.0, 606.0, 1.09), (0.0, 1288.0, 808.0, 1.50), (4.0, 1608.0, 1238.0, 1.97), (0.0, 1924.0, 1124.0, 2.03)] {
 			let kept = count(size, width, height);
 			assert!((kept - recorded).abs() < 0.015, "Size {size} in {width} x {height}: {kept} levels, {recorded} recorded");
@@ -68,7 +67,7 @@
 	/// names): one more for twice the Size, from one to five.
 	#[test]
 	fn a_blooms_size_is_how_many_levels_it_keeps() {
-		let kept = |size: f32| bloom_levels(size, (644.0f32 * 404.0).sqrt(), 1.0);
+		let kept = |size: f32| bloom_levels(size, (644.0f32 * 404.0).sqrt());
 		for (size, recorded) in [(12.0, 1.29), (16.0, 1.70), (24.0, 2.29), (32.0, 2.70), (40.0, 3.02), (56.0, 3.51), (80.0, 4.02)] {
 			let levels = kept(size);
 			let count: f32 = levels.iter().sum();
@@ -164,7 +163,7 @@
 		let (low, middle, top) = (at(5, Vec::new()), at(6, Vec::new()), at(12, Vec::new()));
 		assert_eq!(at(1, Vec::new()), low);
 		assert_eq!(at(11, Vec::new()), middle);
-		assert!(middle.levels[0] < top.levels[0] && low.levels[0] < top.levels[0], "weaker below 12");
+		assert!(middle.intensity < top.intensity && low.intensity < top.intensity, "weaker below 12");
 		assert!(low.weighting[0] > middle.weighting[0] && middle.weighting[0] > top.weighting[0], "small sources weighed down most below 6");
 		assert_eq!((low.threshold, middle.threshold), (top.threshold, top.threshold), "no lower threshold: daylight does not glow");
 		assert_eq!((top.luminance, middle.luminance[1]), ([0.0; 2], 0.0));
