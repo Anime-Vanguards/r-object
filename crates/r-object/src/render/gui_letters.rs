@@ -14,7 +14,8 @@
 //! TextScaled ones that are smaller from the bitmap of a larger size: both are stretched over a rect of whole pixels. The view's
 //! height is seldom a whole number of GUI pixels, so a billboard is stretched a little on it, and a client reads a letter once at each of
 //! the view's own pixels, the change of its field too. As one picture they were read from the canvas's pixels and then again from
-//! that picture (0.751 client, scene board world-text billboard-px-at-40: 1,993 pixels of its letters off, as quads 10).
+//! that picture (0.751 client, scene board world-text billboard-px-at-40: 1,993 pixels of its letters off, as quads 10). The same goes for
+//! letters of more than 100 GUI pixels on a SurfaceGui, which are those of 100 stretched (fuzz-17: 2,333 pixels off, as quads 104).
 //!
 //! [`Page::sheet`] rebuilds r-interface's picture from the letters it read, and gives them only when that is the picture: text
 //! with anything else to it (a gradient, a turned or cut label, a colour glyph) stays one image.
@@ -93,6 +94,8 @@ const SAME: i32 = 3;
 /// How much further apart where a distance field is drawn as a stroke: r-interface cuts its width to 64ths of a pixel, and a client
 /// doesn't ([`bitmap_width`]). A 64th is that much of a soft edge at its steepest.
 const CUT: i32 = 5;
+/// The largest letters a client keeps, GUI pixels (r-interface's glyphs.rs `GLYPH_RASTER_CAP`).
+const LARGEST: f64 = 100.0;
 /// The most a stroke reaches past its glyph, device pixels (r-interface's TEXT_STROKE_REACH).
 const STROKE_REACH: f64 = 25.5;
 /// The texels a distance field reaches past its glyph's ink, and how much it falls a texel (r-interface's glyphs.rs `FIELD_PAD`,
@@ -501,7 +504,8 @@ impl Page {
 	}
 }
 
-/// A size of a font a billboard's text is drawn from (r-interface's glyphs.rs `billboard_field`, `billboard_raster`).
+/// A size of a font a billboard's text is drawn from (r-interface's glyphs.rs `billboard_field`, `billboard_raster`), or a SurfaceGui's
+/// letters of more than 100 GUI pixels (`raster_ppem`).
 struct Drawn {
 	/// The size its glyphs are kept at, and the device pixels a texel of them covers.
 	ppem: f64,
@@ -513,6 +517,15 @@ struct Drawn {
 }
 
 impl Drawn {
+	/// What a SurfaceGui's glyph at `ppem` is drawn from if it is larger than a client keeps letters: the one of [`LARGEST`] GUI pixels,
+	/// stretched. Rich TextScaled text isn't held to that size (scene board world-text fuzz-11 has 180, fuzz-17 112).
+	fn capped(font: &Value, ppem: f64, scale: f64) -> Option<Self> {
+		let em = font["unitsPerEm"].as_f64().unwrap_or(1.0);
+		let units = font["sizeUnits"].as_f64().unwrap_or(number(&font["ascender"]) - number(&font["descender"]));
+		let (size, kept) = ((ppem * units / em).round() - 1.0, (LARGEST * scale).round());
+		(size > kept && kept > 0.0).then(|| Self { ppem: ((kept + 1.0) * em / units * 1e5).round() / 1e5, texel: size / kept, shrink: 1.0, field: false })
+	}
+
 	/// What a glyph at `ppem` is drawn from; None for one drawn as it is. `by` is the factor its text is scaled by (1: it isn't).
 	fn of(font: &Value, ppem: f64, by: f64, scale: f64) -> Option<Self> {
 		let em = font["unitsPerEm"].as_f64().unwrap_or(1.0);
@@ -554,8 +567,12 @@ impl Text {
 			let pen = line["px"].as_f64().unwrap_or_else(|| whole(number(&line["x"])));
 			lines.push(Line { top: whole(number(&line["top"])) as i32, height: number(&line["height"]).ceil() as i32 });
 			let entries = line["glyphs"].as_array()?;
-			// a billboard's says where its baseline is: that of its largest glyph
-			let baseline = by.and_then(|by| {
+			let kept_as = |glyph: &Value| {
+				let (font, ppem) = (&fonts[glyph[0].as_u64().unwrap_or(0) as usize], number(&glyph[3]));
+				by.map_or_else(|| Drawn::capped(font, ppem, scale), |by| Drawn::of(font, ppem, by, scale))
+			};
+			// a billboard's says where its baseline is, and so does one with stretched letters: that of its largest glyph
+			let baseline = by.or_else(|| entries.iter().any(|glyph| kept_as(glyph).is_some()).then_some(1.0)).and_then(|by| {
 				let sizes = entries.iter().map(|glyph| metrics(&fonts[glyph[0].as_u64().unwrap_or(0) as usize], number(&glyph[3]) / by));
 				let ascent = sizes.reduce(|most, next| if next.0 > most.0 { next } else { most })?.1 * by;
 				let top = number(&line["top"]);
@@ -564,7 +581,7 @@ impl Text {
 			for (nth, glyph) in entries.iter().enumerate() {
 				let run = &text["runs"][run_of(glyph)];
 				let (font, id) = (glyph[0].as_u64()?, glyph[1].as_u64()?);
-				let drawn = by.and_then(|by| Drawn::of(&fonts[font as usize], number(&glyph[3]), by, scale));
+				let drawn = kept_as(glyph);
 				let kept = |ppem: f64, width: f64, style: &str| {
 					let found = index.get(&([font, ppem.to_bits(), id, width.to_bits()], style)).copied();
 					found.filter(|&found| !glyphs[found].size.contains(&0))
@@ -777,6 +794,37 @@ mod tests {
 		assert_eq!((sheet.width, sheet.height), (SHEET_WIDTH, h - 2 * 15));
 		let texels = |x: u32| sheet.rgba[(31 - 18 + x) as usize * 4..][..4].to_vec();
 		assert_eq!([18, 25, 26, 30].map(texels), [18, 25, 26, 30].map(|x| vec![255, 255, 255, across(x)]));
+	}
+
+	/// Text of 112 GUI pixels on a SurfaceGui: its letters are those of 100, stretched over whole pixels. The "i" of the scene board's
+	/// world-text fuzz-17 (Font.Arcade, view scale 1.5; its bitmap filled here) goes from 427 to 499 and from 220 to 304 on the canvas in
+	/// a Roblox client, its pen 276.47 px after its line's start at 140.
+	#[test]
+	fn a_letter_over_100_px_is_the_one_of_100_stretched_as_recorded() {
+		let font = json!({ "ascender": 859, "descender": -190, "unitsPerEm": 1024 });
+		let atlas = json!({ "glyphs": [{ "key": [0, 147.40133, 76, 0.0, "q0"], "x": 0, "y": 0, "w": 63, "h": 73, "left": 10, "top": 76 }] });
+		let text = json!({ "color": [1, 1, 1], "transparency": 0, "subpixel": 4, "lines": [{ "px": 140, "top": 168, "height": 168, "glyphs": [[0, 76, 276.46875, 164.97235]] }] });
+		let nodes = json!([{ "path": "CoreGui.RObjectGui2.Cell.Canvas.Label", "text": text }]);
+		let page = Page::of(&json!({ "nodes": nodes, "fonts": [font.clone()], "viewport": { "scale": 1.5 } }), &atlas, [63, 73], vec![255; 63 * 73]).unwrap();
+		// r-interface's picture with its corner at (400, 200): 72 x 84 px of 65 x 75 texels, the outermost ones clear
+		let soft = |at: usize, count: usize, second: f64| match at.min(count - 1 - at) {
+			0 => 0.0,
+			1 => second,
+			_ => 1.0,
+		};
+		let mut shown = vec![0u8; 128 * 128 * 4];
+		for row in 0..84 {
+			for column in 0..72 {
+				let alpha = (255.0 * soft(column, 72, 219.0 / 256.0) * soft(row, 84, 215.0 / 256.0)).round() as u8;
+				let texel = ((20 + row) * 128 + 27 + column) * 4;
+				shown[texel..texel + 4].copy_from_slice(&[255, 255, 255, alpha]);
+			}
+		}
+		let sheet = page.sheet(2, [400, 200], [128, 128], &shown).unwrap();
+		let letter = Letter { at: [27, 20], size: [72, 84], from: [GUTTER as i32 - 1; 2], texels: [65, 75], pad: 0, look: Look::Bitmap };
+		assert_eq!(sheet.letters, Letters { image: [128, 128], letters: vec![letter] });
+		// (100 GUI pixels, 150 on the view: as it is)
+		assert!(Drawn::capped(&font, 151.0 * 1024.0 / 1049.0, 1.5).is_none());
 	}
 
 	/// A picture that holds anything else than the letters stays one image, and so does another GUI's.
