@@ -87,6 +87,31 @@ fn drawn_vertices_lie_on_64ths_of_a_cell() {
 	assert_eq!(places, [[0, 16, 128 + 16], [0, 32, 0], [128 + 12, 12, 128 + 12], [128 + 16, 16, 0]]);
 }
 
+/// The same bumpy field on either side of zero is drawn the same: a half of a 64th goes up in both (studio-automation fl-terrain/r1: the
+/// outline of its Sand field, all at positive places, is 0.23 px off with the halves up, 0.31 with them down)
+#[test]
+fn a_drawn_surface_is_the_same_wherever_it_lies() {
+	let places = |shift: i32| {
+		let mut voxels = Voxels::default();
+		for x in 0..12 {
+			for z in 0..12 {
+				let cell = Cell { slot: slot_of("Sand"), solid: 60 + (hash_of((x, z)) % 196) as u8, liquid: 0 };
+				voxels.set(IVec3::new(x, 0, z) + shift, cell);
+			}
+		}
+		let drawn = triangles(&voxels, |field| super::ground(field, &shapes()).drawn());
+		let origin = IVec3::splat(shift).as_vec3() * CELL;
+		// (sixteenths of a stud)
+		let mut places: Vec<[i32; 3]> = drawn.iter().flatten().map(|&at| ((at - origin) * 16.0).to_array().map(|along| along.round() as i32)).collect();
+		places.sort_unstable();
+		places.dedup();
+		places
+	};
+	let (above, below) = (places(0), places(-14));
+	assert!(above.len() > 200, "{} vertices", above.len());
+	assert_eq!(above, below);
+}
+
 /// An occupancy a script writes in steps of 1/255 is kept in steps of 1/256 (studio-automation fl-terrain/g6: 77 of 255 as 77, 128 as 129)
 #[test]
 fn occupancies_keep_to_steps_of_a_256th() {

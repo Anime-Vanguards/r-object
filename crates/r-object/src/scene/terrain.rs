@@ -815,7 +815,7 @@ fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 pub fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMesh> {
 	let field = Field::of(voxels, chunk);
 	let surface::Surface { mesh: solid, faces } = surface::ground(&field, &look.shapes).drawn();
-	let water = surface::water(&field, look.water.color).drawn().mesh;
+	let water = surface::water(&field, look.water.color).mesh;
 	if solid.indices.is_empty() && water.indices.is_empty() {
 		return None;
 	}

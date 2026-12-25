@@ -8,7 +8,7 @@
 //! - Where a cube's corners are of several materials, one of them shapes the vertex ([`leading`]).
 //! - A quad around each edge that crosses the surface, split along the diagonal [`split`] names.
 //! - Water is the soft surface of the water cells, half a cell lower ([`water`]).
-//! - What is drawn has its vertices rounded ([`Surface::drawn`]); the rays meet the surface as it is.
+//! - The solid cells' surface is drawn with its vertices rounded ([`Surface::drawn`]); the rays meet it as it is.
 //!
 //! The offsets of the rough materials come from the vertex's place alone; how Roblox draws them is not known, so ours are our own
 //! numbers of the same spread.
@@ -234,7 +234,9 @@ pub(super) struct Surface {
 	pub(super) faces: Vec<u8>,
 }
 
-/// Steps a cell's side is divided into for the drawn vertices. studio-automation not-emulated/terrain-small-ball, whose Snow fills
+/// Steps a cell's side is divided into for the drawn vertices. studio-automation fl-terrain/r1, a bumpy field of Sand under six suns:
+/// its outline lies 0.35 px off without rounding, 0.23 px with 64 steps (32: 0.74, 48: 0.53, 96: 0.44, 128: 0.41), and 0.31 px where
+/// halves go down instead of up. studio-automation not-emulated/terrain-small-ball says the same, whose Snow fills
 /// an eighth of its cells: its corners' vertices lie 12.1 of 256ths of a cell out and 12.0 up, by its outline, where the crossings'
 /// mean is 10.7. Limestone, Sandstone, Ground and Sand (their terrain-* scenes) agree: their outlines lie 0.21 to 0.22 px off
 /// without rounding, 0.13 to 0.15 px with it, as WoodPlanks' (0.13), whose vertices need none. Of 40, 48, 56, 60, 63, 64, 65, 68,
@@ -242,11 +244,12 @@ pub(super) struct Surface {
 const DRAWN_STEPS: f32 = 64.0;
 
 impl Surface {
-	/// The surface as it is drawn: each vertex rounded to a 64th of a cell on each axis
+	/// The surface as it is drawn: each vertex rounded to a 64th of a cell on each axis, a half up on both sides of zero. For the
+	/// solid cells' alone: no recording shows whether the water's is rounded too.
 	pub(super) fn drawn(mut self) -> Surface {
 		let step = CELL / DRAWN_STEPS;
 		for position in &mut self.mesh.positions {
-			*position = position.map(|along| (along / step).round() * step);
+			*position = position.map(|along| (along / step + 0.5).floor() * step);
 		}
 		self
 	}
