@@ -178,9 +178,9 @@
 
 	/// A graphics quality level's per-pixel reach for local lights (crate::quality::Quality::light_reach; the
 	/// client's `lightline`): the same shadowed PointLight and plate under Realistic, seen from 100 studs up.
-	/// Without a level and at 17 (per pixel to 275 studs) the plate's shadow is dark; at 14 (per pixel to ~55)
-	/// the floor 100 studs off takes the lights' voxels, the shadow lit like the other side, and so it does at 13
-	/// (per pixel to ~25) and at 12 (none per pixel), where every surface does, as under Soft.
+	/// Without a level and at 17 (per pixel to 270 studs) the plate's shadow is dark; at 14 (per pixel to 51)
+	/// the floor 100 studs off takes the lights' voxels, the shadow lit like the other side, and so it does at 12 and 13
+	/// (per pixel nearer still) and at 11 (none per pixel), where every surface does, as under Soft.
 	#[test]
 	fn a_quality_level_lights_per_pixel_only_to_its_reach() {
 		let (_state, renderer) = offline_renderer("quality-lights");
@@ -194,7 +194,7 @@
 		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 		// the floor straight under each camera: in the plate's shadow, the other side
 		let view = |x: f32, quality: Option<u32>| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [x, 100.0, -0.05], target: [x, 0.0, 0.0], fov: 1.6 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, quality, ..Default::default() };
-		for (quality, shadowed) in [(None, true), (Some(17), true), (Some(14), false), (Some(13), false), (Some(12), false)] {
+		for (quality, shadowed) in [(None, true), (Some(17), true), (Some(14), false), (Some(13), false), (Some(12), false), (Some(11), false)] {
 			let (images, _) = renderer.render(&scene, &[view(10.0, quality), view(-10.0, quality)]).unwrap();
 			let (shade, open) = (mean_level(&images[0]), mean_level(&images[1]));
 			assert!(open > 40.0, "level {quality:?}: the floor beside the light is lit ({open})");

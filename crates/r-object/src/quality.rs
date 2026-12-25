@@ -41,12 +41,10 @@ pub struct Quality {
 	/// The sun's shadow maps (from level 8; 14 under PrioritizeLightingQuality false; never under LightingStyle Soft with
 	/// it false), `None` below: the voxel sun everywhere.
 	pub sun_shadows: Option<SunReach>,
-	/// Local lights per pixel, with their shadows, within this distance of the camera; through the light
-	/// grid's voxels past it and everywhere at 0 (below 13, 17 under PrioritizeLightingQuality false, every
-	/// level under Soft). Infinite: as level 21 (r-object's own handover at 580-600 studs).
-	pub light_reach: f32,
-	/// How many studs the handover to the voxels takes, a quarter of it short of `light_reach` (render::local_light_far)
-	pub light_handover: f32,
+	/// Local lights light surfaces per pixel, with their shadows, up to the first distance from the camera and through the light
+	/// grid's voxels alone from the second, evenly between. Both 0: the voxels everywhere (below 12, 15 under
+	/// PrioritizeLightingQuality false, every level under Soft). Infinite: as level 21 (r-object's own handover at 580-600 studs).
+	pub light_reach: [f32; 2],
 	/// The high-quality shading's radius from the camera (metals' and Foil's reflections, the sky's specular
 	/// on SmoothPlastic, textures' detail), halfway through its blend of a quarter of it each way: 0 none,
 	/// infinite everywhere. Past it, within `lit_radius` of the focus, the low-quality shading: per pixel with the
@@ -146,19 +144,22 @@ pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
 	tall <= 0.0 || size.length() * 540.0 >= tall * least
 }
 
-/// Per-pixel local lights' reach under PrioritizeLightingQuality true, from 13 (`lightline`: 22 shadowed lights 20
-/// studs apart along a rail, ±10 studs): ~55 at 14, 104, 175, 275, 410 at 15-18; r-object's 580-600 from 19
-/// (render::local_light_far starts the handover to the voxels 5 studs short of it). At 13 the handover runs from 21 to
-/// 38 studs from the camera to the lit point ([`LIGHT_HANDOVER_13`]), nearer than `lightline`'s rail.
-const LIGHT_REACH: [f32; 6] = [25.25, 55.0, 104.0, 175.0, 275.0, 410.0];
-/// Under false: ~93 at 17, ~170 at 18, ~284 from 19.
-const LIGHT_REACH_UNPRIORITIZED: [f32; 3] = [93.0, 170.0, 284.0];
-/// The handover's studs at 13: over a floor of posts round one PointLight, seen from 56, 32 and 12 studs beside it, the light in
-/// the posts' shadows is none to 21 studs from the camera, then rises evenly to the lamp's voxels alone at 38 (scripted
-/// Studio, 0.751), and the scene board's quality/local-light-q13 between its pictures at 10 and 16 does the same.
-const LIGHT_HANDOVER_13: f32 = 17.0;
-/// At the other levels: as wide as from 580 to 600 studs at 21
-const LIGHT_HANDOVER: f32 = 20.0;
+/// Where local lights stop lighting per pixel alone and where their voxels light alone, under PrioritizeLightingQuality true
+/// from level 12 to 18; r-object's 580-600 from 19.
+///
+/// 12 to 14, and 15 to 17 under false, are read off a floor of posts round one PointLight, seen from 56, 32 and 12 studs beside
+/// it (simulator recordings, Roblox Studio 0.751, two takes): the voxels' share of a lit point goes by its distance from the camera,
+/// in a line that the three views' 128 half-stud steps follow within 0.002 (rms). Its ends come out at 1.84 and 18.04, 21.00 and 38.01, 51.00
+/// and 69.01, 9.98 and 29.03, 40.00 and 59.01, whichever the view, and at 17 under false, where the light without voxels is read at the same points
+/// from 44 studs nearer, at 89.98 and 110.01. The scene board's quality/local-light-q13 between its pictures at
+/// 10 and 16 gives the same two as 13 here. (At 12 some of the posts within 14 studs of the camera take more of the voxels than the
+/// line; the floor beside them doesn't. Not drawn.)
+///
+/// The others are older and coarser (`lightline`: 22 shadowed lights 20 studs apart along a rail, ±10 studs: its shadow ends ~104, 175,
+/// 275 and 410 studs out at 15 to 18, and ~170 and 284 at 18 and 19 under false), each with a handover of 20 studs from 5 short of it.
+const LIGHT_REACH: [[f32; 2]; 7] = [[2.0, 18.0], [21.0, 38.0], [51.0, 69.0], [99.0, 119.0], [170.0, 190.0], [270.0, 290.0], [405.0, 425.0]];
+/// Under false, from 15 to 18 and from 19 up
+const LIGHT_REACH_UNPRIORITIZED: [[f32; 2]; 5] = [[10.0, 29.0], [40.0, 59.0], [90.0, 110.0], [165.0, 185.0], [279.0, 299.0]];
 
 /// The high-quality shading's radius under PrioritizeLightingQuality true (`hqline`: Metal and Foil strips
 /// 800 studs long): 55 studs at 7 to 756 at 17, past the strip from 18.
@@ -244,12 +245,11 @@ impl Quality {
 			}
 		};
 		let light_reach = match (soft, prioritize, level) {
-			(true, ..) => 0.0,
-			(false, true, 0..=12) | (false, false, 0..=16) => 0.0,
-			(false, true, 13..=18) => LIGHT_REACH[(level - 13) as usize],
-			(false, true, _) => f32::INFINITY,
-			(false, false, 17 | 18) => LIGHT_REACH_UNPRIORITIZED[(level - 17) as usize],
-			(false, false, _) => LIGHT_REACH_UNPRIORITIZED[2],
+			(true, ..) | (false, true, 0..=11) | (false, false, 0..=14) => [0.0; 2],
+			(false, true, 12..=18) => LIGHT_REACH[(level - 12) as usize],
+			(false, true, _) => [f32::INFINITY; 2],
+			(false, false, 15..=18) => LIGHT_REACH_UNPRIORITIZED[(level - 15) as usize],
+			(false, false, _) => LIGHT_REACH_UNPRIORITIZED[4],
 		};
 		let shading_radius = match (prioritize, level) {
 			(true, 0..=6) | (false, 0..=11) => 0.0,
@@ -262,7 +262,6 @@ impl Quality {
 			specular: level >= if prioritize { 5 } else { 7 },
 			sun_shadows,
 			light_reach,
-			light_handover: if level == 13 { LIGHT_HANDOVER_13 } else { LIGHT_HANDOVER },
 			shading_radius,
 			lit_radius: lit_radius(level, prioritize),
 			// under Soft with PrioritizeLightingQuality false every face turned from the sun takes its back light, round the focus
@@ -306,7 +305,7 @@ mod tests {
 	fn each_level_holds_its_switches() {
 		let top = Quality::top();
 		assert_eq!(top.sun_shadows, Some(SunReach { full: 587.5, gone: 587.5 }));
-		assert_eq!((top.light_reach, top.shading_radius), (f32::INFINITY, f32::INFINITY));
+		assert_eq!((top.light_reach, top.shading_radius), ([f32::INFINITY; 2], f32::INFINITY));
 		assert!(top.specular && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
 		assert_eq!((top.glow, top.msaa, top.particle_rate), (2, 4, 1.0));
 		// the shadow maps: none below 8, gone by 66 at 9 (full to 59), 587.5 from 19
@@ -325,15 +324,17 @@ mod tests {
 			assert_eq!(Quality::new(level, true, false).sun_shadows, None, "level {level}");
 			assert_eq!(Quality::new(level, true, true).sun_shadows, Quality::new(level, false, true).sun_shadows, "level {level}");
 		}
+		// specular from 5 (7 under false); local lights per pixel from 12 (15 under false; never under Soft), as recorded
 		assert!(!Quality::new(4, false, true).specular && Quality::new(5, false, true).specular);
 		assert!(!Quality::new(6, false, false).specular && Quality::new(7, false, false).specular);
-		assert_eq!(Quality::new(12, false, true).light_reach, 0.0);
-		assert_eq!((Quality::new(13, false, true).light_reach, Quality::new(13, false, true).light_handover), (25.25, 17.0));
-		assert_eq!((Quality::new(14, false, true).light_reach, Quality::new(14, false, true).light_handover), (55.0, 20.0));
-		assert_eq!(Quality::new(13, false, false).light_reach, 0.0);
-		assert_eq!(Quality::new(16, false, false).light_reach, 0.0);
-		assert_eq!(Quality::new(21, false, false).light_reach, 284.0);
-		assert_eq!(Quality::new(21, true, true).light_reach, 0.0);
+		assert_eq!([11, 12, 13, 14].map(|level| Quality::new(level, false, true).light_reach), [[0.0, 0.0], [2.0, 18.0], [21.0, 38.0], [51.0, 69.0]]);
+		assert_eq!([14, 15, 16, 17].map(|level| Quality::new(level, false, false).light_reach), [[0.0, 0.0], [10.0, 29.0], [40.0, 59.0], [90.0, 110.0]]);
+		assert_eq!(Quality::new(21, false, false).light_reach, [279.0, 299.0]);
+		assert_eq!(Quality::new(21, true, true).light_reach, [0.0; 2]);
+		for (soft, prioritize) in [(false, true), (false, false)] {
+			let reaches: Vec<[f32; 2]> = (1..=21).map(|level| Quality::new(level, soft, prioritize).light_reach).collect();
+			assert!(reaches.windows(2).all(|pair| pair[0][0] <= pair[1][0] && pair[0][1] <= pair[1][1]), "a higher level reaches no less far: {reaches:?}");
+		}
 		assert_eq!(Quality::new(6, false, true).shading_radius, 0.0);
 		assert_eq!(Quality::new(7, false, true).shading_radius, 55.0);
 		assert_eq!(Quality::new(18, false, true).shading_radius, f32::INFINITY);

@@ -2311,21 +2311,17 @@ const LOCAL_LIGHT_FAR_END: f32 = 600.0;
 /// frame.counts.w bit 1): then no light gets shadow maps, a light's clusters reach its voxels' reach, and
 /// the view's baked field holds the voxels where surfaces read them ([`voxel_field::surfaces`]).
 fn lights_from_voxels(environment: &crate::scene::Environment, quality: &crate::quality::Quality) -> bool {
-	environment.soft_lighting() || quality.light_reach <= 0.0
+	environment.soft_lighting() || quality.light_reach[1] <= 0.0
 }
 
 /// Where a view's surfaces start taking the local lights' voxels and where they take them alone, from the
 /// camera: LOCAL_LIGHT_FAR_START and _END at a level lighting them per pixel to level 21's reach (and at one
-/// lighting none per pixel, where every surface takes the voxels: [`lights_from_voxels`]), else a handover as
-/// wide from 5 studs short of the level's reach (the client's `lightline`: a rail's shadow from lamps every 20
-/// studs ends ~55 studs out at level 14, 104, 175, 275 and 410 at 15-18, the lamps' voxels lighting the rail
-/// past it; crate::quality::Quality::light_reach). Handovers centred on the reach ended the shadow 5-8 studs
-/// short of the client's, ending there 10-17 (with the voxels' light past it). At 13 from 21 to 38 studs
-/// (crate::quality::Quality::light_handover).
+/// lighting none per pixel, where every surface takes the voxels: [`lights_from_voxels`]), else the level's own
+/// (crate::quality::Quality::light_reach).
 fn local_light_far(quality: &crate::quality::Quality) -> (f32, f32) {
-	if quality.light_reach.is_finite() && quality.light_reach > 0.0 {
-		let width = quality.light_handover;
-		((quality.light_reach - 0.25 * width).max(0.0), quality.light_reach + 0.75 * width)
+	let [start, end] = quality.light_reach;
+	if end.is_finite() && end > 0.0 {
+		(start, end)
 	} else {
 		(LOCAL_LIGHT_FAR_START, LOCAL_LIGHT_FAR_END)
 	}

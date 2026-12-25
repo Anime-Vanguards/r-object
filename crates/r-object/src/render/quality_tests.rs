@@ -432,14 +432,9 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	assert!(apart.is_empty(), "{} of 7 levels differ: {}", apart.len(), apart.join("; "));
 }
 
-/// At graphics quality level 13 a client lights surfaces per pixel to 21 studs from the camera and from the lamps' voxels alone
-/// from 38, evenly between (crate::quality::Quality::light_reach, light_handover). A shadowed PointLight of Range 60 stands 12
-/// studs over a floor with posts 3 studs tall every 6 studs, and the camera is 8 studs up: in the posts' shadows, where only the
-/// voxels give light, the floor is black 18 studs from the camera, 133.7 of 255 at 24.7 and 227.6 at 37.5, near the lit floor
-/// beside them. The levels are the means of views 1 degree wide (studio-automation fl-tests/reach-true, one take at 1280 x 720).
-#[test]
-fn level_13_hands_the_lamps_over_to_their_voxels_from_21_to_38_studs() {
-	let views = Views::new();
+/// A shadowed PointLight of Range 60, 12 studs over a floor with posts 3 studs tall every 6 studs, and no other light: the scene of the
+/// recordings fl-tests/reach-true and -false (studio-automation, 1280 x 720).
+fn lamp_over_posts(views: &Views) -> Scene {
 	let mut model = ModelBuilder::new("Posts");
 	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(160.0, 1.0, 160.0), color: [200; 3], material: 272, ..Default::default() });
 	let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 12.0, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
@@ -452,6 +447,45 @@ fn level_13_hands_the_lamps_over_to_their_voxels_from_21_to_38_studs() {
 	let environment = &mut scene.environment;
 	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 	environment.sky = Some(views.sky([0, 0, 0]));
+	scene
+}
+
+/// Where a graphics quality level hands the lamps over to their voxels ([`crate::quality::Quality::light_reach`]): from 2 to 18 studs
+/// from the camera at 12, 51 to 69 at 14, and under PrioritizeLightingQuality false 10 to 29 at 15, 40 to 59 at 16 and 90 to 110 at 17. In
+/// the posts' shadows only the voxels give light, so the floor there gets lighter over those studs. At 14 and 17 it is the lit floor: 205
+/// and 194 of 255 per pixel alone at 14's two places, 224 and 226 from the voxels alone at 17's. The levels are the means of views half a degree wide in the recordings of [`lamp_over_posts`].
+#[test]
+fn low_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
+	let views = Views::new();
+	let mut scene = lamp_over_posts(&views);
+	let mut apart = Vec::new();
+	for (prioritize, quality, eye_z, places) in [
+		(true, 12, 32.0, &[(-0.1, 19.8, 222.7), (-6.8, 21.3, 227.2), (7.6, 16.0, 232.0)][..]),
+		(true, 14, 56.0, &[(17.7, 1.9, 216.2), (22.2, -4.0, 224.0)]),
+		(false, 15, 32.0, &[(6.7, 19.5, 154.3), (-6.9, 21.3, 169.9), (16.0, 16.0, 210.6), (20.0, 13.3, 225.6)]),
+		(false, 16, 12.0, &[(28.5, -28.5, 175.3), (34.3, -27.5, 175.0)]),
+		(false, 17, 56.0, &[(10.3, -38.1, 183.2), (-4.6, -38.1, 185.8)]),
+	] {
+		scene.environment.prioritize_lighting_quality = prioritize;
+		for &(x, z, client) in places {
+			let (eye, point) = (Vec3::new(3.0, 8.0, eye_z), Vec3::new(x, 0.0, z));
+			let level = views.level(&scene, view(eye, point, 0.5, Some(quality)));
+			if (level - client).abs() > 3.0 {
+				apart.push(format!("level {quality}, {:.1} studs off: {level:.1}, the client {client}", point.distance(eye)));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of 13 places differ: {}", apart.len(), apart.join("; "));
+}
+
+/// At graphics quality level 13 a client lights surfaces per pixel to 21 studs from the camera and from the lamps' voxels alone
+/// from 38, evenly between ([`crate::quality::Quality::light_reach`]). In [`lamp_over_posts`], with the camera 8 studs up, the floor in the posts'
+/// shadows, where only the voxels give light, is black 18 studs from the camera, 133.7 of 255 at 24.7 and 227.6 at 37.5, near
+/// the lit floor beside them. The levels are the means of views 1 degree wide.
+#[test]
+fn level_13_hands_the_lamps_over_to_their_voxels_from_21_to_38_studs() {
+	let views = Views::new();
+	let scene = lamp_over_posts(&views);
 	let eye = Vec3::new(3.0, 8.0, 12.0);
 	let mut apart = Vec::new();
 	for (place, x, z, client) in [

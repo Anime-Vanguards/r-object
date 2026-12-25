@@ -144,7 +144,7 @@ fn a_view_without_a_level_draws_21_under_its_scenes_lighting() {
 	}
 	let realistic = |prioritize: bool| crate::scene::Environment { prioritize_lighting_quality: prioritize, ..Default::default() };
 	assert_eq!(view_quality(&ViewRequest::default(), &realistic(true)), Quality::top());
-	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, 284.0);
+	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, [279.0, 299.0]);
 }
 
 /// A part's cluster: the box round every part whose middle shares its 128 x 64 x 128-stud cell (`cluster`: a ball's far
