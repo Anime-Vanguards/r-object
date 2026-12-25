@@ -8820,7 +8820,7 @@ impl Renderer {
 			(trans, st_decals)
 		} else {
 			finished.extend(visible_draws.iter().copied().filter(|draw| draw.finished && draw.transparent).map(|draw| (part_depth(&camera, draw), draw)));
-			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.finished && !draw.decal && (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
+			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.finished && !draw.decal).filter(|draw| (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
 			let st_decals = visible_draws.iter().copied().filter(|draw| draw.decal && draw.transparent && !draw.finished).collect();
 			(trans, st_decals)
 		};
