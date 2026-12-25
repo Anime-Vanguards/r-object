@@ -726,9 +726,10 @@ impl Key {
 		self.optional(*body_part, |key, part| key.number(part as u64));
 		self.number(*in_character as u64);
 		self.optional(adorned.as_ref(), |key, adorned| {
-			let crate::scene::Adorned { lit, on_top, finished, pixels, outline, facing } = adorned;
+			let crate::scene::Adorned { lit, on_top, finished, steady, pixels, outline, facing } = adorned;
 			key.number(*lit as u64);
 			key.number(*finished as u64);
+			key.number(*steady as u64);
 			key.number(*facing as u64);
 			key.floats(&[*pixels]);
 			key.optional(*outline, |key, radius| key.floats(&[radius]));

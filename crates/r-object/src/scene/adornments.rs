@@ -42,7 +42,10 @@ const DRAWN: [&str; 15] = [
 /// and drawn at 4 times the radiance the AlwaysOnTop handles' cores and the glow they cast on their blocks match too: of the
 /// 19 adornment cases of the recording (3d-draw/audit-adornments/2026-12-18-144153-efd1e4, and an unmodified Studio's Edit takes
 /// 3d-draw/audit-adornments/2026-12-18-212044-2ad372, the same within 1 level), 12 hold at 4 times, 8 at 3.6 or 4.4, 7 at 8
-/// (eight times was read off a 0.747 client's (1, 0.2, 0.6) handle without its bloom). Their colour is scaled by its root.
+/// (eight times was read off a 0.747 client's (1, 0.2, 0.6) handle without its bloom). Their colour is scaled by its root. Neither fog, an
+/// Atmosphere nor ExposureCompensation changes them ([`Adorned::steady`]): a handle reads 181, 254, 255 and an outline of Color3 0, 0.3, 0
+/// 0, 158, 0 with FogEnd 80 at 40 studs, under an Atmosphere of Density 0.6 and at exposures of -1.5, 0 and 1.5, while a tint and a blur
+/// do change them (studio-automation, fl-join/handles).
 #[doc(hidden)]
 pub const BRIGHT: f32 = 2.0;
 
@@ -113,6 +116,8 @@ pub struct Adorned {
 	pub on_top: Option<i32>,
 	/// Drawn over the finished picture, after the glow, the tone curve and the colour correction, in its plain colour.
 	pub finished: bool,
+	/// As bright through any fog and at any ExposureCompensation ([`BRIGHT`]).
+	pub steady: bool,
 	/// The width of a line in pixels of the view, or 0 for other pieces. A line starts one stud wide and is scaled as it is drawn.
 	pub pixels: f32,
 	/// A ball's outline ([`outline`]): the hole in its middle, as a share of its radius, 0 for none.
@@ -641,7 +646,7 @@ impl Pieces<'_> {
 			cast_shadow: false,
 			shadow_only: false,
 			double_sided: self.double_sided,
-			adorned: Some(self.adorned),
+			adorned: Some(Adorned { steady: bright > 1.0, ..self.adorned }),
 			texture: None,
 			vertex_color: Vec3::ONE,
 			surface_appearance: None,

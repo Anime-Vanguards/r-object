@@ -1859,6 +1859,11 @@ fn shade(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool
 }
 
 fn fade(input: VertexOutput, surface: vec4<f32>) -> vec4<f32> {
+	let shape = instances[input.instance];
+	if (shape.flags.x == SHADING_UNLIT && shape.texture.w > 0.0) {
+		// a bright handle or a SelectionSphere's outline (scene::Adorned::steady): no fog, and the same at any exposure
+		return vec4<f32>(min(surface.rgb, vec3<f32>(EXPOSED_CAP)) / frame.environment.z, surface.a);
+	}
 	var shaded = surface;
 	if (frame.atmosphere.w > 0.0) {
 		shaded = vec4<f32>(atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, shaded.rgb, 0.0), shaded.a);

@@ -236,3 +236,45 @@
 		assert!(row(-1, 0.0, 0.0)[32][0] < 5, "ZIndex -1 stays behind the wall");
 		drop(renderer);
 	}
+
+	/// An AlwaysOnTop handle of ZIndex -1 and a SelectionSphere's outline read the same in fog and at any ExposureCompensation, where a plain
+	/// handle takes both: 181, 254, 255 against 200, 84, 158 in red fog and 126, 246, 255 at an exposure of 1.5 (studio-automation,
+	/// fl-join/handles). The glow is off here, so the levels themselves are not the recording's.
+	#[test]
+	fn a_bright_handle_is_the_same_through_fog_and_at_any_exposure() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		let (_state, renderer) = offline_renderer("adornment-steady");
+		let size = 64u32;
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let middle = |class: &str, on_top: bool, exposure: f32, fog_end: f32| -> [u8; 3] {
+			let mut model = crate::scene::build::ModelBuilder::new("Adorned");
+			let root = model.model;
+			let target = model.part(&crate::scene::build::PartSpec { name: "T".into(), size: Vec3::splat(2.0), transparency: 1.0, ..Default::default() });
+			let mut adornment = InstanceBuilder::new(class).with_property("Color3", Color3::new(0.1, 0.3, 0.2));
+			if class == "BoxHandleAdornment" {
+				adornment = adornment.with_property("Size", Vector3::new(2.0, 2.0, 0.2)).with_property("AlwaysOnTop", on_top).with_property("ZIndex", -1i32);
+			}
+			let adornment = model.child(root, adornment);
+			model.set(adornment, "Adornee", target);
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { exposure_compensation: exposure, fog_end, fog_color: Vec3::X, ..Default::default() };
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			// (half a stud above the middle, where a SelectionSphere's outline has its hole)
+			let at = ((size * 3 / 8 * size + size / 2) * 4) as usize;
+			[images[0].rgba[at], images[0].rgba[at + 1], images[0].rgba[at + 2]]
+		};
+		let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1);
+		for class in ["BoxHandleAdornment", "SelectionSphere"] {
+			let clear = middle(class, true, 0.0, 1e5);
+			assert!(clear[1] > 60, "{class}: {clear:?}");
+			for (exposure, fog_end) in [(1.5, 1e5), (-1.5, 1e5), (0.0, 24.0)] {
+				let found = middle(class, true, exposure, fog_end);
+				assert!(near(found, clear), "{class} at exposure {exposure}, FogEnd {fog_end}: {found:?}, not {clear:?}");
+			}
+		}
+		let plain = middle("BoxHandleAdornment", false, 0.0, 1e5);
+		assert!(middle("BoxHandleAdornment", false, 1.5, 1e5)[1] > plain[1] + 20 && middle("BoxHandleAdornment", false, 0.0, 24.0)[0] > plain[0] + 20, "a plain handle takes both");
+		drop(renderer);
+	}
