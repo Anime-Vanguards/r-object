@@ -14,6 +14,7 @@
 use std::sync::OnceLock;
 
 use crate::encode::{EncodeLevel, LevelEncoder, bc4_block, encodable, flat_block, pack_colour};
+use crate::relief::least_error_block;
 use crate::{Image, PixelFormat, layout};
 
 /// The Mitchell filter (B = C = 1/3) at `x` texels of the smaller level from its middle.
@@ -245,15 +246,17 @@ impl MaterialChain {
 
 	/// The map, once every row came (`has_alpha`: whether any texel is clear).
 	pub fn finish(self, has_alpha: bool) -> Image {
-		let mut format = self.format;
-		let mut levels: Vec<Vec<u8>> = self.levels.into_iter().map(Level::finish).collect();
-		if format == PixelFormat::Bc3 && !has_alpha {
-			// the colour half of each block
-			format = PixelFormat::Bc1;
-			levels = levels.into_iter().map(|level| level.chunks_exact(16).flat_map(|block| block[8..].iter().copied()).collect()).collect();
-		}
+		let (format, levels) = without_alpha(self.format, self.levels.into_iter().map(Level::finish).collect(), has_alpha);
 		Image { format, width: self.width, height: self.height, has_alpha, levels, ..Image::from_rgba8(1, 1, vec![0; 4]) }
 	}
+}
+
+/// A map's levels, and their format: BC3 blocks without their alpha halves (BC1) where no texel is clear.
+pub(crate) fn without_alpha(format: PixelFormat, levels: Vec<Vec<u8>>, has_alpha: bool) -> (PixelFormat, Vec<Vec<u8>>) {
+	if format != PixelFormat::Bc3 || has_alpha {
+		return (format, levels);
+	}
+	(PixelFormat::Bc1, levels.into_iter().map(|level| level.chunks_exact(16).flat_map(|block| block[8..].iter().copied()).collect()).collect())
 }
 
 /// sRGB code -> linear light.
@@ -271,30 +274,53 @@ fn linear() -> &'static [f32; 256] {
 pub(crate) const LANES: usize = 8;
 type Lanes = [f32; LANES];
 
-/// The BC3 blocks of a level of RGBA8 texels: blocks past an edge repeat its last texels.
+/// The BC3 blocks of a level of a material's map (RGBA8 texels): blocks past an edge repeat its last texels.
 fn encode_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+	encode_blocks(rgba, width, height, false)
+}
+
+/// [`encode_level`] of an image's: what a client keeps of a downloaded image on a Texture or a mesh (r-object's notes/materials.md, "An image
+/// is packed as a material's map"). Each texel counts for its block's colours as much as it is opaque, and the block's alpha takes the eight
+/// steps that leave the least ([`least_error_block`]).
+pub(crate) fn encode_image_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+	encode_blocks(rgba, width, height, true)
+}
+
+fn encode_blocks(rgba: &[u8], width: u32, height: u32, by_alpha: bool) -> Vec<u8> {
 	let (width, height) = (width as usize, height as usize);
 	let across = width.div_ceil(4);
 	let count = across * height.div_ceil(4);
 	let mut out = vec![0; count * 16];
 	let mut waiting: Vec<(usize, Colours)> = Vec::with_capacity(LANES);
+	// blocks whose texels don't count alike, with what each counts
+	let mut uneven: Vec<(usize, Colours, [f32; 16])> = Vec::new();
 	for index in 0..count {
 		let block: [&[u8]; 16] = std::array::from_fn(|texel| {
 			let (x, y) = ((index % across * 4 + texel % 4).min(width - 1), (index / across * 4 + texel / 4).min(height - 1));
 			&rgba[(y * width + x) * 4..][..4]
 		});
 		let at = index * 16;
-		out[at..at + 8].copy_from_slice(&bc4_block(&block.map(|texel| texel[3])));
+		let alpha = block.map(|texel| texel[3]);
+		out[at..at + 8].copy_from_slice(&if by_alpha { least_error_block(&alpha) } else { bc4_block(&alpha) });
+		let colours = || block.map(|texel| std::array::from_fn(|c| texel[c] as f32 / 255.0));
 		if block.iter().all(|texel| texel[..3] == block[0][..3]) {
 			out[at + 8..at + 16].copy_from_slice(&flat_block([block[0][0], block[0][1], block[0][2]]));
+		} else if by_alpha && alpha != [alpha[0]; 16] {
+			uneven.push((at + 8, colours(), alpha.map(|alpha| (alpha as f32 + 1.0) / 256.0)));
 		} else {
-			waiting.push((at + 8, block.map(|texel| std::array::from_fn(|c| texel[c] as f32 / 255.0))));
+			waiting.push((at + 8, colours()));
 		}
 		if waiting.len() == LANES || index + 1 == count {
 			for ((at, _), colour) in waiting.iter().zip(colour_blocks(&waiting)) {
 				out[*at..at + 8].copy_from_slice(&colour);
 			}
 			waiting.clear();
+		}
+		if uneven.len() == LANES || index + 1 == count {
+			for ((at, ..), colour) in uneven.iter().zip(uneven_blocks(&uneven)) {
+				out[*at..at + 8].copy_from_slice(&colour);
+			}
+			uneven.clear();
 		}
 	}
 	out
@@ -402,6 +428,94 @@ pub(crate) fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 	})
 }
 
+/// [`colour_blocks`] of texels that count by a weight each (above 0): the split and its colours are those with the least weighted squares.
+fn uneven_blocks(blocks: &[(usize, Colours, [f32; 16])]) -> [[u8; 8]; LANES] {
+	// each block's texels in order along its main axis, and over the first of them the sums of the weights and of the weighted colours, about
+	// the weighted mean
+	let mut orders = [[0usize; 16]; LANES];
+	let mut means = [[0f32; LANES]; 3];
+	let mut weights = [[0f32; LANES]; 17];
+	let mut sums = [[[0f32; LANES]; 3]; 17];
+	for (lane, (_, colours, weight)) in blocks.iter().enumerate() {
+		let whole: f32 = weight.iter().sum();
+		let mean: [f32; 3] = std::array::from_fn(|c| colours.iter().zip(weight).map(|(colour, weight)| colour[c] * weight).sum::<f32>() / whole);
+		let about: Colours = colours.map(|colour| std::array::from_fn(|c| colour[c] - mean[c]));
+		// (the axis squares what it is given)
+		let axis = main_axis(&std::array::from_fn(|texel| about[texel].map(|value| value * weight[texel].sqrt())));
+		let along = about.map(|colour| colour[0] * axis[0] + colour[1] * axis[1] + colour[2] * axis[2]);
+		let mut order: [usize; 16] = std::array::from_fn(|texel| texel);
+		order.sort_by(|&a, &b| along[b].total_cmp(&along[a]));
+		for (place, &texel) in order.iter().enumerate() {
+			weights[place + 1][lane] = weights[place][lane] + weight[texel] / whole;
+			for c in 0..3 {
+				sums[place + 1][c][lane] = sums[place][c][lane] + about[texel][c] * (weight[texel] / whole);
+			}
+		}
+		for c in 0..3 {
+			means[c][lane] = mean[c];
+		}
+		orders[lane] = order;
+	}
+	// the codes of a split's two colours in each lane, and what they leave (less what every split leaves)
+	let fit = |split: &Split| -> ([[Lanes; 2]; 3], Lanes) {
+		let [i, j, k] = split.ends;
+		let (mut aa, mut bb, mut ab) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+		let (mut first, mut second) = ([0f32; LANES], [0f32; LANES]);
+		for lane in 0..LANES {
+			let (one, two) = (weights[j][lane] - weights[i][lane], weights[k][lane] - weights[j][lane]);
+			aa[lane] = weights[i][lane] + (4.0 * one + two) * (1.0 / 9.0);
+			bb[lane] = weights[16][lane] - weights[k][lane] + (4.0 * two + one) * (1.0 / 9.0);
+			ab[lane] = (one + two) * (2.0 / 9.0);
+			// (no lane's is 0: every texel counts and the split takes two steps. A lane without a block has 0 / 1.)
+			let det = (aa[lane] * bb[lane] - ab[lane] * ab[lane]).max(1e-9);
+			first[lane] = (bb[lane] + ab[lane]) / det;
+			second[lane] = -(aa[lane] + ab[lane]) / det;
+		}
+		let (mut codes, mut error) = ([[[0f32; LANES]; 2]; 3], [0f32; LANES]);
+		for c in 0..3 {
+			for lane in 0..LANES {
+				let x = (sums[i][c][lane] + sums[j][c][lane] + sums[k][c][lane]) * (1.0 / 3.0);
+				let mean = means[c][lane];
+				let (a, b) = (nearest_code(x * first[lane] + mean, STEPS[c]), nearest_code(x * second[lane] + mean, STEPS[c]));
+				(codes[c][0][lane], codes[c][1][lane]) = (a, b);
+				let (a, b) = (a * (1.0 / STEPS[c]) - mean, b * (1.0 / STEPS[c]) - mean);
+				error[lane] += a * a * aa[lane] + b * b * bb[lane] + 2.0 * (a * b * ab[lane] - x * (a - b));
+			}
+		}
+		(codes, error)
+	};
+	let mut least = [f32::MAX; LANES];
+	let mut best = [0usize; LANES];
+	for (index, split) in splits().iter().enumerate() {
+		let error = fit(split).1;
+		for lane in 0..LANES {
+			if error[lane] < least[lane] {
+				(least[lane], best[lane]) = (error[lane], index);
+			}
+		}
+	}
+	std::array::from_fn(|lane| {
+		if lane >= blocks.len() {
+			return [0; 8];
+		}
+		let split = &splits()[best[lane]];
+		let codes = fit(split).0.map(|ends| ends.map(|code| code[lane] as u32));
+		let mut indices = [0u8; 16];
+		for (place, &texel) in orders[lane].iter().enumerate() {
+			indices[texel] = split.step(place);
+		}
+		pack_colour(codes.map(|code| code[0]), codes.map(|code| code[1]), &indices)
+	})
+}
+
+/// The code of a channel of `steps` steps nearest a value (cut to 0 to 1), without the rounding instruction plain x86-64 lacks: a number under
+/// 2^22 to the nearest whole one.
+#[inline(always)]
+fn nearest_code(value: f32, steps: f32) -> f32 {
+	const WHOLE: f32 = 8_388_608.0;
+	(value.clamp(0.0, 1.0) * steps + WHOLE) - WHOLE
+}
+
 /// The BC1 colour blocks of up to [`LANES`] blocks' green values under an even red (0 or 255) and no blue: [`colour_blocks`] of one
 /// channel in place of three.
 pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
@@ -459,13 +573,10 @@ fn colours_of(split: &Split, sums: &[[Lanes; 3]; 17], means: &[Lanes; 3], c: usi
 #[inline(always)]
 fn ends_of(split: &Split, [i, j, k]: [&Lanes; 3], mean: &Lanes, steps: f32) -> ([Lanes; 2], Lanes) {
 	let (mut first, mut second, mut x) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
-	// (a number under 2^22 to the nearest whole one, without the rounding instruction plain x86-64 lacks)
-	const WHOLE: f32 = 8_388_608.0;
 	for lane in 0..LANES {
 		x[lane] = (i[lane] + j[lane] + k[lane]) * (1.0 / 3.0);
-		let code = |about: f32| ((about + mean[lane]).clamp(0.0, 1.0) * steps + WHOLE) - WHOLE;
-		first[lane] = code(x[lane] * split.first);
-		second[lane] = code(x[lane] * split.second);
+		first[lane] = nearest_code(x[lane] * split.first + mean[lane], steps);
+		second[lane] = nearest_code(x[lane] * split.second + mean[lane], steps);
 	}
 	([first, second], x)
 }
@@ -576,8 +687,9 @@ mod tests {
 	/// A block's two colours are those of the split, of all 969 there are, that leaves the least squares: worked out here the long way,
 	/// with the weights of 0, a third, two thirds and one summed texel by texel.
 	/// Of a client's own blocks with some contrast, read off a slab at a quarter of the map's size, 96 to 100 % have this fit's two colours
-	/// to the code.
-	/// Source: studio-automation sim-84ee404, maps2 of 2026-12-24 18:46 UTC (alp4w)
+	/// to the code. Every other round's texels count unevenly, as an image's do by their alpha: a client's texels of a published image are 1.0
+	/// and 1.3 levels of 255 (64 x 64 and 256 x 256 level) from this fit's by alpha, 2.0 from its even one's and 4.8 and 4.6 from the image's.
+	/// Source: studio-automation sim-84ee404, maps2 of 2026-12-24 18:46 UTC (alp4w, tex4)
 	#[test]
 	fn a_blocks_colours_are_the_best_splits_least_squares() {
 		let mut seed = 1u32;
@@ -585,13 +697,16 @@ mod tests {
 			seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
 			(seed >> 8) as f32 / 16777216.0
 		};
-		for round in 0..60 {
+		for round in 0..120 {
 			let (base, spread): ([f32; 3], [f32; 3]) = (std::array::from_fn(|_| next()), std::array::from_fn(|_| next() * 0.4));
 			let colours: Colours = std::array::from_fn(|_| {
 				let along = next();
 				std::array::from_fn(|c| ((base[c] + spread[c] * along + 0.05 * next()).clamp(0.0, 1.0) * 255.0).round() / 255.0)
 			});
-			let block = colour_blocks(&[(0, colours)])[0];
+			let by_alpha = round % 2 == 1;
+			let counts: [f32; 16] = std::array::from_fn(|_| if by_alpha { ((next() * 255.0).round() + 1.0) / 256.0 } else { 1.0 });
+			let whole = counts.iter().sum::<f32>();
+			let block = if by_alpha { uneven_blocks(&[(0, colours, counts)])[0] } else { colour_blocks(&[(0, colours)])[0] };
 			// what the block draws, and its squares
 			let decoded = |block: [u8; 8]| -> [[f64; 3]; 16] {
 				let ends = [[block[0], block[1]], [block[2], block[3]]].map(|end| u16::from_le_bytes(end) as u32).map(|code| [(code >> 11) as f64 / 31.0, (code >> 5 & 63) as f64 / 63.0, (code & 31) as f64 / 31.0]);
@@ -601,9 +716,9 @@ mod tests {
 					std::array::from_fn(|c| ends[0][c] * (1.0 - second) + ends[1][c] * second)
 				})
 			};
-			let squares = |drawn: &[[f64; 3]; 16]| -> f64 { drawn.iter().zip(&colours).map(|(drawn, colour)| (0..3).map(|c| (drawn[c] - colour[c] as f64).powi(2)).sum::<f64>()).sum() };
-			let mean: [f32; 3] = std::array::from_fn(|c| colours.iter().map(|colour| colour[c]).sum::<f32>() / 16.0);
-			let axis = main_axis(&colours.map(|colour| std::array::from_fn(|c| colour[c] - mean[c])));
+			let squares = |drawn: &[[f64; 3]; 16]| -> f64 { (0..16).map(|t| (counts[t] / whole * 16.0) as f64 * (0..3).map(|c| (drawn[t][c] - colours[t][c] as f64).powi(2)).sum::<f64>()).sum() };
+			let mean: [f32; 3] = std::array::from_fn(|c| (0..16).map(|t| counts[t] * colours[t][c]).sum::<f32>() / whole);
+			let axis = main_axis(&std::array::from_fn(|t| std::array::from_fn(|c| (colours[t][c] - mean[c]) * counts[t].sqrt())));
 			let along = |texel: usize| (0..3).map(|c| (colours[texel][c] - mean[c]) * axis[c]).sum::<f32>();
 			let mut order: Vec<usize> = (0..16).collect();
 			order.sort_by(|&a, &b| along(b).total_cmp(&along(a)));
@@ -615,7 +730,7 @@ mod tests {
 						for (place, &texel) in order.iter().enumerate() {
 							share[texel] = [1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0][[i, j, k].iter().filter(|&&end| place >= end).count()];
 						}
-						let sum = |of: &dyn Fn(usize) -> f64| (0..16).map(of).sum::<f64>();
+						let sum = |of: &dyn Fn(usize) -> f64| (0..16).map(|t| of(t) * counts[t] as f64).sum::<f64>();
 						let (aa, bb, ab) = (sum(&|t| share[t] * share[t]), sum(&|t| (1.0 - share[t]).powi(2)), sum(&|t| share[t] * (1.0 - share[t])));
 						let det = aa * bb - ab * ab;
 						if det < 1e-6 {
@@ -660,7 +775,21 @@ mod tests {
 		assert_eq!(chain(&pattern(12, 6), 12, true, true).format, PixelFormat::Rgba8);
 	}
 
-	/// How long a 1024 x 1024 map takes, beside the 1-3-3-1 levels in BC7 that materials had before (for a person: `--ignored --nocapture`).
+	/// A block of one alpha has a material map's colours, whatever that alpha is, and a clear texel's own colour (red among a ramp of greys)
+	/// doesn't move its block's two.
+	#[test]
+	fn an_images_blocks_count_a_texel_by_its_alpha() {
+		let mut rgba = pattern(64, 64);
+		rgba.chunks_exact_mut(4).enumerate().for_each(|(at, texel)| texel[3] = (at % 64 / 4 * 17) as u8);
+		assert_eq!(encode_image_level(&rgba, 64, 64), encode_level(&rgba, 64, 64));
+		let ramp = |clear: [u8; 3]| -> Vec<u8> { (0..16u8).flat_map(|at| if at == 5 { [clear[0], clear[1], clear[2], 0] } else { [at * 17, at * 17, at * 17, 255] }).collect() };
+		let [red, grey] = [[255, 0, 0], [85, 85, 85]].map(|clear| encode_image_level(&ramp(clear), 4, 4));
+		assert_eq!(red[8..12], grey[8..12]);
+		assert_ne!(encode_level(&ramp([255, 0, 0]), 4, 4)[8..12], grey[8..12]);
+	}
+
+	/// How long a 1024 x 1024 map takes, and the same one as an image, whose texels count by their alpha, beside the 1-3-3-1 levels in BC7 that
+	/// materials had before (for a person: `--ignored --nocapture`).
 	#[test]
 	#[ignore = "a timing"]
 	fn a_maps_time() {
@@ -669,11 +798,16 @@ mod tests {
 			let start = std::time::Instant::now();
 			let image = chain(&rgba, 1024, true, true);
 			let packed = start.elapsed();
-			let start = std::time::Instant::now();
-			let mut before = crate::ChainEncoder::new(1024, 1024, crate::MipFilter::Triangle, crate::MipSpace::Linear, PixelFormat::Bc7, true).unwrap();
-			rgba.chunks_exact(1024 * 4).for_each(|row| before.push(row));
-			let before = before.finish(true);
-			println!("{packed:?} for {} levels, {:?} for {} in BC7", image.levels.len(), start.elapsed(), before.levels.len());
+			let streamed = |filter, space, format| {
+				let start = std::time::Instant::now();
+				let mut chain = crate::ChainEncoder::new(1024, 1024, filter, space, format, true).unwrap();
+				rgba.chunks_exact(1024 * 4).for_each(|row| chain.push(row));
+				assert_eq!(chain.finish(true).levels.len(), image.levels.len());
+				start.elapsed()
+			};
+			let as_image = streamed(crate::MipFilter::Box, crate::MipSpace::Stored, PixelFormat::Bc3);
+			let before = streamed(crate::MipFilter::Triangle, crate::MipSpace::Linear, PixelFormat::Bc7);
+			println!("{packed:?} for {} levels, {as_image:?} as an image, {before:?} in BC7", image.levels.len());
 		}
 	}
 }

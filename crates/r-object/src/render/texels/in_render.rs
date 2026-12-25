@@ -115,7 +115,7 @@ impl super::super::Renderer {
 	}
 
 	/// How an upload drawn as `usage` (its colour by `colour`'s chain) takes its levels, block-compressed
-	/// where the device takes it: colour by `colour` (a material's as BC1, BC3 with alpha), a normal map's renormalised normals as BC5 (a material's as BC3), a single-channel map's
+	/// where the device takes it: colour by `colour` (a material's and an image's as BC1, BC3 with alpha), a normal map's renormalised normals as BC5 (a material's as BC3), a single-channel map's
 	/// box as BC4, data
 	/// a box, RGBA8. A `raw` upload (a Pixelated map, [`raw_key`]) is never block-compressed.
 	#[doc(hidden)]
@@ -128,7 +128,7 @@ impl super::super::Renderer {
 				Colour::ImageFile => Plan::Client,
 				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
 				Colour::Material => Plan::Material(bc),
-				Colour::Image => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc7)),
+				Colour::Image => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc3)),
 			},
 			TextureUse::Normal => Plan::Normal(compressed(if colour == Colour::Material { PixelFormat::Bc3 } else { PixelFormat::Bc5 })),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),

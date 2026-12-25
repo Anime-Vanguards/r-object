@@ -82,7 +82,7 @@ fn least_squares(values: &[u8; 16], indices: &[u8; 16]) -> Option<[u8; 2]> {
 /// The alpha half of a BC3 block of 16 values: its ends a 34th of their span within the least and the most, then the least squares ends
 /// of the steps taken, again and again while that leaves less. After `QuickCompress::compressDXT5A` of the NVIDIA Texture Tools
 /// (castano/nvidia-texture-tools at aeddd65f81d3, MIT: THIRD_PARTY_NOTICES.md).
-fn least_error_block(values: &[u8; 16]) -> [u8; 8] {
+pub(crate) fn least_error_block(values: &[u8; 16]) -> [u8; 8] {
 	let (low, high) = values.iter().fold((u8::MAX, u8::MIN), |(low, high), &value| (low.min(value), high.max(value)));
 	let within = (high - low) / 34;
 	let mut ends = [high - within, low + within];

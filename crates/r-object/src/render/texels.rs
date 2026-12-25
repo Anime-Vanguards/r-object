@@ -476,7 +476,7 @@ pub enum Colour {
 	/// kept as an image's
 	Material,
 	/// A Texture's and a mesh's own downloaded image, and a Decal's by analogy ([`image_key`]): a box on the stored values, as an image
-	/// file's, packed as an asset's
+	/// file's, packed as a client packs it (`r_object_image::encode_bc3`): BC3, BC1 where it is opaque
 	Image,
 }
 

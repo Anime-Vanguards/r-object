@@ -57,7 +57,7 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
   2010-2022 NVIDIA Corporation, under the MIT license above. The encoder itself is the installed
   driver's; none of it is distributed with r-object.
 
-- `crates/r-object-image/src/relief.rs`: the alpha half of a normal map's blocks (`least_error_block`,
+- `crates/r-object-image/src/relief.rs`: the alpha half of a normal map's and an image's blocks (`least_error_block`,
   `least_squares`) follows `QuickCompressDXT.cpp` of the
   [NVIDIA Texture Tools](https://github.com/castano/nvidia-texture-tools) at aeddd65f81d3, Copyright (c)
   2009-2011 Ignacio Castano, Copyright (c) 2007-2009 NVIDIA Corporation, under the MIT license above.
