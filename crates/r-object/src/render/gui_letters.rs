@@ -628,7 +628,7 @@ impl Text {
 					let paint = (color(&text["stroke"]["color"]).unwrap_or([0; 3]), byte(opacity(&text["stroke"]) * opacity(text)));
 					copies.iter_mut().zip([[-1, -1], [1, -1], [-1, 1], [1, 1]]).for_each(|(out, off)| place(out, 0.0, "", paint, off));
 				}
-				place(&mut letters, 0.0, "", paint(run));
+				place(&mut letters, 0.0, "", paint(run), [0, 0]);
 			}
 			for segment in line["runs"].as_array().into_iter().flatten() {
 				let (number_of, left, right) = (segment[0].as_u64()? as usize, number(&segment[1]), number(&segment[2]));
