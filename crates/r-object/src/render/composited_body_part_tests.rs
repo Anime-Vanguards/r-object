@@ -349,6 +349,30 @@
 		}
 	}
 
+	/// A Ball in a Humanoid's model is stretched over its whole Size, any other is round and as wide as its smallest side; a Cylinder is
+	/// round in both (studio-automation avprobe3: at Size (1.8, 1.2, 0.7) 1.8 by 1.2 studs in a rig, 0.7 by 0.7 loose or in a plain Model).
+	#[test]
+	fn a_characters_ball_fills_its_size() {
+		let (_state, renderer) = offline_renderer("character-ball");
+		let mut scene = classic_head(None, Vec3::ONE, None);
+		let part = Arc::make_mut(&mut scene.parts[0]);
+		part.size = Vec3::new(1.8, 1.2, 0.7);
+		let mut drawn = |geometry: Geometry, in_character: bool| {
+			(part.geometry, part.in_character) = (geometry, in_character);
+			let (mesh, local, _) = renderer.part_mesh(part).unwrap();
+			local.matrix3 * glam::Vec3A::from(mesh.bounds.1 - mesh.bounds.0)
+		};
+		for (geometry, in_character, extent) in [
+			(Geometry::Ball, true, glam::Vec3A::new(1.8, 1.2, 0.7)),
+			(Geometry::Ball, false, glam::Vec3A::splat(0.7)),
+			(Geometry::Cylinder, true, glam::Vec3A::new(1.8, 0.7, 0.7)),
+			(Geometry::Cylinder, false, glam::Vec3A::new(1.8, 0.7, 0.7)),
+		] {
+			let got = drawn(geometry.clone(), in_character);
+			assert!((got - extent).abs().max_element() < 0.01, "{geometry:?}, in a character {in_character}: {got}, not {extent}");
+		}
+	}
+
 	/// Which body parts count as composited: an R6 limb, an R15 MeshPart, a head wearing a mesh; not an R15 rig's Part
 	/// limb, a plain block head, nor a part outside a rig.
 	#[test]

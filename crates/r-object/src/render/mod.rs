@@ -4920,7 +4920,8 @@ impl Renderer {
 				along[axis] = offset;
 				(gpu_mesh, Affine3A::from_translation(along) * Affine3A::from_scale(drawn), false)
 			}
-			Geometry::Ball => (primitive(Primitive::Sphere), Affine3A::from_scale(Vec3::splat(size.min_element())), false),
+			// (a character's Ball fills its whole Size, an ellipsoid; any other is round, as wide as its smallest side)
+			Geometry::Ball => (primitive(Primitive::Sphere), Affine3A::from_scale(if part.in_character { size } else { Vec3::splat(size.min_element()) }), false),
 			Geometry::Cylinder => {
 				let diameter = size.y.min(size.z);
 				(primitive(Primitive::Cylinder), Affine3A::from_scale(Vec3::new(size.x, diameter, diameter)), false)
