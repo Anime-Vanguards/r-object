@@ -144,6 +144,23 @@ fn fog_end_is_held_to_100000() {
 	assert_eq!(level(1.0e8, Vec3::ZERO), 0.0, "a black fog leaves black");
 }
 
+/// Past FogEnd a surface shows FogColor alone: white fog is half of what a client's scene target holds in √light, 511.5 of its 1,023
+/// steps ([`SCENE_STEP`]), and FogColor counts as the scene gives it, not in whole 255ths. Read off the client's own pixels, with no
+/// picture and no tone curve of r-object's: a client adds a known noise of 0 to 1 step at each pixel (mesh.wgsl `grain`) and cuts to
+/// whole steps, so the share of the noise's range in which a flat surface shows the lower of its two levels is how far what it holds
+/// lies under the next step. On the board's explosions/fog-age-9 (FogEnd 20, 1,000 to 2,900 pixels of floor clear of the smoke on
+/// either side, two takes) FogColor 0.5 holds 255.75 steps in red and green and 0.55 holds 281.29 in blue, to 0.003. The noise adds
+/// nothing of its own: 114 gray tiles under a flat Ambient (view grid-ev0, three takes) hold 517.30 steps · gray / 255 less 0.03.
+#[test]
+fn white_fog_is_half_of_what_the_scene_target_holds() {
+	let steps = |light: Vec3| light.x.sqrt() / SCENE_STEP;
+	assert!((steps(fog_light(Vec3::ONE)) - 511.5).abs() < 0.05, "white fog holds {} steps", steps(fog_light(Vec3::ONE)));
+	for (color, held) in [(0.5, 255.75), (0.55, 281.29)] {
+		let drawn = steps(fog_light(Vec3::splat(color)));
+		assert!((drawn - held).abs() < 0.06, "FogColor {color} holds {drawn} steps, the client's {held}");
+	}
+}
+
 /// The built-in bloom has no knee: in the client the fixture's 3-stud squares of grays 228 to 252 under an Ambient of 1 at
 /// EV +1 (x up to 3.906) leave no halo 7 px out, and grays 253, 254 and 255 (x 3.938, 3.969, 4.0) glow there: 2.9, 7.3 and
 /// 12.0 of 255 (view threshold-ev1: the mean of 5 x 5 pixels 7 px past each edge's middle, 25.5 px a stud).

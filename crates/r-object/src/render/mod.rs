@@ -2050,6 +2050,13 @@ pub fn release_part_keys() -> u64 {
 	prepared::release_part_keys()
 }
 
+/// What a surface past FogEnd shows, the light of Lighting.FogColor alone: a skybox texel's, SKY_RADIANCE · c², with c as the scene
+/// gives it, not rounded to 255ths as a part's Color is (tone_tests `white_fog_is_half_of_what_the_scene_target_holds`)
+#[doc(hidden)]
+pub fn fog_light(color: Vec3) -> Vec3 {
+	linear(color) * SKY_RADIANCE
+}
+
 /// Studio's ambient occlusion (render::ao); `R_OBJECT_NO_AO` turns it off (decomposing renders).
 fn ambient_occlusion_enabled() -> bool {
 	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -8205,9 +8212,9 @@ impl Renderer {
 		// (mesh.wgsl sun_shade; both 0 at a level without the maps: the voxels everywhere)
 		frame.shadow = [reach.full, SUN_WARP, reach.gone, tuned_sun_shadows().1];
 		// Lighting's fog, also at the default FogEnd of 100000 (atmosphere-explore: black tiles 1024-4096
-		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel,
-		// 1.935 · FogColor² (fog). The sky is not fogged.
-		let fog = linear(environment.fog_color) * SKY_RADIANCE;
+		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel
+		// (fog_light). The sky is not fogged.
+		let fog = fog_light(environment.fog_color);
 		// (r-object's scene target holds √light before the exposure. No client draws a transparent background or a supersampled picture, a
 		// ViewportFrame's world is not measured, and linear_scale asks for the light itself: all without)
 		let steps = self.scene_steps && matches!(request.background, Background::Sky | Background::Color(_) | Background::Light(_)) && environment.viewport.is_none() && supersample == 1 && request.linear_scale.is_none();

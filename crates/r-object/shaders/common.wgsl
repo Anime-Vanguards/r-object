@@ -563,7 +563,7 @@ fn camera_distance(frame: Frame, position: vec3<f32>) -> f32 {
 // Lighting's fog (FogStart, FogEnd, FogColor), unless an Atmosphere with Density replaces it: with u
 // the distance's share of the way from FogStart to FogEnd, the fog takes u (1 + 0.325 (1 - u)) of
 // the colour (fog: tile rows at 5-150 studs, rms 0.006; linear in u misses by 0.06), its colour the
-// radiance 1.935 · FogColor² (the sky's scale; frame.fog_color). Additive light fades.
+// light of a skybox texel (render::fog_light; frame.fog_color). Additive light fades.
 fn linear_fog_share(frame: Frame, distance: f32) -> f32 {
 	let u = saturate((distance - frame.fog.x) / max(frame.fog.y - frame.fog.x, 1e-3));
 	return u * (1.0 + 0.325 * (1.0 - u));
