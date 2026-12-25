@@ -271,20 +271,27 @@ fn linear() -> &'static [f32; 256] {
 const LANES: usize = 8;
 type Lanes = [f32; LANES];
 
-/// The BC3 blocks of a level of RGBA8 texels: blocks past an edge repeat its last texels.
+/// The BC3 blocks of a level of RGBA8 texels.
 fn encode_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+	blocks(rgba, width, height, |texel| texel, bc4_block)
+}
+
+/// The BC3 blocks of a level of RGBA8 texels, each taken as `texel` makes it, its alpha packed by `alpha`: blocks past an edge repeat its
+/// last texels.
+pub(crate) fn blocks(rgba: &[u8], width: u32, height: u32, texel: fn([u8; 4]) -> [u8; 4], alpha: fn(&[u8; 16]) -> [u8; 8]) -> Vec<u8> {
 	let (width, height) = (width as usize, height as usize);
 	let across = width.div_ceil(4);
 	let count = across * height.div_ceil(4);
 	let mut out = vec![0; count * 16];
 	let mut waiting: Vec<(usize, Colours)> = Vec::with_capacity(LANES);
 	for index in 0..count {
-		let block: [&[u8]; 16] = std::array::from_fn(|texel| {
-			let (x, y) = ((index % across * 4 + texel % 4).min(width - 1), (index / across * 4 + texel / 4).min(height - 1));
-			&rgba[(y * width + x) * 4..][..4]
+		let block: [[u8; 4]; 16] = std::array::from_fn(|place| {
+			let (x, y) = ((index % across * 4 + place % 4).min(width - 1), (index / across * 4 + place / 4).min(height - 1));
+			let at = (y * width + x) * 4;
+			texel([rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]])
 		});
 		let at = index * 16;
-		out[at..at + 8].copy_from_slice(&bc4_block(&block.map(|texel| texel[3])));
+		out[at..at + 8].copy_from_slice(&alpha(&block.map(|texel| texel[3])));
 		if block.iter().all(|texel| texel[..3] == block[0][..3]) {
 			out[at + 8..at + 16].copy_from_slice(&flat_block([block[0][0], block[0][1], block[0][2]]));
 		} else {

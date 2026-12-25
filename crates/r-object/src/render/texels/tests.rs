@@ -60,6 +60,32 @@
 		drop(renderer);
 	}
 
+	/// A material's normal map goes up in the blocks a client keeps it in, x in their alpha and y in their green, and the same image on a
+	/// SurfaceAppearance or a Decal as BC5: the sunlit relief of six built-in materials and the shine of a MaterialVariant with a published
+	/// normal map follow a client's blocks (`r_object_image::normal_level`).
+	/// Source: studio-automation sim-84ee404, mat-sun-s0, mat-amb-s0, mat-black and mat-levels-b of 2026-12-24
+	#[test]
+	fn a_materials_normal_map_keeps_x_in_alpha() {
+		let uri = "rbxassetid://7474747";
+		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| [100 + (index % 16 * 3) as u8, 180 - (index / 16 * 4) as u8, 240, 255]).collect();
+		let (_state, renderer) = seeded("normal-blocks", uri, &rgba);
+		let read = |key: &str| renderer.texture_image(key, TextureUse::Normal).expect("the upload").into_image();
+		let (material, plain) = (read(&material_key(uri)), read(&raw_key(uri)));
+		assert_eq!((plain.format, plain.dxt5nm), (r_object_image::PixelFormat::Rgba8, false));
+		if renderer.gpu.supports_bc() {
+			assert_eq!((material.format, material.dxt5nm), (r_object_image::PixelFormat::Bc3, true));
+			assert_eq!(read(uri).format, r_object_image::PixelFormat::Bc5);
+			let drawn = r_object_image::to_rgba8(&material);
+			for level in 0..2 {
+				for (texel, (drawn, plain)) in drawn.levels[level].chunks_exact(4).zip(plain.levels[level].chunks_exact(4)).enumerate() {
+					assert!(drawn[3].abs_diff(plain[0]) <= 3, "level {level}, texel {texel}: x {} for {}", drawn[3], plain[0]);
+					assert!(drawn[1].abs_diff(plain[1]) <= 6, "level {level}, texel {texel}: y {} for {}", drawn[1], plain[1]);
+				}
+			}
+		}
+		drop(renderer);
+	}
+
 	/// Each smaller level of a material's downloaded colour map takes eight texels of the one before each way, under a Mitchell filter, in
 	/// linear light: one white texel on black shows in four texels of the next level, 9.2, 3.3, 3.3 and 1.2 parts of 64 (a 2 x 2 average gives
 	/// one texel its 16). A client's levels of a published map come out of the map so (`r_object_image::MaterialChain`). They hold the
@@ -112,8 +138,8 @@
 			let image = renderer.texture_image(&key, usage).expect("the upload").into_image();
 			assert!(!image.format.is_block_compressed(), "{usage:?}: {:?}", image.format);
 			match renderer.plan(usage, Colour::Asset, true) {
-				Plan::Chain(_, _, format) => assert!(!format.is_block_compressed(), "{usage:?}: {format:?}"),
-				Plan::Normal(bc) | Plan::Material(bc) => assert!(!bc, "{usage:?}"),
+				Plan::Chain(_, _, format) | Plan::Normal(format) => assert!(!format.is_block_compressed(), "{usage:?}: {format:?}"),
+				Plan::Material(bc) => assert!(!bc, "{usage:?}"),
 				Plan::Client => {}
 			}
 		}
@@ -274,11 +300,12 @@
 				let mut expected = r_object_image::Image::from_rgba8(width, height, pixels.clone());
 				normal_mips(&mut expected);
 				let expected = r_object_image::encode_bc5(&expected).filter(|_| bc).unwrap_or(expected);
-				let got = normal_chain(r_object_image::Image::from_rgba8(width, height, pixels.clone()), bc);
+				let format = if bc { r_object_image::PixelFormat::Bc5 } else { r_object_image::PixelFormat::Rgba8 };
+				let got = normal_chain(r_object_image::Image::from_rgba8(width, height, pixels.clone()), format);
 				assert_eq!((got.format, got.has_alpha, got.srgb, got.dxt5nm), (expected.format, expected.has_alpha, expected.srgb, expected.dxt5nm), "{width} x {height} bc {bc}");
 				assert!(got.levels == expected.levels, "{width} x {height} bc {bc}");
 				// fed a decoded PNG's rows
-				if let Some(mut chain) = NormalChain::new(width, height, bc, true) {
+				if let Some(mut chain) = NormalChain::new(width, height, format, true) {
 					for row in pixels.chunks_exact(width as usize * 4) {
 						chain.push(row);
 					}

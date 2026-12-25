@@ -10348,12 +10348,12 @@ impl Renderer {
 	/// its whole colour until it has the answer. Its maps load through the texture cache the part's material binds them
 	/// from, once.
 	fn variant_refused(&self, variant: &crate::scene::MaterialVariant, stand_ins: Option<&ClipStandIns>) -> Option<String> {
-		// (the colour and the roughness map by the keys the part's material binds them by)
-		let color = variant.color_map.as_deref().map(texels::material_key);
+		// (the colour, normal and roughness maps by the keys the part's material binds them by)
+		let [color, normal] = [&variant.color_map, &variant.normal_map].map(|map| map.as_deref().map(texels::material_key));
 		let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
 		let maps = [
 			(&variant.color_map, color, TextureUse::Color),
-			(&variant.normal_map, None, TextureUse::Normal),
+			(&variant.normal_map, normal, TextureUse::Normal),
 			(&variant.metalness_map, None, TextureUse::Scalar),
 			(&variant.roughness_map, roughness, TextureUse::Scalar),
 			(&variant.emissive_mask, None, TextureUse::Color),
@@ -10580,7 +10580,8 @@ impl Renderer {
 				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
 				// variant's mask)
 				let roughness = variant.roughness_map.as_deref().map(|map| texels::rough_key(variant.normal_map.as_deref(), map));
-				[variant.color_map.as_deref().map(texels::material_key), variant.normal_map.clone(), variant.metalness_map.clone(), roughness, variant.emissive_mask.clone()]
+				let [color, normal] = [&variant.color_map, &variant.normal_map].map(|map| map.as_deref().map(texels::material_key));
+				[color, normal, variant.metalness_map.clone(), roughness, variant.emissive_mask.clone()]
 			} else if part.material == 256 && drawn_composited(part) {
 				// a Humanoid's composited Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
@@ -10618,7 +10619,8 @@ impl Renderer {
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
-				let mut maps = [color.as_deref().map(texels::material_key), normal, metalness, roughness, None];
+				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
+				let mut maps = [color, normal, metalness, roughness, None];
 				if textures.skip_color {
 					maps[0] = None;
 				}

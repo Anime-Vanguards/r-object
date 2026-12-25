@@ -328,17 +328,18 @@ pub fn normal_mips(image: &mut r_object_image::Image) {
 	}
 }
 
-/// [`normal_mips`] of `image`'s first level, then BC5 of it (`bc`, a size of whole blocks, not DXT5nm)
+/// [`normal_mips`] of `image`'s first level, then `format` of it (BC5 or a material's BC3; a size of whole blocks, not DXT5nm)
 /// as [`r_object_image::encode_bc5`] makes it, bit for bit, made a row at a time ([`NormalChain`]): neither
 /// the levels nor the unit normals of the first one (a 4096² map's 256 MB of floats) are held whole.
 /// Chains normal_mips makes otherwise (sides that do not halve evenly, not one RGBA8 level) are made
 /// whole as before.
-pub fn normal_chain(mut image: r_object_image::Image, bc: bool) -> r_object_image::Image {
+pub fn normal_chain(mut image: r_object_image::Image, format: r_object_image::PixelFormat) -> r_object_image::Image {
 	use r_object_image::PixelFormat;
 	let single = image.format == PixelFormat::Rgba8 && image.levels.len() == 1 && image.depth <= 1 && image.layers <= 1 && image.levels[0].len() == image.width as usize * image.height as usize * 4;
-	let Some(mut chain) = single.then(|| NormalChain::new(image.width, image.height, bc && !image.dxt5nm, false)).flatten() else {
+	let format = if image.dxt5nm { PixelFormat::Rgba8 } else { format };
+	let Some(mut chain) = single.then(|| NormalChain::new(image.width, image.height, format, false)).flatten() else {
 		normal_mips(&mut image);
-		return r_object_image::encode_bc5(&image).filter(|_| bc && !image.dxt5nm).unwrap_or(image);
+		return r_object_image::encode_bc5(&image).filter(|_| format != PixelFormat::Rgba8).unwrap_or(image);
 	};
 	let base = std::mem::take(&mut image.levels[0]);
 	for row in base.chunks_exact(image.width as usize * 4) {
@@ -361,10 +362,11 @@ pub struct NormalChain {
 }
 
 impl NormalChain {
-	/// The chain of a `width` x `height` normal map, BC5 where `compress` and the size is whole blocks;
-	/// `None` where normal_mips makes it otherwise (a side that does not halve evenly at some level).
+	/// The chain of a `width` x `height` normal map in `format`: RGBA8, or where the size is whole blocks BC5, or BC3 as a client keeps a
+	/// material's ([`r_object_image::normal_level`]); `None` where normal_mips makes it otherwise (a side that does not halve evenly at
+	/// some level).
 	/// `keep_first`: the first level's rows are kept too (else the caller has them).
-	pub fn new(width: u32, height: u32, compress: bool, keep_first: bool) -> Option<NormalChain> {
+	pub fn new(width: u32, height: u32, format: r_object_image::PixelFormat, keep_first: bool) -> Option<NormalChain> {
 		use r_object_image::PixelFormat;
 		let count = u32::BITS - width.max(height).max(1).leading_zeros();
 		let dims = |level: u32| ((width >> level).max(1), (height >> level).max(1));
@@ -375,8 +377,12 @@ impl NormalChain {
 		if !halves {
 			return None;
 		}
-		let format = if compress && width.is_multiple_of(4) && height.is_multiple_of(4) { PixelFormat::Bc5 } else { PixelFormat::Rgba8 };
-		let levels = (0..count).map(|level| r_object_image::LevelEncoder::new(format, dims(level).0, dims(level).1)).collect();
+		let format = if width.is_multiple_of(4) && height.is_multiple_of(4) { format } else { PixelFormat::Rgba8 };
+		let encoder = |(width, height)| match format {
+			PixelFormat::Bc3 => r_object_image::normal_level(width, height),
+			_ => r_object_image::LevelEncoder::new(format, width, height),
+		};
+		let levels = (0..count).map(|level| encoder(dims(level))).collect();
 		Some(NormalChain { levels, pending: vec![None; count as usize], format, keep_first: keep_first || format != PixelFormat::Rgba8, width, height })
 	}
 
@@ -451,8 +457,8 @@ impl NormalChain {
 		if format == r_object_image::PixelFormat::Rgba8 {
 			return like;
 		}
-		// as encode_bc5 marks a normal map's blocks
-		r_object_image::Image { format, has_alpha: false, srgb: Some(false), dxt5nm: false, ..like }
+		// as encode_bc5 marks a normal map's blocks; a material's hold x in their alpha
+		r_object_image::Image { format, has_alpha: false, srgb: Some(false), dxt5nm: format == r_object_image::PixelFormat::Bc3, ..like }
 	}
 }
 
@@ -478,12 +484,13 @@ pub enum Colour {
 #[doc(hidden)]
 pub const MASK_PREFIX: &str = "r-object-mask:";
 
-/// What [`material_key`] puts before a material's colour map's URI.
+/// What [`material_key`] puts before the URI of a material's colour or normal map.
 #[doc(hidden)]
 pub const MATERIAL_PREFIX: &str = "r-object-material:";
 
-/// The texture key of a material's colour map (an asset; other content by its own URI): the image packed as a material's
-/// ([`Colour::Material`]), apart from the same image on a Decal or a mesh. The shader squares its texels ([`keeps_root_light`]).
+/// The texture key of a material's colour or normal map (an asset; other content by its own URI): the image packed as a material's
+/// ([`Colour::Material`], [`r_object_image::normal_level`]), apart from the same image on a Decal or a mesh. The shader squares a colour
+/// map's texels ([`keeps_root_light`]).
 #[doc(hidden)]
 pub fn material_key(uri: &str) -> String {
 	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
@@ -736,8 +743,8 @@ pub enum Plan {
 	Chain(r_object_image::MipFilter, r_object_image::MipSpace, r_object_image::PixelFormat),
 	/// A material's colour map as a client keeps it (`r_object_image::MaterialChain`), in blocks where the device takes them
 	Material(bool),
-	/// [`normal_chain`], BC5 where the device takes it
-	Normal(bool),
+	/// [`normal_chain`] in this format
+	Normal(r_object_image::PixelFormat),
 }
 
 /// A chain made from its first level's rows as they are decoded.
@@ -756,7 +763,7 @@ impl Plan {
 			Plan::Client => None,
 			Plan::Chain(filter, space, format) => r_object_image::ChainEncoder::new(width, height, filter, space, format, true).map(Rows::Chain),
 			Plan::Material(bc) => Some(Rows::Material(r_object_image::MaterialChain::new(width, height, bc))),
-			Plan::Normal(bc) => NormalChain::new(width, height, bc, true).map(Rows::Normal),
+			Plan::Normal(format) => NormalChain::new(width, height, format, true).map(Rows::Normal),
 		}
 	}
 }
