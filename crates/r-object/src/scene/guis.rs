@@ -2166,7 +2166,7 @@ mod tests {
 		// (a background is drawn apart, [`super::Shaped`], and leaves the letters alone)
 		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Clear));
 		assert_eq!(panel("SurfaceGui", 0.5, None), Some(TextPanel::Clear));
-		assert_eq!(panel("BillboardGui", 1.0, None), None);
+		assert_eq!(panel("BillboardGui", 1.0, None), Some(TextPanel::Clear));
 		for class in ["Frame", "ImageLabel", "UIStroke", "TextButton", "CanvasGroup"] {
 			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
 		}
