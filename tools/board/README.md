@@ -324,7 +324,7 @@ out of the rankings: their pixels cannot be closed one by one.
 
 ```
 python tools/board/loop.py prepare --r-object <r-object.exe of main> --commit <sha>             # once per main build: minutes
-python tools/board/loop.py check --small --class AO --shaders crates/r-object/shaders            # a first answer in 20 seconds
+python tools/board/loop.py check --small --class AO --shaders crates/r-object/shaders            # a first answer, to choose between tries
 python tools/board/loop.py check --class AO --shaders crates/r-object/shaders                    # edited shaders, no build
 python tools/board/loop.py check --class AO --set R_OBJECT_TUNE_AO=strength=2.0                  # a constant set at run time
 python tools/board/loop.py check --class AO --r-object target/release/r-object.exe --all         # a build, every scored scene
@@ -338,15 +338,33 @@ scene what the rule needs that is not r-object's: the takes, the floor, every ti
 of a kind, and every scene that matches on main as a guard; the matching scenes whose textures the client places anew and the
 scenes with GUI are only in `--all`, which draws every scored scene but those judged by figures ("Textures that move").
 
-`check --small` gives a first answer in about 20 seconds, from some 250 scenes: 100 spread evenly over the whole board, half of
+`check --small` is for choosing between tries. It never replaces the whole board before a landing. It gives a first answer in 20 to 40
+seconds, from some 250 scenes: 100 spread evenly over the whole board, half of
 them of each half and the same for every change; the 100 matching scenes whose fullest tile is nearest its limit, which a change would
 lose first; and up to 60 that set what the changed code names, with 30 more of the matching ones that do. For those it reads the source around a `--set` constant, or the edited
 shader functions with their comments, and takes the scenes that set a property, class or material named there, if at most 15% of the
 scenes set it. `--with ShadowSoftness` names them by hand. Its last lines say of each class "better", "worse", "nothing moved", or
 "can't tell" when the scenes' steps come to less than 0.1% or less than their own standard error; the even sample goes first, the named
 scenes speak where it has nothing to say. The even sample can't tell either of a class that it hardly holds: less than a tenth of the pixels
-that so many scenes of the board hold of it (`THIN`). On main 1d5ed31cb that is the sky. They also say in how many scenes the change shows. When that is fewer
+that so many scenes of the board hold of it (`THIN`). On main 1d5ed31cb that is the sky: what a change does to
+the sky needs `--all`. They also say in how many scenes the change shows. When that is fewer
 than ten they warn, and say "can't tell" where they would say "nothing moved": a change to a few scenes can miss them all. The scenes of `WHOLE` are left out.
+
+**"Can't tell" means: run the whole board. It never means "no change".** How often its answer was the whole board's (2026-12-25, main
+1d5ed31cb, 3,314 scenes; seven answers a change: six classes and all of them together):
+
+- **One real edit, `R_OBJECT_TUNE_AO=tail=0.5`, missed the condition that was fixed before it was drawn**: at most a fifth "can't tell", and it
+  said so of 3 of 7. The edit moved the board by about 0.3%. AO (-0.29%) and all classes (-0.35%) got better there and it couldn't tell, nor of
+  the sky, which stayed the same. Sun shadow, open floor and part edges it called better, as the whole board did; also part faces, which moved
+  by 0.01%. So changes of around 0.3% often can't be judged. For AO more scenes don't help: of random samples of 800 a third still can't tell,
+  because a few scenes carry most of the change.
+- **Changes of 0.4% to 38%**, the steps between three joined entries (b19604242, 0751b6656, c9e58f8da), compared after that miss: 18
+  of 21 answers agree, 3 can't tell (all of the sky), none is wrong. The three steps overlap (one is the sum of the other two), so these are
+  not 21 independent answers.
+- **The test that decided the landing**: an entry (10812e84c) whose rows on this board had not been read when sample, threshold and stop rule
+  were fixed. 6 of 7 agree, 1 can't tell (the sky), none is wrong, and the same on the check half alone. It moved the classes by 18% to 61%, so it
+  shows that large changes are seen, not small ones. Of the 32 matching scenes that this and the three other entries lost, the small check saw
+  25; the full check names the rest.
 
 A small check is written down (`small.jsonl` in `BOARD_LOOP`), and `check --all` of the same change holds it to the whole board. An answer that
 was wrong (the other direction, or "nothing moved" for a class that moved by 0.1% or more) goes into `small-wrong.jsonl` beside it. After two
