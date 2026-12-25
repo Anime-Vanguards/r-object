@@ -2212,11 +2212,15 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	}
 	// a window's file, wanted while the download ahead is under way, is not held back by it
 	let (window, on_screen) = fetcher(&a);
-	let asked = Instant::now();
 	window.request(5000, &[asset(5000)]);
+	let (lookups, downloads) = (ad.requests().len(), cdn.requests().len());
 	assert_eq!(next_ticket(&on_screen), 5000);
-	let waited = asked.elapsed();
-	assert!(waited < Duration::from_secs(2), "a window's file waited {waited:?} behind the download ahead");
+	// from its request on the download ahead starts nothing: what may still go before it is what was on its way,
+	// one lookup and a download for each of its eight threads
+	let lookup = ad.requests().iter().position(|r| String::from_utf8_lossy(&r.body).contains("5000")).expect("never looked up");
+	assert!(lookup <= lookups + 1, "a window's file was looked up as number {lookup}, {lookups} lookups sent when it was wanted");
+	let download = cdn.requests().iter().position(|r| r.path == "/cdn/5000").expect("never downloaded");
+	assert!(download <= downloads + 8, "a window's file was downloaded as number {download}, {downloads} downloads sent when it was wanted");
 	while told < 1000 {
 		finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped");
 		told += 1;
