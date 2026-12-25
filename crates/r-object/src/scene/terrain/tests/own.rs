@@ -36,16 +36,16 @@ fn voxels_round_trip() {
 	assert!(Voxels::decode(b"RTV1").is_err());
 }
 
-/// Solid terrain under water is drawn (seen through it), and water is not drawn against solid terrain.
+/// Solid terrain under water is drawn (seen through it), and the water's underside lies inside it.
 #[test]
 fn water_shows_the_floor() {
 	let scene = drawn(&pool(), vec![]);
 	let floor = solid(&scene);
-	assert!(floor.iter().any(|(p, _)| p.x.abs() < 4.0 && p.z.abs() < 4.0 && (p.y - 0.0).abs() < 1e-3), "the pool's floor at y 0");
+	assert!(floor.iter().any(|(p, _)| p.x.abs() < 4.0 && p.z.abs() < 4.0 && (p.y - 2.0).abs() < 1.3), "the pool's floor at y 2, give or take the Rock's own bumps");
 	let water = vertices(terrain_parts(&scene, WATER_SUFFIX));
 	// the pool's water cells span x and z -24 to 28: inside its walls, water is drawn only at its top
 	let inside = |stud: f32| (-20.0..24.0).contains(&stud);
-	assert!(water.iter().all(|(p, _)| p.y > 4.0 - 1e-3 || !inside(p.x) || !inside(p.z)), "water drawn on the floor");
+	assert!(water.iter().all(|(p, _)| p.y > 4.0 - 1e-3 || p.y < 0.0 || !inside(p.x) || !inside(p.z)), "water drawn on the floor");
 }
 
 /// A place file's terrain keeps its voxels in SmoothGrid, which is not read: the scene says so instead of drawing nothing quietly.
@@ -213,11 +213,11 @@ fn adjacent_slots_keep_their_own_tints() {
 	}
 }
 
-/// A single grass cell at a chunk corner, surrounded by equally full rock cells. Its four vertices are shared with rock.
+/// A single grass cell at a chunk corner, surrounded by equally full sand cells. Its four vertices are shared with sand.
 #[test]
 fn grass_grows_on_its_own_face_at_a_material_boundary() {
 	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::new(15, 0, 15), IVec3::new(17, 0, 17), full(ROCK));
+	fill(&mut voxels, IVec3::new(15, 0, 15), IVec3::new(17, 0, 17), full(SAND));
 	voxels.set(IVec3::new(16, 0, 16), full(40));
 	voxels.slots.push(SlotEntry { slot: 40, base: 1280, color: [0, 255, 0], cleared: false, variant: String::new() });
 	let grass = blades(&drawn(&voxels, vec![("Decoration", Variant::Bool(true))]));
@@ -245,11 +245,11 @@ fn grass_stays_off_a_rock_cell_among_full_grass_cells() {
 }
 
 /// Each cell's side takes its own material, so two full cells of two default materials side by side meet where the cells do: the
-/// Rock cell's top stays over x 0 to 4 and the Grass cell's over 4 to 8, a tie in occupancy giving neither a share of the other.
+/// Sand cell's top stays over x 0 to 4 and the Grass cell's over 4 to 8, a tie in occupancy giving neither a share of the other.
 #[test]
 fn materials_meet_where_their_cells_do() {
 	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::ZERO, IVec3::ZERO, full(ROCK));
+	fill(&mut voxels, IVec3::ZERO, IVec3::ZERO, full(SAND));
 	fill(&mut voxels, IVec3::X, IVec3::X, full(GRASS));
 	let scene = drawn(&voxels, vec![]);
 	let tops = |material: u32| -> Vec<f32> {
@@ -259,8 +259,8 @@ fn materials_meet_where_their_cells_do() {
 			.map(|([a, b, c], _)| (a.x + b.x + c.x) / 3.0)
 			.collect()
 	};
-	let (rock, grass) = (tops(896), tops(1280));
-	assert!(!rock.is_empty() && rock.iter().all(|x| *x < 4.0), "Rock's top: {rock:?}");
+	let (sand, grass) = (tops(1296), tops(1280));
+	assert!(!sand.is_empty() && sand.iter().all(|x| *x < 4.0), "Sand's top: {sand:?}");
 	assert!(!grass.is_empty() && grass.iter().all(|x| *x > 4.0), "Grass's top: {grass:?}");
 }
 

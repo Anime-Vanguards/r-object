@@ -27,7 +27,7 @@ use glam::{Mat3A, Vec3, Vec3A};
 use rayon::prelude::*;
 
 use super::light_box::LightBox;
-use crate::scene::collision::{Solid, Triangles};
+use crate::scene::collision::Solid;
 use crate::scene::extract::mesh_type;
 use crate::scene::{Geometry, Part, Scene};
 
@@ -754,117 +754,6 @@ fn filled_box(part: &Part) -> (Vec3, Vec3A) {
 	}
 }
 
-/// The most boxes a terrain draw is split into ([`terrain_boxes`]).
-const TERRAIN_BOXES: usize = 16;
-
-/// The boxes a terrain draw fills for a local light's voxels, as low and high corners in the part's space (its middle at
-/// `origin` in the world): one round each connected piece of the surface, so light passes between the pieces. The part's own
-/// size is no measure of them: it reaches to a whole tile for the material's UVs, and a slot without a material shares the
-/// chunk's vertices with faces other parts draw.
-///
-/// A flat piece is one face of a solid whose sides lie in other draws. Two over the same ground that face away from each
-/// other close the slab between them. Any other reaches into its solid by half a cell, and at least to the first sample
-/// inside, which leaves the air on its other side open. A draw in more than [`TERRAIN_BOXES`] pieces keeps one box round
-/// them all.
-fn terrain_boxes(mesh: &Triangles, origin: Vec3) -> Vec<(Vec3, Vec3)> {
-	struct Piece {
-		low: Vec3,
-		high: Vec3,
-		/// The way its triangles face, by their area
-		facing: Vec3,
-	}
-	const FLAT: f32 = 1e-3;
-	fn first(joined: &mut [u32], mut at: u32) -> u32 {
-		while joined[at as usize] != at {
-			joined[at as usize] = joined[joined[at as usize] as usize];
-			at = joined[at as usize];
-		}
-		at
-	}
-	let triangles = mesh.indices.as_chunks::<3>().0;
-	let mut joined: Vec<u32> = (0..mesh.positions.len() as u32).collect();
-	for &[a, b, c] in triangles {
-		let a = first(&mut joined, a);
-		for other in [b, c] {
-			let other = first(&mut joined, other);
-			joined[other as usize] = a;
-		}
-	}
-	let mut piece_of = vec![usize::MAX; mesh.positions.len()];
-	let mut pieces: Vec<Piece> = Vec::new();
-	for triangle in triangles {
-		let [a, b, c] = triangle.map(|index| Vec3::from(mesh.positions[index as usize]));
-		let (low, high, facing) = (a.min(b).min(c), a.max(b).max(c), (b - a).cross(c - a));
-		let index = &mut piece_of[first(&mut joined, triangle[0]) as usize];
-		if let Some(piece) = pieces.get_mut(*index) {
-			(piece.low, piece.high) = (piece.low.min(low), piece.high.max(high));
-			piece.facing += facing;
-		} else {
-			*index = pieces.len();
-			pieces.push(Piece { low, high, facing });
-		}
-	}
-	if pieces.len() > TERRAIN_BOXES {
-		let all = pieces.iter().map(|piece| (piece.low, piece.high)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-		return all.into_iter().collect();
-	}
-	let flat = |piece: &Piece| (0..3).find(|&axis| piece.high[axis] - piece.low[axis] < FLAT && piece.facing[axis] != 0.0);
-	let mut boxes = Vec::with_capacity(pieces.len());
-	for piece in &pieces {
-		let (mut low, mut high) = (piece.low, piece.high);
-		let Some(axis) = flat(piece) else {
-			boxes.push((low, high));
-			continue;
-		};
-		let inward = -piece.facing[axis].signum();
-		let across = |other: &Piece| (other.low[axis] - low[axis]) * inward;
-		let opposite = pieces
-			.iter()
-			.filter(|other| flat(other) == Some(axis) && across(other) > 0.0)
-			.filter(|other| [(axis + 1) % 3, (axis + 2) % 3].iter().all(|&side| (other.low[side] - low[side]).abs() < FLAT && (other.high[side] - high[side]).abs() < FLAT))
-			.min_by(|a, b| across(a).total_cmp(&across(b)))
-			.filter(|other| other.facing[axis] * inward > 0.0);
-		if let Some(other) = opposite {
-			// (once for the two of them)
-			if inward > 0.0 {
-				boxes.push((low, high.max(other.high)));
-			}
-			continue;
-		}
-		let cell = crate::scene::terrain::CELL;
-		// (the samples lie in the cells' middles)
-		let at = (low[axis] + origin[axis]) / cell - 0.5;
-		let sample = if inward > 0.0 { at.floor() + 1.0 } else { at.ceil() - 1.0 };
-		let depth = ((sample - at).abs() * cell).max(cell * 0.5);
-		if inward > 0.0 {
-			high[axis] += depth;
-		} else {
-			low[axis] -= depth;
-		}
-		boxes.push((low, high));
-	}
-	boxes
-}
-
-/// [`terrain_boxes`] of the triangles `key` names, kept from one [`LocalFillers`] to the next: those are gathered again
-/// whenever a part moves, while the terrain stands.
-fn kept_terrain_boxes(key: u64, mesh: &Triangles, origin: Vec3) -> Arc<[(Vec3, Vec3)]> {
-	type Kept = std::collections::HashMap<(u64, [u32; 3]), Arc<[(Vec3, Vec3)]>>;
-	static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
-	let key = (key, origin.to_array().map(f32::to_bits));
-	let mut kept = KEPT.lock();
-	if let Some(boxes) = kept.get(&key) {
-		return boxes.clone();
-	}
-	// (an edited chunk leaves its old boxes behind)
-	if kept.len() >= 1 << 14 {
-		kept.clear();
-	}
-	let boxes: Arc<[(Vec3, Vec3)]> = terrain_boxes(mesh, origin).into();
-	kept.insert(key, boxes.clone());
-	boxes
-}
-
 impl Filler {
 	#[doc(hidden)]
 	pub fn new(part: &Part, fill: Fill) -> Self {
@@ -1580,8 +1469,9 @@ impl LocalFillers {
 		// (a MeshPart that collides as its box, CollisionFidelity Box, holds nothing back)
 		for part in scene.parts.iter().map(|part| &**part).filter(|part| is_local_filler(part)) {
 			match &part.geometry {
-				Geometry::Collision { mesh, key, .. } if part.class == "Terrain" => {
-					for &(low, high) in kept_terrain_boxes(*key, mesh, part.cframe.translation.into()).iter() {
+				Geometry::Collision { mesh, .. } if part.class == "Terrain" => {
+					// (the voxels are its cells: scene::terrain knows how full each is)
+					for &(low, high) in &mesh.filled {
 						let center = part.cframe.transform_point3((low + high) * 0.5);
 						boxes.push((part, ((high - low).max(Vec3::splat(0.01)), center.into())));
 					}

@@ -16,6 +16,7 @@ mod own;
 pub(in crate::scene) const GRASS: u8 = 2;
 const LEAFY_GRASS: u8 = 19;
 pub(in crate::scene) const ROCK: u8 = 8;
+const SAND: u8 = 6;
 
 pub(in crate::scene) fn fill(voxels: &mut Voxels, low: IVec3, high: IVec3, cell: Cell) {
 	for x in low.x..=high.x {
@@ -78,18 +79,19 @@ fn bounds(points: &[(Vec3, [u8; 4])]) -> (Vec3, Vec3) {
 }
 
 /// Terrain "It is based on a 4×4×4 grid of cells, where each cell has a number between 0 and 1 representing how much the
-/// geometry should occupy the cell": a block of full cells 0 to 2 on each axis is drawn from 0 to 12 studs; CellCornerToWorld
-/// puts cell (x, y, z)'s corner at (x * 4, y * 4, z * 4).
+/// geometry should occupy the cell": Roblox draws a block of full cells 0 to 2 on each axis from -2 to 14 studs, half a cell past the
+/// cells it fills (studio-automation fl-terrain/g9: a full Sand cell 4 studs high ending at 0 has its surface at 2); CellCornerToWorld puts
+/// cell (x, y, z)'s corner at (x * 4, y * 4, z * 4).
 #[test]
-fn full_cells_fill_their_four_stud_cubes() {
+fn full_cells_reach_half_a_cell_past_their_cubes() {
 	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::ZERO, IVec3::splat(2), full(ROCK));
+	fill(&mut voxels, IVec3::ZERO, IVec3::splat(2), full(SAND));
 	let points = solid(&drawn(&voxels, vec![]));
 	assert!(!points.is_empty(), "no terrain drawn");
 	let (low, high) = bounds(&points);
-	assert!(low.abs_diff_eq(Vec3::ZERO, 1e-3) && high.abs_diff_eq(Vec3::splat(12.0), 1e-3), "{low} .. {high}");
+	assert!(low.abs_diff_eq(Vec3::splat(-2.0), 1e-3) && high.abs_diff_eq(Vec3::splat(14.0), 1e-3), "{low} .. {high}");
 	let top = points.iter().filter(|(p, _)| (p.x - 6.0).abs() < 2.1 && (p.z - 6.0).abs() < 2.1).map(|(p, _)| p.y).fold(f32::NEG_INFINITY, f32::max);
-	assert!((top - 12.0).abs() < 1e-3, "top {top}");
+	assert!((top - 14.0).abs() < 1e-3, "top {top}");
 }
 
 /// Every triangle, world-space, as its three corners and the mean of its vertex normals
@@ -112,8 +114,8 @@ fn triangles<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<([Vec3; 3], Vec3)
 fn occupancy_shapes_the_surface() {
 	let height_over = |occupancy: u8| {
 		let mut voxels = Voxels::default();
-		fill(&mut voxels, IVec3::new(-3, 0, -3), IVec3::new(3, 0, 3), full(ROCK));
-		voxels.set(IVec3::new(0, 1, 0), Cell { slot: ROCK, solid: occupancy, liquid: 0 });
+		fill(&mut voxels, IVec3::new(-3, 0, -3), IVec3::new(3, 0, 3), full(SAND));
+		voxels.set(IVec3::new(0, 1, 0), Cell { slot: SAND, solid: occupancy, liquid: 0 });
 		let points = solid(&drawn(&voxels, vec![]));
 		points.iter().filter(|(p, _)| (p.x - 2.0).abs() < 2.0 && (p.z - 2.0).abs() < 2.0).map(|(p, _)| p.y).fold(f32::NEG_INFINITY, f32::max)
 	};

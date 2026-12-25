@@ -45,13 +45,13 @@ fn tile(studio: &Studio, property: &str, channel: usize, reverse: bool) -> (Scen
 		_ => unreachable!(),
 	};
 	// The sides keep the variant's green metal even where the top has a black texel.
-	let material = variant("Plate", ROCK)
+	let material = variant("Plate", SAND)
 		.with_property("StudsPerTile", 8.0f32)
 		.with_property("ColorMap", colors.green)
 		.with_property("RoughnessMap", smooth)
 		.with_property("MetalnessMap", colors.white.clone())
 		.with_child(cap);
-	let scene = place(&custom("Plate", ROCK, [255; 3]), &[], &[], vec![material], |environment| {
+	let scene = place(&custom("Plate", SAND, [255; 3]), &[], &[], vec![material], |environment| {
 		environment.global_shadows = false;
 		environment.clock_time = 12.0;
 		under_skybox(environment, &colors.white);
@@ -82,7 +82,7 @@ fn binary_mask(property: &str, channel: usize) {
 		for row in quadrants(&top(&studio, &scene, 8.0)) {
 			reflection(row[1 - white], row[white], channel);
 		}
-		let side = MIDDLE + 12.0 * Vec3::Z;
+		let side = MIDDLE + 14.0 * Vec3::Z;
 		let pixels = shot(&studio, &scene, side + 200.0 * Vec3::Z, side, 2.0 * (4.0f32 / 200.0).atan().to_degrees());
 		for p in quadrants(&pixels).into_iter().flatten() {
 			assert!(coloured(p, 1), "the side still reflects green: {p:?}");

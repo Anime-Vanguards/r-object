@@ -9,12 +9,12 @@ fn extending_terrain_keeps_the_texture_in_place() {
 		let mut voxels = block(SLOT, IVec3::new(width, 6, 6));
 		voxels.slots.push(SlotEntry {
 			slot: SLOT,
-			base: ROCK,
+			base: SAND,
 			color: [255; 3],
 			cleared: false,
 			variant: "Stripes".into(),
 		});
-		let material = variant("Stripes", ROCK)
+		let material = variant("Stripes", SAND)
 			.with_property("ColorMap", map.clone())
 			.with_property("StudsPerTile", 8.0f32)
 			.with_property("MaterialPattern", Enum::from_u32(0));

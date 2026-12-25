@@ -227,9 +227,10 @@
 		}
 		let grid = LocalFillers::new(&terrain_scene(cells.encode()));
 		let lamp = Vec3::new(22.0, 26.0, 22.0);
-		// The layers reach from 0.67 to 3.33, from 12.67 to 23.33 and from 32.67 to 39.33: one thinner than a voxel closes the voxel it is
-		// in, and a thicker one covers those at its faces by the 3.33 of their 4 studs it fills, as a part does (`LocalFiller`).
-		let face = 4.0 / 6.0 / 4.0;
+		// The layers reach from 0.49 to 3.51, from 12.98 to 23.02 and from 32.98 to 39.02, each cell filling its voxel by its occupancy of
+		// 193/256: one thinner than a voxel closes the voxel it is in, and a thicker one covers those at its faces by the 3.02 of their 4
+		// studs it fills, as a part does (`LocalFiller`).
+		let face = 63.0 / 256.0;
 		let expected = [1.0, 0.0, 1.0, 1.0, face, 0.0, face, 1.0, 1.0, face, face, 1.0];
 		let column = open_column(&grid, Vec3::new(20.0, -4.0, 20.0), 12, lamp);
 		// (terrain keeps how full a cell is in 256ths)

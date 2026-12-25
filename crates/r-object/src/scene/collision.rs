@@ -129,6 +129,8 @@ pub struct Triangles {
 	pub colors: Vec<[u8; 4]>,
 	pub indices: Vec<u32>,
 	pub hulls: u32,
+	/// The boxes terrain fills of a lamp's voxels, their low and high corners in the mesh's space (scene::terrain)
+	pub filled: Vec<(Vec3, Vec3)>,
 }
 
 /// Which parts the view draws: those that collide (the default), are queried, are touched, or all

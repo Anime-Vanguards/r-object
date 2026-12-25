@@ -16,7 +16,8 @@ use crate::scene::{Environment, Scene};
 
 const SIDE: usize = 160;
 const GRASS: u32 = 1280;
-const ROCK: u32 = 896;
+/// (a block of it has flat faces: Rock's are jagged)
+const SAND: u32 = 1296;
 const GRASS_SLOT: u8 = 2;
 /// The slot of a custom material the tests set.
 const SLOT: u8 = 40;
@@ -72,7 +73,7 @@ fn shot(studio: &Studio, scene: &Scene, eye: Vec3, target: Vec3, fov: f32) -> Ve
 	images[0].rgba.as_chunks::<4>().0.iter().map(|pixel| [pixel[0] as i32, pixel[1] as i32, pixel[2] as i32]).collect()
 }
 
-/// The middle of a [`block`] of 6 cells.
+/// The middle of a [`block`] of 6 cells, whose faces are 14 studs from it: half a cell past its cells.
 const MIDDLE: Vec3 = Vec3::splat(12.0);
 
 /// What the middle of each side of a [`block`] shows: up, four sides, down.
@@ -82,7 +83,7 @@ fn faces(studio: &Studio, scene: &Scene) -> [[i32; 3]; 6] {
 
 /// The block's top, seen from straight above, `studs` studs across.
 fn top(studio: &Studio, scene: &Scene, studs: f32) -> Vec<[i32; 3]> {
-	let top = Vec3::new(12.0, 24.0, 12.0);
+	let top = Vec3::new(12.0, 26.0, 12.0);
 	shot(studio, scene, top + Vec3::new(0.0, 200.0, 0.02), top, 2.0 * (studs * 0.5 / 200.0).atan().to_degrees())
 }
 
@@ -134,8 +135,8 @@ fn terrain_details_color_the_top_the_sides_and_the_bottom() {
 	let colors = colors(&studio);
 	for with_content in [false, true] {
 		let detail = |face: u32, map: &ContentId| if with_content { detail(face).with_property("ColorMapContent", content(map)) } else { detail(face).with_property("ColorMap", map.clone()) };
-		let material = variant("Layers", ROCK).with_property("ColorMap", colors.white.clone()).with_child(detail(0, &colors.red)).with_child(detail(1, &colors.green)).with_child(detail(2, &colors.blue));
-		let scene = place(&custom("Layers", ROCK, [255; 3]), &[], &[], vec![material], daylight);
+		let material = variant("Layers", SAND).with_property("ColorMap", colors.white.clone()).with_child(detail(0, &colors.red)).with_child(detail(1, &colors.green)).with_child(detail(2, &colors.blue));
+		let scene = place(&custom("Layers", SAND, [255; 3]), &[], &[], vec![material], daylight);
 		assert_eq!(faces(&studio, &scene).map(hue), ["red", "green", "green", "green", "green", "blue"], "top, sides, bottom");
 	}
 }
@@ -146,11 +147,11 @@ fn terrain_details_color_the_top_the_sides_and_the_bottom() {
 fn a_terrain_detail_overrides_its_face_alone() {
 	let studio = Studio::without_an_install("terrain-detail-one");
 	let colors = colors(&studio);
-	let material = variant("Cap", ROCK).with_property("ColorMap", colors.green.clone()).with_child(detail(0).with_property("ColorMap", colors.red.clone()));
-	let scene = place(&custom("Cap", ROCK, [255; 3]), &[], &[], vec![material], daylight);
+	let material = variant("Cap", SAND).with_property("ColorMap", colors.green.clone()).with_child(detail(0).with_property("ColorMap", colors.red.clone()));
+	let scene = place(&custom("Cap", SAND, [255; 3]), &[], &[], vec![material], daylight);
 	assert_eq!(faces(&studio, &scene).map(hue), ["red", "green", "green", "green", "green", "green"]);
-	let twice = variant("Cap", ROCK).with_property("ColorMap", colors.white.clone()).with_child(detail(0).with_property("ColorMap", colors.red.clone())).with_child(detail(0).with_property("ColorMap", colors.blue.clone()));
-	let shown = hue(faces(&studio, &place(&custom("Cap", ROCK, [255; 3]), &[], &[], vec![twice], daylight))[0]);
+	let twice = variant("Cap", SAND).with_property("ColorMap", colors.white.clone()).with_child(detail(0).with_property("ColorMap", colors.red.clone())).with_child(detail(0).with_property("ColorMap", colors.blue.clone()));
+	let shown = hue(faces(&studio, &place(&custom("Cap", SAND, [255; 3]), &[], &[], vec![twice], daylight))[0]);
 	assert!(shown == "red" || shown == "blue", "one of the two: {shown}");
 }
 
@@ -159,7 +160,7 @@ fn a_terrain_detail_overrides_its_face_alone() {
 fn a_variant_without_details_is_on_every_face() {
 	let studio = Studio::without_an_install("terrain-variant");
 	let colors = colors(&studio);
-	let scene = place(&custom("Plain", ROCK, [255; 3]), &[], &[], vec![variant("Plain", ROCK).with_property("ColorMap", colors.green.clone())], daylight);
+	let scene = place(&custom("Plain", SAND, [255; 3]), &[], &[], vec![variant("Plain", SAND).with_property("ColorMap", colors.green.clone())], daylight);
 	assert_eq!(faces(&studio, &scene).map(hue), ["green"; 6]);
 }
 
@@ -170,7 +171,7 @@ fn a_custom_materials_color_tints_its_variant() {
 	let white = colors(&studio).white;
 	for (color, want) in [([255, 0, 0], "red"), ([0, 0, 255], "blue"), ([255, 255, 255], "white")] {
 		for material in [Some("Tinted"), None] {
-			let scene = place(&custom(material.unwrap_or(""), ROCK, color), &[], &[], vec![variant("Tinted", ROCK).with_property("ColorMap", white.clone())], daylight);
+			let scene = place(&custom(material.unwrap_or(""), SAND, color), &[], &[], vec![variant("Tinted", SAND).with_property("ColorMap", white.clone())], daylight);
 			assert_eq!(hue(faces(&studio, &scene)[0]), want, "{color:?} on {material:?}");
 		}
 	}
@@ -182,8 +183,8 @@ fn a_custom_materials_color_tints_its_variant() {
 fn a_custom_materials_variant_is_one_of_its_base_material() {
 	let studio = Studio::without_an_install("terrain-variant-base");
 	let colors = colors(&studio);
-	let variants = || vec![variant("Same", GRASS).with_property("ColorMap", colors.red.clone()), variant("Same", ROCK).with_property("ColorMap", colors.green.clone())];
-	for (base, want) in [(GRASS, "red"), (ROCK, "green"), (1296, "white")] {
+	let variants = || vec![variant("Same", GRASS).with_property("ColorMap", colors.red.clone()), variant("Same", SAND).with_property("ColorMap", colors.green.clone())];
+	for (base, want) in [(GRASS, "red"), (SAND, "green"), (1328, "white")] {
 		let scene = place(&custom("Same", base, [255; 3]), &[], &[], variants(), daylight);
 		assert_eq!(hue(faces(&studio, &scene)[0]), want, "on base material {base}");
 	}
@@ -195,11 +196,11 @@ fn a_custom_materials_variant_is_one_of_its_base_material() {
 fn a_slot_whose_variant_is_gone_keeps_its_tint() {
 	let studio = Studio::without_an_install("terrain-variant-gone");
 	let map = colors(&studio).green;
-	let shown = |variants: Vec<InstanceBuilder>, name: &str| faces(&studio, &place(&custom(name, ROCK, [255, 0, 0]), &[], &[], variants, daylight));
+	let shown = |variants: Vec<InstanceBuilder>, name: &str| faces(&studio, &place(&custom(name, SAND, [255, 0, 0]), &[], &[], variants, daylight));
 	let gone = shown(Vec::new(), "Mossy");
 	assert_eq!(gone.map(hue), ["red"; 6]);
 	assert_eq!(gone, shown(Vec::new(), ""), "as a slot that has none");
-	assert_ne!(gone, shown(vec![variant("Mossy", ROCK).with_property("ColorMap", map)], "Mossy"), "and not as with it");
+	assert_ne!(gone, shown(vec![variant("Mossy", SAND).with_property("ColorMap", map)], "Mossy"), "and not as with it");
 }
 
 /// Materials: "Material overrides apply one custom material to every instance of a base material in a place, including terrain that uses that
@@ -216,7 +217,7 @@ fn a_material_override_is_on_the_terrain_too() {
 /// The top of a block of a variant with a TerrainDetail there of these properties.
 fn topped(properties: &[(&str, Variant)], light: impl FnOnce(&mut Environment)) -> Scene {
 	let top = properties.iter().fold(detail(0), |detail, (name, value)| detail.with_property(*name, value.clone()));
-	place(&custom("Top", ROCK, [255; 3]), &[], &[], vec![variant("Top", ROCK).with_child(top)], light)
+	place(&custom("Top", SAND, [255; 3]), &[], &[], vec![variant("Top", SAND).with_child(top)], light)
 }
 
 /// A picture of `size` by `size` pixels, `left` in its left half and `right` in its right.
@@ -390,7 +391,7 @@ fn highlight(studio: &Studio, name: &str, roughness: u8) -> [f32; 2] {
 		environment.brightness = 3.0;
 		(environment.clock_time, environment.geographic_latitude) = (12.0, 0.0);
 	});
-	let top = Vec3::new(12.0, 24.0, 12.0);
+	let top = Vec3::new(12.0, 26.0, 12.0);
 	let pixels = shot(studio, &scene, top + Vec3::new(0.0, 9.0, 0.02), top, 90.0);
 	let levels: Vec<i32> = pixels.iter().map(|pixel| pixel[1]).collect();
 	let (low, high) = (*levels.iter().min().unwrap(), *levels.iter().max().unwrap());
@@ -447,7 +448,7 @@ fn pool(studio: &Studio, floor: [u8; 3], properties: &[(&str, Variant)], light: 
 			voxels.set(IVec3::new(x, 1, z), Cell { slot: 0, solid: 0, liquid: 255 });
 		}
 	}
-	voxels.slots.push(SlotEntry { slot: SLOT, base: ROCK, color: floor, cleared: false, variant: String::new() });
+	voxels.slots.push(SlotEntry { slot: SLOT, base: SAND, color: floor, cleared: false, variant: String::new() });
 	let scene = place(&voxels, properties, &[], Vec::new(), light);
 	let middle = Vec3::new(20.0, 8.0, 20.0);
 	average(&shot(studio, &scene, middle + Vec3::new(0.0, 100.0, 0.02), middle, 5.0))

@@ -54,7 +54,16 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 
 ## Shape, water and grass (our own where the docs say nothing)
 
-- The surface is a surface net over the solid occupancy sampled at the cell centres, crossing at 0.5; normals follow the field.
+- The surface has one vertex for each cube of eight cell centres with both solid and empty corners (measured). Any occupancy is
+  solid. An edge from a solid centre to an empty one is crossed at the solid cell's occupancy, so a full cell reaches half a cell
+  past its own side, and the vertex is the mean of the crossings on the cube's edges. Occupancies count in steps of 1/256.
+- Some materials move their vertices from there (measured): Brick and WoodPlanks to blocks, Concrete, Pavement and Cobblestone to
+  steps, and Slate, CrackedLava, Ice, Basalt and Rock by a random amount (the amounts are measured, the draw is our own). Where a
+  cube's corners are of several materials, the one that leads among them shapes its vertex.
+- Normals are the mean of the triangles around a vertex, weighed by their areas. Concrete, Brick, WoodPlanks, Pavement,
+  Cobblestone, Rock and Basalt keep each triangle flat instead (measured).
+- In the voxels that hold a lamp's shadow, a solid cell fills its own 4 studs by its occupancy, from the side where the ground
+  goes on (own).
 - Water is the surface between liquid cells and air. Its light was measured in Studio 0.751 (`shade_water` and `water_opacity` in
   `shaders/mesh.wgsl`):
   - WaterColor takes the sun's light whatever the sun's angle.

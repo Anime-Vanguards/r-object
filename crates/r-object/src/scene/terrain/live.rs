@@ -13,7 +13,7 @@ use super::super::load::Document;
 use super::super::particles::{global_wind, recorded_wind};
 use super::super::playback::Changes;
 use super::super::{Materials, Part};
-use super::{CHUNK, Cell, ChunkMesh, Look, Voxels, dresses, grass_part, mesh_chunk, phases, solid_parts, water_part};
+use super::{CHUNK, Cell, ChunkMesh, EDGE, Look, Voxels, dresses, grass_part, mesh_chunk, phases, solid_parts, water_part};
 
 type Key = (i32, i32, i32);
 
@@ -110,8 +110,8 @@ impl LiveTerrain {
 		}
 	}
 
-	/// Marks the chunks drawn from the cells of `key` that `cells` changes: a chunk is meshed from its cells and one more on every
-	/// side ([`super::Field`]).
+	/// Marks the chunks drawn from the cells of `key` that `cells` changes: a chunk is meshed from its cells and [`EDGE`] more on
+	/// every side ([`super::Field`]).
 	fn mark(&mut self, key: Key, cells: &[Cell]) {
 		let old = self.voxels.chunks.get(&key);
 		let (mut low, mut high) = (IVec3::splat(CHUNK), IVec3::splat(-1));
@@ -126,8 +126,8 @@ impl LiveTerrain {
 		if high.x < 0 {
 			return;
 		}
-		let first = IVec3::from(key) - IVec3::from(low.to_array().map(|at| i32::from(at == 0)));
-		let last = IVec3::from(key) + IVec3::from(high.to_array().map(|at| i32::from(at == CHUNK - 1)));
+		let first = IVec3::from(key) - IVec3::from(low.to_array().map(|at| i32::from(at < EDGE)));
+		let last = IVec3::from(key) + IVec3::from(high.to_array().map(|at| i32::from(at >= CHUNK - EDGE)));
 		for x in first.x..=last.x {
 			for y in first.y..=last.y {
 				for z in first.z..=last.z {
