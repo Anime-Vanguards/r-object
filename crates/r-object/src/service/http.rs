@@ -208,7 +208,8 @@ pub fn write_response_with_header(mut stream: &TcpStream, status: u16, content_t
 /// Writes an HTTP response and drains the client's unread bytes before closing so Windows does not
 /// send a TCP RST (`os error 10053`) that drops the error body while a synchronous client is still
 /// writing a large request body. When `expected_unread` is `Some(n)`, stops draining as soon as all
-/// `n` remaining body bytes arrive (or the client closes), bounded by a 10 s safety cap.
+/// `n` remaining body bytes arrive (or the client closes), bounded by a 10 s safety cap. A client that
+/// pauses while it still has bytes to send (a busy PC) is waited for within that cap.
 pub fn write_response_and_close(stream: &TcpStream, status: u16, content_type: &str, body: &[u8]) -> Result<()> {
 	write_response_and_drain(stream, status, content_type, body, None)
 }
@@ -234,6 +235,7 @@ pub fn write_response_and_drain(stream: &TcpStream, status: u16, content_type: &
 				}
 			}
 			Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+			Err(error) if expected_unread.is_some() && matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
 			Err(_) => break,
 		}
 	}

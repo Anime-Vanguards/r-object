@@ -2525,7 +2525,8 @@ mod tests {
 		assert!(error.contains("16777216") && error.contains("65536") && error.contains("playbackFile"), "unexpected 413 message: {error}");
 
 		// 5. A paced oversized body (4 MiB sent over ~750 ms, far past the old 250 ms drain cap)
-		//    must still be drained cleanly without a TCP RST so the client reads HTTP 413.
+		//    must still be drained cleanly without a TCP RST so the client reads HTTP 413, also when the
+		//    client pauses halfway for longer than one read waits (250 ms).
 		{
 			use std::io::{BufRead, BufReader, Read, Write};
 			let total = 4 * 1024 * 1024usize;
@@ -2539,7 +2540,7 @@ mod tests {
 			for i in 0..chunks {
 				stream.write_all(&chunk).unwrap_or_else(|err| panic!("server reset connection before draining paced 413 body at chunk {i}/{chunks}: {err}"));
 				if i + 1 < chunks {
-					std::thread::sleep(Duration::from_millis(12));
+					std::thread::sleep(Duration::from_millis(if i == chunks / 2 { 700 } else { 12 }));
 				}
 			}
 			stream.flush().unwrap();
