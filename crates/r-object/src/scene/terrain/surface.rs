@@ -229,8 +229,8 @@ struct Quad {
 	own: bool,
 }
 
-/// What a vertex shows ([`super::layers`]): its material's slot, a random byte of its own and the side it faces most, 0 to 5 for
-/// +X +Y +Z -X -Y -Z (as mesh.wgsl's `box_face`)
+/// What a vertex shows ([`super::layers`]): its material's slot, a random byte of its own and the direction its maps lie along
+/// ([`faced`])
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Corner {
 	pub(super) slot: u8,
@@ -238,16 +238,26 @@ pub(super) struct Corner {
 	pub(super) face: u8,
 }
 
+/// The way a vertex's maps lie, by its normal: 0 to 5 along +X +Y +Z -X -Y -Z (as mesh.wgsl's `box_face`), and 6 to 9 between up and
+/// +X +Z -X -Z, whichever is nearest. studio-automation, the scene board's Pavement and Cobblestone blocks, whose bevels run from
+/// normals (0, 0.97, 0.24) to (0, 0.55, 0.83): the upper corners lay their map as the top does, the lower ones along the bevel
+/// (mesh.wgsl `TERRAIN_SLOPE`), and those under them, (0, -0.55, 0.83), as the wall does. Their detail follows Roblox's picture as
+/// closely then as the level top's (normalised cross-correlation 0.87 and 0.87 on Pavement, 0.66 and 0.70 on Cobblestone; with the six
+/// sides alone 0.72 and 0.37). Where between 0.67 and 4 times as far up as out the top's begins is not measured (own: the nearest).
 fn faced(normal: Vec3) -> u8 {
-	let a = normal.abs();
-	let axis = if a.x >= a.y && a.x >= a.z {
-		0
-	} else if a.y >= a.z {
+	let level = if normal.x.abs() >= normal.z.abs() { 0 } else { 2 };
+	let (up, out) = (normal.y, normal[level].abs());
+	let nearest = 1.0 + std::f32::consts::SQRT_2;
+	let away = normal[level] <= 0.0;
+	if up >= out * nearest {
 		1
+	} else if up * nearest > out {
+		6 + level as u8 / 2 + if away { 2 } else { 0 }
+	} else if -up > out {
+		4
 	} else {
-		2
-	};
-	axis as u8 + if normal[axis] > 0.0 { 0 } else { 3 }
+		level as u8 + if away { 3 } else { 0 }
+	}
 }
 
 /// A surface, the slot of each of its triangles (the cell it lies on) and what each of its vertices shows
@@ -343,12 +353,15 @@ fn build(field: &Field, values: &[u16], slots: &[u8], shapes: &[Shape; SLOTS], l
 				let cube = quad.cubes[index];
 				let Some(vertex) = vertices[cube] else { continue };
 				let hard = shapes[usize::from(vertex.slot)].hard();
+				// (a block's face lays its map along its own side to its edges: the scene board's WoodPlanks, whose wall follows
+				// Roblox's picture at 0.76 so and at 0.31 by its vertices. Brick has the same shape and is taken to do the same)
+				let lies = if shapes[usize::from(vertex.slot)] == Shape::Block { flat } else { normals[cube] };
 				let mut push = |normal: Vec3| {
 					surface.mesh.positions.push((vertex.position + Vec3::Y * lift).to_array());
 					surface.mesh.normals.push(normal.normalize_or(Vec3::Y).to_array());
 					let [r, g, b] = color;
 					surface.mesh.colors.push([r, g, b, 255]);
-					surface.corners.push(Corner { slot: vertex.slot, random: vertex.random, face: faced(normals[cube]) });
+					surface.corners.push(Corner { slot: vertex.slot, random: vertex.random, face: faced(lies) });
 					surface.mesh.positions.len() as u32 - 1
 				};
 				let id = if hard { push(flat) } else { *kept[cube].get_or_insert_with(|| push(normals[cube])) };

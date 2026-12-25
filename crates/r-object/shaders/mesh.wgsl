@@ -458,12 +458,32 @@ const TERRAIN_STEPS_DOWN: f32 = 2.666;
 // height 1, 0.044 of the way from one to the other off, half the pixels within 0.011)
 const TERRAIN_BORDER: f32 = 0.1374;
 
+// The ways a terrain's corner lays its map: along the six sides as a part does, or, where it faces up and out (6 to 9: +X +Z -X -Z),
+// along the slope between them. Pavement and Cobblestone bevels of the scene board give that one's scale as 0.700 (0.7000, 0.6999, 0.7003
+// and 0.7013 for the four in view, 1/sqrt(2) well off) and no place of its own: v = 0.7 (y - z) tiles of studs towards +Z,
+// u = 0.7 (y - x) towards +X. Towards -X and -Z it is the top's turned the same way (not measured).
+const TERRAIN_SLOPE: f32 = 0.7;
+
+fn terrain_u(face: u32) -> vec3<f32> {
+	if (face == 6u || face == 8u) {
+		return TERRAIN_SLOPE * vec3<f32>(-1.0, select(-1.0, 1.0, face == 6u), 0.0);
+	}
+	return select(MATERIAL_FACE_U[min(face, 5u)], vec3<f32>(-1.0, 0.0, 0.0), face > 5u);
+}
+
+fn terrain_v(face: u32) -> vec3<f32> {
+	if (face == 7u || face == 9u) {
+		return TERRAIN_SLOPE * vec3<f32>(0.0, select(-1.0, 1.0, face == 7u), -1.0);
+	}
+	return select(MATERIAL_FACE_V[min(face, 5u)], vec3<f32>(0.0, 0.0, -1.0), face > 5u);
+}
+
 // Where corner `i` has its map at a pixel, by its code
 fn place_corner(out: ptr<function, TerrainCorners>, i: i32, code: u32, at: vec3<f32>, spread: f32, tile: f32, across: vec3<f32>, down: vec3<f32>) {
-	let face = min((code >> 8u) & 7u, 5u);
+	let face = (code >> 8u) & 15u;
 	let random = f32(code & 255u);
-	let u_axis = MATERIAL_FACE_U[face];
-	let v_axis = MATERIAL_FACE_V[face];
+	let u_axis = terrain_u(face);
+	let v_axis = terrain_v(face);
 	(*out).face[i] = face;
 	(*out).uv[i] = vec2<f32>(dot(at, u_axis), dot(at, v_axis)) / tile + spread * vec2<f32>(random, floor(random * TERRAIN_STEPS_DOWN));
 	(*out).dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis)) / tile;
@@ -471,7 +491,7 @@ fn place_corner(out: ptr<function, TerrainCorners>, i: i32, code: u32, at: vec3<
 }
 
 // A vertex holds its own corner's code at its number in the triangle and 0 at the others, so what arrives over the corner's weight is
-// the code again: the random byte, 256 times the face, and 2048 times what it is: 1 where its material was drawn before this one, 2
+// the code again: the random byte, 256 times the way its map lies, and 4096 times what it is: 1 where its material was drawn before this one, 2
 // where it is to come, and for this one's own 3 in a triangle of several materials, 4 in one whose corners all have their map in one
 // place, 0 in others. The fourth number is the tiles a step of the byte moves the map by. Its colour holds its material's height in the
 // same way, which arrives times the corner's weight.
@@ -487,8 +507,8 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 		heaviest = 2;
 	}
 	let first = u32(round(input.world_tangent[heaviest] / near[heaviest]));
-	out.one = (first >> 11u) == 4u;
-	let mixed = (first >> 11u) != 0u && !out.one;
+	out.one = (first >> 12u) == 4u;
+	let mixed = (first >> 12u) != 0u && !out.one;
 	let spread = input.world_tangent.w;
 	let tile = max(instance.size.w, 1e-3);
 	if (out.one) {
@@ -510,7 +530,7 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 			let left = max(1.0 + (high[i] - highest) / TERRAIN_BORDER, 0.0);
 			share = left * left * left;
 		}
-		let kind = code >> 11u;
+		let kind = code >> 12u;
 		if (kind == 1u || kind == 2u) {
 			before += select(0.0, share, kind == 1u);
 			continue;
@@ -1183,8 +1203,8 @@ fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wa
 	for (var i = 0; i < 3; i++) {
 		if (corners.share[i] > 0.0) {
 			let relief = stored_relief(corner_texel(inst, MAT_NORMAL, i, wang), instance.flags.y);
-			let u_axis = MATERIAL_FACE_U[corners.face[i]];
-			let up_axis = -MATERIAL_FACE_V[corners.face[i]];
+			let u_axis = terrain_u(corners.face[i]);
+			let up_axis = -terrain_v(corners.face[i]);
 			let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));
 			let b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_axis) >= 0.0);
 			sum += corners.share[i] * (strength * (t * relief.x + b * relief.y) + n * relief.z);

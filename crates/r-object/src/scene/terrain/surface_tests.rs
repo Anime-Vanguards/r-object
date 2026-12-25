@@ -1,5 +1,7 @@
 //! The surface against what a recording's rays met on Roblox's own (recorded_surface.txt, its head says what the lines are).
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 struct Recorded {
@@ -134,6 +136,38 @@ fn one_material_leads_a_vertex() {
 	for of in [[7, 6, 7, 6], [6, 7, 6, 8], [6, 7, 8, 9]] {
 		assert_eq!(split(of), [[0, 1, 2], [0, 2, 3]], "{of:?}");
 	}
+}
+
+/// The way each corner of a block lays its map. studio-automation, the scene board's blocks of one layer of cells: Pavement's bevel takes
+/// the top's map at its upper corners and one along the bevel at its lower ones, its wall the wall's at the foot; each face of
+/// WoodPlanks takes its own to the edge.
+#[test]
+fn a_blocks_corners_lay_their_maps_as_recorded() {
+	let faces = |material: &str| {
+		let mut voxels = Voxels::default();
+		for x in 4..10 {
+			for z in 4..10 {
+				voxels.set(IVec3::new(x, 4, z), Cell { slot: slot_of(material), solid: 255, liquid: 0 });
+			}
+		}
+		let surface = ground(&Field::of(&voxels, IVec3::ZERO), &shapes());
+		let mut found = BTreeSet::new();
+		for (position, corner) in surface.mesh.positions.iter().zip(&surface.corners) {
+			// (away from the block's own corners)
+			if (24.0..=32.0).contains(&position[0]) && position[2] > 28.0 {
+				found.insert(((position[1] * 100.0).round() as i32, (position[2] * 100.0).round() as i32, corner.face));
+			}
+		}
+		found
+	};
+	let pavement = faces("Pavement");
+	let at = |out: i32, up: bool| pavement.iter().filter(|(y, z, _)| *z == out && (*y > 1800) == up).map(|(.., face)| *face).collect::<BTreeSet<u8>>();
+	let (out, brow) = (pavement.iter().map(|(_, z, _)| *z).max().unwrap(), pavement.iter().filter(|(y, ..)| *y == pavement.last().unwrap().0).map(|(_, z, _)| *z).max().unwrap());
+	assert_eq!(at(brow, true), BTreeSet::from([1]), "the bevel's upper corners, {pavement:?}");
+	assert_eq!(at(out, true), BTreeSet::from([7]), "its lower ones, {pavement:?}");
+	assert_eq!(at(out, false), BTreeSet::from([2]), "the wall's foot, {pavement:?}");
+	let planks = faces("WoodPlanks").iter().map(|(.., face)| *face).collect::<BTreeSet<u8>>();
+	assert_eq!(planks, BTreeSet::from([1, 2, 4]));
 }
 
 /// The seven materials whose bumpy field shows level triangles, and in a mix each corner of a triangle by its own vertex's material

@@ -41,7 +41,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   [SetMaterialSlot](https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialSlot) supplies the tint for
   a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
   from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs (measured), laid along
-  world axes at each vertex by the way it faces. Every vertex also shifts its maps by a random amount, and a triangle mixes the
+  world axes at each vertex by the way it faces: a wall's, the top's or the bottom's, and one along the slope where it faces up and
+  out (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
   three it gets, so no tile repeats across a field. How far a vertex may shift them is the material's own (measured for ten of
   them); which vertex gets which shift is our own choice. Water keeps its own look.
 - In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
@@ -51,7 +52,7 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   and red Grass is pink. A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
-  or Bottom, each vertex by the face its normal is nearest to (own). A default slot whose colour was not set takes its variant untinted (own).
+  or Bottom, each vertex by the way it faces, Side where that is up and out (own). A default slot whose colour was not set takes its variant untinted (own).
 - Every vertex of the surface has the material that leads among the eight cells around it. Where a triangle's vertices differ, the
   materials blend along a narrow, curved border between them (measured).
 

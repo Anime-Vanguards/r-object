@@ -1,6 +1,6 @@
 //! How a terrain's surface shows its materials: each vertex has one, laid from a place of its own, and a triangle mixes its three.
 //!
-//! A material's maps lie in world studs along the axis its vertex faces ([`Corner::face`]), moved by the vertex's own random byte `b`
+//! A material's maps lie in world studs along the way its vertex faces ([`Corner::face`]), moved by the vertex's own random byte `b`
 //! by `b c` tiles across and `floor(2.666 b) c` down, `c` the material's ([`spread`]): the scene board's takes of 21 materials
 //! (studio-automation, terrain/*), the byte the one that moves a Rock vertex along X. Inside one material a pixel mixes the three
 //! places linearly (the takes' Concrete, normalised cross-correlation 0.90; by the squares 0.88, the nearest alone 0.59). Between
@@ -51,6 +51,7 @@ type Shown = Option<(u8, usize)>;
 
 fn shown(corner: &Corner, dresses: &[Option<Dress>]) -> Shown {
 	let dress = dresses.get(usize::from(corner.slot))?.as_ref()?;
+	// (a corner between up and out shows the side's: a guess)
 	let face = match corner.face {
 		1 => 0,
 		4 => 2,
@@ -86,7 +87,7 @@ fn code(corner: &Corner, drawn: Ordering, own: u32) -> f32 {
 		Ordering::Less => 1,
 		Ordering::Greater => 2,
 	};
-	(u32::from(corner.random) + 256 * u32::from(corner.face) + 2048 * kind) as f32
+	(u32::from(corner.random) + 256 * u32::from(corner.face) + 4096 * kind) as f32
 }
 
 #[derive(Default)]
