@@ -5457,7 +5457,7 @@ impl Resolved<'_> {
 					Some(part) => self.channel(part, "PivotOffset").is_some(),
 					None => {
 						props::cframe(instance, "WorldPivotData").is_none()
-							&& self.birth_bounds(document, at).parts.iter().any(|&(part, moved)| moved || self.channel(part, "CFrame").is_some() || self.channel(part, "Size").is_some())
+							&& self.birth_bounds(document, at).parts.iter().any(|&(part, moved, _)| moved || self.channel(part, "CFrame").is_some() || self.channel(part, "Size").is_some())
 					}
 				}
 		})

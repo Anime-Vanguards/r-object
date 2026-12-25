@@ -425,7 +425,7 @@ impl Resolved<'_> {
 			}
 		}
 		if fallback && self.birth_pose(document, model, "WorldPivotData", oldest).is_none() {
-			for &(part, _) in &self.birth_bounds(document, model).parts {
+			for &(part, ..) in &self.birth_bounds(document, model).parts {
 				retain(part);
 			}
 		}
