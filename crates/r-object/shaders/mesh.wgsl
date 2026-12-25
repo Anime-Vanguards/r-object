@@ -1374,10 +1374,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	}
 	// colour textures are stored raw; Roblox decodes them with a square (gamma 2.0), and so a material's map, which it keeps
 	// as the square root of the map's light; a SurfaceAppearance's map takes the sRGB curve
-	// and every colour texture lands 2.3 % darker than its decode, a map 2.9 % (common.wgsl)
+	// and every colour texture lands 2.3 % darker than its decode, a material's packed map 2.65 % (common.wgsl)
 	// (the sRGB curve's powers only for a map that takes it)
 	var decoded = raw_texel.rgb * raw_texel.rgb;
-	var albedo_scale = TEXTURE_ALBEDO_SCALE;
+	var albedo_scale = select(TEXTURE_ALBEDO_SCALE, MATERIAL_ALBEDO_SCALE, (flags & TEX_MATERIAL) != 0u);
 	if ((flags & TEX_SRGB) != 0u) {
 		decoded = srgb_to_linear(raw_texel.rgb);
 		albedo_scale = MAP_ALBEDO_SCALE;
@@ -2053,7 +2053,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		let uv = select(input.uv, tiles + instance.tiling.xy, (flags & TEX_MATERIAL) != 0u);
 		if ((flags & TEX_COLOR) != 0u) {
 			let raw = smooth_mips(input.instance, MAT_COLOR, uv);
-			var tex = raw.rgb * raw.rgb * TEXTURE_ALBEDO_SCALE;
+			var tex = raw.rgb * raw.rgb * select(TEXTURE_ALBEDO_SCALE, MATERIAL_ALBEDO_SCALE, (flags & TEX_MATERIAL) != 0u);
 			if ((flags & TEX_SRGB) != 0u) {
 				tex = srgb_to_linear(raw.rgb) * MAP_ALBEDO_SCALE;
 			}

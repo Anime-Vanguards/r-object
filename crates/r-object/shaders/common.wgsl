@@ -448,13 +448,15 @@ const FACE_RIGHT = array<vec3<f32>, 6>(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(-1.0
 const FACE_DOWN = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0));
 
 const PI: f32 = 3.14159265359;
-// what a colour texture reflects of its decode: an image (a Decal's, a Texture's, a mesh's TextureID), and a material's or
-// SurfaceAppearance's map (TEX_SRGB). A client has one share for both, 0.977: over the scene board's floors under Decals and Textures and
+// what a colour texture reflects of its decode: an image (a Decal's, a Texture's, a mesh's TextureID), a material's or SurfaceAppearance's
+// map kept as sRGB (TEX_SRGB), and a material's map in a client's own packing. Over the scene board's floors under Decals and Textures and
 // at grazing angles (57 scenes, studio-automation sim-53d9d2c) the images ask for 0.976 / 0.977 / 0.974 per channel, and white blocks of
 // the eight materials whose maps always start in a side's corner, under ambient light alone (automation/3d-surface/lane-mat-amb-s0), show
-// 0.9767 +- 0.0009 of their maps' decode against SmoothPlastic (with maps packed as BC3, which draws them 0.25 % too light, 0.9742)
+// 0.9758 +- 0.0005 of their unpacked maps' decode against SmoothPlastic. Packed as a client packs them they show 0.9735 +- 0.0005: a card
+// draws a block's 5- and 6-bit colours by repeating their bits, 0.2 % lighter on average than what they were chosen for
 const TEXTURE_ALBEDO_SCALE: f32 = 0.977;
 const MAP_ALBEDO_SCALE: f32 = 0.977;
+const MATERIAL_ALBEDO_SCALE: f32 = 0.9735;
 // The most light a surface shows per channel, once exposed: what Roblox's scene target holds (render::SCENE_CAP). It counts √light in
 // 1023 whole steps up to its root, 2.785 (TARGET_STEP, from the noise of lit floors and from stacks of see-through layers), 4 of its light units (render/bloom.rs
 // LIGHT_UNIT, from the glow of bars far brighter than it), and such a target limits a colour before it blends it or the MSAA resolve
