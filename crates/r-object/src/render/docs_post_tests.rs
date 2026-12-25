@@ -336,6 +336,30 @@ fn a_bars_glow_is_the_one_studio_draws() {
 	}
 }
 
+/// How far the glow of the same bar reaches, to a fraction of a level, against three of the recorded bars. Worked out for the 64 pixels beside
+/// them, both pictures in whole levels: counting the levels from 2520 (render/bloom.rs BLOOM_SIZE_SCALE) leaves 14 one level of 255 off, 0.47 rms;
+/// from 2515 the glow is a little too strong all the way out and 27 are off, 0.69 rms.
+/// Source: studio-automation, the recordings render/bloom.rs names
+#[test]
+fn a_bars_glow_reaches_as_far_as_studio_draws_it() {
+	const RECORDED: [(f32, f32, &[f32]); 3] = [
+		(1.0, 20.0, &[135.0, 109.0, 83.0, 58.0, 38.0, 22.0, 10.0, 3.0, 3.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0]),
+		(4.0, 24.0, &[237.0, 226.0, 212.0, 193.0, 171.0, 145.0, 118.0, 95.0, 84.0, 72.0, 61.0, 51.0, 42.0, 34.0, 27.0, 20.0, 16.0, 11.0, 8.0, 5.0, 4.0, 2.0, 1.0, 1.0]),
+		(1.0, 40.0, &[194.0, 180.0, 165.0, 149.0, 134.0, 118.0, 103.0, 89.0, 78.0, 67.0, 57.0, 48.0, 39.0, 32.0, 25.0, 20.0, 16.0, 12.0, 9.0, 6.0, 5.0, 3.0, 2.0, 2.0]),
+	];
+	let views = Views::new();
+	let (mut squares, mut pixels) = (0.0, 0.0);
+	for (intensity, size, recorded) in RECORDED {
+		let bloom = effect("BloomEffect", &[("Intensity", intensity.into()), ("Size", size.into()), ("Threshold", 2.0f32.into())]);
+		let row = across_a_bright_bar(&views, vec![bloom]);
+		shows_within(1.0, &format!("Intensity {intensity}, Size {size}"), &row, recorded, &[]);
+		squares += recorded.iter().enumerate().map(|(by, level)| (row[319 - by] - level).powi(2)).sum::<f32>();
+		pixels += recorded.len() as f32;
+	}
+	let error = (squares / pixels).sqrt();
+	assert!(error < 0.6, "{error} of a level beside the three bars");
+}
+
 /// A BlurEffect blurs the bloom along with the scene that glows (render::post Lit), and nothing it wholly blurs is brighter than the
 /// scene target holds: 253. (With the glow on every pixel before the blurred picture is made, 2 levels off beside the bar.)
 /// Source: studio-automation, the recordings render/post.rs Lit names

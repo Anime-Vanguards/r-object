@@ -26,8 +26,12 @@ const LIGHT_UNIT: f32 = 1.9375;
 pub(super) const BLOOM_THRESHOLD: f32 = 2.0 * LIGHT_UNIT;
 const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
 /// Size x √(width x height) of the picture, in pixels, over this is 2 to the number of levels a bloom keeps ([`bloom_levels`]).
-/// The 44 views whose number of levels isn't whole are drawn best at 2510 to 2515, seven older recordings of 2880 x 1620 at 2515 to 2523.
-const BLOOM_SIZE_SCALE: f32 = 2515.0;
+/// Read off two sets of recordings, worked out with a halving's nine samples 1.5 texels beside the middle and 1.414 both ways across the corners.
+/// Of the 1673 pixels beside 41 upright bars that glow, 498 have another green level at 2515, 404 at 2518, 370 at 2520, 352 at 2521 and 2522 and
+/// 373 at 2525. Five views of dots and two of turned bars are 0.418 levels of 255 off in green (root mean square) at 2515, 0.390 at 2519, 0.391 at 2520
+/// and 0.402 at 2522. Both count the fog's faint light on the wall behind (0.002 at the bars' 143 studs); without it the dots ask for 2515.
+/// It shows where a level has only just begun, as at Size 40 in a 644 x 404 picture (3.02 levels).
+const BLOOM_SIZE_SCALE: f32 = 2520.0;
 /// The most levels a bloom keeps: Sizes 200, 400 and 1000 draw the same five in a 644 x 404 picture, 100 and 300 in one of 1288 x 808.
 #[doc(hidden)]
 pub const MAX_LEVELS: usize = 5;
@@ -68,7 +72,7 @@ fn tuned_glow() -> Option<[f32; 5]> {
 	values.try_into().ok()
 }
 
-/// `R_OBJECT_TUNE_BLOOM="scale=2515,view=510,glow=1,size=24"`, for fits: [`BLOOM_SIZE_SCALE`], the √(width x height)
+/// `R_OBJECT_TUNE_BLOOM="scale=2520,view=510,glow=1,size=24"`, for fits: [`BLOOM_SIZE_SCALE`], the √(width x height)
 /// the levels are counted for instead of the picture's, and the built-in glow's strength and Size. Keys left out keep
 /// their values.
 fn tuned_bloom(key: &str) -> Option<f32> {
