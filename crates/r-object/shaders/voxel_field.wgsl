@@ -37,18 +37,34 @@ fn kept(box: Seen, voxel: vec3<i32>) -> f32 {
 	return f32((visibility[byte / 4u] >> ((byte % 4u) * 8u)) & 255u) / 255.0;
 }
 
-// The voxel whose kept share the blur of `voxel` takes for the neighbour `at` cells from it (the light itself is the
-// neighbour's own). Roblox keeps the voxels in chunks of 32 x 16 x 32: past the lower side of its chunk a voxel takes the
-// share it has itself in the neighbour's place along that axis, past the upper side the neighbour's, and past more than one
-// side at once its own along each of them. (studio-automation 3d-light/lane-voxel-spread, lamps and 4-stud blocks at a
-// border across X, one across Y and one across X and Z: the light lost on the floor off by 0.0028 to 0.0035 of the lamp's,
-// as away from the borders; 0.0044 with the neighbour's share past an upper side and a second one.)
-fn shares_of(voxel: vec3<i32>, at: vec3<i32>) -> vec3<i32> {
+// What of its light the blur of `voxel` takes the neighbour `at` cells from it to keep (the light itself is the neighbour's
+// own). Roblox keeps the voxels in chunks of 32 x 16 x 32: past the lower side of its chunk a voxel takes the share it has
+// itself in the neighbour's place along that axis, past the upper side the neighbour's, and past more than one side at once
+// the mean of what it takes past each of them alone. (studio-automation 3d-light/lane-voxel-spread, lamps and 4-stud blocks at
+// a border across X, one across Y and one across X and Z: the light lost on the floor off by 0.0028 to 0.0035 of the lamp's,
+// as away from the borders. r-object's soft-lamp recordings, a block on a floor at a border across all three: 38 patches of its
+// faces within about 1 %; with its own share past every side, their feet were 4 to 9 % too dark.)
+fn kept_near(box: Seen, voxel: vec3<i32>, at: vec3<i32>) -> f32 {
 	let own = voxel >> VOXEL_CHUNK;
 	let other = (voxel + at) >> VOXEL_CHUNK;
-	let crossed = vec3<i32>(own != other);
-	let several = crossed.x + crossed.y + crossed.z > 1;
-	return voxel + select(at, vec3<i32>(0), (other < own) | ((other > own) & vec3<bool>(several)));
+	let crossed = own != other;
+	let past = select(vec3<i32>(0), at, other > own);
+	let sides = i32(crossed.x) + i32(crossed.y) + i32(crossed.z);
+	if (sides < 2) {
+		return kept(box, voxel + select(at, past, crossed));
+	}
+	let inside = voxel + select(at, vec3<i32>(0), crossed);
+	var sum = 0.0;
+	if (crossed.x) {
+		sum += kept(box, inside + vec3<i32>(past.x, 0, 0));
+	}
+	if (crossed.y) {
+		sum += kept(box, inside + vec3<i32>(0, past.y, 0));
+	}
+	if (crossed.z) {
+		sum += kept(box, inside + vec3<i32>(0, 0, past.z));
+	}
+	return sum / f32(sides);
 }
 
 @compute @workgroup_size(64)
@@ -87,7 +103,7 @@ fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
 				for (var i = -1; i <= 1; i++) {
 					let value = voxel_inject(light, kind, centre + vec3<f32>(f32(i), f32(j), f32(k)) * 4.0);
 					if (box.origin.w >= 0 && value > 0.0) {
-						sum += value * kept(box, shares_of(voxel, vec3<i32>(i, j, k)));
+						sum += value * kept_near(box, voxel, vec3<i32>(i, j, k));
 					} else {
 						sum += value;
 					}

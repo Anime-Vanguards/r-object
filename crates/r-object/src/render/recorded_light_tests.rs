@@ -395,6 +395,24 @@ fn soft_lamp_pool_as_recorded() {
 static SOFT_LAMP_CORNER: Shot = Shot::installed("soft-lamp-corner", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
 static SOFT_LAMP_MIDDLE: Shot = Shot::installed("soft-lamp-middle", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
 
+/// Under LightingStyle Soft the foot of a block (2 x 4 x 2, 3 studs off along -X) beside the shadowed lamp of [`soft_lamp_pool_as_recorded`]
+/// keeps as much of its light as in the client. A wall reads the voxels 6 studs out from it, so its foot reads the layer under the floor,
+/// past the borders of the voxels' chunks at x = 0, y = 0 and z = 0 (voxel_field.wgsl `kept_near`): OBJ-TECH's recording
+/// `corner-block-side`, automation/obj-board/side/soft-lamp/sim-53d9d2c; means of 4x4 pixels of take 1, within an eighth of a level of
+/// take 2's, three on the face towards the lamp and two on the face beside it. With a voxel's own share past every one of two borders
+/// the points were 2.5 to 3.5 of 255 darker. Needs Roblox's default sky from an install.
+#[test]
+fn soft_lamp_lights_a_blocks_foot_as_recorded() {
+	static BLOCK: Shot = Shot::installed_at("soft-lamp-corner-block", [10.0, 8.0, 12.0], [0.0, 1.5, 0.0], 50.0, (640, 360), 21);
+	BLOCK.shows(&[
+		([290, 196], [216.375, 216.4375, 216.75]),
+		([294, 192], [217.8125, 217.875, 218.3125]),
+		([276, 202], [217.0625, 217.1875, 217.5]),
+		([270, 202], [201.4375, 201.9375, 202.25]),
+		([268, 200], [201.125, 201.4375, 201.9375]),
+	]);
+}
+
 /// A part parked a billion studs above the floor or along the sun leaves only the block's shadow. The 4x4 means
 /// at the shadow, block, open floor and the distant cube's projected centre agree in both views. Studio 0.751.0.7511587,
 /// ClockTime 14, GeographicLatitude 0, quality 21, studio-automation far-parts/20261221-213644 (far-1e9) and
