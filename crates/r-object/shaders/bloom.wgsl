@@ -90,8 +90,12 @@ fn brightness(color: vec3<f32>, share: f32) -> f32 {
 	return mix(max(color.r, max(color.g, color.b)), dot(color, LUMINANCE), share);
 }
 
-// how far from its centre the outer samples of a texel lie (fs_down), in the finer level's texels
-const DOWN_REACH: f32 = 1.4375;
+// How far from its centre the outer samples of a texel lie (fs_down), in the finer level's texels: the four beside it 1.5, the four across
+// the corners 2 (√2 both ways), all nine alike. Single lit pixels at Threshold 0 show each sample (simulator recordings, Studio 0.751: round 32 dots at Size 8
+// 0.8 levels rms, 2.0 with all eight 1.4375 off both ways, which a bar along the picture's rows or columns cannot tell from it), and dots at Size
+// 20, 40 and 80 and bars turned 7, 20 and 45 degrees agree.
+const DOWN_REACH_BESIDE: f32 = 1.5;
+const DOWN_REACH_ACROSS: f32 = 1.41421356;
 
 // What the first level divides a texel's excess over the threshold by is its peak and this, a thousandth of a light unit
 // (render/bloom.rs LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
@@ -111,7 +115,8 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	var total = 0.0;
 	for (var y = -1; y <= 1; y++) {
 		for (var x = -1; x <= 1; x++) {
-			let position = (center + vec2<f32>(f32(x), f32(y)) * DOWN_REACH) * texel;
+			let reach = select(DOWN_REACH_BESIDE, DOWN_REACH_ACROSS, x != 0 && y != 0);
+			let position = (center + vec2<f32>(f32(x), f32(y)) * reach) * texel;
 			let held = textureSampleLevel(input, bloom_sampler, position, 0.0).rgb;
 			// the scene is filtered as √x, so a sample across a bright edge reads less than the mean light
 			let light = select(held, held * held, first);

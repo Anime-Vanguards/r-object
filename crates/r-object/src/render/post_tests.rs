@@ -449,3 +449,83 @@ fn light_that_covers_nothing_hides_a_flat_background() {
 	let [_, dim, bare] = draw(0.02, &[], Background::Color(color));
 	assert!((0..3).all(|channel| dim[channel] >= bare[channel] - 20), "{dim:?} in a dim beam, {bare:?} beside it");
 }
+
+/// White Neon plates before black, their corners on the view's pixels (x, y, width, height, degrees they are turned), 40 studs before a camera of 20
+/// degrees, under one BloomEffect: the green of every pixel of a view of 644 x 404.
+fn neon_plates(renderer: &Renderer, plates: &[[f32; 5]], size: f32, threshold: f32) -> Vec<f32> {
+	let stud = 10f32.to_radians().tan() / 202.0 * 40.0;
+	let mut model = ModelBuilder::new("Plates");
+	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::NEG_Z * 41.5), size: Vec3::new(60.0, 40.0, 1.0), color: [0; 3], material: 288, ..Default::default() });
+	for &[x, y, width, height, turned] in plates {
+		let middle = Vec3::new((x + width * 0.5 - 322.0) * stud, (202.0 - y - height * 0.5) * stud, -40.025);
+		let cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(turned.to_radians()), middle);
+		model.part(&PartSpec { name: "Plate".into(), cframe, size: Vec3::new(width * stud, height * stud, 0.05), color: [255; 3], material: 288, ..Default::default() });
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = Environment { brightness: 0.0, ambient: Vec3::ZERO, outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Environment::default() };
+	scene.environment.effects = vec![PostEffect::Bloom { intensity: 1.0, size, threshold }];
+	let view = ViewRequest { width: 644, height: 404, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 20.0 }, background: Background::Color([0.0; 3]), ..Default::default() };
+	let (images, _) = renderer.render(&scene, std::slice::from_ref(&view)).expect("a render");
+	images[0].rgba.iter().skip(1).step_by(4).map(|&green| f32::from(green)).collect()
+}
+
+/// The nine samples of a halving weigh alike, the four beside the middle one 1.5 texels from it and the four across the corners 2
+/// (bloom.wgsl fs_down). Single lit pixels at Threshold 0 show each sample, a bar turned 45 degrees what they do together: the green of every
+/// pixel from 3 beside the dots on, and of a row across the bar, as recorded with our own automation tool (Roblox Studio 0.751, 644 x 404, quality level
+/// 21). With all eight 1.4375 off both ways, which bars along the rows and columns cannot tell from it, the dots are up to 8 levels off (rms
+/// 2.5 to 3.5) and the bar 2.
+#[test]
+fn a_halving_s_nine_samples_lie_as_in_studio() {
+	let post = Post::new();
+	type Dot = ([usize; 2], usize, &'static [&'static [u8]]);
+	let dots: [Dot; 3] = [
+		([24, 24], 1, &[
+			&[16, 43, 50, 40, 27, 12, 3],
+			&[43, 102, 115, 96, 70, 34, 9],
+			&[50, 115, 127, 105, 77, 38, 10],
+			&[40, 96, 105, 254, 152, 25, 7],
+			&[27, 70, 77, 152, 30, 14, 4],
+			&[12, 34, 38, 25, 14, 6, 1],
+			&[3, 9, 10, 7, 4, 2, 0],
+		]),
+		([97, 25], 1, &[
+			&[0, 0, 0, 0, 0, 0, 0],
+			&[0, 3, 7, 15, 25, 23, 8],
+			&[0, 7, 21, 41, 65, 60, 23],
+			&[0, 15, 41, 254, 171, 93, 38],
+			&[0, 25, 65, 172, 131, 121, 54],
+			&[0, 23, 60, 93, 121, 111, 48],
+			&[0, 8, 23, 38, 54, 48, 18],
+		]),
+		([408, 24], 4, &[
+			&[16, 43, 72, 102, 114, 114, 102, 73, 43, 16],
+			&[43, 102, 150, 184, 196, 196, 184, 150, 102, 43],
+			&[72, 150, 193, 218, 225, 225, 218, 193, 150, 72],
+			&[102, 184, 218, 255, 255, 255, 255, 218, 184, 102],
+			&[115, 196, 226, 255, 255, 255, 255, 226, 196, 115],
+			&[116, 197, 227, 255, 255, 255, 255, 227, 197, 116],
+			&[105, 187, 220, 255, 255, 255, 255, 220, 187, 105],
+			&[76, 154, 196, 231, 235, 235, 231, 196, 153, 75],
+			&[46, 107, 154, 187, 198, 198, 187, 153, 106, 45],
+			&[17, 46, 76, 105, 117, 117, 105, 75, 45, 17],
+		]),
+	];
+	let shown = neon_plates(&post.renderer, &dots.map(|([x, y], side, _)| [x as f32, y as f32, side as f32, side as f32, 0.0]), 8.0, 0.0);
+	for ([x, y], _, studio) in dots {
+		let off: Vec<f32> = studio.iter().enumerate().flat_map(|(row, levels)| levels.iter().enumerate().map(move |(column, &level)| (row, column, f32::from(level)))).map(|(row, column, level)| shown[(y - 3 + row) * 644 + x - 3 + column] - level).collect();
+		let rms = (off.iter().map(|off| off * off).sum::<f32>() / off.len() as f32).sqrt();
+		let most = off.iter().fold(0.0, |most: f32, off| most.max(off.abs()));
+		println!("the dot at {x}, {y}: {most} levels off at most, rms {rms:.2}");
+		assert!(most <= 4.0 && rms < 1.9, "the dot at {x}, {y}: {most} levels off at most, rms {rms:.2}: {off:?}");
+	}
+	let rows: [(f32, f32, usize, &[u8]); 2] = [
+		(8.0, 1.0, 540, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 141, 244, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 242, 141, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+		(24.0, 2.0, 520, &[3, 4, 5, 6, 7, 9, 11, 13, 15, 18, 21, 24, 28, 33, 38, 43, 49, 58, 68, 79, 90, 105, 121, 137, 153, 168, 183, 195, 205, 220, 248, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 248, 220, 208, 195, 182, 169, 153, 137, 120, 104, 91, 78, 66, 57, 49, 43, 37, 32, 28, 24, 21, 18, 15, 13, 11, 9, 7, 6, 5, 4, 3, 3, 2, 2]),
+	];
+	for (size, threshold, from, studio) in rows {
+		let shown = neon_plates(&post.renderer, &[[554.0, 82.0, 14.0, 240.0, -45.0]], size, threshold);
+		let off: Vec<f32> = studio.iter().enumerate().map(|(column, &level)| shown[202 * 644 + from + column] - f32::from(level)).collect();
+		println!("the bar at Size {size}, Threshold {threshold}: {off:?}");
+		assert!(off.iter().all(|off| off.abs() <= 1.0), "the bar at Size {size}, Threshold {threshold}: {off:?}");
+	}
+}
