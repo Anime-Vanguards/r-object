@@ -484,8 +484,9 @@ fn a_surface_selections_bars_are_lit_from_the_camera() {
 		let root = model.model;
 		let selection = model.child(root, InstanceBuilder::new("SurfaceSelection").with_property("Color3", Color3::new(grey, grey, grey)).with_property("TargetSurface", Enum::from_u32(2)));
 		model.set(selection, "Adornee", part);
-		// the middle of the upper bar's face
-		at(&rules.flat(model, [0.0, 0.8, 60.0], [0.0, 0.8, 0.0], 1.0), 160, 90)
+		// the middle of the upper bar's face, which lies 0.4 studs in front of the axis the part turns on, so the turn moves it aside
+		let x = 0.4 * turn.to_radians().sin();
+		at(&rules.flat(model, [x, 0.8, 60.0], [x, 0.8, 0.0], 1.0), 160, 90)
 	};
 	// n·v; black, grey 0.5 and white
 	for (n_dot_v, black, grey, white) in [
