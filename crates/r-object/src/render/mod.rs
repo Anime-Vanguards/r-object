@@ -375,7 +375,7 @@ mod texture_files;
 pub mod texture_pack;
 pub mod trails;
 mod voxel_field;
-pub use downloads::{downloads, texture_packs, view_downloads};
+pub use downloads::{downloads, name_bytes, texture_packs, view_downloads};
 
 use std::collections::HashMap;
 use std::ops::Range;

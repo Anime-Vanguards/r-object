@@ -91,7 +91,7 @@ impl Model {
 	pub fn wanted(&mut self) -> Vec<String> {
 		let Some(scene) = &self.scene else { return Vec::new() };
 		let mut uris: Vec<String> = view_downloads(scene).into_iter().map(|Download::Asset(uri)| uri).collect();
-		let mut packs: Vec<&str> = texture_packs(scene).into_iter().filter(|uri| self.assets.is_provided(uri)).collect();
+		let mut packs: Vec<&str> = texture_packs(scene).into_keys().filter(|uri| self.assets.is_provided(uri)).collect();
 		packs.sort_unstable();
 		for uri in packs {
 			if let Ok(fetched) = self.assets.fetch(uri)
