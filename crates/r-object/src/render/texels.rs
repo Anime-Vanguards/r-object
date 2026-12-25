@@ -509,7 +509,8 @@ const ROUGH_PREFIX: &str = "r-object-rough:";
 /// alone, from DiamondPlate, whose roughness is 0.17 to 0.5, to a rough map under Carpet's normal map, the light's mean is 0.94 to 1.03 of a
 /// client's with it and its contrast 0.89 to 1.09; without the relief the contrast is up to 3.1 times (studio-automation sim-84ee404,
 /// mat-black and mat-levels-b of 2026-12-24; notes/materials.md "Sharpness and relief")
-const RELIEF_TO_ROUGHNESS: f32 = 2.4;
+#[doc(hidden)]
+pub const RELIEF_TO_ROUGHNESS: f32 = 2.4;
 
 /// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI): its smaller
 /// levels take in the relief the normal map's level of the same size has lost ([`super::Renderer::rough_levels`]). The normal map
@@ -544,47 +545,79 @@ pub struct Averages<const N: usize> {
 	pub width: usize,
 	#[doc(hidden)]
 	pub height: usize,
-	/// A row of each level that waits for the one under it
+	/// Of each level: how many of its rows came, and the smaller level's row they have begun
 	#[doc(hidden)]
-	pub pending: Vec<Option<Vec<[f32; N]>>>,
+	pub begun: Vec<(usize, Vec<[f32; N]>)>,
+}
+
+/// What a smaller level's texel `at` takes of the three texels from twice `at` on, along a side of `side`: half of two, or where the side is
+/// odd the share of each that lies under it (as `r_object_image::MipFilter::Box`).
+fn shares(side: usize, at: usize) -> [f32; 3] {
+	if side.is_multiple_of(2) {
+		return [0.5, 0.5, 0.0];
+	}
+	[side / 2 - at, side / 2, at + 1].map(|share| share as f32 / side as f32)
 }
 
 impl<const N: usize> Averages<N> {
-	/// `None` where a side does not halve evenly down to 1.
 	#[doc(hidden)]
-	pub fn new(width: u32, height: u32) -> Option<Averages<N>> {
-		let halvings = width.max(height).checked_ilog2()?;
-		(width.is_power_of_two() && height.is_power_of_two()).then(|| Averages { width: width as usize, height: height as usize, pending: vec![None; halvings as usize] })
+	pub fn new(width: u32, height: u32) -> Averages<N> {
+		let halvings = width.max(height).max(1).ilog2() as usize;
+		Averages { width: width as usize, height: height as usize, begun: vec![(0, Vec::new()); halvings] }
 	}
 
 	/// Takes the first level's next row; `made` gets every row that completes, with its level.
 	#[doc(hidden)]
 	pub fn push(&mut self, mut row: Vec<[f32; N]>, mut made: impl FnMut(usize, &[[f32; N]])) {
 		made(0, &row);
-		for level in 0..self.pending.len() {
-			if self.height >> level > 1 {
-				let Some(above) = self.pending[level].take() else {
-					self.pending[level] = Some(row);
-					return;
+		for (level, (came, begun)) in self.begun.iter_mut().enumerate() {
+			let (across, down) = (self.width >> level, self.height >> level);
+			if down > 1 {
+				let (at, second, odd) = (*came / 2, *came % 2 == 1, down % 2 == 1);
+				*came += 1;
+				let mut add = |share: f32| {
+					for (sum, texel) in begun.iter_mut().zip(&row) {
+						*sum = std::array::from_fn(|n| sum[n] + texel[n] * share);
+					}
 				};
-				row = above.iter().zip(&row).map(|(above, below)| std::array::from_fn(|n| (above[n] + below[n]) * 0.5)).collect();
+				if second {
+					add(shares(down, at)[1]);
+					if odd {
+						return;
+					}
+					row = std::mem::take(begun);
+				} else {
+					// where the side is odd, a row between two of the smaller level's ends the one and begins the other
+					let ends = odd && at > 0;
+					if ends {
+						add(shares(down, at - 1)[2]);
+					}
+					let share = shares(down, at)[0];
+					let begins = row.iter().map(|texel| texel.map(|value| value * share)).collect();
+					row = std::mem::replace(begun, begins);
+					if !ends {
+						return;
+					}
+				}
 			}
-			if self.width >> level > 1 {
-				row = row.chunks_exact(2).map(|pair| std::array::from_fn(|n| (pair[0][n] + pair[1][n]) * 0.5)).collect();
+			if across > 1 {
+				row = (0..across / 2)
+					.map(|x| row[2 * x..].iter().zip(shares(across, x)).fold([0.0; N], |sum, (texel, share)| std::array::from_fn(|n| sum[n] + texel[n] * share)))
+					.collect();
 			}
 			made(level + 1, &row);
 		}
 	}
 }
 
-/// Reads an upload's first level a row of RGBA8 texels at a time into what `begin` makes of its size; `None` where `begin` makes
-/// nothing, or the upload has levels or blocks of its own.
+/// Reads an upload's first level a row of RGBA8 texels at a time into what `begin` makes of its size; `None` where the upload has levels or
+/// blocks of its own.
 #[doc(hidden)]
-pub fn first_level<T>(uri: &str, fetched: &r_object_assets::Fetched, begin: impl FnOnce(u32, u32) -> Option<T>, mut push: impl FnMut(&mut T, &[u8])) -> Result<Option<T>> {
+pub fn first_level<T>(uri: &str, fetched: &r_object_assets::Fetched, begin: impl FnOnce(u32, u32) -> T, mut push: impl FnMut(&mut T, &[u8])) -> Result<Option<T>> {
 	let failed = |error| anyhow::anyhow!("{uri}: {error}");
 	let (origin, bytes) = (r_object_image::Origin::of(fetched.downloaded()), &fetched.bytes);
 	if let Some(mut rows) = origin.png_rows(bytes) {
-		let Some(mut made) = begin(rows.width(), rows.height()) else { return Ok(None) };
+		let mut made = begin(rows.width(), rows.height());
 		while let Some(row) = rows.next_row().map_err(failed)? {
 			push(&mut made, row);
 		}
@@ -594,36 +627,66 @@ pub fn first_level<T>(uri: &str, fetched: &r_object_assets::Fetched, begin: impl
 	if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() != 1 || image.depth > 1 || image.layers > 1 {
 		return Ok(None);
 	}
-	let Some(mut made) = begin(image.width, image.height) else { return Ok(None) };
+	let mut made = begin(image.width, image.height);
 	for row in image.levels[0].chunks_exact(image.width as usize * 4) {
 		push(&mut made, row);
 	}
 	Ok(Some(made))
 }
 
-/// What a normal map's levels lose of its relief: 1 less the length of the mean of the unit normals under each texel, by the level's
-/// size.
-type LostRelief = std::collections::HashMap<(u32, u32), Vec<f32>>;
-
-/// A normal map's size and its [`LostRelief`] (x in red, y in green), `None` as for [`first_level`].
+/// What a normal map's smaller levels have lost of its relief: 1 less the length of the mean of the unit normals under each texel.
 #[doc(hidden)]
-pub fn lost_relief(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<((usize, usize), LostRelief)>> {
-	let begin = |width, height| Averages::<3>::new(width, height).map(|averages| (averages, LostRelief::new()));
+pub struct LostRelief {
+	/// The normal map's own size
+	#[doc(hidden)]
+	pub size: (u32, u32),
+	/// Every level's texels from the second on
+	levels: Vec<Vec<f32>>,
+}
+
+impl LostRelief {
+	/// What is lost under each texel of another map's level of `size`: this map's level of that size; where it has none, the two levels next
+	/// to it in size mixed as the card mixes them there, each read in the texel's middle. Empty for the first level, whose normals are whole.
+	#[doc(hidden)]
+	pub fn at(&self, size: (u32, u32)) -> std::borrow::Cow<'_, [f32]> {
+		let sized = |level: usize| ((self.size.0 >> level).max(1), (self.size.1 >> level).max(1));
+		if let Some(level) = (0..=self.levels.len()).find(|&level| sized(level) == size) {
+			return level.checked_sub(1).map_or(&[][..], |level| self.levels[level].as_slice()).into();
+		}
+		let texels = |(width, height): (u32, u32)| width as f32 * height as f32;
+		let depth = ((texels(self.size) / texels(size)).log2() * 0.5).clamp(0.0, self.levels.len() as f32);
+		let read = |level: usize, x: u32, y: u32| {
+			let Some(lost) = level.checked_sub(1).and_then(|level| self.levels.get(level)) else { return 0.0 };
+			let (width, height) = sized(level);
+			let middle = |at: u32, of: u32, side: u32| ((2 * at + 1) * side / (2 * of)) as usize;
+			lost[middle(y, size.1, height) * width as usize + middle(x, size.0, width)]
+		};
+		let (above, share) = (depth as usize, depth.fract());
+		let mixed = |x: u32, y: u32| read(above, x, y) * (1.0 - share) + read(above + 1, x, y) * share;
+		(0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| mixed(x, y)).collect::<Vec<f32>>().into()
+	}
+}
+
+/// A normal map's [`LostRelief`] (x in red, y in green), `None` as for [`first_level`].
+#[doc(hidden)]
+pub fn lost_relief(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<LostRelief>> {
+	let begin = |width, height| {
+		let averages = Averages::<3>::new(width, height);
+		let levels = vec![Vec::new(); averages.begun.len()];
+		(averages, LostRelief { size: (width, height), levels })
+	};
 	let made = first_level(uri, fetched, begin, |(averages, lost), row| {
 		let normals = row.chunks_exact(4).map(|texel| {
 			let [x, y] = [texel[0], texel[1]].map(|value| value as f32 / 127.5 - 1.0);
 			[x, y, (1.0 - x * x - y * y).max(0.0).sqrt()]
 		});
-		let (width, height) = (averages.width as u32, averages.height as u32);
 		averages.push(normals.collect(), |level, row| {
-			// (the first level's own normals are whole)
 			if level > 0 {
-				let size = ((width >> level).max(1), (height >> level).max(1));
-				lost.entry(size).or_default().extend(row.iter().map(|[x, y, z]| (1.0 - (x * x + y * y + z * z).sqrt()).max(0.0)));
+				lost.levels[level - 1].extend(row.iter().map(|[x, y, z]| (1.0 - (x * x + y * y + z * z).sqrt()).max(0.0)));
 			}
 		});
 	})?;
-	Ok(made.map(|(averages, lost)| ((averages.width, averages.height), lost)))
+	Ok(made.map(|(_, lost)| lost))
 }
 
 /// What [`raw_key`] puts before the key of a map that is read uncompressed.

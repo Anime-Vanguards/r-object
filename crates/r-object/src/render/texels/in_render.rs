@@ -32,9 +32,9 @@ impl super::super::Renderer {
 	/// A material's roughness map ([`rough_key`]): each smaller level the average of the stored values squared, widened by the relief
 	/// the normal map's level of its size has lost ([`relief_roughness`]); BC4 where `bc`. One smaller than its normal map gets the
 	/// levels it lacks above its own first, which stands for lost relief too (pre-2022 Foil's is 4 x 4 beside 512 x 512). The plain
-	/// levels alone where either map brings its own or has a side that does not halve evenly, and where Roblox will not give the
-	/// normal map ([`super::super::refused_for_good`]), which a surface then draws without. One that has only not come (offline, a timeout)
-	/// fails this map too, or its plain levels would stay once the normal map is there.
+	/// levels alone where either map brings its own, and where Roblox will not give the normal map ([`super::super::refused_for_good`]),
+	/// which a surface then draws without. One that has only not come (offline, a timeout) fails this map too, or its plain levels
+	/// would stay once the normal map is there.
 	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<Made> {
 		use r_object_image::{LevelEncoder, PixelFormat};
 		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
@@ -44,21 +44,20 @@ impl super::super::Renderer {
 			Err(_) if self.assets.local_only().fetch(normal).is_err_and(|error| super::super::refused_for_good(&error)) => return Ok(Made { image: plain()?, lasting: false }),
 			normals => normals?,
 		};
-		let red = |width: u32, height: u32| Some((Averages::<1>::new(width, height)?, Vec::with_capacity(width as usize * height as usize)));
+		let red = |width: u32, height: u32| (Averages::<1>::new(width, height), Vec::with_capacity(width as usize * height as usize));
 		let relief = lost_relief(normal, &normals)?;
 		let stored = first_level(roughness, &bytes, red, |(_, stored), row| stored.extend(row.chunks_exact(4).map(|texel| texel[0])))?;
-		let (Some((normal_size, lost)), Some((mut averages, stored))) = (relief, stored) else {
+		let (Some(relief), Some((mut averages, stored))) = (relief, stored) else {
 			return Ok(Made { image: plain()?, lasting: true });
 		};
 		let (width, height) = (averages.width, averages.height);
-		// how many halvings the normal map is larger by, where the two are alike in shape
-		let above = if normal_size.0 > width && normal_size.0 * height == normal_size.1 * width { (normal_size.0 / width).ilog2() as usize } else { 0 };
+		// how many halvings the normal map is larger by
+		let above = (relief.size.0 as usize / width).min(relief.size.1 as usize / height).max(1).ilog2() as usize;
 		let size = ((width << above) as u32, (height << above) as u32);
 		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { PixelFormat::Bc4 } else { PixelFormat::Rgba8 };
-		let mut levels: Vec<_> = (0..=above + averages.pending.len())
-			.map(|level| ((size.0 >> level).max(1), (size.1 >> level).max(1)))
-			.map(|size| (LevelEncoder::new(format, size.0, size.1), lost.get(&size).map_or(&[][..], |lost| lost)))
-			.collect();
+		let sizes: Vec<_> = (0..=above + averages.begun.len()).map(|level| ((size.0 >> level).max(1), (size.1 >> level).max(1))).collect();
+		let lost: Vec<_> = sizes.iter().map(|&size| relief.at(size)).collect();
+		let mut levels: Vec<_> = sizes.iter().zip(&lost).map(|(size, lost)| (LevelEncoder::new(format, size.0, size.1), &lost[..])).collect();
 		let mut push = |level: usize, row: &[[f32; 1]]| {
 			let (encoder, lost) = &mut levels[level];
 			let (under, rest) = lost.split_at(row.len().min(lost.len()));

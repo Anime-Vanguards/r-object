@@ -156,6 +156,31 @@
 		for (level, texels) in read(&rough_key(Some(flat), mixed), TextureUse::Scalar).levels.iter().enumerate().skip(1) {
 			assert!(texels.chunks_exact(4).all(|texel| (texel[0] as f32 / 255.0 - 0.583).abs() < 0.008), "level {level}: {} not 0.583", texels[0] as f32 / 255.0);
 		}
+		// sides that don't halve evenly go by the same rule: maps of 12 x 12 texels (6, 3 and 1 on), and of 12 beside 16
+		let [relief_12, flat_12, rough_12, mixed_12] = [1, 2, 3, 4].map(|n| format!("rbxassetid://757575{n}"));
+		let twelve = |texel: &dyn Fn(usize) -> [u8; 4]| (0..12 * 12).flat_map(texel).collect::<Vec<u8>>();
+		seed(state.path(), &relief_12, &twelve(&|index| [if index % 2 == 0 { 204 } else { 51 }, 128, 255, 255]));
+		seed(state.path(), &flat_12, &twelve(&|_| [128, 128, 255, 255]));
+		seed(state.path(), &rough_12, &twelve(&|_| [128, 128, 128, 255]));
+		seed(state.path(), &mixed_12, &twelve(&|index| if index % 2 == 0 { [51, 51, 51, 255] } else { [204, 204, 204, 255] }));
+		// (at 12 texels a map between the 16 and the 8 of the relief takes in the share of the 8's that the card mixes in there)
+		let between = (0.502f32 * 0.502 + RELIEF_TO_ROUGHNESS * 0.2 * (16.0f32 / 12.0).log2()).sqrt();
+		let cases = [
+			(relief_12.as_str(), rough_12.as_str(), Some(0.502), 0.855),
+			(relief, rough_12.as_str(), Some(between), 0.855),
+			(flat_12.as_str(), mixed_12.as_str(), None, 0.583),
+			(flat, mixed_12.as_str(), None, 0.583),
+		];
+		for (normal, rough, first, smaller) in cases {
+			let image = read(&rough_key(Some(normal), rough), TextureUse::Scalar);
+			assert_eq!((image.width, image.height, image.levels.len()), (12, 12, 4));
+			for (level, want) in [first, Some(smaller), Some(smaller), Some(smaller)].into_iter().enumerate().filter_map(|(level, want)| Some((level, want?))) {
+				for texel in image.levels[level].chunks_exact(4) {
+					let value = texel[0] as f32 / 255.0;
+					assert!((value - want).abs() < 0.008, "{rough} under {normal}, level {level}: {value} not {want}");
+				}
+			}
+		}
 		assert_eq!(rough_key(None, rough), rough);
 		assert_eq!(rough_key(Some("rbxasset://textures/x.png"), rough), rough);
 		// the normal map: the same levels under a material's colour key too, all of the slope in the one texel over it
@@ -192,6 +217,29 @@
 		assert!(beside.levels == alone.levels);
 		assert!(made(&rough_key(Some(awaited), rough)).is_err(), "a normal map still to come");
 		drop((renderer, offline));
+	}
+
+	/// The averages of a map whose first level comes a row at a time are the image library's box filter's, for sides that halve evenly and
+	/// for odd ones: as many rows of as many texels at every level, each texel within rounding.
+	#[test]
+	fn averages_by_rows_are_the_box_filters() {
+		for (width, height) in [(16u32, 16u32), (12, 20), (5, 3), (7, 9), (1, 9), (11, 1), (2, 6), (1, 1)] {
+			let texel = |index: u32| (index * 97 + index * index * 31) as u8;
+			let mut image = r_object_image::Image::from_rgba8(width, height, (0..width * height).flat_map(|index| [texel(index); 4]).collect());
+			r_object_image::generate_mips(&mut image);
+			let mut averages = Averages::<1>::new(width, height);
+			let mut levels = vec![Vec::new(); image.levels.len()];
+			for y in 0..height {
+				let row = (0..width).map(|x| [texel(y * width + x) as f32]).collect();
+				averages.push(row, |level, row| levels[level].extend(row.iter().map(|[value]| *value)));
+			}
+			for (level, (made, filtered)) in levels.iter().zip(&image.levels).enumerate() {
+				assert_eq!(made.len() * 4, filtered.len(), "{width} x {height}, level {level}");
+				for (made, filtered) in made.iter().zip(filtered.chunks_exact(4)) {
+					assert!((made - filtered[0] as f32).abs() <= 1.5, "{width} x {height}, level {level}: {made} not {}", filtered[0]);
+				}
+			}
+		}
 	}
 
 	#[test]
