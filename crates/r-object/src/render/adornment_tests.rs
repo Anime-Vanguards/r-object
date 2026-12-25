@@ -69,6 +69,46 @@
 		}
 	}
 
+	/// A line that is always on top is drawn over the finished picture, which has fewer pixels than a supersampled view's frame: it is as
+	/// wide there as in a view without supersampling.
+	#[test]
+	fn a_line_over_the_finished_picture_is_as_wide_in_a_supersampled_view() {
+		use crate::render::documented_tests::{Studio, lit};
+
+		let studio = Studio::without_an_install("line-on-top-supersampled");
+		let scene = lit(upright_line(true), |_| {});
+		let [plain, supersampled] = [1, 2].map(|supersample| {
+			let request = ViewRequest { width: 128, height: 128, gui_scale: Some(1.5), supersample, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+			let (images, _) = studio.renderer.render(&scene, &[request]).unwrap();
+			images[0].rgba[64 * 128 * 4..65 * 128 * 4].iter().step_by(4).copied().collect::<Vec<u8>>()
+		});
+		assert!(plain.iter().filter(|&&red| red > 200).count() >= 12, "{plain:?}");
+		assert!(plain.iter().zip(&supersampled).all(|(one, other)| one.abs_diff(*other) <= 2), "{plain:?} and supersampled {supersampled:?}");
+	}
+
+	/// A picture with a transparent background holds straight alpha, so a see-through handle over it keeps its own colour there.
+	#[test]
+	fn a_handle_over_a_transparent_background_keeps_its_colour() {
+		use crate::render::documented_tests::{Studio, lit};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		let studio = Studio::without_an_install("adornment-transparent-background");
+		for (transparency, alpha) in [(0.0f32, 255u8), (0.5, 128)] {
+			let mut model = ModelBuilder::new("Adorned");
+			let target = model.part(&PartSpec { transparency: 1.0, ..Default::default() });
+			let handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(2.0, 2.0, 0.2)).with_property("Color3", Color3::new(0.2, 0.6, 1.0)).with_property("Transparency", transparency);
+			let handle = model.child(model.model, handle.with_property("AlwaysOnTop", true).with_property("ZIndex", 0i32));
+			model.set(handle, "Adornee", target);
+			let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 50.0 }, background: Background::Transparent, ..Default::default() };
+			let (images, _) = studio.renderer.render(&lit(model, |_| {}), &[request]).unwrap();
+			let middle = &images[0].rgba[(32 * 64 + 32) * 4..][..4];
+			assert!(middle.iter().zip([51, 153, 255, alpha]).all(|(channel, wanted)| channel.abs_diff(wanted) <= 2), "Transparency {transparency}: {middle:?}");
+			assert_eq!(images[0].rgba[..4], [0; 4], "nothing beside it");
+		}
+	}
+
 	/// The unit tube misses the right plane even at its far side. The last pixel centre
 	/// is 7.6 pixels from the projected axis, inside the scaled line's solid radius of 8.25.
 	#[test]
@@ -156,4 +196,43 @@
 			let white = middle(1.0, lit);
 			assert!(white.iter().all(|&channel| (220..=226).contains(&channel)), "white, lit {lit}: {white:?}");
 		}
+	}
+
+	/// An AlwaysOnTop handle of ZIndex 0 or more lies over the finished picture in its plain Color3: a sphere of Color3 0.2, 0.6, 1 reads
+	/// 51, 153, 255 all over, before a wall or behind it, its glow gone and its edge a pixel's (the scene board's
+	/// highlight/adorn-box-ontop-True-z, a Roblox client). Its box and its colour here are other ones than the recording's; the exposure is
+	/// this test's own check that nothing after the scene changes it. One of ZIndex -1 takes the tone curve as before.
+	#[test]
+	fn a_handle_with_a_z_index_lies_over_the_finished_picture() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		let (_state, renderer) = offline_renderer("adornment-finished");
+		let size = 64u32;
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: true, ..Default::default() };
+		let row = |z_index: i32, transparency: f32, exposure: f32| -> Vec<[u8; 3]> {
+			let mut model = crate::scene::build::ModelBuilder::new("Adorned");
+			let root = model.model;
+			// (a wall before the handle, black, so that what lies over it shows alone)
+			model.part(&crate::scene::build::PartSpec { name: "Wall".into(), size: Vec3::new(8.0, 8.0, 0.5), cframe: Affine3A::from_translation(Vec3::Z * 2.0), color: [0; 3], ..Default::default() });
+			let target = model.part(&crate::scene::build::PartSpec { name: "T".into(), size: Vec3::ONE, transparency: 1.0, ..Default::default() });
+			let handle = model.child(root, InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(2.0, 6.0, 0.2)).with_property("Color3", Color3::new(0.4, 0.8, 1.0)).with_property("AlwaysOnTop", true).with_property("ZIndex", z_index).with_property("Transparency", transparency));
+			model.set(handle, "Adornee", target);
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { exposure_compensation: exposure, brightness: 0.0, ambient: Vec3::ZERO, outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			let start = (size / 2 * size * 4) as usize;
+			images[0].rgba[start..start + (size * 4) as usize].as_chunks::<4>().0.iter().map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+		};
+		let near = |pixel: [u8; 3], wanted: [u8; 3]| pixel.iter().zip(wanted).all(|(&channel, wanted)| channel.abs_diff(wanted) <= 1);
+		for exposure in [0.0, 1.5] {
+			let over = row(0, 0.0, exposure);
+			assert!(near(over[32], [102, 204, 255]), "exposure {exposure}: {:?}", over[32]);
+			// no pixel is between the handle and the wall
+			assert!(over.iter().all(|&pixel| near(pixel, over[32]) || near(pixel, over[0])), "exposure {exposure}: {over:?}");
+		}
+		let through = row(10, 0.5, 0.0);
+		assert!(near(through[32], [51, 102, 128]), "half over black: {:?}", through[32]);
+		assert!(row(-1, 0.0, 0.0)[32][0] < 5, "ZIndex -1 stays behind the wall");
+		drop(renderer);
 	}

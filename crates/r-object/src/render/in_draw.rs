@@ -788,6 +788,9 @@ pub struct DrawItem {
 	/// Drawn over the world without a depth test, in this order.
 	#[doc(hidden)]
 	pub on_top: Option<i32>,
+	/// Drawn over the finished picture instead of with the world (`Pipelines::finished`).
+	#[doc(hidden)]
+	pub finished: bool,
 	/// Drawn into the ambient occlusion's depth and normals when opaque (not a joint's pin and disc:
 	/// [`Renderer::push_joints`])
 	#[doc(hidden)]
@@ -826,6 +829,7 @@ impl DrawItem {
 			&& self.with_glass == other.with_glass
 			&& self.tie == other.tie
 			&& self.on_top == other.on_top
+			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
 			&& self.file_mesh == other.file_mesh
 			&& self.bound.0.to_array().map(f32::to_bits) == other.bound.0.to_array().map(f32::to_bits)

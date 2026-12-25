@@ -398,11 +398,10 @@ fn legacy_always_on_top_only_brightens_handles_with_default_shading() {
 			let handle = InstanceBuilder::new(class)
 				.with_property("Color3", Color3::new(0.25, 0.125, 0.375))
 				.with_property("Shading", Enum::from_u32(shading))
-				.with_property("AlwaysOnTop", on_top)
-				.with_property("ZIndex", 3i32);
+				.with_property("AlwaysOnTop", on_top);
 			adorning(handle)[0].color
 		};
-		// The default gets brighter in both Studio takes of 3d-draw/audit-adornments/2026-12-18-212044-2ad372.
+		// The default gets brighter in both Studio takes of 3d-draw/audit-adornments/2026-12-18-212044-2ad372, at the default ZIndex, -1.
 		assert!(color(0, true).x > color(0, false).x, "{class} Default");
 		for shading in 1..=4 {
 			assert_eq!(color(shading, true), color(shading, false), "{class} Shading {shading}");

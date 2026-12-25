@@ -2086,6 +2086,29 @@ fn fs_decal(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 }
 
 @fragment
+fn fs_finished(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	return over_picture(input, front_facing, false);
+}
+
+// An ImageHandleAdornment's: on its own face alone, as fs_decal draws it in the world
+@fragment
+fn fs_finished_image(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	return over_picture(input, front_facing, true);
+}
+
+// A handle over the finished picture (scene::Adorned::finished): its plain colour as it is shown, no fog, no light, blended with the
+// picture's own levels. That picture has fewer pixels than a supersampled view's frame, in whose pixels a line fades at its edge
+// (line_opacity): the place in the frame comes from the place in the world.
+fn over_picture(input: VertexOutput, front_facing: bool, is_decal: bool) -> vec4<f32> {
+	var in_frame = input;
+	let seen = frame.view_proj * vec4<f32>(input.world_position, 1.0);
+	in_frame.clip = vec4<f32>((seen.xy / seen.w * vec2<f32>(0.5, -0.5) + 0.5) * frame.viewport.xy, input.clip.zw);
+	let surface = shade_surface(in_frame, front_facing, false, is_decal);
+	let alpha = saturate(surface.a);
+	return vec4<f32>(saturate(sqrt(max(surface.rgb, vec3<f32>(0.0)))) * alpha, alpha);
+}
+
+@fragment
 fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let shaded = shade(input, front_facing, false, false);
 	// premultiplied alpha, in √x

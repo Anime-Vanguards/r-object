@@ -6306,6 +6306,8 @@ impl Renderer {
 					materials::decal_shine(part.decal_material(), materials::shows_2022(&part.class, context.use_2022), mean)
 				});
 				let own_maps = decal_key.normal.is_some() || decal_key.metalness.is_some() || decal_key.roughness.is_some();
+				// (an ImageHandleAdornment's over the finished picture, as the other handles there: `fs_finished_image`)
+				let finished = part.adorned.is_some_and(|adorned| adorned.finished);
 				let metalness = if own_maps { 0.0 } else { metalness };
 				let world = part.cframe * local;
 				// below Transparency 0 the opacity keeps growing as 1 - Transparency times the texel's alpha,
@@ -6316,9 +6318,9 @@ impl Renderer {
 					model: Mat4::from(world).to_cols_array_2d(),
 					normal_matrix: Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d(),
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
-					params: [shine, metalness, 0.0, 0.0],
+					params: [shine, metalness, 0.0, if finished { 1.0 } else { 0.0 }],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
-					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), decal_uv_mode(decal_flags, &local, &box_local)],
+					flags: [if finished { materials::SHADING_UNLIT } else { materials::SHADING_STANDARD }, decal_flags, decal.face.min(5), decal_uv_mode(decal_flags, &local, &box_local)],
 					tiling,
 					part_inverse: part_inverse.to_cols_array_2d(),
 					specular: [materials::F0, 0.0, 0.0, 0.0],
@@ -6381,6 +6383,7 @@ impl Renderer {
 					decal_order: (0, decal.z_index, decal_index as u32),
 					highlight_only: false,
 					on_top: part.adorned.and_then(|adorned| adorned.on_top),
+					finished,
 					occludes: true,
 					simple_opaque: false,
 				});
@@ -6500,7 +6503,10 @@ impl Renderer {
 				flags |= TEX_GLASS_VERTEX;
 			}
 			let opacity = if forcefield || kept_glass { unclamped_opacity(part.transparency) } else { 1.0 - transparency.clamp(0.0, 1.0) };
-			let emissive = if unlit {
+			let emissive = if unlit && adorned.finished {
+				// (as it is shown, whatever the exposure: `fs_finished`)
+				1.0
+			} else if unlit {
 				SKY_RADIANCE
 			} else if params.shading == materials::SHADING_NEON {
 				NEON_EMISSION * neon_share
@@ -6682,6 +6688,7 @@ impl Renderer {
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
 				on_top,
+				finished: adorned.finished,
 				occludes: !adornment && !piece,
 				simple_opaque: !transparent && instances.get(index as usize).is_some_and(is_simple_opaque),
 			});
@@ -6774,6 +6781,7 @@ impl Renderer {
 					decal_order: (0, 0, 0),
 					highlight_only: false,
 					on_top: None,
+					finished: false,
 					// the client's occlusion leaves joints out: the face round a pin stays as bright as the
 					// rest of it, and the pin as its top (geo1 top and side views: 182 and 127 to the edge)
 					occludes: false,
@@ -8788,6 +8796,8 @@ impl Renderer {
 		// with multisampling, parts at Transparency 0 whose SurfaceAppearance is in AlphaMode Transparency
 		// are drawn by alpha to coverage with the opaque parts, not blended in this order
 		spans.mark("targets");
+		// handles over the finished picture (`scene::Adorned::finished`), drawn once it is there
+		let mut finished: Vec<(f32, &DrawItem)> = Vec::new();
 		let (mut transparent, mut see_through_decals): (Vec<(f32, Blended)>, Vec<&DrawItem>) = if let Some((synced, ..)) = &gpu_driven {
 			let mut trans = Vec::new();
 			let mut st_decals = Vec::new();
@@ -8796,7 +8806,9 @@ impl Renderer {
 				if !draw.in_frustum(&frustum) {
 					continue;
 				}
-				if draw.decal {
+				if draw.finished {
+					finished.push((part_depth(&camera, draw), draw));
+				} else if draw.decal {
 					st_decals.push(draw);
 				} else {
 					trans.push((part_depth(&camera, draw), Blended::Part(draw)));
@@ -8804,10 +8816,13 @@ impl Renderer {
 			}
 			(trans, st_decals)
 		} else {
-			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.decal && (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
-			let st_decals = visible_draws.iter().copied().filter(|draw| draw.decal && draw.transparent).collect();
+			finished.extend(visible_draws.iter().copied().filter(|draw| draw.finished && draw.transparent).map(|draw| (part_depth(&camera, draw), draw)));
+			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.finished && !draw.decal && (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
+			let st_decals = visible_draws.iter().copied().filter(|draw| draw.decal && draw.transparent && !draw.finished).collect();
 			(trans, st_decals)
 		};
+		// the higher orders last, in one order the nearer last, an image after what it lies on
+		finished.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.decal.cmp(&b.1.decal)));
 		see_through_decals.sort_by_key(|draw| draw.decal_order);
 		transparent.extend(see_through_decals.into_iter().map(|draw| (part_depth(&camera, draw), Blended::Decal(draw))));
 		transparent.extend(beam_view.draws.iter().filter(|draw| prepared.beam_textures[draw.beam].is_some() && !hidden_beams.contains(&draw.beam)).map(|draw| (camera.depth(draw.center), Blended::Beam(draw))));
@@ -9000,6 +9015,9 @@ impl Renderer {
 		// a kept image's Highlights, laid over it on the GPU once it is finished, before its AlwaysOnTop GUIs (as a read-back
 		// image's are on the CPU): the image is then drawn into a scratch target too
 		let kept_highlighted = prepared.highlights.as_ref().filter(|_| request.texture);
+		// handles over a transparent background's picture, which holds straight alpha: no blend lays a see-through one over that, so
+		// they are drawn into a layer of their own and that is laid over the picture, as the GUIs' is
+		let finished_apart = !finished.is_empty() && matches!(request.background, Background::Transparent);
 		let output_desc = wgpu::TextureDescriptor {
 			label: Some("output"),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -9007,15 +9025,20 @@ impl Renderer {
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
 			format: OUTPUT_FORMAT,
-			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || has_gui_overlays { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || has_gui_overlays || finished_apart { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
 			view_formats: &[],
 		};
 		let hand_out = request.texture && kept_overlay.is_none() && kept_highlighted.is_none();
-		let mut output = if hand_out { lease.texture(&output_desc) } else { lease.scratch(&output_desc) };
 		// a kept image leaves with the caller, back once it is done with it (Renderer::give_back)
-		if hand_out {
-			lease.hand_out(&output);
-		}
+		let last_output = || {
+			if !hand_out {
+				return lease.scratch(&output_desc);
+			}
+			let kept = lease.texture(&output_desc);
+			lease.hand_out(&kept);
+			kept
+		};
+		let mut output = if finished_apart { lease.scratch(&output_desc) } else { last_output() };
 		let mut output_view = output.create_view(&Default::default());
 		let bloom_target = |label: &str, (width, height): (u32, u32)| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
@@ -9975,6 +9998,34 @@ impl Renderer {
 			pass.set_pipeline(self.pipelines.get(if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }));
 			pass.set_bind_group(0, &resolve_group, &[]);
 			pass.draw(0..3, 0..1);
+		}
+		if !finished.is_empty() {
+			let layer = finished_apart.then(|| lease.scratch(&output_desc));
+			let layer_view = layer.as_ref().map(|layer| layer.create_view(&Default::default()));
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("handles over the picture"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: layer_view.as_ref().unwrap_or(&output_view),
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: if finished_apart { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: profile.pass("handles over the picture"),
+				occlusion_query_set: None,
+			});
+			pass.set_bind_group(0, &frame_group, &[]);
+			for (_, draw) in &finished {
+				pass.set_pipeline(self.pipelines.finished(draw.decal, draw.double_sided));
+				self.draw_decal(&mut pass, groups, draw);
+			}
+			drop(pass);
+			if let Some(layer) = &layer {
+				let laid = last_output();
+				let laid_view = laid.create_view(&Default::default());
+				self.composite_overlay_layer(&mut encoder, &output_view, layer, &laid_view, &profile);
+				(output, output_view) = (laid, laid_view);
+			}
 		}
 		spans.mark("post");
 		// ViewRequest::texture: the image stays on the GPU, without what is composited after a readback

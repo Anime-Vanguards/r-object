@@ -68,6 +68,7 @@
 			let lit = matches!(shading, 1 | 3);
 			let adorned = part.adorned.unwrap();
 			assert_eq!((adorned.lit, adorned.on_top), (lit, layer), "Shading {shading}, AlwaysOnTop {on_top}");
+			assert_eq!(adorned.finished, on_top || shading == 4, "over the finished picture: Shading {shading}, AlwaysOnTop {on_top}");
 			if lit {
 				assert!(matches!(part.geometry, Geometry::Ball), "Shading {shading}");
 			} else {

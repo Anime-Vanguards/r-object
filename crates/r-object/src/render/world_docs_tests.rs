@@ -968,6 +968,23 @@ fn a_double_sided_image_handle_shows_from_both_sides() {
 	assert_eq!((shown(false), shown(true)), (1, 2));
 }
 
+/// ImageHandleAdornment.DoubleSided, of an image over the finished picture (AlwaysOnTop, ZIndex 1): it shows from one side or from both,
+/// and only the face one looks at covers what is behind: half of it at Transparency 0.5.
+#[test]
+fn an_image_handle_on_top_shows_one_face_at_a_time() {
+	let studio = Studio::without_an_install("world-image-on-top-sides");
+	let image = studio.flat("white.dds", [255; 4]);
+	let shown = |double_sided: bool| {
+		let handle = InstanceBuilder::new("ImageHandleAdornment").with_property("Image", image.clone()).with_property("Size", Vector2::new(4.0, 4.0)).with_property("DoubleSided", double_sided);
+		let scene = lit(adorned(handle.with_property("AlwaysOnTop", true).with_property("ZIndex", 1i32).with_property("Transparency", 0.5f32)), daylight);
+		[Vec3::NEG_Z, Vec3::Z].map(|from| view(&studio, &scene, from).middle()[0])
+	};
+	let half = |red: &i32| (115..=135).contains(red);
+	let (one, both) = (shown(false), shown(true));
+	assert!(one.iter().filter(|red| half(red)).count() == 1 && one.iter().any(|&red| red < 12), "one side: {one:?}");
+	assert!(both.iter().all(half), "both sides: {both:?}");
+}
+
 /// ImageHandleAdornment.ImageContent: "It is the backing content for ImageHandleAdornment.Image and defaults to
 /// rbxasset://textures/SurfacesDefault.png."
 #[test]

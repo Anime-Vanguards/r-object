@@ -111,6 +111,8 @@ pub struct Adorned {
 	pub lit: bool,
 	/// Drawn over the world without a depth test, higher ones later.
 	pub on_top: Option<i32>,
+	/// Drawn over the finished picture, after the glow, the tone curve and the colour correction, in its plain colour.
+	pub finished: bool,
 	/// The width of a line in pixels of the view, or 0 for other pieces. A line starts one stud wide and is scaled as it is drawn.
 	pub pixels: f32,
 	/// A ball's outline ([`outline`]): the hole in its middle, as a share of its radius, 0 for none.
@@ -122,20 +124,27 @@ pub struct Adorned {
 /// The order of what XRay and XRayShaded draw: over the world, below every AlwaysOnTop.
 const XRAY: i32 = -1;
 
-/// The draw pass and colour multiplier. Only Default shading honours the legacy AlwaysOnTop flag.
-/// ZIndex -1 cancels its draw order but leaves its brightness alone.
+/// The draw pass and colour multiplier. Only Default shading honours the legacy AlwaysOnTop flag, and AdornShading.AlwaysOnTop does the same.
+/// From ZIndex 0 on the handle lies over the finished picture in its plain Color3: one of 0.2, 0.6, 1 reads 51, 153, 255 all over, its edge
+/// hard and without a glow, in fog, at an ExposureCompensation of -1.5 and 1.5 and under a ColorCorrectionEffect, a BlurEffect, a BloomEffect
+/// and a DepthOfFieldEffect alike. ZIndex -1 cancels its draw order and leaves it bright: 181, 254, 255, and hidden behind what stands before
+/// it (studio-automation, fl-join/handles: one world under twelve lightings; the scene board's highlight/adorn-box-ontop-True-z).
 fn shown(instance: &Instance) -> (Adorned, f32) {
 	let z_index = props::i32(instance, "ZIndex", -1).min(10);
 	let shading = props::enum_value(instance, "Shading", 0);
-	let legacy_on_top = shading == 0 && props::bool(instance, "AlwaysOnTop", false);
+	let on_top = match shading {
+		0 => props::bool(instance, "AlwaysOnTop", false),
+		1..=3 => false,
+		_ => true,
+	};
+	let finished = on_top && z_index >= 0;
 	let adorned = match shading {
-		0 => Adorned { on_top: (legacy_on_top && z_index >= 0).then_some(z_index), ..Default::default() },
 		1 => Adorned { lit: true, ..Default::default() },
 		2 => Adorned { on_top: Some(XRAY), ..Default::default() },
 		3 => Adorned { lit: true, on_top: Some(XRAY), ..Default::default() },
-		_ => Adorned { on_top: Some(z_index.max(0)), ..Default::default() },
+		_ => Adorned { on_top: finished.then_some(z_index), finished, ..Default::default() },
 	};
-	(adorned, if legacy_on_top { BRIGHT } else { 1.0 })
+	(adorned, if on_top && !finished { BRIGHT } else { 1.0 })
 }
 
 /// GuiBase3d.Visible hides an adornment and those below it.
@@ -616,6 +625,7 @@ impl Pieces<'_> {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() || transparency >= 1.0 {
 			return;
 		}
+		let transparency = transparency.max(0.0);
 		self.parts.push(Part {
 			path: self.path.to_string(),
 			class: self.class.to_string(),
@@ -626,7 +636,7 @@ impl Pieces<'_> {
 			material: SMOOTH_PLASTIC,
 			own_material: None,
 			material_variant: String::new(),
-			transparency: transparency.max(0.0),
+			transparency,
 			reflectance: 0.0,
 			cast_shadow: false,
 			shadow_only: false,

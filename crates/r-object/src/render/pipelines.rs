@@ -145,6 +145,10 @@ pub enum Key {
 	Transparent(u32, bool),
 	/// As Transparent, over the world without a depth test.
 	OnTop(u32, bool),
+	/// A handle over the finished picture (`fs_finished`: double-sided?)
+	Finished(bool),
+	/// An ImageHandleAdornment over the finished picture (`fs_finished_image`)
+	FinishedImage,
 	/// As Transparent, a SelectionSphere's outline: each pixel against the ball inside its mesh, at that ball's depth
 	/// (`fs_ball_outline`), by sample count.
 	BallOutline(u32),
@@ -169,7 +173,7 @@ pub enum Key {
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 98;
+	pub const COUNT: usize = 101;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -250,6 +254,8 @@ impl Key {
 			Key::BloomLowRead => 95,
 			Key::BloomLowDown => 96,
 			Key::BloomLowUp => 97,
+			Key::Finished(double_sided) => 98 + double_sided as usize,
+			Key::FinishedImage => 100,
 		}
 	}
 
@@ -277,9 +283,10 @@ impl Key {
 			Key::Resolve,
 			Key::ResolveOpaque,
 			Key::BackgroundShare,
+			Key::FinishedImage,
 		];
 		for flag in [false, true] {
-			keys.extend([Key::FieldDepth(flag), Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
+			keys.extend([Key::Finished(flag), Key::FieldDepth(flag), Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
 			for samples in SAMPLE_COUNTS {
 				keys.extend([Key::Opaque(samples, flag), Key::OpaqueSimple(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
 			}
@@ -938,6 +945,8 @@ impl Pipelines {
 			Key::Opaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque", cull(double_sided), None, true, all),
 			Key::OpaqueSimple(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque_simple", cull(double_sided), None, true, all),
 			Key::OnTop(samples, double_sided) => self.mesh_pipeline_compare("vs_main", &[Vertex::layout()], samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all, wgpu::CompareFunction::Always),
+			Key::Finished(double_sided) => self.finished_pipeline("fs_finished", cull(double_sided), premultiplied),
+			Key::FinishedImage => self.finished_pipeline("fs_finished_image", back, premultiplied),
 			Key::Transparent(samples, double_sided) => self.mesh_pipeline(samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all),
 			Key::BallOutline(samples) => self.mesh_pipeline(samples, "fs_ball_outline", back, Some(premultiplied), false, all),
 			Key::Glass(samples, double_sided) => self.mesh_pipeline(samples, "fs_glass", cull(double_sided), None, true, all),
@@ -1076,6 +1085,26 @@ impl Pipelines {
 
 	fn mesh_pipeline(&self, samples: u32, entry: &str, cull: Option<wgpu::Face>, blend: Option<wgpu::BlendState>, write_depth: bool, write_mask: wgpu::ColorWrites) -> wgpu::RenderPipeline {
 		self.mesh_pipeline_from("vs_main", &[Vertex::layout()], samples, entry, cull, blend, write_depth, write_mask)
+	}
+
+	fn finished_pipeline(&self, entry: &str, cull: Option<wgpu::Face>, blend: wgpu::BlendState) -> wgpu::RenderPipeline {
+		let module = self.module(Module::Mesh);
+		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+			label: Some(entry),
+			layout: Some(&self.mesh_pipeline_layout),
+			vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+			primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+			depth_stencil: None,
+			multisample: Default::default(),
+			fragment: Some(wgpu::FragmentState {
+				module,
+				entry_point: Some(entry),
+				targets: &[Some(wgpu::ColorTargetState { format: OUTPUT_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+				compilation_options: Default::default(),
+			}),
+			multiview: None,
+			cache: self.cache.as_ref(),
+		})
 	}
 
 	fn sky_pipeline(&self, samples: u32, entry: &str) -> wgpu::RenderPipeline {
@@ -1498,6 +1527,11 @@ impl Pipelines {
 			});
 			PointMomentsPipelines::new(device, &module, self.cache.as_ref())
 		})
+	}
+
+	/// A handle over the finished picture, or an ImageHandleAdornment's `image` there: one sample, no depth, onto the output.
+	pub fn finished(&self, image: bool, double_sided: bool) -> &wgpu::RenderPipeline {
+		self.get(if image { Key::FinishedImage } else { Key::Finished(double_sided) })
 	}
 
 	pub fn bindless_material_layout(&self) -> Option<&wgpu::BindGroupLayout> {
