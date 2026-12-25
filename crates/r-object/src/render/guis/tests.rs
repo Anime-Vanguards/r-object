@@ -1804,9 +1804,12 @@ use crate::render::gui_letters::Look;
 	}
 
 	/// A letter's soft edge over its black TextStroke mixes with the little light black has, as over a black frame. A Roblox client
-	/// shows a quarter of a white channel over black as 48 of 255 and a half as 130 (scene board gui frame-zindex-sibling,
-	/// frame-uistroke-2 and canvasgroup-transparency); without black's light they are 46 and 129. The scene board's world-text
-	/// textstroke-0 has the same on letters: four of its tiles failed without that light and none does with it.
+	/// shows a quarter of a white channel over black as 48 of 255 and a half as 130 (scene board gui frame-zindex-sibling, where a red
+	/// frame's edge crosses a green one: 159 and 89 pixels in both takes); without black's light they are 46 and 129. The scene board's
+	/// world-text textstroke-0 has the same on letters: four of its tiles failed without that light and none does with it.
+	/// The recorded half is half of a pixel's samples. Of a letter's 255 levels of cover 127 lies on the same whole step of the scene
+	/// target (257 of 1023, where a grey Frame of 128 lies too, recorded as 130); 128 lies two steps higher
+	/// and shows 131 with black's light, and 130 without it.
 	#[test]
 	fn a_black_text_stroke_keeps_its_light_under_a_letters_edge_as_recorded() {
 		use crate::render::camera::CameraSpec;
@@ -1832,7 +1835,7 @@ use crate::render::gui_letters::Look;
 		scene.guis[0].text_stroke = Some([0.0, 0.0, 0.0, 1.0]);
 		// white letters: every other column of texels whole, those between them a quarter on the upper half and half on the lower. The
 		// copies of the whole columns' texels cover the ones between.
-		let rgba: Vec<u8> = (0..128 * 128).map(|at| if at % 2 == 1 { 255 } else if at / 128 < 64 { 64 } else { 128 }).flat_map(|alpha: u8| [255, 255, 255, alpha]).collect();
+		let rgba: Vec<u8> = (0..128 * 128).map(|at| if at % 2 == 1 { 255 } else if at / 128 < 64 { 64 } else { 127 }).flat_map(|alpha: u8| [255, 255, 255, alpha]).collect();
 		let request = ViewRequest {
 			width: 128,
 			height: 128,
