@@ -805,24 +805,45 @@ const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 13] = [
 	(24.0, [0.2, 0.2, 0.2], [0.1, 0.1, 0.1]),
 ];
 
-/// How much of the night's sky, drawn and as light, is the sky's light itself, by ClockTime: all of
-/// it from 20.75 to 3.25, none from 4 to 20 (light-night-sky, -sky2: at EnvironmentDiffuseScale 0 the
-/// default sky is black at 21-3 o'clock and as it is at 4-6 and 18-20; 2-5 of 255 at 3.5 and 20.5).
-const NIGHT_SKY_SHARE: [(f32, f32); 6] = [(3.25, 1.0), (3.5, 0.9), (4.0, 0.0), (20.0, 0.0), (20.5, 0.9), (20.75, 1.0)];
+/// The grey part of [`SKY_TINT`]'s colours above and below the horizon that goes with EnvironmentDiffuseScale, on straight lines as
+/// they do: the night's own light. All of both colours at night, the one above alone at dusk and dawn, nothing by day.
+///
+/// Recorded at 18:30, 0:00 and 12:00 at a scale of 1, 0.5 and 0 (studio-automation ro-sky-1224/takeD): over the same session's noon the sky
+/// at 18:30 keeps (0.2995, 0.1999, 0.2995) of the colour below at every scale and has 0.103 of the one above times the scale. That
+/// was read at 1 and 0; the sky at 0.5 is within 0.06 steps of the client's scene target of it on average. Dawn, recorded at 4:30 to 6:33
+/// at a scale of 1 and 0 (ro-sky-1224/takeM1, takeM2): 0.098 to 0.100 of the colour above from 4:30 to 6:00, 0.070 at 6:09, 0.042 at
+/// 6:17, 0.016 at 6:25 and none at 6:33, in every colour alike, and nothing of the one below (0.001 or less). An older recording fits
+/// between the rows: at a scale of 0 the sky is black at 21:00 and 3:00 and 2 to 5 of 255 at 20:30 and 3:30, where this gives 1 to 8.
+/// Assumed: that the colour above at 18:00 has as much of it as at 18:20.
+const SKY_TINT_BY_SCALE: [(f32, [f32; 2]); 13] = [
+	(0.0, [0.2, 0.1]),
+	(3.0, [0.125, 0.2]),
+	(4.0, [0.1, 0.0]),
+	(5.0, [0.1, 0.0]),
+	(5.5, [0.1, 0.0]),
+	(6.0, [0.1, 0.0]),
+	(6.5, [0.0, 0.0]),
+	(17.5, [0.0, 0.0]),
+	(18.0, [0.1, 0.0]),
+	(18.333, [0.1, 0.0]),
+	(20.0, [0.129, 0.0]),
+	(21.0, [0.147, 0.2]),
+	(24.0, [0.2, 0.1]),
+];
 
 /// The skybox's display tint above and below the horizon at a ClockTime ([`SKY_TINT`]) under
-/// EnvironmentDiffuseScale `diffuse_scale`: the night's own sky light scales with its square, as the
-/// moon's does (light-night-sky2: the sky's light on a white wall at midnight 0.10-0.18 of itself at
-/// 0.5, the scale and the square together; the sky drawn 1-2 of 255 where it shows 3-9); None by day.
+/// EnvironmentDiffuseScale `diffuse_scale`: the night's part of the two ([`SKY_TINT_BY_SCALE`]) goes with the scale, so the
+/// light of a night's sky with its square. None by day.
 pub fn sky_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
 	let clock = clock_time.rem_euclid(24.0);
 	if (6.5..=17.5).contains(&clock) {
 		return None;
 	}
-	let share = if (3.25..20.75).contains(&clock) { table(&NIGHT_SKY_SHARE, clock) } else { 1.0 };
-	let scale = (1.0 - share * (1.0 - diffuse_scale.clamp(0.0, 1.0).powi(2))).sqrt();
 	let (above, below) = tint_rows(clock);
-	Some((above * scale, below * scale))
+	let [by_scale_above, by_scale_below] = [0, 1].map(|side| table(&SKY_TINT_BY_SCALE.map(|(hour, parts)| (hour, parts[side])), clock));
+	let less = 1.0 - diffuse_scale.clamp(0.0, 1.0);
+	// (at a scale of 0 the two are equal at night, but interpolated apart: no colour a rounding below 0)
+	Some(((above - by_scale_above * less).max(Vec3::ZERO), (below - by_scale_below * less).max(Vec3::ZERO)))
 }
 
 /// [`SKY_TINT`] above and below the horizon at an hour from 0 to 24.
@@ -1266,6 +1287,33 @@ mod tests {
 		] {
 			assert_eq!(sun_direction(clock, latitude), Vec3::from(recorded), "{clock} at {latitude}");
 		}
+	}
+
+	/// EnvironmentDiffuseScale dims the night's part of the sky's tint alone. At 18:30 a client's sky (ro-sky-1224 takeD) keeps the
+	/// colour below the horizon at every scale and has the one above times the scale; a wall's light there falls to 0.462, 0.426 and
+	/// 0.462 of itself at a scale of 0.5, the scale and the tint together. At midnight both colours go with the scale.
+	#[test]
+	fn the_scale_dims_the_nights_part_of_the_skys_tint() {
+		for scale in [1.0, 0.5, 0.0f32] {
+			let (above, below) = sky_tint(18.5, scale).expect("a tint at dusk");
+			assert!((above - Vec3::splat(0.1031) * scale).abs().max_element() < 0.001, "above at {scale}: {above}");
+			assert!((below - Vec3::new(0.2995, 0.1999, 0.2995)).abs().max_element() < 0.001, "below at {scale}: {below}");
+			// dawn (takeM1, takeM2): a grey 0.1 of the colour above until 6:00, 0.070 at 6:09, 0.042 at 6:17.4
+			for (clock, part) in [(4.5, 0.1), (5.0, 0.1), (5.5, 0.1), (6.0, 0.1), (6.15, 0.070), (6.29, 0.042), (6.42, 0.016)] {
+				let (full, dimmed) = (sky_tint(clock, 1.0).expect("a tint"), sky_tint(clock, scale).expect("a tint"));
+				assert!((full.0 - dimmed.0 - part * (1.0 - scale)).abs().max_element() < 0.001, "above at {clock}, {scale}: {dimmed:?}");
+				assert_eq!(full.1, dimmed.1, "below at {clock}, {scale}");
+			}
+			for clock in [21.0, 0.0, 3.0] {
+				let (full, dimmed) = (sky_tint(clock, 1.0).expect("a tint"), sky_tint(clock, scale).expect("a tint"));
+				assert!((full.0 * scale - dimmed.0).abs().max_element() < 1e-6 && (full.1 * scale - dimmed.1).abs().max_element() < 1e-6, "{clock} at {scale}: {dimmed:?}");
+			}
+		}
+		let wall = |scale| tinted_light([Vec3::ONE; 6], sky_tint(18.5, scale).expect("a tint at dusk"))[0];
+		let share = wall(0.5) * 0.5 / wall(1.0);
+		assert!((share - Vec3::new(0.462, 0.426, 0.462)).abs().max_element() < 0.006, "a wall at 0.5: {share}");
+		assert!((0..240).filter_map(|tenth| sky_tint(tenth as f32 * 0.1, 0.0)).all(|(above, below)| above.min_element() >= 0.0 && below.min_element() >= 0.0));
+		assert_eq!(sky_tint(12.0, 0.0), None);
 	}
 
 	/// Where the sky is drawn at T of its daytime light a surface mirrors T squared of it, per channel and at the height it
