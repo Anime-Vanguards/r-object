@@ -1705,9 +1705,7 @@ fn with_offline_shares_caches_and_isolates_inflight_misses() {
 	let (on_res, off_res) = std::thread::scope(|scope| {
 		let on = scope.spawn(|| online.fetch("rbxassetid://777"));
 		// the offline one asks while the online one's download is on its way
-		while cdn.requests().len() == before.1 {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the online download", || cdn.requests().len() > before.1);
 		let off = offline.fetch("rbxassetid://777");
 		release.send(()).unwrap();
 		(on.join().unwrap(), off)
@@ -1853,6 +1851,15 @@ fn fetcher(a: &Assets) -> (crate::Fetcher<u64>, std::sync::mpsc::Receiver<u64>) 
 	(crate::Fetcher::new(a, |_| None, move |ticket| _ = done.send(ticket)), finished)
 }
 
+/// Waits for what the threads of a test bring about; a minute without it, and it is said never to have come.
+fn until(what: &str, came: impl Fn() -> bool) {
+	let started = Instant::now();
+	while !came() {
+		assert!(started.elapsed() < Duration::from_secs(60), "never came: {what}");
+		std::thread::sleep(Duration::from_millis(1));
+	}
+}
+
 fn next_ticket(finished: &std::sync::mpsc::Receiver<u64>) -> u64 {
 	finished.recv_timeout(Duration::from_secs(20)).expect("a request was never told of")
 }
@@ -1952,9 +1959,7 @@ fn a_rate_limit_holds_back_every_request() {
 		std::thread::scope(|scope| {
 			let fetch = |id: u64| a.fetch(&format!("rbxassetid://{id}")).unwrap();
 			let first = scope.spawn(move || fetch(1));
-			while !a.inner.client.endpoints().limit.met() {
-				std::thread::sleep(Duration::from_millis(1));
-			}
+			until("the first 429", || a.inner.client.endpoints().limit.met());
 			// others, wanted meanwhile, wait with it
 			let others: Vec<_> = (2..6).map(|id| scope.spawn(move || fetch(id))).collect();
 			assert_eq!(first.join().unwrap().bytes, MESH);
@@ -2016,16 +2021,12 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		for id in 1..=40 {
 			ahead.request(id, &[asset(id)]);
 		}
-		while !limit.met() {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the first 429", || limit.met());
 		for id in 101..=105 {
 			window.request(id, &[asset(id)]);
 		}
 		// what was sent before the pause is answered
-		while !(ahead.rests() && window.rests()) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("an answer to all that was on its way", || ahead.rests() && window.rests());
 		let burst = cdn.requests().len();
 		// and nothing follows it until the pause is over: a second, and up to a quarter more
 		limit.pass(Duration::from_millis(900));
@@ -2119,13 +2120,9 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// a 429 that one meets holds the other's requests, and the other counts as waiting for it
 	std::thread::scope(|scope| {
 		let first = scope.spawn(|| a.fetch("rbxassetid://1").unwrap());
-		while !b.inner.client.limited(true) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the other downloader's pause", || b.inner.client.limited(true));
 		let second = scope.spawn(|| b.fetch("rbxassetid://2").unwrap());
-		while limit.waiters() < 2 {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("both requests waiting", || limit.waiters() >= 2);
 		limit.pass(Duration::from_millis(950));
 		assert!(limit.awaited() && b.inner.client.limited(true), "the pause was over early");
 		assert!(serving.requests().is_empty(), "the other asked in the pause");
@@ -2138,9 +2135,7 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 	limit.observe_status(sent, sent, 429, Some(Duration::from_secs(1)), 0.0);
 	std::thread::scope(|scope| {
 		let third = scope.spawn(|| b.fetch("rbxassetid://3").unwrap());
-		while limit.waiters() < 1 {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the request waiting", || limit.waiters() >= 1);
 		limit.pass(Duration::from_millis(950));
 		assert!(b.inner.client.limited(true), "the pause was over early");
 		assert_eq!(serving.requests().len(), 1, "asked in the pause");
@@ -2282,9 +2277,7 @@ fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
 	let client = &a.inner.client;
 	std::thread::scope(|scope| {
 		scope.spawn(|| a.fetch("rbxassetid://1"));
-		while !client.lookups_limited(false) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("assetdelivery's pause", || client.lookups_limited(false));
 		// a file whose location is known downloads in the pause
 		let reply = client.get_retrying(&cdn.url("/file"), None, "*/*", 1, crate::http::WhenLimited::Wait).unwrap();
 		assert_eq!((reply.status, reply.body.as_slice()), (200, MESH));
