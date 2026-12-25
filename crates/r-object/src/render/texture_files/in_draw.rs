@@ -54,6 +54,17 @@ impl Source {
 			.map_err(|error| anyhow::anyhow!("{}: reading its kept levels: {error}", self.label))
 	}
 
+	/// The average of its red channel, as its coarsest level holds it ([`GpuTexture::mean`]).
+	#[doc(hidden)]
+	pub fn mean(&self) -> Option<f32> {
+		let (levels, _) = layout(self.format, self.width, self.height, self.levels);
+		let (coarsest, last) = (self.levels - 1, levels.last()?);
+		let mut padded = vec![0u8; (last.padded * last.rows) as usize];
+		self.read_into(&mut self.lock(), coarsest, &mut padded).ok()?;
+		let texels: Vec<u8> = padded.chunks(last.padded as usize).flat_map(|row| &row[..last.row as usize]).copied().collect();
+		Some(super::super::resources::red_mean(self.format, (self.width >> coarsest).max(1), (self.height >> coarsest).max(1), texels))
+	}
+
 	/// A texture of its levels from `base` on, copied by `encoder` from `staging` at `offset` (where
 	/// [`Source::read_into`] put them).
 	#[doc(hidden)]

@@ -6160,6 +6160,8 @@ impl Renderer {
 			// box's, as the material textures' faces are; a Texture tiles that face in its studs)
 			let face_only = !mesh_uv && matches!(part.geometry, Geometry::Ball | Geometry::Cylinder);
 			let mut face_layer = None;
+			// how an image without maps of its own shines on the part, once one asks
+			let mut substance: Option<(f32, f32)> = None;
 			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && decal.transparency < 1.0) {
 				use crate::scene::extract::mesh_type;
 				// without the head mesh (a cylinder) a classic head shows its Front decal only
@@ -6276,7 +6278,23 @@ impl Renderer {
 					tiling = [decal.uv_scale[0], decal.uv_scale[1], decal.uv_offset[0], decal.uv_offset[1]];
 				}
 				let instance_index = instances.len() as u32;
-				let (shine, reflectance) = materials::decal_shine(part.decal_material(), context.use_2022);
+				// the image is of its part's substance, the averages of its material's maps; how it shines over a MaterialVariant or a
+				// SurfaceAppearance isn't recorded: as over a material without maps. Maps of its own say how metallic it is themselves
+				let (shine, metalness) = *substance.get_or_insert_with(|| {
+					if (varied || part.surface_appearance.is_some()) && !matches!(part.decal_material(), materials::PLASTIC | materials::SMOOTH_PLASTIC) {
+						return (materials::DECAL_ROUGHNESS, 0.0);
+					}
+					let mean = |map: &str| match self.load_texture_in(&format!("rbxassetid://{map}"), TextureUse::Scalar, context.stand_ins) {
+						Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
+						Err(error) => {
+							out.streaming |= error.is::<streaming::Pending>();
+							None
+						}
+					};
+					materials::decal_shine(part.decal_material(), materials::shows_2022(&part.class, context.use_2022), mean)
+				});
+				let own_maps = decal_key.normal.is_some() || decal_key.metalness.is_some() || decal_key.roughness.is_some();
+				let metalness = if own_maps { 0.0 } else { metalness };
 				let world = part.cframe * local;
 				// below Transparency 0 the opacity keeps growing as 1 - Transparency times the texel's alpha,
 				// at most 1 (`fs_decal`; vfx-decal-negative: an effect's ring, alpha at most 0.45, shows
@@ -6286,12 +6304,12 @@ impl Renderer {
 					model: Mat4::from(world).to_cols_array_2d(),
 					normal_matrix: Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d(),
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
-					params: [shine, 0.0, 0.0, 0.0],
+					params: [shine, metalness, 0.0, 0.0],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
 					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), decal_uv_mode(decal_flags, &local, &box_local)],
 					tiling,
 					part_inverse: part_inverse.to_cols_array_2d(),
-					specular: [reflectance, 0.0, 0.0, 0.0],
+					specular: [materials::F0, 0.0, 0.0, 0.0],
 					material: [emission.x, emission.y, emission.z, 0.0],
 					texture: [0.0, surface.rotation.to_radians(), 0.0, 0.0],
 					tint: [1.0; 4],

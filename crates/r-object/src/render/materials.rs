@@ -86,43 +86,37 @@ pub const TEXTURE_ALBEDO: f32 = 0.977;
 #[doc(hidden)]
 pub const MAP_ALBEDO: f32 = 0.977;
 
-/// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the place has the 2022
-/// materials: (roughness, reflectance at normal incidence), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). Not simply
-/// the part's own: over SmoothPlastic the layer shines sharper than the part's 0.4, and inside a decal Studio shows none of the part's
-/// grain, so each is one value.
+/// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the part shows the 2022 materials:
+/// (roughness, metalness), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). It is of the part's own substance: the averages of
+/// the roughness and the metalness map its part's material has, which `mean` gives by a map's asset id, and none of their grain. Where the material
+/// has no such map, or it isn't at hand, what the part itself shines with there.
 ///
-/// SmoothPlastic, Plastic and Glass, and Sand, Fabric and Metal of the 2022 set, are fitted in linear light on the scene board's
-/// decals/decal-shine-mirror and -off from our own automation tool (studio-automation sim-53d9d2c): a black decal on a 12-stud plate of each,
-/// seen at the sun's mirror angle and from the other side, over r-object's own picture drawn with no highlight. Held at the usual reflectance,
-/// Plastic comes out at 0.598, its own 0.6, and Glass at 0.117, about its own 0.11. Pre-2022 Sand, Fabric and Metal, which the board doesn't
-/// have, are the values that give there what the ones fitted on Studio recordings through the public API gave under the narrower highlight
-/// decals had before, within 0.1 levels of 255 in both views (3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e and
-/// 3d-surface/decal-shine-realistic-off/2026-12-19-192332-515462).
+/// Recorded as a black decal on a 12-stud plate at the sun's mirror angle and from the other side, in linear light over r-object's own picture
+/// drawn with no highlight (the scene board's decals/decal-shine-mirror and -off, studio-automation sim-53d9d2c, and for the pre-2022 ones
+/// 3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e and -off/2026-12-19-192332-515462): 2022 Sand 0.734, Fabric 0.872, Metal 0.168,
+/// Glass 0.117; pre-2022 Sand 0.528, Fabric 0.905, Metal 0.397, each within 0.05 of its map's average, all but the last two within 0.02.
+/// SmoothPlastic and Plastic, which have no maps, came out at 0.24 (sharper than SmoothPlastic's own 0.4) and at Plastic's own 0.6.
 ///
-/// Checked at a sun height nothing here was fitted on (ClockTime 16 at the mirror angle, 3d-surface/decal-shine-late-*, notes/render.md): the
-/// narrower highlight left SmoothPlastic 5.7 levels too dark, Plastic 7.7 and Glass 10.5 too bright, pre-2022 Sand 10.3 too bright and
-/// Fabric 10.6 too dark, 2022 Fabric 10.2 too dark; this one moves them by +6.2, -8.6, -12.5, -10.5, +8.4 and +8.9.
-/// Materials not recorded keep [`DECAL_ROUGHNESS`].
-pub const fn decal_shine(part_material: u32, use_2022: bool) -> (f32, f32) {
-	match (part_material, use_2022) {
-		(272, _) => (DECAL_ROUGHNESS_SMOOTH, F0),
-		(256, _) => (DECAL_ROUGHNESS_PLASTIC, F0),
-		// Glass
-		(1568, _) => (0.117, F0),
-		// Sand, Fabric and Metal of the pre-2022 set, then of the 2022 set
-		(1296, false) => (0.528, 0.038),
-		(1312, false) => (0.905, 0.033),
-		(1088, false) => (0.397, 0.021),
-		(1296, true) => (0.734, 0.0385),
-		(1312, true) => (0.872, 0.0359),
-		(1088, true) => (0.168, 0.0082),
-		_ => (DECAL_ROUGHNESS, F0),
+/// The metalness: on 2022 Metal, whose map is white, the plate's decal reflected 0.0082 head-on 250 studs away, 0.04 times what the fade with
+/// distance leaves of a dielectric there (0.206); and in the scene board's decals/fuzz-07 and -09, 7 studs away, the black strokes of an image are
+/// 0.6, 0.7 and 0.9 of 255 where a dielectric's 0.04 would show 9, 20 and 25. A coloured image on Metal is a mirror of its colour: over a face
+/// seen in two recordings, bare and under a blue Texture at Transparency 0.7 (decals/fuzz-12 and -26), the light goes up and down with the sky's
+/// reflection as the bare metal's does, 1.55 times it in blue plus 0.04, where diffuse light on the image made that 0.90 times plus 0.40.
+pub fn decal_shine(part_material: u32, shows_2022: bool, mut mean: impl FnMut(&str) -> Option<f32>) -> (f32, f32) {
+	match part_material {
+		SMOOTH_PLASTIC => (DECAL_ROUGHNESS_SMOOTH, 0.0),
+		PLASTIC => (DECAL_ROUGHNESS_PLASTIC, 0.0),
+		_ => {
+			let Some(BuiltInTextures { maps: [_, _, metalness, roughness], .. }) = built_in_textures(part_material, shows_2022) else {
+				return (DECAL_ROUGHNESS, 0.0);
+			};
+			let own = params(part_material);
+			(roughness.and_then(&mut mean).unwrap_or(own.roughness), metalness.and_then(&mut mean).unwrap_or(own.metalness))
+		}
 	}
 }
 
-/// A Decal's or Texture's roughness over most materials: a plain middle value of our own. The scene board's
-/// studio-automation takes (sim-53d9d2c) don't move it over Wood (0.4, 0.57 and 0.67 alike) and lean only slightly rougher
-/// over Metal (decals/fuzz-26).
+/// A Decal's or Texture's roughness over a material without maps and without a recording (Neon, ForceField): a plain middle value of our own.
 pub const DECAL_ROUGHNESS: f32 = 0.4;
 
 /// A Decal's or Texture's roughness over SmoothPlastic: 0.236 by its highlight (see [`decal_shine`]), and by the sky's reflection
@@ -181,7 +175,7 @@ pub const HIGHLIGHT_STRENGTH: f32 = 1.128;
 pub const HIGHLIGHT_ROUGH: f32 = 0.82;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
-const F0: f32 = 0.04;
+pub const F0: f32 = 0.04;
 
 const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 	MaterialParams { shading: SHADING_STANDARD, roughness, metalness, emissive: 0.0, f0: F0 }
@@ -247,8 +241,8 @@ pub fn params(material: u32) -> MaterialParams {
 	}
 }
 
-/// Glass on a character's classic Head: lit as any solid surface, with the shine Glass gives a Decal ([`decal_shine`]).
-pub const HEAD_GLASS: MaterialParams = MaterialParams { shading: SHADING_STANDARD, roughness: decal_shine(1568, true).0, metalness: 0.0, emissive: 0.0, f0: F0 };
+/// Glass on a character's classic Head: lit as any solid surface, with the shine recorded of a Decal on Glass ([`decal_shine`]).
+pub const HEAD_GLASS: MaterialParams = MaterialParams { shading: SHADING_STANDARD, roughness: 0.117, metalness: 0.0, emissive: 0.0, f0: F0 };
 
 /// The Organic pattern's noise frequency on MaterialVariants: noise uv per tile (organic-variant;
 /// notes/materials.md "Organic pattern").
@@ -778,12 +772,35 @@ fn foil_lobe() -> (f32, f32) {
 mod tests {
 	use super::*;
 
+	/// An image on a part shines with the averages of its part's own maps (`decal_shine`'s comment names the recordings), and as the part does where
+	/// there is no such map; over SmoothPlastic and Plastic, which have none, as recorded.
+	#[test]
+	fn an_image_shines_with_the_average_of_its_parts_maps() {
+		let map = |material, shows_2022, index: usize| built_in_textures(material, shows_2022).unwrap().maps[index].unwrap();
+		for (material, shows_2022, recorded) in [(1296, true, 0.734), (1312, true, 0.872), (1088, true, 0.168), (1568, true, 0.117), (1296, false, 0.528), (1312, false, 0.905), (1088, false, 0.397)] {
+			let own = (params(material).roughness, params(material).metalness);
+			let shine = decal_shine(material, shows_2022, |id| (id == map(material, shows_2022, 3)).then_some(recorded));
+			assert_eq!(shine, (recorded, own.1), "material {material}, 2022 {shows_2022}");
+			assert_eq!(decal_shine(material, shows_2022, |_| None), own, "material {material}, 2022 {shows_2022}, its maps not at hand");
+		}
+		for (material, recorded) in [(272, 0.236), (256, 0.598)] {
+			let (roughness, metalness) = decal_shine(material, true, |_| unreachable!("it has no maps"));
+			assert!((roughness - recorded).abs() < 0.005 && metalness == 0.0, "material {material}: {roughness}, {recorded} recorded");
+		}
+		// 2022 Metal's metalness map is white: what its decal reflected head-on 250 studs away, a dielectric's share, less by the distance
+		let (_, metalness) = decal_shine(1088, true, |id| (id == map(1088, true, 2)).then_some(1.0));
+		assert!((F0 * (1.0 - metalness * (1.0 - 250.0 / SPECULAR_FADE[1])) - 0.0082).abs() < 0.0002);
+		// a material without a map of its own in the older set shows the 2022 one's, and 2022 Foil, whose pack has none, shines as the part
+		assert_eq!(decal_shine(2305, false, |id| (id == map(2305, true, 3)).then_some(0.3)).0, 0.3);
+		assert_eq!(decal_shine(1072, true, |_| Some(0.3)), (params(1072).roughness, params(1072).metalness));
+	}
+
 	/// A mesh's own texture shines over SmoothPlastic as a Decal's image does, and over any other material as the material
 	#[test]
 	fn a_meshs_own_texture_shines_over_smooth_plastic_as_a_decal_does() {
 		for material in [256, 272, 512, 1088, 1312] {
 			let own = params(material).roughness;
-			let want = if material == 272 { decal_shine(272, true).0 } else { own };
+			let want = if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own };
 			assert_eq!(own_texture_roughness(material, own), want, "material {material}");
 		}
 		assert!(own_texture_roughness(272, params(272).roughness) < params(272).roughness);

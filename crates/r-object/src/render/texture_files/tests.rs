@@ -212,6 +212,27 @@
 		}
 	}
 
+	/// A roughness or metalness map's average is the same whether it went up whole or is kept on disk, block-compressed or not.
+	#[test]
+	fn a_maps_average_is_read_off_its_coarsest_level() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let fixture = FixtureState::new("texture-mean");
+		let path = fixture.path().join("c.tex");
+		// a quarter of it 250, the rest 10: 70 on average
+		let rgba: Vec<u8> = (0..64 * 64).flat_map(|texel| [if texel % 64 < 32 && texel < 64 * 32 { 250 } else { 10 }, 9, 9, 255]).collect();
+		let mut plain = r_object_image::Image::from_rgba8(64, 64, rgba);
+		r_object_image::generate_mips(&mut plain);
+		let compressed = r_object_image::encode_bc4(&plain).unwrap();
+		for image in [&plain, &compressed] {
+			assert!(write(&path, image, TextureUse::Scalar));
+			let uploaded = GpuTexture::upload(&gpu, "test", image, TextureUse::Scalar).unwrap();
+			for mean in [uploaded.mean(), open(&path, "test").unwrap().mean()] {
+				assert!((mean.unwrap() * 255.0 - 70.0).abs() < 0.6, "{mean:?} of {:?}", image.format);
+			}
+		}
+		assert_eq!(GpuTexture::upload(&gpu, "test", &plain, TextureUse::Color).unwrap().mean(), None);
+	}
+
 	#[test]
 	fn a_texture_kept_elsewhere_is_taken_whole_or_not_at_all() {
 		let fixture = FixtureState::new("texture-take");

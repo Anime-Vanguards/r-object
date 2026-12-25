@@ -276,6 +276,8 @@ pub struct GpuTexture {
 	/// What is drawn in this texture's place for now: why, as a render reports it. Kept as a failure is, for
 	/// [`FAILURE_TTL`], and never written to disk. None for a texture that is the asset's own.
 	pub stand_in: Option<Arc<str>>,
+	/// [`GpuTexture::mean`], once asked for
+	mean: OnceLock<Option<f32>>,
 }
 
 /// The levels of a texture the GPU holds: its level `base` down to its coarsest, as a texture of
@@ -342,7 +344,12 @@ impl GpuTexture {
 		}
 		gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-		Ok(Self::whole(texture, view, image.width, image.height, [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5], bytes))
+		let mut whole = Self::whole(texture, view, image.width, image.height, [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5], bytes);
+		if let Some(coarsest) = image.levels.last().filter(|_| usage == TextureUse::Scalar) {
+			let size = |full: u32| (full >> (levels - 1)).max(1);
+			whole.mean = OnceLock::from(Some(red_mean(image.format, size(image.width), size(image.height), coarsest.clone())));
+		}
+		Ok(whole)
 	}
 
 	/// Refuses a texture opened from its kept file as [`GpuTexture::upload`] refuses one: by its full size.
@@ -353,19 +360,26 @@ impl GpuTexture {
 
 	/// A texture the GPU holds whole: `[has_alpha, dxt5nm, normal_rg]`, its levels' bytes.
 	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None }
+		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// A texture whose levels are read from `source` once asked for, with its slot in the residency
 	/// feedback.
 	#[doc(hidden)]
 	pub fn on_disk(source: super::texture_files::Source, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], full_bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None }
+		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// What the GPU holds of it now.
 	pub fn held(&self) -> Option<Held> {
 		self.held.read().clone()
+	}
+
+	/// How rough or metallic a material's map is as a whole: the average of its red channel, 0 to 1, as its coarsest level holds it (each level
+	/// averages the one before, down to one texel). None for one that went up as anything else, or whose level can't be read.
+	#[doc(hidden)]
+	pub fn mean(&self) -> Option<f32> {
+		*self.mean.get_or_init(|| self.source.as_ref().and_then(super::texture_files::Source::mean))
 	}
 
 	/// Where its levels are read from, when the GPU may hold fewer than all.
@@ -451,6 +465,14 @@ fn check_size(gpu: &Gpu, label: &str, width: u32, height: u32) -> Result<()> {
 	let most = gpu.device.limits().max_texture_dimension_2d;
 	anyhow::ensure!((1..=most).contains(&width) && (1..=most).contains(&height), "{label}: texture size {width}x{height} unsupported");
 	Ok(())
+}
+
+/// The average of the red channel of a level's texels, 0 to 1.
+pub(super) fn red_mean(format: r_object_image::PixelFormat, width: u32, height: u32, level: Vec<u8>) -> f32 {
+	let mut image = r_object_image::Image::from_rgba8(width, height, level);
+	image.format = format;
+	let image = r_object_image::to_rgba8(&image);
+	image.levels[0].chunks_exact(4).map(|texel| texel[0] as f32).sum::<f32>() / (width * height) as f32 / 255.0
 }
 
 /// The texture format a pixel format uploads as (raw UNORM: the shader decodes colour itself).

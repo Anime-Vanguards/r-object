@@ -30,9 +30,30 @@ pub(super) fn serve_even_maps(state: &std::path::Path, material: u32, levels: [[
 	}
 }
 
+/// Metal's roughness and metalness maps as the kit serves them, without and with the 2022 materials: each a level on its left half and one on its
+/// right. Their averages are the roughnesses recorded of a Decal on Metal there, 0.397 and 0.168 (materials::decal_shine), to a level.
+const METAL_MAPS: [[(u8, u8); 2]; 2] = [[(61, 141), (1, 255)], [(23, 63), (255, 255)]];
+
+/// Puts [`METAL_MAPS`] in the place of Metal's own.
+fn serve_metal(state: &std::path::Path) {
+	for use_2022 in [false, true] {
+		let [_, _, metalness, roughness] = materials::built_in_textures(1088, use_2022).expect("Metal has maps").maps;
+		for (id, (left, right)) in [roughness, metalness].into_iter().zip(METAL_MAPS[use_2022 as usize]) {
+			let row = [[left; 12], [right; 12]].concat();
+			serve_map(state, id.expect("Metal has both maps"), &row.repeat(8));
+		}
+	}
+}
+
 /// One even map in the asset cache.
-fn serve_even_map(state: &std::path::Path, id: &str, [r, g, b]: [u8; 3]) {
-	crate::output::write_png(&cached_file(state, &format!("rbxassetid://{id}"), "bin"), 8, 8, &[r, g, b, 255].repeat(64), false).unwrap();
+fn serve_even_map(state: &std::path::Path, id: &str, level: [u8; 3]) {
+	serve_map(state, id, &level.repeat(64));
+}
+
+/// A map of 8 x 8 opaque texels (red, green, blue) in the asset cache.
+fn serve_map(state: &std::path::Path, id: &str, texels: &[u8]) {
+	let rgba: Vec<u8> = texels.chunks_exact(3).flat_map(|texel| [texel[0], texel[1], texel[2], 255]).collect();
+	crate::output::write_png(&cached_file(state, &format!("rbxassetid://{id}"), "bin"), 8, 8, &rgba, false).unwrap();
 }
 
 struct Kit {
@@ -105,7 +126,13 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::MAP_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
-		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
+		None if plate.decal => {
+			let (roughness, metalness): (f32, f32) = match plate.material {
+				1088 => METAL_MAPS[plate.use_2022 as usize].map(|(left, right)| (left as f32 + right as f32) / 510.0).into(),
+				material => materials::decal_shine(material, plate.use_2022, |_| None),
+			};
+			(0.0, metalness, roughness)
+		}
 		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, GLASS_ROUGHNESS as f32 / 255.0),
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
@@ -119,8 +146,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let m = metalness * scale * fade;
-	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
-	let f0 = dielectric * (1.0 - m) + albedo * m;
+	let f0 = 0.04 * (1.0 - m) + albedo * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
 	// per π of the sun's radiance, as the diffuse term is
 	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + highlight(roughness, nh, nl, nv) * f)
@@ -130,6 +156,7 @@ impl Kit {
 	fn new(name: &str) -> Self {
 		let state = FixtureState::new(name);
 		serve_glass_roughness(state.path());
+		serve_metal(state.path());
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let mut kit = Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, quad: String::new(), black: String::new() };
@@ -261,7 +288,7 @@ fn the_sun_s_light_is_the_microfacet_model() {
 }
 
 /// Parts without textures shine by the law of every light's highlight (materials::HIGHLIGHT_LEAST), whatever EnvironmentSpecularScale is;
-/// a Decal at its own roughness whatever its part's.
+/// a Decal at the averages of its part's maps (materials::decal_shine).
 #[test]
 fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
@@ -271,9 +298,12 @@ fn parts_and_decals_shine_at_their_roughness() {
 		kit.check("white SmoothPlastic at EnvironmentSpecularScale 1", part(272, 255), place, 1.0, 0.03);
 		if place.turn < 40.0 {
 			kit.check("a black Decal", Plate { decal: true, ..part(272, 255) }, place, 0.0, 0.03);
-			// (its part's material and the place's material set give it another roughness and reflectance)
+			// (its part's material and the place's material set give it another roughness, and Metal its metalness, whole at
+			// EnvironmentSpecularScale 1: what is left of a black one's highlight is Schlick's rise)
 			for use_2022 in [false, true] {
-				kit.check("a black Decal over Metal", Plate { decal: true, use_2022, ..part(1088, 255) }, place, 0.0, 0.03);
+				for scale in [0.0, 1.0] {
+					kit.check("a black Decal over Metal", Plate { decal: true, use_2022, ..part(1088, 255) }, place, scale, 0.03);
+				}
 			}
 		}
 	}

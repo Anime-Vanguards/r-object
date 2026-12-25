@@ -119,14 +119,14 @@ fn a_characters_head_is_lit_by_its_material_when_opaque_or_textured() {
 	for rig in [0, 1] {
 		for mesh in [Mesh::Head, Mesh::File, Mesh::Textured] {
 			for transparency in [0.0, 0.001, 0.5] {
-				for (material, own) in [(PLASTIC, plastic), (SMOOTH_PLASTIC, [materials::DECAL_ROUGHNESS_SMOOTH, 0.0]), (NEON, plastic), (GLASS, [materials::decal_shine(GLASS, true).0, 0.0]), (WOOD, [0.7, 0.0]), (METAL, [0.35, 1.0]), (SAND, [0.75, 0.0]), (FORCEFIELD, [1.0, 0.0])] {
+				for (material, own) in [(PLASTIC, plastic), (SMOOTH_PLASTIC, [materials::DECAL_ROUGHNESS_SMOOTH, 0.0]), (NEON, plastic), (GLASS, [materials::HEAD_GLASS.roughness, 0.0]), (WOOD, [0.7, 0.0]), (METAL, [0.35, 1.0]), (SAND, [0.75, 0.0]), (FORCEFIELD, [1.0, 0.0])] {
 					let shown = transparency == 0.0 || mesh == Mesh::Textured;
 					let (drawn, decal) = heads.drawn(Some(rig), mesh, material, transparency);
 					let case = format!("rig {rig}, {mesh:?}, material {material} at {transparency}");
 					assert_eq!(drawn.flags[0], if shown && material == FORCEFIELD { materials::SHADING_FORCEFIELD } else { materials::SHADING_STANDARD }, "{case}");
 					assert_eq!([drawn.params[0], drawn.params[1]], if shown { own } else { [0.4, 0.0] }, "{case}");
 					assert_eq!(drawn.flags[1] & TEX_MATERIAL, 0, "{case}: no maps");
-					assert_eq!(decal, materials::decal_shine(material, true).0, "{case}: its Decal");
+					assert_eq!(decal, materials::decal_shine(material, true, |_| None).0, "{case}: its Decal");
 				}
 			}
 		}
