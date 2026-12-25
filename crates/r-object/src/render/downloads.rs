@@ -18,7 +18,7 @@ pub(super) fn key_source(key: &str) -> &str {
 }
 
 /// Everything drawing `scene` downloads: meshes and unions, SurfaceAppearances' TexturePacks and maps, textures, decals,
-/// clothing templates, the built-in materials' maps, particle, beam and trail textures, as
+/// clothing templates, the materials' maps, particle, beam and trail textures, as
 /// [`r_object_assets::Assets::warm`] takes them, to fetch ahead of a render. Studio's own content and local files are
 /// left out.
 pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
@@ -62,9 +62,13 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 					out.push(Download::Asset(layer.image.clone()));
 				}
 			}
-			// a plain part's built-in material: its maps
-			let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && !matches!(part.geometry, Geometry::Special { .. });
-			if let Some(textures) = super::materials::built_in_textures(part.material, super::materials::shows_2022(&part.class, scene.materials.use_2022)).filter(|_| plain) {
+			// a plain part's MaterialVariant or built-in material: its maps
+			let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && super::shows_material(part);
+			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant).filter(|_| plain) {
+				for map in [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten() {
+					image(map, &mut out);
+				}
+			} else if let Some(textures) = super::materials::built_in_textures(part.material, super::materials::shows_2022(&part.class, scene.materials.use_2022)).filter(|_| plain) {
 				for map in textures.maps.into_iter().flatten() {
 					out.push(Download::Asset(format!("rbxassetid://{map}")));
 				}

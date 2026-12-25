@@ -831,6 +831,25 @@ pub fn cylinder(per_side: u32) -> CpuMesh {
 	builder.finish_round()
 }
 
+/// [`cylinder`] with the material coordinates of a CylinderMesh, which stands it up by a quarter turn about Z (+X to +Y).
+/// Studio lays a material on each of its sides with the texture's right pointing up the cylinder and its down to the right as seen from
+/// outside, and on its top and bottom with the texture's up towards +Z (render::recorded_mesh_material_tests: Brick and
+/// WoodPlanks on CylinderMeshes seen from four sides, against Cylinder Parts turned every way that stands them up).
+pub fn cylinder_mesh(per_side: u32) -> CpuMesh {
+	let mut mesh = cylinder(per_side);
+	for vertex in &mut mesh.vertices {
+		let [u, v] = vertex.uv;
+		vertex.uv = match vertex.color[3] {
+			0 => [1.0 - v, u],
+			3 => [v, 1.0 - u],
+			2 => [u, v],
+			_ => [1.0 - u, 1.0 - v],
+		};
+	}
+	generate_tangents(&mut mesh.vertices, &mesh.indices);
+	mesh
+}
+
 /// A unit cylinder along X (diameter 1, length 1) on a regular 24-sided ring with a corner every 15 degrees from +Y,
 /// smooth along its side, flat at its ends: the pin and the disc of a Hinge or Motor surface (Renderer::push_joints).
 /// A Roblox client lights them by vertex, and where the sun's light turns onto their back between two corners only
