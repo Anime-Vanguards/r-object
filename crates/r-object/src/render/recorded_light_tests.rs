@@ -453,6 +453,69 @@ fn a_soft_lamps_light_spreads_from_its_own_chunk_as_recorded() {
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 70.0, recorded.into_iter());
 }
 
+/// Under LightingStyle Soft a voxel past the end of the lamp's chunk weighs its nearer neighbours' light by its own distance
+/// (voxel_field.rs `upper_face`): a floor 6 studs under a shadowed white PointLight and a 4-stud block beside it, the block across the
+/// borders along X and Z, two voxels past the lamp's across the one along X, and below the one along X and above the one along Z
+/// (studio-automation 3d-light/lane-voxel-lamps, the place's Technology Voxel, Studio 0.751; its picture `below`, whose other floors are 60
+/// studs of dark away). By the weight used within a chunk these were 4 to 19 of 255 off, brighter behind the corners and darker on the
+/// straight way.
+#[test]
+fn a_soft_lamps_light_past_its_chunk_is_weighed_as_recorded() {
+	let (eye, target) = (Vec3::new(0.0, 336.19, 1056.01), Vec3::new(0.0, 32.0, 1056.0));
+	let grey = |level: f32| [level; 3];
+	let floors = [
+		(
+			Vec3::new(0.0, 32.0, 1024.0),
+			Vec3::new(-2.0, 2.0, -2.0),
+			Vec3::splat(2.0),
+			vec![
+				(Vec3::new(2.0, 28.0, 1030.0), grey(115.875)),
+				(Vec3::new(2.0, 28.0, 1034.0), grey(84.1875)),
+				(Vec3::new(2.0, 28.0, 1038.0), grey(38.375)),
+				(Vec3::new(6.0, 28.0, 1038.0), grey(13.0625)),
+				(Vec3::new(10.0, 28.0, 1026.0), grey(84.25)),
+				(Vec3::new(10.0, 28.0, 1034.0), grey(19.0625)),
+			],
+		),
+		(
+			Vec3::new(128.0, 32.0, 1088.0),
+			Vec3::new(-6.0, 2.0, 2.0),
+			Vec3::splat(2.0),
+			vec![
+				(Vec3::new(130.0, 28.0, 1078.0), grey(76.0625)),
+				(Vec3::new(130.0, 28.0, 1082.0), grey(114.5625)),
+				(Vec3::new(138.0, 28.0, 1082.0), grey(18.625)),
+				(Vec3::new(138.0, 28.0, 1086.0), [29.75, 29.75, 29.6875]),
+				(Vec3::new(138.0, 28.0, 1090.0), grey(45.25)),
+			],
+		),
+		(
+			Vec3::new(128.0, 32.0, 1152.0),
+			Vec3::new(2.0, 2.0, -2.0),
+			Vec3::new(-2.0, 2.0, 2.0),
+			vec![
+				(Vec3::new(118.0, 28.0, 1162.0), grey(28.25)),
+				(Vec3::new(122.0, 28.0, 1154.0), grey(126.8125)),
+				(Vec3::new(122.0, 28.0, 1158.0), grey(90.4375)),
+				(Vec3::new(122.0, 28.0, 1162.0), grey(61.0625)),
+			],
+		),
+	];
+	for (corner, lamp, block, recorded) in floors {
+		let parts = [
+			PartSpec { color: [53; 3], cast_shadow: false, ..floor(corner + Vec3::new(0.0, -4.5, 0.0), Vec3::new(60.0, 1.0, 60.0)) },
+			PartSpec { color: [127; 3], ..floor(corner + block, Vec3::splat(4.0)) },
+		];
+		let lamp = corner + lamp;
+		let mut scene = night_with(&parts, &[point(lamp.x, lamp.y, lamp.z, 9.0, 16.0, WHITE, true)], &[]);
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+		environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+		let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
+		assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter());
+	}
+}
+
 /// A part parked a billion studs above the floor or along the sun leaves only the block's shadow. The 4x4 means
 /// at the shadow, block, open floor and the distant cube's projected centre agree in both views. Studio 0.751.0.7511587,
 /// ClockTime 14, GeographicLatitude 0, quality 21, studio-automation far-parts/20261221-213644 (far-1e9) and

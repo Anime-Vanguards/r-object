@@ -504,7 +504,7 @@
 					let (step, face) = if p[axis] < source[axis] {
 						(1, p[axis])
 					} else if p[axis] > last[axis] {
-						(-1, p[axis] - 1)
+						(-1, upper_face(source[axis], p[axis], axis))
 					} else {
 						continue;
 					};
