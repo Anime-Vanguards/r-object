@@ -202,6 +202,8 @@ mod glass_tests;
 #[cfg(test)]
 mod glass_highlight_tests;
 #[cfg(test)]
+mod recorded_forcefield_decal_tests;
+#[cfg(test)]
 mod recorded_forcefield_depth_tests;
 #[cfg(test)]
 mod mobile_tests;
@@ -7862,8 +7864,9 @@ impl Renderer {
 					instance: instance_index,
 					material: decal_material,
 					// a see-through part's decals sort with it among the transparent things, drawn right
-					// after it (particle-decal-order)
-					transparent: part.transparency > 0.0,
+					// after it (particle-decal-order); a ForceField is one at Transparency 0 too
+					// (recorded_forcefield_decal_tests)
+					transparent: part.transparency > 0.0 || part.material == crate::cost::FORCEFIELD,
 					double_sided: false,
 					casts_shadow: decal_casts,
 					casts_light_shadow: decal_casts,
