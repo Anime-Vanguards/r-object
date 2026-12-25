@@ -476,6 +476,47 @@ fn transparency_follows_each_particles_own_age() {
 	assert!((particles[0].opacity - 0.25).abs() < 0.005 && (particles[1].opacity - 0.75).abs() < 0.005, "{} and {}", particles[0].opacity, particles[1].opacity);
 }
 
+/// Particle emitters guide: "Splash particles aren't stretched like falling rain, so they usually need a custom texture and a transparency
+/// sequence that makes each splash appear to dissipate." A particle with an image of its own and no Squash is as wide as tall, and one
+/// whose Transparency runs from 0 to 1 fades into what is behind it by Roblox's levels: over a background of 185, 201 and 211 of 255 a
+/// white one shows 214, 218 and 220 at Transparency 0.3, then 199, 209 and 215 at 0.7, and 187.6, 202 and 212 at 0.95. Recordings: the
+/// scene board's particles/transparency-0.3, -0.7 and -0.95 (keys 75d6efb84e6a420d7f7502cd, 1a9d33a7fe9c230766a123cd and
+/// 392d2fe379e38513da6313a1), both takes of each alike.
+#[test]
+fn a_splash_keeps_its_shape_and_dissipates() {
+	const RECORDED: [(f32, [f32; 3]); 3] = [(0.3, [214.0, 218.0, 220.0]), (0.7, [199.0, 209.0, 215.0]), (0.95, [187.6, 202.0, 212.0])];
+	let studio = Studio::new("particle-splash");
+	let own = studio.flat("splash", [255; 4]);
+	// a splash `age` of the way through its life, over a gray background
+	let splash = |age: f32, background: f32| {
+		let builder = jet().with_property("Texture", own.clone()).with_property("Transparency", numbers(&[(0.0, 0.0), (1.0, 1.0)])).with_property("LightInfluence", 0.0f32);
+		let mut scene = one(builder, dark);
+		scene.particles[0].bursts = vec![(age, 1)];
+		studio.picture(&scene, background)
+	};
+	let black = splash(0.3, 0.0);
+	let (wide, tall) = ((0..SIDE).filter(|&x| rgb(&black, x, 48)[0] > 20).count(), (0..SIDE).filter(|&y| rgb(&black, 48, y)[0] > 20).count());
+	assert!(wide > 10 && wide.abs_diff(tall) <= 1, "{wide} x {tall} pixels");
+	for (channel, behind) in [185, 201, 211].into_iter().enumerate() {
+		// the background drawn at this level
+		let (mut low, mut high) = (0.0f32, 4.0f32);
+		for _ in 0..16 {
+			let middle = (low + high) / 2.0;
+			if rgb(&splash(0.95, middle), 48, 4)[0] < behind {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		for (transparency, levels) in RECORDED {
+			let picture = splash(transparency, high);
+			assert_eq!(rgb(&picture, 48, 4)[0], behind);
+			let level = rgb(&picture, 48, 48)[0] as f32;
+			assert!((level - levels[channel]).abs() <= 1.5, "Transparency {transparency} over {behind}: {level}, Roblox {}", levels[channel]);
+		}
+	}
+}
+
 /// ParticleEmitter.Transparency: "In terms of rendering, a value of 0 is completely visible (opaque)"; at 1 a particle is "not rendered at all".
 #[test]
 fn a_particle_is_opaque_at_0_and_not_rendered_at_1() {

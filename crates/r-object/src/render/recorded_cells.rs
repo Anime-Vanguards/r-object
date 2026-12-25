@@ -210,6 +210,12 @@ impl Drawn {
 		Self { shots, cells, numbers: Mutex::new(None) }
 	}
 
+	/// Holds all the scene's pictures at once to what `judge` finds in them: for a figure that is none of [`NAMES`].
+	#[track_caller]
+	pub(super) fn judged(&'static self, judge: impl FnOnce(&[Picture]) -> Verdict) {
+		self.shots[0].judged(|_| judge(&self.shots.iter().map(Shot::picture).collect::<Vec<_>>()));
+	}
+
 	/// The cell `name` looks as Roblox draws it, by the averages of many pictures.
 	#[track_caller]
 	pub(super) fn shows_cell(&'static self, name: &str) {
