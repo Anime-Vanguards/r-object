@@ -121,13 +121,17 @@
 
 	/// A material's roughness map takes in the relief its normal map's levels lose: over a normal map of two facings turn about by
 	/// columns, 0.6 either way from straight up, a roughness of 0.5 stays at the first level and reads
-	/// (0.5^4 + 2 (1 - 0.8))^(1/4) = 0.825 at every smaller one, the mean normal being 0.8 long. A flat normal map leaves it at 0.5.
+	/// (0.5² + 2.4 (1 - 0.8))^(1/2) = 0.855 at every smaller one, the mean normal being 0.8 long. A flat normal map leaves it at 0.5.
 	/// A 4 x 4 roughness map beside the 16 x 16 normal map reads the same at every size: its own first level stands for lost relief.
+	/// Columns of roughness 0.2 and 0.8 under the flat one average squared, to 0.583, not to 0.5: so averaged, the highlight on a client's
+	/// pre-2022 Granite (a flat normal map, roughness 0.04 to 0.85) is 5 % off a pixel, 13 % with the plain average.
+	/// Source: studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24
 	/// The normal map itself keeps the plain average of its normals: a single slope among level texels goes to the one texel over it,
 	/// where a material's colour map spreads it (1-3-3-1, [`material_key`]).
 	#[test]
 	fn lost_relief_widens_a_materials_roughness_and_leaves_its_normal_map_alone() {
-		let [relief, flat, single, rough, small] = ["rbxassetid://7474741", "rbxassetid://7474742", "rbxassetid://7474743", "rbxassetid://7474744", "rbxassetid://7474745"];
+		let [relief, flat, single, rough, small, mixed] = [1, 2, 3, 4, 5, 6].map(|n| format!("rbxassetid://747474{n}"));
+		let [relief, flat, single, rough, small, mixed] = [&relief, &flat, &single, &rough, &small, &mixed].map(String::as_str);
 		let texels = |texel: &dyn Fn(usize) -> [u8; 4]| (0..16 * 16).flat_map(texel).collect::<Vec<u8>>();
 		let (state, renderer) = seeded("relief-levels", relief, &texels(&|index| [if index % 2 == 0 { 204 } else { 51 }, 128, 255, 255]));
 		seed(state.path(), flat, &texels(&|_| [128, 128, 255, 255]));
@@ -135,7 +139,7 @@
 		seed(state.path(), rough, &texels(&|_| [128, 128, 128, 255]));
 		seed(state.path(), small, &[128, 128, 128, 255].repeat(4 * 4));
 		let read = |key: &str, usage| r_object_image::to_rgba8(&renderer.texture_image(key, usage).expect("the upload").into_image());
-		for (normal, rough, smaller) in [(relief, rough, 0.825), (flat, rough, 0.502), (relief, small, 0.825)] {
+		for (normal, rough, smaller) in [(relief, rough, 0.855), (flat, rough, 0.502), (relief, small, 0.855)] {
 			let key = rough_key(Some(normal), rough);
 			assert_eq!(rough_maps(&key), Some((normal, rough)));
 			assert_eq!(super::super::downloads::key_source(&key), rough);
@@ -147,6 +151,10 @@
 					assert!((value - want).abs() < 0.008, "{normal}, level {level}: {value} not {want}");
 				}
 			}
+		}
+		seed(state.path(), mixed, &texels(&|index| if index % 2 == 0 { [51, 51, 51, 255] } else { [204, 204, 204, 255] }));
+		for (level, texels) in read(&rough_key(Some(flat), mixed), TextureUse::Scalar).levels.iter().enumerate().skip(1) {
+			assert!(texels.chunks_exact(4).all(|texel| (texel[0] as f32 / 255.0 - 0.583).abs() < 0.008), "level {level}: {} not 0.583", texels[0] as f32 / 255.0);
 		}
 		assert_eq!(rough_key(None, rough), rough);
 		assert_eq!(rough_key(Some("rbxasset://textures/x.png"), rough), rough);

@@ -505,11 +505,11 @@ pub fn image_key(uri: &str) -> String {
 /// What [`rough_key`] puts before a normal map's URI, a `|` and a roughness map's.
 const ROUGH_PREFIX: &str = "r-object-rough:";
 
-/// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]): with 2 the highlight on eight
-/// blocks of one roughness map under four normal maps, two to three levels down, is 0.95 to 1.03 of a client's; with none 0.79 to
-/// 1.62, with 1.5 up to 13 % off (studio-automation sim-84ee404, mat-levels of 2026-12-24; notes/materials.md "Sharpness and
-/// relief")
-const RELIEF_TO_ROUGHNESS: f32 = 2.0;
+/// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]). On thirteen black blocks under the sun
+/// alone, from DiamondPlate, whose roughness is 0.17 to 0.5, to a rough map under Carpet's normal map, the light's mean is 0.94 to 1.03 of a
+/// client's with it and its contrast 0.89 to 1.09; without the relief the contrast is up to 3.1 times (studio-automation sim-84ee404,
+/// mat-black and mat-levels-b of 2026-12-24; notes/materials.md "Sharpness and relief")
+const RELIEF_TO_ROUGHNESS: f32 = 2.4;
 
 /// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI): its smaller
 /// levels take in the relief the normal map's level of the same size has lost ([`super::Renderer::rough_levels`]). The normal map
@@ -529,11 +529,11 @@ pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
 	key.strip_prefix(ROUGH_PREFIX)?.split_once('|')
 }
 
-/// The roughness of a texel whose stored value averages to `roughness` where the mean of the unit normals under it is 1 - `lost`
-/// long: GGX's α² (α = roughness²) grows by [`RELIEF_TO_ROUGHNESS`] times `lost`.
+/// The roughness of a texel under which the stored roughness squared, GGX's α, averages to `alpha` and the mean of the unit normals is
+/// 1 - `lost` long: α grows by [`RELIEF_TO_ROUGHNESS`] times `lost`.
 #[doc(hidden)]
-pub fn relief_roughness(roughness: f32, lost: f32) -> f32 {
-	if lost > 0.0 { (roughness.powi(4) + RELIEF_TO_ROUGHNESS * lost).powf(0.25).min(1.0) } else { roughness }
+pub fn relief_roughness(alpha: f32, lost: f32) -> f32 {
+	(alpha + RELIEF_TO_ROUGHNESS * lost).min(1.0).sqrt()
 }
 
 /// The plain averages of a map's texels, `N` numbers each, whose first level comes a row at a time: every smaller level's texel the

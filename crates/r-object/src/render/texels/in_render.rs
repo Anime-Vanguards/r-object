@@ -29,12 +29,12 @@ impl super::super::Renderer {
 		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)?, lasting: true })
 	}
 
-	/// A material's roughness map ([`rough_key`]): each smaller level the plain average of the stored values, as a single-channel
-	/// map's ([`Self::plan`]), widened by the relief the normal map's level of its size has lost ([`relief_roughness`]); BC4 where
-	/// `bc`. One smaller than its normal map gets the levels it lacks above its own first, which stands for lost relief too (pre-2022
-	/// Foil's is 4 x 4 beside 512 x 512). The plain levels alone where either map brings its own or has a side that does not halve
-	/// evenly, and where Roblox will not give the normal map ([`super::super::refused_for_good`]), which a surface then draws without. One
-	/// that has only not come (offline, a timeout) fails this map too, or its plain levels would stay once the normal map is there.
+	/// A material's roughness map ([`rough_key`]): each smaller level the average of the stored values squared, widened by the relief
+	/// the normal map's level of its size has lost ([`relief_roughness`]); BC4 where `bc`. One smaller than its normal map gets the
+	/// levels it lacks above its own first, which stands for lost relief too (pre-2022 Foil's is 4 x 4 beside 512 x 512). The plain
+	/// levels alone where either map brings its own or has a side that does not halve evenly, and where Roblox will not give the
+	/// normal map ([`super::super::refused_for_good`]), which a surface then draws without. One that has only not come (offline, a timeout)
+	/// fails this map too, or its plain levels would stay once the normal map is there.
 	fn rough_levels(&self, normal: &str, roughness: &str, bc: bool) -> Result<Made> {
 		use r_object_image::{LevelEncoder, PixelFormat};
 		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
@@ -83,14 +83,14 @@ impl super::super::Renderer {
 					.map(|x| {
 						let (left, across) = between(x, width);
 						let mix = |y: usize| value(left, y) * (1.0 - across) + value(left + 1, y) * across;
-						[mix(top) * (1.0 - down) + mix(top + 1) * down]
+						[(mix(top) * (1.0 - down) + mix(top + 1) * down).powi(2)]
 					})
 					.collect();
 				push(level, &row);
 			}
 		}
 		for row in stored.chunks_exact(width) {
-			averages.push(row.iter().map(|&value| [value as f32 / 255.0]).collect(), |level, row| push(above + level, row));
+			averages.push(row.iter().map(|&value| [(value as f32 / 255.0).powi(2)]).collect(), |level, row| push(above + level, row));
 		}
 		let image = r_object_image::Image { has_alpha: false, srgb: Some(false), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
 		let levels = levels.into_iter().map(|(encoder, _)| encoder.finish()).collect();
