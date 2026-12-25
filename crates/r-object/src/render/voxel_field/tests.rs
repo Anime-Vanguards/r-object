@@ -511,10 +511,10 @@
 					let weight = (face as f32 - light[axis]).powi(2).max(1e-6);
 					let mut nearer = p;
 					nearer[axis] += step;
-					sum += weight * (kept[index(nearer)] - cover[axis][index(p)]).max(0.0);
+					sum += weight * (kept[index(nearer)] - cover[axis][index(p)]);
 					total += weight;
 				}
-				kept[index(p)] = sum / total;
+				kept[index(p)] = (sum / total).max(0.0);
 			}
 			kept.iter().map(|value| (value * 255.0).round() as u8).collect()
 		}

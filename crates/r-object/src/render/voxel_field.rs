@@ -86,13 +86,15 @@ impl Extent {
 /// they are blurred: the light starts whole in the voxel holding it and the seven next to that one along +X, +Y and +Z
 /// (those in its own [`CHUNK`]; a block in one of them shadows nothing), and every other voxel takes it from its neighbours
 /// one voxel nearer to those along each axis it lies outside them on, weighted by a squared distance ([`propagate`]), each less
-/// the share of the voxel's cross-section the parts in it cover along that axis ([`LocalFillers::cover`]), down to none.
+/// the share of the voxel's cross-section the parts in it cover along that axis ([`LocalFillers::cover`]), their sum down to none.
 /// studio-automation 3d-light/lane-voxel-spread (Technology Voxel, quality 21): 15 cells of one or two 4-stud blocks and
 /// 4 places of the lamp in its voxel, the light lost on the floor beside them off by 0.0022 to 0.0035 of the lamp's, as
 /// the cells without a part are. The plain distance instead of its square leaves up to 0.0084, multiplying what two
-/// blocks of Transparency 0.5 let through 0.0065 there. The chunk: 3d-light/lane-voxel-room-lamp, a closed room lit from 3 studs
-/// below a border along Z; 13 voxels' light in two colours solved from its floor, ceiling and walls are 0.31 of a step (common.wgsl
-/// VOXEL_STEPS) off, 1.02 with the light starting past the border too. Per light a box of voxels round it, one byte each.
+/// blocks of Transparency 0.5 let through 0.0065 there. Each neighbour's light held at none before the sum leaves the floors by
+/// 27 turned walls (3d-light/lane-voxel-turned) 0.47 of a step (common.wgsl VOXEL_STEPS) off (rms), this 0.26, and a bare floor is
+/// 0.53. The chunk: 3d-light/lane-voxel-room-lamp, a closed room lit from 3 studs below a border along Z; 13 voxels' light in two
+/// colours solved from its floor, ceiling and walls are 0.31 of a step off, 1.02 with the light starting past the border too. Per
+/// light a box of voxels round it, one byte each.
 #[doc(hidden)]
 pub struct Visibility {
 	/// Per light: its box's first voxel and the first byte of its values in `bytes` (-1: the light keeps all of it),
@@ -250,11 +252,11 @@ pub fn propagate(cover: &[Vec<f32>; 3], first: IVec3, [nx, ny, nz]: [usize; 3], 
 				let (mut light, mut total) = (0.0f32, 0.0f32);
 				for (axis, step, weight) in [(0, step_x, wx), (1, step_y, wy), (2, step_z, wz)] {
 					if step != 0 {
-						light += weight * (kept[(v as isize + step * stride[axis]) as usize] - cover[axis][v]).max(0.0);
+						light += weight * (kept[(v as isize + step * stride[axis]) as usize] - cover[axis][v]);
 						total += weight;
 					}
 				}
-				kept[v] = light / total;
+				kept[v] = (light / total).max(0.0);
 			}
 		}
 	}
