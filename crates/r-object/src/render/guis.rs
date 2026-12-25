@@ -6090,8 +6090,9 @@ mod tests {
 			assert!(warnings.is_empty() && failures.is_empty());
 			assert_eq!(plans[0].first().map(|draw| draw.key), previous);
 			assert!(previous.is_none_or(|key| textures.contains_key(&key)));
-			// Complete deterministically between two draws, without a sleep.
-			let done = window.pending.take().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+			// Complete deterministically between two draws, without a sleep: the worker answers, or its end of the channel goes
+			// with it.
+			let done = window.pending.take().unwrap().recv().unwrap();
 			let (send, receive) = mpsc::channel();
 			send.send(done).unwrap();
 			window.pending = Some(receive);
@@ -6118,7 +6119,7 @@ mod tests {
 		let mut plans = [plan(&scene, &camera, &view)];
 		window.resolve(&renderer, &scene, &mut plans, &loads, now);
 		assert!(plans[0].is_empty(), "a change in clipping needs a new picture");
-		window.pending.take().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+		window.pending.take().unwrap().recv().unwrap();
 	}
 
 	/// `kick_world_guis` + `render_kept_with_guis` must produce byte-exact RGBA matching `render_kept`.
