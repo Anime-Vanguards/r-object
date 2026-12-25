@@ -409,10 +409,10 @@ export const NEEDS_SKY = "Needs Roblox's default sky from an install.";
 
 // Whether a test needs a Roblox install: it reads a scene made with `Shot::installed` (render/recorded_scenes.rs), which compares
 // nothing without one, and its comment says so. A test whose comment and scene disagree is refused: one that skipped its comparison
-// unannounced would count as a match.
+// unannounced would count as a match. Every comparison of a scene has a name that begins with `shows` or `judged`.
 export function needsInstall(test, source) {
 	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)(?:_through_its_camera|_at_gui_scale|_at)?\(/g)].map((m) => [m[1], m[2]]));
-	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\(|\bshows_faces\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
+	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\w*\(|\bshows_faces\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
 	const unknown = read.filter((name) => !kinds.has(name));
 	if (unknown.length) throw new Error(`collect: ${test.fn} reads ${unknown.join(', ')}, which its file makes with neither Shot::new nor Shot::installed`);
 	const installed = read.some((name) => kinds.get(name) === 'installed');

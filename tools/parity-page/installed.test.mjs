@@ -81,6 +81,15 @@ test('a scene drawn at a GUI scale of its own needs an install like any scene li
 	}
 });
 
+test('a scene needs an install whichever comparison reads it: all of its points, all but one, or over several starts', () => {
+	for (const reads of ['shows(&[])', 'shows_but_one(&[], OPEN, 2.3)', 'judged_over_starts(judge)']) {
+		const file = (made) => `static CARPET: Shot = Shot::${made}("carpet", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);\n\n/// Decides "g". ${NEEDS_SKY}\n#[test]\nfn carpet_g() {\n\tCARPET.${reads};\n}\n`;
+		const [carpet] = sourceTests(file('installed'));
+		assert.equal(needsInstall(carpet, file('installed')), true, reads);
+		assert.throws(() => needsInstall(carpet, file('new')), /reads no scene made with Shot::installed/, reads);
+	}
+});
+
 test('without a comparison a passing test is not run, never a match; with one it is what the comparison found', () => {
 	const at = (t, pass, worst) => ({ path: `C:/checkout/${PATH}`, line: t.line + 1, pass, worst });
 	const blind = installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null);
