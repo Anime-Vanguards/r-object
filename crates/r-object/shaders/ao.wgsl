@@ -16,8 +16,7 @@ struct AoParams {
 	// x how much lower a sample counts than it is over the pixel's plane (studs a stud of view depth), y the reach (studs),
 	// z the power of its place along the spiral that a sample's distance goes by, w the quarter turns each place is seen in
 	params: vec4<f32>,
-	// x the difference of two pixels' inverse view depths up to which the blur takes them for one surface (1 / stud), y the
-	// difference in depth that counts as none (studs), z the fade's view depth and w its width (studs)
+	// y the difference in depth that counts as none (studs), z the fade's view depth and w its width (studs); x unused
 	extra: vec4<f32>,
 	// x how fast a result fades with the step in depth it comes across (1 / stud); a step in inverse depth is joined where the
 	// depth runs on beside it by the step / (y + step / z)
@@ -212,11 +211,6 @@ fn joined(before: f32, a: f32, b: f32, after: f32) -> bool {
 	return apart(a, b) <= ao.across.w || on >= size / (ao.across.y + size / ao.across.z);
 }
 
-// Of two small steps in a row (`across.w`) both together have to be within `extra.x`: a floor seen at a low angle is blurred over fewer rows
-fn within(a: f32, b: f32, c: f32) -> bool {
-	return max(apart(a, b), apart(b, c)) > ao.across.w || abs(c - a) <= ao.extra.x;
-}
-
 // How many pixels the blur goes from `pixel` along `step`, up to 2: x against it, y with it
 fn blur_reach(pixel: vec2<i32>, step: vec2<i32>, last: vec2<i32>) -> vec2<i32> {
 	var inverse: array<f32, 7>;
@@ -225,10 +219,10 @@ fn blur_reach(pixel: vec2<i32>, step: vec2<i32>, last: vec2<i32>) -> vec2<i32> {
 	}
 	var reach = vec2<i32>(0);
 	if (joined(inverse[4], inverse[3], inverse[2], inverse[1])) {
-		reach.x = select(1, 2, joined(inverse[3], inverse[2], inverse[1], inverse[0]) && within(inverse[3], inverse[2], inverse[1]));
+		reach.x = select(1, 2, joined(inverse[3], inverse[2], inverse[1], inverse[0]));
 	}
 	if (joined(inverse[2], inverse[3], inverse[4], inverse[5])) {
-		reach.y = select(1, 2, joined(inverse[3], inverse[4], inverse[5], inverse[6]) && within(inverse[3], inverse[4], inverse[5]));
+		reach.y = select(1, 2, joined(inverse[3], inverse[4], inverse[5], inverse[6]));
 	}
 	return reach;
 }
