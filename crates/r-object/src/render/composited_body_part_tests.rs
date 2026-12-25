@@ -122,8 +122,8 @@
 	}
 
 	// An R6 face is drawn into its head's 116 x 112 texels first (R6_FACE), which moves an image 160 wide by about one of its texels
-	// and softens its edges to those texels; an R15 one is read as it is. Use the same mesh and projection for both rigs so the test
-	// also works with the fallback head.
+	// and softens its edges to those texels; an R15 one lies on its finer texels as it is. Use the same mesh and projection for both
+	// rigs so the test also works with the fallback head.
 	#[test]
 	fn only_the_r6_composited_face_offsets_the_image() {
 		use crate::render::fixture_state::file_uri;
@@ -151,9 +151,40 @@
 			row.iter().map(|level| (light(*level) - dark) / (full - dark)).sum::<f32>()
 		};
 		let (moved, texel) = (bright(&r6) - bright(&r15), bright(&shifted) - bright(&r15));
-		assert!((moved - texel).abs() < 0.25, "R6 moves the edge by {moved} pixels, one texel is {texel}: R6 {r6:?}, shifted R15 {shifted:?}");
+		// (both edges are softened by their texels, 0.7 and 0.3 of a pixel each way, so the lengths agree to about a quarter of a pixel)
+		assert!((moved - texel).abs() < 0.3, "R6 moves the edge by {moved} pixels, one texel is {texel}: R6 {r6:?}, shifted R15 {shifted:?}");
 		let soft = |row: &[u8]| row.iter().filter(|level| level.abs_diff(row[0]) > 3 && level.abs_diff(row[31]) > 3).count();
-		assert!((2..=4).contains(&soft(&r6)) && soft(&shifted) <= 1, "R6 {r6:?}, shifted R15 {shifted:?}");
+		assert!((2..=4).contains(&soft(&r6)) && soft(&shifted) <= 2, "R6 {r6:?}, shifted R15 {shifted:?}");
+	}
+
+	// An R15 face is drawn into 254 x 294 texels over the head's uv (mesh.wgsl `R15_HEAD_TEXELS`, which names the recording). Stripes one
+	// texel wide keep their contrast across the head when the image has as many as the head has texels; eight more beat against them,
+	// two whole times across this view.
+	#[test]
+	fn an_r15_composited_face_has_254_by_294_texels() {
+		use crate::render::fixture_state::file_uri;
+
+		let (state, renderer) = offline_renderer("face-texels");
+		// about 4 pixels a texel, on the middle of the head's front
+		let request = ViewRequest { width: 256, height: 256, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -1.0], target: [0.0; 3], fov: 28.7 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		// The least contrast of any 12 pixels in a row across the stripes, of the brightest pixel's level.
+		let contrast = |width: usize, height: usize, columns: bool| {
+			let path = state.path().join(format!("stripes-{width}-{height}-{columns}.png"));
+			let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [0, 0, 0, if (if columns { x } else { y }) % 2 == 0 { 255 } else { 0 }])).collect();
+			crate::output::write_png(&path, width as u32, height as u32, &pixels, false).unwrap();
+			let mut scene = classic_head(Some(1), Vec3::ONE, Some(file_uri(&path)));
+			Arc::make_mut(&mut scene.parts[0]).decals[0].transparency = 0.0;
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			assert_eq!(stats.draws, 1);
+			let line: Vec<u8> = (0..256).map(|i| images[0].rgba[4 * if columns { 128 * 256 + i } else { i * 256 + 128 }]).collect();
+			let spread = line.windows(12).map(|run| run.iter().max().unwrap() - run.iter().min().unwrap()).min().unwrap();
+			f32::from(spread) / f32::from(*line.iter().max().unwrap())
+		};
+		for (columns, own, more) in [(true, [254, 294], [262, 294]), (false, [254, 294], [254, 302])] {
+			let (own, more) = (contrast(own[0], own[1], columns), contrast(more[0], more[1], columns));
+			assert!(own > 0.6 && more < 0.35, "columns {columns}: {own} with the head's own count, {more} with eight more");
+		}
 	}
 
 	#[test]

@@ -542,20 +542,25 @@ fn own_texture(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
 
 // The texels an R6 head takes of its character's composited texture (render::R6_FACE, which names the recordings).
 const R6_HEAD_TEXELS: vec2<f32> = vec2<f32>(116.0, 112.0);
+// The texels an R15 head's face is drawn into, over the head's own uv. Fitted on the scene board's R15-face-close (studio-automation
+// sim-53d9d2c): eyes and mouth are 0.83 of 255 off (RMS) through these texels, 1.51 read straight from the image and 0.89 through the
+// next best count (every third from 200 to 340 tried each way, and all near the best), and 0.83 is what the fit leaves of a picture of
+// ours too. The image covers the uv exactly (within 0.01 of its texels). A recording made to check it, with grid16.png as the face (studio-automation avprobe3,
+// face-R15-grid16), has its least at the same count too: 2.79, the next best near it 3.19 (251 x 294), the image itself 6.14.
+const R15_HEAD_TEXELS: vec2<f32> = vec2<f32>(254.0, 294.0);
 
 // A face on a head (TEX_ALPHA_OVERLAY with no colour map of the part's own), at its finest level however small it is on the
 // screen: a client keeps no smaller levels of a composited texture (render::composite `composite_texture_verified`). The scene
 // board's crowd-ten (studio-automation sim-53d9d2c) reads 31.4 of 255 off (RMS over the faces) with the levels its distance asks
-// for, 15.1 one finer and 4.5 three finer. An R6 face (TEX_DECAL_UV, `place` its image's place on the head) is first drawn into
-// the head's texels, each blended with the skin, and read from those.
-fn face_texel(inst: u32, uv: vec2<f32>, place: vec4<f32>, texels: bool) -> vec4<f32> {
-	if (!texels) {
-		return mat_sample_grad(inst, MAT_COLOR, uv, vec2<f32>(0.0), vec2<f32>(0.0));
-	}
-	let at = (uv - place.zw) / place.xy * R6_HEAD_TEXELS - 0.5;
+// for, 15.1 one finer and 4.5 three finer. The face is first drawn into the head's texels, each blended with the skin, and read from
+// those. An R6 image has a place of its own on the head (`r6`: TEX_DECAL_UV, `tiling` its scale and offset).
+fn face_texel(inst: u32, uv: vec2<f32>, tiling: vec4<f32>, r6: bool) -> vec4<f32> {
+	let texels = select(R15_HEAD_TEXELS, R6_HEAD_TEXELS, r6);
+	let place = select(vec4<f32>(1.0, 1.0, 0.0, 0.0), tiling, r6);
+	let at = (uv - place.zw) / place.xy * texels - 0.5;
 	let low = floor(at);
 	let f = at - low;
-	let step = place.xy / R6_HEAD_TEXELS;
+	let step = place.xy / texels;
 	var sum = vec4<f32>(0.0);
 	for (var i = 0; i < 4; i++) {
 		let corner = vec2<f32>(f32(i & 1), f32(i >> 1));
