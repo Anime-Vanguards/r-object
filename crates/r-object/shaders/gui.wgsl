@@ -506,7 +506,13 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 	// (0.5 √7.75)², where r-object drew 255 and a halo of 129; gui-brightness-alpha ev0: a frame at 0.3 shows
 	// (0.7 √7.75)² = 3.80, just under the bloom's threshold, and glows not at all)
 	radiance = min(radiance, vec3<f32>(EXPOSED_CAP / frame.environment.z));
-	return vec4<f32>(sqrt(max(radiance, vec3<f32>(0.0))) * texel.a, texel.a);
+	let light = sqrt(max(radiance, vec3<f32>(0.0)));
+	// a flat colour that nothing shows through is one whole step of the client's scene target, without the noise its parts have
+	// (recorded_gui_greys_tests.rs); mixed with what is behind it, the mix is, which isn't known here
+	if (texel.a >= 1.0) {
+		return vec4<f32>(target_steps(frame, light), 1.0);
+	}
+	return vec4<f32>(light * texel.a, texel.a);
 }
 
 // AlwaysOnTop: over the finished image, the GUI's own colours (gui-surface-basics: alwaysontop, white

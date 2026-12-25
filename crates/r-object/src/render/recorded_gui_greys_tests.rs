@@ -49,8 +49,9 @@ fn board(greys: &[(u8, i32)], brightness: f32) -> ModelBuilder {
 	model
 }
 
-/// An unlit GUI's white (common.wgsl `WHITE_RADIANCE`) gives the recorded levels: by calculation 42 of these 49 exactly and the others next to
-/// them, where a white of 1.935 gives 38. (The card cuts what it stores to a half float below it; stored to the nearest, 44 and 40.)
+/// An unlit GUI's white (common.wgsl `WHITE_RADIANCE`) on whole steps of the scene target (`target_steps`) gives the recorded levels: by
+/// calculation 44 of these 49 exactly and the others next to them, without the steps 42, and with a white of 1.935 38. (The card cuts what
+/// it stores to a half float below it; stored to the nearest, 45, 44 and 40.)
 #[test]
 fn grey_frames_show_the_recorded_levels() {
 	super::plain_frames::draw();
@@ -71,5 +72,5 @@ fn grey_frames_show_the_recorded_levels() {
 			}
 		}
 	}
-	assert!(exact >= 41 && far == 0, "{exact} of 49 exact, {far} more than a level off:\n{}", off.join("\n"));
+	assert!(exact >= 43 && far == 0, "{exact} of 49 exact, {far} more than a level off:\n{}", off.join("\n"));
 }
