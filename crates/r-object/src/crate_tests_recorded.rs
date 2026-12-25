@@ -92,6 +92,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_beam_steps_tests;
     #[cfg(test)]
+    mod recorded_particle_grays_tests;
+    #[cfg(test)]
     mod recorded_beams_tests;
     #[cfg(test)]
     mod recorded_blur_tests;
