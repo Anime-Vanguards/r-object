@@ -1,4 +1,4 @@
-//! The occlusion's blur along a floor and beside an edge, drawn by the program itself and held against recordings.
+//! The occlusion's blur along a floor and beside an edge, and its last pass, drawn by the program itself and held against recordings.
 
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
@@ -64,6 +64,11 @@ fn drawn(name: &str, blocks: &[String], height: f32, down: f32, fov: f32) -> Vec
 	(0..SIZE.0 * SIZE.1).map(|index| f64::from(pixels[index / SIZE.0 * info.line_size + index % SIZE.0 * bytes + 1])).collect()
 }
 
+/// A floor before a wall 12 studs from the camera, both grey.
+fn floor_and_wall() -> [String; 2] {
+	[block("Floor", [0.0, -1.0, 0.0], [400.0, 2.0, 400.0], 0.0), block("Wall", [0.0, 60.0, -13.0], [400.0, 200.0, 2.0], 0.0)]
+}
+
 /// The mean of a picture's rows and columns.
 fn mean(green: &[f64], rows: RangeInclusive<usize>, columns: RangeInclusive<usize>) -> f64 {
 	let count = rows.clone().count() * columns.clone().count();
@@ -72,19 +77,51 @@ fn mean(green: &[f64], rows: RangeInclusive<usize>, columns: RangeInclusive<usiz
 
 /// A grey floor before a grey wall 12 studs away, seen from 4 studs above it at 70 degrees. The floor's rows lie 0.0017 (1 / stud) apart
 /// in the half-resolution picture, and Roblox's blur reaches the full two of them: 6 to 8 rows below the foot of the wall the floor is a
-/// level darker than with a blur that stops after the first. A recording of 2026-12-25.
+/// level darker than with a blur that stops after the first. The four rows over the wall's foot show how deep the shade is: with the
+/// samples' places and weight of before 2026-12-25 they are 1.6 of 255 too light. A recording of 2026-12-25.
 #[test]
 fn the_blur_reaches_two_rows_along_a_floor() {
-	let blocks = [block("Floor", [0.0, -1.0, 0.0], [400.0, 2.0, 400.0], 0.0), block("Wall", [0.0, 60.0, -13.0], [400.0, 200.0, 2.0], 0.0)];
-	let green = drawn("floor", &blocks, 4.0, 10.0, 70.0);
-	for (rows, roblox) in [(320..=379, 159.51), (249..=251, 141.10), (251..=251, 142.92)] {
+	let green = drawn("floor", &floor_and_wall(), 4.0, 10.0, 70.0);
+	for (rows, roblox) in [(320..=379, 159.51), (249..=251, 141.10), (249..=249, 135.27), (240..=243, 118.03)] {
 		let ours = mean(&green, rows.clone(), 100..=543);
 		assert!((ours - roblox).abs() < 0.6, "rows {rows:?}: {ours:.2} of 255, in Roblox {roblox}");
 	}
 }
 
+/// The same floor and wall at 40 degrees, on the wall over its foot: each row mixes two rows of half-resolution results by its depth's
+/// distance from theirs, all three as linear depths in units of 1000 studs cut to 16-bit floats. With whole linear depths row 278 is
+/// 2.2 of 255 too dark; with the pixel's own cut as the reversed depth is, rows 266 and 272 are 1.1 and 1.8 too light. A recording of
+/// 2026-12-24.
+#[test]
+fn the_blur_s_last_pass_compares_the_depths_it_stores() {
+	let green = drawn("foot", &floor_and_wall(), 4.0, 10.0, 40.0);
+	for (row, roblox) in [(266, 146.80), (272, 134.27), (278, 117.81)] {
+		let ours = mean(&green, row..=row, 100..=543);
+		assert!((ours - roblox).abs() < 0.6, "row {row}: {ours:.2} of 255, in Roblox {roblox}");
+	}
+}
+
+/// A bar 1.5 studs before a wall leaves the same shade beside it 12 and 400 studs away, where a pixel shows as much of the wall. The
+/// half-resolution depths are cut in steps of 0.38 studs there (which leaves these 1.5 apart), and compared with whole ones that takes a
+/// fifth of the shade. In Roblox a face 400 studs away has it whole (the scene board's coplanar/fov-1-d400). 400 is one of the distances
+/// where the wall's two stored depths agree; at 401 they are a step apart, and by calculation a third of the shade goes (not recorded).
+#[test]
+fn the_blur_leaves_a_far_wall_its_shade() {
+	let beside = |far: f32| {
+		let blocks = [block("Wall", [0.0, 2.0, -far - 1.0], [400.0, 200.0, 2.0], 0.0), block("Bar", [0.0, 2.0, -far + 0.75], [2.0, 60.0, 1.5], 0.0)];
+		let fov = 2.0 * (12.0 * 20f32.to_radians().tan() / far).atan().to_degrees();
+		let green = drawn(&format!("wall-{far}"), &blocks, 2.0, 0.0, fov);
+		// (the wall from 4 to 11 pixels past the bar's right edge, against the open wall)
+		let edge = 322 + (202.0 / 20f32.to_radians().tan() / 12.0 * far / (far - 1.5)).round() as usize;
+		mean(&green, 100..=300, 540..=599) - mean(&green, 100..=300, edge + 4..=edge + 11)
+	};
+	let (near, far) = (beside(12.0), beside(400.0));
+	assert!(near > 5.0, "{near:.2} of 255 darker beside the bar");
+	assert!((far / near - 1.0).abs() < 0.15, "400 studs away {far:.2} of 255 darker beside the bar, 12 away {near:.2}");
+}
+
 /// Six blocks one behind the other, each a stud higher, turned 25 degrees. Past an edge the blur repeats the last pixel before it: in seven
-/// patches beside the steps' upper edges Roblox has 114.5 of 255, a blur that leaves the pixels past the edge out 107.5, this one 111.5. A
+/// patches beside the steps' upper edges Roblox has 114.5 of 255, a blur that leaves the pixels past the edge out 110.3, this one 113.5. A
 /// recording of 2026-12-24.
 #[test]
 fn the_blur_repeats_the_last_pixel_before_an_edge() {
@@ -98,5 +135,5 @@ fn the_blur_repeats_the_last_pixel_before_an_edge() {
 	assert!((open - 150.19).abs() < 0.6, "the open floor: {open:.2} of 255, in Roblox 150.19");
 	let patches = [(94..=97, 40..=53), (93..=95, 105..=117), (89..=91, 245..=254), (85..=87, 384..=397), (91..=93, 175..=183), (83..=85, 454..=462), (87..=89, 314..=322)];
 	let ours = patches.into_iter().map(|(rows, columns)| mean(&green, rows, columns)).sum::<f64>() / 7.0;
-	assert!((ours - 114.52).abs() < 4.0, "the corners: {ours:.2} of 255, in Roblox 114.52");
+	assert!((ours - 114.52).abs() < 2.0, "the corners: {ours:.2} of 255, in Roblox 114.52");
 }

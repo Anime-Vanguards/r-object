@@ -118,7 +118,7 @@
 	/// A grey bar before a white wall under flat white light, one long face of it seen almost edge-on. 12 studs from the camera, 0.4 before
 	/// the wall, its upper face seen at 2 degrees: along the bar's upper edge, which leans 1 in 40, Roblox's blur takes in the wall's
 	/// occlusion over about half of each half-resolution step and stops at the edge over the rest. 36 studs from the camera, along the lower
-	/// edge of a larger bar 2.5 studs before the wall, the blur goes on all the way (`STEP`; in 1 / depth that step is larger than those it
+	/// edge of a larger bar 2.5 studs before the wall, the blur goes on all the way (`ALIKE`; in 1 / depth that step is larger than those it
 	/// stops at 12 studs away), and with it the bar is 11 levels darker there than it would be. Its green in recordings of 2026-12-23
 	/// and 24, two rows by four columns each.
 	#[test]
@@ -145,7 +145,7 @@
 			}
 		};
 		check(1.0, -11.033_356, Vec3::new(0.0, -2.920_082_8, 0.859_589_5), 314, 2.0, &[(366, 154.8), (374, 156.0), (382, 157.0), (390, 157.6), (406, 143.2), (414, 144.6), (422, 145.6), (438, 157.8), (446, 159.5)]);
-		check(3.0, 24.504_36, Vec3::new(0.0, 9.142_289, 1.856_415), 84, 5.0, &[(330, 147.9), (342, 148.1), (354, 147.5), (366, 147.5), (378, 147.9)]);
+		check(3.0, 24.504_36, Vec3::new(0.0, 9.142_289, 1.856_415), 84, 2.0, &[(330, 147.9), (342, 148.1), (354, 147.5), (366, 147.5), (378, 147.9)]);
 	}
 
 	/// The deepest crease keeps some of its ambient light (what a sample counts falls off with its distance): the darkest

@@ -27,7 +27,7 @@ pub const MOBILE_HEIGHT: f32 = 360.0;
 ///
 /// Solved from the plates with each sample's place known: the light Roblox leaves is linear in what a sample counts, and the
 /// free weights by distance (least squares on knots from 0 to 13 studs) follow this curve and are nothing past 4 studs.
-const STRENGTH: f32 = 1.26;
+const STRENGTH: f32 = 1.266;
 const REACH: f32 = 4.04;
 /// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane.
 const BIAS: f32 = 0.035;
@@ -38,30 +38,29 @@ const LIFT: f32 = 2.0;
 /// scene board's camera/fov-1) and has none at 600 (coplanar/gap-0.0005-d600, gap-0.003-d600). Nothing measured lies between: 570 is the middle.
 const FADE_DEPTH: f32 = 570.0;
 const FADE_WIDTH: f32 = 4.1;
-/// The blur goes on from a half-resolution pixel to the next while the studs between them are within STEP times the farther one's view
-/// depth squared: 0.3 studs at 12, 2.7 at 36. On two recordings of bars before a wall it goes on at 2.02e-3 and stops by 2.06e-3 at
-/// either distance, which no one step in 1 / depth does (2.07e-3 to 2.14e-3 at 12 studs, 2.17e-3 to 2.22e-3 at 36).
-const STEP: f32 = 2.05e-3;
-/// It goes on over a larger step W too where the depth runs on the same way beside it, by W / (ON + W / ON_MOST) or more: at the
-/// foot of a ball or of a face seen almost edge-on Roblox's blur takes in the wall behind. Measured on bars with one face seen at 2 to
-/// 22 degrees, 1 to 2.3 studs before a wall 12 studs away: 19 of 4,156 places come out on the other side.
-const ON: f32 = 2.55;
-const ON_MOST: f32 = 4.65e-3;
-/// A pixel takes the four round it by their distance over OWN studs and the difference in depth.
-const OWN: f32 = 2.7e-3;
-/// A pixel with none of the four on its side takes theirs, over 1 + ACROSS times the step in depth.
-const ACROSS: f32 = 2.19;
+/// The blur goes on over two steps `one` and `two` in 1 / depth that follow each other where (one two + SMALL)^2 is over
+/// ALIKE (one^2 + SMALL) (two^2 + SMALL): where both are small, or alike in size and way as along a face seen almost edge-on or the
+/// side of a ball. Beside a flat stretch it lets a step of 0.002098 through (a plate 2.5 studs before a wall 36 away) and stops at one
+/// of 0.002136 (a box 0.3 before a wall 12 away), and all of 5,041 places along bars with one face seen at 2 to 22 degrees, 1 to 2.3 studs
+/// before a wall 12 studs away, come out as recorded.
+const SMALL: f32 = 8e-6;
+const ALIKE: f32 = 0.64;
+/// A pixel takes the four results round it by their distance over the difference in depth, OWN studs more: that only keeps the weights
+/// finite (0.00003 to 0.001 draws the recorded views as well).
+const OWN: f32 = 1e-4;
+/// No occlusion counts beside the four with this weight (1 / stud), their distances adding up to 1.
+const NONE: f32 = 2.2;
 /// The quarter turns each of the 16 places along the spiral is seen in; one on the mobile path.
 const TURNS: f32 = 4.0;
-/// How far the last pass and the blur reach: a result round the pixel's, two more round that, and the depth one further on.
-const GATHER: f32 = 4.0;
+/// How far the last pass and the blur reach: a result round the pixel's and two more round that.
+const GATHER: f32 = 3.0;
 /// The tiles a clip's kept occlusion is compared and made again in (ao.wgsl `HISTORY_TILE`)
 const HISTORY_TILE: u32 = 16;
 /// Where the disk's and the blur's list of tiles starts in a kept occlusion's lists (ao.wgsl `DISK_LIST`, words)
 const DISK_LIST: u64 = 64;
 
-/// The model's parameters: `R_OBJECT_TUNE_AO="radius=36,strength=1.26,..."` (keys radius, bias, strength, reach, lift, step,
-/// own, across, on, on_most, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// The model's parameters: `R_OBJECT_TUNE_AO="radius=36,strength=1.26,..."` (keys radius, bias, strength, reach, lift,
+/// small, alike, own, none, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
@@ -69,11 +68,10 @@ struct Tune {
 	strength: f32,
 	reach: f32,
 	lift: f32,
-	step: f32,
+	small: f32,
+	alike: f32,
 	own: f32,
-	across: f32,
-	on: f32,
-	on_most: f32,
+	none: f32,
 	turns: Option<f32>,
 	fade_depth: f32,
 	fade_width: f32,
@@ -101,11 +99,10 @@ fn tune() -> Tune {
 			strength: STRENGTH,
 			reach: REACH,
 			lift: LIFT,
-			step: STEP,
+			small: SMALL,
+			alike: ALIKE,
 			own: OWN,
-			across: ACROSS,
-			on: ON,
-			on_most: ON_MOST,
+			none: NONE,
 			turns: None,
 			fade_depth: FADE_DEPTH,
 			fade_width: FADE_WIDTH,
@@ -124,11 +121,10 @@ fn tune() -> Tune {
 				"strength" => tune.strength = value,
 				"reach" => tune.reach = value,
 				"lift" => tune.lift = value,
-				"step" => tune.step = value,
+				"small" => tune.small = value,
+				"alike" => tune.alike = value,
 				"own" => tune.own = value,
-				"across" => tune.across = value,
-				"on" => tune.on = value,
-				"on_most" => tune.on_most = value,
+				"none" => tune.none = value,
 				"turns" => tune.turns = Some(value.max(1.0)),
 				"fade" => tune.fade_depth = value,
 				"fade_width" => tune.fade_width = value,
@@ -152,9 +148,9 @@ pub struct AoUniform {
 	up: [f32; 4],
 	/// x how much lower a sample counts than it is (studs a stud of view depth), y the reach, z the bias, w the quarter turns
 	params: [f32; 4],
-	/// y the difference in depth that counts as none, z the fade's depth, w its width; x unused
+	/// y the difference in depth that counts as none, z the fade's depth, w its width (studs); x unused
 	extra: [f32; 4],
-	/// x how fast a result fades with the step in depth it comes across; y ON, z ON_MOST, w STEP
+	/// x NONE, y SMALL, z ALIKE; w unused
 	across: [f32; 4],
 	/// x the camera's near plane over its far one ([`Camera::far_share`])
 	planes: [f32; 4],
@@ -174,7 +170,7 @@ impl AoUniform {
 			up: axis(matrix.y_axis * tan, tune.strength),
 			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.bias, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
 			extra: [0.0, tune.own, tune.fade_depth, tune.fade_width],
-			across: [tune.across, tune.on, tune.on_most, tune.step],
+			across: [tune.none, tune.small, tune.alike, 0.0],
 			planes: [camera.far_share(), 0.0, 0.0, 0.0],
 		}
 	}

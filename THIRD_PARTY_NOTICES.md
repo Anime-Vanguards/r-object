@@ -61,6 +61,11 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
   [bcdec](https://github.com/iOrange/bcdec) by iOrange, licensed MIT OR Unlicense; used here
   under the Unlicense. The tests compare against the `bcdec_rs` crate (MIT), a dev-dependency.
 
+- `crates/r-object/shaders/ao.wgsl`: the ambient occlusion's blur and upsampling have the form of
+  `AoBlurAndUpsampleCS.hlsli` in MiniEngine, part of Microsoft's
+  [DirectX-Graphics-Samples](https://github.com/microsoft/DirectX-Graphics-Samples), Copyright (c) 2015
+  Microsoft, under the MIT license above. The figures in it are r-object's own fits.
+
 ## Distributing a binary
 
 r-object's own code is GPL-2.0-or-later. A built r-object also links Rust crates that are licensed under
