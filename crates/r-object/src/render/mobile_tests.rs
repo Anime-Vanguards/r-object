@@ -171,8 +171,8 @@ fn a_variant_in_the_sun_draws_the_same_both_ways() {
 	let (full, lean) = bench.both(&scene, &view);
 	assert!(bench.renderer.pipelines.is_made(Key::OpaqueSimple(view_samples(&view, bench.renderer.two_samples), false)), "the lean opaque shader drew");
 	let lit: Vec<_> = full.chunks(4).zip(lean.chunks(4)).filter(|(full, _)| full[1] > 0).collect();
-	let mean = |green: &dyn Fn(&(&[u8], &[u8])) -> u8| lit.iter().map(|pair| f64::from(green(pair))).sum::<f64>() / lit.len() as f64;
-	let (full_mean, lean_mean) = (mean(&|pair| pair.0[1]), mean(&|pair| pair.1[1]));
+	let sums = lit.iter().fold([0.0f64; 2], |[a, b], (full, lean)| [a + f64::from(full[1]), b + f64::from(lean[1])]);
+	let [full_mean, lean_mean] = sums.map(|sum| sum / lit.len() as f64);
 	assert!(lit.len() > 4000 && full_mean > 80.0, "the block is in the sun: {} pixels, mean {full_mean:.2}", lit.len());
 	assert!((full_mean - lean_mean).abs() < 0.2, "the means: {full_mean:.2} the full way, {lean_mean:.2} the lean");
 	let within_1 = share_within(&full, &lean, 1);
