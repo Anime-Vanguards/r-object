@@ -26,10 +26,11 @@ pub fn current_seed(instance: &Instance) -> Option<u64> {
 	Some(super::super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
 }
 
-/// A TrussPart's Style. Files keep it as "style", its serialized name (a place Studio saves, r-engine's recordings).
+/// A TrussPart's Style. Files keep it as "style", its serialized name (a place Studio saves, r-engine's recordings). Enum.Style ends at NoSupports (2):
+/// a number past it, which only a file can hold, is read as that one, so that they all share a mesh (what Roblox draws for it isn't known).
 #[doc(hidden)]
 pub fn truss_style(instance: &Instance) -> u32 {
-	props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0)
+	props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0).min(2)
 }
 
 /// A saved part carries the name as MaterialVariantSerialized. The public property's default is "".

@@ -2122,7 +2122,7 @@ mod tests {
 
 	/// A TrussPart is the box it draws (super::truss_box): whole 2-stud segments from the negative end of its longest
 	/// side, 2 x 2 across, one centred segment when it is shorter; its Style is read from the name files keep it
-	/// under ("style") as well as from "Style".
+	/// under ("style") as well as from "Style", and a number Enum.Style doesn't have is NoSupports.
 	#[test]
 	fn a_truss_is_the_box_of_its_segments() {
 		use crate::scene::build::PartSpec;
@@ -2136,8 +2136,15 @@ mod tests {
 		let long = model.part(&PartSpec { class: "TrussPart", name: "Long".into(), size: Vec3::new(5.0, 1.0, 3.0), cframe: at, ..Default::default() });
 		model.set(long, "Style", Enum::from_u32(1));
 		model.part(&PartSpec { class: "TrussPart", name: "Short".into(), size: Vec3::new(2.0, 0.5, 2.0), cframe: at, ..Default::default() });
+		for (name, style) in [("Unknown", 7), ("Furthest", u32::MAX)] {
+			let unknown = model.part(&PartSpec { class: "TrussPart", name: name.into(), size: Vec3::new(2.0, 8.0, 2.0), cframe: at, ..Default::default() });
+			model.set(unknown, "style", Enum::from_u32(style));
+		}
 		let scene = super::extract(&model.into_document());
 		let part = |name: &str| scene.parts.iter().find(|part| part.path.ends_with(name)).expect(name);
+		for unknown in ["Unknown", "Furthest"] {
+			assert_eq!(part(unknown).geometry, Geometry::Truss { style: 2 }, "{unknown}");
+		}
 		let tall = part("Tall");
 		assert_eq!((tall.size, tall.geometry.clone()), (Vec3::new(2.0, 4.0, 2.0), Geometry::Truss { style: 2 }));
 		assert!(Vec3::from(tall.cframe.translation).distance(Vec3::new(1.0, 9.55, -3.0)) < 1e-5, "{:?}", tall.cframe.translation);
