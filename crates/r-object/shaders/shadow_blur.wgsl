@@ -9,10 +9,10 @@ struct SunBlur {
 	params: vec4<f32>,
 	// x how many of the moments' depth's units (render::SunCascade::span) the depth pass's range holds, yzw unused; in the lamps' passes x their steps
 	depth: vec4<f32>,
-	// x the cascade's side (texels), y unused, zw the square's texel the row target's first texel holds
+	// x the cascade's side (texels), y how many 1/65536ths of a row the places its columns are read at lie apart, zw the square's texel the row target's first texel holds
 	region: vec4<f32>,
 	// xy the square's texel the atlas's first texel would hold (a cascade's texels are drawn from its
-	// place in the atlas on), zw unused
+	// place in the atlas on), z the array's layer, w the row of the client's texture that the square's first row falls on (render::sun_blur_rows, with y above)
 	place: vec4<f32>,
 	// the blur's weights by the distance from its middle (texels): four along the rows, then four along the columns
 	weights: array<vec4<f32>, 8>,
@@ -57,14 +57,24 @@ fn stored_moments(moments: vec4<f32>) -> vec4<f32> {
 	return select(cut, trunc(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
 }
 
-// Two texels of a column beside each other, `one` of weight `first` and `two`, further from the middle, of `second`: the client's card reads both in one
-// step of its filter, which takes the place between them to the nearest 1/256 and gives the nearest 16-bit float (shadow.wgsl's lookup rounds the same).
+// Two texels of a column beside each other, `one` and `two`, further from the middle, of `weight` together: the client's card reads both in one step of its
+// filter, at a place `part` of the way between them (in whole 1/256ths), and gives the nearest 16-bit float (shadow.wgsl's lookup rounds the same).
 // In a close-up of a shadow's edge (studio-automation 3d-light/lane-grain-b) 5 of 260 stored numbers come out a last bit wrong so, 22 with the texels read one by one.
-fn column_pair(one: vec4<f32>, two: vec4<f32>, first: f32, second: f32) -> vec4<f32> {
-	let part = floor(second / (first + second) * 256.0 + 0.5) / 256.0;
+fn column_pair(one: vec4<f32>, two: vec4<f32>, weight: f32, part: f32) -> vec4<f32> {
 	let value = one * (1.0 - part) + two * part;
 	let near = bitcast<vec4<f32>>((bitcast<vec4<u32>>(value) + vec4<u32>(0x1000u)) & vec4<u32>(0xffffe000u));
-	return (first + second) * select(near, round(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
+	return weight * select(near, round(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
+}
+
+// The place between the texels `offset` and `offset` + 1 rows from row `row` of the square (`side` 1 down the map, -1 up), the second `exact` of both's weight:
+// where the client's card reads them. The card takes a place down a texture to 21 bits, cut off, and then to the nearest 1/256 of a row, as in the lookup
+// (shadow.wgsl `sun_row`); this pass reads a texture of 2,080 rows (render::sun_blur_rows), so the cut is 65/65536 of a row, a quarter of the filter's step, and
+// pairs up the map often come out one step further out than those down it. In 1/65536ths of a row and whole numbers.
+fn sun_pair_part(row: i32, side: i32, offset: i32, exact: f32) -> f32 {
+	let step = i32(blur.region.y);
+	let middle = 65536 * row + i32(blur.place.w * 65536.0) + 32768;
+	let place = (middle + 65536 * side * offset + i32(floor(65536.0 * f32(side) * exact))) / step * step;
+	return f32(side * ((place + 128) / 256 - (middle >> 8u)) - 256 * offset) / 256.0;
 }
 
 // `axis` 0 along the rows, 1 along the columns
@@ -124,7 +134,7 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		for (var side = -1; side <= 1; side += 2) {
 			let one = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * offset, 0, last)) - rows, 0);
 			let two = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * (offset + 1), 0, last)) - rows, 0);
-			sum += column_pair(one, two, first, second);
+			sum += column_pair(one, two, first + second, sun_pair_part(texel.y, side, offset, second / (first + second)));
 		}
 		weights += 2.0 * (first + second);
 	}
@@ -213,7 +223,8 @@ fn fs_point_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		for (var side = -1; side <= 1; side += 2) {
 			let one = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * d, 0, last)), 0);
 			let two = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * (d + 1), 0, last)), 0);
-			sum += column_pair(one, two, first, second);
+			// (to the nearest 1/256: no lamp's shadow has been read for the places the sun's pairs lie on)
+			sum += column_pair(one, two, first + second, floor(second / (first + second) * 256.0 + 0.5) / 256.0);
 		}
 		norm += 2.0 * (first + second);
 	}

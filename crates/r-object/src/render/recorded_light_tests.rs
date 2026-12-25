@@ -1156,6 +1156,35 @@ fn shadow_softness_widens_each_maps_edges_as_recorded() {
 /// more. The rest are where one last bit, which the depths' own rounding decides, is worth several levels.
 #[test]
 fn shadow_edges_have_the_grain_of_the_clients_16_bit_moments() {
+	const PIXELS: [(usize, usize, f32); 48] = [
+		(1203, 445, 64.0), (1769, 451, 87.0), (1602, 477, 100.0), (1398, 480, 50.0), (1296, 491, 131.0), (1510, 496, 99.0), (1206, 510, 58.0), (1764, 546, 68.0),
+		(1625, 564, 74.0), (1309, 565, 119.0), (1388, 585, 56.0), (1464, 590, 68.0), (1556, 613, 47.0), (1233, 614, 54.0), (1766, 630, 106.0), (1400, 654, 68.0),
+		(1481, 657, 49.0), (1664, 659, 104.0), (1315, 660, 71.0), (1561, 693, 93.0), (1776, 717, 126.0), (1401, 738, 116.0), (1533, 765, 101.0), (1816, 792, 96.0),
+		(1351, 814, 48.0), (1688, 821, 45.0), (1293, 1235, 136.0), (1421, 1264, 131.0), (1611, 1291, 134.0), (1244, 1300, 124.0), (1440, 1350, 80.0), (1604, 1368, 104.0),
+		(1173, 1386, 41.0), (1532, 1387, 91.0), (1724, 1387, 88.0), (1261, 1388, 103.0), (1347, 1413, 64.0), (1458, 1427, 64.0), (1605, 1445, 46.0), (1713, 1471, 44.0),
+		(1273, 1476, 66.0), (1351, 1490, 103.0), (1168, 1494, 120.0), (1580, 1529, 60.0), (1742, 1534, 41.0), (1491, 1541, 62.0), (1206, 1558, 76.0), (1379, 1588, 99.0),
+	];
+	let (off, sorted) = eight_poles_levels_off(&PIXELS);
+	assert!(sorted[23] <= 1.2 && sorted[31] <= 1.6, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// The client reads the pairs of its sun shadow blur's columns on a grid of places 65/65536 of a row apart, cut off towards the map's top (render::SUN_BLUR_ROWS), so
+/// that which 1/256 its filter takes changes from row to row. (x, y, level) are 22 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-sun-map-1-s020, drawn
+/// at random from those in the eight poles' shadows that this moves by 2 to 12 levels, 40 or brighter and none within 40 pixels of another. In a calculation of the
+/// map with the grid half are within 0.4 levels and all within 1.5; with every pair at its nearest 1/256 three are, and half are 2.7 off or more.
+#[test]
+fn a_soft_shadow_edge_reads_the_blurs_columns_on_the_clients_grid_of_rows() {
+	const PIXELS: [(usize, usize, f32); 22] = [
+		(1165, 445, 127.0), (1605, 458, 119.0), (1182, 498, 111.0), (1615, 505, 106.0), (1295, 540, 106.0), (1751, 541, 97.0), (1367, 560, 99.0), (1783, 609, 64.0),
+		(1521, 630, 121.0), (1570, 1087, 42.0), (1579, 1282, 127.0), (1435, 1284, 127.0), (1639, 1320, 120.0), (1599, 1321, 119.0), (1247, 1340, 104.0), (1163, 1377, 68.0),
+		(1646, 1383, 117.0), (1469, 1423, 96.0), (1480, 1462, 94.0), (1693, 1472, 76.0), (1188, 1484, 73.0), (1195, 1525, 82.0),
+	];
+	let (off, sorted) = eight_poles_levels_off(&PIXELS);
+	assert!(sorted[10] <= 1.0 && sorted[14] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// [`levels_off`] of the shadows of eight of the poles of studio-automation 3d-light/lane-sun-map-1-s020, seen from above.
+fn eight_poles_levels_off(pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
 	const POLES: [([f32; 2], [f32; 2]); 8] = [
 		([-2.941, 0.397], [0.27, 0.687]),
 		([-3.242, -0.755], [0.499, 0.671]),
@@ -1166,17 +1195,8 @@ fn shadow_edges_have_the_grain_of_the_clients_16_bit_moments() {
 		([3.445, 2.188], [0.463, 0.608]),
 		([-3.279, -2.448], [0.392, 0.316]),
 	];
-	const PIXELS: [(usize, usize, f32); 48] = [
-		(1203, 445, 64.0), (1769, 451, 87.0), (1602, 477, 100.0), (1398, 480, 50.0), (1296, 491, 131.0), (1510, 496, 99.0), (1206, 510, 58.0), (1764, 546, 68.0),
-		(1625, 564, 74.0), (1309, 565, 119.0), (1388, 585, 56.0), (1464, 590, 68.0), (1556, 613, 47.0), (1233, 614, 54.0), (1766, 630, 106.0), (1400, 654, 68.0),
-		(1481, 657, 49.0), (1664, 659, 104.0), (1315, 660, 71.0), (1561, 693, 93.0), (1776, 717, 126.0), (1401, 738, 116.0), (1533, 765, 101.0), (1816, 792, 96.0),
-		(1351, 814, 48.0), (1688, 821, 45.0), (1293, 1235, 136.0), (1421, 1264, 131.0), (1611, 1291, 134.0), (1244, 1300, 124.0), (1440, 1350, 80.0), (1604, 1368, 104.0),
-		(1173, 1386, 41.0), (1532, 1387, 91.0), (1724, 1387, 88.0), (1261, 1388, 103.0), (1347, 1413, 64.0), (1458, 1427, 64.0), (1605, 1445, 46.0), (1713, 1471, 44.0),
-		(1273, 1476, 66.0), (1351, 1490, 103.0), (1168, 1494, 120.0), (1580, 1529, 60.0), (1742, 1534, 41.0), (1491, 1541, 62.0), (1206, 1558, 76.0), (1379, 1588, 99.0),
-	];
 	let parts = POLES.map(|([x, z], [deep, wide])| (Vec3::new(x, 1.125, z), Vec3::new(deep, 2.25, wide)));
-	let (off, sorted) = levels_off(&parts, 0.2, CameraSpec::LookAt { eye: [0.01, 14.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
-	assert!(sorted[23] <= 1.2 && sorted[31] <= 1.6, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	levels_off(&parts, 0.2, CameraSpec::LookAt { eye: [0.01, 14.0, 0.0], target: [0.0; 3], fov: 50.0 }, pixels)
 }
 
 /// How many levels each of `pixels` (x, y, the recorded level) is off in a 2880 x 1620 view of `parts` (middle, size) on a grey floor at half past four, and the

@@ -7303,11 +7303,12 @@ impl Renderer {
 			let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
 			// (the row target's first texel holds the place's first column and the first row blurred; the atlas
 			// holds the place's first texel at its column and row 0)
+			let [blur_step, blur_row] = cascade.blur_rows();
 			let blur = SunBlurUniform {
 				params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
 				depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
-				region: [cascade.texels as f32, 0.0, place.low[0] as f32, first_row as f32],
-				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, 0.0],
+				region: [cascade.texels as f32, blur_step, place.low[0] as f32, first_row as f32],
+				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, blur_row],
 				weights: bytemuck::cast(cascade.weights),
 			};
 			let blur_buffer = lease.buffer("sun blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&blur));
@@ -7615,11 +7616,12 @@ impl Renderer {
 				frame.shadow_view_proj = cascade.view_proj.to_cols_array_2d();
 				let frame_buffer = indirect_scene.write_sun_frame_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&frame));
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
+				let [blur_step, blur_row] = cascade.blur_rows();
 				let blur = SunBlurUniform {
 					params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
 					depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
-					region: [cascade.texels as f32, 0.0, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
-					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, 0.0],
+					region: [cascade.texels as f32, blur_step, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
+					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, blur_row],
 					weights: bytemuck::cast(cascade.weights),
 				};
 				let blur_buffer = indirect_scene.write_sun_blur_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&blur));

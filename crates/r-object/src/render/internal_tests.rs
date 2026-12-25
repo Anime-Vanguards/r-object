@@ -466,6 +466,30 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// The blur along a map's columns goes by the client's rows (SUN_BLUR_ROWS): the first of them in each of the client's maps falls where 25 falls on its grid, which is
+	/// the same every 65 rows, with our wider maps' rows above it counted from more than 0. Maps of another size take the nearest of the filter's 256 steps.
+	#[test]
+	fn the_suns_blur_reads_columns_on_the_clients_grid_of_rows() {
+		// (deep ground, as in the test above: all four maps reach it)
+		let ground = culling::Bounds::new((Vec3::new(-2000.0, -2000.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		let sun = environment::sun_direction(16.5, 38.0);
+		let camera = CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }.place(None, 640, 360);
+		let smaller = SunShadowQuality { texels: &[256, 512, 512, 1024], ..SUN_SHADOWS };
+		for quality in [&SUN_SHADOWS, &smaller] {
+			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [ground].into_iter(), 0.2, quality);
+			assert_eq!(cascades.len(), 4);
+			for (cascade, (_, rows)) in cascades.iter().zip(SUN_ROW_FIRST) {
+				let [step, first] = cascade.blur_rows();
+				if cascade.texels == SUN_SHADOWS.texels[cascade.index] {
+					let above = 0.5 * (cascade.texels as f32 - rows as f32);
+					assert!(step == 65.0 && first >= 0.0 && (first + above) % 65.0 == 25.0, "map {}: a step of {step} from {first}", cascade.index);
+				} else {
+					assert_eq!([step, first.fract() * 65536.0], [256.0, 128.0], "map {}", cascade.index);
+				}
+			}
+		}
+	}
+
 	/// A caster's depth reaches the client's 16 bits (65,535 steps) to a fiftieth of a step, in every map and wherever in its sphere the caster stands: a soft
 	/// shadow's edge changes on 5 to 11 % of its pixels when a depth is that little off and falls to the next step. With 1 at the maps' far side they were 0.03 off at the
 	/// median in the first map and 0.18 at most.

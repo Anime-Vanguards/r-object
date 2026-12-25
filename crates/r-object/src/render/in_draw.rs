@@ -192,6 +192,15 @@ pub struct SunCascade {
 pub const SUN_ROWS: f64 = 7680.0;
 #[doc(hidden)]
 pub const SUN_ROW_FIRST: [(f64, f64); 4] = [(3840.0, 384.0), (3072.0, 768.0), (2048.0, 1024.0), (0.0, 2048.0)];
+/// The client blurs each of its sun shadow maps along the columns in one texture of this many rows, the largest map's 2,048 and 32 more, and a card takes the places
+/// it is read at down to 1 / 2^21 of it (shadow_blur.wgsl `sun_pair_part`). Read row by row from the shadows' edges in ten of our own recordings of the four maps
+/// (studio-automation 3d-light/lane-sun-map-1-s005, -s020, -s050 and -s100, -2-s030, -s050 and -s100, -3-s080 and -soft1, -4-soft1): of all the heights from 300 to 8,192
+/// rows it explains best where the pairs of the second map are read, and with the step, the way from row to row and the start all left free the step comes out within
+/// 0.01 % of this one's 65/65536 of a row.
+const SUN_BLUR_ROWS: f32 = 2080.0;
+/// The row of that texture every map's first row falls on, as far as its places show it: 25, or any number of 65s from it, after which the places repeat (from 21 to
+/// 29 in steps of four do nearly as well; the first row and the one after a border of 16 don't). 155, so that the rows of our wider maps come after 0 too.
+const SUN_BLUR_FIRST_ROW: f32 = 155.0;
 
 impl SunCascade {
 	/// Its texel's side in studs.
@@ -240,15 +249,29 @@ impl SunCascade {
 	pub fn lookup(view_proj: &DMat4, index: usize, texels: u32) -> Mat4 {
 		let row = |row: usize| view_proj.row(row);
 		let side = f64::from(texels);
-		let (rows, first, place) = match SUN_ROW_FIRST.get(index).zip(SUN_SHADOWS.texels.get(index)) {
-			Some((&(first, client), &full)) if full == texels => {
-				let first = first - (f64::from(texels) - client) * 0.5;
-				(SUN_ROWS, first, first)
-			}
-			_ => (8192.0, 0.0, 1.0 / 512.0),
+		let (rows, first, place) = match Self::client_rows(index, texels) {
+			Some((first, above)) => (SUN_ROWS, first - above, first - above),
+			None => (8192.0, 0.0, 1.0 / 512.0),
 		};
 		let down = row(1) * (-0.5 * side / rows) + glam::DVec4::W * ((place + 0.5 * side) / rows);
 		DMat4::from_cols(row(0), down, glam::DVec4::W * first, glam::DVec4::W * (rows / 512.0)).transpose().as_mat4()
+	}
+
+	/// Where the first row of the client's map `index` lies in its texture of all four (SUN_ROW_FIRST), and how many rows our map of `texels` has above it.
+	/// None for a map of another size than the client's highest quality draws with: it has no recording.
+	fn client_rows(index: usize, texels: u32) -> Option<(f64, f64)> {
+		let (&(first, client), _) = SUN_ROW_FIRST.get(index).zip(SUN_SHADOWS.texels.get(index)).filter(|&(_, &full)| full == texels)?;
+		Some((first, (f64::from(texels) - client) * 0.5))
+	}
+
+	/// How the blur along a map's columns reads its pairs of texels (shadow_blur.wgsl `sun_pair_part`): how many 1/65536ths of a row the places lie apart, and
+	/// the row of the client's texture that our map's first row falls on. A map of a size without a recording: the filter's own 256 places a row, to the nearest.
+	#[doc(hidden)]
+	pub fn blur_rows(&self) -> [f32; 2] {
+		match Self::client_rows(self.index, self.texels) {
+			Some((_, above)) => [SUN_BLUR_ROWS * 65536.0 / 2097152.0, SUN_BLUR_FIRST_ROW - above as f32],
+			None => [256.0, SUN_BLUR_FIRST_ROW + 1.0 / 512.0],
+		}
 	}
 
 	/// The step (studs) by which the client places a map after the first, along each of its axes and along the sun: a quarter of its sphere's
