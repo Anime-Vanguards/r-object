@@ -1,6 +1,7 @@
 //! What the crate `scene` has of `scene::guis`, which itself is in `extract`
 
 use super::*;
+use crate::scene::{beams, load::Document};
 use glam::Affine3A;
 use glam::Vec3;
 use rbx_dom_weak::Instance;
@@ -1203,4 +1204,37 @@ pub fn stamp_gui_hash(base_hash: u64, local_files: &[PathBuf]) -> (u64, Vec<(Pat
 		}
 	}
 	(hash, snaps)
+}
+
+/// A Model's box as a Roblox client's `Model:GetBoundingBox()` gives it: turned as the model's pivot
+/// ([`beams::model_pivot`]), centred on the box its parts' Size boxes fill in those axes; and its half
+/// size. Without parts, the pivot and no size.
+#[doc(hidden)]
+pub fn model_box(document: &Document, referent: Ref) -> (Affine3A, Vec3) {
+	let pivot = beams::model_pivot(document, referent);
+	let to_pivot = pivot.matrix3.transpose();
+	let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+	let mut stack = vec![referent];
+	while let Some(current) = stack.pop() {
+		let Some(instance) = document.dom.get_by_ref(current) else {
+			continue;
+		};
+		stack.extend(instance.children().iter().copied());
+		if !props::is_a(instance, "BasePart") {
+			continue;
+		}
+		let Some(cframe) = props::cframe(instance, "CFrame") else {
+			continue;
+		};
+		// the part's centre in the pivot's axes and how far its box reaches along each
+		let half = glam::Vec3A::from(props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) * 0.5);
+		let centre = Vec3::from(to_pivot * cframe.translation);
+		let reach = Vec3::from((to_pivot * cframe.matrix3).abs() * half);
+		low = low.min(centre - reach);
+		high = high.max(centre + reach);
+	}
+	if low.x > high.x {
+		return (pivot, Vec3::ZERO);
+	}
+	(Affine3A { matrix3: pivot.matrix3, translation: pivot.matrix3 * glam::Vec3A::from((low + high) * 0.5) }, (high - low) * 0.5)
 }

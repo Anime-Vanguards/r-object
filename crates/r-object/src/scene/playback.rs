@@ -2859,9 +2859,11 @@ type ChromePlaces = (Option<Ref>, Vec<Ref>);
 type ChromeTrack = (ChromePlaces, Option<f32>, std::sync::Arc<super::chrome::Track>);
 
 struct BirthBox {
-	fixed: super::beams::PartsBox,
-	/// Parts with a varying pose, size or ancestor, and whether to check membership.
-	parts: Vec<(Ref, bool)>,
+	fixed: Vec<super::beams::TreePart>,
+	/// The box of the `fixed` ones.
+	still: Option<super::beams::PartsBox>,
+	/// Parts with a varying pose, size or ancestor, whether to check membership, and their place in the model's tree.
+	parts: Vec<(Ref, bool, usize)>,
 }
 
 #[derive(Default)]
@@ -4868,7 +4870,7 @@ impl Resolved<'_> {
 			}
 			children
 		});
-		let mut bounds = BirthBox { fixed: Default::default(), parts: Vec::new() };
+		let mut bounds = BirthBox { fixed: Vec::new(), still: None, parts: Vec::new() };
 		let mut seen = std::collections::HashSet::new();
 		let mut stack = vec![(model, false)];
 		while let Some((at, moved)) = stack.pop() {
@@ -4877,19 +4879,24 @@ impl Resolved<'_> {
 			}
 			let Some(instance) = document.dom.get_by_ref(at) else { continue };
 			let moved = moved || (at != model && self.parent_by_ref.contains_key(&at));
+			// (popped in the tree's order, parts that were moved in after its own children)
+			let own = stack.len();
 			stack.extend(instance.children().iter().map(|&child| (child, moved)));
 			if let Some(extra) = children.get(&at) {
 				stack.extend(extra.iter().map(|&child| (child, true)));
 			}
+			stack[own..].reverse();
 			if !props::is_a(instance, "BasePart") {
 				continue;
 			}
+			let order = seen.len();
 			if moved || self.birth_track(at).is_some() || self.channel(at, "CFrame").is_some() || self.channel(at, "Size").is_some() {
-				bounds.parts.push((at, moved));
+				bounds.parts.push((at, moved, order));
 			} else if let Some(frame) = props::cframe(instance, "CFrame") {
-				bounds.fixed.add(frame, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)));
+				bounds.fixed.push(super::beams::TreePart { order, frame, size: props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) });
 			}
 		}
+		bounds.still = super::beams::PartsBox::of(&bounds.fixed);
 		bounds
 	}
 
@@ -4897,10 +4904,10 @@ impl Resolved<'_> {
 		self.birth_boxes.lock().entry(model).or_insert_with(|| std::sync::Arc::new(self.birth_box(document, model))).clone()
 	}
 
-	fn birth_box_center(&self, document: &Document, model: Ref, time: f32) -> Affine3A {
+	fn birth_box_pivot(&self, document: &Document, model: Ref, time: f32) -> Affine3A {
 		let cached = self.birth_bounds(document, model);
-		let mut bounds = cached.fixed;
-		for &(part, moved) in &cached.parts {
+		let mut varying = Vec::with_capacity(cached.parts.len());
+		for &(part, moved, order) in &cached.parts {
 			if moved {
 				let parents = std::iter::successors(Some(part), |&at| {
 					let parent = self.birth_parent(document, at, time);
@@ -4916,9 +4923,10 @@ impl Resolved<'_> {
 				Some(channel) => channel.part_size_at(time).unwrap_or(default),
 				None => document.dom.get_by_ref(part).map_or(default, |instance| props::vec3(instance, "Size", default)),
 			};
-			bounds.add(frame, size);
+			varying.push(super::beams::TreePart { order, frame, size });
 		}
-		Affine3A::from_translation(bounds.center())
+		let bounds = cached.still.map(|still| still.with(&cached.fixed, &varying)).or_else(|| super::beams::PartsBox::of(&varying));
+		bounds.map_or(Affine3A::IDENTITY, |bounds| bounds.pivot())
 	}
 
 	/// Follow the spatial ancestry of what an emitter is on at `time` ([`Resolved::birth_mount`]), or of a trail's
@@ -4955,7 +4963,7 @@ impl Resolved<'_> {
 			let local = if props::is_a(instance, "Model") {
 				let Some(&primary) = chain.peek() else {
 					break self.birth_pose(document, current, "WorldPivotData", time)
-						.unwrap_or_else(|| self.birth_box_center(document, current, time));
+						.unwrap_or_else(|| self.birth_box_pivot(document, current, time));
 				};
 				self.birth_pose(document, primary, "PivotOffset", time).unwrap_or(Affine3A::IDENTITY)
 			} else if props::is_a(instance, "Attachment") || props::is_a(instance, "BasePart") {

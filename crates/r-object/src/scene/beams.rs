@@ -225,7 +225,7 @@ pub fn primary_part(document: &Document, primary: Ref) -> Option<(&Instance, Aff
 }
 
 /// A model's pivot, as a Roblox client reads it: its PrimaryPart's CFrame times that part's
-/// PivotOffset, else its WorldPivotData, else the centre of the box its parts fill (world axes).
+/// PivotOffset, else its WorldPivotData, else what its parts give ([`PartsBox`]), the origin without parts.
 #[doc(hidden)]
 pub fn model_pivot(document: &Document, model: Ref) -> Affine3A {
 	let Some(instance) = document.dom.get_by_ref(model) else {
@@ -234,58 +234,140 @@ pub fn model_pivot(document: &Document, model: Ref) -> Affine3A {
 	if let Some((part, cframe)) = props::reference(instance, "PrimaryPart").and_then(|id| primary_part(document, id)) {
 		return cframe * props::cframe(part, "PivotOffset").unwrap_or(Affine3A::IDENTITY);
 	}
-	props::cframe(instance, "WorldPivotData").unwrap_or_else(|| Affine3A::from_translation(parts_box_center(document, model)))
+	props::cframe(instance, "WorldPivotData").unwrap_or_else(|| PartsBox::of(&tree_parts(document, model)).map_or(Affine3A::IDENTITY, |parts| parts.pivot()))
 }
 
-/// The centre of the world-aligned box the parts under an instance fill (their corners), the origin
-/// without parts.
-fn parts_box_center(document: &Document, referent: Ref) -> Vec3 {
-	let mut bounds = PartsBox::default();
+/// The parts under an instance in the order of its tree.
+fn tree_parts(document: &Document, referent: Ref) -> Vec<TreePart> {
+	let mut parts = Vec::new();
 	let mut stack = vec![referent];
 	while let Some(current) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(current) else {
 			continue;
 		};
-		stack.extend(instance.children().iter().copied());
-		if !props::is_a(instance, "BasePart") {
-			continue;
+		stack.extend(instance.children().iter().rev().copied());
+		if props::is_a(instance, "BasePart")
+			&& let Some(frame) = props::cframe(instance, "CFrame")
+		{
+			parts.push(TreePart { order: parts.len(), frame, size: props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) });
 		}
-		let Some(cframe) = props::cframe(instance, "CFrame") else {
-			continue;
-		};
-		bounds.add(cframe, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)));
 	}
-	bounds.center()
+	parts
 }
 
-/// World-aligned part bounds shared with playback's historical model pivots.
+/// A part of a model that has no pivot of its own: its place in the order of the model's tree, its CFrame and its Size.
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub struct TreePart {
+	pub order: usize,
+	pub frame: Affine3A,
+	pub size: Vec3,
+}
+
+impl TreePart {
+	/// The ground the part covers: X by Z of the box round it along the world's axes.
+	fn ground(&self) -> f64 {
+		let along = |axis: usize| (0..3).map(|side| f64::from(self.frame.matrix3.col(side)[axis]).abs() * f64::from(self.size[side])).sum::<f64>();
+		along(0) * along(2)
+	}
+
+	/// The one that covers the most ground, the first of equals.
+	fn widest(parts: impl IntoIterator<Item = Self>) -> Option<Self> {
+		let covering = parts.into_iter().map(|part| (part.ground(), part)).filter(|(ground, _)| !ground.is_nan());
+		covering.reduce(|most, next| if next.0 > most.0 || (next.0 == most.0 && next.1.order < most.1.order) { next } else { most }).map(|(_, part)| part)
+	}
+}
+
+/// The box a model's parts fill along the axes of the one that covers the most ground, from that part's place: the pivot of a
+/// model that has neither a PrimaryPart nor WorldPivotData is its centre, turned as that part. A Roblox client's
+/// `Model:GetPivot()` on 26 such models (no part's own size, largest face or volume picks the part), and the box a
+/// SelectionBox draws about one (the scene board's highlight/adorn-selbox-model). Shared with playback's historical pivots.
 #[derive(Clone, Copy)]
 #[doc(hidden)]
 pub struct PartsBox {
+	widest: TreePart,
 	low: Vec3,
 	high: Vec3,
 }
 
-impl Default for PartsBox {
-	fn default() -> Self {
-		Self { low: Vec3::splat(f32::INFINITY), high: Vec3::splat(f32::NEG_INFINITY) }
-	}
-}
-
 impl PartsBox {
+	/// The box of these parts, `None` without any.
 	#[doc(hidden)]
-	pub fn add(&mut self, cframe: Affine3A, size: Vec3) {
-		let half = size * 0.5;
-		for corner in 0..8 {
-			let sign = Vec3::new(if corner & 1 == 0 { -1.0 } else { 1.0 }, if corner & 2 == 0 { -1.0 } else { 1.0 }, if corner & 4 == 0 { -1.0 } else { 1.0 });
-			let point = cframe.transform_point3(half * sign);
-			self.low = self.low.min(point);
-			self.high = self.high.max(point);
+	pub fn of(parts: &[TreePart]) -> Option<Self> {
+		Some(Self::about(TreePart::widest(parts.iter().copied())?).over(parts))
+	}
+
+	/// The box of `fixed` parts, which this one is ([`Self::of`]), and of others that `moved`.
+	#[doc(hidden)]
+	pub fn with(self, fixed: &[TreePart], moved: &[TreePart]) -> Self {
+		match TreePart::widest(moved.iter().copied().chain([self.widest])) {
+			Some(widest) if widest.order != self.widest.order => Self::about(widest).over(fixed).over(moved),
+			_ => self.over(moved),
 		}
 	}
 
+	fn about(widest: TreePart) -> Self {
+		Self { widest, low: Vec3::splat(f32::INFINITY), high: Vec3::splat(f32::NEG_INFINITY) }
+	}
+
+	fn over(mut self, parts: &[TreePart]) -> Self {
+		let turn = self.widest.frame.matrix3.transpose();
+		for part in parts {
+			let centre = Vec3::from(turn * (part.frame.translation - self.widest.frame.translation));
+			let reach = Vec3::from((turn * part.frame.matrix3).abs() * glam::Vec3A::from(part.size * 0.5));
+			self.low = self.low.min(centre - reach);
+			self.high = self.high.max(centre + reach);
+		}
+		self
+	}
+
+	/// Its centre, turned as the part it lies along.
 	#[doc(hidden)]
-	pub fn center(self) -> Vec3 {
-		if self.low.x > self.high.x { Vec3::ZERO } else { (self.low + self.high) * 0.5 }
+	pub fn pivot(&self) -> Affine3A {
+		self.widest.frame * Affine3A::from_translation((self.low + self.high) * 0.5)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use glam::{Affine3A, EulerRot, Mat3A, Quat, Vec3, Vec3A};
+
+	use super::{PartsBox, TreePart};
+
+	fn part(order: usize, at: [f32; 3], turn: [f32; 3], size: [f32; 3]) -> TreePart {
+		let turn = Affine3A::from_quat(Quat::from_euler(EulerRot::XYZ, turn[0], turn[1], turn[2]));
+		TreePart { order, frame: Affine3A::from_translation(at.into()) * turn, size: size.into() }
+	}
+
+	const TURNS: [[f32; 3]; 3] = [[0.0; 3], [0.3, 0.5, 0.7], [-0.2, 1.1, 0.4]];
+
+	/// Two models whose `Model:GetPivot()` a Roblox client turned as the part that covers the most ground, without a PrimaryPart
+	/// and before anything set their pivot; of two that cover the same, the first.
+	#[test]
+	fn an_unset_pivot_is_turned_as_the_part_that_covers_the_most_ground() {
+		let first = [part(0, [700.0, 60.0, 40.0], TURNS[1], [2.0, 4.0, 6.0]), part(1, [705.0, 62.0, 41.0], TURNS[0], [1.0; 3])];
+		let second = [part(0, [800.0, 50.0, 40.0], TURNS[1], [3.0; 3]), part(1, [810.0, 50.0, 40.0], TURNS[2], [4.0; 3])];
+		let half_round = Affine3A { matrix3: Mat3A::from_diagonal(Vec3::new(-1.0, 1.0, -1.0)), translation: Vec3A::X * 5.0 };
+		let equal = [part(0, [0.0; 3], TURNS[0], [2.0; 3]), TreePart { order: 1, frame: half_round, size: Vec3::splat(2.0) }];
+		for (parts, widest) in [(first, 0), (second, 1), (equal, 0)] {
+			let pivot = PartsBox::of(&parts).unwrap().pivot();
+			assert!(pivot.matrix3.abs_diff_eq(parts[widest].frame.matrix3, 1e-6), "{pivot:?}");
+		}
+		// along the world's axes it is the middle of the parts' box
+		let along = [part(0, [-3.0, 40.0, 0.0], TURNS[0], [1.0; 3]), part(1, [3.0, 41.0, 0.0], TURNS[0], [1.0; 3])];
+		assert_eq!(PartsBox::of(&along).unwrap().pivot(), Affine3A::from_translation(Vec3::new(0.0, 40.5, 0.0)));
+		assert!(PartsBox::of(&[]).is_none());
+	}
+
+	/// The box kept of the parts that stay, with those that moved, is the box of them all, whichever is the widest.
+	#[test]
+	fn a_kept_box_with_moved_parts_is_the_box_of_them_all() {
+		let parts = [part(0, [1.0, 2.0, 3.0], TURNS[1], [3.0; 3]), part(1, [6.0, 0.0, -2.0], TURNS[2], [4.0; 3]), part(2, [-4.0, 1.0, 0.0], TURNS[0], [2.0, 9.0, 1.0])];
+		let all = PartsBox::of(&parts).unwrap().pivot();
+		for moved in 0..3 {
+			let fixed: Vec<_> = parts.iter().copied().filter(|part| part.order != moved).collect();
+			let kept = PartsBox::of(&fixed).unwrap().with(&fixed, &[parts[moved]]);
+			assert_eq!(kept.pivot(), all, "part {moved} moved");
+		}
 	}
 }

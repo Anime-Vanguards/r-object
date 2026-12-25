@@ -14,7 +14,7 @@ use super::bones::Skeletons;
 #[doc(hidden)]
 pub use r_object_scene::scene::guis::in_scene;
 pub(crate) use in_scene::{fnv1a, local_file_from_uri};
-use in_scene::{face_size, fnv1a_extend, name_canvas, name_content, own_gui};
+use in_scene::{face_size, fnv1a_extend, model_box, name_canvas, name_content, own_gui};
 #[cfg(test)]
 use in_scene::{NAME_EDGE_LIGHT, NAME_STROKE_GREY, name_edge};
 pub use in_scene::{
@@ -1860,37 +1860,6 @@ fn corner_radius(document: &Document, frame: &Instance) -> Option<[f32; 2]> {
 	Some(held("TopLeftRadius").or_else(|| held("CornerRadius")).unwrap_or([0.0, 8.0]))
 }
 
-/// A Model's box as a Roblox client's `Model:GetBoundingBox()` gives it: turned as the model's pivot
-/// ([`beams::model_pivot`]), centred on the box its parts' Size boxes fill in those axes; and its half
-/// size. Without parts, the pivot and no size.
-fn model_box(document: &Document, referent: Ref) -> (Affine3A, Vec3) {
-	let pivot = beams::model_pivot(document, referent);
-	let to_pivot = pivot.matrix3.transpose();
-	let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-	let mut stack = vec![referent];
-	while let Some(current) = stack.pop() {
-		let Some(instance) = document.dom.get_by_ref(current) else {
-			continue;
-		};
-		stack.extend(instance.children().iter().copied());
-		if !props::is_a(instance, "BasePart") {
-			continue;
-		}
-		let Some(cframe) = props::cframe(instance, "CFrame") else {
-			continue;
-		};
-		// the part's centre in the pivot's axes and how far its box reaches along each
-		let half = glam::Vec3A::from(props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) * 0.5);
-		let centre = Vec3::from(to_pivot * cframe.translation);
-		let reach = Vec3::from((to_pivot * cframe.matrix3).abs() * half);
-		low = low.min(centre - reach);
-		high = high.max(centre + reach);
-	}
-	if low.x > high.x {
-		return (pivot, Vec3::ZERO);
-	}
-	(Affine3A { matrix3: pivot.matrix3, translation: pivot.matrix3 * glam::Vec3A::from((low + high) * 0.5) }, (high - low) * 0.5)
-}
 
 /// Where a BillboardGui sits: its Adornee, else its parent: a part (its CFrame and half its Size), an
 /// attachment (its world CFrame, no size) or a model (its box, [`model_box`]). Returns that frame and

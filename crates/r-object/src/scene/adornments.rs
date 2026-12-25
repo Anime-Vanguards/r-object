@@ -88,34 +88,19 @@ pub fn attachment(document: &Document, referent: Ref, instance: &Instance) -> Op
 	pieces.parts.pop()
 }
 
-/// The adornee's frame and box: a part's own; a model's (or a folder's) parts' box in world axes, about its middle.
+/// The adornee's frame and box: a part's own; a model's as `Model:GetBoundingBox` gives it, turned as the model's pivot
+/// (a Roblox client, the scene board's highlight/adorn-selbox-model: a model with neither a PrimaryPart nor a pivot of its own, its
+/// box turned as the wider of its two parts).
 fn adornee(document: &Document, adornee: Ref) -> Option<(Affine3A, Vec3)> {
 	let instance = document.dom.get_by_ref(adornee)?;
 	if props::is_a(instance, "BasePart") {
 		return Some((props::cframe(instance, "CFrame")?, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0))));
 	}
-	let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-	let mut stack = instance.children().to_vec();
-	while let Some(referent) = stack.pop() {
-		let Some(child) = document.dom.get_by_ref(referent) else {
-			continue;
-		};
-		stack.extend_from_slice(child.children());
-		if !props::is_a(child, "BasePart") {
-			continue;
-		}
-		let Some(frame) = props::cframe(child, "CFrame") else {
-			continue;
-		};
-		let half = props::vec3(child, "Size", Vec3::new(4.0, 1.0, 2.0)) * 0.5;
-		for corner in 0..8 {
-			let local = Vec3::new(if corner & 1 == 0 { -half.x } else { half.x }, if corner & 2 == 0 { -half.y } else { half.y }, if corner & 4 == 0 { -half.z } else { half.z });
-			let world = frame.transform_point3(local);
-			low = low.min(world);
-			high = high.max(world);
-		}
+	if !props::is_a(instance, "Model") {
+		return None;
 	}
-	(low.x <= high.x).then(|| (Affine3A::from_translation((low + high) * 0.5), high - low))
+	let (frame, half) = super::guis::model_box(document, adornee);
+	(half != Vec3::ZERO).then_some((frame, half * 2.0))
 }
 
 /// One way a piece differs from an ordinary part: what an adornment's Shading, AlwaysOnTop and ZIndex ask for, and the two shapes
@@ -391,7 +376,8 @@ const LASSO_PIXELS: f32 = 2.0;
 /// How much larger than its adornee a SelectionBox's surface is, in studs along each axis (a Roblox client 0.751: of 0.006 to
 /// 0.014 and of 1.0005 times the size, 0.01 leaves the fewest edge pixels off on a 3 x 1 x 1.5 block and on a 2-stud cube, the
 /// scene board's tricks/selbox-line-transparent and highlight/adorn-selbox-transparent).
-const SELECTION_SURFACE_ADDS: f32 = 0.01;
+#[doc(hidden)]
+pub const SELECTION_SURFACE_ADDS: f32 = 0.01;
 
 /// Every piece of the adornment `instance`.
 #[doc(hidden)]

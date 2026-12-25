@@ -34,6 +34,7 @@ pub mod guis {
     pub mod in_scene;
     #[allow(unused_imports)]
     pub(crate) use crate::scene::guis::in_scene::{Gui, SkippedGui};
+    pub(crate) use self::in_scene::model_box;
     #[allow(unused_imports)]
     pub(crate) use crate::scene::{Scene, props};
 }

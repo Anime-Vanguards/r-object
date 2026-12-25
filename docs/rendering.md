@@ -21,7 +21,7 @@ Core modules: `crates/r-object/src/scene/` (loading and extraction), `crates/r-o
 
 **Adornments:** drawn in their colour without light, after Roblox's documentation:
 
-- `SelectionBox`: its adornee's twelve edges, bars twice `LineThickness` across, with its faces in `SurfaceColor3` at `SurfaceTransparency`. `SelectionSphere`: the outline of a ball of half the adornee's smallest side plus 0.2 studs, its surface likewise. `SurfaceSelection`: the face `TargetSurface` names.
+- `SelectionBox`: its adornee's twelve edges, bars twice `LineThickness` across, with its faces in `SurfaceColor3` at `SurfaceTransparency`. About a `Model` it is the box `Model:GetBoundingBox` gives, turned as the model's pivot. `SelectionSphere`: the outline of a ball of half the adornee's smallest side plus 0.2 studs, its surface likewise. `SurfaceSelection`: the face `TargetSurface` names.
 - The handle adornments (`Box`, `Sphere`, `Cylinder` with `InnerRadius` and `Angle`, `Cone` with `Hollow`, `Pyramid` with `Sides`, `Line` as many pixels wide as its `Thickness`, `Image`): in their `CFrame` from the adornee's, moved first by `SizeRelativeOffset`, a cylinder along its Z axis, a cone's and a pyramid's point and a line along -Z. `AlwaysOnTop` with a `ZIndex` of 0 or more draws over the world, higher ones last; `Shading` other than `Default` decides that instead and may light them.
 - `Handles`, `ArcHandles` and the two lassos: the documentation names no sizes, so theirs are `r-object`'s own.
 - `Visible` hides an adornment and those below it. In a place they also draw from `StarterGui` and `PlayerGui`.

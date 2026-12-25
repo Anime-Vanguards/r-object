@@ -141,6 +141,8 @@ pub mod scene {
         #[cfg(test)]
         pub use r_object_scene::scene::adornments::*;
         #[cfg(test)]
+        pub use r_object_scene::scene::adornments::SELECTION_SURFACE_ADDS;
+        #[cfg(test)]
         mod tests;
     }
     pub mod bones {

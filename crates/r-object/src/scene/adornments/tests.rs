@@ -227,3 +227,33 @@
 		assert!(pieces("Hidden").is_empty() && pieces("Unadorned").is_empty());
 		assert!(scene.parts.iter().chain(&spheres).filter(|part| super::is_piece(part)).all(|part| !part.cast_shadow));
 	}
+
+	/// A SelectionBox about a model has the box its parts fill along the model's pivot. Without a PrimaryPart and a pivot of its own
+	/// that is turned as the part that covers the most ground: in a client's picture of this model (the scene board's
+	/// highlight/adorn-selbox-model) every pixel in the lines' colour lies on a box turned 29.5 to 30.5 degrees, and 29 % of them on
+	/// one along the world's axes. A PrimaryPart turns it as itself.
+	#[test]
+	fn a_selection_box_about_a_model_is_turned_as_its_pivot() {
+		let turned = Affine3A::from_translation(Vec3::new(1.0, 1.0, 0.0)) * Affine3A::from_rotation_y(30f32.to_radians());
+		for primary in [false, true] {
+			let mut model = ModelBuilder::new("Adorned");
+			let group = model.child(model.model, InstanceBuilder::new("Model"));
+			let small = model.child(group, InstanceBuilder::new("Part").with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_property("CFrame", cframe(-1.0, 0.5, 0.0)));
+			model.child(group, InstanceBuilder::new("Part").with_property("Size", Vector3::new(1.0, 2.0, 1.0)).with_property("CFrame", crate::scene::build::cframe(turned)));
+			if primary {
+				model.set(group, "PrimaryPart", small);
+			}
+			let selection = model.child(model.model, InstanceBuilder::new("SelectionBox").with_property("LineThickness", 0.0f32).with_property("SurfaceTransparency", 0.5f32));
+			model.set(selection, "Adornee", group);
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let faces = scene.parts.iter().find(|part| super::is_piece(part)).expect("the box's faces");
+			let (turn, size, middle) = if primary {
+				(Affine3A::IDENTITY, Vec3::new(3.183_013, 2.0, 1.366_025), Vec3::new(0.091_506, 1.0, 0.0))
+			} else {
+				(turned, Vec3::new(2.915_064, 2.0, 2.183_013), Vec3::new(-0.125, 1.0, -0.033_494))
+			};
+			assert!((faces.size - super::SELECTION_SURFACE_ADDS - size).abs().max_element() < 1e-5, "PrimaryPart {primary}: {}", faces.size);
+			assert!(Vec3::from(faces.cframe.translation).distance(middle) < 1e-5, "PrimaryPart {primary}: {}", faces.cframe.translation);
+			assert!(faces.cframe.matrix3.abs_diff_eq(turn.matrix3, 1e-5), "PrimaryPart {primary}: {}", faces.cframe.matrix3);
+		}
+	}
