@@ -447,6 +447,55 @@ pub(crate) use in_test_kit::block;
 		assert!(upright < 0.3 && leaning < 0.3, "the floor under the rows: upright {upright}, leaning 10 degrees {leaning}");
 	}
 
+	/// The sky's light round `part` alone, in the light box about `focus` (whose top is where the sky's light starts).
+	fn in_light_box(part: Part, focus: Vec3) -> LightGrid {
+		let state = build_in(&Scene { parts: vec![Arc::new(part)], ..Default::default() }, None, false, None, Some(LightBox::at(focus, Vec3::ZERO))).unwrap();
+		LightGrid { origin: state.origin, dims: state.dims, values: state.values, sun: None }
+	}
+
+	/// The light at a point between the voxels' middles, as the shaders read it.
+	fn read_between(grid: &LightGrid, point: Vec3) -> f32 {
+		let voxel = (point - grid.origin) / VOXEL - Vec3::splat(0.5);
+		let (base, share) = (voxel.floor(), voxel - voxel.floor());
+		(0..8)
+			.map(|corner| {
+				let beside = Vec3::new((corner & 1) as f32, ((corner >> 1) & 1) as f32, ((corner >> 2) & 1) as f32);
+				let weight = (beside * share + (Vec3::ONE - beside) * (Vec3::ONE - share)).to_array().iter().product::<f32>();
+				weight * at(grid, grid.origin + (base + beside + 0.5) * VOXEL)
+			})
+			.sum()
+	}
+
+	/// Round a cylinder and a ball 200 studs across the client's light falls where the distances from their middles are a
+	/// [`quick_length`]: the light 6 studs before the corners of their drawn sides (studio-automation fleet-1224 camera/huge, 90 and 900
+	/// frames alike, Roblox 0.751; OutdoorAmbient alone). By exact distances the first two read 0.657 and 0.186.
+	#[test]
+	fn the_skys_light_falls_round_wide_shapes_by_quick_lengths() {
+		let middle = Vec3::new(0.0, 0.0, -260.0);
+		for (geometry, size, facing, recorded) in [
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -1.0, 3.0), 0.6445),
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -2.0, 3.0), 0.1695),
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, 0.0, 1.0), 0.986),
+			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(1.0, -2.0, 3.0), 0.2505),
+			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(0.0, -2.0, 3.0), 0.2198),
+		] {
+			let mut part = block(-size * 0.5, size * 0.5);
+			part.geometry = geometry.clone();
+			part.cframe = Affine3A::from_translation(middle);
+			let grid = in_light_box(part, Vec3::new(0.0, 0.0, -256.0));
+			// (40 studs along the cylinder: no nearer a chunk's side than the drawn corner read)
+			let along = if matches!(geometry, Geometry::Cylinder) { 40.0 } else { 0.0 };
+			let read = read_between(&grid, middle + facing.normalize() * 106.0 + Vec3::X * along);
+			assert!((read - recorded).abs() <= 0.006, "{geometry:?} facing {facing}: {read:.4}, {recorded} in the client");
+		}
+		// (never too long, never more than 0.18 % short)
+		for distance in (1..4000).map(|step| step as f32 * 0.13) {
+			let short = 1.0 - quick_length(distance * distance) / distance;
+			assert!((-1e-6..=0.0018).contains(&short), "{distance}: {short}");
+		}
+		assert_eq!(quick_length(0.0), 0.0);
+	}
+
 	/// A Ball of unequal sides is drawn as wide as its smallest one and closes the grid as wide as its Size.X, in the voxels the upright box round
 	/// it reaches or touches: so its own surface is dark but where that box comes near it. The sky's light on it at corners of the drawn ball, by the way they
 	/// face in thirds, recorded under OutdoorAmbient alone (studio-automation fleet-1224 camera/huge ball-900, ball-wide, ball-board-yaw45 and
@@ -466,21 +515,10 @@ pub(crate) use in_test_kit::block;
 			part.geometry = Geometry::Ball;
 			part.cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(f32::to_radians(turn)), middle);
 			// (in the recorded views' box, whose top is where the sky's light starts)
-			let light_box = LightBox::at(Vec3::new(0.0, 0.0, if size.x > 100.0 { -256.0 } else { 0.0 }), Vec3::ZERO);
-			let state = build_in(&Scene { parts: vec![Arc::new(part)], ..Default::default() }, None, false, None, Some(light_box)).unwrap();
-			let grid = LightGrid { origin: state.origin, dims: state.dims, values: state.values, sun: None };
+			let grid = in_light_box(part, Vec3::new(0.0, 0.0, if size.x > 100.0 { -256.0 } else { 0.0 }));
 			for &(facing, light) in recorded {
 				let normal = Vec3::from(facing).normalize();
-				let point = middle + normal * (size.min_element() * 0.5 + 6.0);
-				let voxel = (point - grid.origin) / VOXEL - Vec3::splat(0.5);
-				let (base, share) = (voxel.floor(), voxel - voxel.floor());
-				let read: f32 = (0..8)
-					.map(|corner| {
-						let beside = Vec3::new((corner & 1) as f32, ((corner >> 1) & 1) as f32, ((corner >> 2) & 1) as f32);
-						let weight = (beside * share + (Vec3::ONE - beside) * (Vec3::ONE - share)).to_array().iter().product::<f32>();
-						weight * at(&grid, grid.origin + (base + beside + 0.5) * VOXEL)
-					})
-					.sum();
+				let read = read_between(&grid, middle + normal * (size.min_element() * 0.5 + 6.0));
 				assert!((read - light).abs() <= 0.02, "a Ball {size:?} turned {turn} degrees, facing {facing:?}: {read:.3}, {light} in the client");
 			}
 		}

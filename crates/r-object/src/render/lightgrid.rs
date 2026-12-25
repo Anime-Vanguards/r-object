@@ -84,8 +84,26 @@ const HULL_REACH: f32 = 1.6851;
 /// The steps a voxel's fill by hulls and shapes is kept in: whole 32nds.
 #[doc(hidden)]
 pub const HULL_STEPS: f32 = 32.0;
-/// How far short of a whole 32nd a shape's share still counts as it ([`Filler::shape_share`]): 14.93 reads as 15, 13.86 as 13.
-const SHAPE_SHORT: f32 = 0.1;
+/// How far short of a whole 32nd a cylinder's share still counts as it ([`Filler::shape_share`]): 14.93 reads as 15 on one leaning 60
+/// degrees, 17.86 as 17 on one leaning 30.
+const CYLINDER_SHORT: f32 = 0.1;
+
+/// The length whose square is `squared`, a little short: the distance of a voxel from a round part's middle. Round shapes 200 studs
+/// across the client's light asks for about 0.15 studs less than the exact distance at the rim (studio-automation fleet-1224
+/// camera/huge), one or two 32nds of a voxel ([`Filler::shape_share`]); on small parts there is nothing to see.
+///
+/// How the client comes to be short is not known. This takes the well-known quick reciprocal square root (the exponent halved in the
+/// number's bits, then one step of Newton's), never too long and up to 0.18 % short. A flat 0.15 % fits that recording as well (both 0.72
+/// levels rms). The two part at other widths, none of them recorded: 140 studs from the middle this is 0.002 studs short, the flat
+/// share 0.21.
+#[doc(hidden)]
+pub fn quick_length(squared: f32) -> f32 {
+	if squared <= 0.0 {
+		return 0.0;
+	}
+	let guess = f32::from_bits(0x5f37_59df - (squared.to_bits() >> 1));
+	squared * (guess * (1.5 - 0.5 * squared * guess * guess))
+}
 /// How much of each side of a hull's box fills nothing, in studs.
 const HULL_SKIN: f32 = 0.05;
 /// Half the least thickness a hull fills by: a plate thinner than its two skins, down to 0.001 studs, still closes a voxel whose middle it
@@ -775,8 +793,13 @@ impl Filler {
 	/// blocks open at ten voxels, each holding a ball, cylinder, wedge or corner wedge 1 to 8 studs long, moved and turned, or a
 	/// SpecialMesh, whose fill the floor below shows in 32nds. 284 of 290 openings read as this gives them, the other six the 32nd
 	/// above where it gives half of one more.
+	///
+	/// The distance from a round shape's middle is a [`quick_length`] (studio-automation fleet-1224 camera/huge, Roblox 0.751): round a
+	/// cylinder 200 studs across the client's levels lie 0.72 off (rms) by it and 1.57 by exact distances, round a ball as wide 0.72 and
+	/// 1.13. The voxels 101.39 studs from the cylinder's middle, 0.74 of a 32nd by their exact distance, hold a whole one.
 	fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
-		(self.shape_seen(shape, corner, 1, SHEET) * HULL_STEPS + SHAPE_SHORT).floor() / HULL_STEPS
+		let short = if matches!(shape, Shape::Cylinder | Shape::Upright) { CYLINDER_SHORT } else { 1e-3 };
+		(self.shape_seen(shape, corner, 1, SHEET) * HULL_STEPS + short).floor() / HULL_STEPS
 	}
 
 	/// [`Filler::shape_share`] seen along the world's `axis`, not in steps: the area seen from there, or `beside` of the area seen from
@@ -800,7 +823,7 @@ impl Filler {
 			let (a, b) = ((standing + 1) % 3, (standing + 2) % 3);
 			let across = size[a].min(size[b]);
 			let wide = across.min(VOXEL);
-			footprint(wide * (wide * up[standing] + side[standing] * up[a].hypot(up[b]))) * along(standing) * round(at[a].hypot(at[b]), across).powi(2)
+			footprint(wide * (wide * up[standing] + side[standing] * up[a].hypot(up[b]))) * along(standing) * round(quick_length(at[a] * at[a] + at[b] * at[b]), across).powi(2)
 		};
 		match shape {
 			Shape::Ball | Shape::Ellipsoid => {
@@ -811,7 +834,7 @@ impl Filler {
 				let across = if away > 1e-3 { 2.0 * away / (at / half).length() } else { 2.0 * half.min_element() };
 				let wide = |row: Vec3A| (2.0 * (row * half).length()).min(VOXEL);
 				let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
-				wide(self.inverse.col(a)) * wide(self.inverse.col(b)) / (VOXEL * VOXEL) * round(away, across).powi(3)
+				wide(self.inverse.col(a)) * wide(self.inverse.col(b)) / (VOXEL * VOXEL) * round(quick_length(at.length_squared()), across).powi(3)
 			}
 			Shape::Cylinder => cylinder(0),
 			Shape::Upright => cylinder(1),
