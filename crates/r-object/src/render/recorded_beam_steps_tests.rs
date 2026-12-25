@@ -48,7 +48,7 @@ fn place(stack: usize) -> Vec3 {
 fn stacks(white: &ContentId, opacity: f32, brightness: f32) -> ModelBuilder {
 	let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 	let mut model = ModelBuilder::new("Steps");
-	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::Z * 5.0), size: Vec3::new(40.0, 40.0, 1.0), color: [0; 3], material: 288, cast_shadow: false, ..Default::default() });
+	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::Z * 2.5), size: Vec3::new(40.0, 40.0, 1.0), color: [0; 3], material: 288, cast_shadow: false, ..Default::default() });
 	let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, cast_shadow: false, ..Default::default() });
 	for stack in 0..24 {
 		let end = |side: f32| cframe(Affine3A::from_translation(place(stack) + Vec3::X * side * APART * 0.4));
@@ -85,7 +85,12 @@ fn a_faint_beam_adds_its_light_in_whole_steps() {
 	let pixels = SIDE as f32 / (2.0 * 10.0 * 15f32.to_radians().tan());
 	let mut off = Vec::new();
 	for (exposure, opacity, brightness, recorded) in ROWS {
-		let scene = lit(stacks(&white, opacity, brightness), |environment| environment.exposure_compensation = exposure);
+		let scene = lit(stacks(&white, opacity, brightness), |environment| {
+			environment.exposure_compensation = exposure;
+			// (the fog's share as recorded, the stacks 100 studs off and the wall 120 with the default FogEnd: its light on the black wall is
+			// what the levels of 1 and 3 without a beam are, and the beams add to it)
+			environment.fog_end = 10_000.0;
+		});
 		let picture = studio.picture(&scene, 0.0);
 		for (stack, level) in recorded.into_iter().enumerate() {
 			let Some(level) = level else { continue };
