@@ -417,8 +417,10 @@ fn admit_in(budget: &'static Budget, what: &str, key: Option<String>, heuristic:
 			)
 		};
 		let waited = started.elapsed();
-		if waited >= limit || crate::caller_gone() {
-			let gave_up = if waited >= limit {
+		// (a job held up on its way here still says why it waits before it gives up)
+		let over = waited >= limit && (told || limit.is_zero());
+		if over || crate::caller_gone() {
+			let gave_up = if over {
 				format!("{what} gave up after waiting {:.0} s for memory: {}. {}", waited.as_secs_f64(), why(), crate::MEMORY_ADVICE)
 			} else {
 				format!("{what}: its caller went away while it waited for memory ({})", why())
@@ -868,7 +870,10 @@ mod tests {
 			}
 		}
 		assert!(heard[0].starts_with("the second waits for memory: ") && heard[0].contains("gives up after 1 s"), "{}", heard[0]);
-		assert!(format!("{error:#}").starts_with("the second gave up after waiting 1 s for memory: "), "{error:#}");
+		let error = format!("{error:#}");
+		let said = error.strip_prefix("the second gave up after waiting ").and_then(|rest| rest.split_once(" s for memory: ")).and_then(|(seconds, _)| seconds.parse::<u64>().ok());
+		// (0.6 s is said as 1; on a busy machine it may have been longer)
+		assert!(said.is_some_and(|said| (1..=waited.as_secs() + 1).contains(&said)), "{waited:?}: {error}");
 		assert_eq!(status(budget)["queued"], 0);
 	}
 
