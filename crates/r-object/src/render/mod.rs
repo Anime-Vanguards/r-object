@@ -282,6 +282,8 @@ mod recorded_truss_tests;
 #[cfg(test)]
 mod recorded_clothing_tests;
 #[cfg(test)]
+mod recorded_decal_material_tests;
+#[cfg(test)]
 mod recorded_decals_tests;
 #[cfg(test)]
 mod recorded_camera_tests;
@@ -1985,6 +1987,7 @@ mod surface_tests {
 			geometry,
 			color: Vec3::ONE,
 			material,
+			own_material: None,
 			material_variant: String::new(),
 			transparency: 0.0,
 			reflectance: 0.0,
@@ -7813,7 +7816,7 @@ impl Renderer {
 					tiling = [decal.uv_scale[0], decal.uv_scale[1], decal.uv_offset[0], decal.uv_offset[1]];
 				}
 				let instance_index = instances.len() as u32;
-				let (shine, reflectance) = materials::decal_shine(part.material, context.use_2022);
+				let (shine, reflectance) = materials::decal_shine(part.decal_material(), context.use_2022);
 				let world = part.cframe * local;
 				// below Transparency 0 the opacity keeps growing as 1 - Transparency times the texel's alpha,
 				// at most 1 (`fs_decal`; vfx-decal-negative: an effect's ring, alpha at most 0.45, shows
@@ -16477,6 +16480,7 @@ mod composited_body_part_tests {
 			geometry,
 			color: Vec3::ONE,
 			material: 256,
+			own_material: None,
 			material_variant: String::new(),
 			transparency: 0.0,
 			reflectance: 0.0,
@@ -16546,6 +16550,7 @@ mod variant_refusal_tests {
 			geometry: Geometry::Block,
 			color: Vec3::ONE,
 			material: 256,
+			own_material: None,
 			material_variant: "Bad".into(),
 			transparency: 0.0,
 			reflectance: 0.0,
