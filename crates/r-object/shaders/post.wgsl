@@ -219,9 +219,9 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // How far out of focus a texel of the half-size level is, read off the view's pixels round it. Across: x the least of the seven columns round it,
-// which says whose light it takes (fs_post_far_corners); y the size (dof_far_size) of the mean of six, by which others' discs take its light
-// (fs_post_far_ring); z the mean of the four its light is made of, by which it counts after the disc; w the most of three, its own disc's. All but
-// y are dof_past. Of its own two rows x is the first's, the second's where the first is in focus, w the farther's, and y and z lie halfway between
+// which says whose light it takes (fs_post_far_corners); y the mean of the seven, drawn a quarter of the way to the least of them, by which others'
+// discs take its light (fs_post_far_ring); z the mean of the four its light is made of, by which it counts after the disc; w the most of three, its
+// own disc's. All are dof_past. Of its own two rows x is the first's, the second's where the first is in focus, w the farther's, and y and z lie halfway between
 // the first and the farther. Where the three columns are in focus over four rows the texel doesn't count at all: x is then -1 less itself
 @fragment
 fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
@@ -229,7 +229,7 @@ fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = i32(post.texels.w);
 	let last = vec2<i32>(textureDimensions(source)) - 1;
 	var least = array<f32, 4>(1.0, 1.0, 1.0, 1.0);
-	var six = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+	var seven = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
 	var four = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
 	var most = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
 	for (var row = 0; row < 4; row++) {
@@ -238,7 +238,7 @@ fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		for (var column = -reach; column <= reach; column++) {
 			let past = dof_past(clamp((texel + vec2<i32>(column, row - 1)) * pixel + pixel / 2, vec2<i32>(0), last));
 			least[row] = min(least[row], past);
-			six[row] += select(0.0, past / 6.0, column > -3);
+			seven[row] += past / 7.0;
 			four[row] += select(0.0, 0.25 * past, column > -2 && column < 3);
 			most[row] = max(most[row], select(0.0, past, abs(column) < 2));
 		}
@@ -246,8 +246,9 @@ fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let own = max(most[1], most[2]);
 	let nearest = select(least[2], least[1], least[1] > DOF_FAR_FOCUS);
 	let counts = max(own, max(most[0], most[3])) > DOF_FAR_FOCUS;
-	let size = dof_far_size(0.5 * (six[1] + max(six[1], six[2])));
-	return half_stored(vec4<f32>(select(-1.0 - nearest, nearest, counts), size, 0.5 * (four[1] + max(four[1], four[2])), own));
+	let first = mix(seven[1], least[1], DOF_FAR_LEAST);
+	let there = 0.5 * (first + max(first, mix(seven[2], least[2], DOF_FAR_LEAST)));
+	return half_stored(vec4<f32>(select(-1.0 - nearest, nearest, counts), there, 0.5 * (four[1] + max(four[1], four[2])), own));
 }
 
 // The half-size level's texels averaged with their neighbours at the four corners, before the disc. What is in focus doesn't count
@@ -279,10 +280,14 @@ fn fs_post_far_corners(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // The half-size level's disc: the mean of the texel and 45 points on four rings around it (render::post DOF_FAR_RIM), read between texels. The outer
-// radius is post.blur.x texels per unit of the texel's own size. A point counts by the size read there against that share of the texel's own, by
-// FarIntensity (post.blur.y): not at all from DOF_FAR_LESS under it, whole from there on. So a floor a little out of focus gives the sky far behind
-// it what lies close to its edge, a surface nearly as far away as the texel gives all of its light, and one in focus gives a wide disc none.
-const DOF_FAR_LESS: f32 = 0.06;
+// radius is post.blur.x texels per unit of the texel's own size. A point counts where it lies far enough behind the band for the texel's disc to
+// reach it: where the past value there (dof_past, fs_post_far_focus' y) is at least the texel's own squared times FarIntensity (post.blur.y) times
+// its ring's radius. One that counts weighs less by FarIntensity times what it is nearer than the texel. So a floor a little out of focus gives the
+// sky far behind it what lies close to its edge, a surface nearly as far away as the texel gives nearly all of its light, and one in focus gives a
+// wide disc none.
+const DOF_FAR_LEAST: f32 = 0.25;
+// (from nothing to whole within so much of the past value, so that no edge flickers)
+const DOF_FAR_RAMP: f32 = 0.005;
 // the points on each ring and its radius; every other ring starts half a step on
 const DOF_FAR_RINGS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(5.0, 0.2803), vec2<f32>(10.0, 0.5418), vec2<f32>(13.0, 0.7906), vec2<f32>(17.0, 1.0));
 
@@ -290,7 +295,8 @@ const DOF_FAR_RINGS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(5.0, 0.
 fn fs_post_far_ring(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let place = vec2<i32>(input.clip.xy);
 	let own = textureLoad(source, place, 0);
-	let size = dof_far_size(textureLoad(level_mid, place, 0).w);
+	let own_past = textureLoad(level_mid, place, 0).w;
+	let size = dof_far_size(own_past);
 	// (in focus all 45 points lie on the texel itself, and their mean is its own colour, which fs_post_far_corners has half_stored)
 	if (size <= 0.0) {
 		return own;
@@ -301,11 +307,12 @@ fn fs_post_far_ring(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	for (var ring = 0; ring < 4; ring++) {
 		let points = rings[ring].x;
 		let radius = post.blur.x * size * rings[ring].y;
-		let least = size * post.blur.y * rings[ring].y - DOF_FAR_LESS;
+		let least = own_past * own_past * post.blur.y * rings[ring].y;
 		for (var i = 0.5 * f32(1 - ring % 2); i < points; i += 1.0) {
 			let turn = radians(360.0) * i / points;
 			let at = (input.clip.xy + radius * vec2<f32>(cos(turn), sin(turn))) * texel;
-			let counts = saturate((textureSampleLevel(level_mid, post_sampler, at, 0.0).y - least) / DOF_FAR_LESS);
+			let there = textureSampleLevel(level_mid, post_sampler, at, 0.0).y;
+			let counts = saturate((there - least) / DOF_FAR_RAMP) * saturate(1.0 - post.blur.y * (own_past - there));
 			sum += vec4<f32>(textureSampleLevel(source, post_sampler, at, 0.0).rgb, 1.0) * counts;
 		}
 	}

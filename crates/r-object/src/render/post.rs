@@ -69,7 +69,8 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 /// What nearer and farther texels give each other (post.wgsl fs_post_far_focus, fs_post_far_corners) is read off squares of 45 pixels, each a
 /// little farther out of focus than the last, before a wall far behind them, bright on dim and dim on bright (the same view and recorder). Beside
 /// their edges the rule is 0.2 to 0.8 percent of the step off at FarIntensity 0.25 and 0.5 and 0.4 to 1.5 at 1; squares that start and end on odd
-/// pixels come out within 0.2 to 1.3.
+/// pixels come out within 0.2 to 1.3. Which points of a disc take a nearer surface's light (fs_post_far_ring) was judged on squares a little nearer than
+/// their wall, drawn before they were recorded: 1.3 levels off (root mean square) over seven views.
 #[doc(hidden)]
 pub const DOF_FAR_START: f32 = 0.55;
 #[doc(hidden)]

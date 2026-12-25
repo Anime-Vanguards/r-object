@@ -640,7 +640,8 @@
 	}
 
 	/// How much of a surface's light the points of a disc behind it take goes by how far out of focus it is: left and right of a square 79 studs off,
-	/// before a wall 1000 studs off, as Studio shows it (the same recorder, a view of 644 x 404).
+	/// before a wall 1000 studs off, as Studio shows it (the same recorder, a view of 644 x 404). A rule by the size there instead of by the past value
+	/// is 4.6 levels off here.
 	#[test]
 	fn a_wide_disc_takes_the_light_of_what_is_nearly_as_far_out_of_focus() {
 		let state = FixtureState::new("dof-count");
@@ -653,7 +654,7 @@
 		for (far, levels) in studio {
 			let [_, _, left, right] = round_a_square(&renderer, 79.085, far);
 			let off = [left, right].as_flattened().iter().zip(levels.as_flattened()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
-			assert!(off < 7.0, "FarIntensity {far}: {off} levels off, drawn {left:.1?} {right:.1?}");
+			assert!(off < 2.5, "FarIntensity {far}: {off} levels off, drawn {left:.1?} {right:.1?}");
 		}
 	}
 
