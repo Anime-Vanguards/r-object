@@ -395,7 +395,8 @@ fn highlight(studio: &Studio, name: &str, roughness: u8) -> [f32; 2] {
 		(environment.clock_time, environment.geographic_latitude) = (12.0, 0.0);
 	});
 	let top = Vec3::new(12.0, 26.0, 12.0);
-	let pixels = shot(studio, &scene, top + Vec3::new(0.0, 9.0, 0.02), top, 90.0);
+	// (7.6 studs to each side: the top is level for 8, and then goes down to the sides, which have the material's own white)
+	let pixels = shot(studio, &scene, top + Vec3::new(0.0, 9.0, 0.02), top, 80.0);
 	let levels: Vec<i32> = pixels.iter().map(|pixel| pixel[1]).collect();
 	let (low, high) = (*levels.iter().min().unwrap(), *levels.iter().max().unwrap());
 	let half = levels.iter().filter(|&&level| (level - low) * 2 >= high - low).count();
