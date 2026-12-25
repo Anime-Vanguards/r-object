@@ -187,6 +187,49 @@
 		}
 	}
 
+	// A head's texel takes one bilinear read of a large image's finest level, no average over all it covers (mesh.wgsl `face_texel`, which
+	// names the recording). Four pixels of this image go into a texel across; the middle two, which the read takes, are ink in every other
+	// texel, and the outer two in the rest, so an average would show no stripes at all.
+	#[test]
+	fn a_large_face_image_is_read_at_its_finest_level() {
+		use crate::render::fixture_state::file_uri;
+
+		let (state, renderer) = offline_renderer("face-finest");
+		let request = ViewRequest { width: 256, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -1.0], target: [0.0; 3], fov: 7.3 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let path = state.path().join("fours.png");
+		let row: Vec<u8> = (0..1016).flat_map(|x| [0, 0, 0, if (x / 4 % 2 == 0) == matches!(x % 4, 1 | 2) { 255 } else { 0 }]).collect();
+		crate::output::write_png(&path, 1016, 294, &row.repeat(294), false).unwrap();
+		let mut scene = classic_head(Some(1), Vec3::ONE, Some(file_uri(&path)));
+		Arc::make_mut(&mut scene.parts[0]).decals[0].transparency = 0.0;
+		scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+		let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		assert_eq!(stats.draws, 1);
+		let line: Vec<u8> = (0..256).map(|x| images[0].rgba[(32 * 256 + x) * 4]).collect();
+		let spread = line.windows(12).map(|run| run.iter().max().unwrap() - run.iter().min().unwrap()).min().unwrap();
+		assert!(f32::from(spread) > 0.6 * f32::from(*line.iter().max().unwrap()), "{line:?}");
+	}
+
+	// The texture feedback asks for that finest level too, however small the head is on the screen.
+	#[test]
+	fn a_distant_heads_face_image_is_held_from_its_finest_level() {
+		let (state, renderer) = offline_renderer("face-held");
+		// every render's maps through the feedback, however few
+		renderer.residency_from.store(0, std::sync::atomic::Ordering::Relaxed);
+		// an image of 512 pixels with its levels, as a kept texture file the cache finds for the face
+		let mut image = r_object_image::Image::from_rgba8(512, 512, [0, 0, 0, 255].repeat(512 * 512));
+		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
+		let path = state.path().join("face.tex");
+		assert!(texture_files::write(&path, &image, TextureUse::Color));
+		let uri = "rbxassetid://434343".to_string();
+		let texture = renderer.textures.get_or_load(&(content_key(&uri), TextureUse::Color), || texture_files::open(&path, &uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
+		assert!(texture.held().is_none());
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
+		renderer.render(&classic_head(Some(1), Vec3::ONE, Some(uri)), std::slice::from_ref(&request)).unwrap();
+		assert_eq!(texture.held().expect("its levels read").base, 0);
+		drop(texture);
+		drop(renderer);
+	}
+
 	#[test]
 	fn clear_classic_face_preserves_the_skin_sun_highlight() {
 		use crate::render::fixture_state::file_uri;

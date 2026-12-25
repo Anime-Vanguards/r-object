@@ -553,7 +553,10 @@ const R15_HEAD_TEXELS: vec2<f32> = vec2<f32>(254.0, 294.0);
 // screen: a client keeps no smaller levels of a composited texture (render::composite `composite_texture_verified`). The scene
 // board's crowd-ten (studio-automation sim-53d9d2c) reads 31.4 of 255 off (RMS over the faces) with the levels its distance asks
 // for, 15.1 one finer and 4.5 three finer. The face is first drawn into the head's texels, each blended with the skin, and read from
-// those. An R6 image has a place of its own on the head (`r6`: TEX_DECAL_UV, `tiling` its scale and offset).
+// those. An R6 image has a place of its own on the head (`r6`: TEX_DECAL_UV, `tiling` its scale and offset). However large the image
+// is, a texel takes one bilinear read of its finest level, so a thin line stays sharp or drops out: with grid16.png (512 pixels) and
+// grid4.png (256) as the face (studio-automation avprobe3), 3.0 and 2.8 of 255 off (RMS) on an R6 head and 2.8 and 2.9 on an R15 one,
+// where the next level is 7.8, 7.7, 6.2 and 10.8 off and the nearest pixel 4.2, 7.4, 5.7 and 6.2.
 fn face_texel(inst: u32, uv: vec2<f32>, tiling: vec4<f32>, r6: bool) -> vec4<f32> {
 	let texels = select(R15_HEAD_TEXELS, R6_HEAD_TEXELS, r6);
 	let place = select(vec4<f32>(1.0, 1.0, 0.0, 0.0), tiling, r6);
@@ -565,7 +568,7 @@ fn face_texel(inst: u32, uv: vec2<f32>, tiling: vec4<f32>, r6: bool) -> vec4<f32
 	for (var i = 0; i < 4; i++) {
 		let corner = vec2<f32>(f32(i & 1), f32(i >> 1));
 		let share = mix(1.0 - f, f, corner);
-		let texel = studio_mips(inst, MAT_COLOR, (low + corner + 0.5) * step + place.zw, vec2<f32>(step.x, 0.0), vec2<f32>(0.0, step.y));
+		let texel = mat_sample_grad(inst, MAT_COLOR, (low + corner + 0.5) * step + place.zw, vec2<f32>(0.0), vec2<f32>(0.0));
 		sum += share.x * share.y * vec4<f32>(texel.rgb * texel.a, texel.a);
 	}
 	return vec4<f32>(sum.rgb / max(sum.a, 1e-4), sum.a);
@@ -2318,6 +2321,10 @@ fn record_surface(input: VertexOutput, is_decal: bool) {
 	let dx = coordinates.organic.dx;
 	let dy = coordinates.organic.dy;
 	let isotropic = (flags & TEX_ISOTROPIC) != 0u;
+	if ((flags & (TEX_COLOR | TEX_ALPHA_OVERLAY)) == TEX_ALPHA_OVERLAY) {
+		// a head's face: its finest level at every distance (face_texel)
+		record_level(mat_id(input.instance, MAT_COLOR), mat_size(input.instance, MAT_COLOR), vec2<f32>(0.0), vec2<f32>(0.0), true);
+	}
 	if ((flags & TEX_COLOR) != 0u) {
 		record_level(mat_id(input.instance, MAT_COLOR), mat_size(input.instance, MAT_COLOR), dx, dy, isotropic);
 		let far = select(0.0, instance.texture.x, (flags & TEX_MATERIAL) != 0u);
