@@ -210,15 +210,16 @@ fn broken_snapshot_clears_the_surface_until_a_valid_update() {
 	}
 }
 
-/// Changing only a slot's base changes the material even when the cells and tint stay the same. Clearing it and
-/// bringing it back as Grass must also remove and restore the decoration.
+/// Changing only a slot's base changes the material even when the cells and tint stay the same. The surface is made again only where the
+/// two bases shape it differently (terrain/surface.rs `Shape`): Rock's points are moved and its faces flat, Sand and Mud are both
+/// smooth. Clearing the slot and bringing it back as Grass must also remove and restore the decoration.
 #[test]
 fn live_slot_edits_change_the_material_without_repainting_cells() {
 	let mut live = live(Mode::Kept);
 	let mut voxels = Voxels::default();
 	fill(&mut voxels, IVec3::splat(1), IVec3::splat(3), full(40));
 	let mut sent = Voxels::default();
-	for (frame, (base, cleared)) in [(896, false), (1296, false), (1280, false), (1280, true), (1280, false)].into_iter().enumerate() {
+	for (frame, (base, cleared)) in [(896, false), (1296, false), (1344, false), (1280, false), (1280, true), (1280, false)].into_iter().enumerate() {
 		voxels.slots = vec![SlotEntry { slot: 40, base, color: [20, 200, 30], cleared, variant: String::new() }];
 		let mut next = take(frame as u32);
 		if frame == 0 {
@@ -234,9 +235,10 @@ fn live_slot_edits_change_the_material_without_repainting_cells() {
 		let ground = parts.iter().find(|part| !part.path.ends_with("#grass")).unwrap();
 		assert_eq!(ground.material, if cleared { 272 } else { base });
 		assert_eq!(parts.iter().any(|part| part.path.ends_with("#grass")), !cleared && base == 1280);
-		if frame == 1 {
+		if frame == 1 || frame == 2 {
 			assert!(scene.live_edits.0.as_ref().unwrap().parts.iter().any(|(_, edit)| edit.full));
-			assert_eq!(live.terrain.meshed, before, "the base alone needs no new surface");
+			// (the cells lie in one chunk)
+			assert_eq!(live.terrain.meshed - before, usize::from(frame == 1), "a new surface from Rock to Sand, none from Sand to Mud, frame {frame}");
 		}
 		assert_eq!(parts, of_a_file(&voxels, 0.0, live.time()), "frame {frame}");
 	}
