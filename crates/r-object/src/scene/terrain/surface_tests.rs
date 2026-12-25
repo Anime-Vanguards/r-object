@@ -71,6 +71,22 @@ fn water_and_ground_lie_as_recorded() {
 	assert_eq!(met("water-sand"), (200, 200));
 }
 
+/// Four cells of Snow filled 32 of 255, as FillBall leaves them (studio-automation not-emulated/terrain-small-ball). By its outline
+/// the corners' vertices lie 12.1 out and 12.0 up from the cells' centres, in 256ths of a cell, the sides' 16.6 and 15.7 and the
+/// middle's 32.4 up. The crossings' means are 10.7, 16 and 32: Roblox draws them in steps of 4.
+#[test]
+fn drawn_vertices_lie_on_64ths_of_a_cell() {
+	let mut voxels = Voxels::default();
+	for (x, z) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+		voxels.set(IVec3::new(x, 0, z), Cell { slot: slot_of("Snow"), solid: 32, liquid: 0 });
+	}
+	let drawn = triangles(&voxels, |field| super::ground(field, &shapes()).drawn());
+	let mut places: Vec<[i32; 3]> = drawn.iter().flatten().map(|&at| ((at - Vec3::Y * 2.0) * 64.0).to_array().map(|along| along.abs().round() as i32)).collect();
+	places.sort_unstable();
+	places.dedup();
+	assert_eq!(places, [[0, 16, 128 + 16], [0, 32, 0], [128 + 12, 12, 128 + 12], [128 + 16, 16, 0]]);
+}
+
 /// An occupancy a script writes in steps of 1/255 is kept in steps of 1/256 (studio-automation fl-terrain/g6: 77 of 255 as 77, 128 as 129)
 #[test]
 fn occupancies_keep_to_steps_of_a_256th() {

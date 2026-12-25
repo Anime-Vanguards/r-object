@@ -8,6 +8,7 @@
 //! - Where a cube's corners are of several materials, one of them shapes the vertex ([`leading`]).
 //! - A quad around each edge that crosses the surface, split along the diagonal [`split`] names.
 //! - Water is the soft surface of the water cells, half a cell lower ([`water`]).
+//! - What is drawn has its vertices rounded ([`Surface::drawn`]); the rays meet the surface as it is.
 //!
 //! The offsets of the rough materials come from the vertex's place alone; how Roblox draws them is not known, so ours are our own
 //! numbers of the same spread.
@@ -231,6 +232,24 @@ struct Quad {
 pub(super) struct Surface {
 	pub(super) mesh: Triangles,
 	pub(super) faces: Vec<u8>,
+}
+
+/// Steps a cell's side is divided into for the drawn vertices. studio-automation not-emulated/terrain-small-ball, whose Snow fills
+/// an eighth of its cells: its corners' vertices lie 12.1 of 256ths of a cell out and 12.0 up, by its outline, where the crossings'
+/// mean is 10.7. Limestone, Sandstone, Ground and Sand (their terrain-* scenes) agree: their outlines lie 0.21 to 0.22 px off
+/// without rounding, 0.13 to 0.15 px with it, as WoodPlanks' (0.13), whose vertices need none. Of 40, 48, 56, 60, 63, 64, 65, 68,
+/// 72, 80, 96 and 128 steps only 64 does that in each of them.
+const DRAWN_STEPS: f32 = 64.0;
+
+impl Surface {
+	/// The surface as it is drawn: each vertex rounded to a 64th of a cell on each axis
+	pub(super) fn drawn(mut self) -> Surface {
+		let step = CELL / DRAWN_STEPS;
+		for position in &mut self.mesh.positions {
+			*position = position.map(|along| (along / step).round() * step);
+		}
+		self
+	}
 }
 
 /// The surface of the cells `values` holds something in, in one colour: only water and missing materials keep it, other faces take
