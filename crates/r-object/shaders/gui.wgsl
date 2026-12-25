@@ -504,8 +504,8 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 	}
 	// at most EXPOSED_CAP once exposed, as every surface before it blends (gui-bloom-layers: a white
 	// Brightness-15 frame under a black one at BackgroundTransparency 0.5 shows 224 of 255 and no halo,
-	// (0.5 √7.84)², where r-object drew 255 and a halo of 129; gui-brightness-alpha ev0: a frame at 0.3 shows
-	// (0.7 √7.84)² = 3.84, just under the bloom's threshold, and glows not at all)
+	// (0.5 √7.75)², where r-object drew 255 and a halo of 129; gui-brightness-alpha ev0: a frame at 0.3 shows
+	// (0.7 √7.75)² = 3.80, just under the bloom's threshold, and glows not at all)
 	radiance = min(radiance, vec3<f32>(EXPOSED_CAP / frame.environment.z));
 	return vec4<f32>(sqrt(max(radiance, vec3<f32>(0.0))) * texel.a, texel.a);
 }

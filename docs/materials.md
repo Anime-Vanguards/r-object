@@ -64,7 +64,7 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 ## Neon
 
 - Unlit by sun or ambient light, but still affected by `Lighting.ExposureCompensation`.
-- Emissive radiance is `25.75 * c⁴` per channel (`c` in `0..1`), clamped at `7.84` before blending like all surfaces. Saturated colors shift toward white/yellow as channels clip (e.g., bright orange looks yellow).
+- Emissive radiance is `25.75 * c⁴` per channel (`c` in `0..1`), clamped at `7.75` before blending like all surfaces. Saturated colors shift toward white/yellow as channels clip (e.g., bright orange looks yellow).
 - Feeds into the bloom pass ([rendering.md](rendering.md#post-effects-and-bloom)).
 - A `Neon` `MeshPart` with a texture of its own (`TextureID` / `TextureContent`) does not glow: it is lit and shines as `Plastic` with that texture, also when the texture cannot be loaded.
 - A mesh texture that cannot be loaded (`MeshPart`, or a `SpecialMesh` of type `FileMesh`) is drawn as plain grey, (128, 128, 128), whatever the part's `Color`, and reported among the missing assets. Measured in a Roblox 0.751 client.

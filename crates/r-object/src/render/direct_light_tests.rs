@@ -14,7 +14,7 @@ const DISTANCE: f32 = 20.0;
 /// The roughness map the Glass of these tests and of glass_tests has, of 255: Roblox's own is not there offline, and a missing map reads as 1.
 const GLASS_ROUGHNESS: u8 = 13;
 /// The brightest a surface is drawn, once exposed (common.wgsl's EXPOSED_CAP).
-const EXPOSED_CAP: f32 = 7.84;
+const EXPOSED_CAP: f32 = 7.75;
 
 /// Puts an even roughness map of GLASS_ROUGHNESS in the place of Glass's own, in the asset cache under `state`, before the Assets
 /// that read it are made.

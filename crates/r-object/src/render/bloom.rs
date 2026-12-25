@@ -26,7 +26,8 @@ use crate::scene::environment::PostEffect;
 #[doc(hidden)]
 pub const LIGHT_UNIT: f32 = 1.9375;
 pub(super) const BLOOM_THRESHOLD: f32 = 2.0 * LIGHT_UNIT;
-const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
+#[doc(hidden)]
+pub const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
 /// Size x √(width x height) of the picture, in pixels, over this is 2 to the number of levels a bloom keeps ([`bloom_levels`]).
 /// Read off two sets of recordings, worked out with a halving's nine samples 1.5 texels beside the middle and 1.414 both ways across the corners.
 /// Of the 1673 pixels beside 41 upright bars that glow, 486 have another green and 360 another blue level at 2515, 365 and 273 at 2518, 303 and 202

@@ -342,7 +342,8 @@
 	/// The scene target stops what blends at its cap each time (particle.wgsl `fs_target_cap`; a Roblox
 	/// client, 0.748, quality 21): 4 and 16 additive white squares at Brightness 4 under a black one of
 	/// Transparency 0.2 read 97 of 255, the black square over the cap (r-object's float target drew 254), and a
-	/// lone white square at Brightness 1 under a black one of 0.5, below the cap, 132 as before.
+	/// lone white square at Brightness 1 under a black one of 0.5, below the cap, 132 as before. The 97 is held to the level: it is a fifth of the
+	/// target's 2.784 of √light, and with a cap of 7.84 (2.8) it was 98.
 	#[test]
 	fn what_blends_stops_at_the_target_cap() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -384,7 +385,8 @@
 		let (images, _) = renderer.render(&scene, &[view]).unwrap();
 		for (at, count, _, opacity, level) in cases {
 			let read = box_sum(&images[0], pixel_at(&project, at, (width, height)), 1, |pixel| pixel[0] as f32);
-			assert!((read - level).abs() <= 2.0, "{count} squares under a black one of opacity {opacity}: {read} where the client shows {level}");
+			let limit = if count > 1 { 0.5 } else { 2.0 };
+			assert!((read - level).abs() <= limit, "{count} squares under a black one of opacity {opacity}: {read} where the client shows {level}");
 		}
 	}
 

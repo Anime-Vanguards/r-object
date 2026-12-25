@@ -25,9 +25,9 @@ pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
 	(low - point).max(point - high).max(Vec3::ZERO).length()
 }
 
-/// The most light a ParticleEmitter's particle emits per channel, as transparent Neon's
-/// (notes/render.md "Particles": particle-bright).
-pub const EMISSION_CAP: f32 = 7.84;
+/// The most light a ParticleEmitter's particle emits per channel, as every surface: what Roblox's scene target holds
+/// (shaders/common.wgsl EXPOSED_CAP; notes/render.md "Particles": particle-bright).
+pub const EMISSION_CAP: f32 = 7.75;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
@@ -109,7 +109,7 @@ pub struct ParticleEmitter {
 	/// A legacy effect's system: the part, attachment or bone whose world CFrame it emits from in a
 	/// playback (`Ref::none()`: a fixed place in the world); a ParticleEmitter's parent when None.
 	pub mount: Option<Ref>,
-	/// The most light a particle emits per channel: transparent Neon's 7.84 for a ParticleEmitter
+	/// The most light a particle emits per channel: transparent Neon's 7.75 for a ParticleEmitter
 	/// (particle-bright); a legacy effect's flames go beyond it (legacy-fire-blend).
 	pub cap: f32,
 	/// Blends in linear light over what is behind it, as Studio's legacy effects do (a

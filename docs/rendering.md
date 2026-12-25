@@ -49,7 +49,7 @@ Shared rules in `shaders/common.wgsl`:
   - For `x <= 2.1313`: `T(x) = y² * (2.86323 - 0.12587*y) / (y * (1.98625*y + 2.29460) + 1)`
   - For `x > 2.1313`: `T(x) = 1.00999 - 0.216819 * (1 + 0.32012 * (x - 2.1313))^-2.07968`
   - Reference check: a white surface facing a `Brightness = 1` sun has `x = 1` → `184/255`.
-- **Clamping & blending:** Exposed radiance clamps at `7.84` per channel before blending and MSAA resolve. The scene render target stores `√x` so alpha blending operates in square-root space to match Studio.
+- **Clamping & blending:** Exposed radiance clamps at `7.75` per channel before blending and MSAA resolve: 4 times the light of a white `SurfaceGui` at `Brightness` 1, the most Roblox's scene target holds. The scene render target stores `√x` so alpha blending operates in square-root space to match Studio.
 
 ## Lighting and shadows
 

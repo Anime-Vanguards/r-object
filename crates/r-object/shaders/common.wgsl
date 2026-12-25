@@ -452,11 +452,14 @@ const PI: f32 = 3.14159265359;
 // 0.9767 +- 0.0009 of their maps' decode against SmoothPlastic (with maps packed as BC3, which draws them 0.25 % too light, 0.9742)
 const TEXTURE_ALBEDO_SCALE: f32 = 0.977;
 const MAP_ALBEDO_SCALE: f32 = 0.977;
-// Studio clamps every surface's exposed radiance at 7.84 per channel before it blends or
-// the MSAA resolve averages it: a Neon line's quarter-covered edge row reads 0.50-0.53 (7.84 / 16)
-// at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the bloom sees the clamped
-// edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
-const EXPOSED_CAP: f32 = 7.84;
+// The most light a surface shows per channel, once exposed: what Roblox's scene target holds. It counts √light in 1023 whole steps up to
+// 2.784 (render::SCENE_STEP, from the noise of lit floors and from stacks of see-through layers), 4 of its light units (render/bloom.rs
+// LIGHT_UNIT, from the glow of bars far brighter than it), and such a target limits a colour before it blends it or the MSAA resolve
+// averages it. So a see-through surface gives its share of 2.784 at most: under a black square of Transparency 0.2 the brightest white
+// shows 97 of 255 in a Roblox client. (It was 7.84 here, read off to two digits, which gives 98.) The limit is one of exposed light: a Neon
+// line's quarter-covered edge row reads about a sixteenth of it at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the
+// bloom sees the limited edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
+const EXPOSED_CAP: f32 = 7.75;
 
 // The line's cross section is in pixels. Use the same tube for colour, ids and layer counts.
 fn line_position(frame: Frame, instance: Instance, position: vec3<f32>) -> vec3<f32> {

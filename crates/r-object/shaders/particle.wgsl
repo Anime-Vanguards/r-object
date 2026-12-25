@@ -227,7 +227,7 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	}
 	let weight = sqrt(input.params.y);
 	// capped per channel like transparent Neon once the texture's alpha is in, before Transparency: √x
-	// times the texel's alpha at most √7.84 once exposed, as surfaces are (particle-bright: faint red
+	// times the texel's alpha at most √7.75 once exposed, as surfaces are (particle-bright: faint red
 	// squares stop brightening at Brightness 4, x = 7.74, alpha and additive alike; in a Roblox client
 	// at -2 EV they brighten to Brightness 15-25 and at +2 EV stop at Brightness 1, each EV's plateau
 	// as this cap gives it; particle-sheets: an effect's soft blue sheets at Brightness 10-25 keep their
@@ -302,7 +302,7 @@ fn fs_particle_linear(input: ParticleOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(max(radiance, vec3<f32>(0.0)) * light.alpha, saturate(light.alpha * (1.0 - input.params.z)));
 }
 
-// What blends stops at a brightness of 7.84 each time it blends, the cap a single particle has, where r-object's float
+// What blends stops at a brightness of 7.75 (EXPOSED_CAP) each time it blends, the cap a single particle has, where r-object's float
 // target adds on (render::Renderer's transparent draws, `TargetCap`). Over the place of what added past it, before what
 // blends over that and once at the end, a triangle covering the view takes the target down to the cap (blended with
 // Min): a stack of additive white squares under a black one of Transparency 0.5 reads 224 of 255 in a Roblox
@@ -320,7 +320,5 @@ fn vs_target_cap_quad(@location(0) ndc: vec2<f32>) -> @builtin(position) vec4<f3
 
 @fragment
 fn fs_target_cap() -> @location(0) vec4<f32> {
-	return vec4<f32>(vec3<f32>(sqrt(TARGET_CAP / frame.environment.z)), 1.0);
+	return vec4<f32>(vec3<f32>(sqrt(EXPOSED_CAP / frame.environment.z)), 1.0);
 }
-
-const TARGET_CAP: f32 = 7.84;
