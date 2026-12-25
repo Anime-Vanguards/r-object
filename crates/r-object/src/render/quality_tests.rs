@@ -452,7 +452,7 @@ fn lamp_over_posts(views: &Views) -> Scene {
 
 /// Where a graphics quality level hands the lamps over to their voxels ([`crate::quality::Quality::light_reach`]): from 2 to 18 studs
 /// from the camera at 12, 51 to 69 at 14, and under PrioritizeLightingQuality false 10 to 29 at 15, 40 to 59 at 16 and 90 to 110 at 17. In
-/// the posts' shadows only the voxels give light, so the floor there gets lighter over those studs. At 14 and 17 it is the lit floor: 205
+/// the posts' shadows only the voxels give light, so the floor there gets lighter over those studs. At 14 and 17 it is the lit floor: 193
 /// and 194 of 255 per pixel alone at 14's two places, 224 and 226 from the voxels alone at 17's. The levels are the means of views half a degree wide in the recordings of [`lamp_over_posts`].
 #[test]
 fn low_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
@@ -461,7 +461,7 @@ fn low_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
 	let mut apart = Vec::new();
 	for (prioritize, quality, eye_z, places) in [
 		(true, 12, 32.0, &[(-0.1, 19.8, 222.7), (-6.8, 21.3, 227.2), (7.6, 16.0, 232.0)][..]),
-		(true, 14, 56.0, &[(17.7, 1.9, 216.2), (22.2, -4.0, 224.0)]),
+		(true, 14, 56.0, &[(22.5, 3.1, 211.7), (22.2, -4.0, 224.0)]),
 		(false, 15, 32.0, &[(6.7, 19.5, 154.3), (-6.9, 21.3, 169.9), (16.0, 16.0, 210.6), (20.0, 13.3, 225.6)]),
 		(false, 16, 12.0, &[(28.5, -28.5, 175.3), (34.3, -27.5, 175.0)]),
 		(false, 17, 56.0, &[(10.3, -38.1, 183.2), (-4.6, -38.1, 185.8)]),
