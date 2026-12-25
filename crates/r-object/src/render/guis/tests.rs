@@ -1236,6 +1236,38 @@
 		}
 	}
 
+	/// A view of an odd number of rows has its middle half way down one, and a billboard's corner lies whole pixels from there: where
+	/// a 405-row client puts the corners of six billboards, from the middle.
+	/// Source: studio-automation recording fleet-1224-worldtext/proof-1 bb-sizes-405, bb-small-405, bb-clear-405, bb-fonts-405
+	#[test]
+	fn a_billboards_corner_lies_whole_pixels_from_the_views_middle_as_recorded() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let client = [([1.93, 4.61], [-235.0, -154.0]), ([-1.87, 4.57], [-38.0, -152.0]), ([2.07, 2.93], [-242.0, -67.0]), ([-2.11, 2.47], [-26.0, -43.0]), ([1.79, 0.83], [-227.0, 41.0]), ([-1.71, 0.71], [-47.0, 47.0])];
+		let mut model = ModelBuilder::new("Board");
+		for ([x, y], _) in client {
+			let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(x, y, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+			let size = UDim2::new(UDim::new(0.0, 180), UDim::new(0.0, 60));
+			let panel = InstanceBuilder::new("Frame").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)));
+			model.child(holder, InstanceBuilder::new("BillboardGui").with_property("Size", size).with_property("ClipsDescendants", true).with_child(panel));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let camera = CameraSpec::LookAt { eye: [0.0, 2.5, -7.5], target: [0.0, 2.5, 0.0], fov: 55.232_0 };
+		let request = ViewRequest { width: 644, height: 405, gui_scale: Some(1.5), camera, ..Default::default() };
+		let camera = request.camera.place(None, request.width, request.height);
+		let draws = plan(&scene, &camera, &request);
+		assert_eq!(draws.len(), client.len());
+		let (to_view, focal) = (camera.world.inverse(), 202.5 / (55.232_0f32.to_radians() * 0.5).tan());
+		for (draw, (_, corner)) in draws.iter().zip(client) {
+			let seen = to_view.transform_point3(draw.corners[0]);
+			let ours = [seen.x / -seen.z * focal, -seen.y / -seen.z * focal];
+			assert!(ours.iter().zip(corner).all(|(ours, client)| (ours - client).abs() < 0.01), "{ours:?}, a client's {corner:?}");
+		}
+	}
+
 	/// The scene board's billboards as a 0.751 client draws them, 404 pixels tall at GUI scale 1.5: the first and last column and
 	/// row of pixels each panel covers, with how many of the pixel's four samples (3 takes alike).
 	/// Source: studio-automation sim/refs-gui/sim-53d9d2c world-text/billboard-px-at-5, gui/billboard-frame, world-text/billboard-offset-world

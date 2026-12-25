@@ -1523,9 +1523,11 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					continue;
 				}
 				// centred on the projected anchor, SizeOffset moving it right and up by fractions of its
-				// size, the corner on a whole pixel (gui-billboard-basics: sizeoffset, studs-12)
-				let x = relative.dot(right) / depth * focal + grid_width * 0.5 + billboard.size_offset[0] * pixel_width;
-				let y = -relative.dot(up) / depth * focal + grid_height * 0.5 - billboard.size_offset[1] * pixel_height;
+				// size, the corner whole pixels from the view's middle (gui-billboard-basics: sizeoffset, studs-12), which
+				// in a view of an odd number of rows lies half way down one: there a billboard's top and bottom each cover
+				// half a pixel (a 405-row client, fleet-1224-worldtext/proof-1 bb-*-405)
+				let x = relative.dot(right) / depth * focal + billboard.size_offset[0] * pixel_width;
+				let y = -relative.dot(up) / depth * focal - billboard.size_offset[1] * pixel_height;
 				let (content_hash, local_snaps) = crate::scene::guis::stamp_gui_hash(gui.base_content_hash, &gui.local_files);
 				let key = if gui.scale_invariant {
 					// Pure scale-only clipping BillboardGui (no pixel offsets/text/borders): bucket
@@ -1546,8 +1548,8 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				let [margin_x, margin_y] = key.margin().map(|margin| margin as f32 * gui_scale / key.scale());
 				// a half pixel rounds right and up (gui-billboard-basics: 566.5 -> 567 across, 532.5 -> 532
 				// down the image, for stud, pixel and mixed sizes)
-				let left = (x - pixel_width * 0.5 + 0.5).floor() - margin_x;
-				let top = (y - pixel_height * 0.5 - 0.5).ceil() - margin_y;
+				let left = (x - pixel_width * 0.5 + 0.5).floor() + grid_width * 0.5 - margin_x;
+				let top = (y - pixel_height * 0.5 - 0.5).ceil() + grid_height * 0.5 - margin_y;
 				let (right_edge, bottom_edge) = (left + pixel_width + 2.0 * margin_x, top + pixel_height + 2.0 * margin_y);
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - grid_width * 0.5) * depth / focal) + up * ((grid_height * 0.5 - py) * depth / focal);
 				// a framed ViewportFrame's picture as tall as the frame is on the screen
