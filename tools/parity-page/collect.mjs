@@ -422,6 +422,15 @@ export function needsInstall(test, source) {
 	return installed;
 }
 
+// Whether a test only holds a known difference where it is (`shows_but_one`, render/recorded_scenes.rs: every point matches but one, which
+// may get no worse). It passes with that point off, so it is no case: the test ignored as known to differ is, and shows as open. Refused
+// where no such test of its file names it, as the point would then be off without the page saying so.
+export function holdsOpenPoint(test, tests) {
+	if (!/\.\s*shows_but_one\(/.test(test.body)) return false;
+	if (!tests.some((t) => /^known failing:/.test(t.ignore ?? '') && new RegExp(`\\b${test.fn}\\b`).test(t.ignore))) throw new Error(`collect: ${test.fn} holds a point that is known to differ, and no test ignored as "known failing: ..." names it`);
+	return true;
+}
+
 // The comparisons a run on a PC with an install made (--scored: the lines render/recorded_scenes.rs writes, `<file>\t<line>\t
 // pass|fail\t<largest difference>`), each where its test asked for it
 export function readScored(dir) {
@@ -563,7 +572,9 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 		const source = readFileSync(join(root, path), 'utf8');
 		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-		for (const t of sourceTests(source)) {
+		const found = sourceTests(source);
+		for (const t of found) {
+			if (holdsOpenPoint(t, found) && !installRun) continue;
 			const text = lowerWords(t.doc);
 			const settled = decides(t.doc, probes.probes);
 			if (settled) decided.add(settled);
@@ -667,8 +678,9 @@ export function measuredGroup(module, name, path, source, results) {
 	const parsed = sourceTests(source);
 	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));
 	const why = new Map(parsed.map((t) => [t.fn, unmeasured(t, path)]).filter(([, reason]) => reason));
+	const held = new Set(parsed.filter((t) => holdsOpenPoint(t, parsed)).map((t) => t.fn));
 	const fnOf = (test) => test.slice(prefix.length);
-	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && (result !== 'ignored' || ignored.has(fnOf(test))));
+	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && !held.has(fnOf(test)) && (result !== 'ignored' || ignored.has(fnOf(test))));
 	if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 	const named = ([test]) => {
 		const fn = fnOf(test);

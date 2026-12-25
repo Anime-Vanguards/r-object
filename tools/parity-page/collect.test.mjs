@@ -259,6 +259,39 @@ test('a test that is not measured still covers its documented case exactly once,
 	}
 });
 
+test('a scene with one point known to be off is one open case, and the test that holds the point there is none', () => {
+	const scene = (open) => [
+		'static CARPET: Shot = Shot::new("carpet");',
+		'/// Lamp.Range.',
+		'#[test]',
+		`#[ignore = "known failing: 1 of 6 points differ: 2.2 too much blue (${open} holds it there)"]`,
+		'fn carpet() { CARPET.shows(&[]); }',
+		'/// The scene above but for one point.',
+		'#[test]',
+		'fn carpet_but_one_point() { CARPET.shows_but_one(&[], OPEN, 2.3); }',
+	].join('\n');
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	try {
+		const path = join(root, 'crates/r-object/src/render/lamp_docs_tests.rs');
+		const source = readFileSync(path, 'utf8');
+		const lamps = () => collect(new Map([...lampLogs, ['render::lamp_docs_tests::carpet', 'ignored'], ['render::lamp_docs_tests::carpet_but_one_point', 'ok']]), { root, tests: [DOC_ROW], modules: [RULE_ROW] }).data.categories.find((c) => c.id === 'documented').groups[0];
+		writeFileSync(path, source + scene('carpet_but_one_point'));
+		const lights = lamps();
+		assert.deepEqual([lights.match, lights.total], [1, 2]);
+		assert.deepEqual(lights.passing.map((c) => c.name), ['lamp face side']);
+		assert.deepEqual(lights.failing.map((c) => [c.name, c.match, c.total]), [['carpet', 5, 6]]);
+		writeFileSync(path, source + scene('nothing'));
+		assert.throws(lamps, /carpet_but_one_point holds a point that is known to differ, and no test/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+	const rule = (open) => `//! Rules against our own automation tool's recordings (studio-automation).\n${scene(open)}`;
+	const results = new Map([['render::m_tests::carpet', 'ignored'], ['render::m_tests::carpet_but_one_point', 'ok']]);
+	const { group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('carpet_but_one_point'), results);
+	assert.deepEqual([group.match, group.total, group.failing.map((t) => t.name)], [0, 1, ['carpet']]);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('nothing'), results), /no test ignored as/);
+});
+
 test('every test module of this checkout is one the page can count', () => {
 	const read = (file) => readFileSync(new URL(`../../crates/r-object/src/${file}`, import.meta.url), 'utf8');
 	for (const [, file] of docTests()) for (const t of sourceTests(read(file))) needsInstall(t, read(file));

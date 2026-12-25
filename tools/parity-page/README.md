@@ -55,6 +55,9 @@ for the tests. When the published data has another format than the code reads, i
 - A test known to differ is `#[ignore = "known failing: <what differs>"]`: the suite stays green and the page lists the case under
   Differs. "known failing: 3 of its 6 points differ: ..." shows as the share of points that match. The rest of the text is for whoever
   fixes it and stays in the source.
+- Where one point of a scene is known to differ, a second test may hold it there with `shows_but_one`: it passes while every other point
+  matches and that one gets no worse. It is a guard and no case. The case is the ignored test, whose text names the guard, and the page
+  shows it as open.
 - A test whose case isn't measured says so in its comment, `Not measured (<reason>).`, or as `#[ignore = "not measured (<reason>)"]`. The
   reason is a key of `NOT_MEASURED` in `states.mjs`, such as `no-recording` or `recordings-disagree`. A sentence that explains it to a
   reader of the page may follow: `Not measured (recording-incomplete): It doesn't say how long each frame took.` Any other text stops
