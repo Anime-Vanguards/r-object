@@ -1152,6 +1152,7 @@ mod tests {
 	/// The share of the tint from below by the height on the sky's cube, as recorded ([`tint_at`]; ro-sky-1224/takeA, the median of
 	/// eight hours in strips 0.02 high).
 	#[test]
+	#[allow(clippy::approx_constant)] // (0.318 is a recorded level, not 1/π)
 	fn the_skys_tint_blends_between_the_cubes_thirds() {
 		let share = |height: f32| tint_at((Vec3::ZERO, Vec3::ONE), Vec3::new(1.0, height, 0.4)).x.sqrt();
 		for (height, recorded) in [(-0.25f32, 0.933f32), (-0.15, 0.854), (-0.05, 0.774), (0.05, 0.695), (0.15, 0.616), (0.25, 0.537), (0.35, 0.459), (0.45, 0.388), (0.55, 0.318), (0.65, 0.247), (0.75, 0.176), (0.85, 0.106), (0.95, 0.040)] {
