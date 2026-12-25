@@ -226,11 +226,7 @@ pub fn params(material: u32) -> MaterialParams {
 		1040 => standard(0.7, 0.8),
 		// DiamondPlate
 		1056 => standard(0.4, 1.0),
-		// Foil (its pack has no roughness map): 0.45 catches the low sun's glints off its crumples
-		// (metal-diffuse, the slab at EnvironmentSpecularScale 1: Studio 0.750, r-object 0.567 at 0.3,
-		// 0.767 at 0.45, 0.993 at 0.6; at 0.5: 0.672 / 0.550 / 0.645); pre-2022 Foil in the client
-		// alike (fixtures/sky-specular.luau: within 0.96-1.04 at 12, 48 and 200 studs). The 2022 pack's
-		// lobe widens with the view depth instead (FOIL_LOBE)
+		// Foil, where its maps aren't at hand
 		1072 => standard(0.45, 1.0),
 		// Metal
 		1088 => standard(0.35, 1.0),
@@ -293,6 +289,9 @@ pub type Maps = [Option<&'static str>; 4];
 /// A built-in material's textures: its maps and how they tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuiltInTextures {
+	/// The roughness map is read as it is. Pulling it 0.3 toward the material's own roughness made sunlit tops nearer Studio's and floors
+	/// seen low, which reflect the sky, further off; for the sun's and lamps' highlights alone it was worse still: the scene board's
+	/// materials scenes, pixels past the limit summed, 1,542 as it is, 1,577 and 1,586.
 	pub maps: Maps,
 	/// The colour map's alpha masks where the part colour tints it, in both generations, Glass aside. Pre-2022 Brick, Cobblestone,
 	/// CorrodedMetal, Fabric and WoodPlanks have such maps: in a Studio recording through the public API (0.751.630,
@@ -307,7 +306,8 @@ pub struct BuiltInTextures {
 	pub wang: bool,
 	pub far: Option<FarTiling>,
 	/// The normal map's far tiling: Foil's crumples, in both generations, blend into 4 x larger tiles with view depth
-	/// ([`FOIL_FAR`], [`FOIL_PRE2022_FAR`]); no other pack's relief does.
+	/// ([`FOIL_FAR`], [`FOIL_PRE2022_FAR`]), and the roughness, which holds the relief its levels have lost, with them; no other pack's
+	/// relief does.
 	pub normal_far: Option<FarTiling>,
 	/// The texture starts at a place of its own on every part ([`texture_start`]), a new one each time Studio makes the part
 	/// (material-offsets); r-object draws it from the part's seed. The Organic materials too (organic-anchor, organic-reset), and every
@@ -329,13 +329,6 @@ pub struct BuiltInTextures {
 	/// (view depth in studs, power): nearer than that depth the strength grows as (depth / it) to the power (a
 	/// negative one; 0: the same strength at every depth).
 	pub normal_falloff: (f32, f32),
-	/// A lobe widening with the view depth where the pack has no roughness map: (roughness at depth 0, the GGX
-	/// width α = roughness²'s growth per stud of depth); growth 0: the material's roughness at every depth (2022
-	/// Foil: FOIL_LOBE).
-	/// (A pack's roughness map is read as it is. Pulling it 0.3 toward the material's own roughness made sunlit tops nearer Studio's
-	/// and floors seen low, which reflect the sky, further off; for the sun's and lamps' highlights alone it was worse still:
-	/// the scene board's materials scenes, pixels past the limit summed, 1,542 as it is, 1,577 and 1,586.)
-	pub lobe: (f32, f32),
 }
 
 /// Where a texture that starts at a place of its own on every part starts, for a part whose sides are 1 stud long on average ([`texture_start`]):
@@ -586,13 +579,12 @@ fn current(material: u32) -> BuiltInTextures {
 		skip_color: material == 1056,
 		normal_strength: 1.0,
 		normal_falloff: (1.0, 0.0),
-		lobe: (0.0, 0.0),
 	}
 }
 
 /// A pre-2022 material, tiling regularly from a start of its own on every part.
 const fn pre(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, whole_starts: false, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
+	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, whole_starts: false, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0) }
 }
 
 /// A pre-2022 material tiled in Wang cells.
@@ -711,8 +703,8 @@ pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTexture
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
 			let textures = current(material);
 			BuiltInTextures {
-				// 2022 Foil shows its relief alone (its flat-lit swatch is uniform), glass none of its colour map's mask
-				maps: if material == 1072 { [None, textures.maps[1], None, None] } else { textures.maps },
+				// 2022 Foil shows no colour map (its flat-lit swatch is uniform), glass none of its colour map's mask
+				maps: if material == 1072 { [None, textures.maps[1], textures.maps[2], textures.maps[3]] } else { textures.maps },
 				tint_mask: material != 1568,
 				normal_strength: match material {
 					1072 => tune_foil_normal().map_or(1.0, |(strength, _)| strength),
@@ -720,7 +712,6 @@ pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTexture
 					_ => 1.0,
 				},
 				normal_falloff: if material == 1072 { tune_foil_normal().map_or((1.0, 0.0), |(_, falloff)| falloff) } else { (1.0, 0.0) },
-				lobe: if material == 1072 { foil_lobe() } else { (0.0, 0.0) },
 				normal_far: (material == 1072).then_some(FOIL_FAR),
 				far: FAR_2022.iter().find(|(value, _)| *value == material).map(|&(_, far)| far),
 				..textures
@@ -747,32 +738,6 @@ fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
 	})
 }
 
-/// 2022 Foil's lobe, (roughness at view depth 0, the GGX width's growth per stud of view depth): α = roughness²
-/// grows linearly with the depth, sharp glints off its crumples up close and a wide sheen far away. The client
-/// (fixtures/sky-specular.luau, 2022 Foil at EnvironmentSpecularScale 1 under a low sun and the sky) wants
-/// roughness 0.20-0.21 at 12 studs in every view (straight down, and 40 and 70 degrees up from four sides: at 0.2
-/// client / r-object 0.97-1.02 in green radiance, at 0.45 0.63-0.97), 0.25-0.27 at 48 and 0.44 at 200 (straight down;
-/// metal-diffuse's 200-stud slab in Studio was fitted at 0.45). Straight down at 12 / 24 / 48 / 200 studs r-object
-/// at the fixed 0.45 read 1.38 / 1.34 / 1.32 / 1.03 x the client's sun and sky together, the sky alone 1.11 /
-/// 1.10 / 1.12 / 1.03 x. Pre-2022 Foil keeps 0.45 at every depth (the client within 0.96-1.04 of it at 12, 48 and
-/// 200 studs; this lobe would read 0.68 at 200).
-const FOIL_LOBE: (f32, f32) = (0.1817, 0.00078);
-
-/// [`FOIL_LOBE`], or `R_OBJECT_TUNE_FOIL_ROUGHNESS=<roughness at depth 0>,<growth of α per stud>` (2022 Foil) for fits.
-fn foil_lobe() -> (f32, f32) {
-	static TUNE: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
-	*TUNE.get_or_init(|| {
-		let tuned = std::env::var("R_OBJECT_TUNE_FOIL_ROUGHNESS").ok().and_then(|text| {
-			let numbers: Vec<f32> = text.split(',').map(|number| number.trim().parse().ok()).collect::<Option<_>>()?;
-			match numbers[..] {
-				[roughness, growth] => Some((roughness, growth)),
-				_ => None,
-			}
-		});
-		tuned.unwrap_or(FOIL_LOBE)
-	})
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -795,9 +760,8 @@ mod tests {
 		// 2022 Metal's metalness map is white: what its decal reflected head-on 250 studs away, a dielectric's share, less by the distance
 		let (_, metalness) = decal_shine(1088, true, |id| (id == map(1088, true, 2)).then_some(1.0));
 		assert!((F0 * (1.0 - metalness * (1.0 - 250.0 / SPECULAR_FADE[1])) - 0.0082).abs() < 0.0002);
-		// a material without a map of its own in the older set shows the 2022 one's, and 2022 Foil, whose pack has none, shines as the part
+		// a material without a map of its own in the older set shows the 2022 one's
 		assert_eq!(decal_shine(2305, false, |id| (id == map(2305, true, 3)).then_some(0.3)).0, 0.3);
-		assert_eq!(decal_shine(1072, true, |_| Some(0.3)), (params(1072).roughness, params(1072).metalness));
 	}
 
 	/// A mesh's own texture shines over SmoothPlastic as a Decal's image does, and over any other material as the material
@@ -827,8 +791,8 @@ mod tests {
 			assert!(built_in_textures(untextured, true).is_none() && built_in_textures(untextured, false).is_none());
 		}
 		assert_eq!(built_in_textures(848, true).map(|brick| brick.maps), Some([Some("9920482813"), Some("9438453152"), None, Some("9438453413")]));
-		// 2022 Foil shows its normal map alone
-		assert_eq!(built_in_textures(1072, true).map(|foil| foil.maps), Some([None, Some("9424786192"), None, None]));
+		// 2022 Foil shows every map but its colour map
+		assert_eq!(built_in_textures(1072, true).map(|foil| foil.maps), Some([None, Some("9424786192"), Some("9424786272"), Some("9424786620")]));
 	}
 
 	#[test]
@@ -955,22 +919,6 @@ mod tests {
 			assert_eq!(normal_far(*material, false), None, "{material}");
 		}
 		assert_eq!((built_in_textures(1072, true).unwrap().far, built_in_textures(1072, false).unwrap().far), (None, None));
-	}
-
-	/// 2022 Foil's lobe widens with the view depth as the client's does (sharp glints at 12 studs, roughness ~0.21;
-	/// ~0.26 at 48; a sheen at 200, ~0.44); pre-2022 Foil and the other packs keep their roughness at every depth.
-	#[test]
-	fn foil_lobe_widens_with_depth() {
-		let lobe = |material, generation| built_in_textures(material, generation).unwrap().lobe;
-		let (roughness, growth) = lobe(1072, true);
-		let at = |depth: f32| (roughness * roughness + growth * depth).sqrt();
-		for (depth, client) in [(12.0, 0.205), (48.0, 0.26), (200.0, 0.44)] {
-			assert!((at(depth) - client).abs() < 0.01, "{depth} studs: {} against the client's {client}", at(depth));
-		}
-		assert_eq!(lobe(1072, false).1, 0.0);
-		for material in [1056, 1088, 800] {
-			assert_eq!(lobe(material, true).1, 0.0);
-		}
 	}
 
 	/// 2022 Fabric, Salt and Cobblestone blend into 0.6 x tiles over Granite's depth, pre-2022 Salt as 2022 Salt, pre-2022

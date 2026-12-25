@@ -33,7 +33,6 @@ fn the_lean_shader_takes_only_what_it_draws() {
 	assert!(!is_simple_opaque(&InstanceData { flags: [materials::SHADING_STANDARD, 0, 1, 0], ..plain() }), "a surface type on a face (studs)");
 	assert!(!is_simple_opaque(&InstanceData { params: [0.0, 0.0, 0.5, 0.0], ..plain() }), "Reflectance");
 	assert!(!is_simple_opaque(&InstanceData { texture: [1.0, 0.0, 0.0, 0.0], ..plain() }), "far tiling");
-	assert!(!is_simple_opaque(&InstanceData { lobe: [1.0, 0.0, 0.0, 0.0], ..plain() }), "Foil's lobe");
 	assert!(!is_simple_opaque(&InstanceData { lobe: [0.0, 0.0, 4.0, 0.5], ..plain() }), "detail normals");
 }
 

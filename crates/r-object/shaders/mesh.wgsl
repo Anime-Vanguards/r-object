@@ -1141,6 +1141,11 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	var roughness_sample = vec4<f32>(1.0);
 	if ((flags & TEX_ROUGHNESS) != 0u) {
 		roughness_sample = material_texel(input.instance, MAT_ROUGHNESS, uv, organic, wang);
+		// each of its levels holds the relief the normal map's own level has lost (render::texels `rough_levels`), so it takes the far
+		// tiling with it
+		if (far < 0.0) {
+			roughness_sample = mix(roughness_sample, smooth_mips(input.instance, MAT_ROUGHNESS, uv * -far), saturate(view_depth * instance.texture.y));
+		}
 	}
 	let roughness_texel = roughness_sample.r;
 	var emissive_sample = vec4<f32>(0.0);
@@ -1223,11 +1228,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	}
 	if ((flags & TEX_METALNESS) != 0u) {
 		surface.metalness = metalness_texel;
-	}
-	// 2022 Foil's lobe widens with the view depth: α = roughness² grows from instance.lobe.y² by instance.lobe.x a
-	// stud (render::materials FOIL_LOBE: sharp glints off its crumples up close, a wide sheen far away)
-	if (instance.lobe.x > 0.0 && (flags & TEX_ROUGHNESS) == 0u) {
-		surface.roughness = sqrt(instance.lobe.y * instance.lobe.y + instance.lobe.x * view_depth);
 	}
 	surface.roughness = clamp(surface.roughness, 0.0, 1.0);
 	surface.f0 = instance.specular.x;
@@ -2309,8 +2309,8 @@ fn record_level(slot: u32, size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, isotro
 }
 
 // What shade_surface reads of each map, under the same flags: the five maps through material_texel
-// with the unshifted coordinate's derivatives, the colour map (or Foil's normal map) also at its far tiling; none where a
-// decal leaves its part's surface out (what it reads there is discarded)
+// with the unshifted coordinate's derivatives, the colour map (or Foil's normal and roughness maps) also at its far
+// tiling; none where a decal leaves its part's surface out (what it reads there is discarded)
 fn record_surface(input: VertexOutput, is_decal: bool) {
 	let instance = instances[input.instance];
 	let flags = instance.flags.y;
@@ -2345,6 +2345,10 @@ fn record_surface(input: VertexOutput, is_decal: bool) {
 	}
 	if ((flags & TEX_ROUGHNESS) != 0u) {
 		record_level(mat_id(input.instance, MAT_ROUGHNESS), mat_size(input.instance, MAT_ROUGHNESS), dx, dy, isotropic);
+		let far = select(0.0, instance.texture.x, (flags & TEX_MATERIAL) != 0u);
+		if (far < 0.0) {
+			record_level(mat_id(input.instance, MAT_ROUGHNESS), mat_size(input.instance, MAT_ROUGHNESS), dx * -far, dy * -far, isotropic);
+		}
 	}
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		record_level(mat_id(input.instance, MAT_EMISSIVE), mat_size(input.instance, MAT_EMISSIVE), dx, dy, isotropic);

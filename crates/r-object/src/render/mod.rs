@@ -667,7 +667,7 @@ pub const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TE
 /// Whether `fs_opaque_simple` draws an opaque instance as `fs_opaque` would (within the render test's bounds,
 /// `mobile_tests`): standard shading, or Neon without maps (its full branch applies them first); only
 /// [`SIMPLE_OPAQUE_FLAGS`]; no surface types (studs and the rest, a SpecialMesh's too: the lean shader reads no
-/// surface atlas); no Reflectance, far tiling, Foil lobe or detail normals.
+/// surface atlas); no Reflectance, far tiling or detail normals.
 #[doc(hidden)]
 pub fn is_simple_opaque(instance: &InstanceData) -> bool {
 	let [shading, textures, surfaces, _] = instance.flags;
@@ -677,7 +677,7 @@ pub fn is_simple_opaque(instance: &InstanceData) -> bool {
 		materials::SHADING_NEON => !maps,
 		_ => false,
 	};
-	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && surfaces == 0 && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[0] == 0.0 && instance.lobe[2] == 0.0
+	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && surfaces == 0 && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[2] == 0.0
 }
 
 /// Whether a view's opaque parts can draw with `fs_opaque_simple` (those [`is_simple_opaque`], their bounding spheres
@@ -6029,7 +6029,7 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, varied, .. } = material;
+			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, albedo, far, detail, pack_proofs, varied, .. } = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -6579,7 +6579,7 @@ impl Renderer {
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
 				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline.unwrap_or(0.0) } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
 				tint: [tint.x, tint.y, tint.z, tint_w],
-				lobe: [lobe.1, lobe.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
+				lobe: [0.0, 0.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
 				cluster_high: [0.0; 4],
 			});
@@ -10277,7 +10277,6 @@ impl Renderer {
 			noise_frequency: materials::VARIANT_ORGANIC_NOISE,
 			normal_strength: 1.0,
 			normal_falloff: (1.0, 0.0),
-			lobe: (0.0, 0.0),
 			albedo: 1.0,
 			far: [0.0; 2],
 			detail: None,
@@ -10506,7 +10505,6 @@ impl Renderer {
 				}
 				material.normal_strength = textures.normal_strength;
 				material.normal_falloff = textures.normal_falloff;
-				material.lobe = textures.lobe;
 				material.detail = materials::detail_normal(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				maps
 			} else {

@@ -563,9 +563,6 @@ pub struct PartMaterial {
 	pub normal_strength: f32,
 	#[doc(hidden)]
 	pub normal_falloff: (f32, f32),
-	/// A lobe widening with the view depth (built-in packs: render::materials::BuiltInTextures::lobe)
-	#[doc(hidden)]
-	pub lobe: (f32, f32),
 	/// The part colour's level (render::materials::color_level: 2022 DiamondPlate's, drawn without its colour map, and 2022
 	/// Metal's); 1 elsewhere.
 	#[doc(hidden)]

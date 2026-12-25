@@ -1989,7 +1989,7 @@ fn a_2022_fabric_part_shows_its_documented_maps() {
 
 /// Material.Foil (2022 materials), G:parts/materials "Current Base".
 #[test]
-#[ignore = "known failing: docs vs older measurement (the Normal map alone, not the ColorMap, Metalness and Roughness the guide lists), waiting for PARITY-100 OBJ-MATERIALS 1"]
+#[ignore = "known failing: docs vs older measurement (no ColorMap, which the guide lists), waiting for PARITY-100 OBJ-MATERIALS 1"]
 fn a_2022_foil_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Foil", true);
 }
