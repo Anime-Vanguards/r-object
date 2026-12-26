@@ -6078,7 +6078,7 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, albedo, far, detail, pack_proofs, varied, .. } = material;
+			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, albedo, own_color, far, detail, pack_proofs, varied, .. } = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -6575,7 +6575,7 @@ impl Renderer {
 				// "materials-1" and "types2": SmoothPlastic, Metal and Wood as Plastic on a FileMesh, and SmoothPlastic on a
 				// MeshType Head, 199 / 157.9 / 97 beside a part alone's 200 / 159.5 / 99)
 				_ if drawn_composited(part) && (texture_material == materials::PLASTIC || head_material.is_some() && !forcefield && part.transparency <= 0.0) => linear(part.color) * COMPOSITED_ALBEDO,
-				_ => linear(part.color) * albedo,
+				_ => linear(Vec3::splat(own_color[0]) + part.color * own_color[1]) * albedo,
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:
 			// mesh.wgsl)
@@ -10403,6 +10403,7 @@ impl Renderer {
 			normal_strength: 1.0,
 			normal_falloff: (1.0, 0.0),
 			albedo: 1.0,
+			own_color: [0.0, 1.0],
 			far: [0.0; 2],
 			detail: None,
 			pack_proofs: Vec::new(),
@@ -10625,6 +10626,7 @@ impl Renderer {
 					maps[0] = None;
 				}
 				material.albedo = materials::color_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
+				material.own_color = materials::own_color(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
 				// tinted all over, and so is a terrain without the 2022 materials, whose tint gives the whole map its colour

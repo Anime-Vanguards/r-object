@@ -2260,10 +2260,26 @@ fn a_pre_2022_asphalt_part_shows_its_2022_maps() {
 	shows_its_only_maps("Asphalt");
 }
 
-/// Material.Basalt (pre-2022 materials).
+/// Material.Basalt (pre-2022 materials): the guide lists no maps of its own for it, and Roblox staff wrote that the formerly terrain-only
+/// materials have "only 2022 versions" (https://devforum.roblox.com/t/1786221), but Studio 0.751 draws it in a colour of its own, at the
+/// 2022 relief: blocks under ambient light alone, in seven values of the part's colour, each as light as SmoothPlastic of the value
+/// beside it (studio-automation oldset, 2026-12-25; two takes in mirrored order, within 1 of each other but for the darkest). CrackedLava
+/// and Glacier beside them showed their 2022 maps.
 #[test]
-fn a_pre_2022_basalt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Basalt");
+fn a_pre_2022_basalt_part_shows_its_2022_relief_in_the_colour_recorded() {
+	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in("Basalt", false, light), 0.0).middle();
+	assert_eq!(middle(Varied::Color, flat_light), middle(Varied::Nothing, flat_light), "the 2022 colour map shows");
+	assert!(middle(Varied::Normal, high_sun)[1] > middle(Varied::Nothing, high_sun)[1] + 5, "the 2022 relief");
+	assert!(middle(Varied::Roughness, facing_sun)[1] > middle(Varied::Nothing, facing_sun)[1] + 5, "the 2022 roughness");
+	let shown = |name: &str, value: f32| {
+		let mut place = Place::new().serving("Use2022MaterialsXml", false);
+		place.block(name, "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [value.round() as u8; 3], 0.0);
+		listed(Varied::Nothing).picture(&place.scene(flat_light), 0.0).middle()[1]
+	};
+	for (value, recorded) in [(255.0, 142.8), (200.0, 116.6), (163.0, 98.4), (120.0, 77.9), (90.0, 63.7), (60.0, 48.6), (40.0, 37.1)] {
+		let (basalt, plastic) = (shown("Basalt", value), shown("SmoothPlastic", recorded));
+		assert!((basalt - plastic).abs() <= 1, "Basalt of {value} shows {basalt}, SmoothPlastic of {recorded} {plastic}");
+	}
 }
 
 /// Material.CrackedLava (pre-2022 materials).

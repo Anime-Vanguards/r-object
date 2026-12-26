@@ -617,6 +617,9 @@ pub struct PartMaterial {
 	/// Metal's); 1 elsewhere.
 	#[doc(hidden)]
 	pub albedo: f32,
+	/// What the material makes of the part's colour as stored, c: the first + the second c (render::materials::own_color)
+	#[doc(hidden)]
+	pub own_color: [f32; 2],
 	/// Material textures: the colour map's far tiling (far tiles per tile, 0: none; negative: the normal map's) and 1 / the
 	/// view depth where it has taken over (render::materials::FarTiling).
 	#[doc(hidden)]

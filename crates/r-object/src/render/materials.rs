@@ -323,7 +323,7 @@ pub struct BuiltInTextures {
 	pub start_tiles: f32,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
-	/// part colour at [`color_level`].
+	/// part colour at [`color_level`]; and r-object Basalt's without the 2022 materials ([`own_color`]).
 	pub skip_color: bool,
 	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on. Foil's is as stored in
 	/// both generations: on 40 scenes of the scene board with 2022 Foil, from 5 to 600 studs away (studio-automation sim-53d9d2c, Roblox
@@ -682,6 +682,21 @@ fn tune_detail_normal() -> Option<[f32; 1]> {
 /// at 1.015 the 13 come to 0.994 to 1.002. The other 2022 colour maps scatter from 0.98 to 1.04 with no level in common.
 pub const METAL_COLOR_LEVEL: f32 = 1.015;
 
+/// Basalt without the 2022 materials: the 2022 pack's relief under a colour map of its own, which no published asset id names, so its mean
+/// stands for it. A part's colour as stored, c, shows as this + this c (a part of the map keeps its own colour, as the alpha of a 2022
+/// colour map has it). Read from blocks of five colours beside SmoothPlastic ones under ambient light alone, both takes alike
+/// (studio-automation oldset, 2026-12-25): within 0.4 of 255 for each of the seven values. Two scenes of the scene board from 4 studs away
+/// (44 pictures) agree: a plain map of 163.0 to 164.4 tinted by their 163 grey, where this is one of 163.5. The map itself spreads by 0.006 (part colour
+/// 163) to 0.014 (white) about it, the 2022 map by 0.020 to 0.028 about a mean a tenth lighter. CrackedLava and Glacier show their 2022
+/// maps there.
+const BASALT_PRE2022_COLOR: [f32; 2] = [0.0762, 0.4849];
+
+/// What a built-in material drawn without its colour map makes of the part's colour c, as stored: the first + the second c
+/// ([`BASALT_PRE2022_COLOR`]). [0, 1], the colour as it is, on every other.
+pub fn own_color(material: u32, use_2022: bool) -> [f32; 2] {
+	if material == 788 && !use_2022 { BASALT_PRE2022_COLOR } else { [0.0, 1.0] }
+}
+
 /// The part colour's level: [`SKIPPED_COLOR_LEVEL`] where a material is drawn without its colour map
 /// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), [`METAL_COLOR_LEVEL`] on 2022 Metal, else 1.
 pub fn color_level(material: u32, use_2022: bool) -> f32 {
@@ -701,12 +716,13 @@ pub fn shows_2022(class: &str, use_2022: bool) -> bool {
 }
 
 /// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
-/// them shows the same in both ([`MAPS_PRE2022`]).
+/// them shows the same in both ([`MAPS_PRE2022`]), but for Basalt's colour ([`own_color`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
 	if use_2022 || !MAPS_PRE2022.iter().any(|(value, _)| *value == material) {
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
 			let textures = current(material);
 			BuiltInTextures {
+				skip_color: textures.skip_color || own_color(material, use_2022) != [0.0, 1.0],
 				// 2022 Foil shows no colour map (its flat-lit swatch is uniform), glass none of its colour map's mask
 				maps: if material == 1072 { [None, textures.maps[1], textures.maps[2], textures.maps[3]] } else { textures.maps },
 				tint_mask: material != 1568,
@@ -868,10 +884,13 @@ mod tests {
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
 		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
-		// the newer materials look the same in both generations, and the ones that were terrain's alone
-		for material in [2306, 788, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
+		// the newer materials look the same in both generations, and the ones that were terrain's alone; Basalt but for its colour
+		for material in [2306, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
+			assert_eq!(own_color(material, false), [0.0, 1.0], "{material}");
 		}
+		assert_eq!(built_in_textures(788, false), built_in_textures(788, true).map(|basalt| BuiltInTextures { skip_color: true, ..basalt }));
+		assert_eq!(own_color(788, true), [0.0, 1.0]);
 		assert_eq!(built_in_textures(800, false).and_then(|slate| slate.far).map(|far| far.scale), Some(0.25));
 		// the part's colour leaves Brick's mortar and CorrodedMetal's rust as their maps have them, and tints Glass all over
 		assert!([848, 1040].iter().all(|&material| built_in_textures(material, false).is_some_and(|textures| textures.tint_mask)));
