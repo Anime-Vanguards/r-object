@@ -277,28 +277,40 @@ fn r15_group(limb: &str) -> Option<&'static [&'static str]> {
 #[derive(Default)]
 pub struct Characters {
 	models: HashMap<Ref, Option<Arc<Character>>>,
-	/// Whether an instance is or is in a Humanoid's model ([`Characters::holds`]), by instance.
-	holders: HashMap<Ref, bool>,
+	/// The Humanoid model each instance is or is in ([`Characters::model_of`]).
+	holders: HashMap<Ref, Option<Ref>>,
 }
 
 impl Characters {
-	/// Whether a part belongs to a Humanoid's model: an ancestor Model holds a Humanoid, at any depth (the cost
-	/// model's FastCluster rule, `cost::character_of`).
+	/// Whether a part belongs to a Humanoid's model ([`Characters::model_of`]).
 	pub fn holds(&mut self, document: &Document, instance: &Instance) -> bool {
-		self.within(document, instance.parent())
+		self.nearest(document, instance.parent()).is_some()
 	}
 
-	fn within(&mut self, document: &Document, referent: Ref) -> bool {
-		if let Some(&known) = self.holders.get(&referent) {
-			return known;
+	/// The Humanoid model a part belongs to: the nearest ancestor Model holding a Humanoid, at any depth (the cost model's FastCluster
+	/// rule).
+	pub fn model_of(&mut self, document: &Document, part: Ref) -> Option<Ref> {
+		self.nearest(document, document.dom.get_by_ref(part)?.parent())
+	}
+
+	/// The nearest Model at or above an instance that holds a Humanoid. Each instance's children are looked through once, however many
+	/// parts are under it: a map can keep 170,000 parts in one Model, and the Workspace is a Model too.
+	fn nearest(&mut self, document: &Document, mut current: Ref) -> Option<Ref> {
+		let (mut passed, mut model) = (Vec::new(), None);
+		while let Some(instance) = document.dom.get_by_ref(current) {
+			if let Some(&known) = self.holders.get(&current) {
+				model = known;
+				break;
+			}
+			passed.push(current);
+			if props::is_a(instance, "Model") && instance.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")) {
+				model = Some(current);
+				break;
+			}
+			current = instance.parent();
 		}
-		let Some(instance) = document.dom.get_by_ref(referent) else {
-			return false;
-		};
-		let holds = props::is_a(instance, "Model") && instance.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid"));
-		let known = holds || self.within(document, instance.parent());
-		self.holders.insert(referent, known);
-		known
+		self.holders.extend(passed.into_iter().map(|referent| (referent, model)));
+		model
 	}
 
 	/// The character a part is a body part of (a limb of its Humanoid's rig type, a child of the
@@ -316,5 +328,42 @@ impl Characters {
 			.clone()?;
 		let limbs: &[&str] = if character.rig_type == 1 { &R15_BODY_PARTS } else { &R6_BODY_PARTS };
 		limbs.contains(&instance.name.as_str()).then_some(character)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::build::{ModelBuilder, PartSpec};
+	use super::*;
+	use rbx_dom_weak::InstanceBuilder;
+
+	/// Whose character a part is, with each instance above the parts looked through once: a world of 1,000 parts has as many
+	/// to look at as one of ten.
+	#[test]
+	fn a_models_humanoid_is_looked_for_once_however_many_parts_it_holds() {
+		let mut model = ModelBuilder::new("World");
+		let loose: Vec<Ref> = (0..1000).map(|_| model.part(&PartSpec::default())).collect();
+		let npc = model.child(model.model, InstanceBuilder::new("Model").with_name("Npc"));
+		model.child(npc, InstanceBuilder::new("Humanoid"));
+		let tool = model.child(npc, InstanceBuilder::new("Model").with_name("Tool"));
+		// (one that holds a Humanoid of its own, inside the other)
+		let rider = model.child(tool, InstanceBuilder::new("Model").with_name("Rider"));
+		model.child(rider, InstanceBuilder::new("Humanoid"));
+		let mut under = |holder: Ref| {
+			let part = model.part(&PartSpec::default());
+			model.dom.transfer_within(part, holder);
+			part
+		};
+		let held = [(under(npc), Some(npc)), (under(tool), Some(npc)), (under(rider), Some(rider)), (under(npc), Some(npc))];
+		let on_part = (under(held[1].0), Some(npc));
+		let world = model.model;
+		let document = model.into_document();
+		let mut characters = Characters::default();
+		for (part, expected) in loose.into_iter().map(|part| (part, None)).chain(held).chain([on_part]) {
+			assert_eq!(characters.model_of(&document, part), expected);
+			assert_eq!(characters.holds(&document, document.dom.get_by_ref(part).unwrap()), expected.is_some());
+		}
+		let above_world = std::iter::successors(document.dom.get_by_ref(world), |instance| document.dom.get_by_ref(instance.parent())).count();
+		assert_eq!(characters.holders.len(), above_world + 4, "the world and what is above it, the three models and the part that holds one");
 	}
 }
