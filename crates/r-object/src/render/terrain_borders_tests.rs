@@ -54,7 +54,7 @@ fn beside(studio: &Studio, scene: &Scene, camera: CameraSpec, points: &[[i32; 5]
 #[test]
 fn two_flat_materials_mix_along_a_ramp_as_recorded() {
 	let studio = Studio::without_an_install("terrain-flat-border");
-	let materials = [("Sandstone", 1312, [40, 40, 230]), ("Mud", 1344, [230, 40, 40])];
+	let materials = [("Sandstone", 912, [40, 40, 230]), ("Mud", 1344, [230, 40, 40])];
 	let mut voxels = Voxels::default();
 	voxels.slots.extend(materials.iter().zip(SLOT..).map(|(&(_, base, color), slot)| SlotEntry { slot, base, color, cleared: false, variant: "Plain".into() }));
 	for x in 1..=40 {
