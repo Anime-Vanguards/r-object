@@ -1461,7 +1461,10 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 				continue;
 			};
 			if item.class == "Folder" {
-				stack.push((child, placement.clone(), clips.clone()));
+				// (what a Folder in a ViewportFrame holds isn't drawn; the GUI's own image leaves it out too)
+				if class(&referent) != "ViewportFrame" {
+					stack.push((child, placement.clone(), clips.clone()));
+				}
 				continue;
 			}
 			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) {
@@ -2858,6 +2861,25 @@ mod tests {
 				document.play = play;
 				assert_eq!(super::leaves_viewports_empty(&document, gui), empty, "a {class} in {service}, playing: {play}");
 			}
+		}
+	}
+
+	/// A rounded Frame that lies in a ViewportFrame left empty is drawn, and one in a Folder in that frame isn't.
+	#[test]
+	fn a_folder_in_a_viewport_frame_left_empty_draws_nothing() {
+		for (in_folder, drawn) in [(false, 1), (true, 0)] {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let world = dom.insert(root, InstanceBuilder::new("Workspace"));
+			let size = UDim2::new(UDim::new(0.5, 0), UDim::new(0.5, 0));
+			let rounded = InstanceBuilder::new("Frame").with_property("Size", size).with_property("BorderSizePixel", 0i32).with_child(InstanceBuilder::new("UICorner"));
+			let held = if in_folder { InstanceBuilder::new("Folder").with_child(rounded) } else { rounded };
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("Size", size).with_child(held);
+			let gui = dom.insert(world, InstanceBuilder::new("SurfaceGui").with_child(frame));
+			let document = crate::scene::load::Document::new(dom);
+			assert!(super::leaves_viewports_empty(&document, gui));
+			let (shapes, _) = super::pictures(&document, gui, false, false, &mut Vec::new());
+			assert_eq!(shapes.iter().filter(|shape| document.dom.get_by_ref(shape.frame).is_some_and(|shape| shape.class == "Frame")).count(), drawn, "in a Folder: {in_folder}");
 		}
 	}
 

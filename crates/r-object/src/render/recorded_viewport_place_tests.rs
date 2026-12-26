@@ -1,7 +1,7 @@
 // parity-page: measured-rules group="Where a ViewportFrame draws"
 //! Which SurfaceGuis draw their ViewportFrames, against an unmodified Studio, recorded through its documented scripting API and screen
 //! captures (studio-public-api viewport-place: kids.luau, two takes in Edit mode from separate sessions and one on a play test's client,
-//! equal at every point used here; Studio 0.751.0.7511605). Each number is a point of the first take, of 255. The points are places on a
+//! equal at every point used here; Studio 0.751.0.7511605, graphics quality level 21). Each number is a point of the first take, of 255. The points are places on a
 //! canvas of 300 x 300 pixels. The GUIs' Frames are filled by plain_frames.rs.
 
 use super::fixture_state::FixtureState;
@@ -17,10 +17,10 @@ const BLUE: [u8; 3] = [41, 80, 202];
 const ORANGE: [u8; 3] = [233, 133, 36];
 
 /// A GUI's canvas in a corner of its ViewportFrame, in the middle and beside the frame; `None`: the part shows.
-type Points = [Option<[u8; 3]>; 3];
+pub(super) type Points = [Option<[u8; 3]>; 3];
 
 /// A ViewportFrame that holds a green Frame, and one that lies in a yellow Frame.
-const DRAWN: [Points; 2] = [[Some(BLUE), Some(GREEN), None], [Some(BLUE), Some(ORANGE), Some(YELLOW)]];
+pub(super) const DRAWN: [Points; 2] = [[Some(BLUE), Some(GREEN), None], [Some(BLUE), Some(ORANGE), Some(YELLOW)]];
 /// Left empty: the green Frame stays.
 const EMPTY: [Points; 2] = [[None, Some(GREEN), None], [Some(YELLOW), Some(YELLOW), Some(YELLOW)]];
 
@@ -53,7 +53,7 @@ fn gui(last: bool) -> InstanceBuilder {
 }
 
 /// The two GUIs, each on a board whose front faces +Z.
-fn boards(world: Ref, dom: &mut WeakDom, mut hang: impl FnMut(&mut WeakDom, Ref, InstanceBuilder)) {
+pub(super) fn boards(world: Ref, dom: &mut WeakDom, mut hang: impl FnMut(&mut WeakDom, Ref, InstanceBuilder)) {
 	let turned = Matrix3::new(Vector3::new(-1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, -1.0));
 	for (last, x) in [(false, -5.0), (true, 5.0)] {
 		let board = InstanceBuilder::new("Part")
@@ -68,7 +68,7 @@ fn boards(world: Ref, dom: &mut WeakDom, mut hang: impl FnMut(&mut WeakDom, Ref,
 }
 
 /// The scene's warnings, and that its boards show what Studio's do.
-fn shows(name: &str, document: &Document, studio: &[Points; 2]) -> Vec<String> {
+pub(super) fn shows(name: &str, document: &Document, studio: &[Points; 2]) -> Vec<String> {
 	super::plain_frames::draw();
 	let state = FixtureState::new(&format!("viewport-place-{}", name.replace(' ', "-")));
 	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
@@ -94,7 +94,7 @@ fn shows(name: &str, document: &Document, studio: &[Points; 2]) -> Vec<String> {
 	scene.warnings
 }
 
-fn emptied(warnings: &[String]) -> usize {
+pub(super) fn emptied(warnings: &[String]) -> usize {
 	warnings.iter().filter(|warning| warning.contains("Studio leaves them empty")).count()
 }
 
@@ -129,16 +129,4 @@ fn a_recording_draws_viewport_frames_of_the_player_gui_alone() {
 		document.play = true;
 		assert_eq!(emptied(&shows(name, &document, &studio)), 0);
 	}
-}
-
-/// A model has no PlayerGui to be in: its ViewportFrames draw, as they do once the GUI is there, and `warnings` says that Studio leaves
-/// them empty in the part.
-#[test]
-fn a_model_draws_viewport_frames_and_says_studio_does_not() {
-	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-	let root = dom.root_ref();
-	boards(root, &mut dom, |dom, board, gui| {
-		dom.insert(board, gui);
-	});
-	assert_eq!(emptied(&shows("a model", &Document::new(dom), &DRAWN)), 2);
 }

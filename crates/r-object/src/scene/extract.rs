@@ -746,7 +746,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
 				any_highlights: any_highlights[before.10..].to_vec(),
-				in_player_gui: met.iter().any(|&referent| holds_world_viewport(document, referent)).then(|| placed(unit)).flatten(),
+				in_player_gui: scene.guis[before.5..].iter().any(|gui| holds_world_viewport(document, gui.referent)).then(|| placed(unit)).flatten(),
 			}));
 		}
 	}
