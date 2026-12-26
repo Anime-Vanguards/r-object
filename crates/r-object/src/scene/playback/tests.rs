@@ -1080,6 +1080,32 @@
 		}
 	}
 
+	/// An action's `add` that has no number for each of the property's is refused with the message a tween of it gets, where
+	/// it would leave the property as it was.
+	#[test]
+	fn an_action_adds_only_what_the_property_takes() {
+		use serde_json::json;
+		let mut document = turned_block();
+		let mut drawn = |property: &str, add: serde_json::Value, tween: bool| -> Result<Vec3> {
+			let playback = if tween { json!({"tweens": [{"target": "Fx.Block", "property": property, "to": {"add": add}}]}) } else { json!({"actions": [{"at": 0, "target": "Fx.Block", "set": {property: {"add": add}}}]}) };
+			let undo = serde_json::from_value::<Playback>(playback).unwrap().resolve_at(&document, 0.5)?.apply_state(&mut document)?;
+			let size = props::vec3(document.dom.get_by_ref(resolve(&document, "Fx.Block").unwrap()[0]).unwrap(), "Size", Vec3::ZERO);
+			undo.restore(&mut document);
+			Ok(size)
+		};
+		for (property, add) in [("Size", json!([1, 2])), ("Size", json!([1, 2, 3, 4])), ("Size", json!("big")), ("Transparency", json!([1, 2, 3])), ("Color", json!([0.1, 0.1])), ("CFrame", json!([0, 1, 0])), ("Anchored", json!(5))] {
+			let [set, tween] = [false, true].map(|tween| format!("{:#}", drawn(property, add.clone(), tween).expect_err(&format!("{property} {add}"))));
+			assert_eq!(set, tween, "{property} {add}");
+			assert!(set.starts_with(&format!("playback: Fx.Block.{property}: ")), "{set}");
+		}
+		let held = drawn("Transparency", json!(0.1), false).unwrap();
+		assert_eq!(drawn("Size", json!([1, 2, 3]), false).unwrap(), held + Vec3::new(1.0, 2.0, 3.0));
+		assert_eq!(drawn("Size", json!(1), false).unwrap(), held + Vec3::ONE);
+		for (property, add) in [("Color", json!(0.1)), ("CFrame", json!([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), ("Position", json!([0, 1, 0])), ("NoSuchProperty", json!(1))] {
+			drawn(property, add.clone(), false).unwrap_or_else(|error| panic!("{property} {add}: {error:#}"));
+		}
+	}
+
 	#[test]
 	fn a_cframe_turns_on_the_way() {
 		let quarter = cframe_json(Affine3A::from_rotation_y(std::f32::consts::FRAC_PI_2) * Affine3A::from_translation(Vec3::ZERO));

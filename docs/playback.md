@@ -122,7 +122,7 @@ A part's or an attachment's `Position` is the place of its `CFrame`: setting or 
 
 A `BrickColor` set on a part (its number, or the nearest to `[r, g, b]`) is a set of its `Color` to that colour of the palette. It can't be tweened, as in Studio: tween the `Color`.
 
-Properties are strictly type-checked: passing an incompatible value fails the render with an error listing accepted forms. Legacy content string properties and newer `Content` properties alias to the same underlying value (`Image`/`ImageContent`, `Texture`/`TextureContent`, `MeshId`/`MeshContent`, etc.).
+Properties are strictly type-checked: passing an incompatible value fails the render with an error listing accepted forms. So does an `add` without a number for each of the property's (one number adds to all of them). Legacy content string properties and newer `Content` properties alias to the same underlying value (`Image`/`ImageContent`, `Texture`/`TextureContent`, `MeshId`/`MeshContent`, etc.).
 
 Lighting's `ClockTime` and `TimeOfDay` are one time as well: the later write counts, whichever name it uses. A `ClockTime` outside 0 to 24 becomes 0, as in Studio (NaN becomes 20:45:52); a `TimeOfDay` goes round (`"26:00:00"` is 2). An `add` to either is in hours.
 

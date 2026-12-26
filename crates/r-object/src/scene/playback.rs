@@ -1317,6 +1317,11 @@ impl Channel {
 	/// would leave the property as it was, without a word. A property r-object doesn't know, and a NaN or an infinity a set
 	/// passes over, go by.
 	fn check_tween(&self, document: &Document, tween: &Tween) -> Result<()> {
+		tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)).try_for_each(|value| self.check_value(document, &tween.property, value))
+	}
+
+	/// A value of `property` (the name the playback gave it), an `add` among them, as a set of the property would take it.
+	fn check_value(&self, document: &Document, property: &str, value: &serde_json::Value) -> Result<()> {
 		/// Whether `added` in [`resolved_value`] has a number for every one of the base's.
 		fn adds(base: &serde_json::Value, add: &serde_json::Value) -> bool {
 			match (base, add) {
@@ -1328,25 +1333,23 @@ impl Channel {
 		}
 		let instance = document.dom.get_by_ref(self.referent);
 		let named = |name: &str| instance.and_then(|instance| props::get(instance, name));
-		let Some(existing) = named(&tween.property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
+		let Some(existing) = named(property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
 			return Ok(());
 		};
-		for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
-			let value = match value.as_object() {
-				Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => continue,
-				Some(map) if map.contains_key("add") => {
-					if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
-						continue;
-					}
-					&map["add"]
+		let value = match value.as_object() {
+			Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => return Ok(()),
+			Some(map) if map.contains_key("add") => {
+				if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
+					return Ok(());
 				}
-				_ => value,
-			};
-			if nonfinite::taken(instance, &tween.property, value).is_none() {
-				continue;
+				&map["add"]
 			}
-			self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{}", path_of(document, self.referent), tween.property))?;
+			_ => value,
+		};
+		if nonfinite::taken(instance, property, value).is_none() {
+			return Ok(());
 		}
+		self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{property}", path_of(document, self.referent)))?;
 		Ok(())
 	}
 
@@ -2520,6 +2523,10 @@ impl StateEvents {
 				let name = if facet.is_some() { "CFrame" } else if brick { "Color" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
 				self.channels[index].check_asset(name, &value)?;
+				// (what doesn't add would leave the property as it was, without a word; any other wrong value is refused as it is set)
+				if facet.is_none() && value.get("add").is_some() {
+					self.channels[index].check_value(document, name, &value)?;
+				}
 				self.channels[index].events.push((at, Event::Set(value, facet)));
 				if let Some(touched) = touched.as_deref_mut() {
 					touched.channels.push(index);
