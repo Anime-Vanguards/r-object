@@ -17,15 +17,22 @@ use super::super::collision::Triangles;
 use super::Dress;
 use super::surface::Corner;
 
-/// How many tiles a built-in material's place moves for each step of its vertex's random byte
-pub(super) fn spread(material: &str) -> f32 {
+/// How many tiles a built-in material's place moves for each step of its vertex's random byte, on a face (Enum.TerrainFace's order) whose maps are
+/// its own. The tops of all but Grass are measured, the sides of Pavement and Sand (studio-automation fl-terrain/r4c: 214 and 194 corners of a ball
+/// of each, 0.1667 and 0.1000); the other sides and the bottoms are taken to move as their tops do.
+pub(super) fn spread(material: &str, face: usize) -> f32 {
 	match material {
+		"Pavement" if face == 1 => 1.0 / 6.0,
+		"Sand" if face == 1 => 0.1,
 		"Sandstone" => 0.13846,
 		"Glacier" | "Limestone" => 1.0 / 6.0,
-		"Sand" => 0.26365,
+		"Sand" | "LeafyGrass" => 0.26365,
+		"Ice" => 0.26455,
 		"Concrete" => 0.31908,
+		"Asphalt" => 0.34505,
 		"Ground" => 0.3584,
-		"CrackedLava" => 0.5,
+		"Snow" => 0.3663,
+		"CrackedLava" | "Salt" => 0.5,
 		"Rock" => 0.57805,
 		"Mud" => 0.7692,
 		"Slate" => 0.774,
@@ -112,7 +119,7 @@ pub(super) fn layers(solid: &Triangles, corners: &[Corner], dresses: &[Option<Dr
 			let Made { mesh, kept } = made.entry((rank, material)).or_default();
 			mesh.over = rank > 0;
 			let dress = material.and_then(|(slot, _)| dresses[usize::from(slot)].as_ref());
-			let spread = dress.map_or(0.0, |dress| dress.spread);
+			let spread = material.zip(dress).map_or(0.0, |((_, look), dress)| dress.spread[look]);
 			let [one, two, three] = triangle.map(|vertex| &corners[vertex as usize]).map(|corner| (corner.face, if spread == 0.0 { 0 } else { corner.random }));
 			let own = if materials.len() > 1 {
 				AMONG_OTHERS

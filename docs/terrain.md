@@ -46,8 +46,9 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   side's, from -0.8 an overhang's, below that the bottom's. A side's is
   half way between two where the normal goes at least half as far along one level axis as along the other. On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
   three it gets, so no tile repeats across a field. No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
-  Cobblestone). How far a vertex may shift them is the material's own (measured for ten of
-  them); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others
+  Cobblestone). How far a vertex may shift them is the maps' own: Brick,
+  WoodPlanks, Basalt, Cobblestone and Pavement's top stay in place, every other top but Grass's moves by a measured step, and so do the sides
+  of Pavement and Sand (the other sides move as their tops, own); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others
   again at the bottom (["Current Terrain"](https://create.roblox.com/docs/parts/materials)): Grass's sides are bare earth, whatever
   the slot's tint. A vertex on a slope shows the top's, one on a side the side's, and an overhang and a bottom the bottom's, or the
   top's where the guide lists none for it (measured on Pavement; that an overhang of Grass and Glacier shows the bottom's is own). Water keeps its own look.

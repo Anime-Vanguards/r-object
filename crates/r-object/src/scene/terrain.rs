@@ -587,7 +587,7 @@ pub fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Optio
 	let slots: std::collections::BTreeSet<u8> = mesh.corners.iter().map(|corner| corner.slot).collect();
 	let looks: Vec<_> = slots
 		.iter()
-		.map(|&slot| dresses.get(usize::from(slot)).and_then(Option::as_ref).map(|dress| (dress.spread.to_bits(), dress.height.to_bits(), dress.faces.each_ref().map(|face| dress.faces.iter().position(|other| other == face)))))
+		.map(|&slot| dresses.get(usize::from(slot)).and_then(Option::as_ref).map(|dress| (dress.spread.map(f32::to_bits), dress.height.to_bits(), dress.faces.each_ref().map(|face| dress.faces.iter().position(|other| other == face)))))
 		.collect();
 	let key = hash_of((mesh.key, "solid", looks));
 	let mut made = layers::layers(&mesh.solid, &mesh.corners, dresses);
@@ -645,15 +645,15 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 
 /// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
 /// faces up, to the sides and down take (Enum.TerrainFace's order; of the base material's own maps [`terrain_look`]'s names), its tint: `tint` times
-/// `level`, which is above 1 where bytes can't hold it ([`old_materials`]), how far its maps move from vertex to vertex
-/// ([`layers::spread`]; a MaterialVariant's not at all: not measured) and how high it stands where it meets others ([`layers::height`])
+/// `level`, which is above 1 where bytes can't hold it ([`old_materials`]), how far each face's maps move from vertex to vertex
+/// ([`layers::spread`]; a MaterialVariant's not at all: studio-automation fl-terrain/r4c, Rock's colour map in one) and how high it stands where it meets others ([`layers::height`])
 #[doc(hidden)]
 pub struct Dress {
 	base: u32,
 	faces: [(String, f32); 3],
 	tint: [u8; 3],
 	level: f32,
-	spread: f32,
+	spread: [f32; 3],
 	height: f32,
 }
 
@@ -690,10 +690,10 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 				_ => (look.colors[slot], 1.0),
 			};
 			let name = index.map_or("", |index| DEFAULT_MATERIALS[index]);
-			let (spread, height) = (layers::spread(name), layers::height(name));
 			// (without the 2022 materials it is the top's all over, in the colour Studio shows there: [`old_materials`])
 			let shown = |face| if materials.use_2022 { terrain_look(base, face) } else { "" };
-			*dress = Some(Dress { base, faces: std::array::from_fn(|face| (shown(face).to_string(), BUILT_IN_TILE)), tint, level, spread, height });
+			let spread = std::array::from_fn(|face| layers::spread(name, if shown(face).is_empty() { 0 } else { face }));
+			*dress = Some(Dress { base, faces: std::array::from_fn(|face| (shown(face).to_string(), BUILT_IN_TILE)), tint, level, spread, height: layers::height(name) });
 			continue;
 		};
 		let face = |face: u32| {
@@ -705,7 +705,7 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 		let height = if variant.color_map.is_some() { layers::HEIGHT_OF_MAPS } else { 1.0 };
 		// (a default material in its own colour takes its variant's as it is)
 		let tint = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
-		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0, spread: 0.0, height });
+		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0, spread: [0.0; 3], height });
 	}
 	dresses
 }

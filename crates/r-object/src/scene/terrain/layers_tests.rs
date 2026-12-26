@@ -20,7 +20,7 @@ fn bumpy(slots: &[u8]) -> Surface {
 }
 
 fn dressed(slots: &[u8]) -> Vec<Option<Dress>> {
-	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), tint: [slot; 3], level: 1.0, spread: 0.25, height: f32::from(slot) / 255.0 })).collect()
+	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), tint: [slot; 3], level: 1.0, spread: [0.25; 3], height: f32::from(slot) / 255.0 })).collect()
 }
 
 /// What the shader reads of a triangle at a point (mesh.wgsl `terrain_corners`): each corner's random byte, face and kind
@@ -69,7 +69,7 @@ fn a_triangle_with_its_map_in_one_place_says_so() {
 	let surface = bumpy(&[SAND]);
 	for spread in [0.0, 0.25] {
 		let mut dresses = dressed(&[SAND]);
-		dresses[usize::from(SAND)].as_mut().unwrap().spread = spread;
+		dresses[usize::from(SAND)].as_mut().unwrap().spread = [spread; 3];
 		let layers = layers(&surface.mesh, &surface.corners, &dresses);
 		let mut found = [0; 2];
 		for (triangle, from) in layers[0].mesh.indices.as_chunks::<3>().0.iter().zip(surface.mesh.indices.as_chunks::<3>().0) {
@@ -79,6 +79,24 @@ fn a_triangle_with_its_map_in_one_place_says_so() {
 			assert_eq!(read(&layers[0].mesh, triangle, [0.3, 0.3, 0.4]).map(|[.., kind]| kind), [if one { ONE_PLACE } else { ALONE }; 3]);
 		}
 		assert!(found[0] > 0 && (spread > 0.0 || found[1] > 0), "{found:?} at {spread}");
+	}
+}
+
+/// The maps of a material's sides move from vertex to vertex by a step of their own, not by its top's (studio-automation fl-terrain/r4c, balls
+/// of Pavement and Sand).
+#[test]
+fn a_sides_maps_move_by_their_own_step() {
+	for (material, steps) in [("Pavement", [0.0, 1.0 / 6.0]), ("Sand", [0.26365, 0.1])] {
+		let surface = bumpy(&[SAND]);
+		let mut dresses = dressed(&[SAND]);
+		let dress = dresses[usize::from(SAND)].as_mut().unwrap();
+		dress.faces[1].0 = "its side's".into();
+		dress.spread = std::array::from_fn(|face| spread(material, face % 2));
+		let layers = layers(&surface.mesh, &surface.corners, &dresses);
+		for (look, step) in steps.into_iter().enumerate() {
+			let of = layers.iter().filter(|layer| layer.shown == Some((SAND, look))).flat_map(|layer| &layer.mesh.corners).collect::<Vec<_>>();
+			assert!(!of.is_empty() && of.iter().all(|(_, codes)| codes[3] == step), "{material}, look {look}");
+		}
 	}
 }
 
@@ -113,5 +131,5 @@ fn materials_lie_over_each_other() {
 			}
 		}
 	}
-	assert_eq!(DEFAULT_MATERIALS.map(spread).iter().filter(|spread| **spread == 0.0).count(), DEFAULT_MATERIALS.len() - 10, "materials that move from vertex to vertex");
+	assert_eq!(DEFAULT_MATERIALS.map(|material| spread(material, 0)).iter().filter(|spread| **spread == 0.0).count(), DEFAULT_MATERIALS.len() - 15, "materials that move from vertex to vertex");
 }
