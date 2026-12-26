@@ -662,6 +662,10 @@ pub struct DrawItem {
 	/// A transparent part that also writes depth where it is opaque (`fs_cutout_depth`)
 	#[doc(hidden)]
 	pub write_depth: bool,
+	/// A cut-out by its SurfaceAppearance: its colour map's alpha cuts its Highlight and what it hides of others'
+	/// ([`highlights::Cutouts`]). Not one by its MaterialVariant's AlphaMode: a Highlight covers that part whole
+	#[doc(hidden)]
+	pub cuts_highlight: bool,
 	/// Glass with Transparency: tints what is behind it (`fs_glass_multiply`, then `fs_glass_add`)
 	#[doc(hidden)]
 	pub glass: bool,
@@ -713,6 +717,7 @@ impl DrawItem {
 			&& self.instance == other.instance
 			&& (self.transparent, self.double_sided, self.casts_shadow, self.casts_light_shadow, self.shadow_cutout, self.decal, self.forcefield, self.write_depth, self.glass, self.highlight_only, self.occludes, self.simple_opaque)
 				== (other.transparent, other.double_sided, other.casts_shadow, other.casts_light_shadow, other.shadow_cutout, other.decal, other.forcefield, other.write_depth, other.glass, other.highlight_only, other.occludes, other.simple_opaque)
+			&& self.cuts_highlight == other.cuts_highlight
 			&& self.with_glass == other.with_glass
 			&& self.on_top == other.on_top
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
