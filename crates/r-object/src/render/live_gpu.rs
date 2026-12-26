@@ -1582,7 +1582,7 @@ impl Renderer {
 				&& !cache.any_skin_deferred
 				&& cache.last_global_shadows == scene.environment.global_shadows
 				&& cache.last_grid_sun == sun
-				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.bounds, Some(&clip.light_boxes)), sun.is_some())
+				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.bounds, Some(&clip.light_boxes)), sun)
 				&& (defer_maps || cache.maps_ready)
 			{
 				if let Some(edits) = live_edits {
@@ -2493,9 +2493,11 @@ impl Renderer {
 		let grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, bounds)).flatten();
 		let light_box = light_box::first(scene, views, bounds, Some(&clip.light_boxes));
 		let lit = scene.environment.global_shadows && light_grid_enabled();
-		let wanted = lit.then_some((light_box, grid_sun.is_some()));
-		let place = || wanted.and_then(|(light_box, sun)| lightgrid::place_in(scene, light_box, sun));
-		let moved = light_box.is_some() && !filler_touched && grid_for != wanted && place() != grid_place;
+		let wanted = lit.then(|| lightgrid::MadeFor::new(scene, light_box, grid_sun));
+		let place = || lit.then(|| lightgrid::place_in(scene, light_box, grid_sun)).flatten();
+		// (one that carries the sun goes on to what is drawn, which any part moves, and one that is gone)
+		let read_moved = grid_sun.is_some() && !(same_len && dirty_parts.is_empty() && full_reprepare.is_empty());
+		let moved = light_box.is_some() && !filler_touched && (grid_for != wanted || read_moved) && place() != grid_place;
 		let need_grid = scene.environment.global_shadows != cache.last_global_shadows || grid_sun != cache.last_grid_sun || filler_touched || moved;
 		if need_grid {
 			let grid = if !scene.environment.global_shadows || !light_grid_enabled() {

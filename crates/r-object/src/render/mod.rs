@@ -280,6 +280,8 @@ mod recorded_effect_cells_tests;
 #[cfg(test)]
 mod recorded_faces;
 #[cfg(test)]
+mod recorded_grid_sun_tests;
+#[cfg(test)]
 mod recorded_gui_tests;
 #[cfg(test)]
 mod recorded_name_tag_tests;
@@ -1388,8 +1390,7 @@ fn sun_reach(quality: &crate::quality::Quality, environment: &crate::scene::Envi
 /// 1,536 x 324 x 1,536 studs, for views that never read it.
 fn grid_sun_for(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>) -> Option<Vec3> {
 	let sun = lightgrid::grid_sun(scene)?;
-	let lit_guis = scene.guis.iter().any(|gui| matches!(gui.kind, crate::scene::guis::GuiKind::Surface(_) | crate::scene::guis::GuiKind::Billboard(_)) && gui.light_influence > 0.0);
-	if lit_guis {
+	if lightgrid::any_lit_gui(scene) {
 		return Some(sun);
 	}
 	let (min, max) = bounds?;
@@ -7503,8 +7504,8 @@ impl Renderer {
 		let grid = if scene.environment.global_shadows && light_grid_enabled() {
 			let sun = grid_sun_for(scene, views, bounds);
 			let light_box = light_box::first(scene, views, bounds, clip.map(|clip| &clip.light_boxes));
-			grid_for = Some((light_box, sun.is_some()));
-			grid_place = lightgrid::place_in(scene, light_box, sun.is_some());
+			grid_for = Some(lightgrid::MadeFor::new(scene, light_box, sun));
+			grid_place = lightgrid::place_in(scene, light_box, sun);
 			if clip.is_some_and(|clip| clip.live_gpu) && gpu_scene::enabled() && resident_grid_enabled() {
 				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
@@ -7614,8 +7615,9 @@ impl Renderer {
 		boxes
 			.into_iter()
 			.map(|light_box| {
-				let sun_apart = geometry.placed_in(scene, light_box, sun.is_some()).is_some_and(|place| place.sun_apart);
-				let grid = if sunlit && geometry.grid_lies_in(scene, light_box, sun.is_some()) {
+				let place = geometry.placed_in(scene, light_box, sun);
+				let sun_apart = place.is_some_and(|place| place.sun_apart);
+				let grid = if sunlit && (light_box.is_none() || geometry.grid_place == place) {
 					geometry.light_grid.clone()
 				} else {
 					self.light_grid(scene, lease, sun, light_box, clip.is_some()).map(|grid| (grid.view.clone(), grid.origin, grid.size, grid.sun))
