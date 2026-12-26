@@ -82,7 +82,6 @@ fn materials_realistic_2022_material_slate_lightingstyle_realistic_2022_material
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of its 6 points differ, most front, right: 5.5 too dark"]
 fn materials_realistic_2022_material_brick_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([1409, 622], [176.75, 182.875, 184.375]),
@@ -98,7 +97,6 @@ fn materials_realistic_2022_material_brick_lightingstyle_realistic_2022_material
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 12.6 too low"]
 fn materials_realistic_2022_material_diamondplate_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.DiamondPlate, LightingStyle Realistic (2022 materials)");
 }
@@ -116,7 +114,6 @@ fn materials_realistic_2022_material_foil_lightingstyle_realistic_2022_materials
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.4 too low"]
 fn materials_realistic_2022_material_metal_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.Metal, LightingStyle Realistic (2022 materials)");
 }
@@ -125,7 +122,6 @@ fn materials_realistic_2022_material_metal_lightingstyle_realistic_2022_material
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 3.9 too low"]
 fn materials_realistic_2022_material_leafygrass_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.LeafyGrass, LightingStyle Realistic (2022 materials)");
 }
@@ -134,7 +130,6 @@ fn materials_realistic_2022_material_leafygrass_lightingstyle_realistic_2022_mat
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's steps across is 0.9 too high"]
 fn materials_realistic_2022_material_fabric_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.Fabric, LightingStyle Realistic (2022 materials)");
 }
@@ -143,7 +138,6 @@ fn materials_realistic_2022_material_fabric_lightingstyle_realistic_2022_materia
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 3.6 too high"]
 fn materials_realistic_2022_material_mud_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.Mud, LightingStyle Realistic (2022 materials)");
 }
@@ -205,7 +199,6 @@ fn materials_realistic_2022_material_carpet_lightingstyle_realistic_2022_materia
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, back left: 4.9 too bright"]
 fn materials_realistic_2022_material_ceramictiles_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([656, 1039], [184.375, 195.75, 206.8125]),
@@ -221,7 +214,6 @@ fn materials_realistic_2022_material_ceramictiles_lightingstyle_realistic_2022_m
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 3.6 too bright"]
 fn materials_realistic_2022_material_clayrooftiles_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([903, 1039], [132.9375, 145.0, 157.875]),
@@ -344,7 +336,6 @@ fn materials_realistic_pre_2022_material_neon_lightingstyle_realistic_pre_2022_m
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's steps across is 1.4 too high"]
 fn materials_realistic_pre_2022_material_marble_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022, "audit-materials-realistic-pre-2022 | Material.Marble, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -353,7 +344,6 @@ fn materials_realistic_pre_2022_material_marble_lightingstyle_realistic_pre_2022
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's steps along is 13.3 too high"]
 fn materials_realistic_pre_2022_material_diamondplate_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022, "audit-materials-realistic-pre-2022 | Material.DiamondPlate, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -362,7 +352,6 @@ fn materials_realistic_pre_2022_material_diamondplate_lightingstyle_realistic_pr
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.0 too low"]
 fn materials_realistic_pre_2022_material_grass_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022, "audit-materials-realistic-pre-2022 | Material.Grass, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -397,7 +386,6 @@ fn materials_realistic_pre_2022_material_ice_lightingstyle_realistic_pre_2022_ma
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, back left: 3.4 too dark"]
 fn materials_realistic_pre_2022_material_glass_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([1849, 873], [175.0, 190.0, 205.0]),
@@ -458,7 +446,6 @@ fn materials_realistic_pre_2022_material_carpet_lightingstyle_realistic_pre_2022
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, back left: 4.9 too bright"]
 fn materials_realistic_pre_2022_material_ceramictiles_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([656, 1039], [184.375, 195.75, 206.8125]),
@@ -474,7 +461,6 @@ fn materials_realistic_pre_2022_material_ceramictiles_lightingstyle_realistic_pr
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 3.6 too bright"]
 fn materials_realistic_pre_2022_material_clayrooftiles_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([903, 1039], [132.9375, 145.0, 157.875]),
@@ -612,7 +598,6 @@ fn materials_soft_2022_material_woodplanks_lightingstyle_soft_2022_materials() {
 /// top, front right; front, left; front, right. Recording: 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of its 6 points differ, most top, front right: 4.3 too dark"]
 fn materials_soft_2022_material_brick_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([1409, 622], [176.75, 182.875, 184.375]),
@@ -637,7 +622,6 @@ fn materials_soft_2022_material_corrodedmetal_lightingstyle_soft_2022_materials(
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.4 too low"]
 fn materials_soft_2022_material_metal_lightingstyle_soft_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_2022, "audit-materials-soft-2022 | Material.Metal, LightingStyle Soft (2022 materials)");
 }
@@ -646,7 +630,6 @@ fn materials_soft_2022_material_metal_lightingstyle_soft_2022_materials() {
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's steps across is 0.9 too high"]
 fn materials_soft_2022_material_fabric_lightingstyle_soft_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_2022, "audit-materials-soft-2022 | Material.Fabric, LightingStyle Soft (2022 materials)");
 }
@@ -655,7 +638,6 @@ fn materials_soft_2022_material_fabric_lightingstyle_soft_2022_materials() {
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 3.3 too high"]
 fn materials_soft_2022_material_mud_lightingstyle_soft_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_2022, "audit-materials-soft-2022 | Material.Mud, LightingStyle Soft (2022 materials)");
 }
@@ -672,7 +654,6 @@ fn materials_soft_2022_material_salt_lightingstyle_soft_2022_materials() {
 /// top, front right; front, left; front, right. Recording: 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 3.5 too bright"]
 fn materials_soft_2022_material_glass_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([1849, 873], [175.0, 190.0, 205.0]),
@@ -733,7 +714,6 @@ fn materials_soft_2022_material_carpet_lightingstyle_soft_2022_materials() {
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, back left: 4.9 too bright"]
 fn materials_soft_2022_material_ceramictiles_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([656, 1039], [184.4375, 195.75, 206.875]),
@@ -749,7 +729,6 @@ fn materials_soft_2022_material_ceramictiles_lightingstyle_soft_2022_materials()
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 3.6 too bright"]
 fn materials_soft_2022_material_clayrooftiles_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([903, 1039], [132.9375, 145.0, 157.875]),
@@ -872,7 +851,6 @@ fn materials_soft_pre_2022_material_neon_lightingstyle_soft_pre_2022_materials()
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's contrast over runs of 8 across is 0.5 too high"]
 fn materials_soft_pre_2022_material_wood_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Wood, LightingStyle Soft (pre-2022 materials)");
 }
@@ -881,7 +859,6 @@ fn materials_soft_pre_2022_material_wood_lightingstyle_soft_pre_2022_materials()
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's steps across is 1.4 too high"]
 fn materials_soft_pre_2022_material_marble_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Marble, LightingStyle Soft (pre-2022 materials)");
 }
@@ -922,7 +899,6 @@ fn materials_soft_pre_2022_material_brick_lightingstyle_soft_pre_2022_materials(
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's contrast over runs of 16 across is 3.3 too high"]
 fn materials_soft_pre_2022_material_pebble_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Pebble, LightingStyle Soft (pre-2022 materials)");
 }
@@ -967,7 +943,6 @@ fn materials_soft_pre_2022_material_metal_lightingstyle_soft_pre_2022_materials(
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 5.7 too low"]
 fn materials_soft_pre_2022_material_grass_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Grass, LightingStyle Soft (pre-2022 materials)");
 }
@@ -1038,7 +1013,6 @@ fn materials_soft_pre_2022_material_ice_lightingstyle_soft_pre_2022_materials() 
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 3.5 too bright"]
 fn materials_soft_pre_2022_material_glass_lightingstyle_soft_pre_2022_materials() {
 	MATERIALS_SOFT_PRE_2022.shows(&[
 		([1849, 873], [175.0, 190.0, 205.0]),
@@ -1099,7 +1073,6 @@ fn materials_soft_pre_2022_material_carpet_lightingstyle_soft_pre_2022_materials
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, back left: 4.9 too bright"]
 fn materials_soft_pre_2022_material_ceramictiles_lightingstyle_soft_pre_2022_materials() {
 	MATERIALS_SOFT_PRE_2022.shows(&[
 		([656, 1039], [184.4375, 195.75, 206.8125]),
@@ -1115,7 +1088,6 @@ fn materials_soft_pre_2022_material_ceramictiles_lightingstyle_soft_pre_2022_mat
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 3.6 too bright"]
 fn materials_soft_pre_2022_material_clayrooftiles_lightingstyle_soft_pre_2022_materials() {
 	MATERIALS_SOFT_PRE_2022.shows(&[
 		([903, 1039], [132.9375, 145.0, 157.875]),
@@ -1194,7 +1166,6 @@ static MATERIALS_REALISTIC_2022_LARGE_2: Shot = Shot::installed("audit-materials
 /// decide it. Recording: 3d-surface/audit-materials-realistic-2022-large-2/2026-12-18-034814-fc77ee. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, front right: 3.4 too dark"]
 fn materials_realistic_2022_large_2_material_glass_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022_LARGE_2.shows(&[
 		([1291, 873], [175.25, 189.9375, 204.9375]),
@@ -1348,7 +1319,6 @@ static MATERIAL_VARIANTS: Shot = Shot::installed("audit-material-variants", [0.0
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of its 6 points differ, most front, right: 3.4 too bright"]
 fn material_variants_materialvariant_on_plastic_materialpattern_regular_studspertile_1() {
 	MATERIAL_VARIANTS.shows(&[
 		([1077, 521], [172.375, 176.875, 185.125]),
@@ -1364,7 +1334,6 @@ fn material_variants_materialvariant_on_plastic_materialpattern_regular_studsper
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back right: 3.7 too bright"]
 fn material_variants_materialvariant_on_plastic_materialpattern_regular_studspertile_10() {
 	MATERIAL_VARIANTS.shows(&[
 		([1295, 521], [168.6875, 176.0, 186.6875]),
@@ -1395,7 +1364,6 @@ fn material_variants_materialvariant_on_plastic_materialpattern_organic_studsper
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: point [1803, 521] is 2.14 off in red, 2 allowed; a variant's coarse levels are too low in red, cause open; owner RO-SURF"]
 fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertile_1() {
 	MATERIAL_VARIANTS.shows(&[
 		([1731, 521], [171.0625, 175.8125, 184.125]),
@@ -1411,7 +1379,6 @@ fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertil
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, right: 3.7 too bright"]
 fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertile_10() {
 	MATERIAL_VARIANTS.shows(&[
 		([1038, 645], [168.9375, 175.5625, 186.0625]),
@@ -1457,7 +1424,6 @@ fn material_variants_materialvariant_on_slate_materialpattern_regular_studsperti
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, right: 3.5 too bright"]
 fn material_variants_materialvariant_on_slate_materialpattern_regular_studspertile_10() {
 	MATERIAL_VARIANTS.shows(&[
 		([1762, 645], [167.875, 174.25, 185.1875]),
@@ -1473,7 +1439,6 @@ fn material_variants_materialvariant_on_slate_materialpattern_regular_studsperti
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most front, right: 2.5 too bright"]
 fn material_variants_materialvariant_on_slate_materialpattern_organic_studspertile_10() {
 	MATERIAL_VARIANTS.shows(&[
 		([990, 799], [147.625, 156.75, 163.875]),
@@ -1489,7 +1454,6 @@ fn material_variants_materialvariant_on_slate_materialpattern_organic_studsperti
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
 fn material_variants_materialvariant_on_metal_materialpattern_regular_studspertile_1() {
 	MATERIAL_VARIANTS.shows(&[
 		([1260, 799], [171.75, 177.3125, 185.6875]),
@@ -1535,7 +1499,6 @@ fn material_variants_materialvariant_on_metal_materialpattern_organic_studsperti
 /// front right; front, left; front, right. Recording: 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 4 of its 6 points differ, most top, back left: 4.9 too bright"]
 fn material_variants_materialservice_setbasematerialoverride_plastic() {
 	MATERIAL_VARIANTS.shows(&[
 		([929, 994], [180.875, 178.375, 185.3125]),
@@ -1583,7 +1546,6 @@ fn newer_materials_2022_carpet() {
 /// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 2.6 too bright"]
 fn newer_materials_2022_ceramictiles() {
 	NEWER_MATERIALS_2022.shows(&[
 		([1593, 578], [177.625, 191.5, 203.75]),
@@ -1614,7 +1576,6 @@ fn newer_materials_2022_clayrooftiles() {
 /// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, front left: 5.7 too bright"]
 fn newer_materials_2022_leather() {
 	NEWER_MATERIALS_2022.shows(&[
 		([532, 889], [170.375, 183.125, 195.8125]),
@@ -1692,7 +1653,6 @@ fn newer_materials_pre_2022_cardboard() {
 /// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 2.6 too bright"]
 fn newer_materials_pre_2022_ceramictiles() {
 	NEWER_MATERIALS_PRE_2022.shows(&[
 		([1593, 578], [177.625, 191.5, 203.75]),
@@ -1723,7 +1683,6 @@ fn newer_materials_pre_2022_clayrooftiles() {
 /// left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most top, front left: 5.8 too bright"]
 fn newer_materials_pre_2022_leather() {
 	NEWER_MATERIALS_PRE_2022.shows(&[
 		([532, 889], [170.375, 183.1875, 195.8125]),
@@ -1800,7 +1759,6 @@ const ONE_SUN: [&str; 8] = [
 /// DiamondPlate, the next, has 16.4, Mud 11.9, LeafyGrass 10.7, Slate 5.3, Salt 4.5, Fabric 2.2 and Metal 1.7. Each must be within 2 of
 /// Roblox's. Recording: 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 16.9 too low (Foil; DiamondPlate 12.6 and Metal 6.4 too low)"]
 fn each_material_reflects_sunlight_differently_and_foil_most() {
 	shows_faces_of(&MATERIALS_REALISTIC_2022, &ONE_SUN, &["top"], 2);
 }
