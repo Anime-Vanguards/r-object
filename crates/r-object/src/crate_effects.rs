@@ -102,6 +102,9 @@ pub mod render {
     pub mod prewarm;
     pub use r_object_draw::render::profile;
     pub use r_object_gui::render::r_interface;
+
+    #[cfg(test)]
+    mod recorded_beam_tip_tests;
     pub use r_object_draw::render::renderdoc;
     pub mod residency {
         pub use r_object_draw::render::residency::in_draw;

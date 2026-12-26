@@ -227,7 +227,6 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 		};
 	}
 	let texture_length = if beam.texture_length.abs() > 1e-6 { beam.texture_length } else { 1e-6 };
-	let max_width = beam.width0.max(beam.width1);
 	let colors: [Vec3; SEQUENCE_SAMPLES] = std::array::from_fn(|k| beam.color_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32));
 	let transparencies: [f32; SEQUENCE_SAMPLES] = std::array::from_fn(|k| beam.transparency_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32));
 	let mut rows = Vec::with_capacity(points.len());
@@ -251,7 +250,7 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 		};
 		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
-		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
+		let q = (half_width * 2.0).max(LEAST_WEIGHT);
 		let col = vertex_color(color, opacity);
 		if !beam.face_camera {
 			let uq = u_base * q;
@@ -396,6 +395,11 @@ fn vertex_color(color: Vec3, opacity: f32) -> [f32; 4] {
 /// studs short of it and at the turn from 0.0585 on, whatever that is in pixels.
 const ROW_GAP: f32 = 0.05;
 
+/// What a row's texture coordinates weigh at least, in studs of width: a beam that narrows to nothing keeps its image almost to
+/// the tip, one stripe after the other, where a weight of nothing would leave the whole segment to what the other end shows
+/// (recorded_beam_tip_tests).
+const LEAST_WEIGHT: f32 = 0.1;
+
 /// Which rows of a beam's curve its ribbon has: its first, its last and between them each at least [`ROW_GAP`] from the last one kept.
 /// (Measured from the last one kept: straight beams of rows 0.02 and 0.03 studs apart, coloured row by row, show the colours of every
 /// third and every second row, within 2 levels of 255.)
@@ -472,7 +476,6 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 	let emission = beam.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, 0.0];
 	let texture_length = if beam.texture_length.abs() > 1e-6 { beam.texture_length } else { 1e-6 };
-	let max_width = beam.width0.max(beam.width1);
 	// Color and Transparency as Studio samples them: 32 values at k / 31, linear in between
 	// (beam-sequence: keypoints between those times lose their corners)
 	let colors: Vec<Vec3> = (0..SEQUENCE_SAMPLES).map(|k| beam.color_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
@@ -502,7 +505,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		} - beam.texture_offset;
 		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
-		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
+		let q = (half_width * 2.0).max(LEAST_WEIGHT);
 		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: vertex_color(color, opacity), params };
 		rows.push((vertex(point + side * half_width, 0.0), vertex(point - side * half_width, 1.0)));
 	}
