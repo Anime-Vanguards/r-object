@@ -520,7 +520,8 @@ fn holds_content(value: &Variant) -> bool {
 }
 
 impl Document {
-	pub fn new(dom: WeakDom) -> Self {
+	pub fn new(mut dom: WeakDom) -> Self {
+		super::environment::set_clocks(&mut dom);
 		let root = dom.root();
 		let mut workspace = None;
 		let mut lighting = None;

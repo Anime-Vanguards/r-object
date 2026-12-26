@@ -5,6 +5,7 @@
 //! (`r-object studio open`): what parity is measured against.
 
 use glam::Vec3;
+use rbx_dom_weak::types::Variant;
 use rbx_dom_weak::{Instance, WeakDom};
 
 use super::props;
@@ -534,6 +535,26 @@ impl Environment {
 				};
 				self.effects.push(effect);
 			}
+		}
+	}
+}
+
+/// The hour Lighting reads after a script gave it `hours` as ClockTime: Roblox holds a whole second of the day, the one the
+/// 32-bit product with 3600 lies in (12.28 is 12:16:48, 17.3 is 17:17:59), and 0 outside the day.
+fn clock_set_to(hours: f32) -> f32 {
+	let second = if (0.0..24.0).contains(&hours) { (hours * 3600.0).floor() } else { 0.0 };
+	(f64::from(second) / 3600.0) as f32
+}
+
+/// Take a file's `ClockTime` as Lighting takes one that a script writes. A number that isn't finite stays, for the default hour to stand in
+/// for it, and what a playback writes later is taken as it is: it holds the hour Lighting read, not the one a script wrote.
+pub(super) fn set_clocks(dom: &mut WeakDom) {
+	let clock = rbx_dom_weak::ustr("ClockTime");
+	for child in dom.root().children().to_vec() {
+		let Some(lighting) = dom.get_by_ref_mut(child).filter(|child| child.class == "Lighting") else { continue };
+		match lighting.properties.get_mut(&clock) {
+			Some(Variant::Float32(hours)) if hours.is_finite() => *hours = clock_set_to(*hours),
+			_ => {}
 		}
 	}
 }

@@ -50,6 +50,29 @@ fn time_of_day_is_a_24_hour_string() {
 	}
 }
 
+/// Written as ClockTime and read back as TimeOfDay.
+/// Source: studio-automation automation/client/lighting_clock_seconds/2026-12-26-210721-678c31; the hours outside the day r-engine's
+/// tests/data/lighting-time.
+#[test]
+fn a_files_clock_time_is_the_second_roblox_sets() {
+	for (written, second, text) in [
+		(12.28f32, 44_208.0f64, "12:16:48"),
+		(14.12, 50_832.0, "14:07:12"),
+		(17.3, 62_279.0, "17:17:59"),
+		(8.65, 31_139.0, "08:38:59"),
+		(13.468, 48_484.0, "13:28:04"),
+		(23.9999, 86_399.0, "23:59:59"),
+		(14.5, 52_200.0, "14:30:00"),
+		(24.0, 0.0, "00:00:00"),
+		(-1.25, 0.0, "00:00:00"),
+	] {
+		for property in [("ClockTime", written.into()), ("TimeOfDay", Variant::String(text.into()))] {
+			let hours = lit(&[property], Vec::new()).clock_time;
+			assert!((f64::from(hours) * 3600.0 - second).abs() < 0.01, "{written} ({text}): {hours}");
+		}
+	}
+}
+
 #[test]
 fn sky_defaults() {
 	// reference/engine/classes/Sky: the textures each property "Defaults to", SunAngularSize "Defaults to `21`",
