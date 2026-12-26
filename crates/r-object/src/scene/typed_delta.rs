@@ -627,7 +627,7 @@ impl RecordTable {
 						at: *at as f32,
 						target: target_path,
 						class: Some(class.to_string()),
-						emit: Some(Emit::Count(*emit as u32)),
+						emit: Some(Emit::Count(u32::try_from(*emit).unwrap_or(u32::MAX))),
 						cframe: cframe.map(|c| c.iter().map(|&v| v as f32).collect()),
 						part_size: part_size.map(|s| [s[0] as f32, s[1] as f32, s[2] as f32]),
 						..Default::default()
@@ -828,6 +828,8 @@ mod tests {
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(0), property: ustr("Transparency"), value: TypedDeltaValue::Float(0.5) },
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(0), property: ustr("TeamColor"), value: TypedDeltaValue::Int(21) },
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(2), property: ustr("Enabled"), value: TypedDeltaValue::Bool(false) },
+				// more than a count holds: the most it can, not what is left after wrapping
+				TypedDeltaAction::Emit { at: 0.01667, record_id: 1, class: ustr("ParticleEmitter"), emit: u64::from(u32::MAX) + 3, cframe: None, part_size: None },
 			],
 			motion: vec![TypedDeltaMotion { record_id: 0, physics_from: None, keys_start: 0, keys_len: 1 }],
 			motion_keys: vec![TypedDeltaMotionKey { at: 0.01667, cframe: [1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }],
@@ -844,11 +846,12 @@ mod tests {
 		assert!(table.referent(2).is_none());
 		let mut actions = Vec::new();
 		table.convert_actions(&frame, false, &mut actions);
-		assert_eq!(actions.len(), 2);
+		assert_eq!(actions.len(), 3);
 		assert_eq!(actions[0].target, "A");
 		assert_eq!(actions[0].set.get("Transparency"), Some(&json!(0.5)));
 		assert_eq!(actions[1].target, "A");
 		assert_eq!(actions[1].set.get("TeamColor").and_then(Json::as_u64), Some(21));
+		assert!(matches!(actions[2].emit, Some(Emit::Count(u32::MAX))));
 		let mut keys = Vec::new();
 		table.extend_motion_keys(&frame, &frame.motion[0], &mut keys);
 		assert_eq!(keys.len(), 1);
