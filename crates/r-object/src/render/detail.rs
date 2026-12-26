@@ -131,7 +131,7 @@ impl Renderer {
 	fn detail_levels(&self, uri: &str) -> Result<Vec<Vec<u8>>> {
 		let map = if uri.starts_with("rbxassetid://") { self.texture_pack(uri)?.normal.clone().with_context(|| format!("{uri}: the pack has no normal map"))? } else { uri.to_string() };
 		let fetched = self.assets.fetch(&map).map_err(|error| anyhow!("{error}"))?;
-		let mut image = r_object_image::to_rgba8(&r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{map}: {error}"))?);
+		let mut image = r_object_image::to_rgba8(&r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow!("{map}: {error}"))?);
 		if image.width != SIDE || image.height != SIDE {
 			bail!("{map}: {} x {}, not {SIDE} x {SIDE}", image.width, image.height);
 		}

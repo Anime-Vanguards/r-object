@@ -9,8 +9,11 @@ use crate::{Container, Image, ImageError, PixelFormat, layout};
 
 pub(crate) const IDENTIFIER: [u8; 12] = [0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, b'\r', b'\n', 0x1a, b'\n'];
 
-/// Largest accepted uncompressed level (all layers).
-const MAX_LEVEL_BYTES: u64 = 1 << 30;
+/// Bytes a byte of zstd gives at most: a block is 128 KiB or less, and takes 4 bytes or more.
+const ZSTD_BYTES_A_BYTE: u64 = (128 << 10) / 4;
+
+/// Bytes a byte of zlib gives at most: 258 for 2 bits.
+const ZLIB_BYTES_A_BYTE: u64 = 1032;
 
 fn corrupt(detail: impl Into<String>) -> ImageError {
 	ImageError::Corrupt { container: Container::Ktx2, detail: detail.into() }
@@ -167,13 +170,20 @@ fn zlib_level(src: &[u8], expected: usize) -> Result<Vec<u8>, ImageError> {
 	use std::io::Read;
 	let mut out = Vec::with_capacity(expected);
 	flate2::read::ZlibDecoder::new(src)
-		.take(expected as u64 + 1)
+		.take(expected as u64)
 		.read_to_end(&mut out)
 		.map_err(|e| corrupt(format!("zlib: {e}")))?;
 	Ok(out)
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+/// A level as the index gives it: where its bytes are, how many it holds uncompressed, and its size.
+struct Level {
+	src: std::ops::Range<usize>,
+	expected: usize,
+	size: (u32, u32, u32),
+}
+
+pub(crate) fn decode(bytes: &[u8], limit: layout::Limit) -> Result<Image, ImageError> {
 	if bytes.len() < 80 || bytes[0..12] != IDENTIFIER {
 		return Err(corrupt("truncated header"));
 	}
@@ -196,7 +206,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 	}
 	let depth = pixel_depth.max(1);
 	let layers = layer_count.max(1).checked_mul(face_count).ok_or_else(|| corrupt("layer count"))?;
-	layout::check_dimensions(Container::Ktx2, width, height, depth, layers)?;
+	limit.check(Container::Ktx2, width, height, depth, layers)?;
 
 	// levelCount 0 means "level 0 only, generate the rest"
 	let levels_in_file = level_count.max(1);
@@ -211,13 +221,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 	let dfd = if dfd_len > 0 { parse_dfd(&bytes[range(bytes, dfd_offset, dfd_len, "DFD")?]) } else { Dfd::default() };
 	let metadata = if kvd_len > 0 { parse_kvd(&bytes[range(bytes, kvd_offset, kvd_len, "key/value data")?]) } else { Vec::new() };
 
-	let mut levels = Vec::with_capacity(levels_in_file as usize);
+	// Every level against what its bytes can hold, before memory is taken for one
+	let mut index = Vec::with_capacity(levels_in_file as usize);
 	for level in 0..levels_in_file {
 		let entry = 80 + level as usize * 24;
 		let offset = u64_at(bytes, entry);
 		let length = u64_at(bytes, entry + 8);
 		let uncompressed = u64_at(bytes, entry + 16);
-		let src = &bytes[range(bytes, offset, length, "level data")?];
+		let src = range(bytes, offset, length, "level data")?;
 
 		let (w, h, d) = layout::level_dims(width, height, depth, level);
 		let slice_bytes = match format.source {
@@ -228,20 +239,30 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 		let expected = slice_bytes
 			.and_then(|s| s.checked_mul(d as usize))
 			.and_then(|s| s.checked_mul(layers as usize))
-			.filter(|&s| s as u64 <= MAX_LEVEL_BYTES)
 			.ok_or_else(|| corrupt("level too large"))?;
+		let bytes_a_byte = match scheme {
+			0 if src.len() < expected => return Err(corrupt(format!("level {level}: {} bytes, {expected} expected", src.len()))),
+			0 => 1,
+			1 => return Err(unsupported("BasisLZ supercompression")),
+			2 => ZSTD_BYTES_A_BYTE,
+			3 => ZLIB_BYTES_A_BYTE,
+			other => return Err(unsupported(format!("supercompression scheme {other}"))),
+		};
+		if scheme != 0 && uncompressed < expected as u64 {
+			return Err(corrupt(format!("level {level}: {uncompressed} uncompressed bytes, {expected} expected")));
+		}
+		if expected as u64 > (src.len() as u64).saturating_mul(bytes_a_byte) {
+			return Err(corrupt(format!("level {level}: {} bytes can't hold {expected}", src.len())));
+		}
+		index.push(Level { src, expected, size: (w, h, d) });
+	}
 
+	let mut levels = Vec::with_capacity(index.len());
+	for (level, Level { src, expected, size: (w, h, d) }) in index.into_iter().enumerate() {
+		let src = &bytes[src];
 		let data = match scheme {
-			0 => {
-				if src.len() < expected {
-					return Err(corrupt(format!("level {level}: {} bytes, {expected} expected", src.len())));
-				}
-				std::borrow::Cow::Borrowed(&src[..expected])
-			}
-			2 | 3 => {
-				if uncompressed < expected as u64 {
-					return Err(corrupt(format!("level {level}: {uncompressed} uncompressed bytes, {expected} expected")));
-				}
+			0 => std::borrow::Cow::Borrowed(&src[..expected]),
+			_ => {
 				let out = if scheme == 2 { zstd_level(src, expected)? } else { zlib_level(src, expected)? };
 				if out.len() < expected {
 					return Err(corrupt(format!("level {level}: decompressed {} bytes, {expected} expected", out.len())));
@@ -250,8 +271,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 				out.truncate(expected);
 				std::borrow::Cow::Owned(out)
 			}
-			1 => return Err(unsupported("BasisLZ supercompression")),
-			other => return Err(unsupported(format!("supercompression scheme {other}"))),
 		};
 
 		let level_data = match format.source {
@@ -441,6 +460,32 @@ pub(crate) mod tests {
 		let rgb = vec![1u8, 2, 3, 4, 5, 6];
 		let image = crate::decode(&build(23, 2, 1, &[rgb], 0, false, &[])).unwrap();
 		assert_eq!(image.levels[0], [1, 2, 3, 255, 4, 5, 6, 255]);
+	}
+
+	/// A size past the limit is refused by its header, and one that a level's bytes can't hold before memory is taken for
+	/// any level. A whole level of one colour, zstd's smallest, is still read.
+	#[test]
+	fn a_claimed_size_is_checked_before_the_levels() {
+		let claiming = |scheme: u32, width: u32, height: u32| {
+			let mut file = build(131, 4, 4, &bc1_levels(4, 4, 1), scheme, false, &[]);
+			file[20..24].copy_from_slice(&width.to_le_bytes());
+			file[24..28].copy_from_slice(&height.to_le_bytes());
+			file[80 + 16..80 + 24].copy_from_slice(&(u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4)) * 8).to_le_bytes());
+			file
+		};
+		let error = |bytes: &[u8]| crate::decode(bytes).unwrap_err().to_string();
+		assert_eq!(error(&claiming(2, 16_388, 4)), "unsupported Ktx2 image: too large: 16388x4, at most 16384 a side");
+		assert_eq!(error(&claiming(0, 16_384, 16_384)), "corrupt Ktx2 image: level 0: 8 bytes, 134217728 expected");
+		for scheme in [2, 3] {
+			let error = error(&claiming(scheme, 16_384, 16_384));
+			assert!(error.starts_with("corrupt Ktx2 image: level 0: ") && error.ends_with(" bytes can't hold 134217728"), "{error}");
+		}
+		let error = crate::Origin::Download.decode(&claiming(2, 8196, 4)).unwrap_err().to_string();
+		assert_eq!(error, "unsupported Ktx2 image: too large: 8196x4, at most 8192 a side");
+
+		let plain = build(131, 4096, 4096, &[vec![0; 1024 * 1024 * 8]], 2, false, &[]);
+		assert!(plain.len() < 4096, "{} bytes", plain.len());
+		assert_eq!(crate::Origin::Download.decode(&plain).unwrap().levels[0].len(), 1024 * 1024 * 8);
 	}
 
 	#[test]

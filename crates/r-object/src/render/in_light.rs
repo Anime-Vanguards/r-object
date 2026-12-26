@@ -235,7 +235,7 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 		}
 		None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
 	};
-	let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
+	let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
 	let blocks = (image.format == r_object_image::PixelFormat::Bc1 && image.layers <= 1 && image.depth <= 1 && image.width % 4 == 0 && image.height % 4 == 0).then(|| image.levels.clone());
 	let mut image = r_object_image::to_rgba8(&image);
 	let level = image.levels.first().context("sky face without pixels")?;

@@ -52,7 +52,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 	u32::from_le_bytes(b)
 }
 
-pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageError> {
+pub(crate) fn decode(bytes: &[u8], container: Container, limit: layout::Limit) -> Result<Image, ImageError> {
 	if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
 		return Err(corrupt("truncated header"));
 	}
@@ -121,7 +121,7 @@ pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageE
 	if width == 0 || height == 0 {
 		return Err(corrupt("zero size"));
 	}
-	layout::check_dimensions(Container::Dds, width, height, depth, layers)?;
+	limit.check(Container::Dds, width, height, depth, layers)?;
 	let full_chain = layout::full_chain_len(width, height, depth);
 	let level_count = mip_field.clamp(1, full_chain);
 
@@ -437,6 +437,19 @@ mod tests {
 		let image = crate::decode(&file).unwrap();
 		assert_eq!((image.format, image.srgb), (PixelFormat::Bc7, Some(true)));
 		assert!(image.has_alpha);
+	}
+
+	/// A size past the limit is refused by its header, and one the file doesn't hold before memory is taken for it.
+	#[test]
+	fn a_claimed_size_is_checked_before_the_levels() {
+		let error = |bytes: &[u8]| crate::decode(bytes).unwrap_err().to_string();
+		let claiming = |width: u32, height: u32| legacy_header(width, height, 1, DDPF_FOURCC, b"DXT1", 0, [0; 4], 0);
+		assert_eq!(error(&claiming(16_388, 4)), "unsupported Dds image: too large: 16388x4, at most 16384 a side");
+		assert_eq!(error(&claiming(16_384, 16_384)), "corrupt Dds image: 0 data bytes, 134217728 expected");
+		let mut wide = claiming(8196, 4);
+		wide.extend_from_slice(&[0; 2049 * 8]);
+		assert_eq!(crate::decode(&wide).unwrap().width, 8196);
+		assert_eq!(crate::Origin::Download.decode(&wide).unwrap_err().to_string(), "unsupported Dds image: too large: 8196x4, at most 8192 a side");
 	}
 
 	#[test]

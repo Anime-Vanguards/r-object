@@ -530,6 +530,7 @@ fn both_pinned_version_spellings_share_one_download() {
 	let first = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
 	let fetched = first.fetch("rbxassetid://88&Version=+03&next=https://example.com/../x&q=?y").unwrap();
 	assert_eq!((fetched.source, fetched.bytes.as_slice()), (Source::Network, MESH));
+	assert!(fetched.downloaded());
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/88/version/3"]);
 	assert!(first.inner.disk.read_meta("rbxassetid://88?version=3").is_some());
 
@@ -561,6 +562,7 @@ fn disk_cache_is_shared_and_offline_works() {
 	let second = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
 	let fetched = second.fetch("http://www.roblox.com/asset/?id=77").unwrap();
 	assert_eq!((fetched.source, fetched.bytes.as_slice()), (Source::DiskCache, MESH));
+	assert!(fetched.downloaded(), "downloaded before");
 	assert_eq!(ad.requests().len(), 1);
 
 	// Offline: cache only
@@ -735,6 +737,7 @@ fn studio_files_local_files_and_fetch_many() {
 	let path = file.to_string_lossy().into_owned();
 	assert_eq!(a.fetch(&path).unwrap().bytes, b"one");
 	assert_eq!(a.fetch(&path).unwrap().source, Source::LocalFile);
+	assert!(!a.fetch(&path).unwrap().downloaded() && !face.downloaded());
 	std::fs::write(&file, b"second").unwrap();
 	assert_eq!(a.fetch(&path).unwrap().bytes, b"second");
 	assert!(matches!(a.fetch(&install.join("missing.bin").to_string_lossy()), Err(AssetError::NotFound(_))));

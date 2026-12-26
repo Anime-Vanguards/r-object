@@ -308,7 +308,7 @@ fn load_source_checked(
 		}
 		None => (assets.fetch(uri).map_err(|error| LoadError::Cached(anyhow!("{error}")))?, !super::names_local_file(uri)),
 	};
-	let image = match r_object_image::decode(&fetched.bytes) {
+	let image = match r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes) {
 		Ok(image) => image,
 		Err(error) => {
 			let err = anyhow!("{uri}: {error}");

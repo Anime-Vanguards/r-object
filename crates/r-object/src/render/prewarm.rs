@@ -346,7 +346,7 @@ impl CpuPrewarm {
 		let wang_index = assets
 			.fetch(WANG_INDEX)
 			.ok()
-			.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
+			.and_then(|fetched| r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).ok())
 			.map(|image| r_object_image::to_rgba8(&image));
 
 		// 2. Collect unique remote mesh / union descriptors.

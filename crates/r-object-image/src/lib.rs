@@ -26,7 +26,7 @@ mod raster;
 
 pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
 pub use mips::Space as MipSpace;
-pub use raster::{PngRows, png_rows};
+pub use raster::PngRows;
 
 /// Pixel storage of an [`Image`]'s levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -198,28 +198,80 @@ fn is_bmp(bytes: &[u8]) -> bool {
 	matches!(dib, 12 | 16 | 40 | 52 | 56 | 64 | 108 | 124)
 }
 
-/// Decodes any supported image container.
-pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
-	match sniff(bytes) {
-		Some(Container::Dds) => dds::decode(bytes, Container::Dds),
-		Some(Container::Ktx2) => ktx2::decode(bytes),
-		Some(container) => raster::decode(bytes, container),
-		None => Err(ImageError::Unrecognised),
+/// Where an image comes from, which says how large a side it may claim. Anything larger is refused by its header, before
+/// memory is taken for its texels. A render service goes by the same: a picture is the same whoever draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+	/// A file of the user's, or of an install on their machine.
+	File,
+	/// A download, whoever uploaded it. Also what comes inside a request or a place file, not by a path on this machine.
+	Download,
+}
+
+impl Origin {
+	pub fn of(downloaded: bool) -> Origin {
+		if downloaded { Origin::Download } else { Origin::File }
 	}
+
+	/// The largest side an image may have: for a file 16,384, the largest texture r-object asks a GPU for; for a download
+	/// 8,192, as Roblox takes no upload of 8,000 or more a side.
+	pub fn largest_side(self) -> u32 {
+		match self {
+			Origin::File => 16_384,
+			Origin::Download => 8_192,
+		}
+	}
+
+	fn limit(self) -> layout::Limit {
+		layout::Limit { side: self.largest_side() }
+	}
+
+	/// [`decode`] of an image from here.
+	pub fn decode(self, bytes: &[u8]) -> Result<Image, ImageError> {
+		match sniff(bytes) {
+			Some(Container::Dds) => dds::decode(bytes, Container::Dds, self.limit()),
+			Some(Container::Ktx2) => ktx2::decode(bytes, self.limit()),
+			Some(container) => raster::decode(bytes, container, self.limit()),
+			None => Err(ImageError::Unrecognised),
+		}
+	}
+
+	/// [`decode_with_extension`] of an image from here.
+	pub fn decode_with_extension(self, bytes: &[u8], extension: &str) -> Result<Image, ImageError> {
+		let sniffed = sniff(bytes);
+		if extension.eq_ignore_ascii_case("tex") && sniffed == Some(Container::Dds) {
+			return dds::decode(bytes, Container::RobloxTex, self.limit());
+		}
+		if extension.eq_ignore_ascii_case("tga") && sniffed.is_none() {
+			return raster::decode(bytes, Container::Tga, self.limit());
+		}
+		self.decode(bytes)
+	}
+
+	/// [`png_rows`] of an image from here.
+	pub fn png_rows(self, bytes: &[u8]) -> Option<PngRows<'_>> {
+		raster::png_rows(bytes, self.limit())
+	}
+}
+
+/// Decodes any supported image container, as a file of the user's ([`Origin::File`]).
+pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+	Origin::File.decode(bytes)
+}
+
+/// [`PngRows`] of a PNG [`decode`] would read as 8 bits a channel, not interlaced (the `png` decoder
+/// the `image` crate uses, with its transformation: palettes and transparency expanded, bit depths
+/// under 8 widened); `None` for anything else, which [`decode`] reads whole (16-bit and interlaced
+/// PNGs, other containers) or reports.
+pub fn png_rows(bytes: &[u8]) -> Option<PngRows<'_>> {
+	Origin::File.png_rows(bytes)
 }
 
 /// [`decode`] with the file extension (without the dot, any case) as a hint: DDS data from a
 /// `.tex` file reports [`Container::RobloxTex`], and `.tga` files are decoded as TGA even when the
 /// header heuristic of [`sniff`] does not recognise them.
 pub fn decode_with_extension(bytes: &[u8], extension: &str) -> Result<Image, ImageError> {
-	let sniffed = sniff(bytes);
-	if extension.eq_ignore_ascii_case("tex") && sniffed == Some(Container::Dds) {
-		return dds::decode(bytes, Container::RobloxTex);
-	}
-	if extension.eq_ignore_ascii_case("tga") && sniffed.is_none() {
-		return raster::decode(bytes, Container::Tga);
-	}
-	decode(bytes)
+	Origin::File.decode_with_extension(bytes, extension)
 }
 
 /// Expands a block-compressed image to RGBA8 (all levels, layers and slices); RGBA8 images are

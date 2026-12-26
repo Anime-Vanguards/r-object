@@ -903,7 +903,7 @@ fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 		});
 	}
 	let ext = uri.rsplit('.').next().filter(|ext| ext.len() <= 8).unwrap_or("");
-	let image = r_object_image::decode_with_extension(&fetched.bytes, ext).ok()?;
+	let image = r_object_image::Origin::of(fetched.downloaded()).decode_with_extension(&fetched.bytes, ext).ok()?;
 	Some(TextureInfo {
 		source,
 		width: image.width,

@@ -292,6 +292,12 @@ impl Fetched {
 	pub fn kind(&self) -> &'static str {
 		sniff_kind(&self.bytes)
 	}
+
+	/// Whether the bytes were downloaded, now or before (whoever uploaded them), rather than read from a file of the
+	/// user's or of an install.
+	pub fn downloaded(&self) -> bool {
+		matches!(self.source, Source::DiskCache | Source::Network)
+	}
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

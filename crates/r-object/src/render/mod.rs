@@ -2830,7 +2830,7 @@ impl Renderer {
 				assets
 					.fetch(WANG_INDEX)
 					.ok()
-					.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
+					.and_then(|fetched| r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).ok())
 					.map(|image| r_object_image::to_rgba8(&image))
 			})
 			.and_then(|image| GpuTexture::upload(&gpu, WANG_INDEX, &image, TextureUse::Data).ok());

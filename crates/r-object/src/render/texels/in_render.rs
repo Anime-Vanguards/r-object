@@ -11,7 +11,7 @@ impl super::super::Renderer {
 		// an EmissiveMask image (mask_key): its level 0, its red box-filtered into the smaller levels
 		if let Some(mask) = uri.strip_prefix(MASK_PREFIX) {
 			let fetched = self.assets.fetch(mask).map_err(|error| anyhow::anyhow!("{error}"))?;
-			let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
+			let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
@@ -23,15 +23,16 @@ impl super::super::Renderer {
 			Ok(r_object_assets::ContentId::Asset { .. }) => Colour::Asset,
 			_ => Colour::ImageFile,
 		};
-		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, colour, raw)? })
+		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)? })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit
 	/// PNG, r_object_image::png_rows): neither the upload decoded nor any of its levels uncompressed is then
 	/// held whole, only the levels' blocks (a 4096² map's 64 MB of texels, 112 MB while an RGB PNG's
 	/// were widened to RGBA8, for each of a variant's maps at once). The same texels as decoding it whole.
-	fn upload_levels(&self, uri: &str, bytes: &[u8], usage: TextureUse, colour: Colour, raw: bool) -> Result<r_object_image::Image> {
-		if let Some(mut rows) = r_object_image::png_rows(bytes)
+	fn upload_levels(&self, uri: &str, fetched: &r_object_assets::Fetched, usage: TextureUse, colour: Colour, raw: bool) -> Result<r_object_image::Image> {
+		let (origin, bytes) = (r_object_image::Origin::of(fetched.downloaded()), &fetched.bytes);
+		if let Some(mut rows) = origin.png_rows(bytes)
 			&& let Some(mut chain) = self.plan(usage, colour, raw).rows(rows.width(), rows.height())
 		{
 			while let Some(row) = rows.next_row().map_err(|error| anyhow::anyhow!("{uri}: {error}"))? {
@@ -39,7 +40,7 @@ impl super::super::Renderer {
 			}
 			return Ok(chain.finish(rows.has_alpha()));
 		}
-		let image = r_object_image::decode(bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
+		let image = origin.decode(bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
 		Ok(self.chain(image, usage, colour, raw))
 	}
 
