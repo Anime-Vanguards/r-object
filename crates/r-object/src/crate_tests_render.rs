@@ -173,6 +173,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_highlight_cutout_tests;
     #[cfg(test)]
+    mod recorded_highlight_owner_tests;
+    #[cfg(test)]
     mod recorded_mesh_material_tests;
     #[cfg(test)]
     pub mod recorded_mesh_sort_tests {
