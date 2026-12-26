@@ -2524,9 +2524,10 @@ mod tests {
 		let error = refusal["error"].as_str().unwrap_or("");
 		assert!(error.contains("16777216") && error.contains("65536") && error.contains("playbackFile"), "unexpected 413 message: {error}");
 
-		// 5. A paced oversized body (4 MiB sent over ~750 ms, far past the old 250 ms drain cap)
+		// 5. A paced oversized body (4 MiB sent over 1.3 s, far past the old 250 ms drain cap)
 		//    must still be drained cleanly without a TCP RST so the client reads HTTP 413, also when the
-		//    client pauses halfway for longer than one read waits (250 ms).
+		//    client pauses halfway for longer than one read waits (250 ms). In few pieces: on a busy PC
+		//    each pause ends up to 0.7 s late, and the server drains for 10 s.
 		{
 			use std::io::{BufRead, BufReader, Read, Write};
 			let total = 4 * 1024 * 1024usize;
@@ -2535,12 +2536,12 @@ mod tests {
 			stream.set_nodelay(true).unwrap();
 			let head = format!("POST /video HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nContent-Type: application/json\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
 			stream.write_all(head.as_bytes()).unwrap();
-			let chunk = vec![b'b'; 64 * 1024];
+			let chunk = vec![b'b'; 512 * 1024];
 			let chunks = total / chunk.len();
 			for i in 0..chunks {
 				stream.write_all(&chunk).unwrap_or_else(|err| panic!("server reset connection before draining paced 413 body at chunk {i}/{chunks}: {err}"));
 				if i + 1 < chunks {
-					std::thread::sleep(Duration::from_millis(if i == chunks / 2 { 700 } else { 12 }));
+					std::thread::sleep(Duration::from_millis(if i == chunks / 2 { 700 } else { 100 }));
 				}
 			}
 			stream.flush().unwrap();
