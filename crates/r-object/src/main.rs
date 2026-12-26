@@ -542,8 +542,8 @@ struct RenderArgs {
 	/// MSAA samples (1 or 4)
 	#[arg(long, default_value_t = 4)]
 	msaa: u32,
-	/// Render at N times the size and average down
-	#[arg(long, default_value_t = 1)]
+	/// Render at N times the size and average down, 1-4
+	#[arg(long, default_value_t = 1, value_name = "1-4", value_parser = clap::value_parser!(u32).range(1..=4))]
 	supersample: u32,
 	/// No network access for assets
 	#[arg(long)]
@@ -1089,6 +1089,9 @@ fn parse_cameras(text: &str, fov: Option<f32>) -> Result<Vec<CameraSpec>> {
 			set_plain_fov(camera, fov, value.get("fov").is_none());
 		}
 	}
+	if cameras.is_empty() {
+		bail!("--camera: the list has no camera");
+	}
 	Ok(cameras)
 }
 
@@ -1174,6 +1177,9 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		} else {
 			args.views.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()
 		};
+		if names.is_empty() {
+			bail!("--views names no view of {}", dir.display());
+		}
 		let mut views = Vec::new();
 		for name in names {
 			match cameras.iter().find(|(earlier, _)| *earlier == name) {
@@ -1974,6 +1980,9 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	let mut views = if let Some(file) = &args.cameras {
 		let text = std::fs::read(file).with_context(|| format!("--cameras {}", file.display()))?;
 		let cameras: Vec<NamedCamera> = serde_json::from_slice(&text).with_context(|| format!("--cameras {}: a list of {{name, eye, target, fov}} or {{name, cframe, fov}}", file.display()))?;
+		if cameras.is_empty() {
+			bail!("--cameras {}: the list has no camera", file.display());
+		}
 		let mut views = Vec::new();
 		for camera in cameras {
 			let spec = match (camera.cframe, camera.eye, camera.target) {
@@ -2835,6 +2844,52 @@ mod tests {
 		let instance = r#"{"mode":"instance","components":[0,5,10,1,0,0,0,1,0,0,0,1]}"#;
 		assert_eq!(parse_camera(instance, Some(40.0)).unwrap().fov(), 70.0);
 		assert!(matches!(parse_cameras(r#"[{"mode":"current"}]"#, Some(40.0)).unwrap()[0], CameraSpec::Current));
+	}
+
+	/// Runs `r-object <args>`, which has to stop before it reads its input, and returns the error.
+	fn refused(args: &[&str]) -> String {
+		let result = match Cli::try_parse_from(std::iter::once("r-object").chain(args.iter().copied())).expect("CLI parse").command {
+			Command::Render(args) => render(args),
+			Command::Video(args) => video(args),
+			Command::Cost(args) => cost(args),
+			_ => panic!("expected render, video or cost"),
+		};
+		format!("{:#}", result.expect_err("a refusal"))
+	}
+
+	#[test]
+	fn views_without_a_name_are_refused() {
+		for args in [["render", "none.rbxmx", "--views", ","], ["render", "none.rbxmx", "--views", ""], ["cost", "none.rbxmx", "--views", ","], ["video", "none.rbxmx", "--view", ""]] {
+			let error = refused(&args);
+			assert!(error.starts_with("no view named (front, back,"), "{args:?}: {error}");
+		}
+		let dir = std::env::temp_dir().join(format!("r-object-no-views-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(dir.join("summary.json"), r#"{"views":[{"name":"front","camera":[0,5,10,1,0,0,0,1,0,0,0,1],"fov":70}]}"#).unwrap();
+		let error = refused(&["render", "none.rbxmx", "--camera-from", dir.to_str().unwrap(), "--views", ","]);
+		let _ = std::fs::remove_dir_all(&dir);
+		assert!(error.starts_with("--views names no view of "), "{error}");
+	}
+
+	#[test]
+	fn an_empty_camera_list_is_refused() {
+		assert_eq!(refused(&["render", "none.rbxmx", "--camera", "[]"]), "--camera: the list has no camera");
+		let file = std::env::temp_dir().join(format!("r-object-no-cameras-{}.json", std::process::id()));
+		std::fs::write(&file, "[]").unwrap();
+		let error = refused(&["cost", "none.rbxmx", "--cameras", file.to_str().unwrap()]);
+		let _ = std::fs::remove_file(&file);
+		assert!(error.starts_with("--cameras ") && error.ends_with(": the list has no camera"), "{error}");
+	}
+
+	/// The renderer draws 1 to 4 times the size (`ViewRequest::supersample`) and took any other number as the nearest of them.
+	#[test]
+	fn supersample_takes_1_to_4() {
+		let parse = |times: &str| Cli::try_parse_from(["r-object", "render", "a.rbxmx", "--supersample", times]);
+		assert!(["1", "2", "3", "4"].iter().all(|times| parse(times).is_ok()));
+		for times in ["0", "5", "99"] {
+			let error = parse(times).err().expect("a refusal").to_string();
+			assert!(error.contains("is not in 1..=4"), "{times}: {error}");
+		}
 	}
 
 	#[test]
