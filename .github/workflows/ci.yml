@@ -1,9 +1,10 @@
 # Runs on the public repository only: the private one has no free Actions minutes to spare.
 # Third-party actions are pinned to full commit SHAs; Dependabot (private repo) keeps them current.
 #
-# Eight jobs run side by side: one builds the whole workspace, tests the decoding crates and runs Clippy;
-# one runs r-object's binary, integration and documentation tests and builds the examples; six share r-object's
-# library tests, which are the slow part. Each of those six builds only the library's test binary. After them,
+# Nine jobs run side by side: one builds the whole workspace, tests the decoding crates and runs Clippy;
+# one runs r-object's binary, integration and documentation tests and builds the examples; one builds the viewer for
+# web pages, a workspace of its own, and tests it; six share r-object's library tests, which are the slow part.
+# Each of those six builds only the library's test binary. After them,
 # one builds the parity page from their logs, and on main one more publishes it to GitHub Pages.
 name: CI
 
@@ -82,6 +83,54 @@ jobs:
           python -m pip install --disable-pip-version-check --quiet -r tools/board/requirements.txt
           python tools/board/test_board.py
           python tools/board/board.py check
+
+  # The viewer for web pages (docs/web.md): its build for a browser, Clippy over that build, and its tests, which run on this
+  # machine's own GPU or software adapter. The crates it draws with are the ones above; what a browser cannot do in them
+  # (clocks, threads) is looked for by the CI tool tests.
+  web:
+    if: ${{ !github.event.repository.private }}
+    name: Build and test the viewer for web pages (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, 2026-10-16
+        with:
+          toolchain: "1.90.0"
+          components: clippy
+          targets: wasm32-unknown-unknown
+      # (as in the job above)
+      - name: Remove the runner image's other Rust toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          for toolchain in $(rustup toolchain list --quiet | cut -d' ' -f1); do
+            case "$toolchain" in
+              1.90.0-*) ;;
+              *) rustup toolchain uninstall "$toolchain" ;;
+            esac
+          done
+          rustup toolchain list
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: crates/r-object-web
+          shared-key: web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build for a browser
+        working-directory: crates/r-object-web
+        run: cargo build --lib --release --locked --target wasm32-unknown-unknown
+      - name: Clippy
+        working-directory: crates/r-object-web
+        run: cargo clippy --lib --release --locked --target wasm32-unknown-unknown
+      - name: Test the viewer and the decoders it is built with
+        working-directory: crates/r-object-web
+        # (one at a time: its tests draw)
+        run: cargo test --release --locked -p zstd -p r-object-image-tests -p r-object-web --lib -- --test-threads=1
+      - name: Test the page
+        if: ${{ !cancelled() }}
+        run: node --test crates/r-object-web/tests/page.test.mjs
 
   # Everything of r-object's but its library's unit tests: the binary's tests, the integration tests, the
   # documentation tests and the examples (which a plain cargo test builds as ordinary programs). The
