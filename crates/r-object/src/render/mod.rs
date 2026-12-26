@@ -10599,7 +10599,9 @@ impl Renderer {
 				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
 				}
-				if let Some(far) = textures.far {
+				// (a terrain has no larger copy: on the scene board's block of Cobblestone, studio-automation not-emulated/terrain-Cobblestone,
+				// the map's contrast fell to 0.914 of Roblox's at 10 studs and to 0.835 at 18 with it, where its share leaves 0.917 and 0.854)
+				if let Some(far) = textures.far.filter(|_| !on_terrain) {
 					material.far = [far.scale, 1.0 / far.depth];
 				}
 				// Foil's: its normal map's (a negative scale; mesh.wgsl)

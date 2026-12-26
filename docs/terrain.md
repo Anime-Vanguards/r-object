@@ -43,7 +43,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs (measured), laid along
   world axes at each vertex by the way it faces: a wall's, the top's or the bottom's, and one along the slope where it faces up and
   out (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
-  three it gets, so no tile repeats across a field. How far a vertex may shift them is the material's own (measured for ten of
+  three it gets, so no tile repeats across a field. No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
+  Cobblestone). How far a vertex may shift them is the material's own (measured for ten of
   them); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others
   again at the bottom (["Current Terrain"](https://create.roblox.com/docs/parts/materials)): Grass's sides are bare earth, whatever
   the slot's tint. A vertex that faces up and out shows the top's, one that faces out the side's (measured on Pavement); a bottom

@@ -71,7 +71,7 @@
 			assert!(ground.len() > 1, "material {base}: {} parts", ground.len());
 			for part in ground {
 				let material = studio.renderer.part_material(part, &scene.materials, &mut Vec::new(), None, None);
-				assert_eq!((material.offset, material.flags & TEX_ORGANIC), ([0.0; 2], 0), "material {base}");
+				assert_eq!((material.offset, material.far, material.flags & TEX_ORGANIC), ([0.0; 2], [0.0; 2], 0), "material {base}");
 				assert!(matches!(&part.geometry, Geometry::Collision { mesh, .. } if mesh.corners.len() == mesh.positions.len()), "material {base}: where its vertices' maps lie");
 			}
 		}
