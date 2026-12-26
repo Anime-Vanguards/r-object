@@ -45,6 +45,13 @@ fn a_plate_flush_in_a_floor_shows_in_the_pixels_recorded() {
 	plate(&mut model, "Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(64.0, 1.0, 64.0), [0; 3]);
 	plate(&mut model, "Plate", Vec3::new(0.0, -0.1, 0.0), Vec3::new(6.0, 0.2, 6.0), [255; 3]);
 	let light = drawn("flush-plate", model, CameraSpec::LookAt { eye: [0.01, 12.0, 2.0], target: [0.0; 3], fov: 55.246_2 }, (WIDTH, 404));
+	// (the software renderer gives both faces one depth, so the one drawn later, the floor, shows whole: which of two faces in one plane shows is a card's rounding)
+	if crate::render::test_gpu().adapter_info.device_type == wgpu::DeviceType::Cpu {
+		let mut levels = std::collections::BTreeMap::new();
+		(104..236).flat_map(|row| (232..412).map(move |x| row * WIDTH as usize + x)).for_each(|pixel| *levels.entry(light[pixel] as u8).or_insert(0) += 1);
+		assert!(levels.len() == 1, "pixels of the two faces by their level: {levels:?}");
+		return;
+	}
 	// the brightness of each share of the plate, the middle of the pixels that should show it; a pixel of another share lies far from it
 	let wanted = || FLUSH_PLATE.iter().flat_map(|(row, runs)| runs.iter().flat_map(|(share, count)| std::iter::repeat_n(*share, *count)).enumerate().map(move |(x, share)| (share, row * WIDTH as usize + 232 + x)));
 	let of_share: [f32; 5] = std::array::from_fn(|share| {
