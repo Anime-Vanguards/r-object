@@ -800,6 +800,35 @@ fn a_variants_alpha_mode_decides_what_its_colour_maps_alpha_does() {
 	assert!(tinted[0] < untinted[0] - 40, "TintMask: tinted by the part's colour where it is 1: {tinted:?}, {untinted:?}");
 }
 
+/// A variant whose ColorMap is not here (offline, and never downloaded) leaves the part's colour in every AlphaMode, as Studio 0.751 does
+/// until it has its answer (studio-public-api variant-missing-map: Opaque, Overlay, Transparency and TintMask alike). Its emissive mask
+/// glows in that colour as well.
+#[test]
+fn a_variant_without_its_color_map_shows_the_parts_color_in_every_alpha_mode() {
+	let bench = Bench::new("variant-missing-map", &[("7000002".to_owned(), flat([255; 4]))], &[]);
+	let shown = |mode: Option<u32>, masked: bool, light: fn(&mut Environment)| {
+		let mut place = Place::new().variant("Worn", "SmoothPlastic", |builder| {
+			let builder = if masked { map(builder, "EmissiveMask", "7000002").with_property("EmissiveStrength", 0.2f32) } else { builder };
+			match mode {
+				Some(mode) => map(builder, "ColorMap", "7999999").with_property("AlphaMode", Enum::from_u32(mode)),
+				None => builder,
+			}
+		});
+		place.block("SmoothPlastic", "Worn", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [200, 60, 30], 0.0);
+		let (picture, missing) = bench.draw(&place.scene(light), front());
+		assert_eq!(missing.iter().any(|line| line.contains("7999999")), mode.is_some(), "reported: {missing:?}");
+		picture.middle()
+	};
+	let dark: fn(&mut Environment) = |_| {};
+	for (what, masked, light) in [("lit", false, flat_light as fn(&mut Environment)), ("its glow in the dark", true, dark)] {
+		let plain = shown(None, masked, light);
+		assert!(plain[0] > plain[1] + 40, "{what}, no ColorMap: {plain:?}");
+		for (name, mode) in [("Overlay", 0), ("Transparency", 1), ("TintMask", 2), ("Opaque", 3)] {
+			alike(&format!("{what}, {name}"), shown(Some(mode), masked, light), plain, 2);
+		}
+	}
+}
+
 /// The plate with a white variant in AlphaMode Transparency and `color_map`, at `transparency` before a background.
 fn see_through(color_map: &str, transparency: f32, background: f32) -> Picture {
 	let mut place = Place::new().variant("Worn", "Plastic", |builder| map(builder, "ColorMap", color_map).with_property("AlphaMode", Enum::from_u32(1)).with_property("StudsPerTile", 4.0f32));

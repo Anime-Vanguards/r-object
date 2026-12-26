@@ -7692,7 +7692,7 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, varied, .. } = material;
+			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, varied, .. } = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -7761,6 +7761,23 @@ impl Renderer {
 			{
 				missing.push(format!("{}: {error:#} (its SurfaceAppearance hides it)", part.path));
 				return (out, stable && !names_local_file(uri));
+			}
+			// a MaterialVariant's map in AlphaMode Overlay that is not here, and not refused for good (Renderer::variant_refused), leaves
+			// the part's colour, as in the other modes: the white that stands in for a missing map would be laid over it. Studio 0.751
+			// shows the whole colour in every mode until it has its answer (studio-public-api variant-missing-map)
+			if varied
+				&& flags & TEX_ALPHA_OVERLAY != 0
+				&& let Some(color) = &key.color
+				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
+			{
+				missing.push(format!("{}: {error:#} (drawn in its colour)", part.path));
+				if names_local_file(color) {
+					stable = false;
+				}
+				key.color = None;
+				flags &= !(TEX_COLOR | TEX_SRGB | TEX_ALPHA_OVERLAY);
+				// (the glow takes the overlaid colour from the shader, and here there is none: part_material)
+				emission *= linear(part.color);
 			}
 			// a mesh texture the client cannot load draws as an image all of (128, 128, 128) does, whatever the part's Color (studio-automation
 			// ro-issues-1223/loose missing-*, Roblox 0.751: a file that is not there, one that is no image and an asset that is not there, on a
