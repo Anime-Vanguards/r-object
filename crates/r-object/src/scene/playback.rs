@@ -1355,6 +1355,43 @@ impl Channel {
 		Ok(())
 	}
 
+	/// A tween's `to` and keys as a set of the property would take them, before it plays: on its way a value of another form
+	/// would leave the property as it was, without a word. A property r-object doesn't know, and a NaN or an infinity a set
+	/// passes over, go by.
+	fn check_tween(&self, document: &Document, tween: &Tween) -> Result<()> {
+		/// Whether `added` in [`resolved_value`] has a number for every one of the base's.
+		fn adds(base: &serde_json::Value, add: &serde_json::Value) -> bool {
+			match (base, add) {
+				(serde_json::Value::Number(_), add) => add.is_number(),
+				(serde_json::Value::Array(base), serde_json::Value::Array(add)) => base.len() == add.len() && base.iter().zip(add).all(|(base, add)| adds(base, add)),
+				(serde_json::Value::Array(base), add) => add.is_number() && base.iter().all(|base| adds(base, add)),
+				_ => false,
+			}
+		}
+		let instance = document.dom.get_by_ref(self.referent);
+		let named = |name: &str| instance.and_then(|instance| props::get(instance, name));
+		let Some(existing) = named(&tween.property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
+			return Ok(());
+		};
+		for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+			let value = match value.as_object() {
+				Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => continue,
+				Some(map) if map.contains_key("add") => {
+					if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
+						continue;
+					}
+					&map["add"]
+				}
+				_ => value,
+			};
+			if nonfinite::taken(instance, &tween.property, value).is_none() {
+				continue;
+			}
+			self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{}", path_of(document, self.referent), tween.property))?;
+		}
+		Ok(())
+	}
+
 	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
 		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys.
 		if self.integer_id {
@@ -3658,6 +3695,7 @@ impl Playback {
 						state.channels[index].check_asset(&tween.property, value)?;
 					}
 				}
+				state.channels[index].check_tween(document, tween)?;
 				if tween.keys.is_empty() {
 					state.channels[index].events.push((start, Event::Tween(tween.clone())));
 				} else {
@@ -6236,6 +6274,92 @@ mod tests {
 		assert!(ray(&bisected, &mut document, 1.5) && ray(&bisected, &mut document, 2.5), "forced on from 1.3, whatever the playback switches after");
 		bisected.actions.iter_mut().for_each(|action| action.force = false);
 		assert!(!ray(&bisected, &mut document, 2.5), "unforced, the last switch wins");
+	}
+
+	/// A tween to a value its property can't take is refused with the message a set of it gets, at every moment; what the
+	/// property takes plays on.
+	#[test]
+	fn a_tween_takes_the_values_a_set_takes() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+		let mut model = ModelBuilder::new("Fx");
+		let block = model.part(&PartSpec { name: "Block".into(), ..PartSpec::default() });
+		model.child(block, InstanceBuilder::new("ParticleEmitter").with_name("Dust"));
+		model.child(block, InstanceBuilder::new("Decal").with_name("Face"));
+		let gui = model.child(block, InstanceBuilder::new("SurfaceGui").with_name("Gui"));
+		model.child(gui, InstanceBuilder::new("TextLabel").with_name("Label"));
+		let mut document = model.into_document();
+		let mut drawn = |playback: &Playback, at: f32| -> Result<()> {
+			playback.resolve_at(&document, at)?.apply_state(&mut document)?.restore(&mut document);
+			Ok(())
+		};
+		let tweens = |(target, class): (&str, &str), property: &str, value: &serde_json::Value| {
+			let tween = Tween { target: target.into(), property: property.into(), duration: 1.0, ..Default::default() };
+			let key = |at: f32, value: &serde_json::Value| TweenKey { at, value: value.clone(), ..Default::default() };
+			[
+				Tween { to: Some(value.clone()), ..tween.clone() },
+				Tween { keys: vec![key(0.0, value), key(1.0, value)], ..tween.clone() },
+				Tween { target: "Fx".into(), class: Some(class.into()), to: Some(value.clone()), ..tween },
+			]
+		};
+		let (block, dust, face, label) = (("Fx.Block", "BasePart"), ("Fx.Block.Dust", "ParticleEmitter"), ("Fx.Block.Face", "Decal"), ("Fx.Block.Gui.Label", "TextLabel"));
+		for (target, property, value) in [
+			(block, "Size", json!(5)),
+			(block, "Size", json!("big")),
+			(block, "Size", json!([1, 2])),
+			(block, "Transparency", json!([1, 2, 3])),
+			(block, "Transparency", json!("half")),
+			(block, "Color", json!("red")),
+			(block, "Color", json!(5)),
+			(block, "CFrame", json!([3, 1, 0])),
+			(block, "Anchored", json!(5)),
+			(block, "Material", json!("Neon")),
+			(dust, "Lifetime", json!([1, 2, 3])),
+			(face, "Texture", json!(5)),
+			(label, "Size", json!([1, 2, 3])),
+		] {
+			let set = Playback { actions: vec![Action { target: target.0.into(), set: [(property.into(), value.clone())].into(), ..Default::default() }], ..Default::default() };
+			let refused = drawn(&set, 0.5).expect_err("a refused set").root_cause().to_string();
+			for value in [value.clone(), json!({"add": value})] {
+				// (a number is added to every number of a value)
+				if value["add"].is_number() && matches!(property, "Size" | "Color") {
+					continue;
+				}
+				for tween in tweens(target, property, &value) {
+					let error = drawn(&Playback { tweens: vec![tween], ..Default::default() }, 0.5).expect_err(&format!("{property} {value}"));
+					assert_eq!(format!("{error:#}"), format!("playback: {}.{property}: {refused}", target.0));
+				}
+			}
+		}
+		for (target, property, value) in [
+			(block, "Size", json!([1, 2, 3])),
+			(block, "Size", json!({"add": 1})),
+			(block, "Size", json!({"add": [0, 1, 0]})),
+			(block, "Size", json!(["inf", 1, 1])),
+			(block, "Transparency", json!("nan")),
+			(block, "Transparency", json!({"add": "inf"})),
+			(block, "Anchored", json!(false)),
+			(block, "Material", json!(288)),
+			(block, "CFrame", json!([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])),
+			(block, "CFrame", json!({"add": [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]})),
+			(block, "BrickColor", json!(21)),
+			(block, "Transparancy", json!(5)),
+			(dust, "Size", json!(2)),
+			(dust, "Size", json!({"add": 1})),
+			(dust, "Size", json!([[0, 1, 0], [1, 0, 0]])),
+			(dust, "Color", json!([1, 0, 0])),
+			(dust, "Color", json!([[0, 1, 0, 0], [1, 0, 0, 1]])),
+			(dust, "Lifetime", json!(2)),
+			(dust, "Lifetime", json!([1, 2])),
+			(face, "Texture", json!("rbxassetid://1")),
+			(label, "Size", json!([0, 10, "inf", 10])),
+			(label, "Text", json!(5)),
+		] {
+			for tween in tweens(target, property, &value) {
+				drawn(&Playback { tweens: vec![tween], ..Default::default() }, 0.5).unwrap_or_else(|error| panic!("{property} {value}: {error:#}"));
+			}
+		}
 	}
 
 	#[test]
