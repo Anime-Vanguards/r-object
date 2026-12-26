@@ -815,7 +815,7 @@ fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: boo
 
 fn decode_union(key: &str, data: &[u8], smoothing: f32, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
 	let mut mesh = r_object_mesh::decode_union(data).ok()?;
-	mesh.smooth(smoothing);
+	super::smooth_union(&mut mesh, smoothing, key);
 	let cpu = geometry::from_mesh(&mesh);
 	Some((key.to_string(), finish_cpu_mesh(cpu, false, compress)))
 }

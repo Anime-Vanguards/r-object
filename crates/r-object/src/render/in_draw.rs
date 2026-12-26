@@ -466,6 +466,14 @@ pub const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
 pub fn smoothed_key(key: String, smoothing: f32) -> String {
 	if smoothing > 0.0 { format!("{key}#smooth={smoothing}") } else { key }
 }
+/// Smooths a union's normals at its SmoothingAngle, and says so when some of it could only be smoothed roughly.
+#[doc(hidden)]
+pub fn smooth_union(mesh: &mut r_object_mesh::Mesh, smoothing: f32, key: &str) {
+	let rough = mesh.smooth(smoothing);
+	if rough > 0 {
+		eprintln!("r-object: {key}: more surfaces meet at {rough} of its points than are smoothed exactly, so its SmoothingAngle is approximate there");
+	}
+}
 
 // For projection box B, the shader takes normals through B^-1 B^-T (up to positive
 // per-axis input scales). Skew mixes axes and can turn a zero component towards a face.
