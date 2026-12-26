@@ -20,6 +20,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `render/chrome.rs` | `-effects` | `render/chrome/tests.rs` (`-tests-scene`) |
 | `render/composite.rs` | `-effects` | `render/composite/in_draw.rs` (`-draw`), `render/composite/in_render.rs` (`-render`), `render/composite/tests.rs` (`-tests-parts`) |
 | `render/detail.rs` | `-render` | `render/detail/in_draw.rs` (`-draw`), `render/detail/in_effects.rs` (`-effects`), `render/detail/tests.rs` (`-tests-parts`) |
+| `render/downloads.rs` | `-draw` | `render/downloads/tests.rs` (`-tests-parts`) |
 | `render/environment.rs` | `-draw` | `render/environment/in_scene.rs` (`-scene`) |
 | `render/geometry.rs` | `-draw` | `render/geometry/tests.rs` (`-tests-parts`) |
 | `render/gpu.rs` | `-draw` | `render/gpu/cache_tests.rs` (`-tests-parts`) |
@@ -88,9 +89,9 @@ A patch from before the change mostly still applies to the files in the second t
 | `r-object-calibrate-scenes` | `studio/calibrate/`: `characters.rs`, `environment.rs`, `lights.rs` |
 | `r-object-compare` | `scene/`: `session.rs`; `scene/session/`: `property.rs`; `studio/calibrate/`: `exposure.rs`, `sweep.rs`; `studio/`: `capture.rs`, `control.rs`, `evidence.rs`, `export.rs`, `mcp.rs`, `mod.rs`, `place.rs`; `studio/compare/`: `camera_readback_tests.rs`, `quality_tests.rs`; `studio/control/`: `tests.rs`; `studio/evidence/`: `tests.rs` |
 | `r-object-cost` | `cost/`: `agent.rs`, `attribute.rs`, `canvas.rs`, `edits.rs`, `findings.rs`, `grid.rs`, `ids.rs`, `images.rs`, `pixels.rs`, `prices.rs`, `report.rs`, `studio.rs`, `timeline.rs`; `inspect.rs` |
-| `r-object-draw` | `cost/`: `cull.rs`, `meshes.rs`; `render/`: `clouds.rs`, `culling.rs`, `downloads.rs`, `gpu_lost.rs`, `light_clusters.rs`, `materials.rs`, `organic_noise.rs`, `own_art.rs`, `own_sky.rs`, `plastic_grain.rs`, `profile.rs`, `renderdoc.rs`, `resources.rs`, `runs.rs`, `surface_atlas.rs`, `texture_pack.rs`, `wang_index.rs`; `render/clouds/`: `generic.rs`, `own.rs` |
+| `r-object-draw` | `cost/`: `cull.rs`, `meshes.rs`; `render/`: `clouds.rs`, `culling.rs`, `gpu_lost.rs`, `light_clusters.rs`, `materials.rs`, `organic_noise.rs`, `own_art.rs`, `own_sky.rs`, `plastic_grain.rs`, `profile.rs`, `renderdoc.rs`, `resources.rs`, `runs.rs`, `surface_atlas.rs`, `texture_pack.rs`, `wang_index.rs`; `render/clouds/`: `generic.rs`, `own.rs` |
 | `r-object-effects` | `render/skinning/`: `facs.rs` |
-| `r-object-extract` | `scene/extract/`: `kept.rs`; `scene/`: `typed_delta.rs` |
+| `r-object-extract` | `scene/extract/`: `kept.rs`; `scene/`: `made.rs`, `typed_delta.rs` |
 | `r-object-gui` | `render/`: `gui_files.rs`, `gui_fit.rs`, `gui_letters.rs` |
 | `r-object-light` | `render/`: `kept_skies.rs`, `shadow_reuse.rs` |
 | `r-object-playback` | `scene/playback/`: `live_emitters.rs`; `scene/terrain/`: `live.rs` |
