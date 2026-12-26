@@ -240,7 +240,8 @@ pub struct Scene {
 impl Scene {
 	/// The scene as a ViewportFrame draws it (notes/render.md "ViewportFrames"): lit by the frame's own
 	/// light alone ([`Environment::viewport_frame`]), its parts without local lights, Highlights,
-	/// GUIs, particles, beams or trails.
+	/// GUIs, particles, beams or trails, and no adornments or visible attachments (Studio 0.751,
+	/// studio-public-api viewport-adornments/adornments.luau).
 	pub fn in_viewport_frame(&mut self, lighting: environment::ViewportLighting) {
 		self.environment = Environment::viewport_frame(lighting);
 		self.keep_parts_only();
@@ -284,10 +285,10 @@ impl Scene {
 	}
 
 	/// Whether the scene holds what a ViewportFrame leaves out (local lights, Highlights and the Glass
-	/// they keep, GUIs, particles, beams, trails).
+	/// they keep, GUIs, particles, beams, trails, adornments and visible attachments).
 	#[doc(hidden)]
 	pub fn has_more_than_parts(&self) -> bool {
-		!(self.lights.is_empty() && self.highlights.is_empty() && self.kept_glass.is_empty() && self.guis.is_empty() && self.particles.is_empty() && self.beams.is_empty() && self.trails.is_empty())
+		!(self.lights.is_empty() && self.highlights.is_empty() && self.kept_glass.is_empty() && self.guis.is_empty() && self.particles.is_empty() && self.beams.is_empty() && self.trails.is_empty()) || self.parts.iter().any(|part| adornments::is_piece(part))
 	}
 
 	/// Leaves out what a ViewportFrame does not draw ([`Scene::has_more_than_parts`]).
@@ -301,6 +302,7 @@ impl Scene {
 		self.particles.clear();
 		self.beams.clear();
 		self.trails.clear();
+		self.parts.retain(|part| !adornments::is_piece(part));
 	}
 
 	/// What an orbit frames when the scene has a setting ([`Scene::setting`]): its parts, particles,
