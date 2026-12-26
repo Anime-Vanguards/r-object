@@ -90,21 +90,28 @@ fn a_flat_wall_crosses_a_level_in_the_noises_order() {
 	let bench = Bench::new();
 	// (by the level crossed from: the wall's steps and the share of its pixels a level up)
 	let mut crossed: std::collections::BTreeMap<u8, Vec<(f64, f64)>> = std::collections::BTreeMap::new();
+	// (the pixel farthest out of the noise's order, in steps, and where that was)
+	let mut farthest = (0f64, String::new());
 	for at in 0..80 {
 		let steps = 180.0 + f64::from(at) * 0.05;
 		let picture = Bench::draw(&bench.grainy, Square(NEON, 0.0), exposure(steps), 0.2);
-		let levels: Vec<(f64, u8)> = wall_pixels().map(|(x, y)| (noise(x, y), picture[(y * WIDTH + x) as usize])).collect();
+		// (a pixel at the very end of the noise's range may wrap to its other end in the shader's single precision)
+		let levels: Vec<(f64, u8)> = wall_pixels().map(|(x, y)| (noise(x, y), picture[(y * WIDTH + x) as usize])).filter(|(noise, _)| (0.001..0.999).contains(noise)).collect();
 		let low = levels.iter().map(|&(_, level)| level).min().unwrap();
 		let high = levels.iter().map(|&(_, level)| level).max().unwrap();
 		assert!(high - low <= 1, "levels {low} to {high} at {steps:.2} steps");
 		let share = levels.iter().filter(|&&(_, level)| level > low).count() as f64 / levels.len() as f64;
 		if (0.1..0.9).contains(&share) {
-			// (the scene target's 16-bit floats hold the wall's root to a fifth of a step)
-			let wrong = levels.iter().filter(|&&(noise, level)| (level > low) != (noise > 1.0 - share) && (noise - (1.0 - share)).abs() > 0.16).count();
-			assert_eq!(wrong, 0, "{share:.2} of the pixels at {high} at {steps:.2} steps: out of the noise's order");
+			let turn = 1.0 - share;
+			let out = levels.iter().filter(|&&(noise, level)| (level > low) != (noise > turn)).map(|&(noise, _)| (noise - turn).abs()).fold(0.0, f64::max);
+			if out > farthest.0 {
+				farthest = (out, format!("{share:.2} of the pixels at {high} at {steps:.2} steps"));
+			}
 			crossed.entry(low).or_default().push((steps, share));
 		}
 	}
+	// (the scene target's 16-bit floats hold the wall's root to a fifth of a step)
+	assert!(farthest.0 <= 0.16, "a pixel is {:.3} of a step out of the noise's order with {}", farthest.0, farthest.1);
 	let widths: Vec<f64> = crossed.values().filter(|shares| shares.len() > 8).map(|shares| {
 		let count = shares.len() as f64;
 		let (x, y) = (shares.iter().map(|s| s.0).sum::<f64>() / count, shares.iter().map(|s| s.1).sum::<f64>() / count);
