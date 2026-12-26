@@ -2540,7 +2540,7 @@ pub struct Resolved<'a> {
 	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), std::sync::Arc<Timeline>>>,
 	/// What Roblox's own GUI is read from over the recording, with the local player and the stats it was read
 	/// for ([`Resolved::chrome_track`]).
-	chrome: parking_lot::Mutex<Option<(ChromePlaces, std::sync::Arc<super::chrome::Track>)>>,
+	chrome: parking_lot::Mutex<Option<ChromeTrack>>,
 	/// What a live scene keeps from frame to frame beside ([`live`])
 	live: Option<Box<live::Extra>>,
 	/// The history's fast forms ([`history_fast`]), a live scene's only ([`Self::for_live`]); off, it works out every
@@ -2556,6 +2556,10 @@ pub struct Resolved<'a> {
 
 /// The local player and its stats.
 type ChromePlaces = (Option<Ref>, Vec<Ref>);
+
+/// What Roblox's own GUI is read from: whom it was read for, how far the frames went where the recording lists none
+/// ([`Resolved::unlisted_end`]), and what was read.
+type ChromeTrack = (ChromePlaces, Option<f32>, std::sync::Arc<super::chrome::Track>);
 
 struct BirthBox {
 	fixed: super::beams::PartsBox,
@@ -3503,14 +3507,22 @@ impl Playback {
 
 	/// [`Playback::resolve_owned`] finding the targets with `paths`.
 	fn resolve_with(&self, document: &Document, time: f32, paths: &Paths<'_>) -> Result<Resolved<'static>> {
-		let listed = if self.frames.is_none() { time } else { 0.0 };
-		for (name, seconds) in [("time", listed), ("prewarm", self.prewarm)] {
-			if seconds > LONGEST {
-				bail!("playback: a {name} of {seconds} s is past the ten days a playback can run");
-			}
+		if time.is_nan() {
+			bail!("playback: the time to draw is not a number");
+		}
+		let past = || anyhow::anyhow!("playback: a time of {time} s is past the ten days a playback can run (times count from the playback's start)");
+		if self.frames.is_none() && time > LONGEST {
+			return Err(past());
+		}
+		if self.prewarm > LONGEST {
+			bail!("playback: a prewarm of {} s is past the ten days a playback can run", self.prewarm);
 		}
 		let latest = self.latest(time);
 		let grid = frame_times(self.frames.as_deref(), latest, self.prewarm);
+		// (a recording with no frame up to the moment lists none for it either)
+		if grid.is_empty() && time > LONGEST {
+			return Err(past());
+		}
 		let mut tracks = Vec::new();
 		let mut motion_tracks = Vec::with_capacity(self.motion.len());
 		for motion in &self.motion {
@@ -3811,6 +3823,10 @@ impl Resolved<'_> {
 	/// Moves to the moment `time` of the same document, as resolving it there gives, when its frames
 	/// are those this one waits for (false: resolve again).
 	pub fn at(&mut self, time: f32) -> bool {
+		// (resolving says why it refuses such a moment)
+		if time.is_nan() || (time > LONGEST && (self.playback.frames.is_none() || self.grid.is_empty())) {
+			return false;
+		}
 		let latest = self.playback.latest(time);
 		if latest.to_bits() != self.latest.to_bits() {
 			// with no action or tween nothing is timed by the grid: resolving again gives this but for
@@ -4159,7 +4175,9 @@ impl Resolved<'_> {
 
 	/// What a property is at the playback's frames: each value it changes to, with the frame's time, oldest first. A
 	/// keyframe tween's are its own values at its keys' frames (their times are rounded to 10 microseconds in a recording)
-	/// and between them where each frame stands.
+	/// and between them where each frame stands. They end with the frames listed, the last of which every moment from then
+	/// on shows ([`Resolved::frame_time`]); without any, a moment shows itself, and 60ths of a second stand for the frames
+	/// as far as [`Resolved::unlisted_end`].
 	pub(super) fn steps(&self, referent: Ref, property: &str) -> Vec<(f32, serde_json::Value)> {
 		let Some(channel) = self.channel(referent, property) else {
 			return Vec::new();
@@ -4168,11 +4186,12 @@ impl Resolved<'_> {
 		if channel.keyframes.is_none() && !channel.states.iter().any(|(_, state)| matches!(state, ChannelState::Tween { .. })) {
 			return self.change_times(referent, property);
 		}
-		let last = self.grid.last().copied().unwrap_or(0.0);
-		let end = keyed.last().map_or(last, |key| key.0);
-		let further = (1..).map(|index| last + index as f32 / FRAME_RATE).take_while(|&frame| frame <= end + 1.0 / FRAME_RATE);
+		let unlisted = self.unlisted_end().into_iter().flat_map(|drawn| {
+			let end = keyed.last().map_or(0.0, |key| key.0);
+			(1..).map(|index| index as f32 / FRAME_RATE).take_while(move |&frame| frame <= end + 1.0 / FRAME_RATE && frame <= drawn)
+		});
 		let mut steps: Vec<(f32, serde_json::Value)> = Vec::new();
-		for frame in self.grid.iter().copied().filter(|&frame| frame >= 0.0).chain(further) {
+		for frame in self.grid.iter().copied().filter(|&frame| frame >= 0.0).chain(unlisted) {
 			if let Some(value) = channel.at(frame)
 				&& steps.last().is_none_or(|(_, before)| *before != value)
 			{
@@ -4180,6 +4199,12 @@ impl Resolved<'_> {
 			}
 		}
 		steps
+	}
+
+	/// How far the 60ths of a second go that stand for the frames of a recording that lists none up to the moment drawn: to
+	/// the end of the minute after it. `None` when it lists any.
+	fn unlisted_end(&self) -> Option<f32> {
+		self.grid.is_empty().then(|| ((self.time / MINUTE).floor() + 2.0) * MINUTE)
 	}
 
 	/// The playback's frames, as far as it lists them ([`grid_end`]).
@@ -4201,14 +4226,15 @@ impl Resolved<'_> {
 		self.parents.iter().zip(&self.homes).map(|((referent, changes), home)| (*referent, *home, changes.as_slice()))
 	}
 
-	/// What Roblox's own GUI is read from over the recording, made once for a local player and its stats.
+	/// What Roblox's own GUI is read from over the recording, made once for a local player and its stats (and for as far as
+	/// [`Resolved::unlisted_end`] goes).
 	pub(super) fn chrome_track(&self, places: ChromePlaces, make: impl FnOnce() -> super::chrome::Track) -> std::sync::Arc<super::chrome::Track> {
 		let mut kept = self.chrome.lock();
 		match kept.as_ref() {
-			Some((of, track)) if *of == places => track.clone(),
+			Some((of, end, track)) if *of == places && *end == self.unlisted_end() => track.clone(),
 			_ => {
 				let track = std::sync::Arc::new(make());
-				*kept = Some((places, track.clone()));
+				*kept = Some((places, self.unlisted_end(), track.clone()));
 				track
 			}
 		}

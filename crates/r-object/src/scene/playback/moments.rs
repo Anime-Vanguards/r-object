@@ -38,9 +38,40 @@
 		}
 		assert_eq!(resolutions, 3, "once a minute");
 		let error = |playback: Playback, time: f32| format!("{:#}", playback.resolve_at(&document, time).err().unwrap());
-		assert_eq!(error(Playback::default(), far), "playback: a time of 1700000000 s is past the ten days a playback can run");
+		assert_eq!(error(Playback::default(), far), "playback: a time of 1700000000 s is past the ten days a playback can run (times count from the playback's start)");
 		assert!(Playback { frames: Some(vec![0.0]), ..Default::default() }.resolve_at(&document, far).is_ok(), "recorded frames are listed already");
 		assert_eq!(error(Playback { prewarm: far, ..Default::default() }, 1.0), "playback: a prewarm of 1700000000 s is past the ten days a playback can run");
+	}
+
+	/// A resolution moved to a moment resolving refuses gives it up, whether or not anything in the playback is timed, and
+	/// what is no number is refused with recorded frames too.
+	#[test]
+	fn a_resolution_is_not_moved_to_a_moment_that_is_refused() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let mut model = ModelBuilder::new("Sim");
+		model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
+		let document = model.into_document();
+		let bare = Playback::default();
+		let timed = Playback { actions: vec![spec::set("Sim.Part.Transparency=0.5@1").unwrap()], ..Default::default() };
+		for playback in [&bare, &timed] {
+			let mut resolved = playback.resolve_at(&document, 0.0).unwrap();
+			for time in [1.0e9, f32::INFINITY, f32::NAN] {
+				assert!(!resolved.at(time), "{time}");
+				assert!(playback.resolve_at(&document, time).is_err(), "{time}");
+			}
+			// it stays where it was
+			assert!(resolved.time() == 0.0 && resolved.at(1.0) && resolved.time() == 1.0);
+		}
+		let recorded = Playback { frames: Some(vec![0.0]), ..Default::default() };
+		let mut resolved = recorded.resolve_at(&document, 0.0).unwrap();
+		assert!(resolved.at(1.0e9) && !resolved.at(f32::NAN));
+		assert_eq!(format!("{:#}", recorded.resolve_at(&document, f32::NAN).err().unwrap()), "playback: the time to draw is not a number");
+		// a recording that lists no frame up to the moment
+		for frames in [Vec::new(), vec![1.7e9]] {
+			let none = Playback { frames: Some(frames), ..Default::default() };
+			let mut resolved = none.resolve_at(&document, 5.0).unwrap();
+			assert!(!resolved.at(1.0e9) && none.resolve_at(&document, 1.0e9).is_err());
+		}
 	}
 
 	/// A clip's frames drawn from one resolution moved from moment to moment ([`Resolved::at`]) are

@@ -395,6 +395,68 @@
 		assert_eq!(at(&mut document, &playback, 0.0).later(52.0 / 60.0), Some(late));
 	}
 
+	/// A key long after the moment drawn, a clock's time for one, takes no steps up to it, and what is drawn before it is as
+	/// with every frame listed: of a playback without recorded frames, one whose frames end sooner, and one that has none.
+	#[test]
+	fn a_late_key_takes_no_steps_up_to_it() {
+		let keyed = |frames: Option<Vec<f32>>, last: f32| {
+			let (document, mut playback) = recording(100.0, serde_json::json!([]));
+			let keys = serde_json::json!([{"at": 0.5, "value": 100.0}, {"at": 0.7, "value": 60.0}, {"at": 2.0, "value": 30.0}, {"at": last, "value": 90.0}]);
+			playback.tweens = serde_json::from_value(serde_json::json!([
+				{"target": "Scene.Me.Humanoid", "property": "Health", "keys": keys},
+				{"target": "~Players.Player.leaderstats.Coins", "property": "Value", "keys": keys},
+				{"target": "~StarterGui", "property": "Chat", "keys": [{"at": 0.0, "value": true}, {"at": 1.0, "value": false}, {"at": last, "value": true}]}
+			]))
+			.unwrap();
+			playback.frames = frames;
+			(document, playback)
+		};
+		let sixtieths = |count: u32| (0..count).map(|frame| frame as f32 / 60.0).collect::<Vec<f32>>();
+		for last in [5.0, 1.7e9, f32::MAX] {
+			let (mut document, listed) = keyed(Some(sixtieths(60 * 200)), last);
+			let expected = [0.0, 0.65, 0.7, 1.0, 1.05, 2.0, 2.5, 4.95, 5.0, 5.1, 61.0, 130.0].map(|time| (time, at(&mut document, &listed, time)));
+			for frames in [None, Some(Vec::new()), Some(vec![1.7e9])] {
+				let (mut document, playback) = keyed(frames, last);
+				for (time, expected) in &expected {
+					let shown = at(&mut document, &playback, *time);
+					assert_eq!(shown.picture(), expected.picture(), "a key at {last}, drawn at {time}");
+					let track = &shown.origin.0.as_ref().unwrap().1;
+					let most = 60 * 60 * ((time / 60.0) as usize + 2) + 1;
+					assert!(track.stats[0].len() <= most, "a key at {last}, drawn at {time}: {} steps", track.stats[0].len());
+				}
+			}
+			// frames that end before the last key: every later moment shows the last of them
+			let (mut document, short) = keyed(Some(sixtieths(91)), last);
+			let end = at(&mut document, &short, 1.5);
+			assert_eq!(end, at(&mut document, &listed, 1.5));
+			let later = at(&mut document, &short, 4.0);
+			assert_eq!((later.humanoid, later.switches, later.turns), (end.humanoid.clone(), end.switches, end.turns.clone()));
+			assert_eq!(end.origin.0.as_ref().unwrap().1.frames.len(), 91);
+		}
+	}
+
+	/// One resolution moved on past the minutes a recording without frames is read ahead shows each moment's own GUI.
+	#[test]
+	fn a_moved_resolution_without_frames_reads_on() {
+		// (the late action keeps one resolution good for every moment)
+		let (mut document, mut playback) = recording(100.0, serde_json::json!([{"at": 1.7e9, "set": {"Value": 135}, "target": "~Players.Player.leaderstats.Coins"}]));
+		playback.tweens = serde_json::from_value(serde_json::json!([{"target": "Scene.Me.Humanoid", "property": "Health", "keys": [
+			{"at": 0.0, "value": 100.0}, {"at": 150.0, "value": 100.0}, {"at": 151.0, "value": 50.0}, {"at": 1.7e9, "value": 50.0}
+		]}])).unwrap();
+		playback.frames = Some(Vec::new());
+		let moments = [0.0, 100.0, 150.5, 200.0];
+		let expected = moments.map(|time| at(&mut document, &playback, time));
+		assert!(expected[0].humanoid != expected[3].humanoid);
+		let mut resolved = playback.resolve_at(&document, 0.0).unwrap();
+		for (time, expected) in moments.into_iter().zip(expected) {
+			assert!(resolved.at(time), "{time}");
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let shown = read(&document, &resolved, Device::Desktop);
+			undo.restore(&mut document);
+			assert_eq!(shown, Some(expected), "{time}");
+		}
+	}
+
 	#[test]
 	fn a_hits_frames_are_one_run() {
 		let (mut document, playback) = recording(
