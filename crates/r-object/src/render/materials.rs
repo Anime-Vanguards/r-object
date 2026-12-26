@@ -353,8 +353,8 @@ const START_WRAPS: f32 = 20.0;
 /// Read from pictures of our own automation tool (studio-automation sim-53d9d2c, measure-tex, Roblox 0.751): 98 % of 7,062 starts of 2- and
 /// 3-stud cubes lie within 0.0012 of a tile of it (14 % would by chance), 98 % of 124 at 0.3 studs, and all of 48 of 64 x 1 x 64 floors, which
 /// it was not made from. The whole tiles show in the far tilings alone ("a quarter of the near tiling's offset (+ whole tiles)": [`GRANITE_FAR`]).
-pub fn texture_start(textures: &BuiltInTextures, size: glam::Vec3, seed: u64) -> [f32; 2] {
-	let mean = size.element_sum() / 3.0 * textures.start_tiles;
+pub fn texture_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	let mean = (size[0] + size[1] + size[2]) / 3.0 * textures.start_tiles;
 	[seed, seed >> 16].map(|drawn| (mean * TEXTURE_STARTS[(drawn % 64) as usize]).rem_euclid(START_WRAPS))
 }
 
@@ -810,27 +810,19 @@ mod tests {
 	}
 
 	/// A texture starts at the mean of the part's sides times one of the 64 recorded numbers along each axis, whatever way round its sides are,
-	/// and where it starts in its own tiles it starts in the far ones' too; every one of the 64 is drawn, about as often as the others.
+	/// and where it starts in its own tiles it starts in the far ones' too.
 	#[test]
 	fn a_texture_starts_where_the_recorded_rule_puts_it() {
-		let start = |material: u32, use_2022: bool, size: glam::Vec3, seed: u64| texture_start(&built_in_textures(material, use_2022).unwrap(), size, seed);
+		let start = |material: u32, use_2022: bool, size: [f32; 3], seed: u64| texture_start(&built_in_textures(material, use_2022).unwrap(), size, seed);
 		// the first and the last of the 64, on a part 2 x 3 x 4: 3 studs on average
-		assert_eq!(start(784, true, glam::Vec3::new(2.0, 3.0, 4.0), 63 << 16), [(-1.49435f32 * 3.0).rem_euclid(20.0), 1.49125 * 3.0]);
-		assert_eq!(start(784, true, glam::Vec3::new(4.0, 2.0, 3.0), 63 << 16), start(784, true, glam::Vec3::new(2.0, 3.0, 4.0), 63 << 16));
+		assert_eq!(start(784, true, [2.0, 3.0, 4.0], 63 << 16), [(-1.49435f32 * 3.0).rem_euclid(20.0), 1.49125 * 3.0]);
+		assert_eq!(start(784, true, [4.0, 2.0, 3.0], 63 << 16), start(784, true, [2.0, 3.0, 4.0], 63 << 16));
 		// pre-2022 Grass counts tiles of 20/3 studs, its own are 400/39
-		let (grass, own) = (start(1280, false, glam::Vec3::splat(3.0), 63 << 16)[1], 400.0 / 39.0);
+		let (grass, own) = (start(1280, false, [3.0; 3], 63 << 16)[1], 400.0 / 39.0);
 		assert!((grass * own - 1.49125 * 3.0 * 20.0 / 3.0).abs() < 1e-4, "{grass}");
 		for scale in TEXTURES_PRE2022.iter().map(|(_, textures)| *textures).chain(FAR_2022.iter().map(|&(material, _)| built_in_textures(material, true).unwrap())).flat_map(|textures| [textures.far, textures.normal_far]).flatten().map(|far| far.scale) {
 			assert!((START_WRAPS * scale).fract().abs() < 1e-4, "a far tiling of {scale}");
 		}
-		let mut drawn = [0u32; 64];
-		for x in 0..6400 {
-			let seed = crate::scene::part_seed(glam::Vec3::new(x as f32 * 1.5, 2.0, (x % 80) as f32), glam::Vec3::new(4.0, 1.0, 2.0));
-			for part in [seed, seed >> 16] {
-				drawn[(part % 64) as usize] += 1;
-			}
-		}
-		assert!(drawn.iter().all(|&count| (120..=280).contains(&count)), "{drawn:?}");
 	}
 
 	#[test]

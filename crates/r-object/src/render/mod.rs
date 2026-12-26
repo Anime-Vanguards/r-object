@@ -2268,7 +2268,7 @@ fn part_offset(part: &Part) -> [f32; 2] {
 /// seed alone. A terrain is drawn as parts of any size (scene::terrain) that share one seed for each material, and its texture runs on from
 /// one to the next, whatever each of them holds.
 fn built_in_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 2] {
-	if part.class == "Terrain" { part_offset(part) } else { materials::texture_start(textures, part.size, part.seed) }
+	if part.class == "Terrain" { part_offset(part) } else { materials::texture_start(textures, part.size.to_array(), part.seed) }
 }
 
 /// A stable pseudo-random Organic noise offset (noise uv) for a built-in part, standing in for the
@@ -2300,6 +2300,26 @@ mod offset_tests {
 		// another part draws its own
 		let other = Part { seed: crate::scene::part_seed(Vec3::X, Vec3::ONE), ..rock.clone() };
 		assert_ne!(part_offset(&other), part_offset(&rock));
+	}
+
+	/// tests/materials builds materials.rs alone, with no other module and no other crate.
+	#[test]
+	fn the_material_rules_stand_alone() {
+		let rules = include_str!("materials.rs");
+		assert!(["crate::", "glam::", "super::super"].iter().all(|other| !rules.contains(other)), "materials.rs uses another module or crate, which tests/materials doesn't have");
+	}
+
+	/// Each axis of a part draws every one of the 64 places a texture may start at ([`materials::texture_start`]) about as often as the others.
+	#[test]
+	fn parts_draw_every_start_of_a_texture_as_often() {
+		let mut drawn = [0u32; 64];
+		for x in 0..6400 {
+			let seed = crate::scene::part_seed(Vec3::new(x as f32 * 1.5, 2.0, (x % 80) as f32), Vec3::new(4.0, 1.0, 2.0));
+			for axis in [seed, seed >> 16] {
+				drawn[(axis % 64) as usize] += 1;
+			}
+		}
+		assert!(drawn.iter().all(|&count| (120..=280).contains(&count)), "{drawn:?}");
 	}
 
 	/// The ground of two chunks of one Terrain, the second with a hill on it, shows one texture across their border, in every material that
@@ -2345,7 +2365,7 @@ mod offset_tests {
 			let ([left, right], apart) = ([at(flat), at(hilly)], |a: f32, b: f32| ((a - b) - (a - b).round()).abs());
 			assert!(apart(left[0], right[0]) < 1e-3 && apart(left[1], right[1]) < 1e-3, "material {base}: {left:?} tiles on the flat side, {right:?} on the hill's");
 			// (a part's own start goes by its size, which the hill changes: taken for a chunk's, it leaves a seam here)
-			let [low, high] = [flat, hilly].map(|part| materials::texture_start(&textures, part.size, part.seed));
+			let [low, high] = [flat, hilly].map(|part| materials::texture_start(&textures, part.size.to_array(), part.seed));
 			compared += usize::from(apart(low[0], high[0]) > 0.01 || apart(low[1], high[1]) > 0.01);
 		}
 		assert!(compared > 5, "only {compared} materials tell the two starts apart");
