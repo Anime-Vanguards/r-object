@@ -24,6 +24,11 @@ fn card(kit: &Kit, color: Vec3) -> InstanceBuilder {
 
 /// The middle of a [`card`] in `material`, in an Ambient of `ambient` of 255 and no other light.
 fn middle(kit: &Kit, material: u32, color: Vec3, ambient: f32) -> [f32; 3] {
+	middle_at(kit, material, color, ambient, 0.0)
+}
+
+/// [`middle`] at an ExposureCompensation of `exposure`.
+fn middle_at(kit: &Kit, material: u32, color: Vec3, ambient: f32, exposure: f32) -> [f32; 3] {
 	let mut model = ModelBuilder::new("Model");
 	let part = model.part(&PartSpec { size: Vec3::ONE, color: [210, 120, 60], material, ..Default::default() });
 	model.child(part, card(kit, color));
@@ -31,6 +36,7 @@ fn middle(kit: &Kit, material: u32, color: Vec3, ambient: f32) -> [f32; 3] {
 	let env = &mut scene.environment;
 	(env.brightness, env.ambient, env.outdoor_ambient) = (0.0, Vec3::splat(ambient / 255.0), Vec3::splat(ambient / 255.0));
 	(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (0.0, 0.0, false);
+	env.exposure_compensation = exposure;
 	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -20.0], target: [0.0; 3], fov: 20.0 };
 	let request = ViewRequest { width: 64, height: 64, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 	kit.render(&scene, &request)[(32 * 64 + 32) * 3..][..3].try_into().unwrap()
@@ -49,17 +55,25 @@ fn a_vertex_color_tints_by_its_square_above_2_and_below_0_too() {
 	assert!(mixed.iter().zip([191.0, 28.0, 89.0]).all(|(level, studio): (&f32, f32)| (level - studio).abs() <= 2.0), "a channel each: {mixed:?}");
 }
 
-/// On a ForceField VertexColor does stop at 2, and at -2, which looks the same: Studio's ball reads 14 at 1 and -1, and 39 or 40 at 2, 3,
-/// 12, -3 and -6 (a card has one face where the ball has two, so its own levels are lower).
+/// A ForceField goes on past 2 as well, but at 2 its own light is just under the most any surface shows (EXPOSED_CAP), so more is seen
+/// only at a lower ExposureCompensation: Studio's ball reads 14 at 1 and -1, and 39 or 40 at 2, 3, 12, -3 and -6. In the dark, at an
+/// ExposureCompensation of -2, a client's reads 3, 9, 19, 32 and 32 at 1, 2, 3, 12 and 50, and at -3 1, 5, 10, 31 and 31
+/// (studio-automation parity-inbox-130). A card has one face where a ball has two, so its own levels are lower.
 #[test]
-fn a_vertex_color_stops_at_2_on_a_forcefield() {
+fn a_vertex_color_on_a_forcefield_goes_on_past_2_too() {
 	let kit = Kit::new("vertex-color-forcefield");
-	let shown = |value: f32| middle(&kit, crate::cost::FORCEFIELD, Vec3::splat(value), 24.0)[0];
-	let (one, two) = (shown(1.0), shown(2.0));
+	let shown = |value: f32, exposure: f32| middle_at(&kit, crate::cost::FORCEFIELD, Vec3::splat(value), 24.0, exposure)[0];
+	let (one, two) = (shown(1.0, 0.0), shown(2.0, 0.0));
 	assert!(two > one + 10.0, "VertexColor 1: {one}, 2: {two}");
-	assert_eq!(shown(-1.0), one);
+	assert_eq!(shown(-1.0, 0.0), one);
 	for value in [3.0, 12.0, 1e20, -2.0, -3.0, -6.0] {
-		assert_eq!(shown(value), two, "VertexColor {value}, as 2");
+		let level = shown(value, 0.0);
+		assert!((level - two).abs() <= 1.0, "VertexColor {value}: {level}, as 2: {two}");
+	}
+	for exposure in [-2.0, -3.0] {
+		let [two, three, twelve, fifty] = [2.0, 3.0, 12.0, 50.0].map(|value| shown(value, exposure));
+		assert!(three > two + 2.0 && twelve > three + 5.0, "at {exposure}: VertexColor 2: {two}, 3: {three}, 12: {twelve}");
+		assert_eq!(twelve, fifty, "at {exposure}: both as bright as a surface gets");
 	}
 }
 

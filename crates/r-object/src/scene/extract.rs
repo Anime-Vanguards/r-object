@@ -1485,14 +1485,13 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 				};
 				let mesh = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["MeshContent", "MeshId"]) } else { None };
 				texture = props::content(child, &["TextureContent", "TextureId"]);
-				// each channel counts squared (render's `linear`), above 1 and below 0 too: only a ForceField stops at 2, either way. The
+				// each channel counts squared (render's `linear`), above 1 and below 0 too, on a ForceField as on any material. The
 				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38. One that is no finite number
 				// counts 0 (render::recorded_vertex_color_tests)
 				// It "determines the hue change of the FileMesh.TextureId of a FileMesh" (reference/engine/classes/DataModelMesh): a
 				// BlockMesh and a CylinderMesh have no texture
 				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {
-					let most = if props::enum_value(instance, "Material", 256) == FORCEFIELD { 2.0 } else { 1e4 };
-					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).to_array().map(|channel| if channel.is_finite() { channel.clamp(-most, most) } else { 0.0 }).into();
+					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).to_array().map(|channel| if channel.is_finite() { channel.clamp(-1e4, 1e4) } else { 0.0 }).into();
 				}
 				no_face_mesh = mesh_type == mesh_type::FILE_MESH && super::follow::has_tag(child, "NoFace");
 				part.geometry = Geometry::Special {
