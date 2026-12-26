@@ -254,11 +254,12 @@ use r_object_assets::Download;
 			let mut frame = || renderer.render_interactive(&scene, &views, &mut kept).unwrap().0.remove(0).rgba;
 			let first = frame();
 			let capture = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0.remove(0).rgba;
-			let until = Instant::now() + Duration::from_secs(30);
-			while frame() != capture {
-				assert!(Instant::now() < until, "the window never showed what a capture does (queue only: {queue_only})");
+			// (counted in this thread's own looks: a full PC that holds up the maps' threads holds this one up too)
+			let shown = (0..6_000).any(|_| {
 				std::thread::sleep(Duration::from_millis(5));
-			}
+				frame() == capture
+			});
+			assert!(shown, "the window never showed what a capture does (queue only: {queue_only})");
 			QUEUE_ONLY.with(|cell| cell.set(false));
 			let most = |channel: usize| capture.chunks_exact(4).filter(|pixel| (0..3).all(|other| other == channel || i32::from(pixel[channel]) > i32::from(pixel[other]) + 40)).count();
 			assert!((0..3).all(|channel| most(channel) > 20), "the variant's red, the pack's green and the Decal's blue: {:?}", [most(0), most(1), most(2)]);
