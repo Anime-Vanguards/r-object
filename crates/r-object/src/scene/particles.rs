@@ -20,6 +20,11 @@ const MAX_RATE: f32 = 400.0;
 /// The most columns or rows a Custom flipbook grid is read with.
 const MAX_FLIPBOOK_SIZE: i32 = 1024;
 
+/// How far a box of [`ParticleEmitter::reach`] comes at least, each way: an emitter of Size 0.999 on an Attachment ties with any smaller one, one
+/// of Size 1 lies under them.
+#[doc(hidden)]
+pub const LEAST: f32 = 0.9995;
+
 /// How far `point` is from the box from `low` to `high`, 0 within it.
 pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
 	(low - point).max(point - high).max(Vec3::ZERO).length()
@@ -124,6 +129,9 @@ pub struct ParticleEmitter {
 	/// A legacy effect's texels show where their alpha is above a threshold, over a width: (threshold,
 	/// width), the alpha as is for a width 0.
 	pub alpha_ramp: (f32, f32),
+	/// The box a legacy effect is ordered by in place of its flights' (`reach`), along its own axes from where it emits, as recorded (legacy.rs
+	/// `reckon`): its systems are fits, not the numbers a client has. None for a ParticleEmitter.
+	pub reckoned: Option<(Vec3, Vec3)>,
 	/// A legacy effect's rotation turns its texture within the quad, which keeps facing the camera
 	/// upright (the ForceField's rings spin flattened).
 	pub spin_texture: bool,
@@ -473,8 +481,19 @@ impl ParticleEmitter {
 	/// axes and turned with it. And it holds the places of the particles `alive`, whatever their Size. Shape, TimeScale, LockedToPart
 	/// and Squash leave it as it is; WindAffectsDrag and VelocityInheritance were not measured.
 	pub fn reach(&self, alive: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
-		// (an emitter of Size 0.999 on an Attachment ties with any smaller one, one of Size 1 lies under them)
-		const LEAST: f32 = 0.9995;
+		let (low, high) = self.reckoned.unwrap_or_else(|| self.flights());
+		let axes = Mat3::from(self.cframe.matrix3);
+		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
+		let turned = sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)));
+		if self.reckoned.is_some() {
+			return turned;
+		}
+		let from = Vec3::from(self.cframe.translation);
+		alive.into_iter().fold(turned, |(min, max), place| (min.min(place - from), max.max(place - from)))
+	}
+
+	/// The flights' part of [`reach`](Self::reach), along the emitter's own axes from where it emits.
+	pub fn flights(&self) -> (Vec3, Vec3) {
 		const STEPS: usize = 5;
 		// (a negative Drag speeds a flight up past what an f32 holds)
 		const FAR: f32 = 1e15;
@@ -506,11 +525,7 @@ impl ParticleEmitter {
 				high = high.max((from * way).max(to * way) + middle + grown);
 			}
 		}
-		let axes = Mat3::from(self.cframe.matrix3);
-		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
-		let flights = sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)));
-		let from = Vec3::from(self.cframe.translation);
-		alive.into_iter().fold(flights, |(min, max), place| (min.min(place - from), max.max(place - from)))
+		(low, high)
 	}
 }
 
@@ -765,6 +780,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		white_share: 0.0,
 		size_seconds: None,
 		alpha_ramp: (0.0, 0.0),
+		reckoned: None,
 		spin_texture: false,
 		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
 		layers: layers(instance),

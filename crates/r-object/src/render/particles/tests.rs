@@ -60,6 +60,7 @@
 			white_share: 0.0,
 			size_seconds: None,
 			alpha_ramp: (0.0, 0.0),
+			reckoned: None,
 			spin_texture: false,
 			wind: Vec3::ZERO,
 			layers: None,

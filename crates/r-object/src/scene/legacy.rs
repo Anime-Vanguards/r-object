@@ -9,7 +9,7 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 
 use super::load::Document;
-use super::particles::{NumberKeys, ParticleEmitter};
+use super::particles::{LEAST, NumberKeys, ParticleEmitter};
 use super::props;
 
 #[doc(hidden)]
@@ -629,11 +629,47 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		white_share: system.white_share,
 		size_seconds: system.size_seconds,
 		alpha_ramp: system.alpha_ramp,
+		reckoned: None,
 		spin_texture: system.spin_texture,
 		wind,
 		layers: None,
 		born_with: None,
 	}
+}
+
+/// Gives an effect's emitters the box they are ordered by among the see-through things at their depth (`ParticleEmitter::reach`: the nearest
+/// draws first, under the others). A client orders its effects by such boxes too, but our systems are fits to what shows of them, and their
+/// own flights' boxes end a little beside where its effects change sides. Recording ties-1 of 2026-12-25 (studio-automation, two takes alike,
+/// at most 24 things in view): effects of each kind beside still squares of 1 to 21 studs and beside one another, level and from 45 degrees above
+/// and below. These boxes give 51 of its 52 pairs, the last a tie:
+/// - Fire: flame and sparks go together, the sparks over the flame from either side. A square of Size 1 lies over a Fire of Size 5 and one of 1.4
+///   under it; from above one of 6.6 over it and one of 8 under it. So it is narrow and tall: 0.125 Size either way, 0.36 Size at its foot and
+///   1.3 times its sparks' flight.
+/// - Sparkles: a square of Size 7 lies over them, one of 7.5 under them, where the stars' flights reach 8.45.
+/// - Smoke: at Size 5 squares up to 21 lie over it, at Size 1 up to about 15 (r-object PR 97): its puffs' flights and Size studs more.
+/// - Explosion: its layers go one by one. The flash, the ring and the fireball lie under squares of 2 to 45, the sparks and the smoke over them. (Of
+///   the fire only the bright part of the first half second does; a dimmer one after it lies over the squares, which one fireball can't show.)
+/// - ForceField: not recorded beside others; its systems go together by the box round all their flights.
+fn reckon(class: &str, size: f32, mut systems: Vec<ParticleEmitter>) -> Vec<ParticleEmitter> {
+	const UNDER: (Vec3, Vec3) = (Vec3::splat(-1e6), Vec3::splat(1e6));
+	const OVER: (Vec3, Vec3) = (Vec3::splat(-LEAST), Vec3::splat(LEAST));
+	let flights: Vec<_> = systems.iter().map(ParticleEmitter::flights).collect();
+	let boxes = match class {
+		"fire" => {
+			let (low, high) = flights[1];
+			let (across, foot) = ((0.125 * size).max(LEAST), (0.36 * size).max(LEAST));
+			vec![(Vec3::new(-across, (1.3 * low.y).min(-foot), -across), Vec3::new(across, (1.3 * high.y).max(foot), across)); systems.len()]
+		}
+		"sparkles" => vec![(flights[0].0 * 0.888, flights[0].1 * 0.888); systems.len()],
+		"smoke" => vec![(flights[0].0 - size, flights[0].1 + size)],
+		"explosion" => vec![UNDER, UNDER, OVER, UNDER, OVER],
+		_ => vec![flights.iter().fold((Vec3::ZERO, Vec3::ZERO), |all, one| (all.0.min(one.0), all.1.max(one.1))); systems.len()],
+	};
+	assert_eq!(boxes.len(), systems.len(), "a box for each system of {class}");
+	for (system, reckoned) in systems.iter_mut().zip(boxes) {
+		system.reckoned = Some(reckoned);
+	}
+	systems
 }
 
 /// The ParticleEmitters drawing a Fire, Smoke, Sparkles, Explosion or ForceField instance (none for
@@ -664,7 +700,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				wind: super::particles::global_wind(document),
 			};
 			let colors = [props::color(instance, "Color", Vec3::new(236.0, 139.0, 70.0) / 255.0), props::color(instance, "SecondaryColor", Vec3::new(139.0, 80.0, 55.0) / 255.0)];
-			fire_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "fire", system, &placement, color)).collect()
+			reckon("fire", size, fire_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "fire", system, &placement, color)).collect())
 		}
 		"Sparkles" => {
 			let parent = instance.parent();
@@ -685,7 +721,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 			};
 			// SparkleColor tints the stars; their cores stay white
 			let colors = [props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0), Vec3::ONE];
-			sparkles_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "sparkles", system, &placement, color)).collect()
+			reckon("sparkles", 0.0, sparkles_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "sparkles", system, &placement, color)).collect())
 		}
 		"Smoke" => {
 			let parent = instance.parent();
@@ -706,8 +742,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				faded: 0.0,
 				wind: super::particles::global_wind(document),
 			};
-			let system = smoke_system(props::f32(instance, "Size", 1.0).clamp(0.1, 100.0), props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
-			vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))]
+			let size = props::f32(instance, "Size", 1.0).clamp(0.1, 100.0);
+			let system = smoke_system(size, props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
+			reckon("smoke", size, vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))])
 		}
 		"ForceField" => {
 			// Visible false draws nothing (legacy-forcefield-look invisible)
@@ -716,7 +753,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 			}
 			let (center, mount) = forcefield_mount(document, instance.parent());
 			let placement = Placement { frame: Affine3A::from_translation(center), mount, scale: 1.0, speed: 1.0, rise: 1.0, enabled: true, time_scale: 1.0, faded: 0.0, wind: Vec3::ZERO };
-			forcefield_systems().into_iter().zip(FORCEFIELD_COLORS).map(|(system, color)| emitter(document, referent, "forcefield", system, &placement, color)).collect()
+			reckon("forcefield", 0.0, forcefield_systems().into_iter().zip(FORCEFIELD_COLORS).map(|(system, color)| emitter(document, referent, "forcefield", system, &placement, color)).collect())
 		}
 		"Explosion" => {
 			// Visible false shows nothing (it still pushes and breaks joints)
@@ -737,7 +774,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				faded: props::local_transparency(instance).clamp(0.0, 1.0),
 				wind: Vec3::ZERO,
 			};
-			explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect()
+			reckon("explosion", 0.0, explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect())
 		}
 		_ => Vec::new(),
 	}

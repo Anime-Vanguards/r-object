@@ -8878,14 +8878,9 @@ impl Renderer {
 		// adornment and the parts at its place go by size, as nothing was recorded for them. Decals tied in distance go by ZIndex, on parts of
 		// their own as on one part (recorded_decal_order_tests). Beams tied in distance keep their order
 		// in the file: Studio's order there follows no rule (beam-ties: the same pairs swap between a head-on and an oblique view)
-		// A built-in effect's systems (`ParticleEmitter::mount`) at one place keep their own order, back to front, whatever their boxes: an
-		// Explosion's smoke lies over its fireball (recording expl-1 of 2026-12-24: from 10 to 27 frames the fireball shows half the
-		// light it has with the smoke behind it). Among other emitters they count by the nearest of their boxes
-		let effect_reach = |draw: &particles::ParticleDraw| {
-			let of_effect = |other: &&particles::ParticleDraw| scene.particles[other.emitter].referent == scene.particles[draw.emitter].referent;
-			let (before, after) = particle_view.draws.split_at(particle_view.draws.partition_point(|other| other.emitter < draw.emitter));
-			before.iter().rev().take_while(of_effect).chain(after.iter().take_while(of_effect)).map(|other| other.reach).fold(f32::MAX, f32::min)
-		};
+		// A legacy effect goes by a box of its own (scene/legacy.rs `reckon`), one for all its systems, so they keep their own order, back to front: a
+		// Fire's sparks over its flame. An Explosion's go one by one: its smoke over its fireball (recording expl-1 of 2026-12-24: from 10 to 27
+		// frames the fireball shows half the light it has with the smoke behind it), and what stands at its place between them
 		let by_size: std::collections::HashSet<u32> = transparent
 			.iter()
 			.filter(|(_, blended)| matches!(blended, Blended::Part(draw) if draw.by_size))
@@ -8897,7 +8892,6 @@ impl Renderer {
 			Blended::Part(_) => (0, 0.0, f32::NEG_INFINITY, place as i64),
 			Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
 			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
-			Blended::Particles(draw) if scene.particles[draw.emitter].mount.is_some() => (1, effect_reach(draw), 0.0, 0),
 			Blended::Particles(draw) => (1, draw.reach, 0.0, 0),
 			// a ForceField's rings and stars at one place keep their own order, over the emitters there
 			Blended::Legacy(_) => (1, f32::MAX, 0.0, 0),
