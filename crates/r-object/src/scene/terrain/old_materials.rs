@@ -15,7 +15,8 @@
 //! shift its base color toward specified color", Terrain:SetMaterialColor) moves the texture from the default colour to the new one
 //! by hue, saturation and value. In luma and two chromas (YCoCg) of the texel as a part's colour is stored (the square root of its
 //! light), the luma is scaled by the ratio of the two values, the chromas by that and the ratio of the two saturations, each ratio
-//! at most 2, and the chromas turn by the difference of the two hues ([`shift`]; mesh.wgsl `terrain_shifted`). So any grey makes
+//! at most 2, and the chromas turn by the difference of the two hues ([`shift`]; mesh.wgsl `terrain_shifted`). The mean of 62 of 63
+//! pictures (21 materials in white, dark red and dark green) is within 1 of 255 of it; CrackedLava in green clips. So any grey makes
 //! every texel grey, and red Grass is pink. Studio also shows the maps a little more colourful and blurrier than they are (TERRAIN_LIFT
 //! and TERRAIN_LEVELS there).
 //!
@@ -36,17 +37,25 @@ pub const DOWN: f32 = 0.6;
 /// The furthest a colour moves its material's value and saturation, as a ratio to the default colour's
 const MOST: f32 = 2.0;
 
-/// How much CrackedLava glows: a texel of light (r, g, b), in the slot's colour, emits GLOW * (r + g + b)^0.63 times that, whatever the
-/// light on it. Fitted to one block in two colours, without light and under white ambient light (Studio 0.751): within 2.4 of 255 rms,
-/// where no function of the texel's colour comes closer than 1.8.
-const GLOW: f32 = 4.05;
+/// How much CrackedLava glows: a texel whose light is (r, g, b) in the map emits GLOW * (r + g + b)^0.66 times its light in the slot's
+/// colour, whatever the light on it. So a dark slot dims the glow as it dims the texture, and no more. Fitted to one block without light
+/// and under white ambient light (Studio 0.751) in two bright colours, the default (232, 156, 74) and (31, 63, 213): within 2.1 of 255
+/// rms in both. They do not tell whether the strength goes by the map's texel or by that in the slot's colour; six darker colours, not
+/// fitted, do. In (58, 39, 18), (8, 16, 53), (58, 58, 58), (58, 10, 0), (116, 78, 37) and (16, 32, 107) this rule is within 0.4 to 1.0,
+/// the other one 1.4 to 6.0 off, its cracks all but black.
+const GLOW: f32 = 4.12;
 
 /// A picture's colour, normal and roughness maps (asset ids), the studs its tiles are across, how many steps a tile its shifts at the
 /// grid's corners take (0: any shift) and the degrees it is turned by there at most, either way
 type Picture = ([u64; 3], f32, f32, f32);
 
 /// By default material ([`DEFAULT_MATERIALS`]): its picture on every face; or on the top and the bottom, and on the sides; or on the
-/// top, the sides and the bottom. The sizes are within 2 % where the picture is turned or the match is weaker, and closer elsewhere.
+/// top, the sides and the bottom.
+///
+/// The sizes are our own measurement, none is from a file of Roblox's. Where the shifts take whole steps, the size is the one at which
+/// they fall on the steps, good to 0.05 studs (Ice's sides measure 16.79). The others come from matching the pictures alone, good to
+/// 1 to 2 %. Nine of those are set to the nearest size measured the first way, in this material or another: the tops of Grass,
+/// Sandstone, LeafyGrass and Asphalt, the sides of Sand, Glacier and Asphalt, and Snow and Ground.
 const PICTURES: [&[Picture]; 21] = [
 	&[([7_547_307_376, 7_547_336_606, 7_547_308_019], 16.84, 0.0, 90.0), ([7_547_621_556, 7_547_191_705, 7_547_622_691], 21.05, 5.0, 0.0), ([7_551_927_733, 7_547_193_357, 7_547_625_590], 9.3, 0.0, 0.0)], // Grass
 	&[([7_547_309_616, 7_546_656_859, 7_547_626_537], 7.65, 0.0, 0.0)], // Slate

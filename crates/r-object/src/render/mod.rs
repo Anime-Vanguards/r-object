@@ -7782,6 +7782,17 @@ impl Renderer {
 				key.color = None;
 				flags &= !(TEX_COLOR | TEX_ALPHA_OVERLAY);
 			}
+			// a terrain's older picture that is not here (offline before the maps are in the store, or a download that failed) leaves
+			// the slot's colour, without the glow: the white that stands in for a missing map is no picture to move to that colour (own).
+			// TEX_TERRAIN_SHIFT stays, as while the map is on its way: it lays the other two maps, and does nothing to a colour of no map
+			if flags & TEX_TERRAIN_SHIFT != 0
+				&& let Some(color) = &key.color
+				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
+			{
+				missing.push(format!("{}: {error:#} (drawn in its colour)", part.path));
+				key.color = None;
+				flags &= !(TEX_COLOR | TEX_SRGB);
+			}
 			let part_index = draws.len() as u32;
 			// Studio's head mesh (not the cylinder drawn while it is unavailable)
 			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. }) && !Arc::ptr_eq(&mesh, &self.primitives[&Primitive::Cylinder]);
@@ -12038,7 +12049,8 @@ impl Renderer {
 			let refused = if local || streaming.is_some() || !self.assets.allows_fetches() || !variant_refused_maps() {
 				None
 			} else {
-				variant.and_then(|variant| self.variant_refused(variant, stand_ins))
+				// (a terrain's older picture is the place's own, no pack a client makes of a MaterialVariant's maps: what it has, it shows)
+				variant.filter(|_| old_materials::laid(part.material, &part.material_variant).is_none()).and_then(|variant| self.variant_refused(variant, stand_ins))
 			};
 			let maps = if local || refused.is_some() {
 				// a map that is a local file a client never loads, or an asset id Roblox will not give, and then makes no
@@ -16667,6 +16679,11 @@ mod variant_refusal_tests {
 	/// A white Plastic block whose MaterialVariant's ColorMap is `ID`, drawn by `renderer`: its material, what it reported
 	/// missing.
 	fn variant_block(renderer: &Renderer) -> (PartMaterial, Vec<String>) {
+		block_of(renderer, 256, "Bad")
+	}
+
+	/// The same of base material `base` in the variant `name`.
+	fn block_of(renderer: &Renderer, base: u32, name: &str) -> (PartMaterial, Vec<String>) {
 		let part = crate::scene::Part {
 			path: "Block".into(),
 			class: "Part".into(),
@@ -16674,8 +16691,8 @@ mod variant_refusal_tests {
 			size: Vec3::splat(4.0),
 			geometry: Geometry::Block,
 			color: Vec3::ONE,
-			material: 256,
-			material_variant: "Bad".into(),
+			material: base,
+			material_variant: name.into(),
 			transparency: 0.0,
 			reflectance: 0.0,
 			cast_shadow: true,
@@ -16730,6 +16747,21 @@ mod variant_refusal_tests {
 		assert_eq!(material.albedo, materials::VARIANT_UNLOADED_ALBEDO);
 		assert!(material.key == MaterialKey::default(), "no maps");
 		assert!(missing.iter().any(|line| line.contains("999999999999999")), "reported missing: {missing:?}");
+	}
+
+	/// A terrain's older picture is no such variant: it keeps its whole colour and whatever maps there are.
+	#[test]
+	fn an_older_terrain_picture_without_its_maps_keeps_its_colour() {
+		const GRASS: u32 = 1280;
+		let state = FixtureState::new("older-terrain-refused");
+		let picture = old_materials::faces(0)[0].0.clone();
+		let maps = old_materials::variant(GRASS, &picture).expect("the older Grass");
+		for uri in [&maps.color_map, &maps.normal_map, &maps.roughness_map].into_iter().flatten() {
+			remember_not_found(state.path(), uri);
+		}
+		let (material, _) = block_of(&renderer(state.path(), false), GRASS, &picture);
+		assert_eq!(material.albedo, 1.0);
+		assert_eq!(material.key.color, maps.color_map.as_deref().map(texels::material_key));
 	}
 
 	/// One whose map the store has not downloaded yet, asked by a load that may not wait for it (as a live window's), keeps

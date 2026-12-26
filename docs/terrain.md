@@ -50,7 +50,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   materials turned, and the three nearest corners are blended. The shifts are r-object's own, fixed by the place. A colour does
   not multiply the maps: it moves them from the material's default colour by hue, saturation and value, the last two at most
   doubled. Any grey makes the material grey, and red Grass is pink. CrackedLava
-  also glows in the slot's colour, brighter texels more than in proportion. A slot with a MaterialVariant is not changed.
+  also glows in the slot's colour, the brighter the map's own texel is the more, and more than in proportion. A colour map that is
+  not there (offline, or a failed download) leaves the slot's colour without a glow (own). A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
   or Bottom. Each quad of the surface is the side of one cell, and its triangles take that cell's slot (Terrain: "the material of

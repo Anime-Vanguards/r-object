@@ -1077,8 +1077,8 @@ var<private> blacked_out: vec3<f32> = vec3<f32>(0.0);
 // Studio shows them all with a little more of both chromas than the published maps have, in the default colours too: by 0.7 and 1.1 of
 // 255 on average over the 21 materials. The luma is the maps' own (within 0.1 of 255, median).
 const TERRAIN_LIFT: f32 = 0.9 / 255.0;
-// How the older CrackedLava's glow grows with its texel's light (scene::terrain::old_materials GLOW)
-const TERRAIN_GLOW_POWER: f32 = 0.63;
+// How the older CrackedLava's glow grows with its map's own light (scene::terrain::old_materials GLOW)
+const TERRAIN_GLOW_POWER: f32 = 0.66;
 fn terrain_shifted(light: vec3<f32>, shift: vec3<f32>) -> vec3<f32> {
 	let texel = sqrt(light);
 	let luma = (texel.r + 2.0 * texel.g + texel.b) * 0.25 * shift.x;
@@ -1254,8 +1254,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			base = colour_map * albedo_scale;
 		} else if ((flags & TEX_TERRAIN_SHIFT) != 0u) {
 			base = terrain_shifted(texel.rgb, instance.tint.rgb);
-			// CrackedLava's glow, stronger where the texel is brighter (scene::terrain::old_materials GLOW)
-			surface.emissive = base * instance.params.w * pow(max(base.r + base.g + base.b, 1e-6), TERRAIN_GLOW_POWER);
+			// CrackedLava's glow: the texel in the slot's colour, stronger where the map's own is brighter, whatever that colour
+			// (scene::terrain::old_materials GLOW)
+			surface.emissive = base * instance.params.w * pow(max(texel.r + texel.g + texel.b, 1e-6), TERRAIN_GLOW_POWER);
 		} else {
 			// a MeshPart's or SpecialMesh's own texture replaces its colour (a MeshPart's vertex colours tint
 			// it as they tint the colour: fixtures/vertex-colour-maps.luau in a Roblox 0.747 client, quads of
