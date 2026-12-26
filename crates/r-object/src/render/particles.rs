@@ -1818,15 +1818,14 @@ impl ParticlePipelines {
 /// Precomputed camera-independent per-emitter summaries so `encode` never scans all particles.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EmitterSummary {
-	/// Exact `particles_box` (`position +/- size.max(0)`) for effect occlusion testing.
-	pub occlusion_box: Option<(Vec3, Vec3)>,
 	/// Tight AABB of particle center positions alone (before `follow_offset`).
 	pub pos_bounds: Option<(Vec3, Vec3)>,
 	/// Maximum corner reach `size * (1 + |squash|) * sqrt(2)` across particles.
 	pub corner_reach: f32,
 	/// Maximum particle `size` across particles.
 	pub max_size: f32,
-	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance.
+	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance, and what must lie behind opaque parts
+	/// for one with a ZOffset not to be drawn.
 	pub reach: (Vec3, Vec3),
 	/// Whether any particle is a burst (`!particle.rate`).
 	pub has_non_rate: bool,
@@ -1854,11 +1853,6 @@ pub struct PreparedParticles {
 }
 
 impl PreparedParticles {
-	/// One emitter's particles.
-	pub(super) fn of(&self, emitter: usize) -> &[Particle] {
-		self.particles.get(emitter).map_or(&[], Vec::as_slice)
-	}
-
 	/// Precomputed summary for one emitter.
 	pub(super) fn summary(&self, emitter: usize) -> Option<&EmitterSummary> {
 		self.summaries.get(emitter)
@@ -1979,7 +1973,6 @@ pub(super) fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -
 		return (
 			Vec::new(),
 			EmitterSummary {
-				occlusion_box: None,
 				pos_bounds: None,
 				corner_reach: 0.0,
 				max_size: 0.0,
@@ -1989,8 +1982,6 @@ pub(super) fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -
 			0,
 		);
 	}
-	let mut occ_min = Vec3::splat(f32::INFINITY);
-	let mut occ_max = Vec3::splat(f32::NEG_INFINITY);
 	let mut pos_min = Vec3::splat(f32::INFINITY);
 	let mut pos_max = Vec3::splat(f32::NEG_INFINITY);
 	let mut max_size = 0.0f32;
@@ -2007,9 +1998,6 @@ pub(super) fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -
 			drawn_count += 1;
 		}
 		let sz = p.size.max(0.0);
-		let half = Vec3::splat(sz);
-		occ_min = occ_min.min(p.position - half);
-		occ_max = occ_max.max(p.position + half);
 		pos_min = pos_min.min(p.position);
 		pos_max = pos_max.max(p.position);
 		max_size = max_size.max(sz);
@@ -2057,7 +2045,6 @@ pub(super) fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -
 	(
 		emitter_pre,
 		EmitterSummary {
-			occlusion_box: Some((occ_min, occ_max)),
 			pos_bounds: Some((pos_min, pos_max)),
 			corner_reach,
 			max_size,

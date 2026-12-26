@@ -282,6 +282,8 @@ mod recorded_faces;
 #[cfg(test)]
 mod recorded_gui_tests;
 #[cfg(test)]
+mod recorded_hidden_emitter_tests;
+#[cfg(test)]
 mod recorded_name_tag_tests;
 #[cfg(test)]
 mod recorded_materials_tests;
@@ -3277,16 +3279,6 @@ enum Blended<'a> {
 enum BlendRun {
 	Blended(std::ops::Range<usize>),
 	Legacy(std::ops::Range<usize>),
-}
-
-/// The box a Roblox client's occlusion culling tests an effect by, where it stands before its ZOffset (as
-/// `r-object cost` boxes it): an emitter's particles, each a square of twice its size round its place.
-fn particles_box(particles: &[particles::Particle]) -> Option<(Vec3, Vec3)> {
-	particles.iter().fold(None, |bounds, particle| {
-		let half = Vec3::splat(particle.size.max(0.0));
-		let (low, high) = (particle.position - half, particle.position + half);
-		Some(bounds.map_or((low, high), |(min, max): (Vec3, Vec3)| (min.min(low), max.max(high))))
-	})
 }
 
 /// Of `effects` (an emitter's or a beam's index and its box), those whose box lies wholly behind what a
@@ -9907,9 +9899,10 @@ impl Renderer {
 			let emitter_count = {
 				for (di, draw) in particle_view.draws.iter().enumerate() {
 					if scene.particles[draw.emitter].z_offset > 0.0
-						&& let Some(bounds) = prepared.particles.summary(draw.emitter).and_then(|s| s.occlusion_box).or_else(|| particles_box(prepared.particles.of(draw.emitter)))
+						&& let Some(summary) = prepared.particles.summary(draw.emitter)
 					{
-						combined.push((draw.emitter, bounds));
+						// (where it stands before its ZOffset)
+						combined.push((draw.emitter, (draw.center + summary.reach.0, draw.center + summary.reach.1)));
 						em_draw_indices.push(di);
 					}
 				}
