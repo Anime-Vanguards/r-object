@@ -618,7 +618,8 @@
 		let tween = |property: &str| -> Playback {
 			serde_json::from_value(json!({"tweens": [{"target": "Lighting", "property": property, "keys": [{"at": 0.5, "value": {"initial": true}}, {"at": 0.52, "value": 8}]}]})).unwrap()
 		};
-		for (held, start) in [(Some(("TimeOfDay", Variant::String("06:30:00".into()))), 6.5f32), (Some(("ClockTime", Variant::Float32(7.25))), 7.25), (None, crate::scene::environment::Environment::default().clock_time)] {
+		// A Lighting with neither property gets the class's TimeOfDay (14:00:00). A scene without a Lighting gets Environment::default().
+		for (held, start) in [(Some(("TimeOfDay", Variant::String("06:30:00".into()))), 6.5f32), (Some(("ClockTime", Variant::Float32(7.25))), 7.25), (None, 14.0)] {
 			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 			let root = dom.root_ref();
 			let mut lighting = InstanceBuilder::new("Lighting").with_name("Lighting");
@@ -627,6 +628,7 @@
 			}
 			dom.insert(root, lighting);
 			let mut document = Document::new(dom);
+			assert_eq!(crate::scene::extract::environment(&document).unwrap().clock_time, start, "before playback");
 			for (at, hour) in [(0.0f32, start), (1.0, 8.0)] {
 				let undo = tween("ClockTime").resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap();
 				assert_eq!(crate::scene::extract::extract(&document).environment.clock_time, hour, "at {at} s, from {start}");
