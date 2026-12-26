@@ -51,12 +51,12 @@ type Shown = Option<(u8, usize)>;
 
 fn shown(corner: &Corner, dresses: &[Option<Dress>]) -> Shown {
 	let dress = dresses.get(usize::from(corner.slot))?.as_ref()?;
-	// a corner that faces up and out shows the top's: on the scene board's Pavement (studio-automation not-emulated/terrain-Pavement) the bevel's
-	// detail follows Roblox's picture at 0.92 with the top's map and at 0.81 with the side's, and the wall's colour at 0.60 with the side's at
-	// its foot and at 0.03 with the top's (normalised cross-correlation)
+	// a slope up shows the top's, one that hangs over the bottom's (studio-automation fl-terrain/r4c, a ball of Pavement: its side's map, which is
+	// bluer, on the corners that lie as a side alone, and the top's on all others: it has no bottom's. A material that has one is taken to show it
+	// on both)
 	let face = match corner.face {
-		1 | 6.. => 0,
-		4 => 2,
+		1 | 6..=9 => 0,
+		4 | 10..=13 => 2,
 		_ => 1,
 	};
 	// (looks that are alike are one)
@@ -81,6 +81,9 @@ const ALONE: u32 = 0;
 const AMONG_OTHERS: u32 = 3;
 const ONE_PLACE: u32 = 4;
 
+/// The ways a corner's maps may lie ([`Corner::face`], mesh.wgsl `TERRAIN_KIND`)
+const WAYS: u32 = 18;
+
 /// What the shader reads of a corner (mesh.wgsl `terrain_corners`): its random byte, its face, and whether its material is this
 /// layer's (`own`), one drawn before it or one to come
 fn code(corner: &Corner, drawn: Ordering, own: u32) -> f32 {
@@ -89,7 +92,7 @@ fn code(corner: &Corner, drawn: Ordering, own: u32) -> f32 {
 		Ordering::Less => 1,
 		Ordering::Greater => 2,
 	};
-	(u32::from(corner.random) + 256 * u32::from(corner.face) + 4096 * kind) as f32
+	(u32::from(corner.random) + 256 * (u32::from(corner.face) + WAYS * kind)) as f32
 }
 
 #[derive(Default)]

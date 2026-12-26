@@ -41,14 +41,16 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   [SetMaterialSlot](https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialSlot) supplies the tint for
   a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
   from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs (measured), laid along
-  world axes at each vertex by the way it faces: a wall's, the top's or the bottom's, and one along the slope where it faces up and
-  out (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
+  world axes at each vertex by the way it faces, one of eighteen: the six sides' and one half way between any two that meet (measured).
+  How high its normal points tells which kind (its unit vector's Y, measured): from 0.9 the top's, from 0.4 a slope's, from -0.6 a
+  side's, from -0.8 an overhang's, below that the bottom's. A side's is
+  half way between two where the normal goes at least half as far along one level axis as along the other. On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
   three it gets, so no tile repeats across a field. No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
   Cobblestone). How far a vertex may shift them is the material's own (measured for ten of
   them); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others
   again at the bottom (["Current Terrain"](https://create.roblox.com/docs/parts/materials)): Grass's sides are bare earth, whatever
-  the slot's tint. A vertex that faces up and out shows the top's, one that faces out the side's (measured on Pavement); a bottom
-  the guide lists none for shows the side's (own). Water keeps its own look.
+  the slot's tint. A vertex on a slope shows the top's, one on a side the side's, and an overhang and a bottom the bottom's, or the
+  top's where the guide lists none for it (measured on Pavement; that an overhang of Grass and Glacier shows the bottom's is own). Water keeps its own look.
 - In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
   its own (the same page, "Pre-2022 Terrain"), which are not drawn yet. r-object draws the 2022 maps' pattern in the mean colour Studio shows
   (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from

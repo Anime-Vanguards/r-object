@@ -36,7 +36,7 @@ fn read(mesh: &Triangles, triangle: &[u32; 3], near: [f32; 3]) -> [[u32; 3]; 3] 
 	}
 	std::array::from_fn(|corner| {
 		let code = (codes[corner] / weights[corner]).round() as u32;
-		[code & 255, (code >> 8) & 15, code >> 12]
+		[code & 255, (code >> 8) % WAYS, (code >> 8) / WAYS]
 	})
 }
 

@@ -564,10 +564,11 @@ const SIDE: &str = "\0side";
 const BOTTOM: &str = "\0bottom";
 
 /// The name of what a terrain shows of a built-in material on a face (Enum.TerrainFace: 0 top, 1 side, 2 bottom), empty where that is what a
-/// part shows. A bottom the guide doesn't list shows the side's (own: not measured).
+/// part shows. A bottom the guide lists no set for shows the top's (studio-automation fl-terrain/r4c, a ball of Pavement from below).
 pub fn terrain_look(material: u32, face: usize) -> &'static str {
 	match MAPS_OF_SIDES.iter().find(|(value, ..)| *value == material) {
-		Some((_, _, bottom)) if face > 0 => if face == 2 && bottom.is_some() { BOTTOM } else { SIDE },
+		Some(_) if face == 1 => SIDE,
+		Some((_, _, Some(_))) if face == 2 => BOTTOM,
 		_ => "",
 	}
 }
@@ -824,11 +825,11 @@ mod tests {
 	use super::*;
 
 	/// A terrain's sides and bottom take the maps the Materials guide lists for them ("Current Terrain"), a bottom it lists none for the
-	/// sides', and parts never do.
+	/// top's, and parts never do.
 	#[test]
 	fn a_terrains_sides_have_the_maps_the_guide_lists() {
 		let color = |class: &str, material: u32, face: usize| part_textures(class, material, terrain_look(material, face), true).unwrap().maps[0].unwrap();
-		assert_eq!([0, 1, 2].map(|face| color("Terrain", 836, face)), ["9920579943", "9920580293", "9920580293"], "Pavement");
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 836, face)), ["9920579943", "9920580293", "9920579943"], "Pavement");
 		assert_eq!([0, 1, 2].map(|face| color("Terrain", 1552, face)), ["9920518732", "9920520269", "9920521000"], "Glacier");
 		assert_eq!([0, 1, 2].map(|face| color("Terrain", 816, face)), ["9920484153"; 3], "Concrete has one set");
 		assert_eq!(color("Part", 836, 1), "9920579943");

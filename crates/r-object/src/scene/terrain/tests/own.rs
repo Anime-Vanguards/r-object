@@ -162,8 +162,9 @@ fn default_slots_show_their_materials() {
 }
 
 /// A block of Pavement shows its material's own maps of the sides on its walls alone: its top and its bevel, whose corners face up and out,
-/// show the top's (studio-automation not-emulated/terrain-Pavement: moss in the joints of the walls and of nothing else). Concrete, for which
-/// the guide lists one set, and a place without the 2022 materials have one look all over.
+/// show the top's (studio-automation not-emulated/terrain-Pavement: moss in the joints of the walls and of nothing else), and so does its
+/// bottom (fl-terrain/r4c, a ball of it from below). Concrete, for which the guide lists one set, and a place without the 2022 materials
+/// have one look all over.
 #[test]
 fn walls_show_their_materials_side() {
 	let block = |material: &str, use_2022: bool| {
@@ -181,7 +182,7 @@ fn walls_show_their_materials_side() {
 	let walls = up(&pavement, side);
 	assert!(walls.iter().any(|y| y.abs() < 0.1) && walls.iter().all(|y| *y < 0.1), "the sides' maps: {walls:?}");
 	let rest = up(&pavement, top);
-	assert!(rest.iter().any(|y| *y > 0.99) && rest.iter().any(|y| *y > 0.5 && *y < 0.95), "the top's: {rest:?}");
+	assert!(rest.iter().any(|y| *y > 0.99) && rest.iter().any(|y| *y > 0.5 && *y < 0.95) && rest.iter().any(|y| *y < -0.99), "the top's: {rest:?}");
 	for scene in [block("Pavement", false), block("Concrete", true)] {
 		assert!(terrain_parts(&scene, "Terrain").all(|part| part.material_variant.is_empty()));
 	}

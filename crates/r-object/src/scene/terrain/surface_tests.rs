@@ -140,6 +140,26 @@ fn one_material_leads_a_vertex() {
 	}
 }
 
+/// Which way a normal's corner lies: on both sides of each limit the nearest corners recorded (studio-automation fl-terrain/r4c, a ball and a bumpy
+/// field of Pavement), and all eighteen ways.
+#[test]
+fn a_normal_tells_how_its_corner_lies_as_recorded() {
+	let at = |up: f32, degrees: f32| {
+		let (sin, cos) = degrees.to_radians().sin_cos();
+		faced(3.0 * Vec3::new((1.0 - up * up).sqrt() * cos, up, (1.0 - up * up).sqrt() * sin))
+	};
+	for (up, face) in [(1.0, 1), (0.9001, 1), (0.8997, 6), (0.4001, 6), (0.397, 0), (-0.597, 0), (-0.605, 10), (-0.799, 10), (-0.812, 4), (-1.0, 4)] {
+		assert_eq!(at(up, 0.0), face, "{up} up");
+	}
+	for (degrees, face) in [(0.0, 0), (26.17, 0), (26.57, 14), (45.0, 14), (63.43, 14), (63.83, 2), (90.0, 2), (135.0, 15), (180.0, 3), (225.0, 16), (270.0, 5), (315.0, 17)] {
+		assert_eq!(at(0.05, degrees), face, "{degrees} degrees round from +X to +Z");
+	}
+	assert_eq!(faced(Vec3::new(-10.0, -7.0, 5.0)), 15, "half as far exactly");
+	for (up, first) in [(0.6, 6), (-0.7, 10)] {
+		assert_eq!([0.0, 90.0, 180.0, 270.0].map(|degrees| at(up, degrees)), [first, first + 1, first + 2, first + 3]);
+	}
+}
+
 /// The way each corner of a block lays its map. studio-automation, the scene board's blocks of one layer of cells: Pavement's bevel takes
 /// the top's map at its upper corners and one along the bevel at its lower ones, its wall the wall's at the foot; each face of
 /// WoodPlanks takes its own to the edge.

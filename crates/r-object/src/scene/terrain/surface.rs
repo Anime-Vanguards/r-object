@@ -238,25 +238,29 @@ pub(super) struct Corner {
 	pub(super) face: u8,
 }
 
-/// The way a vertex's maps lie, by its normal: 0 to 5 along +X +Y +Z -X -Y -Z (as mesh.wgsl's `box_face`), and 6 to 9 between up and
-/// +X +Z -X -Z, whichever is nearest. studio-automation, the scene board's Pavement and Cobblestone blocks, whose bevels run from
-/// normals (0, 0.97, 0.24) to (0, 0.55, 0.83): the upper corners lay their map as the top does, the lower ones along the bevel
-/// (mesh.wgsl `TERRAIN_SLOPE`), and those under them, (0, -0.55, 0.83), as the wall does. Their detail follows Roblox's picture as
-/// closely then as the level top's (normalised cross-correlation 0.87 and 0.87 on Pavement, 0.66 and 0.70 on Cobblestone; with the six
-/// sides alone 0.72 and 0.37). Where between 0.67 and 4 times as far up as out the top's begins is not measured (own: the nearest).
+/// The way a vertex's maps lie, by its normal: 0 to 5 along +X +Y +Z -X -Y -Z (as mesh.wgsl's `box_face`), 6 to 9 between up and +X +Z -X -Z,
+/// 10 to 13 between down and those, and 14 to 17 level, half way between +X and +Z, +Z and -X, -X and -Z, and -Z and +X. How high the normal points
+/// tells top, slope, side, overhang and bottom apart. studio-automation fl-terrain/r4c, a ball and a bumpy field of Pavement: of 793 corners whose map
+/// is clear none on the ball lies another way, and normals as near as 0.8997 and 0.9000, 0.397 and 0.400, -0.597 and -0.605, and -0.799 and -0.812 up
+/// take different ones. A side's lies half way between two axes where the normal goes at least half as far along the one as along the other: 405
+/// corners of that ball and one of Sand, those of 0.4914 along the axis and those of 0.5000 half way.
 fn faced(normal: Vec3) -> u8 {
-	let level = if normal.x.abs() >= normal.z.abs() { 0 } else { 2 };
-	let (up, out) = (normal.y, normal[level].abs());
-	let nearest = 1.0 + std::f32::consts::SQRT_2;
-	let away = normal[level] <= 0.0;
-	if up >= out * nearest {
-		1
-	} else if up * nearest > out {
-		6 + level as u8 / 2 + if away { 2 } else { 0 }
-	} else if -up > out {
-		4
-	} else {
-		level as u8 + if away { 3 } else { 0 }
+	let normal = normal.normalize_or(Vec3::Y);
+	let (x, z) = (normal.x.abs(), normal.z.abs());
+	let out = if x >= z { normal.x } else { normal.z };
+	let quarter = u8::from(x < z) + 2 * u8::from(out <= 0.0);
+	match normal.y {
+		0.9.. => 1,
+		0.4.. => 6 + quarter,
+		-0.6.. if x.min(z) >= 0.5 * x.max(z) => match (normal.x > 0.0, normal.z > 0.0) {
+			(true, true) => 14,
+			(false, true) => 15,
+			(false, false) => 16,
+			(true, false) => 17,
+		},
+		-0.6.. => [0, 2, 3, 5][usize::from(quarter)],
+		-0.8.. => 10 + quarter,
+		_ => 4,
 	}
 }
 
