@@ -94,6 +94,8 @@ pub mod render {
         pub mod in_draw;
         pub use r_object_scene::render::particles::in_scene;
     }
+    #[cfg(all(test, windows))]
+    mod surface_size_tests;
     #[doc(hidden)]
     pub mod pipelines;
     #[doc(hidden)]

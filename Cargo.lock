@@ -1444,6 +1444,7 @@ dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
  "glam",
+ "libloading",
  "parking_lot",
  "png",
  "pollster",
