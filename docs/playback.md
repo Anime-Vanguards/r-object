@@ -91,7 +91,7 @@ r-object video Effect.rbxm \
   - `r-object` makes at most 1,048,576 of a burst's particles, however many an `emit` or its `EmitCount` asks for, and draws at most 4,096 of an emitter's. Both limits are `r-object`'s own, not Roblox's: a burst's random streams are numbered up to there, and every particle made takes memory.
   - `enabled`: boolean toggle. A Rate emitter switched on counts `Rate` × each later frame's step and emits a particle once its count passes a whole one (Rate 60 from the second frame after it is switched on, Rate 30 every second frame from the third).
   - `timeScale`: emitter `TimeScale`.
-  - `clear`: mimics `:Clear()` on emitters and trails: what was there before its frame goes, and an emitter that is switched off by the frame's end also loses the particle its `Rate` gives in that frame.
+  - `clear`: mimics `:Clear()` on emitters and trails: what was there before its frame goes, and an emitter that is switched off by the frame's end also loses the particle its `Rate` gives in that frame, unless an `emit` follows. (An emitter that is off and holds no particle takes no step: the frame it is switched off in counts its `Rate` only while a particle of it lives on, or an `emit` waits.)
   - `textureOffset`: mimics `Beam:SetTextureOffset()`: where a beam's texture cycle stands from then on, its `TextureSpeed` going on from there (a larger offset moves the texture against a positive `TextureSpeed`; nothing on a beam without a texture).
   - `set`: map of properties to apply to `target` (or matching `class` descendants). `Enabled` and `TimeScale` set on an emitter, trail or legacy effect switch and slow it as `enabled` and `timeScale` do, that instance alone.
   - `parent`: destination path (`""` removes from world).
