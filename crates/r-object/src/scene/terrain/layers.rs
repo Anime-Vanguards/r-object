@@ -43,31 +43,35 @@ pub(super) fn spread(material: &str, face: usize) -> f32 {
 /// How high a built-in material stands where it meets others, and how soft it is there. studio-automation fl-terrain/r4c: the top of each against a
 /// MaterialVariant without maps, which stands at [`FLAT`], along a straight border and round patches of it; what the two views tell of a height
 /// is within 0.03 (Pavement and Brick 0.09, Basalt 0.06). The height is one for the whole tile: Roblox's goes by the maps' relief on Cobblestone,
-/// Pavement, Brick, Snow, Mud, Sand and Sandstone, whose joints and hollows the neighbour fills. Two of them that meet do so by the same two
-/// numbers each: Sand and Rock as near the recording as the best two could be.
+/// Pavement, Brick, WoodPlanks, CrackedLava, Asphalt, Basalt, Snow, Mud, Sand and Sandstone, whose joints and hollows the neighbour fills. Two that
+/// meet do so by the same two numbers each: Sand and Rock, Grass and Ground, Snow and WoodPlanks as near the recording as the best two could be.
+///
+/// No softness is more than half its height. By the rule a corner without a share of the way shows all the same beside a softer one than that, and
+/// ends in a hard line at the triangle's edge, which Roblox doesn't have (at most 5 % of the neighbour is there on the seven materials looked at; with
+/// the softness that fits best CrackedLava and Cobblestone would show 20 %). Those two are a seventh and a ninth further off so, the others less.
 pub(super) fn stands(material: &str) -> [f32; 2] {
 	match material {
 		"Concrete" => [1.0, 0.31],
 		"Rock" => [1.0, 0.27],
-		"Slate" => [1.0, 0.51],
+		"Slate" => [1.0, 0.5],
 		"Glacier" => [0.99, 0.42],
 		"Ice" => [0.99, 0.48],
 		"Limestone" => [0.98, 0.41],
 		"Grass" => [0.97, 0.34],
-		"LeafyGrass" => [0.95, 0.54],
+		"LeafyGrass" => [0.95, 0.475],
 		"Ground" => [0.93, 0.39],
 		"Pavement" => [0.86, 0.43],
-		"Snow" => [0.86, 0.5],
-		"Brick" => [0.83, 0.59],
-		"Sand" => [0.68, 0.4],
+		"Snow" => [0.86, 0.43],
+		"Brick" => [0.86, 0.43],
+		"Sand" => [0.68, 0.34],
 		"Salt" => [0.62, 0.21],
 		"Basalt" => [0.61, 0.22],
 		"Mud" => [0.58, 0.29],
-		"Sandstone" => [0.55, 0.35],
-		"CrackedLava" => [0.53, 0.58],
-		"Asphalt" => [0.45, 0.25],
+		"Sandstone" => [0.56, 0.28],
+		"CrackedLava" => [0.49, 0.245],
+		"Asphalt" => [0.45, 0.225],
 		"WoodPlanks" => [0.33, 0.11],
-		"Cobblestone" => [0.24, 0.31],
+		"Cobblestone" => [0.25, 0.125],
 		_ => FLAT,
 	}
 }

@@ -56,9 +56,9 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - Where two materials meet they mix in a band. Each has a height and a softness of its own (measured for all 21, against a MaterialVariant
   without textures): the higher one reaches further out over the other, and the softer they are the wider the band. Concrete, Rock and Slate stand
   highest, Cobblestone and WoodPlanks lowest; MaterialVariants all stand half as high as Concrete and mix in a narrow band, a tenth of the way
-  to either side. In Roblox the hollows of a material (the joints of Pavement, Cobblestone and Brick, the dips of Snow, Mud, Sand and
-  Sandstone, and those of a MaterialVariant's NormalMap) are lower than the rest, so that the neighbour fills them first; r-object takes
-  one height for all of a material.
+  to either side. In Roblox the hollows of a material (the joints of Pavement, Cobblestone and Brick, the grain of WoodPlanks, the cracks of
+  CrackedLava, Asphalt and Basalt, the dips of Snow, Mud, Sand and Sandstone, and those of a MaterialVariant's NormalMap) are lower than the
+  rest, so that the neighbour fills them first; r-object takes one height for all of a material.
 - In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
   its own (the same page, "Pre-2022 Terrain"), which are not drawn yet. r-object draws the 2022 maps' pattern in the mean colour Studio shows
   (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from

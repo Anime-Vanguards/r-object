@@ -124,6 +124,25 @@ fn materials_mix_beside_a_flat_one_as_recorded() {
 	}
 }
 
+/// A corner without a share of the way shows nothing, whatever the other two are: it would end in a hard line at the triangle's edge, beyond which
+/// it is no corner. That is so while no material is softer than half its height.
+#[test]
+fn no_material_shows_where_it_has_no_share() {
+	let numbers = DEFAULT_MATERIALS.map(stands);
+	for [height, softness] in numbers.into_iter().chain([FLAT]) {
+		assert!(softness > 0.0 && softness <= height / 2.0 && height <= 1.0, "{height}, {softness}");
+	}
+	for one in numbers {
+		for other in numbers {
+			for near in [0.1, 0.3, 0.5, 0.7, 0.9] {
+				let width = near * one[1] + (1.0 - near) * other[1];
+				let ramp = 0.5 - (near * one[0]).max((1.0 - near) * other[0]) / (2.0 * width);
+				assert!(ramp < 1e-6, "{one:?} and {other:?}, {near}: {ramp}");
+			}
+		}
+	}
+}
+
 /// Where materials meet, a triangle is drawn once for each of them: the first whole, the next ones over it, each told which corners
 /// were drawn before it and which are to come. A slot without a look of its own lies under the others.
 #[test]
