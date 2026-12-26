@@ -15,7 +15,8 @@ const TEXELS: usize = 256;
 
 /// An EditableImage has no smaller levels: checks one texel wide, drawn 3.5 texels to a pixel, show as a coarse pattern in a
 /// SurfaceAppearance's ColorMap, NormalMap and MetalnessMap, a MeshPart's TextureContent and a Decal, as they do in Studio's pictures
-/// at 2.4 and 4.7 texels to a pixel. An image file has them, and its checks fade to one even colour.
+/// at 2.4 and 4.7 texels to a pixel. An image file has them, and its checks fade to one even colour, and so has the copy
+/// CreateDataModelContentAsync makes of an EditableImage (studio-automation parity-inbox-129: a MeshPart's TextureContent and a Decal).
 #[test]
 fn an_editable_image_seen_small_keeps_its_pattern() {
 	let state = FixtureState::new("editable-image-levels");
@@ -23,9 +24,10 @@ fn an_editable_image_seen_small_keeps_its_pattern() {
 	let mesh = state.path().join("card.mesh");
 	std::fs::write(&mesh, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
 	let mesh = file_uri(&mesh);
-	// the same pictures in the folder r-engine writes EditableImages to, and beside it
+	// the same pictures in the folder r-engine writes EditableImages to, in the one for copies of them, and beside both
 	let editable_images = state.path().join("editable-images");
-	std::fs::create_dir_all(&editable_images).unwrap();
+	let copies = editable_images.join("copies");
+	std::fs::create_dir_all(&copies).unwrap();
 	let spreads = |folder: &std::path::Path| {
 		let checks = |name: &str, a: [u8; 3], b: [u8; 3]| {
 			let rgba: Vec<u8> = (0..TEXELS * TEXELS).flat_map(|i| if (i % TEXELS + i / TEXELS).is_multiple_of(2) { a } else { b }.into_iter().chain([255])).collect();
@@ -66,10 +68,11 @@ fn an_editable_image_seen_small_keeps_its_pattern() {
 			(cards[i].0, (greens.iter().map(|green| (green - mean).powi(2)).sum::<f32>() / greens.len() as f32).sqrt())
 		})
 	};
-	let (editable, file) = (spreads(&editable_images), spreads(state.path()));
-	for ((shown_by, editable), (_, file)) in editable.into_iter().zip(file) {
+	let (editable, copy, file) = (spreads(&editable_images), spreads(&copies), spreads(state.path()));
+	for (((shown_by, editable), (_, copy)), (_, file)) in editable.into_iter().zip(copy).zip(file) {
 		let least = if shown_by == "MetalnessMap" { 1.0 } else { 10.0 };
 		assert!(editable > least, "{shown_by}: an EditableImage keeps its pattern, spread {editable}");
+		assert!(copy < 0.6, "{shown_by}: a copy of one fades to one colour, spread {copy}");
 		assert!(file < 0.6, "{shown_by}: an image file fades to one colour, spread {file}");
 	}
 }

@@ -31,6 +31,25 @@
 		assert_ne!(local_name(editable, &bytes, TextureUse::Color, true), local_name(other, &bytes, TextureUse::Color, true));
 	}
 
+	/// The copy CreateDataModelContentAsync makes of an EditableImage has mips, and its normal map keeps the blue in each.
+	#[test]
+	fn a_copy_of_an_editable_image_has_smaller_levels() {
+		let texel = [200u8, 128, 64, 255];
+		let bytes = crate::output::encode_png(8, 8, &texel.repeat(64), true).unwrap();
+		let [image, copy, file] = ["editable-images", "editable-images/copies", "models"].map(|folder| format!("file:///C:/state/{folder}/1-0.png"));
+		for usage in [TextureUse::Color, TextureUse::Normal, TextureUse::Data] {
+			let made = local_image(&copy, &bytes, usage, true).unwrap();
+			assert_eq!((made.format, made.levels.len()), (r_object_image::PixelFormat::Rgba8, 4), "{usage:?}");
+			for level in &made.levels {
+				assert!(level[..4].iter().zip(texel).all(|(made, stored)| made.abs_diff(stored) <= 1), "{usage:?}: {:?}, not the stored texel", &level[..4]);
+			}
+			let names = [&image, &copy, &file].map(|uri| local_name(uri, &bytes, usage, true));
+			assert!(names[0] != names[1] && names[1] != names[2], "{usage:?}: each is kept under a name of its own");
+		}
+		let is_copy = super::super::texels::is_image_copy_uri;
+		assert!(is_copy(&copy) && is_copy(r"file://C:\state\editable-images\copies\1-0.png") && !is_copy(&image) && !is_copy(&file));
+	}
+
 	/// The decoded local image, without its [`super::super::texels::Made`].
 	fn local_image(uri: &str, bytes: &[u8], usage: TextureUse, bc: bool) -> Result<r_object_image::Image> {
 		super::super::texels::local_texture(uri, bytes, usage, bc).map(|made| made.into_image())
