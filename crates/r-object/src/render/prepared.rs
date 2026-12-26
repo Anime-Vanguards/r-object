@@ -131,7 +131,7 @@ pub struct PreparedGeometry {
 	pub grid_for: Option<(Option<super::light_box::LightBox>, bool)>,
 	/// Where the grid lies (`lightgrid::place_in`)
 	pub grid_place: Option<super::lightgrid::Place>,
-	pub bounds: Option<(Vec3, Vec3)>,
+	pub framing: crate::scene::Framing,
 	pub organic_noise: Option<Arc<GpuTexture>>,
 	pub surface_maps: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
 	/// The detail normal maps, where a part draws one (render::detail)
@@ -184,7 +184,7 @@ impl PreparedGeometry {
 			light_grid_texture: self.light_grid_texture.clone(),
 			grid_for: self.grid_for,
 			grid_place: self.grid_place,
-			bounds: self.bounds,
+			framing: self.framing,
 			organic_noise: self.organic_noise.clone(),
 			surface_maps: self.surface_maps.clone(),
 			detail_maps: self.detail_maps.clone(),

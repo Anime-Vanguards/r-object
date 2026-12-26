@@ -477,7 +477,7 @@ pub struct RenderStats {
 	pub emitters: usize,
 	pub beams: usize,
 	pub trails: usize,
-	/// The box orbit views framed: the parts as they draw or, no part drawn, what the effects draw
+	/// The box orbit views framed: the parts as they draw, without a large ground under much smaller things, or, no part drawn, what the effects draw
 	/// (None: nothing to frame, the views look at the origin).
 	pub framed: Option<[[f32; 3]; 2]>,
 	/// What the job should report: GUIs not drawn and why, r-interface's diagnostics.
@@ -5063,13 +5063,14 @@ impl Renderer {
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
-	/// parts' boxes widened by what their meshes draw (loads the meshes).
+	/// parts' boxes widened by what their meshes draw, a large ground left out ([`crate::scene::Framing::camera`]; loads
+	/// the meshes).
 	pub fn framing_bounds(&self, scene: &Scene) -> Option<(Vec3, Vec3)> {
-		scene.framing_bounds_drawn(&self.drawn_boxes(scene))
+		scene.framing_drawn(&self.drawn_boxes(scene)).camera
 	}
 
 	/// Each part's box as it draws, in its own space (`None`: its mesh did not load, it draws its
-	/// box), as [`Scene::framing_bounds_drawn`] takes them (loads the meshes).
+	/// box), as [`Scene::framing_drawn`] takes them (loads the meshes).
 	pub fn drawn_boxes(&self, scene: &Scene) -> Vec<Option<(Vec3, Vec3)>> {
 		let meshes: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = each_part(scene, |index, part| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index))));
 		drawn_boxes(&meshes)
@@ -5153,7 +5154,7 @@ impl Renderer {
 								.iter()
 								.flat_map(|draw| draw.material.maps.iter().flatten())
 								.all(|map| map.id == 0 || map.held().is_some_and(|held| held.base == 0));
-						let last_grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, geometry.bounds)).flatten();
+						let last_grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, &geometry.framing)).flatten();
 						if let Some(texture) = &geometry.light_grid_texture {
 							lease.hand_out(texture);
 						}
@@ -5217,13 +5218,13 @@ impl Renderer {
 		// views of their layers alone draw no particle: none is simulated for them (ViewRequest::layers_only),
 		// unless the scene has no part to frame and its effects' bounds frame it
 		let live_serial = scene.live || clip.is_some_and(|c| c.live_gpu);
-		let particles = if geometry.bounds.is_some() && !views.is_empty() && views.iter().all(ViewRequest::layers_alone) {
+		let particles = if geometry.framing.camera.is_some() && !views.is_empty() && views.iter().all(ViewRequest::layers_alone) {
 			let empty = Some(effects.particles.iter().map(|_| Vec::new()).collect());
 			self.prepare_particles(scene, &effects.particles, empty, live_serial)
 		} else if ahead.is_none()
 			&& let Some(clip) = clip.filter(|c| c.live_gpu)
-			&& geometry.bounds.is_some()
-			&& let Some(prepared) = live_gpu::frustum_prepare_particles(scene, &effects.particles, views, geometry.bounds, &clip.particle_sim)
+			&& geometry.framing.camera.is_some()
+			&& let Some(prepared) = live_gpu::frustum_prepare_particles(scene, &effects.particles, views, geometry.framing.camera, &clip.particle_sim)
 		{
 			prepared
 		} else {
@@ -5233,7 +5234,7 @@ impl Renderer {
 		drop(effects);
 		(stats.particles, stats.emitters, stats.beams, stats.trails) = (particles.drawn(), scene.particles.len(), scene.beams.len(), scene.trails.len());
 		stats.assets_ms += assets_start.elapsed().as_secs_f64() * 1000.0;
-		let bounds = geometry.bounds.or_else(|| effect_bounds(scene, &particles));
+		let bounds = geometry.framing.camera.or_else(|| effect_bounds(scene, &particles));
 		stats.framed = bounds.map(|(min, max)| [min.into(), max.into()]);
 		if bounds.is_none() {
 			stats.warnings.push("nothing to frame: no part draws and no effect is in the scene (orbit views look at the origin)".to_string());
@@ -5791,8 +5792,8 @@ impl Renderer {
 		// the material maps whole now, as the meshes went up, unless the views could sample much less
 		// of them: then each view's feedback says what (render::residency); or a clip's residency
 		// decides at the views (the estimate took 1.15 ms of a 5,053-part map's frame)
-		let bounds = scene.framing_bounds_drawn(&drawn);
-		if !defer_maps && !residency::worth_feedback(&draws, &instances, views, bounds, self.residency_from.load(std::sync::atomic::Ordering::Relaxed)) {
+		let framing = scene.framing_drawn(&drawn);
+		if !defer_maps && !residency::worth_feedback(&draws, &instances, views, framing.camera, self.residency_from.load(std::sync::atomic::Ordering::Relaxed)) {
 			let mut seen = std::collections::HashSet::new();
 			let whole: Vec<(&Arc<GpuTexture>, u32)> = draws
 				.iter()
@@ -5817,8 +5818,8 @@ impl Renderer {
 		let mut grid_for = None;
 		let mut grid_place = None;
 		let grid = if scene.environment.global_shadows && light_grid_enabled() {
-			let sun = grid_sun_for(scene, views, bounds);
-			let light_box = light_box::first(scene, views, bounds, clip.map(|clip| &clip.light_boxes));
+			let sun = grid_sun_for(scene, views, &framing);
+			let light_box = light_box::first(scene, views, framing.camera, clip.map(|clip| &clip.light_boxes));
 			grid_for = Some((light_box, sun.is_some()));
 			grid_place = lightgrid::place_in(scene, light_box, sun.is_some());
 			if clip.is_some_and(|clip| clip.live_gpu) && resident_grid_enabled() {
@@ -5846,7 +5847,7 @@ impl Renderer {
 			light_grid_texture: grid.as_ref().map(|grid| grid.texture.clone()),
 			grid_for,
 			grid_place,
-			bounds,
+			framing,
 			organic_noise,
 			surface_maps,
 			detail_maps,
@@ -5925,8 +5926,8 @@ impl Renderer {
 	/// sun shadow maps, or under another sun, a clip's ClockTime moving), and one for several views is cut to the first's:
 	/// such a view draws the grid made for it (kept by its own key), and the preparation stays as kept.
 	fn view_lights(&self, scene: &Scene, geometry: &prepared::PreparedGeometry, views: &[ViewRequest], lease: &reuse::Lease, clip: Option<&ClipKept>) -> Vec<ViewLight> {
-		let boxes = light_box::of_views(scene, views, geometry.bounds, clip.map(|clip| &clip.light_boxes));
-		let sun = geometry.grid_for.and_then(|_| grid_sun_for(scene, views, geometry.bounds));
+		let boxes = light_box::of_views(scene, views, geometry.framing.camera, clip.map(|clip| &clip.light_boxes));
+		let sun = geometry.grid_for.and_then(|_| grid_sun_for(scene, views, &geometry.framing));
 		let sunlit = geometry.light_grid.as_ref().is_none_or(|(_, _, _, carried)| sun.is_none() || *carried == sun);
 		boxes
 			.into_iter()

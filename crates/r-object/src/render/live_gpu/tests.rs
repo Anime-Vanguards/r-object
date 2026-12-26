@@ -1,7 +1,7 @@
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
 	use crate::render::lightgrid::tests::block;
-	use crate::scene::{Part, Scene};
+	use crate::scene::{Framing, Part, Scene};
 
 	/// A particle keeps the Speed it was emitted with, so a live view draws one sent into it from outside also once a script has set its
 	/// emitter's Speed to 0: 60 studs left of the view, sent right at 60 studs/s, in its middle after a second.
@@ -59,7 +59,7 @@
 	}
 
 	#[test]
-	fn bounds_cache_matches_framing_bounds_drawn_bit_for_bit() {
+	fn bounds_cache_matches_framing_drawn_bit_for_bit() {
 		let mut rng = 0xdead_beef_cafe_1234u64;
 		fn next_u64(rng: &mut u64) -> u64 {
 			*rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -80,34 +80,46 @@
 				Vec3::new(rand_f32(&mut rng, 1.0, 10.0), rand_f32(&mut rng, 1.0, 10.0), rand_f32(&mut rng, 1.0, 10.0)),
 			));
 		}
-		// (three draw what no part can be as large as: far past the outliers' distance, across it as they move, and within it)
-		let mut drawn = vec![None; n];
-		for (index, half) in [(3, 50_000.0), (20, 1_050.0), (41, 1_025.0)] {
-			drawn[index] = Some((Vec3::new(-half, -1.0, -1.0), Vec3::new(half, 1.0, 1.0)));
-		}
-		let mut cache = BoundsCache::from_scene(&scene, &drawn);
-		let assert_eq_bounds = |got: Option<(Vec3, Vec3)>, want: Option<(Vec3, Vec3)>, step: usize| {
-			let (g, w) = (got.unwrap(), want.unwrap());
-			assert_eq!([g.0.x.to_bits(), g.0.y.to_bits(), g.0.z.to_bits()], [w.0.x.to_bits(), w.0.y.to_bits(), w.0.z.to_bits()], "step {step} min");
-			assert_eq!([g.1.x.to_bits(), g.1.y.to_bits(), g.1.z.to_bits()], [w.1.x.to_bits(), w.1.y.to_bits(), w.1.z.to_bits()], "step {step} max");
-		};
-		assert_eq_bounds(cache.bounds, scene.framing_bounds_drawn(&drawn), 0);
-		for step in 1..=200 {
-			let count = 1 + (next_u64(&mut rng) as usize % 8);
-			let mut dirty = Vec::new();
-			for _ in 0..count {
-				let idx = next_u64(&mut rng) as usize % n;
-				if !dirty.contains(&idx) {
-					dirty.push(idx);
+		// three draw what no part can be as large as (far past the outliers' distance, across it as they move, and within it),
+		// or two draw grounds, which move too: one the camera leaves out, one it frames a part of
+		let huge = [(3, Vec3::new(50_000.0, 1.0, 1.0)), (20, Vec3::new(1_050.0, 1.0, 1.0)), (41, Vec3::new(1_025.0, 1.0, 1.0))];
+		let grounds = [(7, Vec3::new(1_020.0, 1.0, 1_020.0)), (50, Vec3::new(700.0, 1.0, 700.0))];
+		for halves in [&huge[..], &grounds[..]] {
+			let mut drawn = vec![None; n];
+			for &(index, half) in halves {
+				drawn[index] = Some((-half, half));
+			}
+			let mut cache = BoundsCache::from_scene(&scene, &drawn);
+			let assert_eq_box = |got: Option<(Vec3, Vec3)>, want: Option<(Vec3, Vec3)>, step: usize| {
+				let (g, w) = (got.unwrap(), want.unwrap());
+				assert_eq!([g.0.x.to_bits(), g.0.y.to_bits(), g.0.z.to_bits()], [w.0.x.to_bits(), w.0.y.to_bits(), w.0.z.to_bits()], "step {step} min");
+				assert_eq!([g.1.x.to_bits(), g.1.y.to_bits(), g.1.z.to_bits()], [w.1.x.to_bits(), w.1.y.to_bits(), w.1.z.to_bits()], "step {step} max");
+			};
+			let assert_eq_bounds = |got: Framing, want: Framing, step: usize| {
+				assert_eq_box(got.all, want.all, step);
+				assert_eq_box(got.camera, want.camera, step);
+			};
+			assert_eq_bounds(cache.framing, scene.framing_drawn(&drawn), 0);
+			let mut left_out = 0;
+			for step in 1..=200 {
+				let count = 1 + (next_u64(&mut rng) as usize % 8);
+				let mut dirty = Vec::new();
+				for _ in 0..count {
+					let idx = next_u64(&mut rng) as usize % n;
+					if !dirty.contains(&idx) {
+						dirty.push(idx);
+					}
 				}
+				for &idx in &dirty {
+					let p = Arc::make_mut(&mut scene.parts[idx]);
+					p.cframe = Affine3A::from_translation(Vec3::new(rand_f32(&mut rng, -120.0, 120.0), rand_f32(&mut rng, -60.0, 60.0), rand_f32(&mut rng, -120.0, 120.0)));
+				}
+				let got = cache.update_dirty(&scene, &drawn, &dirty);
+				let want = scene.framing_drawn(&drawn);
+				assert_eq_bounds(got, want, step);
+				left_out += usize::from(want.camera != want.all);
 			}
-			for &idx in &dirty {
-				let p = Arc::make_mut(&mut scene.parts[idx]);
-				p.cframe = Affine3A::from_translation(Vec3::new(rand_f32(&mut rng, -120.0, 120.0), rand_f32(&mut rng, -60.0, 60.0), rand_f32(&mut rng, -120.0, 120.0)));
-			}
-			let got = cache.update_dirty(&scene, &drawn, &dirty);
-			let want = scene.framing_bounds_drawn(&drawn);
-			assert_eq_bounds(got, want, step);
+			assert_eq!(left_out > 20, halves.len() == grounds.len(), "{left_out}");
 		}
 	}
 
@@ -148,9 +160,109 @@
 		for (part, at) in [(5, Vec3::Z * 3.0), (12, Vec3::Y * 12.0), (0, Vec3::X * -70.0), (12, Vec3::Y * 8.0)] {
 			Arc::make_mut(&mut scene.parts[part]).cframe = Affine3A::from_translation(at);
 			renderer.render_kept(&scene, &views, &kept).unwrap();
-			let bounds = kept.live_cache.lock().as_ref().unwrap().bounds_cache.bounds;
+			let bounds = kept.live_cache.lock().as_ref().unwrap().bounds_cache.framing.camera;
 			assert_eq!(bounds, renderer.framing_bounds(&scene));
 			assert!(width(&scene) < 130.0, "{bounds:?}");
+		}
+	}
+
+	/// A large ground under much smaller things is drawn but not framed: by a still, by a clip and by a live scene, which
+	/// frame the same box; the light still reaches all of it. A small floor is framed, and so is a ground alone.
+	#[test]
+	fn a_large_ground_stays_out_of_the_frame_of_what_stands_on_it() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let state = FixtureState::new("ground-out-of-frame");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// `blocks` blocks 10 studs apart on a ground `ground` studs wide whose top is at 0
+		let scene = |blocks: usize, ground: f32| {
+			let mut model = ModelBuilder::new("Map");
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -8.0), size: Vec3::new(ground, 16.0, ground), ..Default::default() });
+			for index in 0..blocks {
+				model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(index as f32 * 10.0, 2.0, 0.0)), size: Vec3::splat(4.0), ..Default::default() });
+			}
+			crate::scene::extract::extract(&model.into_document())
+		};
+		let views = [ViewRequest { width: 32, height: 32, bloom: false, ..Default::default() }];
+		let low_ground = |ground: f32| (Vec3::new(-ground, -16.0, -ground), Vec3::new(ground, 4.0, ground));
+		// (a handful of parts, and enough to look for outliers among)
+		for blocks in [4, 12] {
+			let mut scene = scene(blocks, 2_048.0);
+			let stand = |blocks: usize| (Vec3::new(-2.0, 0.0, -2.0), Vec3::new(blocks as f32 * 10.0 - 8.0, 4.0, 2.0));
+			let still = renderer.render(&scene, &views).unwrap();
+			assert_eq!(still.1.framed, Some([stand(blocks).0.into(), stand(blocks).1.into()]));
+			assert_eq!(renderer.framing_bounds(&scene), Some(stand(blocks)));
+			assert_eq!(subject_box(&renderer, &scene), Some(stand(blocks)));
+			assert_eq!(scene.framing_bounds(), Some(low_ground(1_024.0)));
+
+			let kept = ClipKept::live();
+			scene.live = true;
+			for (part, at) in [(1, Vec3::new(0.0, 2.0, 3.0)), (0, Vec3::new(5.0, -8.0, 0.0)), (1, Vec3::new(0.0, 6.0, 0.0))] {
+				Arc::make_mut(&mut scene.parts[part]).cframe = Affine3A::from_translation(at);
+				renderer.render_kept(&scene, &views, &kept).unwrap();
+				let live = kept.live_cache.lock().as_ref().unwrap().bounds_cache.framing;
+				assert_eq!(live.camera, renderer.framing_bounds(&scene));
+				assert_eq!(live.all, scene.framing_bounds());
+				assert!(live.camera.unwrap().1.x < 200.0 && live.all.unwrap().1.x > 1_000.0, "{live:?}");
+			}
+			for part in 1..=blocks {
+				Arc::make_mut(&mut scene.parts[part]).transparency = 1.0;
+			}
+			renderer.render_kept(&scene, &views, &kept).unwrap();
+			let live = kept.live_cache.lock().as_ref().unwrap().bounds_cache.framing;
+			assert_eq!(live.camera, live.all);
+			assert_eq!(live.camera, renderer.framing_bounds(&scene));
+		}
+		assert_eq!(renderer.framing_bounds(&scene(1, 20.0)), Some(low_ground(10.0)));
+		assert_eq!(renderer.framing_bounds(&scene(0, 2_048.0)), Some((Vec3::new(-1_024.0, -16.0, -1_024.0), Vec3::new(1_024.0, 0.0, 1_024.0))));
+	}
+
+	/// Which grounds the camera leaves out: every large, flat and level one under what stands on them; not one they lie under, nor
+	/// a tilted one. Things that spread out over their ground widen the frame bit by bit until all of it is framed.
+	#[test]
+	fn the_frame_grows_onto_a_ground_without_a_jump() {
+		let part = |at: Vec3, size: Vec3| Arc::new(Part { path: "P".into(), cframe: Affine3A::from_translation(at), size, seed: 1, ..block(Vec3::ZERO, Vec3::ONE) });
+		let ground = |x: f32| part(Vec3::new(x, -8.0, 0.0), Vec3::new(2_048.0, 16.0, 2_048.0));
+		let framing = |parts: Vec<Arc<Part>>| Scene { parts, ..Default::default() }.framing_drawn(&[]);
+		let camera = |parts: Vec<Arc<Part>>| framing(parts).camera.unwrap();
+		let wide = |(low, high): (Vec3, Vec3)| (high - low).max_element();
+		let house = part(Vec3::Y * 10.0, Vec3::splat(20.0));
+
+		assert_eq!(wide(camera(vec![ground(0.0), house.clone()])), 20.0);
+		assert_eq!(wide(camera(vec![ground(0.0), ground(2_048.0), house.clone()])), 20.0);
+		let tiles = (0..64).map(|tile| part(Vec3::new((tile % 8) as f32 * 256.0 - 896.0, -1.0, (tile / 8) as f32 * 256.0 - 896.0), Vec3::new(256.0, 2.0, 256.0)));
+		assert_eq!(wide(camera(tiles.chain([part(Vec3::Y * 50.0, Vec3::splat(100.0))]).collect())), 100.0);
+		// beside it
+		assert_eq!(wide(camera(vec![ground(4_000.0), house.clone()])), 20.0);
+		// under it
+		assert_eq!(wide(camera(vec![ground(0.0), part(Vec3::Y * -40.0, Vec3::splat(20.0))])), 2_048.0);
+		// nothing but grounds, or nothing else that shows
+		assert_eq!(wide(camera(vec![ground(0.0), ground(2_048.0)])), 4_096.0);
+		let mut spawn = house.clone();
+		Arc::make_mut(&mut spawn).transparency = 1.0;
+		assert_eq!(wide(camera(vec![ground(0.0), spawn])), 2_048.0);
+		let mut slope = ground(0.0);
+		Arc::make_mut(&mut slope).cframe = Affine3A::from_rotation_z(0.2);
+		assert!(wide(camera(vec![slope, house.clone()])) > 2_000.0);
+		// (the light's box keeps it)
+		let whole = framing(vec![ground(0.0), house.clone()]);
+		assert_eq!(whole.all.map(wide), Some(2_048.0));
+		let lit = Scene { parts: vec![ground(0.0), house.clone()], ..Default::default() };
+		let views = [ViewRequest::default()];
+		assert!(grid_sun_for(&lit, &views, &whole).is_some());
+		assert!(grid_sun_for(&lit, &views, &Framing { all: whole.camera, ..whole }).is_none());
+
+		// a second house walks away, a stud at a time, then a house sinks through the ground
+		let mut widths: Vec<f32> = (0..1_000).map(|x| wide(camera(vec![ground(0.0), house.clone(), part(Vec3::new(x as f32, 10.0, 0.0), Vec3::splat(20.0))]))).collect();
+		assert_eq!((widths[0], widths[200], widths[999]), (20.0, 220.0, 2_048.0));
+		for pair in widths.windows(2) {
+			assert!((-0.01..20.0).contains(&(pair[1] - pair[0])), "{pair:?}");
+		}
+		widths = (0..400).map(|y| wide(camera(vec![ground(0.0), part(Vec3::Y * (10.0 - y as f32 * 0.1), Vec3::splat(20.0))]))).collect();
+		assert_eq!((widths[0], widths[399]), (20.0, 2_048.0));
+		for pair in widths.windows(2) {
+			assert!((-0.01..30.0).contains(&(pair[1] - pair[0])), "{pair:?}");
 		}
 	}
 

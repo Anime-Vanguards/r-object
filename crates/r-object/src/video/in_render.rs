@@ -18,7 +18,7 @@ pub struct Drawn {
 pub fn drawn(renderer: &Renderer, scene: &Scene) -> Drawn {
 	let mut boxes: Vec<(Vec3, Vec3)> = Vec::new();
 	if !scene.parts.is_empty()
-		&& let Some(parts) = scene.framing_bounds_drawn(&renderer.drawn_boxes(scene))
+		&& let Some(parts) = scene.framing_drawn(&renderer.drawn_boxes(scene)).camera
 	{
 		boxes.push(parts);
 	}

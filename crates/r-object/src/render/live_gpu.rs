@@ -295,12 +295,12 @@ impl Renderer {
 
 			// Zero-dirty super fast path!
 			stats.any_missing |= cache.any_missing;
-			let sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, cache.geometry.bounds)).flatten();
+			let sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, &cache.geometry.framing)).flatten();
 			if dirty_parts.is_empty()
 				&& !cache.any_skin_deferred
 				&& cache.last_global_shadows == scene.environment.global_shadows
 				&& cache.last_grid_sun == sun
-				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.bounds, Some(&clip.light_boxes)), sun.is_some())
+				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.framing.camera, Some(&clip.light_boxes)), sun.is_some())
 				&& (defer_maps || cache.maps_ready)
 			{
 				if let Some(edits) = live_edits {
@@ -382,7 +382,7 @@ impl Renderer {
 						if !cframe
 							&& flag_at(&cache.prev_flags, pos) == 0
 							&& let Some(frustums) = explicit_frustums()
-							&& skinned_outside_frustums(new_part, prev_part.draws[0].bound, frustums, cache.bounds_cache.bounds)
+							&& skinned_outside_frustums(new_part, prev_part.draws[0].bound, frustums, cache.bounds_cache.framing.camera)
 						{
 							cache.skin_deferred[pos] = true;
 							cache.any_skin_deferred = true;
@@ -414,7 +414,7 @@ impl Renderer {
 					let prev_part = &cache.geometry.parts[pos];
 					let keep_deferred = flag_at(&cache.prev_flags, pos) == 0
 						&& explicit_frustums()
-							.is_some_and(|frustums| skinned_outside_frustums(part, prev_part.draws[0].bound, frustums, cache.bounds_cache.bounds));
+							.is_some_and(|frustums| skinned_outside_frustums(part, prev_part.draws[0].bound, frustums, cache.bounds_cache.framing.camera));
 					if keep_deferred {
 						still_deferred = true;
 					} else {
@@ -439,7 +439,7 @@ impl Renderer {
 				light_grid_texture: arc.light_grid_texture.clone(),
 				grid_for: arc.grid_for,
 				grid_place: arc.grid_place,
-				bounds: arc.bounds,
+				framing: arc.framing,
 				organic_noise: arc.organic_noise.clone(),
 				surface_maps: arc.surface_maps.clone(),
 				detail_maps: arc.detail_maps.clone(),
@@ -1097,9 +1097,9 @@ impl Renderer {
 		}
 
 		// 5. Incremental bit-exact framing bounds + resident material maps check.
-		let bounds = if !same_len {
+		let framing = if !same_len {
 			cache.bounds_cache = BoundsCache::from_scene(scene, &cache.drawn);
-			cache.bounds_cache.bounds
+			cache.bounds_cache.framing
 		} else {
 			cache.bounds_cache.update_dirty(scene, &cache.drawn, &bounds_dirty)
 		};
@@ -1108,7 +1108,7 @@ impl Renderer {
 				// `ClipKept::live()` (`whole_maps == true`) always loads textures whole and never uses
 				// feedback residency, so skip the expensive `worth_feedback` scan and mark ready once loaded.
 				let load_whole = clip.whole_maps
-					|| !residency::worth_feedback(&draws, &cache.instances, views, bounds, self.residency_from.load(std::sync::atomic::Ordering::Relaxed));
+					|| !residency::worth_feedback(&draws, &cache.instances, views, framing.camera, self.residency_from.load(std::sync::atomic::Ordering::Relaxed));
 				if load_whole {
 					let mut seen = std::collections::HashSet::new();
 					let whole: Vec<(&Arc<resources::GpuTexture>, u32)> = draws
@@ -1142,8 +1142,8 @@ impl Renderer {
 
 		// 7. Light grid: skip completely when no dirty part is a lightgrid filler and sun/global_shadows unchanged.
 		let light_grid_start = Instant::now();
-		let grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, bounds)).flatten();
-		let light_box = light_box::first(scene, views, bounds, Some(&clip.light_boxes));
+		let grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, &framing)).flatten();
+		let light_box = light_box::first(scene, views, framing.camera, Some(&clip.light_boxes));
 		let lit = scene.environment.global_shadows && light_grid_enabled();
 		let wanted = lit.then_some((light_box, grid_sun.is_some()));
 		let place = || wanted.and_then(|(light_box, sun)| lightgrid::place_in(scene, light_box, sun));
@@ -1183,7 +1183,7 @@ impl Renderer {
 			light_grid_texture,
 			grid_for: wanted,
 			grid_place,
-			bounds,
+			framing,
 			organic_noise,
 			surface_maps,
 			detail_maps,

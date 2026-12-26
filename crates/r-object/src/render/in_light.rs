@@ -67,25 +67,25 @@ pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
 }
 
 /// The sun the light grid carries for `views` (lightgrid::grid_sun): only when one of them can see past its sun
-/// shadow maps (a level without them, or a camera farther than their reach from a corner of the scene's `bounds` or of
+/// shadow maps (a level without them, or a camera farther than their reach from a corner of the scene's box, its ground's too, or of
 /// a lit beam's or trail's), where it shades the sun, or when the scene has GUIs in the world the sun lights, whose sides turned from it take
 /// their back light through it (gui.wgsl `gui_light`), or particles it lights, which take it through the grid alone
 /// (particle.wgsl `particle_light`). Carrying it doubled the grid's build on 30,000 blocks over
 /// 1,536 x 324 x 1,536 studs, for views that never read it.
 #[doc(hidden)]
-pub fn grid_sun_for(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>) -> Option<Vec3> {
+pub fn grid_sun_for(scene: &Scene, views: &[ViewRequest], framing: &crate::scene::Framing) -> Option<Vec3> {
 	let sun = lightgrid::grid_sun(scene)?;
 	let lit_guis = scene.guis.iter().any(|gui| matches!(gui.kind, crate::scene::guis::GuiKind::Surface(_) | crate::scene::guis::GuiKind::Billboard(_)) && gui.light_influence > 0.0);
 	if lit_guis || scene.particles.iter().any(|emitter| emitter.light_influence > 0.0) {
 		return Some(sun);
 	}
-	bounds?;
+	framing.all?;
 	let environment = &scene.environment;
 	let past = |view: &ViewRequest| match sun_reach(&view_quality(view, environment), environment) {
 		None => true,
 		Some(reach) => {
-			let camera = view.camera.place(bounds, view.width.max(1), view.height.max(1));
-			bounds.into_iter().chain(lit_ribbons(scene)).any(|(min, max)| (0..8).any(|corner| {
+			let camera = view.camera.place(framing.camera, view.width.max(1), view.height.max(1));
+			framing.all.into_iter().chain(lit_ribbons(scene)).any(|(min, max)| (0..8).any(|corner| {
 				let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
 				camera.distance(point) > reach.full
 			}))

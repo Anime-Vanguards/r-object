@@ -10,6 +10,7 @@ use crate::render::in_draw::decal_runs;
 use crate::render::in_draw::names_local_file;
 use crate::render::in_light::EffectBindings;
 use crate::render::in_light::LightData;
+use crate::scene::{Framing, is_ground, joined, shows};
 use glam::Affine3A;
 use glam::Mat4;
 use glam::Vec3;
@@ -503,16 +504,19 @@ pub fn effect_fast_signature(scene: &Scene) -> Option<(u64, u64, usize, usize, u
 	Some((h1.finish(), h2.finish(), scene.particles.len(), scene.beams.len(), scene.trails.len()))
 }
 
-/// Incremental cache of `Scene::framing_bounds_drawn` that updates in O(dirty) when moving parts
+/// Incremental cache of `Scene::framing_drawn` that updates in O(dirty) when moving parts
 /// stay on the same side of the median / 90th-percentile distance quantiles and do not shrink an
-/// extreme boundary, matching `Scene::framing_bounds_drawn` bit-for-bit.
+/// extreme boundary, matching `Scene::framing_drawn` bit-for-bit.
 #[doc(hidden)]
 pub struct BoundsCache {
 	middle: Vec3,
 	p90_dist: f32,
 	limit: f32,
 	#[doc(hidden)]
-	pub bounds: Option<(Vec3, Vec3)>,
+	pub framing: Framing,
+	/// What `framing` is of: the box round the kept parts but the grounds, and the grounds (`scene::is_ground`), by part
+	rest: Option<(Vec3, Vec3)>,
+	grounds: Vec<(usize, (Vec3, Vec3))>,
 	centers: Vec<Vec3>,
 	boxes: Vec<(Vec3, Vec3)>,
 }
@@ -533,8 +537,8 @@ impl BoundsCache {
 		let centers: Vec<Vec3> = scene.parts.iter().map(|part| Vec3::from(part.cframe.translation)).collect();
 		if scene.parts.len() <= 8 {
 			// (so few are worked out anew each time: no boxes to go on from)
-			let bounds = scene.framing_bounds_drawn(drawn);
-			return Self { middle: Vec3::ZERO, p90_dist: 0.0, limit: 0.0, bounds, centers, boxes: Vec::new() };
+			let framing = scene.framing_drawn(drawn);
+			return Self { middle: Vec3::ZERO, p90_dist: 0.0, limit: 0.0, framing, rest: None, grounds: Vec::new(), centers, boxes: Vec::new() };
 		}
 		let median = |axis: usize| {
 			let mut values: Vec<f32> = centers.iter().map(|center| center[axis]).collect();
@@ -547,37 +551,40 @@ impl BoundsCache {
 		let p90_dist = *distances.select_nth_unstable_by(tenth, f32::total_cmp).1;
 		let limit = (p90_dist * 10.0).max(50.0);
 		let boxes: Vec<(Vec3, Vec3)> = scene.parts.iter().enumerate().map(|(i, part)| crate::scene::framed_box(part, drawn.get(i).copied().flatten(), middle, limit)).collect();
-		let mut min = Vec3::splat(f32::INFINITY);
-		let mut max = Vec3::splat(f32::NEG_INFINITY);
-		for (i, &(low, high)) in boxes.iter().enumerate() {
-			if centers[i].distance(middle) <= limit {
-				min = min.min(low);
-				max = max.max(high);
+		let within = |i: usize| centers[i].distance(middle) <= limit;
+		let any = (0..boxes.len()).any(within);
+		let (mut rest, mut grounds) = (None, Vec::new());
+		for (i, &each) in boxes.iter().enumerate().filter(|(i, _)| !any || within(*i)) {
+			if is_ground(each) {
+				grounds.push((i, each));
+			} else {
+				rest = Some(joined(rest, each));
 			}
 		}
-		let bounds = if min.x <= max.x {
-			Some((min, max))
-		} else {
-			let mut all_min = Vec3::splat(f32::INFINITY);
-			let mut all_max = Vec3::splat(f32::NEG_INFINITY);
-			for &(low, high) in &boxes {
-				all_min = all_min.min(low);
-				all_max = all_max.max(high);
-			}
-			(all_min.x <= all_max.x).then_some((all_min, all_max))
-		};
-		Self { middle, p90_dist, limit, bounds, centers, boxes }
+		let mut cache = Self { middle, p90_dist, limit, framing: Framing::default(), rest, grounds, centers, boxes };
+		cache.framing = cache.over_grounds(scene);
+		cache
 	}
 
-	pub fn update_dirty(&mut self, scene: &Scene, drawn: &[Option<(Vec3, Vec3)>], dirty: &[usize]) -> Option<(Vec3, Vec3)> {
-		if scene.parts.len() <= 8 || scene.parts.len() != self.centers.len() || self.bounds.is_none() {
+	/// `rest` and `grounds` as the camera frames them.
+	fn over_grounds(&self, scene: &Scene) -> Framing {
+		let shown = || scene.parts.iter().enumerate().any(|(i, part)| shows(part) && !is_ground(self.boxes[i]) && self.centers[i].distance(self.middle) <= self.limit);
+		Framing::over(self.rest, self.grounds.iter().map(|(_, ground)| *ground), shown)
+	}
+
+	pub fn update_dirty(&mut self, scene: &Scene, drawn: &[Option<(Vec3, Vec3)>], dirty: &[usize]) -> Framing {
+		if scene.parts.len() <= 8 || scene.parts.len() != self.centers.len() || self.rest.is_none() {
 			*self = Self::from_scene(scene, drawn);
-			return self.bounds;
+			return self.framing;
 		}
 		if dirty.is_empty() {
-			return self.bounds;
+			// (what fades out keeps its box)
+			if !self.grounds.is_empty() {
+				self.framing = self.over_grounds(scene);
+			}
+			return self.framing;
 		}
-		let (mut cur_min, mut cur_max) = self.bounds.expect("checked above");
+		let (mut cur_min, mut cur_max) = self.rest.expect("checked above");
 		let mut need_rebuild = false;
 		let mut updates: Vec<(usize, Vec3, (Vec3, Vec3), bool)> = Vec::with_capacity(dirty.len());
 		for &pos in dirty {
@@ -614,7 +621,12 @@ impl BoundsCache {
 				need_rebuild = true;
 				break;
 			}
-			if was_in && !box_strictly_inside(old_box, (cur_min, cur_max)) {
+			let ground = is_ground(old_box);
+			if was_in && ground != is_ground(new_box) {
+				need_rebuild = true;
+				break;
+			}
+			if was_in && !ground && !box_strictly_inside(old_box, (cur_min, cur_max)) {
 				// Boundary part moved: could shrink overall min/max if new_box moved inward
 				if new_box.0.x > old_box.0.x
 					|| new_box.0.y > old_box.0.y
@@ -631,18 +643,25 @@ impl BoundsCache {
 		}
 		if need_rebuild {
 			*self = Self::from_scene(scene, drawn);
-			return self.bounds;
+			return self.framing;
 		}
 		for (pos, new_center, new_box, now_in) in updates {
 			self.centers[pos] = new_center;
 			self.boxes[pos] = new_box;
-			if now_in {
+			if !now_in {
+				continue;
+			}
+			if is_ground(new_box) {
+				let at = self.grounds.binary_search_by_key(&pos, |(part, _)| *part).expect("a kept part that was a ground");
+				self.grounds[at].1 = new_box;
+			} else {
 				cur_min = cur_min.min(new_box.0);
 				cur_max = cur_max.max(new_box.1);
 			}
 		}
-		self.bounds = Some((cur_min, cur_max));
-		self.bounds
+		self.rest = Some((cur_min, cur_max));
+		self.framing = self.over_grounds(scene);
+		self.framing
 	}
 }
 
