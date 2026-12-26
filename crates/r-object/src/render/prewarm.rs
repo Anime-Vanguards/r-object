@@ -457,9 +457,17 @@ impl CpuPrewarm {
 			}
 			if let Some(textures) = materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022) {
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				// (its average is read by its own key, for surfaces lit by vertex and images on the part)
+				let plain_roughness = roughness.clone();
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
-				for (map, usage) in [(color, TextureUse::Color), (normal, TextureUse::Normal), (metalness, TextureUse::Scalar), (roughness, TextureUse::Scalar)] {
+				for (map, usage) in [
+					(color, TextureUse::Color),
+					(normal, TextureUse::Normal),
+					(metalness, TextureUse::Scalar),
+					(roughness, TextureUse::Scalar),
+					(plain_roughness, TextureUse::Scalar),
+				] {
 					if let Some(key) = map {
 						push_tex(&mut tex_keys, key, usage);
 					}
@@ -482,6 +490,7 @@ impl CpuPrewarm {
 				}
 				for (opt, usage) in [
 					(&variant.metalness_map, TextureUse::Scalar),
+					(&variant.roughness_map, TextureUse::Scalar),
 					(&variant.emissive_mask, TextureUse::Color),
 				] {
 					if let Some(uri) = opt {
