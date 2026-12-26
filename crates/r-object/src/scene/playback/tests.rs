@@ -609,6 +609,35 @@
 		assert!(!ray(&bisected, &mut document, 2.5), "unforced, the last switch wins");
 	}
 
+	/// A clock that a script changes from some frame on is, before that, the one the file holds: as ClockTime, as TimeOfDay alone (an
+	/// r-engine recording's) or not at all. A key back to a value nothing holds writes nothing.
+	#[test]
+	fn a_recorded_clock_starts_from_what_the_file_holds() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		use serde_json::json;
+		let tween = |property: &str| -> Playback {
+			serde_json::from_value(json!({"tweens": [{"target": "Lighting", "property": property, "keys": [{"at": 0.5, "value": {"initial": true}}, {"at": 0.52, "value": 8}]}]})).unwrap()
+		};
+		for (held, start) in [(Some(("TimeOfDay", Variant::String("06:30:00".into()))), 6.5f32), (Some(("ClockTime", Variant::Float32(7.25))), 7.25), (None, crate::scene::environment::Environment::default().clock_time)] {
+			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let mut lighting = InstanceBuilder::new("Lighting").with_name("Lighting");
+			if let Some((name, value)) = held {
+				lighting = lighting.with_property(name, value);
+			}
+			dom.insert(root, lighting);
+			let mut document = Document::new(dom);
+			for (at, hour) in [(0.0f32, start), (1.0, 8.0)] {
+				let undo = tween("ClockTime").resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap();
+				assert_eq!(crate::scene::extract::extract(&document).environment.clock_time, hour, "at {at} s, from {start}");
+				undo.restore(&mut document);
+			}
+			for at in [0.0, 0.51, 1.0] {
+				tween("NoSuchProperty").resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap().restore(&mut document);
+			}
+		}
+	}
+
 	/// A tween to a value its property can't take is refused with the message a set of it gets, at every moment; what the
 	/// property takes plays on.
 	#[test]
@@ -676,6 +705,7 @@
 			(block, "Material", json!(288)),
 			(block, "CFrame", json!([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])),
 			(block, "CFrame", json!({"add": [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]})),
+			(block, "Position", json!({"add": [0, 1, 0]})),
 			(block, "BrickColor", json!(21)),
 			(block, "Transparancy", json!(5)),
 			(dust, "Size", json!(2)),

@@ -1371,10 +1371,14 @@ impl Channel {
 	#[doc(hidden)]
 	pub fn at(&self, t: f32) -> Option<serde_json::Value> {
 		if self.keyframes.is_some() {
-			return Some(match sample_keys(&self.sorted_keyframes, t, None)? {
-				KeySample::Key(value) => self.written(value.clone()),
-				KeySample::Between(a, b, alpha) => self.interpolate(a, b, alpha),
-			});
+			// (a key back to a value the file doesn't hold is still `{"initial": true}`: until the next one nothing has changed)
+			let unheld = |value: &serde_json::Value| value.get("initial").is_some();
+			return match sample_keys(&self.sorted_keyframes, t, None)? {
+				KeySample::Key(value) if unheld(value) => None,
+				KeySample::Between(a, b, _) if unheld(a) || unheld(b) => None,
+				KeySample::Key(value) => Some(self.written(value.clone())),
+				KeySample::Between(a, b, alpha) => Some(self.interpolate(a, b, alpha)),
+			};
 		}
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
@@ -2262,6 +2266,8 @@ impl StateEvents {
 			let initial = instance.and_then(|instance| match alias {
 				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
 				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
+				// (r-engine's recordings hold the clock as TimeOfDay alone)
+				_ if property == "ClockTime" && instance.class == "Lighting" => Some(serde_json::json!(super::environment::clock_hour(instance))),
 				_ => authored(instance, property),
 			});
 			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");

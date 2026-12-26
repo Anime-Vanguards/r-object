@@ -377,7 +377,7 @@ impl Environment {
 			ambient: color("Ambient", Vec3::ZERO),
 			outdoor_ambient: color("OutdoorAmbient", Vec3::splat(127.0 / 255.0)),
 			brightness: props::f32(lighting, "Brightness", fallback.brightness),
-			clock_time: clock_time(lighting).unwrap_or(fallback.clock_time),
+			clock_time: clock_hour(lighting),
 			geographic_latitude: props::f32(lighting, "GeographicLatitude", fallback.geographic_latitude),
 			color_shift_top: props::color(lighting, "ColorShift_Top", fallback.color_shift_top),
 			color_shift_bottom: props::color(lighting, "ColorShift_Bottom", fallback.color_shift_bottom),
@@ -524,6 +524,12 @@ impl Environment {
 			}
 		}
 	}
+}
+
+/// The hour a Lighting has: [`clock_time`], or the default of a file that holds neither.
+#[doc(hidden)]
+pub fn clock_hour(lighting: &Instance) -> f32 {
+	clock_time(lighting).unwrap_or_else(|| Environment::default().clock_time)
 }
 
 /// `ClockTime` if stored, else parsed from `TimeOfDay` ("14:30:00").
