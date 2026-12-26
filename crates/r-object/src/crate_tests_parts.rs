@@ -474,6 +474,8 @@ pub mod render {
         pub(crate) use r_object_base::output::plain_path as plain;
     }
     #[cfg(test)]
+    mod recorded_grid_sun_tests;
+    #[cfg(test)]
     pub mod recorded_mesh_sort_tests {
         #[cfg(test)]
         pub use r_object_test_kit::render::recorded_mesh_sort_tests::in_test_kit;

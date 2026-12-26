@@ -75,8 +75,7 @@ pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
 #[doc(hidden)]
 pub fn grid_sun_for(scene: &Scene, views: &[ViewRequest], framing: &crate::scene::Framing) -> Option<Vec3> {
 	let sun = lightgrid::grid_sun(scene)?;
-	let lit_guis = scene.guis.iter().any(|gui| matches!(gui.kind, crate::scene::guis::GuiKind::Surface(_) | crate::scene::guis::GuiKind::Billboard(_)) && gui.light_influence > 0.0);
-	if lit_guis || scene.particles.iter().any(|emitter| emitter.light_influence > 0.0) {
+	if lightgrid::any_lit_gui(scene) || scene.particles.iter().any(|emitter| emitter.light_influence > 0.0) {
 		return Some(sun);
 	}
 	framing.all?;

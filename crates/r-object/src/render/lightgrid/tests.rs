@@ -74,6 +74,22 @@ pub(crate) use in_test_kit::block;
 		part
 	}
 
+	/// A MeshPart too small to fill a voxel is no caster wherever the grid's place is asked: the place a build takes is the one it is kept by.
+	#[test]
+	fn a_mesh_that_fills_no_voxel_leaves_the_grid_where_it_is() {
+		let light_box = Some(LightBox::at(Vec3::ZERO, Vec3::ZERO));
+		let sun = Some(Vec3::new(0.26, 0.96, 0.0).normalize());
+		let scene = |tiny: bool| {
+			let speck = mesh_part(Vec3::splat(0.05), Vec3::new(0.0, -90.0, 0.0), true);
+			let parts = [block(Vec3::new(-32.0, 100.0, -32.0), Vec3::new(32.0, 104.0, 32.0))].into_iter().chain(tiny.then_some(speck));
+			Scene { parts: parts.map(Arc::new).collect(), ..Default::default() }
+		};
+		let place = |scene: &Scene| place_in(scene, light_box, sun).unwrap();
+		for tiny in [false, true] {
+			assert_eq!(build_in(&scene(tiny), None, false, sun, light_box).unwrap().place(), place(&scene(tiny)), "with the mesh: {tiny}");
+		}
+	}
+
 	/// How much of a voxel left open in a ceiling 4 studs thick (8 to 12) `parts` fill, in 32nds: read in the voxel under the ceiling beside
 	/// it, whose light is an eighth of what the opening lets through ([`propagate`]).
 	fn filled_opening(parts: Vec<Part>) -> f32 {
@@ -1934,7 +1950,7 @@ pub(crate) use in_test_kit::block;
 			}
 			let scene = Scene { parts, ..Default::default() };
 			let fillers: Vec<Filler> = scene.parts.iter().filter_map(|p| fill(p).map(|f| Filler::new(p, f))).collect();
-			let Place { origin: min, dims, .. } = place_in(&scene, None, true).unwrap();
+			let Place { origin: min, dims, .. } = place_in(&scene, None, Some(Vec3::Y)).unwrap();
 			let top = tune().sheet;
 
 			// Reference sky transmissions, and the sun's covers with every part asked about every voxel

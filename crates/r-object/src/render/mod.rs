@@ -5852,8 +5852,8 @@ impl Renderer {
 		let grid = if scene.environment.global_shadows && light_grid_enabled() {
 			let sun = grid_sun_for(scene, views, &framing);
 			let light_box = light_box::first(scene, views, framing.camera, clip.map(|clip| &clip.light_boxes));
-			grid_for = Some((light_box, sun.is_some()));
-			grid_place = lightgrid::place_in(scene, light_box, sun.is_some());
+			grid_for = Some(lightgrid::MadeFor::new(scene, light_box, sun));
+			grid_place = lightgrid::place_in(scene, light_box, sun);
 			if clip.is_some_and(|clip| clip.live_gpu) && resident_grid_enabled() {
 				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
@@ -5964,8 +5964,9 @@ impl Renderer {
 		boxes
 			.into_iter()
 			.map(|light_box| {
-				let sun_apart = geometry.placed_in(scene, light_box, sun.is_some()).is_some_and(|place| place.sun_apart);
-				let grid = if sunlit && geometry.grid_lies_in(scene, light_box, sun.is_some()) {
+				let place = geometry.placed_in(scene, light_box, sun);
+				let sun_apart = place.is_some_and(|place| place.sun_apart);
+				let grid = if sunlit && (light_box.is_none() || geometry.grid_place == place) {
 					geometry.light_grid.clone()
 				} else {
 					self.light_grid(scene, lease, sun, light_box, clip.is_some()).map(|grid| (grid.view.clone(), grid.origin, grid.size, grid.sun))

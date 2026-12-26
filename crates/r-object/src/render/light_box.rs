@@ -9,7 +9,9 @@
 //! against it (shadow.wgsl `light_grid_kept`, frame.light_box_low).
 //!
 //! The grid's sun keeps chunks of its own, round the view's focus (shadow.wgsl `light_grid_sun`): a grid carrying it covers
-//! those too where they meet the box, and the sky's light still starts at the box's top.
+//! those too, as far as something drawn reads the shade there, where they meet the box, and the sky's light still starts at the box's top.
+//! It isn't grown for the chunks round the camera, which the shader reads it in too: where the focus is far from the camera, those have
+//! what the box and the focus's chunks give them.
 
 use std::sync::Arc;
 
