@@ -388,13 +388,15 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			return;
 		}
 		let secret = crate::service::token::ensure(&r_interface.join(".cache").join("services")).unwrap();
+		let [first, second] = [(); 2].map(|()| crate::service::token::nonce().unwrap());
+		let nonces = [first.clone(), second.clone()];
 		let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let server = std::thread::spawn(move || {
 			let mut seen = Vec::new();
 			for index in 0..5 {
 				// the service at the port is started again after the third request: another nonce
-				let nonce = if index < 3 { "first" } else { "second" };
+				let nonce = nonces[usize::from(index >= 3)].as_str();
 				let (stream, _) = listener.accept().unwrap();
 				let request = crate::service::http::read_request(&stream).unwrap();
 				let proof = request.header("X-R-Interface-Token").map(str::to_string);
@@ -407,14 +409,14 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		});
 		let mut nonce = None;
 		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "GET", "/health", b"", crate::testing::PATIENCE).unwrap();
-		assert_eq!((status, nonce.as_deref()), (200, Some("first")));
+		assert_eq!((status, nonce.as_deref()), (200, Some(first.as_str())));
 		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "POST", "/render", b"{}", crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 200);
 		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "POST", "/render", b"{}", crate::testing::PATIENCE).unwrap();
-		assert_eq!((status, nonce.as_deref()), (200, Some("second")));
+		assert_eq!((status, nonce.as_deref()), (200, Some(second.as_str())));
 		let (seen, secret) = server.join().unwrap();
 		assert_eq!(seen, [(false, false), (true, true), (true, true), (true, false), (true, true)]);
-		let header = direct::r_interface_header(r_interface, port, Some("second"));
+		let header = direct::r_interface_header(r_interface, port, Some(second.as_str()));
 		assert!(header.starts_with("X-R-Interface: 1\r\nX-R-Interface-Token: ") && !header.contains(&secret), "{header}");
 	}
 
