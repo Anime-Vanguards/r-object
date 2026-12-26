@@ -1984,7 +1984,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			let spec = match (camera.cframe, camera.eye, camera.target) {
 				(Some(components), _, _) => CameraSpec::CFrame { components, fov: camera.fov.unwrap_or(fov), near: None },
 				(None, Some(eye), Some(target)) => CameraSpec::LookAt { eye, target, fov: camera.fov.unwrap_or(fov) },
-				_ => bail!("--cameras: {} needs a cframe, or an eye and a target", camera.name),
+				_ => bail!("--cameras: {:?} needs a cframe, or an eye and a target", camera.name),
 			};
 			views.push(named(camera.name, spec));
 		}

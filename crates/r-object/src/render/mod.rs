@@ -8163,9 +8163,12 @@ impl Renderer {
 					if scene.particles[draw.emitter].z_offset > 0.0
 						&& let Some(summary) = prepared.particles.summary(draw.emitter)
 					{
-						// (where it stands before its ZOffset)
-						combined.push((draw.emitter, (draw.center + summary.reach.0, draw.center + summary.reach.1)));
-						em_draw_indices.push(di);
+						// (where it stands before its ZOffset; a Speed that isn't finite gives no box to test, and the emitter shows)
+						let (low, high) = (draw.center + summary.reach.0, draw.center + summary.reach.1);
+						if low.is_finite() && high.is_finite() {
+							combined.push((draw.emitter, (low, high)));
+							em_draw_indices.push(di);
+						}
 					}
 				}
 				combined.len()

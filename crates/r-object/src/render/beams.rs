@@ -273,12 +273,12 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 	super::indirect::CachedBeamCurve { empty: false, y0, params, rows, base_verts, lit_bounds, screen_cache: None }
 }
 
-/// A beam's box for the occlusion culling, where it stands before its ZOffset: its ends, widened by half its width
-/// and half its CurveSize either way (cost::Analysis's).
+/// A beam's box for the occlusion culling, where it stands before its ZOffset: its ends, widened either way by half the largest of its
+/// widths and CurveSizes, one below 0 not counted (`cost::beam_box`'s; notes/cost.md has the measurement).
 #[doc(hidden)]
 pub fn bounds(beam: &Beam) -> (Vec3, Vec3) {
 	let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
-	let reach = (beam.width0.abs().max(beam.width1.abs()) + beam.curve_size0.abs().max(beam.curve_size1.abs())) * 0.5;
+	let reach = beam.width0.max(beam.width1).max(beam.curve_size0).max(beam.curve_size1).max(0.0) * 0.5;
 	(a.min(b) - Vec3::splat(reach), a.max(b) + Vec3::splat(reach))
 }
 

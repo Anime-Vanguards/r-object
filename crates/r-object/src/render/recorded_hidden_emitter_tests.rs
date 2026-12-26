@@ -3,7 +3,9 @@
 //! those, against an unmodified Studio, recorded through its documented scripting API and screen captures (studio-public-api
 //! hidden-emitters: hidden.luau and sweep.luau, takes in Edit mode from separate sessions and one of a play test's client, Studio
 //! 0.751.0.7511605), graphics quality level 21. The recordings' emitters each send out one square and get their other
-//! properties and their places afterwards, which leaves the square where it was.
+//! properties and their places afterwards, which leaves the square where it was. Two of the 48 recorded cells still differ and are not in this
+//! test: a square behind the Ball where the recording has it (Studio hides it, r-object draws it) and one whose Attachment is 0.8 studs from
+//! the wall's middle (Studio draws it, r-object hides it); both are within a pixel of the coarse picture r-object looks for hidden things in.
 
 use super::fixture_state::file_uri;
 use super::texture_alpha_tests::Kit;

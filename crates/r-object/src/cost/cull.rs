@@ -697,9 +697,9 @@ impl Culler {
 	pub fn hidden_by(&self, corners: [Vec3; 8]) -> Option<u16> {
 		let ((low_x, low_y), (high_x, high_y)) = self.around(corners)?;
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1).max(x0);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1).max(x0);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1).max(y0);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1).max(y0);
 		// pixels per owner: a rectangle holds a few, in runs (a map per box, one insert a pixel, was
 		// a grid view's second most frequent allocation)
 		let mut counts: Vec<(u16, u32)> = Vec::new();
@@ -754,9 +754,9 @@ impl Culler {
 			return Some((nearest, (x0, y0), (x1, y1)));
 		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1);
 		// boxes thinner than a pixel still cover the one they fall in
 		let (x1, y1) = (x1.max(x0), y1.max(y0));
 		Some((nearest, (x0, y0), (x1, y1)))
@@ -903,9 +903,9 @@ impl Culler {
 			high_y = high_y.max(y);
 		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1);
 		let (x1, y1) = (x1.max(x0), y1.max(y0));
 		let limit = hiding_limit(nearest);
 		for y in y0..=y1 {
