@@ -192,6 +192,78 @@ use r_object_assets::Download;
 		}
 	}
 
+	/// Every map a window's draw needs is asked of its stream, also one that only the average is taken of and a Decal's own: a
+	/// MaterialVariant's roughness map beside its normal map, a Decal's maps and the pack of a Decal's maps. (One that isn't fails the draw
+	/// in a test, and in an app the surface stays without it.) Once they are here the window shows what a capture does.
+	#[test]
+	fn window_draws_ask_their_stream_for_every_map() {
+		use rbx_dom_weak::types::{Content, ContentId, Enum, Vector3};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		if ["R_OBJECT_STREAM_MAPS", "R_OBJECT_STREAM_SURFACES", "R_OBJECT_STREAM_DECALS"].iter().any(|name| std::env::var(name).as_deref() == Ok("0")) {
+			return;
+		}
+		const PLASTIC: u32 = 256;
+		const FRONT: u32 = 5;
+		let uri = |id: u32| format!("rbxassetid://{id}");
+		let of = |id: u32| ContentId::from(uri(id));
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let variant = InstanceBuilder::new("MaterialVariant").with_name("Worn").with_property("BaseMaterial", Enum::from_u32(PLASTIC));
+		let variant = variant.with_property("ColorMap", of(7070801)).with_property("NormalMap", of(7070802)).with_property("RoughnessMap", of(7070803));
+		dom.insert(root, InstanceBuilder::new("MaterialService").with_name("MaterialService").with_child(variant));
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+		let block = |x: f32| {
+			let at = crate::scene::build::cframe(glam::Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)));
+			let part = InstanceBuilder::new("Part").with_property("CFrame", at).with_property("Size", Vector3::new(3.0, 3.0, 3.0));
+			part.with_property("Material", Enum::from_u32(PLASTIC)).with_property("Anchored", true)
+		};
+		let decal = || InstanceBuilder::new("Decal").with_property("Face", Enum::from_u32(FRONT));
+		let mapped = decal().with_property("Texture", of(7070804)).with_property("NormalMap", of(7070805)).with_property("RoughnessMap", of(7070806));
+		let packed = decal().with_property("TexturePackContent", Content::from_uri(uri(7070807)));
+		dom.insert(workspace, block(-4.0).with_property("MaterialVariant", "Worn"));
+		dom.insert(workspace, block(0.0).with_child(mapped));
+		dom.insert(workspace, block(4.0).with_child(packed));
+		let scene = crate::scene::extract::extract(&crate::scene::load::Document::new(dom));
+		let views = [ViewRequest { width: 96, height: 48, camera: CameraSpec::LookAt { eye: [0.0, 3.0, -14.0], target: [0.0; 3], fov: 35.0 }, ..Default::default() }];
+		let flat = |red: u8, green: u8, blue: u8| vec![[red, green, blue, 255]; 256];
+		let ridged = || (0..256).map(|texel| if texel % 16 < 8 { [191, 127, 238, 255] } else { [63, 127, 238, 255] }).collect::<Vec<[u8; 4]>>();
+		let maps = [
+			(7070801, flat(200, 60, 60)),
+			(7070802, ridged()),
+			(7070803, flat(90, 90, 90)),
+			(7070804, flat(60, 60, 200)),
+			(7070805, ridged()),
+			(7070806, flat(60, 60, 60)),
+			(7070808, flat(60, 200, 60)),
+		];
+		let pack = "<roblox>\n  <texturepack_version>2</texturepack_version>\n  <alphamode>0</alphamode>\n  <tiling>1</tiling>\n  <color>7070808</color>\n  <normal>7070805</normal>\n</roblox>\n";
+		// read by the draw that asks for them, then by the threads behind the queue alone
+		for queue_only in [false, true] {
+			let state = FixtureState::new("stream-every-map");
+			let file = |id: u32| crate::render::fixture_state::cached_file(state.path(), &uri(id), "bin");
+			for (id, texels) in &maps {
+				std::fs::write(file(*id), crate::render::documented_tests::dds(16, texels)).unwrap();
+			}
+			std::fs::write(file(7070807), pack).unwrap();
+			let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.path().join("no-install")), ..r_object_assets::AssetConfig::new(state.path()) };
+			let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+			QUEUE_ONLY.with(|cell| cell.set(queue_only));
+			let mut kept = ClipKept::live();
+			let mut frame = || renderer.render_interactive(&scene, &views, &mut kept).unwrap().0.remove(0).rgba;
+			let first = frame();
+			let capture = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0.remove(0).rgba;
+			let until = Instant::now() + Duration::from_secs(30);
+			while frame() != capture {
+				assert!(Instant::now() < until, "the window never showed what a capture does (queue only: {queue_only})");
+				std::thread::sleep(Duration::from_millis(5));
+			}
+			QUEUE_ONLY.with(|cell| cell.set(false));
+			let most = |channel: usize| capture.chunks_exact(4).filter(|pixel| (0..3).all(|other| other == channel || i32::from(pixel[channel]) > i32::from(pixel[other]) + 40)).count();
+			assert!((0..3).all(|channel| most(channel) > 20), "the variant's red, the pack's green and the Decal's blue: {:?}", [most(0), most(1), most(2)]);
+			assert!(!queue_only || first != capture, "a draw that only asks has none of the maps");
+		}
+	}
+
 	enum ImageKind {
 		Beam,
 		Map,

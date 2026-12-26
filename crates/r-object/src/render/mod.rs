@@ -4381,7 +4381,7 @@ impl Renderer {
 	/// The average of a material's roughness or metalness map ([`GpuTexture::mean`]); None while it streams in, which `streaming` then says, and
 	/// where it can't be had.
 	fn map_mean(&self, map: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
-		match self.load_texture_in(map, TextureUse::Scalar, stand_ins) {
+		match self.averaged_map(map, stand_ins) {
 			Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
 			Err(error) => {
 				*streaming |= error.is::<streaming::Pending>();
@@ -6239,8 +6239,12 @@ impl Renderer {
 				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
 				// references it here")
 				let packed = match &surface.texture_pack {
-					Some(pack) if decal.texture.is_empty() && !surface.has_maps() => match self.texture_pack(pack) {
+					Some(pack) if decal.texture.is_empty() && !surface.has_maps() => match self.decal_pack(pack) {
 						Ok(pack) => Some(pack),
+						Err(error) if error.is::<streaming::Pending>() => {
+							out.streaming = true;
+							continue;
+						}
 						Err(error) => {
 							missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
 							continue;
@@ -6259,7 +6263,8 @@ impl Renderer {
 				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (decal_map_key(map.to_string()), usage)));
 				let emissive = emissive_mask.as_deref().map(|mask| decal_map_key(texels::mask_key(mask)));
 				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
-				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
+				// (each is asked for, also after one that isn't here yet)
+				if waiting.fold(false, |waits, (map, usage)| self.decal_map(map, usage, context.stand_ins).is_err_and(|error| error.is::<streaming::Pending>()) || waits) {
 					out.streaming = true;
 					continue;
 				}

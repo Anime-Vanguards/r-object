@@ -266,10 +266,28 @@ impl Renderer {
 	}
 
 	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		self.decal_map(uri, TextureUse::Color, stand_ins)
+	}
+
+	/// A Decal's image or one of its own maps.
+	pub(super) fn decal_map(&self, uri: &str, usage: TextureUse, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
 		if let Some(stream) = self.decal_stream() {
-			return stream.image(self, uri, TextureUse::Color);
+			return stream.image(self, uri, usage);
 		}
-		self.load_texture_in(uri, TextureUse::Color, stand_ins)
+		self.load_texture_in(uri, usage, stand_ins)
+	}
+
+	/// The pack of a Decal's maps.
+	pub(super) fn decal_pack(&self, uri: &str) -> anyhow::Result<Arc<super::TexturePack>> {
+		let Some(stream) = self.decal_stream() else { return self.texture_pack(uri) };
+		self.packs.ready(&super::content_key(uri)).unwrap_or_else(|| Err(stream.request(self, Key::Pack(uri.to_owned()))))
+	}
+
+	/// A roughness or metalness map that only the average is taken of ([`GpuTexture::mean`]). One that is here will do, however few of its
+	/// levels the GPU holds: no surface draws it.
+	pub(super) fn averaged_map(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		let Some(stream) = self.surface_stream() else { return self.load_texture_in(uri, TextureUse::Scalar, stand_ins) };
+		self.textures.ready(&(super::content_key(uri), TextureUse::Scalar)).unwrap_or_else(|| stream.image(self, uri, TextureUse::Scalar))
 	}
 
 	/// Draw one frame of an interactive window. A cold image map arrives on a later frame.
