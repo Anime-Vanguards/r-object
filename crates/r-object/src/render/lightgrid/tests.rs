@@ -242,7 +242,8 @@ pub(crate) use in_test_kit::block;
 
 	#[test]
 	fn parts_side_by_side_fill_a_voxel_together() {
-		// two halves of every voxel from two parts close the layer below as one roof would
+		// two halves of every voxel from two parts close the layer below as one roof would, but for the 1 of 255 their whole steps leave
+		// (studio-automation 3d-light/lane-sky-pairs: 16 tiles a stud wide leave 15)
 		let left = block(Vec3::new(-24.0, 8.0, -24.0), Vec3::new(0.0, 9.0, 24.0));
 		let halves: Vec<Part> = (0..12).map(|k| block(Vec3::new(-24.0 + 4.0 * k as f32, 8.0, -24.0), Vec3::new(-22.0 + 4.0 * k as f32, 9.0, 24.0))).collect();
 		let mut parts = vec![left];
@@ -254,11 +255,68 @@ pub(crate) use in_test_kit::block;
 		parts.extend(halves);
 		let grid = build(&Scene { parts: parts.into_iter().map(Arc::new).collect(), ..Default::default() }).unwrap();
 		assert_eq!(at(&grid, Vec3::new(-10.0, 6.0, 2.0)), 0.0);
-		assert_eq!(at(&grid, Vec3::new(10.0, 6.0, 2.0)), 0.0);
-		// slats 1 wide every 2 studs: half of each voxel, 1 - 0.5^4 under them
+		let halved = 255.0 * (1.0 - (1.0 - at(&grid, Vec3::new(10.0, 6.0, 2.0))).powf(0.25));
+		assert!((halved - 1.0).abs() < 0.01, "{halved} of 255");
+		// slats 1 wide every 2 studs: two quarters of each voxel, 63 of 255 each, 1 - (126/255)^4 under them
 		let slats = (0..24).map(|k| Arc::new(block(Vec3::new(-24.0 + 2.0 * k as f32, 8.0, -24.0), Vec3::new(-23.0 + 2.0 * k as f32, 9.0, 24.0)))).collect();
 		let grid = build(&Scene { parts: slats, ..Default::default() }).unwrap();
-		assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - 0.9375).abs() < 0.003);
+		assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - 0.9404).abs() < 0.001);
+	}
+
+	/// What several parts take of one voxel, in a Roblox client (studio-automation 3d-light/lane-sky-pairs, Roblox 0.751): fields of 5 x 5 voxels that each
+	/// hold the same parts, some under a roof that lets part of the light by, and the light of 255 entering the voxel two layers under the middle one,
+	/// read off a plate 6 studs over it. By their union seen from above and the walls one after the other, as before, a cross of two walls left 23.
+	#[test]
+	fn parts_in_one_voxel_add_up_as_recorded() {
+		// (the roof's opacity; each part's size, its middle in the voxel, its turn about Y and its Transparency; the light)
+		type Held = Vec<([f32; 3], [f32; 3], f32, f32)>;
+		let fields: Vec<(&str, f32, Held, f32)> = vec![
+			("wall", 0.0, vec![([4.0, 4.0, 0.5], [2.0, 2.0, 2.0], 0.0, 0.0)], 76.4),
+			("cross", 0.0, vec![([4.0, 4.0, 0.5], [2.0, 2.0, 2.0], 0.0, 0.0), ([0.5, 4.0, 4.0], [2.0, 2.0, 2.0], 0.0, 0.0)], 76.4),
+			("corner", 0.0, vec![([4.0, 4.0, 0.5], [2.0, 2.0, 0.25], 0.0, 0.0), ([0.5, 4.0, 4.0], [0.25, 2.0, 2.0], 0.0, 0.0)], 76.4),
+			("two walls alongside", 0.0, vec![([4.0, 4.0, 0.5], [2.0, 2.0, 1.0], 0.0, 0.0), ([4.0, 4.0, 0.5], [2.0, 2.0, 3.0], 0.0, 0.0)], 76.5),
+			("half-high, one on the other", 0.25, vec![([4.0, 2.0, 0.5], [2.0, 1.0, 2.0], 0.0, 0.0), ([4.0, 2.0, 0.5], [2.0, 3.0, 2.0], 0.0, 0.0)], 14.5),
+			("cross half-high", 0.25, vec![([4.0, 2.0, 0.5], [2.0, 1.0, 2.0], 0.0, 0.0), ([0.5, 2.0, 4.0], [2.0, 1.0, 2.0], 0.0, 0.0)], 93.6),
+			("cross, low and high", 0.25, vec![([4.0, 2.0, 0.5], [2.0, 1.0, 2.0], 0.0, 0.0), ([0.5, 2.0, 4.0], [2.0, 3.0, 2.0], 0.0, 0.0)], 93.7),
+			("two half plates over each other", 0.25, vec![([2.0, 0.5, 4.0], [1.0, 3.25, 2.0], 0.0, 0.0), ([2.0, 0.5, 4.0], [1.0, 1.25, 2.0], 0.0, 0.0)], 0.4),
+			("half plate, wall outside", 0.25, vec![([4.0, 0.5, 2.0], [2.0, 3.75, 1.0], 0.0, 0.0), ([4.0, 3.5, 0.5], [2.0, 1.75, 3.0], 0.0, 0.0)], 14.5),
+			("half plate, wall under it", 0.25, vec![([4.0, 0.5, 2.0], [2.0, 3.75, 1.0], 0.0, 0.0), ([4.0, 3.5, 0.5], [2.0, 1.75, 1.0], 0.0, 0.0)], 14.4),
+			("quarter plate and wall", 0.0, vec![([2.0, 0.5, 2.0], [1.0, 3.75, 1.0], 0.0, 0.0), ([4.0, 4.0, 0.5], [2.0, 2.0, 3.0], 0.0, 0.0)], 76.4),
+			("block 2 studs wide and half-high wall", 0.25, vec![([2.0, 2.0, 2.0], [1.0, 1.0, 1.0], 0.0, 0.0), ([4.0, 2.0, 0.5], [2.0, 1.0, 3.0], 0.0, 0.0)], 59.9),
+			("two blocks 2 studs wide across", 0.25, vec![([2.0, 2.0, 2.0], [1.0, 1.0, 1.0], 0.0, 0.0), ([2.0, 2.0, 2.0], [3.0, 1.0, 3.0], 0.0, 0.0)], 66.4),
+			("pillar 2 studs wide", 0.5, vec![([2.0, 4.0, 2.0], [2.0, 2.0, 2.0], 0.0, 0.0)], 39.8),
+			("two clear plates", 0.0, vec![([4.0, 0.5, 4.0], [2.0, 3.25, 2.0], 0.0, 0.75), ([4.0, 0.5, 4.0], [2.0, 1.25, 2.0], 0.0, 0.5)], 65.8),
+			("16 tiles 1 stud wide", 0.0, (0..16).map(|i| ([1.0, 0.5, 1.0], [(i % 4) as f32 + 0.5, 2.25, (i / 4) as f32 + 0.5], 0.0, 0.0)).collect(), 15.7),
+			("8 tiles 1 stud wide", 0.25, (0..16).filter(|i| (i % 4 + i / 4) % 2 == 0).map(|i| ([1.0, 0.5, 1.0], [(i % 4) as f32 + 0.5, 2.25, (i / 4) as f32 + 0.5], 0.0, 0.0)).collect(), 72.8),
+			("half-clear cross", 0.25, vec![([4.0, 4.0, 0.5], [2.0, 2.0, 2.0], 0.0, 0.5), ([0.5, 4.0, 4.0], [2.0, 2.0, 2.0], 0.0, 0.5)], 93.5),
+			("wall turned 45 degrees", 0.0, vec![([5.2, 4.0, 0.25], [2.0, 2.0, 2.0], 45.0, 0.0)], 121.2),
+			("cross turned 45 degrees", 0.0, vec![([5.2, 4.0, 0.25], [2.0, 2.0, 2.0], 45.0, 0.0), ([5.2, 4.0, 0.25], [2.0, 2.0, 2.0], -45.0, 0.0)], 76.5),
+			("thick wall and cross wall", 0.0, vec![([4.0, 4.0, 1.5], [2.0, 2.0, 2.0], 0.0, 0.0), ([0.5, 4.0, 4.0], [2.0, 2.0, 2.0], 0.0, 0.0)], 76.5),
+			("three walls as an H", 0.0, vec![([0.5, 4.0, 2.0], [0.5, 2.0, 2.0], 0.0, 0.0), ([0.5, 4.0, 2.0], [3.5, 2.0, 2.0], 0.0, 0.0), ([2.5, 4.0, 0.5], [2.0, 2.0, 2.0], 0.0, 0.0)], 76.5),
+			("wall in four bands", 0.25, vec![([4.0, 1.0, 0.5], [2.0, 0.5, 2.0], 0.0, 0.0), ([4.0, 1.0, 0.5], [2.0, 1.5, 2.0], 0.0, 0.0), ([4.0, 1.0, 0.5], [2.0, 2.5, 2.0], 0.0, 0.0), ([4.0, 1.0, 0.5], [2.0, 3.5, 2.0], 0.0, 0.0)], 15.5),
+			("three walls 1 stud tall", 0.25, vec![([4.0, 1.0, 0.5], [2.0, 0.5, 1.0], 0.0, 0.0), ([4.0, 1.0, 0.5], [2.0, 0.5, 2.0], 0.0, 0.0), ([4.0, 1.0, 0.5], [2.0, 0.5, 3.0], 0.0, 0.0)], 60.4),
+		];
+		for (name, roof, held, recorded) in fields {
+			let base = Vec3::new(36.0, 20.0, 36.0);
+			let mut parts = Vec::new();
+			if roof > 0.0 {
+				let mut over = block(base + Vec3::new(-12.0, 5.5, -12.0), base + Vec3::new(16.0, 6.5, 16.0));
+				over.transparency = 1.0 - roof;
+				parts.push(Arc::new(over));
+			}
+			for voxel in 0..25 {
+				let from = base + Vec3::new((voxel % 5) as f32 - 2.0, 0.0, (voxel / 5) as f32 - 2.0) * VOXEL;
+				for &(size, middle, turn, clear) in &held {
+					let mut part = block(-Vec3::from(size) * 0.5, Vec3::from(size) * 0.5);
+					part.cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(turn.to_radians()), from + Vec3::from(middle));
+					part.transparency = clear;
+					parts.push(Arc::new(part));
+				}
+			}
+			let grid = build(&Scene { parts, ..Default::default() }).unwrap();
+			let light = 255.0 * (1.0 - (1.0 - at(&grid, base + Vec3::new(2.0, -6.0, 2.0))).powf(0.25));
+			assert!((light - recorded).abs() < 1.5, "{name}: {light} of 255 under it, {recorded} in the client");
+		}
 	}
 
 	#[test]
@@ -328,7 +386,7 @@ pub(crate) use in_test_kit::block;
 	}
 
 	/// Where a wall ends under a roof in one voxel, the larger of what they cover seen from above and the wall's side share fills it
-	/// ([`Cover`]): strips of roof over half of every voxel of a layer, beside walls half a stud thick that stand 2 studs into it, leave
+	/// ([`sky_through`]): strips of roof over half of every voxel of a layer, beside walls half a stud thick that stand 2 studs into it, leave
 	/// 1 - (0.5 + 0.125 x 0.5) of the light, not the half the strips leave times the 0.65 the walls alone do.
 	#[test]
 	fn a_wall_under_a_roof_does_not_count_on_top_of_it() {
@@ -1334,7 +1392,8 @@ pub(crate) use in_test_kit::block;
 				let [x, y, z] = turn.map(f32::to_radians);
 				part.cframe = Affine3A::from_rotation_translation(glam::Quat::from_euler(glam::EulerRot::XYZ, x, y, z), Vec3::splat(2.0) + Vec3::from(shift));
 				let filler = Filler::new(&part, fill(&part).expect("it fills the grid"));
-				let share = filler.added(Vec3A::ZERO).expect("a shape's share");
+				let Fill::Shape(shape) = filler.fill else { panic!("a {name} fills as a shape") };
+				let share = filler.shape_share(shape, Vec3A::ZERO);
 				assert_eq!((share * HULL_STEPS).round() as u32, reads, "a {name} {size:?} moved by {shift:?} and turned {turn:?}");
 			}
 		}
@@ -1700,7 +1759,7 @@ pub(crate) use in_test_kit::block;
 
 	/// [`LocalFillers::cover`] takes the same from the parts its grid of them finds as from every part, and what a box covers of a
 	/// voxel is what points along its columns count: straight boxes and sheets, overlapping transparent parts, and far from the origin.
-	/// So does a turned one for the sun ([`LocalFiller::box_share`]); a lamp takes those by their faces ([`LocalFiller::turned_share`]).
+	/// A turned one covers by its faces ([`LocalFiller::turned_share`]).
 	#[test]
 	fn local_fillers_cover_what_points_through_the_parts_count() {
 		// the share of the voxel from `at` across `axis`, by points a tenth of a stud apart along 12 x 12 columns
@@ -1776,13 +1835,7 @@ pub(crate) use in_test_kit::block;
 					let axis = turn % 3;
 					let at = corner(voxel, min, dims);
 					let expected = local.fillers.iter().map(|part| {
-						let points = counted(&part.filler, at, axis);
-						if part.filler.aligned {
-							return part.filler.opacity * points;
-						}
-						let columns = part.box_share(at).unwrap_or_default()[axis];
-						assert!((columns - points).abs() < 0.12, "origin {origin} voxel {voxel} axis {axis}: {columns} by columns, counted {points}");
-						part.filler.opacity * part.lamp_share(at).unwrap_or_default()[axis]
+						part.filler.opacity * if part.filler.aligned { counted(&part.filler, at, axis) } else { part.share(at).unwrap_or_default()[axis] }
 					});
 					let expected = expected.sum::<f32>().min(1.0);
 					let share = cover[axis][voxel];
@@ -1794,144 +1847,12 @@ pub(crate) use in_test_kit::block;
 		}
 	}
 
-	/// The single-pass filler builder, hoisted `SheetLayer`/`SlantLayer`, separable `Slant::cells_in_layer`,
-	/// cached `combine_full` and the sun's covers must match the plain reference bit-for-bit across
+	/// The sky's transmission and the sun's covers, built filler by filler, must be bit for bit what every part asked about
+	/// every voxel gives, across
 	/// leaning planks/slabs, upright sheets, turned and aligned blocks, transparent overlaps, `keep` updates,
 	/// and extreme coordinates (`2^24`, `1e11`, tiny sizes, NaN/Inf parts).
 	#[test]
 	fn full_grid_fast_matches_reference_bit_for_bit() {
-		fn ref_slant_cells(slant: &Slant, corner: Vec3A) -> [f32; CELLS * CELLS] {
-			let mut cells = [0.0f32; CELLS * CELLS];
-			let mut section = Polygon::default();
-			for point in slant.section {
-				section.push(point);
-			}
-			let section = section.cut(|point| point[1] - corner.y).cut(|point| corner.y + VOXEL - point[1]);
-			if section.count == 0 {
-				return cells;
-			}
-			let (low, high) = section.points().iter().fold((f32::MAX, f32::MIN), |(low, high), point| (low.min(point[0]), high.max(point[0])));
-			if high - low <= 1e-6 {
-				return cells;
-			}
-			let reach_x = slant.along[0].abs() * slant.half_along + slant.across[0].abs() * (high - low) * 0.5;
-			let reach_z = slant.along[1].abs() * slant.half_along + slant.across[1].abs() * (high - low) * 0.5;
-			let mid = (low + high) * 0.5;
-			let (centre_x, centre_z) = (slant.middle.x + slant.across[0] * mid, slant.middle.z + slant.across[1] * mid);
-			if centre_x + reach_x <= corner.x || centre_x - reach_x >= corner.x + VOXEL || centre_z + reach_z <= corner.z || centre_z - reach_z >= corner.z + VOXEL {
-				return cells;
-			}
-			let cell = VOXEL / CELLS as f32;
-			let along = |point: [f32; 2]| (point[0] - slant.middle.x) * slant.along[0] + (point[1] - slant.middle.z) * slant.along[1];
-			let across = |point: [f32; 2]| (point[0] - slant.middle.x) * slant.across[0] + (point[1] - slant.middle.z) * slant.across[1];
-			let (a, b) = ((slant.across[0] * cell).abs(), (slant.across[1] * cell).abs());
-			let spread = (a.min(b), a.max(b));
-			for k in 0..CELLS {
-				for i in 0..CELLS {
-					let (x, z) = (corner.x + i as f32 * cell, corner.z + k as f32 * cell);
-					let corners = [[x, z], [x + cell, z], [x + cell, z + cell], [x, z + cell]];
-					let (mut u_lo, mut u_hi, mut v_lo, mut v_hi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-					for point in corners {
-						let (u, v) = (along(point), across(point));
-						(u_lo, u_hi, v_lo, v_hi) = (u_lo.min(u), u_hi.max(u), v_lo.min(v), v_hi.max(v));
-					}
-					if u_hi < -slant.half_along || u_lo > slant.half_along || v_hi < low || v_lo > high {
-						continue;
-					}
-					if u_lo >= -slant.half_along && u_hi <= slant.half_along {
-						cells[i + CELLS * k] = if v_lo >= low && v_hi <= high { 1.0 } else { (between(high - v_lo, spread) - between(low - v_lo, spread)).clamp(0.0, 1.0) };
-						continue;
-					}
-					let mut square = Polygon::default();
-					for point in corners {
-						square.push(point);
-					}
-					let cut = square
-						.cut(|point| along(point) + slant.half_along)
-						.cut(|point| slant.half_along - along(point))
-						.cut(|point| across(point) - low)
-						.cut(|point| high - across(point));
-					cells[i + CELLS * k] = cut.area() / (cell * cell);
-				}
-			}
-			cells
-		}
-
-		fn ref_filler_cells(filler: &Filler, at: Vec3A, top: f32) -> [f32; CELLS * CELLS] {
-			if let Some(slant) = filler.slant {
-				let mut cells = ref_slant_cells(&slant, at);
-				let sheet = filler.sheet_share(at, top);
-				if sheet > cells.iter().sum::<f32>() / (CELLS * CELLS) as f32 {
-					cells = [sheet; CELLS * CELLS];
-				}
-				cells
-			} else {
-				filler.cells(at, top)
-			}
-		}
-
-		fn ref_voxels(filler: &Filler, min: Vec3, dims: [usize; 3], top: f32) -> Vec<(u32, f32)> {
-			let [nx, _, nz] = dims;
-			let mut out = Vec::new();
-			let Some((first, last)) = reach(filler, min, dims) else {
-				return out;
-			};
-			for y in first[1]..=last[1] {
-				for z in first[2]..=last[2] {
-					for x in first[0]..=last[0] {
-						let voxel = x + nx * (z + nz * y);
-						let share = ref_filler_cells(filler, corner(voxel, min, dims), top).iter().sum::<f32>() / (CELLS * CELLS) as f32;
-						if share > 0.0 {
-							out.push((voxel as u32, share));
-						}
-					}
-				}
-			}
-			out
-		}
-
-		fn ref_combine<V: AsRef<[(u32, f32)]>>(fillers: &[Filler], filled: &[V], (min, dims): (Vec3, [usize; 3]), top: f32) -> Vec<f32> {
-			let [nx, ny, nz] = dims;
-			let mut tx = vec![1.0f32; nx * ny * nz];
-			let mut partial: Vec<(u32, u32, f32)> = Vec::new();
-			for (number, list) in filled.iter().enumerate() {
-				let opacity = fillers[number].opacity;
-				for &(voxel, share) in list.as_ref() {
-					if share >= 1.0 - 1e-6 {
-						tx[voxel as usize] *= 1.0 - opacity;
-					} else {
-						partial.push((voxel, number as u32, share));
-					}
-				}
-			}
-			partial.sort_unstable_by_key(|&(voxel, number, _)| (voxel, number));
-			for group in partial.chunk_by(|a, b| a.0 == b.0) {
-				let voxel = group[0].0 as usize;
-				if let [(_, number, share)] = group {
-					tx[voxel] *= 1.0 - (share * fillers[*number as usize].opacity).min(1.0);
-					continue;
-				}
-				// what the parts leave open seen from above, and what the sheets leave of the voxel's side: the less of the two
-				let mut above = [1.0f32; CELLS * CELLS];
-				let mut beside = 1.0f32;
-				for &(_, number, _) in group {
-					let filler = &fillers[number as usize];
-					let at = corner(voxel, min, dims);
-					let covered = filler.slant.map_or_else(|| filler.footprint(at), |slant| ref_slant_cells(&slant, at));
-					for (cell, share) in above.iter_mut().zip(covered) {
-						*cell *= 1.0 - (share * filler.opacity).min(1.0);
-					}
-					let sheet = filler.sheet_share(at, top);
-					if sheet > covered.iter().sum::<f32>() / (CELLS * CELLS) as f32 {
-						beside *= 1.0 - (sheet * filler.opacity).min(1.0);
-					}
-				}
-				let open = above.iter().sum::<f32>() / (CELLS * CELLS) as f32;
-				tx[voxel] *= if beside < open { beside } else { open };
-			}
-			tx
-		}
-
 		let mut rand = random_shares(0x51a7_c0de);
 		let sun_dir = Vec3::new(0.4, 0.85, -0.35).normalize();
 		for origin in [Vec3::ZERO, Vec3::new(16_000.0, -120.0, -12_000.0), Vec3::new(16_777_216.0, 0.0, 16_777_216.0), Vec3::new(1e11, 0.0, -1e11)] {
@@ -1974,11 +1895,8 @@ pub(crate) use in_test_kit::block;
 			let scene = Scene { parts, ..Default::default() };
 			let fillers: Vec<Filler> = scene.parts.iter().filter_map(|p| fill(p).map(|f| Filler::new(p, f))).collect();
 			let Place { origin: min, dims, .. } = place_in(&scene, None, Some(Vec3::Y)).unwrap();
-			let top = tune().sheet;
 
-			// Reference sky transmissions, and the sun's covers with every part asked about every voxel
-			let ref_sky_lists: Vec<Vec<(u32, f32)>> = fillers.iter().map(|f| ref_voxels(f, min, dims, top)).collect();
-			let ref_sky_tx = ref_combine(&fillers, &ref_sky_lists, (min, dims), top);
+			// The reference: every part asked about every voxel
 			// (where a stud is a float's last digits a turned box's rounding passes its reach: there the voxels it reaches alone)
 			let local: Vec<_> = fillers.iter().map(|f| (LocalFiller::new(f.clone(), 0), reach(f, min, dims))).collect();
 			let near = origin.abs().max_element() < 1e5;
@@ -1995,16 +1913,10 @@ pub(crate) use in_test_kit::block;
 			let cover = SunCover::new(&fillers, min, dims);
 			assert!(cover.sides == ref_sides, "origin {origin}: {} voxels' covers for the sun differ", cover.sides.iter().zip(&ref_sides).filter(|(a, b)| a != b).count());
 			let ref_sun_tx: Vec<f32> = ref_sides.iter().map(|&sides| SunCover::through(sun_dir)(sides)).collect();
+			let ref_sky_tx: Vec<f32> = ref_sides.iter().map(|&sides| sky_through(sides, 0.0, tune().sheet)).collect();
 
-			// Fast path: build_filler + combine_full
-			let builds: Vec<FillerBuild> = fillers.iter().map(|f| build_filler(f, min, dims, top)).collect();
-			for (idx, (b, r)) in builds.iter().zip(&ref_sky_lists).enumerate() {
-				assert_eq!(b.sky.len(), r.len(), "origin {origin} filler {idx} sky len mismatch");
-				for (&(av, as_), &(bv, bs)) in b.sky.iter().zip(r) {
-					assert_eq!((av, as_.to_bits()), (bv, bs.to_bits()), "origin {origin} filler {idx} voxel {av}/{bv}: fast={as_} ref={bs}");
-				}
-			}
-			for (i, (a, b)) in combine_full(&fillers, &builds, (min, dims), top).iter().zip(&ref_sky_tx).enumerate() {
+			let filled: Vec<Vec<(u32, Taken)>> = fillers.iter().map(|filler| voxels(filler, min, dims)).collect();
+			for (i, (a, b)) in sky_transmission(&filled, dims).iter().zip(&ref_sky_tx).enumerate() {
 				assert_eq!(a.to_bits(), b.to_bits(), "origin {origin} sky tx voxel {i}: fast={a} ref={b}");
 			}
 

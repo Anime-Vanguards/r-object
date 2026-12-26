@@ -4,14 +4,10 @@
 //! Each voxel holds how much sky light enters it from above: the mean over its eight horizontal
 //! neighbours one layer up (not the one straight above) of the light entering them less what fills
 //! them ([`pass`]), in whole steps of 1/255 ([`mean_of_eight`]), 1 above everything and outside the grid; it stores
-//! 1 - (1 - L)^4. A part fills a voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
-//! for blocks (times the share of the block's height inside the layer, a voxel's height of it counting in full:
-//! [`Filler::deep`]), balls, cylinders and wedges by how near its middle lies to theirs ([`Filler::shape_share`]), times 1 - Transparency; an
-//! upright sheet by the share of the voxel's side it covers (`Filler::sheet_share`), a leaning one by the larger of that and
-//! the share of the cross-section it covers seen from above, by area ([`Slant`]); a SpecialMesh as
-//! the shape it draws in its mesh's box. Parts side by side add up (their union, kept per stud of the
-//! cross-section); beside a sheet the voxel fills by the larger of that union and the sheets' side share
-//! ([`Cover`]). A MeshPart or union counts by the shape it collides with, each convex piece of it by how near the voxel lies
+//! 1 - (1 - L)^4. A block fills a voxel by what it covers of it seen from above and from its sides, in whole steps of 1/255, times
+//! 1 - Transparency; the blocks in a voxel add up, and the largest of the cover from above and 45/64 of either side's counts
+//! ([`sky_through`]). Balls, cylinders and wedges fill it by how near its middle lies to theirs ([`Filler::shape_share`]); a SpecialMesh
+//! as the shape it draws in its mesh's box. A MeshPart or union counts by the shape it collides with, each convex piece of it by how near the voxel lies
 //! to the piece's middle ([`Hull`]), and not at all at CollisionFidelity Box. FileMesh SpecialMeshes and parts without CastShadow
 //! do not count.
 //! Surfaces read it trilinearly between voxel centres 6 studs along their normal (shaders/mesh.wgsl).
@@ -44,15 +40,11 @@ pub const VOXEL: f32 = 4.0;
 /// keep the voxels around their middle and the top; surfaces outside read the nearest edge).
 const MAX_XZ: usize = 384;
 const MAX_Y: usize = 96;
-/// A voxel's cross-section in cells of a stud: where parts share a voxel, their coverage combines
-/// per cell (lg-occupancy "slats": bars 1 stud wide every 2 studs fill half of each voxel, as one
-/// part covering half would).
+/// How much of what the parts cover of a voxel seen from a side counts for the sky's light, where it is more than what they cover seen
+/// from above ([`sky_through`]). Measured on 3d-light/lane-sky-pairs: 0.7025 to 0.7036 leave its 37 fields without a ball alike (0.4 to 0.9
+/// of 255 over the rule), 0.70 leaves 21 of them a whole step brighter than the others.
 #[doc(hidden)]
-pub const CELLS: usize = 4;
-/// What an upright sheet across a whole voxel's side fills of every voxel it stands in, for the sky's light
-/// ([`Filler::sheet_share`]).
-#[doc(hidden)]
-pub const SHEET: f32 = 0.70;
+pub const SHEET: f32 = 45.0 / 64.0;
 
 /// How far past its outermost parts the grid goes on sideways (studs), at least and at most: by as much as the parts reach
 /// from the lowest to the highest in between ([`Casters::place`]). The sky's light past its sides counts as open, while a wall also
@@ -64,7 +56,7 @@ pub const SHEET: f32 = 0.70;
 /// is 0.093 rms off the client's with 16 studs of them, 0.032 with 24, 0.007 with 32 and 0.003 with 40 and with 48
 /// (sim-84ee404, ro-issues-1224/wall back-900).
 const AROUND: [f32; 2] = [16.0, 40.0];
-/// From how many voxels on one round or sloped part's layers are filled side by side ([`build_filler`]).
+/// From how many voxels on one round or sloped part's layers are filled side by side ([`voxels`]).
 const LAYERS_APART: usize = 4096;
 
 pub struct LightGrid {
@@ -214,544 +206,9 @@ pub struct Filler {
 	/// A box whose axes lie along the world's: its world box is exact.
 	#[doc(hidden)]
 	pub aligned: bool,
-	/// A box standing as an upright sheet: thinner than a voxel across one horizontal axis and taller than it is
-	/// thick (its height's world span, its middle line's ends in X and Z); or leaning off upright ([`Filler::leaning`]).
-	#[doc(hidden)]
-	pub sheet: Option<Sheet>,
-	/// A sheet leaning off upright seen from above.
-	#[doc(hidden)]
-	pub slant: Option<Slant>,
 	/// The pieces of a MeshPart's or union's collision shape ([`hulls`]); none for the others.
 	#[doc(hidden)]
 	pub hulls: Vec<Hull>,
-}
-
-/// An upright or leaning sheet as the grid sees it ([`Filler::sheet_share`]).
-#[derive(Clone, Copy)]
-#[doc(hidden)]
-pub struct Sheet {
-	bottom: f32,
-	top: f32,
-	from: [f32; 2],
-	to: [f32; 2],
-	/// Precomputed horizontal length `hypot(to.x - from.x, to.z - from.z)`.
-	len: f32,
-	/// A leaning sheet's middle line moves this far along X and Z per stud of height from `middle` (0 upright).
-	lean: [f32; 2],
-	middle: f32,
-}
-
-/// Per-layer precomputed state for [`Sheet`] so every `(x, z)` voxel in one `y` layer reuses the vertical
-/// bounds and shifted slice starts.
-#[derive(Clone, Copy)]
-struct SheetLayer {
-	from: [f32; 2],
-	delta: [f32; 2],
-	len: f32,
-	height: f32,
-	fill: f32,
-	leaning: bool,
-	slice: f32,
-	starts: [[f32; 2]; LEAN_SLICES],
-	/// Conservative horizontal AABB `[min_x, max_x, min_z, max_z]` of the middle line across this layer.
-	bounds: [f32; 4],
-	/// Upper bound on its share in this layer (with a tiny safety margin).
-	most: f32,
-}
-
-impl Sheet {
-	fn new(bottom: f32, top: f32, from: [f32; 2], to: [f32; 2], lean: [f32; 2], middle: f32) -> Self {
-		let len = (to[0] - from[0]).hypot(to[1] - from[1]);
-		Self { bottom, top, from, to, len, lean, middle }
-	}
-
-	/// Precomputes the sheet's state in the layer `[corner_y, corner_y + VOXEL]`, `top` of whose side it fills; `None` when the
-	/// sheet does not overlap the layer.
-	fn layer(self, corner_y: f32, top: f32) -> Option<SheetLayer> {
-		let (low, high) = (self.bottom.max(corner_y), self.top.min(corner_y + VOXEL));
-		let height = (high - low).clamp(0.0, VOXEL) / VOXEL;
-		if height <= 0.0 {
-			return None;
-		}
-		let delta = [self.to[0] - self.from[0], self.to[1] - self.from[1]];
-		let leaning = self.lean != [0.0; 2];
-		let slice = (high - low) / LEAN_SLICES as f32;
-		let mut starts = [[0.0f32; 2]; LEAN_SLICES];
-		let bounds = if leaning {
-			let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
-			let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
-			for (k, slot) in starts.iter_mut().enumerate() {
-				let shift = low + (k as f32 + 0.5) * slice - self.middle;
-				let sx = self.from[0] + shift * self.lean[0];
-				let sz = self.from[1] + shift * self.lean[1];
-				*slot = [sx, sz];
-				let ex = sx + delta[0];
-				let ez = sz + delta[1];
-				min_x = min_x.min(sx).min(ex);
-				max_x = max_x.max(sx).max(ex);
-				min_z = min_z.min(sz).min(ez);
-				max_z = max_z.max(sz).max(ez);
-			}
-			let pad = (min_x.abs().max(max_x.abs()).max(min_z.abs()).max(max_z.abs()) * 1e-5).max(1e-3);
-			[min_x - pad, max_x + pad, min_z - pad, max_z + pad]
-		} else {
-			let ex = self.from[0] + delta[0];
-			let ez = self.from[1] + delta[1];
-			let (min_x, max_x) = (self.from[0].min(ex), self.from[0].max(ex));
-			let (min_z, max_z) = (self.from[1].min(ez), self.from[1].max(ez));
-			let pad = (min_x.abs().max(max_x.abs()).max(min_z.abs()).max(max_z.abs()) * 1e-5).max(1e-3);
-			[min_x - pad, max_x + pad, min_z - pad, max_z + pad]
-		};
-		let max_side = if leaning { LEAN_SLICES as f32 * slice / VOXEL } else { height };
-		Some(SheetLayer { from: self.from, delta, len: self.len, height, fill: top, leaning, slice, starts, bounds, most: top * max_side + 1e-5 })
-	}
-}
-
-impl SheetLayer {
-	#[inline]
-	fn clip(&self, start: [f32; 2], corner_x: f32, corner_z: f32) -> f32 {
-		let (mut t0, mut t1) = (0.0f32, 1.0f32);
-		let dx = self.delta[0];
-		let sx = start[0];
-		if dx.abs() < 1e-6 {
-			if sx < corner_x || sx > corner_x + VOXEL {
-				return 0.0;
-			}
-		} else if dx > 0.0 {
-			if sx >= corner_x + VOXEL || corner_x - sx >= dx {
-				return 0.0;
-			}
-			if sx < corner_x {
-				t0 = t0.max((corner_x - sx) / dx);
-			}
-			if corner_x + VOXEL - sx < dx {
-				t1 = t1.min((corner_x + VOXEL - sx) / dx);
-			}
-			if t1 <= t0 {
-				return 0.0;
-			}
-		} else {
-			let neg = -dx;
-			if sx <= corner_x || sx - (corner_x + VOXEL) >= neg {
-				return 0.0;
-			}
-			if sx > corner_x + VOXEL {
-				t0 = t0.max((corner_x + VOXEL - sx) / dx);
-			}
-			if sx - corner_x < neg {
-				t1 = t1.min((corner_x - sx) / dx);
-			}
-			if t1 <= t0 {
-				return 0.0;
-			}
-		}
-		let dz = self.delta[1];
-		let sz = start[1];
-		if dz.abs() < 1e-6 {
-			if sz < corner_z || sz > corner_z + VOXEL {
-				return 0.0;
-			}
-		} else if dz > 0.0 {
-			if sz >= corner_z + VOXEL || corner_z - sz >= dz {
-				return 0.0;
-			}
-			if sz < corner_z {
-				t0 = t0.max((corner_z - sz) / dz);
-			}
-			if corner_z + VOXEL - sz < dz {
-				t1 = t1.min((corner_z + VOXEL - sz) / dz);
-			}
-		} else {
-			let neg = -dz;
-			if sz <= corner_z || sz - (corner_z + VOXEL) >= neg {
-				return 0.0;
-			}
-			if sz > corner_z + VOXEL {
-				t0 = t0.max((corner_z + VOXEL - sz) / dz);
-			}
-			if sz - corner_z < neg {
-				t1 = t1.min((corner_z - sz) / dz);
-			}
-		}
-		if t1 <= t0 { 0.0 } else { ((t1 - t0) * self.len / VOXEL).min(1.0) }
-	}
-
-	/// Its share of the voxel at `(corner_x, corner_z)` in this layer, bit-identical to [`Filler::sheet_share`].
-	#[inline]
-	fn share(&self, corner_x: f32, corner_z: f32) -> f32 {
-		if corner_x + VOXEL < self.bounds[0] || corner_x > self.bounds[1] || corner_z + VOXEL < self.bounds[2] || corner_z > self.bounds[3] {
-			return 0.0;
-		}
-		if !self.leaning {
-			let along = self.clip(self.from, corner_x, corner_z);
-			return self.fill * along * self.height;
-		}
-		let mut sum = 0.0f32;
-		for &start in &self.starts {
-			sum += self.clip(start, corner_x, corner_z);
-		}
-		let side = sum * self.slice / VOXEL;
-		self.fill * side
-	}
-}
-
-/// A sheet leaning off upright seen from above ([`Filler::cells`]): its level axis and the level direction it leans along
-/// (unit, in X and Z), and its section across the level axis (a rectangle leaning `sin` / `cos` off upright). It covers
-/// each stud cell of a voxel by the area its footprint within the voxel's layer covers (any depth counting in full), not
-/// by the vertical lines through the cells' middles a turned block takes: the light-grid fixture's "slant"
-/// in a Roblox client (0.747, 2026-12-02), rows of sheets 4 x 24 through the layer from 8 to 12, one in the middle of each
-/// column of voxels, leaning 45, 60 and 75 degrees leave the floor at 159, 117 and 45 of 255 when 0.05 thick and 142, 81
-/// and 0 when 0.5 thick: voxels filled by (4 sin + t cos) / 4 (0.72, 0.87 and 0.97; 0.80, 0.93 and 1), each within 2.5
-/// of 255; the cells' middles closed them all or left them open. The sky's alone: the sun's takes [`LocalFiller::box_share`].
-#[derive(Clone, Copy)]
-#[doc(hidden)]
-pub struct Slant {
-	#[doc(hidden)]
-	pub middle: Vec3A,
-	#[doc(hidden)]
-	pub along: [f32; 2],
-	#[doc(hidden)]
-	pub across: [f32; 2],
-	#[doc(hidden)]
-	pub half_along: f32,
-	/// Precomputed 4 `(across, y)` corners of the rotated cross-section.
-	#[doc(hidden)]
-	pub section: [[f32; 2]; 4],
-	/// Precomputed cell projection spread `(near, far)` across the rectangle.
-	#[doc(hidden)]
-	pub spread: (f32, f32),
-}
-
-/// A [`Slant`]'s cross-section cut to one `y` layer `[corner_y, corner_y + VOXEL]`, reused across all
-/// `(x, z)` voxels in that layer.
-#[derive(Clone, Copy)]
-struct SlantLayer {
-	low: f32,
-	high: f32,
-	centre_x: f32,
-	centre_z: f32,
-	reach_x: f32,
-	reach_z: f32,
-}
-
-impl Slant {
-	fn new(rotation: Mat3A, size: Vec3, center: Vec3A) -> Option<Self> {
-		let along = (0..3).find(|&axis| rotation.col(axis).y.abs() < 1e-4)?;
-		let (a, b) = ((along + 1) % 3, (along + 2) % 3);
-		let (thick, up) = if size[a] <= size[b] { (a, b) } else { (b, a) };
-		let rise = rotation.col(up) * rotation.col(up).y.signum();
-		let sin = rise.x.hypot(rise.z);
-		let level = rotation.col(along);
-		let length = level.x.hypot(level.z);
-		(sin > 1e-6 && length > 1e-6).then(|| {
-			let across = [rise.x / sin, rise.z / sin];
-			let half_up = size[up] * 0.5;
-			let half_thick = size[thick] * 0.5;
-			let cos = rise.y;
-			let corners = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-			let section = corners.map(|(up_s, thick_s)| {
-				let (u, t) = (up_s * half_up, thick_s * half_thick);
-				[u * sin + t * cos, center.y + u * cos - t * sin]
-			});
-			let cell = VOXEL / CELLS as f32;
-			let (sa, sb) = ((across[0] * cell).abs(), (across[1] * cell).abs());
-			Slant {
-				middle: center,
-				along: [level.x / length, level.z / length],
-				across,
-				half_along: size[along] * 0.5,
-				section,
-				spread: (sa.min(sb), sa.max(sb)),
-			}
-		})
-	}
-
-	/// Cuts the cross-section to `[corner_y, corner_y + VOXEL]` once for an entire `y` layer.
-	fn layer(&self, corner_y: f32) -> Option<SlantLayer> {
-		let mut section = Polygon::default();
-		for point in self.section {
-			section.push(point);
-		}
-		let section = section.cut(|point| point[1] - corner_y).cut(|point| corner_y + VOXEL - point[1]);
-		if section.count == 0 {
-			return None;
-		}
-		let (low, high) = section.points().iter().fold((f32::MAX, f32::MIN), |(low, high), point| (low.min(point[0]), high.max(point[0])));
-		if high - low <= 1e-6 {
-			return None;
-		}
-		let reach_x = self.along[0].abs() * self.half_along + self.across[0].abs() * (high - low) * 0.5;
-		let reach_z = self.along[1].abs() * self.half_along + self.across[1].abs() * (high - low) * 0.5;
-		let mid = (low + high) * 0.5;
-		let (centre_x, centre_z) = (self.middle.x + self.across[0] * mid, self.middle.z + self.across[1] * mid);
-		Some(SlantLayer { low, high, centre_x, centre_z, reach_x, reach_z })
-	}
-
-	/// The share of each stud cell of the voxel at `(corner_x, corner_z)` within precomputed `layer`,
-	/// paired with their exact mean; `None` when no cell is covered.
-	fn cells_in_layer(&self, layer: SlantLayer, corner_x: f32, corner_z: f32) -> Option<([f32; CELLS * CELLS], f32)> {
-		if layer.centre_x + layer.reach_x <= corner_x || layer.centre_x - layer.reach_x >= corner_x + VOXEL || layer.centre_z + layer.reach_z <= corner_z || layer.centre_z - layer.reach_z >= corner_z + VOXEL {
-			return None;
-		}
-		let cell = VOXEL / CELLS as f32;
-		// For integer coordinates below 2^24 - VOXEL, `(corner + i * cell) + cell == corner + (i + 1) * cell`
-		// is exact in IEEE-754, so separable 1D corner projections match per-cell evaluation bit-for-bit.
-		let exact_grid = corner_x.fract() == 0.0 && corner_z.fract() == 0.0 && corner_x.abs() < 16_777_210.0 && corner_z.abs() < 16_777_210.0;
-		if !exact_grid {
-			let cells = self.cells_in_layer_plain(layer, corner_x, corner_z);
-			let mean = cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
-			return (mean > 0.0).then_some((cells, mean));
-		}
-		const SIDE: usize = CELLS + 1;
-		// Each axis' contribution to along(x, z) and across(x, z) is separable and produces the exact same
-		// float operations `(point[0] - middle.x) * dir[0] + (point[1] - middle.z) * dir[1]` per corner.
-		let ax: [f32; SIDE] = std::array::from_fn(|i| (corner_x + i as f32 * cell - self.middle.x) * self.along[0]);
-		let az: [f32; SIDE] = std::array::from_fn(|k| (corner_z + k as f32 * cell - self.middle.z) * self.along[1]);
-		let (u00, u40, u44, u04) = (ax[0] + az[0], ax[CELLS] + az[0], ax[CELLS] + az[CELLS], ax[0] + az[CELLS]);
-		if !(u00.is_finite() && u40.is_finite() && u44.is_finite() && u04.is_finite()) {
-			let cells = self.cells_in_layer_plain(layer, corner_x, corner_z);
-			let mean = cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
-			return (mean > 0.0).then_some((cells, mean));
-		}
-		let u_min = u00.min(u40).min(u44).min(u04);
-		let u_max = u00.max(u40).max(u44).max(u04);
-		if u_max < -self.half_along || u_min > self.half_along {
-			return None;
-		}
-		let cx: [f32; SIDE] = std::array::from_fn(|i| (corner_x + i as f32 * cell - self.middle.x) * self.across[0]);
-		let cz: [f32; SIDE] = std::array::from_fn(|k| (corner_z + k as f32 * cell - self.middle.z) * self.across[1]);
-		let (v00, v40, v44, v04) = (cx[0] + cz[0], cx[CELLS] + cz[0], cx[CELLS] + cz[CELLS], cx[0] + cz[CELLS]);
-		if !(v00.is_finite() && v40.is_finite() && v44.is_finite() && v04.is_finite()) {
-			let cells = self.cells_in_layer_plain(layer, corner_x, corner_z);
-			let mean = cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
-			return (mean > 0.0).then_some((cells, mean));
-		}
-		let v_min = v00.min(v40).min(v44).min(v04);
-		let v_max = v00.max(v40).max(v44).max(v04);
-		if v_max < layer.low || v_min > layer.high {
-			return None;
-		}
-		let all_within_ends = u_min >= -self.half_along && u_max <= self.half_along;
-		if all_within_ends && v_min >= layer.low && v_max <= layer.high {
-			return Some(([1.0; CELLS * CELLS], 1.0));
-		}
-		let mut cells = [0.0f32; CELLS * CELLS];
-		let mut sum = 0.0f32;
-		if all_within_ends {
-			for k in 0..CELLS {
-				let (cz0, cz1) = (cz[k], cz[k + 1]);
-				for i in 0..CELLS {
-					let (v0, v1, v2, v3) = (cx[i] + cz0, cx[i + 1] + cz0, cx[i + 1] + cz1, cx[i] + cz1);
-					let lo = v0.min(v1).min(v2).min(v3);
-					let hi = v0.max(v1).max(v2).max(v3);
-					if hi < layer.low || lo > layer.high {
-						continue;
-					}
-					let val = if lo >= layer.low && hi <= layer.high {
-						1.0
-					} else {
-						(between(layer.high - lo, self.spread) - between(layer.low - lo, self.spread)).clamp(0.0, 1.0)
-					};
-					cells[i + CELLS * k] = val;
-					sum += val;
-				}
-			}
-			let mean = sum / (CELLS * CELLS) as f32;
-			return (mean > 0.0).then_some((cells, mean));
-		}
-		let along = |point: [f32; 2]| (point[0] - self.middle.x) * self.along[0] + (point[1] - self.middle.z) * self.along[1];
-		let across = |point: [f32; 2]| (point[0] - self.middle.x) * self.across[0] + (point[1] - self.middle.z) * self.across[1];
-		let tol = (self.half_along.abs().max(layer.low.abs()).max(layer.high.abs()) * 1e-4).max(1e-4);
-		for k in 0..CELLS {
-			let (az0, az1) = (az[k], az[k + 1]);
-			let (cz0, cz1) = (cz[k], cz[k + 1]);
-			for i in 0..CELLS {
-				let (u0, u1, u2, u3) = (ax[i] + az0, ax[i + 1] + az0, ax[i + 1] + az1, ax[i] + az1);
-				let u_lo = u0.min(u1).min(u2).min(u3);
-				let u_hi = u0.max(u1).max(u2).max(u3);
-				if u_hi < -self.half_along || u_lo > self.half_along {
-					continue;
-				}
-				let (v0, v1, v2, v3) = (cx[i] + cz0, cx[i + 1] + cz0, cx[i + 1] + cz1, cx[i] + cz1);
-				let v_lo = v0.min(v1).min(v2).min(v3);
-				let v_hi = v0.max(v1).max(v2).max(v3);
-				if v_hi < layer.low || v_lo > layer.high {
-					continue;
-				}
-				let val = if u_lo >= -self.half_along && u_hi <= self.half_along {
-					if v_lo >= layer.low && v_hi <= layer.high {
-						1.0
-					} else {
-						(between(layer.high - v_lo, self.spread) - between(layer.low - v_lo, self.spread)).clamp(0.0, 1.0)
-					}
-				} else {
-					let (x, z) = (corner_x + i as f32 * cell, corner_z + k as f32 * cell);
-					let mut cut = Polygon { points: [[x, z], [x + cell, z], [x + cell, z + cell], [x, z + cell], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]], count: 4 };
-					if u_lo < -self.half_along {
-						cut = cut.cut(|point| along(point) + self.half_along);
-					}
-					if u_hi > self.half_along - tol {
-						cut = cut.cut(|point| self.half_along - along(point));
-					}
-					if v_lo < layer.low + tol {
-						cut = cut.cut(|point| across(point) - layer.low);
-					}
-					if v_hi > layer.high - tol {
-						cut = cut.cut(|point| layer.high - across(point));
-					}
-					cut.area() / (cell * cell)
-				};
-				cells[i + CELLS * k] = val;
-				sum += val;
-			}
-		}
-		let mean = sum / (CELLS * CELLS) as f32;
-		(mean > 0.0).then_some((cells, mean))
-	}
-
-	/// Exact fallback for non-integer or huge (`>= 2^24`) voxel coordinates where `(x + i) + 1` can round
-	/// differently from `x + (i + 1)`.
-	fn cells_in_layer_plain(&self, layer: SlantLayer, corner_x: f32, corner_z: f32) -> [f32; CELLS * CELLS] {
-		let mut cells = [0.0f32; CELLS * CELLS];
-		let cell = VOXEL / CELLS as f32;
-		let along = |point: [f32; 2]| (point[0] - self.middle.x) * self.along[0] + (point[1] - self.middle.z) * self.along[1];
-		let across = |point: [f32; 2]| (point[0] - self.middle.x) * self.across[0] + (point[1] - self.middle.z) * self.across[1];
-		for k in 0..CELLS {
-			for i in 0..CELLS {
-				let (x, z) = (corner_x + i as f32 * cell, corner_z + k as f32 * cell);
-				let corners = [[x, z], [x + cell, z], [x + cell, z + cell], [x, z + cell]];
-				let (mut u_lo, mut u_hi, mut v_lo, mut v_hi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-				for point in corners {
-					let (u, v) = (along(point), across(point));
-					(u_lo, u_hi, v_lo, v_hi) = (u_lo.min(u), u_hi.max(u), v_lo.min(v), v_hi.max(v));
-				}
-				if u_hi < -self.half_along || u_lo > self.half_along || v_hi < layer.low || v_lo > layer.high {
-					continue;
-				}
-				if u_lo >= -self.half_along && u_hi <= self.half_along {
-					cells[i + CELLS * k] = if v_lo >= layer.low && v_hi <= layer.high {
-						1.0
-					} else {
-						(between(layer.high - v_lo, self.spread) - between(layer.low - v_lo, self.spread)).clamp(0.0, 1.0)
-					};
-					continue;
-				}
-				let mut square = Polygon::default();
-				for point in corners {
-					square.push(point);
-				}
-				let cut = square
-					.cut(|point| along(point) + self.half_along)
-					.cut(|point| self.half_along - along(point))
-					.cut(|point| across(point) - layer.low)
-					.cut(|point| layer.high - across(point));
-				cells[i + CELLS * k] = cut.area() / (cell * cell);
-			}
-		}
-		cells
-	}
-
-	/// The share of each stud cell of the voxel at `corner` its part covers seen from above within the voxel's layer (any
-	/// depth counting in full): its section cut to the layer, swept along its level axis, by area.
-	fn cells(&self, corner: Vec3A) -> [f32; CELLS * CELLS] {
-		self.layer(corner.y).and_then(|layer| self.cells_in_layer(layer, corner.x, corner.z)).map_or([0.0; CELLS * CELLS], |(cells, _)| cells)
-	}
-}
-
-/// The share of a square lying within `t` of its nearest corner across a direction its sides project onto by `near` and
-/// `far` (the square's side times the direction's components, smaller and larger): the width across it rises over `near`,
-/// holds to `far` and falls to `near + far`.
-#[doc(hidden)]
-pub fn between(t: f32, (near, far): (f32, f32)) -> f32 {
-	let t = t.clamp(0.0, near + far);
-	if t <= near {
-		if near > 0.0 { t * t / (2.0 * near * far) } else { 0.0 }
-	} else if t <= far {
-		(near * 0.5 + t - near) / far
-	} else {
-		1.0 - (near + far - t) * (near + far - t) / (2.0 * near * far)
-	}
-}
-
-/// A small convex polygon in a plane (at most 8 corners: a square cut by four lines).
-#[derive(Clone, Copy, Default)]
-#[doc(hidden)]
-pub struct Polygon {
-	#[doc(hidden)]
-	pub points: [[f32; 2]; 8],
-	#[doc(hidden)]
-	pub count: usize,
-}
-
-impl Polygon {
-	#[inline]
-	#[doc(hidden)]
-	pub fn push(&mut self, point: [f32; 2]) {
-		self.points[self.count] = point;
-		self.count += 1;
-	}
-
-	#[doc(hidden)]
-	pub fn points(&self) -> &[[f32; 2]] {
-		&self.points[..self.count]
-	}
-
-	/// What lies where `distance` is not negative (Sutherland-Hodgman).
-	#[inline]
-	#[doc(hidden)]
-	pub fn cut(&self, distance: impl Fn([f32; 2]) -> f32) -> Polygon {
-		let n = self.count;
-		if n == 0 {
-			return Polygon::default();
-		}
-		let mut dist = [0.0f32; 8];
-		let mut all_in = true;
-		let mut any_in = false;
-		for (slot, &point) in dist[..n].iter_mut().zip(&self.points[..n]) {
-			let d = distance(point);
-			*slot = d;
-			let inside = d >= 0.0;
-			all_in &= inside;
-			any_in |= inside;
-		}
-		if all_in {
-			return *self;
-		}
-		if !any_in {
-			return Polygon::default();
-		}
-		let mut cut = Polygon::default();
-		for index in 0..n {
-			let next_index = if index + 1 == n { 0 } else { index + 1 };
-			let (point, next) = (self.points[index], self.points[next_index]);
-			let (a, b) = (dist[index], dist[next_index]);
-			let in_a = a >= 0.0;
-			if in_a {
-				cut.push(point);
-			}
-			if in_a != (b >= 0.0) {
-				let t = a / (a - b);
-				cut.push([point[0] + (next[0] - point[0]) * t, point[1] + (next[1] - point[1]) * t]);
-			}
-		}
-		cut
-	}
-
-	#[inline]
-	#[doc(hidden)]
-	pub fn area(&self) -> f32 {
-		let n = self.count;
-		if n < 3 {
-			return 0.0;
-		}
-		let mut twice = 0.0f32;
-		for index in 0..n {
-			let next_index = if index + 1 == n { 0 } else { index + 1 };
-			let (p, q) = (self.points[index], self.points[next_index]);
-			twice += p[0] * q[1] - q[0] * p[1];
-		}
-		twice.abs() * 0.5
-	}
 }
 
 /// The size and the centre of the box a part fills voxels within. A SpecialMesh fills the box of the mesh it draws: the
@@ -799,7 +256,8 @@ impl Filler {
 	/// The distance from a round shape's middle is a [`quick_length`] (studio-automation fleet-1224 camera/huge, Roblox 0.751): round a
 	/// cylinder 200 studs across the client's levels lie 0.72 off (rms) by it and 1.57 by exact distances, round a ball as wide 0.72 and
 	/// 1.13. The voxels 101.39 studs from the cylinder's middle, 0.74 of a 32nd by their exact distance, hold a whole one.
-	fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
+	#[doc(hidden)]
+	pub fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
 		let short = if matches!(shape, Shape::Cylinder | Shape::Upright) { CYLINDER_SHORT } else { 1e-3 };
 		(self.shape_seen(shape, corner, 1, SHEET) * HULL_STEPS + short).floor() / HULL_STEPS
 	}
@@ -860,57 +318,13 @@ impl Filler {
 		}
 	}
 
-	/// What it fills of the voxel at `corner` where that adds to what others fill of it: the pieces of a collision shape together, or
-	/// a shape's share. None for a block, whose cover of the voxel's cross-section overlaps the others'.
-	#[doc(hidden)]
-	pub fn added(&self, corner: Vec3A) -> Option<f32> {
-		match self.fill {
-			Fill::Hulls => Some(self.hull_cover(corner)),
-			Fill::Shape(shape) => Some(self.shape_share(shape, corner)),
-			Fill::Box => None,
-		}
-	}
-
-	/// What the pieces of its collision shape fill of the voxel at `corner` together.
-	fn hull_cover(&self, corner: Vec3A) -> f32 {
-		let at = corner + Vec3A::splat(VOXEL * 0.5);
-		self.hulls.iter().fold(0.0, |sum, hull| sum + hull.share(at))
-	}
-
-	/// Whether it closes a voxel it covers by `share` by its opacity alone, whatever else is there (hulls and shapes add up instead).
-	fn closes(&self, share: f32) -> bool {
-		share >= 1.0 - 1e-6 && matches!(self.fill, Fill::Box)
-	}
-
-	/// What a voxel it covers by `share` lets through of the `left` that parts covering it whole leave, with nothing else in it.
-	fn alone(&self, share: f32, left: f32) -> f32 {
-		let taken = (share * self.opacity).min(1.0);
-		if matches!(self.fill, Fill::Box) { left * (1.0 - taken) } else { (left - hull_steps(taken)).max(0.0) }
-	}
-
 	/// What `part` fills in the box of this size and centre, turned as the part is.
 	fn filling(part: &Part, fill: Fill, (size, center): (Vec3, Vec3A)) -> Self {
 		let rotation = part.cframe.matrix3;
 		let half = Vec3A::from(size * 0.5);
-		// a box with one axis upright: the thinner of its two others across, the longer along
-		let sheet = matches!(fill, Fill::Box)
-			.then(|| (0..3).find(|&axis| rotation.col(axis).y.abs() > 0.9999))
-			.flatten()
-			.and_then(|up| {
-				let (a, b) = ((up + 1) % 3, (up + 2) % 3);
-				let (across, along) = if size[a] <= size[b] { (a, b) } else { (b, a) };
-				(size[across] < VOXEL && size[up] > size[across]).then(|| {
-					let reach = rotation.col(along) * half[along];
-					Sheet::new(center.y - half[up], center.y + half[up], [center.x - reach.x, center.z - reach.z], [center.x + reach.x, center.z + reach.z], [0.0; 2], center.y)
-				})
-			})
-			.or_else(|| matches!(fill, Fill::Box).then(|| Self::leaning(rotation, size, center, half)).flatten());
-		let slant = sheet.and_then(|sheet| (sheet.lean != [0.0; 2]).then(|| Slant::new(rotation, size, center)).flatten());
 		let inverse = rotation.transpose();
 		Filler {
 			fill,
-			sheet,
-			slant,
 			hulls: Vec::new(),
 			opacity: 1.0 - part.transparency.clamp(0.0, 1.0),
 			size,
@@ -922,226 +336,6 @@ impl Filler {
 		}
 	}
 
-	/// A box leaning off upright as a sheet: one axis level, the thinner of its others under a voxel (and no longer than
-	/// the level one), the third taller than it is thick and not lying flat.
-	fn leaning(rotation: Mat3A, size: Vec3, center: Vec3A, half: Vec3A) -> Option<Sheet> {
-		let along = (0..3).find(|&axis| rotation.col(axis).y.abs() < 1e-4)?;
-		let (a, b) = ((along + 1) % 3, (along + 2) % 3);
-		let (across, up) = if size[a] <= size[b] { (a, b) } else { (b, a) };
-		if !(size[across] < VOXEL && size[up] > size[across] && size[across] <= size[along]) {
-			return None;
-		}
-		let rise = rotation.col(up) * rotation.col(up).y.signum();
-		if rise.y < 1e-3 {
-			return None;
-		}
-		let reach = rotation.col(along) * half[along];
-		// (its height counts its thickness too)
-		let height = half[up] * rise.y + half[across] * rotation.col(across).y.abs();
-		Some(Sheet::new(
-			center.y - height,
-			center.y + height,
-			[center.x - reach.x, center.z - reach.z],
-			[center.x + reach.x, center.z + reach.z],
-			[rise.x / rise.y, rise.z / rise.y],
-			center.y,
-		))
-	}
-
-	/// The share of each stud cell of the voxel at `corner` (its minimum) the part fills, cell
-	/// (i, k) at i + CELLS k; an upright sheet fills `top` of its share.
-	#[doc(hidden)]
-	pub fn cells(&self, corner: Vec3A, top: f32) -> [f32; CELLS * CELLS] {
-		let cells = self.footprint(corner);
-		// an upright sheet's share where it is more than its coverage, over the whole cross-section
-		let side = self.side(&cells, corner, top);
-		if side > 0.0 { [side; CELLS * CELLS] } else { cells }
-	}
-
-	/// What an upright sheet covers of the voxel's side ([`Filler::sheet_share`]) where it is more than its `footprint`
-	/// seen from above, else 0.
-	fn side(&self, footprint: &[f32; CELLS * CELLS], corner: Vec3A, top: f32) -> f32 {
-		let sheet = self.sheet_share(corner, top);
-		if sheet > footprint.iter().sum::<f32>() / (CELLS * CELLS) as f32 { sheet } else { 0.0 }
-	}
-
-	/// The share of each stud of the voxel's cross-section the part covers, seen from above.
-	#[doc(hidden)]
-	pub fn footprint(&self, corner: Vec3A) -> [f32; CELLS * CELLS] {
-		let mut cells = [0.0f32; CELLS * CELLS];
-		let cell = VOXEL / CELLS as f32;
-		match self.fill {
-			Fill::Box if self.aligned => {
-				let (lo, hi) = (self.center - self.extent, self.center + self.extent);
-				// the share of the block's height inside the layer, a voxel's height of it in full (lg-layer)
-				let inside = hi.y.min(corner.y + VOXEL) - lo.y.max(corner.y);
-				if inside <= 1e-3 {
-					return cells;
-				}
-				let deep = self.deep(inside, hi.y - lo.y);
-				let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
-				for k in 0..CELLS {
-					let z = overlap(lo.z, hi.z, corner.z + k as f32 * cell);
-					if z == 0.0 {
-						continue;
-					}
-					for i in 0..CELLS {
-						cells[i + CELLS * k] = overlap(lo.x, hi.x, corner.x + i as f32 * cell) * z * deep;
-					}
-				}
-			}
-			Fill::Box if self.slant.is_some() => cells = self.slant.unwrap().cells(corner),
-			Fill::Box => {
-				// a vertical line through each cell's centre, across the layer, against the turned box
-				let up = self.inverse * Vec3A::Y;
-				for k in 0..CELLS {
-					for i in 0..CELLS {
-						let start = self.inverse * (corner + Vec3A::new((i as f32 + 0.5) * cell, 0.0, (k as f32 + 0.5) * cell) - self.center);
-						// the vertical line's whole run through the box, then its run within the layer
-						let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
-						for axis in 0..3 {
-							if up[axis].abs() < 1e-6 {
-								if start[axis].abs() > self.half[axis] {
-									t1 = f32::NEG_INFINITY;
-								}
-							} else {
-								let a = (-self.half[axis] - start[axis]) / up[axis];
-								let b = (self.half[axis] - start[axis]) / up[axis];
-								t0 = t0.max(a.min(b));
-								t1 = t1.min(a.max(b));
-							}
-						}
-						let inside = t1.min(VOXEL) - t0.max(0.0);
-						if inside > 0.0 {
-							cells[i + CELLS * k] = self.deep(inside, t1 - t0);
-						}
-					}
-				}
-			}
-			Fill::Hulls | Fill::Shape(_) => cells = [self.added(corner).unwrap_or(0.0).min(1.0); CELLS * CELLS],
-		}
-		cells
-	}
-
-	/// What a block `inside` studs deep in a voxel's layer covers of the cells it stands over, `through` studs of it along
-	/// the same vertical line in all. The sky's and the sun's grid take the share of the block's height inside the layer,
-	/// up to a voxel's height of it: a block within one layer closes it whatever its thickness, one across a grid line
-	/// fills each layer by its share (lg-layer in Studio 0.750, a floor read straight down under 32-stud roofs: slabs 0.4,
-	/// 1, 2 and 4 thick with their top 0.1-1.6 over a grid line, or 2 and 4 thick with their bottom 0.1-2.4 under it, leave
-	/// the floor 181 (shares 0.05-0.4; open 181), 177 (0.5), 171 (0.6), 162 (0.7), 153 (0.75), 142 (0.8), 103 (0.9) and 35
-	/// (0.975) whatever their thickness, r-object 181, 176, 171, 161, 153, 142, 101 and 37; any slab within the layer, 0.1 thick
-	/// on its floor or under its ceiling, 0; a slab 8 thick across two layers closes both; the floor of a gap a voxel wide
-	/// between blocks rising 0, 0.4, 1, 2, 3, 3.6 and 4 over a grid line, 154, 150, 143, 128, 107, 91 and 76, r-object 153, 149,
-	/// 142, 128, 107, 89 and 75).
-	fn deep(&self, inside: f32, through: f32) -> f32 {
-		(inside / through.min(VOXEL)).min(1.0)
-	}
-
-	/// The share of each stud cell of the voxel at `corner` for a turned box (`Fill::Box`, `!self.aligned`),
-	/// using precomputed `up = self.inverse * Vec3A::Y`.
-	fn turned_box_cells(&self, corner: Vec3A, up: Vec3A) -> [f32; CELLS * CELLS] {
-		let mut cells = [0.0f32; CELLS * CELLS];
-		let cell = VOXEL / CELLS as f32;
-		let up_tiny = [up.x.abs() < 1e-6, up.y.abs() < 1e-6, up.z.abs() < 1e-6];
-		for k in 0..CELLS {
-			let z_off = (k as f32 + 0.5) * cell;
-			for i in 0..CELLS {
-				let start = self.inverse * (corner + Vec3A::new((i as f32 + 0.5) * cell, 0.0, z_off) - self.center);
-				// the vertical line's whole run through the box, then its run within the layer
-				let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
-				for axis in 0..3 {
-					if up_tiny[axis] {
-						if start[axis].abs() > self.half[axis] {
-							t1 = f32::NEG_INFINITY;
-							break;
-						}
-					} else {
-						let a = (-self.half[axis] - start[axis]) / up[axis];
-						let b = (self.half[axis] - start[axis]) / up[axis];
-						if up[axis] > 0.0 {
-							t0 = t0.max(a);
-							t1 = t1.min(b);
-						} else {
-							t0 = t0.max(b);
-							t1 = t1.min(a);
-						}
-						if t1.min(VOXEL) <= t0.max(0.0) {
-							break;
-						}
-					}
-				}
-				let inside = t1.min(VOXEL) - t0.max(0.0);
-				if inside > 0.0 {
-					cells[i + CELLS * k] = self.deep(inside, t1 - t0);
-				}
-			}
-		}
-		cells
-	}
-
-	/// What an upright sheet takes of the voxel at `corner`: the share of the voxel's side its middle line and height cover,
-	/// `top` of it ([`SHEET`]; the sun's light takes covers of its own: [`SunCover`]). Of the sky's light that is a fixed
-	/// amount of the open sky's, as of any part ([`pass`]): a sheet lets 0.30 of the open sky by, and nothing where
-	/// 0.70 of it or less comes in.
-	///
-	/// Roblox Studio (studio-automation, 2026-12-20, OutdoorAmbient alone, walls of two rooms and lone walls read as openness
-	/// against r-object's own pictures): the back wall of a room whose walls, 0.5 and 1 thick, end flush under its roof, 1 / 2.5 / 4 /
-	/// 5.5 studs up 0.55 / 0.61 / 0.62 / 0.64 and 0.48 / 0.54 / 0.54 / 0.55 (the fixed amount 0.57 / 0.62 / 0.63 / 0.65 and 0.50 / 0.54 /
-	/// 0.55 / 0.56; a share of what enters, whole from 2 studs under the sheet's top, 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 /
-	/// 0.58). Three rooms and twelve walls in all: 0.020 rms off, where that share was 0.050. (Those pictures hold the ambient
-	/// occlusion too, 3 to 5 % at these places; without it: the_walls_of_a_room_let_in_as_little_of_the_sky_as_studios.)
-	///
-	/// It gives the light-grid fixture's rows of sheets too. Its "shapes" in the engine (0.747): sheets 0.5 thick and 4 tall
-	/// through one layer, one in each column of voxels, darken the floor under them as voxels 0.7 full would, alike turned 30 or
-	/// 45 degrees and from a voxel's length up; 3 studs long about 0.45 (2 long or 2 tall 0.3: the floor all but open)
-	/// (horizontal coverage alone, 0.125, left the floor open; filling the voxels across the sheet's thickness closed it). Its
-	/// "lean" (2026-12-01): rows of such sheets from 8 studs up to 9, 10, 11, 12, 13 and 14 leave the floor under them at 181,
-	/// 180, 175.3, 160.6, 114.8 and 0 of 255 (open 181): the layer from 8 to 12 takes 0.35, 0.52 and 0.70 as the sheet stands in
-	/// 1/2, 3/4 and all of its height, and with the top 1 or 2 studs over it takes its 0.70 off the 0.83 or 0.65 the next layer
-	/// leaves. Its "walls" and lg-specular: down the face of an 80 x 40 x 0.5-stud wall (0.5 to 2 thick, 20 or 40 tall)
-	/// OutdoorAmbient falls as in front of a wall whose voxels are full. A sheet leaning off upright takes the same share of the
-	/// voxel's side, its middle line taken at heights through the layer and its height counting its thickness: the fixture's
-	/// "slant" in a Roblox client (0.747, 2026-12-02), rows of sheets 4 x 24 through the layer from 8 to 12 leaning 10, 20 and 30
-	/// degrees, leave the floor at 162, 165.1 and 170.3 of 255 when 0.05 thick and 160, 162 and 166.4 when 0.5 thick (upright
-	/// 160.8): 0.70 of (4 cos + t sin) / 4, the numbers within 1 of 255; past about 40 degrees the share seen from above is
-	/// larger ([`Slant`]).
-	#[doc(hidden)]
-	pub fn sheet_share(&self, corner: Vec3A, top: f32) -> f32 {
-		let Some(sheet) = self.sheet else {
-			return 0.0;
-		};
-		let (low, high) = (sheet.bottom.max(corner.y), sheet.top.min(corner.y + VOXEL));
-		let height = (high - low).clamp(0.0, VOXEL) / VOXEL;
-		if height <= 0.0 {
-			return 0.0;
-		}
-		// the middle line clipped to the voxel's square (Liang-Barsky): the share of the voxel's side it covers
-		let along = |shift: f32| -> f32 {
-			let (mut t0, mut t1) = (0.0f32, 1.0f32);
-			for (axis, low) in [(0, corner.x), (1, corner.z)] {
-				let start = sheet.from[axis] + shift * sheet.lean[axis];
-				let delta = sheet.to[axis] - sheet.from[axis];
-				if delta.abs() < 1e-6 {
-					if start < low || start > low + VOXEL {
-						return 0.0;
-					}
-					continue;
-				}
-				let a = (low - start) / delta;
-				let b = (low + VOXEL - start) / delta;
-				t0 = t0.max(a.min(b));
-				t1 = t1.min(a.max(b));
-			}
-			if t1 <= t0 { 0.0 } else { ((t1 - t0) * sheet.len / VOXEL).min(1.0) }
-		};
-		if sheet.lean == [0.0; 2] {
-			return top * along(0.0) * height;
-		}
-		// a leaning sheet's middle line at heights through the voxel's layer, each slice's share by its height
-		let slice = (high - low) / LEAN_SLICES as f32;
-		let side = (0..LEAN_SLICES).map(|k| along(low + (k as f32 + 0.5) * slice - sheet.middle)).sum::<f32>() * slice / VOXEL;
-		top * side
-	}
 }
 
 /// The grid's fitted constants: `R_OBJECT_TUNE_GRID="sheet=0.6,chunk=64,chunkwidth=128"` overrides
@@ -1155,9 +349,6 @@ pub struct Tune {
 	/// [`CHUNK_WIDTH`]
 	chunk_width: f32,
 }
-
-/// How many heights through a voxel's layer a leaning sheet's share is taken at ([`Filler::sheet_share`]).
-const LEAN_SLICES: usize = 8;
 
 #[doc(hidden)]
 pub fn tune() -> &'static Tune {
@@ -1274,12 +465,6 @@ pub struct LocalFiller {
 	pub hash: u64,
 }
 
-/// How many columns a turned box's cover of a voxel is taken at ([`LocalFiller::column_share`]), and the step between them in the
-/// Fibonacci lattice they stand in: an edge along either side of the voxel passes them one by one, so the cover changes by a
-/// hundredth at a time as a part turns.
-const COLUMNS: usize = 89;
-const COLUMN_STEP: usize = 55;
-
 /// How many studs less a voxel's corners reach towards a turned box's face that has no area, a face as large as a voxel's side none
 /// ([`LocalFiller::turned_share`]).
 const SMALL_FACE: f32 = 0.9;
@@ -1295,7 +480,8 @@ impl LocalFiller {
 
 	/// Per axis, the share of the voxel from `at` (its least corner) the part covers across it ([`LocalFiller`]), opaque;
 	/// None where it does not reach into the voxel.
-	fn share(&self, at: Vec3A) -> Option<[f32; 3]> {
+	#[doc(hidden)]
+	pub fn share(&self, at: Vec3A) -> Option<[f32; 3]> {
 		if let Some(cells) = &self.cells {
 			return cells.share(((at - self.lo) / VOXEL).round().as_ivec3());
 		}
@@ -1306,22 +492,7 @@ impl LocalFiller {
 		(share != [0.0; 3]).then_some(share)
 	}
 
-	/// [`LocalFiller::share`] for a lamp's light, a turned box by its faces ([`LocalFiller::turned_share`]; the sun's light is not
-	/// measured behind one).
-	#[doc(hidden)]
-	pub fn lamp_share(&self, at: Vec3A) -> Option<[f32; 3]> {
-		if self.cells.is_some() || self.filler.aligned || !matches!(self.filler.fill, Fill::Box) {
-			return self.share(at);
-		}
-		// (only the voxels its box in the world reaches into)
-		if (self.hi.min(at + VOXEL) - self.lo.max(at)).min_element() <= 1e-3 {
-			return None;
-		}
-		let share = self.turned_share(at);
-		(share != [0.0; 3]).then_some(share)
-	}
-
-	/// What a turned box holds back of a lamp's light in the voxel from `at`, per axis of the world: what each pair of its faces shows
+	/// What a turned box covers of the voxel from `at`, per axis of the world: what each pair of its faces shows
 	/// along it (up to a voxel's length of each side), times how deep the voxel lies between them, times its shares along the faces.
 	/// How deep: the voxel counts from 2 studs either way of its middle, as for a straight box, and for a box thinner than a voxel from
 	/// farther out, by how far its corners reach towards the face, for a face smaller than a voxel's side less by [`SMALL_FACE`] times the
@@ -1368,50 +539,12 @@ impl LocalFiller {
 			let side = (inside / VOXEL).min(Vec3A::ONE);
 			return Some([deep.x * side.y * side.z, side.x * deep.y * side.z, side.x * side.y * deep.z]);
 		}
-		let middle = (filler.inverse * (at + Vec3A::splat(VOXEL * 0.5) - filler.center)).abs();
-		let margin = (at.abs().max_element().max(filler.center.abs().max_element()) * 1e-5).max(1e-3);
-		if (middle - filler.half - self.voxel_proj).max_element() > margin {
+		// (only the voxels its box in the world reaches into)
+		if (self.hi.min(at + VOXEL) - self.lo.max(at)).min_element() <= 1e-3 {
 			return None;
 		}
-		if (middle + self.voxel_proj + Vec3A::splat(margin) - filler.half).max_element() < 0.0 {
-			return Some([1.0; 3]);
-		}
-		let share = self.column_share(at);
+		let share = self.turned_share(at);
 		(share != [0.0; 3]).then_some(share)
-	}
-
-	/// [`LocalFiller::box_share`] of a turned box, column by column: how much of each column's run through the box lies in the
-	/// voxel.
-	fn column_share(&self, at: Vec3A) -> [f32; 3] {
-		let (inverse, half) = (self.filler.inverse, self.filler.half);
-		let step = VOXEL / COLUMNS as f32;
-		std::array::from_fn(|axis| {
-			let along = inverse.col(axis);
-			let mut covered = 0.0f32;
-			for column in 0..COLUMNS {
-				let mut from = at;
-				from[(axis + 1) % 3] += (column as f32 + 0.5) * step;
-				from[(axis + 2) % 3] += ((column * COLUMN_STEP % COLUMNS) as f32 + 0.5) * step;
-				let from = inverse * (from - self.filler.center);
-				let (mut enters, mut leaves) = (f32::NEG_INFINITY, f32::INFINITY);
-				for side in 0..3 {
-					if along[side].abs() < 1e-6 {
-						if from[side].abs() > half[side] {
-							leaves = f32::NEG_INFINITY;
-						}
-						continue;
-					}
-					let (a, b) = ((-half[side] - from[side]) / along[side], (half[side] - from[side]) / along[side]);
-					enters = enters.max(a.min(b));
-					leaves = leaves.min(a.max(b));
-				}
-				let inside = leaves.min(VOXEL) - enters.max(0.0);
-				if inside > 0.0 {
-					covered += inside / (leaves - enters).min(VOXEL);
-				}
-			}
-			covered / COLUMNS as f32
-		})
 	}
 }
 
@@ -1647,7 +780,7 @@ impl LocalFillers {
 						if (from_min + to_middle).length_squared() > radius * radius {
 							continue;
 						}
-						let Some(share) = local.lamp_share(Vec3A::from(min) + from_min) else {
+						let Some(share) = local.share(Vec3A::from(min) + from_min) else {
 							continue;
 						};
 						let cover = cover.get_or_insert_with(|| std::array::from_fn(|_| vec![0.0; nx * ny * nz]));
@@ -1688,7 +821,7 @@ pub struct Detail {
 	keys: Vec<u8>,
 	ranges: Vec<std::ops::Range<usize>>,
 	#[doc(hidden)]
-	pub filled: Vec<Vec<(u32, f32)>>,
+	pub filled: Vec<Vec<(u32, Taken)>>,
 	#[doc(hidden)]
 	pub transmission: Vec<f32>,
 	#[doc(hidden)]
@@ -1851,7 +984,7 @@ impl GridState {
 	pub fn bytes(&self) -> u64 {
 		let detail = self.detail.as_ref().map_or(0, |detail| {
 			let sun = detail.sun.as_ref().map_or(0, |sun| (sun.light.len() + sun.transmission.len()) * 4 + sun.cover.bytes());
-			detail.keys.len() + detail.ranges.len() * 16 + detail.filled.iter().map(|voxels| voxels.len() * 8 + 24).sum::<usize>() + detail.transmission.len() * 4 + detail.entering.len() + sun
+			detail.keys.len() + detail.ranges.len() * 16 + detail.filled.iter().map(|voxels| voxels.len() * size_of::<(u32, Taken)>() + 24).sum::<usize>() + detail.transmission.len() * 4 + detail.entering.len() + sun
 		});
 		(self.values.len() + self.sun.as_ref().map_or(0, Vec::len) + detail) as u64
 	}
@@ -2411,226 +1544,74 @@ impl Blocks {
 	}
 }
 
-/// Cached per-cell coverage of one partial voxel of a leaning sheet or a turned block so [`combine_full`]
-/// never recomputes it.
-#[derive(Clone, Copy)]
+/// What a part takes of a voxel's light from the sky ([`sky_through`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
 #[doc(hidden)]
-pub enum CachedCells {
-	/// The footprint, and the side share, which is the larger
-	Side([f32; CELLS * CELLS], f32),
-	Cells([f32; CELLS * CELLS]),
+pub enum Taken {
+	/// What a box covers of the voxel, seen along X, Y and Z ([`sun_voxels`])
+	Covers(Sides),
+	/// What a ball, a cylinder, a wedge or the pieces of a collision shape fill of it, times 1 - Transparency
+	Fills(f32),
 }
 
-/// What the single per-filler pass in [`full`] produces.
-#[doc(hidden)]
-pub struct FillerBuild {
-	#[doc(hidden)]
-	pub sky: Vec<(u32, f32)>,
-	/// Cached cells for partial sky voxels (`share < 1.0 - 1e-6`) of leaning sheets and turned blocks, in lockstep with
-	/// the partial entries of `sky`. Empty for other fillers.
-	#[doc(hidden)]
-	pub sky_cache: Vec<CachedCells>,
-}
-
-/// Converts a world-space `[min_x, max_x, min_z, max_z]` box into an inclusive voxel range clamped to
-/// `first..=last`, returning `None` when disjoint. Falls back to `first..=last` at extreme coordinates
-/// where `f32` subtraction loses sub-voxel precision.
-#[inline]
-fn layer_xz_range(bounds: [f32; 4], min: Vec3, first: [usize; 3], last: [usize; 3]) -> Option<(usize, usize, usize, usize)> {
-	if min.abs().max_element() >= 1e5 || bounds.iter().any(|v| !v.is_finite() || v.abs() >= 1e5) {
-		return Some((first[0], last[0], first[2], last[2]));
+impl Taken {
+	/// Adds it to what the parts before it cover and fill of the voxel.
+	#[inline]
+	fn add(self, covers: &mut Sides, fills: &mut f32) {
+		match self {
+			Taken::Covers(more) => *covers = covered(*covers, more),
+			Taken::Fills(more) => *fills += more,
+		}
 	}
-	let x0f = ((bounds[0] - min.x) / VOXEL - 1e-3).floor();
-	let x1f = ((bounds[1] - min.x) / VOXEL + 1e-3).floor();
-	let z0f = ((bounds[2] - min.z) / VOXEL - 1e-3).floor();
-	let z1f = ((bounds[3] - min.z) / VOXEL + 1e-3).floor();
-	if x1f < first[0] as f32 || x0f > last[0] as f32 || z1f < first[2] as f32 || z0f > last[2] as f32 {
-		return None;
-	}
-	let x0 = (x0f.max(first[0] as f32) as usize).max(first[0]);
-	let x1 = (x1f.min(last[0] as f32) as usize).min(last[0]);
-	let z0 = (z0f.max(first[2] as f32) as usize).max(first[2]);
-	let z1 = (z1f.min(last[2] as f32) as usize).min(last[2]);
-	(x0 <= x1 && z0 <= z1).then_some((x0, x1, z0, z1))
 }
 
-/// The exact mean of a uniform `[value; CELLS * CELLS]` cell array, matching
-/// `[value; CELLS * CELLS].iter().sum::<f32>() / (CELLS * CELLS) as f32` bit-for-bit.
-#[inline]
-fn uniform_share(value: f32) -> f32 {
-	[value; CELLS * CELLS].iter().sum::<f32>() / (CELLS * CELLS) as f32
-}
-
-/// Computes a filler's sky voxels, and its cached cells for shared-voxel combining, in one pass.
+/// What a voxel lets through of the sky's light: 1 less what the parts in it take.
+///
+/// Blocks take what they cover of the voxel seen along X, Y and Z, as of the sun's light ([`SunCover`]: each the share of the voxel's side
+/// it covers, times how much of its depth along that axis lies in the voxel, up to 4 studs of it, times 1 - Transparency, in whole 255ths;
+/// the blocks added up, each axis to 255 at most). The sky's light takes one number of the three: the largest of what they cover seen from
+/// above and [`SHEET`] of what they cover seen along X or along Z. So walls at right angles take no more than one of them, walls behind each
+/// other no more than the voxel's whole side, and a wall's own thickness adds to the roof over it. What balls, cylinders, wedges and the
+/// pieces of MeshParts and unions fill (`fills`) adds up in whole 32nds on top of the cover from above, beside what the blocks cover of the
+/// sides (studio-automation ro-issues-1223/dense3 with-blocks: half a voxel of block and 13 of 32 of a MeshPart take 29 of 32, a quarter
+/// and 13 the 0.70 of the block's side, a half-transparent block and a half-transparent MeshPart 31).
+///
+/// Measured with our own automation tool (studio-automation 3d-light/lane-sky-pairs, Roblox 0.751, LightingStyle Soft): 60 fields of 5 x 5
+/// voxels, every voxel of a field holding the same parts, some under a roof that lets 192, 128 or 64 of 255 by, and the light entering the
+/// layer two under them on a plate. 40 of them are made up: a wall, crossed walls, a corner, walls alongside and an H all leave 76 of 255; two
+/// half-high walls 14 of 192, alongside, one on the other or in the two halves of the voxel; crossed ones 93; 16 tiles a stud wide 15, each a
+/// 16th in whole 255ths; a wall 0.25 thick turned by 45 degrees 121 ([`LocalFiller::turned_share`]; by columns through it 85). 39 of the 40
+/// are read 0.2 to 0.9 of 255 over this. The other 20, two to four blocks each drawn by lot, were read after the rule was written down: 0.3 to
+/// 1.6 over it, 0.74 rms. Not by this: half a plate beside a ball of 2 studs leaves 76, not 81. In the closed rooms of 3d-light/lane-sky-floor
+/// (seven, two takes) the ceiling's and the walls' visibility is 0.0072 off (rms), 0.0114 by the parts' union seen from above and the sheets
+/// one after the other, as before.
+///
+/// The recordings of one part a voxel say the same. "shapes" of the light-grid fixture (0.747): sheets 0.5 thick and 4 tall through one
+/// layer, one in each column of voxels, darken the floor under them as voxels 0.70 full, alike turned 30 or 45 degrees; 3 studs long about
+/// 0.45, 2 long or 2 tall 0.3. "lean" (2026-12-01): rows of such sheets from 8 studs up to 9, 10, 11, 12, 13 and 14 leave the floor at 181,
+/// 180, 175.3, 160.6, 114.8 and 0 of 255 (open 181): the layer from 8 to 12 takes 0.35, 0.52 and 0.70 of a sheet standing in 1/2, 3/4 and
+/// all of its height. "slant" (2026-12-02): rows of sheets 4 x 24 leaning 10, 20 and 30 degrees leave it at 162, 165.1 and 170.3 when 0.05
+/// thick and 160, 162 and 166.4 when 0.5 thick (0.70 of their height in the voxel), leaning 45 and 60 degrees at 159 and 117, and at 142
+/// and 81 (what they cover seen from above). lg-layer (0.750), under 32-stud roofs: slabs 0.4, 1, 2 and 4 thick across a grid line leave
+/// the floor by the share of their height in each layer, whatever their thickness (shares 0.5, 0.75, 0.9 and 0.975: 177, 153, 103 and 35),
+/// any slab within a layer 0, and a slab 8 thick closes both layers it crosses.
 #[doc(hidden)]
-pub fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32) -> FillerBuild {
+pub fn sky_through(covers: Sides, fills: f32, sheet: f32) -> f32 {
+	let above = f32::from(covers[1]) + hull_steps(fills) * 255.0;
+	let beside = sheet * f32::from(covers[0].max(covers[2]));
+	1.0 - (above.max(beside) / 255.0).min(1.0)
+}
+
+/// The voxels a filler takes of the sky's light (index x + nx (z + nz y), ascending), and what it takes of each.
+#[doc(hidden)]
+pub fn voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Taken)> {
 	let [nx, _, nz] = dims;
-	let is_slant = matches!(filler.fill, Fill::Box) && filler.slant.is_some();
-	let mut sky = if is_slant { Vec::with_capacity(16) } else { Vec::new() };
-	let mut sky_cache = if is_slant { Vec::with_capacity(16) } else { Vec::new() };
+	let mut sky = Vec::new();
 	let Some((first, last)) = reach(filler, min, dims) else {
-		return FillerBuild { sky, sky_cache };
+		return sky;
 	};
 	match filler.fill {
-		Fill::Box if filler.slant.is_some() => {
-			let slant = filler.slant.unwrap();
-			let sheet = filler.sheet.unwrap();
-			for y in first[1]..=last[1] {
-				let corner_y = min.y + y as f32 * VOXEL;
-				let slant_layer = slant.layer(corner_y);
-				let sheet_layer = sheet.layer(corner_y, sky_top);
-				if slant_layer.is_none() && sheet_layer.is_none() {
-					continue;
-				}
-				// Tight XZ voxel bounds covering the union of the slant footprint and sheet middle line in this layer.
-				let bounds = match (slant_layer, sheet_layer) {
-					(Some(sl), Some(sh)) => [
-						(sl.centre_x - sl.reach_x).min(sh.bounds[0]),
-						(sl.centre_x + sl.reach_x).max(sh.bounds[1]),
-						(sl.centre_z - sl.reach_z).min(sh.bounds[2]),
-						(sl.centre_z + sl.reach_z).max(sh.bounds[3]),
-					],
-					(Some(sl), None) => [sl.centre_x - sl.reach_x, sl.centre_x + sl.reach_x, sl.centre_z - sl.reach_z, sl.centre_z + sl.reach_z],
-					(None, Some(sh)) => sh.bounds,
-					(None, None) => unreachable!(),
-				};
-				let Some((x0, x1, z0, z1)) = layer_xz_range(bounds, min, first, last) else {
-					continue;
-				};
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
-				let y_off = nz * y;
-				for z in z0..=z1 {
-					let corner_z = min.z + z as f32 * VOXEL;
-					let row_off = nx * (z + y_off);
-					for x in x0..=x1 {
-						let corner_x = min.x + x as f32 * VOXEL;
-						let voxel = (x + row_off) as u32;
-						let slant_hit = slant_layer.and_then(|sl| slant.cells_in_layer(sl, corner_x, corner_z));
-						let geom_share = slant_hit.map_or(0.0, |(_, share)| share);
-						let sky_sheet = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
-							_ => 0.0,
-						};
-						let sky_uniform = sky_sheet > geom_share;
-						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
-						if sky_share > 0.0 {
-							sky.push((voxel, sky_share));
-							if sky_share < 1.0 - 1e-6 {
-								sky_cache.push(if sky_uniform { CachedCells::Side(slant_hit.map_or([0.0; CELLS * CELLS], |(cells, _)| cells), sky_sheet) } else { CachedCells::Cells(slant_hit.unwrap().0) });
-							}
-						}
-					}
-				}
-			}
-		}
-		Fill::Box if filler.aligned => {
-			let (lo, hi) = (filler.center - filler.extent, filler.center + filler.extent);
-			let cell = VOXEL / CELLS as f32;
-			let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
-			for y in first[1]..=last[1] {
-				let corner_y = min.y + y as f32 * VOXEL;
-				let inside = hi.y.min(corner_y + VOXEL) - lo.y.max(corner_y);
-				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top));
-				if inside <= 1e-3 && sheet_layer.is_none() {
-					continue;
-				}
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
-				let deep = if inside > 1e-3 { filler.deep(inside, hi.y - lo.y) } else { 0.0 };
-				let y_off = nz * y;
-				for z in first[2]..=last[2] {
-					let corner_z = min.z + z as f32 * VOXEL;
-					let oz: [f32; CELLS] = if inside > 1e-3 { std::array::from_fn(|k| overlap(lo.z, hi.z, corner_z + k as f32 * cell)) } else { [0.0; CELLS] };
-					let oz_any = oz[0] > 0.0 || oz[1] > 0.0 || oz[2] > 0.0 || oz[3] > 0.0;
-					if !oz_any && sheet_layer.is_none() {
-						continue;
-					}
-					let oz_full = deep == 1.0 && oz[0] == 1.0 && oz[1] == 1.0 && oz[2] == 1.0 && oz[3] == 1.0;
-					let row_off = nx * (z + y_off);
-					for x in first[0]..=last[0] {
-						let corner_x = min.x + x as f32 * VOXEL;
-						let voxel = (x + row_off) as u32;
-						let geom_share = if oz_any {
-							let ox: [f32; CELLS] = std::array::from_fn(|i| overlap(lo.x, hi.x, corner_x + i as f32 * cell));
-							if oz_full && ox[0] == 1.0 && ox[1] == 1.0 && ox[2] == 1.0 && ox[3] == 1.0 {
-								1.0
-							} else {
-								let mut sum = 0.0f32;
-								for &zk in &oz {
-									if zk == 0.0 {
-										continue;
-									}
-									for &xi in &ox {
-										sum += xi * zk * deep;
-									}
-								}
-								sum / (CELLS * CELLS) as f32
-							}
-						} else {
-							0.0
-						};
-						let sky_sheet = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
-							_ => 0.0,
-						};
-						let sky_uniform = sky_sheet > geom_share;
-						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
-						if sky_share > 0.0 {
-							sky.push((voxel, sky_share));
-						}
-					}
-				}
-			}
-		}
-		Fill::Box => {
-			// Turned non-leaning block (may be a turned upright sheet): hoist `up` and OBB-vs-voxel-AABB reject/accept.
-			let up = filler.inverse * Vec3A::Y;
-			let abs_inv = filler.inverse.abs();
-			let voxel_proj = (abs_inv.x_axis + abs_inv.y_axis + abs_inv.z_axis) * (VOXEL * 0.5);
-			let center_max = filler.center.abs().max_element();
-			let obb_ok = center_max < 1e5;
-			for y in first[1]..=last[1] {
-				let corner_y = min.y + y as f32 * VOXEL;
-				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top));
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
-				let y_off = nz * y;
-				for z in first[2]..=last[2] {
-					let corner_z = min.z + z as f32 * VOXEL;
-					let row_off = nx * (z + y_off);
-					for x in first[0]..=last[0] {
-						let corner_x = min.x + x as f32 * VOXEL;
-						let voxel = (x + row_off) as u32;
-						let at = Vec3A::new(corner_x, corner_y, corner_z);
-						let (geom_share, box_cells) = if obb_ok && at.abs().max_element() < 1e5 {
-							let abs_c = (filler.inverse * (at + Vec3A::splat(VOXEL * 0.5) - filler.center)).abs();
-							let margin = (at.abs().max_element().max(center_max) * 1e-4).max(1e-2);
-							if (abs_c - filler.half - voxel_proj).max_element() > margin {
-								(0.0, None)
-							} else if (abs_c + voxel_proj + Vec3A::splat(margin) - filler.half).max_element() < 0.0 {
-								(1.0, None)
-							} else {
-								let c = filler.turned_box_cells(at, up);
-								(c.iter().sum::<f32>() / (CELLS * CELLS) as f32, Some(c))
-							}
-						} else {
-							let c = filler.turned_box_cells(at, up);
-							(c.iter().sum::<f32>() / (CELLS * CELLS) as f32, Some(c))
-						};
-						let sky_sheet = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
-							_ => 0.0,
-						};
-						let sky_uniform = sky_sheet > geom_share;
-						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
-						if sky_share > 0.0 {
-							sky.push((voxel, sky_share));
-							if sky_share < 1.0 - 1e-6 {
-								sky_cache.push(if sky_uniform { CachedCells::Side(box_cells.unwrap_or([0.0; CELLS * CELLS]), sky_sheet) } else { CachedCells::Cells(box_cells.unwrap()) });
-							}
-						}
-					}
-				}
-			}
-		}
+		Fill::Box => sky.extend(sun_voxels(filler, min, dims).into_iter().map(|(voxel, sides)| (voxel, Taken::Covers(sides)))),
 		Fill::Hulls => {
 			// (each piece over the voxels it reaches, added up over the box round them all)
 			let span: [usize; 3] = std::array::from_fn(|axis| last[axis] + 1 - first[axis]);
@@ -2652,7 +1633,7 @@ pub fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32) 
 			for (index, share) in shares.into_iter().enumerate().filter(|&(_, share)| share > 0.0) {
 				let (x, rest) = (index % span[0], index / span[0]);
 				let (z, y) = (rest % span[2], rest / span[2]);
-				sky.push(((x + first[0] + nx * (z + first[2] + nz * (y + first[1]))) as u32, share));
+				sky.push(((x + first[0] + nx * (z + first[2] + nz * (y + first[1]))) as u32, Taken::Fills(share * filler.opacity)));
 			}
 		}
 		Fill::Shape(shape) => {
@@ -2665,7 +1646,7 @@ pub fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32) 
 						let voxel = x + row_off;
 						let share = filler.shape_share(shape, corner(voxel, min, dims));
 						if share > 0.0 {
-							layer.push((voxel as u32, share));
+							layer.push((voxel as u32, Taken::Fills(share * filler.opacity)));
 						}
 					}
 				}
@@ -2682,85 +1663,22 @@ pub fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32) 
 			}
 		}
 	}
-	FillerBuild { sky, sky_cache }
+	sky
 }
 
-/// The voxels a filler covers (index x + nx (z + nz y), ascending) and the share of each, a sheet's side at `top` of
-/// its share ([`Filler::sheet_share`]).
-fn voxels(filler: &Filler, min: Vec3, dims: [usize; 3], top: f32) -> Vec<(u32, f32)> {
-	build_filler(filler, min, dims, top).sky
-}
-
-/// Several parts covering a voxel in part, combined per cell: what it lets through of the `left` that others covering it whole leave.
-fn partial_cover(voxel: usize, left: f32, group: impl Iterator<Item = usize>, fillers: &[Filler], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
-	let mut cover = Cover::OPEN;
-	for number in group {
-		cover.part(&fillers[number], corner(voxel, min, dims), top);
+/// What each voxel lets through of the sky's light ([`sky_through`]), from the voxels of every filler ([`voxels`]).
+#[doc(hidden)]
+pub fn sky_transmission(filled: &[Vec<(u32, Taken)>], dims: [usize; 3]) -> Vec<f32> {
+	let count = dims.iter().product();
+	let mut covers = vec![[0u8; 3]; count];
+	// (what shapes fill of each voxel first, then what it lets through)
+	let mut transmission = vec![0.0f32; count];
+	for &(voxel, taken) in filled.iter().flatten() {
+		taken.add(&mut covers[voxel as usize], &mut transmission[voxel as usize]);
 	}
-	cover.through(left)
-}
-
-/// What the parts sharing a voxel let through so far: of each stud of its cross-section seen from above (their union), and past
-/// the upright sheets seen from the side, the share each covers of the voxel's side where that is the more. The voxel passes
-/// the less of the two, as a sheet alone does. The scene board's two rooms say so (studio-automation sim-53d9d2c,
-/// composite/room-* and lighting-style/room-Future-*: walls half a stud thick up to a roof in the same voxel): counted one on
-/// top of the other, a wall's 0.35 over the half the roof leaves open, the lower half of the rooms had 0.8 of the daylight
-/// Studio has there.
-#[derive(Clone, Copy)]
-struct Cover {
-	cells: [f32; CELLS * CELLS],
-	side: f32,
-	/// What the pieces of MeshParts and unions, balls, cylinders and wedges fill of it, added up ([`Filler::added`]): on top of what the others cover seen from above, beside what
-	/// they cover of its side (studio-automation ro-issues-1223/dense3 with-blocks: half a voxel of block and 13 of 32 of a MeshPart
-	/// take 29 of 32, a quarter and 13 the 0.70 of the block's side).
-	hulls: f32,
-}
-
-impl Cover {
-	const OPEN: Cover = Cover { cells: [1.0; CELLS * CELLS], side: 1.0, hulls: 0.0 };
-
-	#[inline]
-	fn add(&mut self, footprint: &[f32; CELLS * CELLS], side: f32, opacity: f32) {
-		for (cell, share) in self.cells.iter_mut().zip(footprint) {
-			*cell *= 1.0 - (share * opacity).min(1.0);
-		}
-		self.side *= 1.0 - (side * opacity).min(1.0);
-	}
-
-	fn part(&mut self, filler: &Filler, corner: Vec3A, top: f32) {
-		if let Some(share) = filler.added(corner) {
-			self.hulls += share * filler.opacity;
-			return;
-		}
-		let footprint = filler.footprint(corner);
-		self.add(&footprint, filler.side(&footprint, corner, top), filler.opacity);
-	}
-
-	/// What the voxel lets through of the `left` that parts covering it whole leave (a half-transparent block and a half-transparent
-	/// MeshPart in one voxel take 31 of 32 in a Roblox client: ro-issues-1223/dense3 with-blocks).
-	#[inline]
-	fn through(&self, left: f32) -> f32 {
-		let seen = self.cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
-		if self.hulls > 0.0 { (left * seen - hull_steps(self.hulls)).max(0.0).min(left * self.side) } else { left * seen.min(self.side) }
-	}
-}
-
-/// Combines a shared partial voxel's fillers using cached cell arrays where available (avoiding
-/// recomputing [`Slant::cells`] or [`Filler::sheet_share`]).
-#[inline]
-fn apply_cached(cover: &mut Cover, opacity: f32, cached: &CachedCells) {
-	match cached {
-		CachedCells::Side(footprint, side) => cover.add(footprint, *side, opacity),
-		CachedCells::Cells(footprint) => cover.add(footprint, 0.0, opacity),
-	}
-}
-
-fn partial_cover_cached(voxel: usize, left: f32, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), top: f32) -> f32 {
-	let mut cover = Cover::OPEN;
-	for &(_, number, _, cache_idx) in group {
-		apply_partial_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, top);
-	}
-	cover.through(left)
+	let sheet = tune().sheet;
+	transmission.par_iter_mut().zip(&covers).with_min_len(1 << 14).for_each(|(through, &covers)| *through = sky_through(covers, *through, sheet));
+	transmission
 }
 
 /// A kept grid's propagated values and what made them, for a grid of its size built anew ([`full`]).
@@ -2775,14 +1693,10 @@ struct Propagated {
 fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>>), (min, dims, sky_layers): (Vec3, [usize; 3], usize), keep: bool, sun: Option<Vec3>, earlier: Option<Propagated>) -> GridState {
 	let [nx, ny, nz] = dims;
 	worked(nx * ny * nz);
-	let top = tune().sheet;
-	let builds: Vec<FillerBuild> = if fillers.len() >= 128 {
-		fillers.par_iter().with_min_len(64).map(|filler| build_filler(filler, min, dims, top)).collect()
-	} else {
-		fillers.iter().map(|filler| build_filler(filler, min, dims, top)).collect()
-	};
-	let transmission = combine_full(fillers, &builds, (min, dims), top);
-	let cover = sun.map(|_| SunCover::new(fillers, min, dims));
+	let build = |filler: &Filler| voxels(filler, min, dims);
+	let filled: Vec<Vec<(u32, Taken)>> = if fillers.len() >= 128 { fillers.par_iter().with_min_len(64).map(build).collect() } else { fillers.iter().map(build).collect() };
+	let transmission = sky_transmission(&filled, dims);
+	let cover = sun.map(|_| SunCover::beside(fillers, &filled, min, dims));
 	// the visibility and the sun's light are the propagation of the transmissions alone: a grid of this size whose
 	// transmissions are these, bit for bit, propagated them already (a clip's grid moving with its fillers over open voxels)
 	if keep
@@ -2792,7 +1706,6 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 		&& cover.as_ref().is_none_or(|cover| kept_sun.is_some() && detail.sun.as_ref().is_some_and(|kept| kept.cover.sides == cover.sides))
 		&& same_bits(&detail.transmission, &transmission)
 	{
-		let filled: Vec<Vec<(u32, f32)>> = builds.into_iter().map(|b| b.sky).collect();
 		let sun_detail = detail.sun.zip(cover).map(|(kept, cover)| SunDetail { cover, ..kept });
 		let detail = Detail { keys, ranges, filled, transmission, entering: detail.entering, sun_from: sun, sun: sun_detail };
 		return GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: kept_sun, change: Change::NONE, fillers: fillers.len(), detail: Some(detail) };
@@ -2803,155 +1716,17 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 		let (values, detail) = sun_anew(cover, dims, sun, keep);
 		(Some(values), detail)
 	});
-	let filled = keep.then(|| builds.into_iter().map(|build| build.sky).collect());
-	let detail = filled.zip(entering).map(|(filled, entering)| Detail { keys, ranges, filled, transmission, entering, sun_from: sun, sun: sun_detail });
+	let detail = entering.map(|entering| Detail { keys, ranges, filled, transmission, entering, sun_from: sun, sun: sun_detail });
 	GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: Change::Anew, fillers: fillers.len(), detail }
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn apply_partial_entry(cover: &mut Cover, voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], top: f32) {
-	let filler = &fillers[number];
-	if cache_idx != u32::MAX {
-		apply_cached(cover, filler.opacity, &builds[number].sky_cache[cache_idx as usize]);
-	} else {
-		cover.part(filler, corner(voxel, min, dims), top);
-	}
-}
-
-/// Grids up to this many voxels combine partial voxels directly in O(N) without sorting.
-const DIRECT_COMBINE_MAX: usize = 524_288;
-
-/// Combines all fillers into the sky's transmissions.
-#[doc(hidden)]
-pub fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), sky_top: f32) -> Vec<f32> {
-	let [nx, ny, nz] = dims;
-	let count = nx * ny * nz;
-	let mut transmission = vec![1.0f32; count];
-	if count <= DIRECT_COMBINE_MAX {
-		// Direct O(N) accumulation in ascending filler order (bit-identical to sorting by `(voxel, number)`).
-		const MULTI_BIT: u32 = 0x8000_0000;
-		let mut slot = vec![u32::MAX; count];
-		let mut singles: Vec<(u32, u32, f32, u32)> = Vec::new();
-		let mut multis: Vec<(u32, Cover)> = Vec::new();
-		for (number, build) in builds.iter().enumerate() {
-			let filler = &fillers[number];
-			let has_cache = !build.sky_cache.is_empty();
-			let mut cache_cursor = 0u32;
-			for &(voxel, share) in &build.sky {
-				let is_full = filler.closes(share);
-				let cache_idx = if !is_full && has_cache {
-					let c = cache_cursor;
-					cache_cursor += 1;
-					c
-				} else {
-					u32::MAX
-				};
-				let v = voxel as usize;
-				if is_full {
-					transmission[v] *= 1.0 - filler.opacity;
-				} else {
-					let s = slot[v];
-					if s == u32::MAX {
-						slot[v] = singles.len() as u32;
-						singles.push((voxel, number as u32, share, cache_idx));
-					} else if s < MULTI_BIT {
-						let (_, n0, _, c0) = singles[s as usize];
-						singles[s as usize].0 = u32::MAX;
-						let mut cover = Cover::OPEN;
-						apply_partial_entry(&mut cover, v, n0 as usize, c0, fillers, builds, min, dims, sky_top);
-						apply_partial_entry(&mut cover, v, number, cache_idx, fillers, builds, min, dims, sky_top);
-						slot[v] = MULTI_BIT | (multis.len() as u32);
-						multis.push((voxel, cover));
-					} else {
-						apply_partial_entry(&mut multis[(s & !MULTI_BIT) as usize].1, v, number, cache_idx, fillers, builds, min, dims, sky_top);
-					}
-				}
-			}
-		}
-		for &(voxel, number, share, _) in &singles {
-			if voxel != u32::MAX {
-				transmission[voxel as usize] = fillers[number as usize].alone(share, transmission[voxel as usize]);
-			}
-		}
-		for (voxel, cover) in &multis {
-			transmission[*voxel as usize] = cover.through(transmission[*voxel as usize]);
-		}
-		return transmission;
-	}
-	let mut partial: Vec<(u32, u32, f32, u32)> = Vec::new();
-	for (number, build) in builds.iter().enumerate() {
-		let filler = &fillers[number];
-		let has_cache = !build.sky_cache.is_empty();
-		let mut cache_cursor = 0u32;
-		for &(voxel, share) in &build.sky {
-			let is_full = filler.closes(share);
-			let cache_idx = if !is_full && has_cache {
-				let c = cache_cursor;
-				cache_cursor += 1;
-				c
-			} else {
-				u32::MAX
-			};
-			if is_full {
-				transmission[voxel as usize] *= 1.0 - filler.opacity;
-			} else {
-				partial.push((voxel, number as u32, share, cache_idx));
-			}
-		}
-	}
-	if partial.len() >= 4096 {
-		partial.par_sort_unstable_by_key(|&(voxel, number, _, _)| (voxel, number));
-	} else {
-		partial.sort_unstable_by_key(|&(voxel, number, _, _)| (voxel, number));
-	}
-	// Collect multi-filler partial groups so large batches can run in parallel across cores.
-	let mut multi: Vec<(usize, usize)> = Vec::new();
-	let mut start = 0usize;
-	while start < partial.len() {
-		let voxel = partial[start].0;
-		let mut end = start + 1;
-		while end < partial.len() && partial[end].0 == voxel {
-			end += 1;
-		}
-		if end - start == 1 {
-			let (_, number, share, _) = partial[start];
-			transmission[voxel as usize] = fillers[number as usize].alone(share, transmission[voxel as usize]);
-		} else {
-			multi.push((start, end));
-		}
-		start = end;
-	}
-	if multi.len() >= 512 {
-		let factors: Vec<(usize, f32)> = multi
-			.par_iter()
-			.with_min_len(128)
-			.map(|&(s, e)| {
-				let group = &partial[s..e];
-				let voxel = group[0].0 as usize;
-				(voxel, partial_cover_cached(voxel, transmission[voxel], group, fillers, builds, (min, dims), sky_top))
-			})
-			.collect();
-		for (voxel, through) in factors {
-			transmission[voxel] = through;
-		}
-	} else {
-		for (s, e) in multi {
-			let group = &partial[s..e];
-			let voxel = group[0].0 as usize;
-			transmission[voxel] = partial_cover_cached(voxel, transmission[voxel], group, fillers, builds, (min, dims), sky_top);
-		}
-	}
-	transmission
-}
-
-/// What a part covers of a voxel for the sun, seen along X, Y and Z: the share of the voxel's side, in whole 255ths.
+/// What a part covers of a voxel, seen along X, Y and Z: the share of the voxel's side, in whole 255ths.
 #[doc(hidden)]
 pub type Sides = [u8; 3];
 
 /// What covers the grid's voxels for the sun.
 ///
-/// The sky's light falls, and takes what a part covers of a voxel as one number; the sun's takes what it covers **towards the sun**.
+/// The sky's light falls, and takes one number of what a part covers of a voxel ([`sky_through`]); the sun's takes what it covers **towards the sun**.
 /// Along each axis a part counts by the share of the voxel's side it covers, times how much of its depth along that axis lies in the
 /// voxel, times 1 - Transparency, in whole 255ths (a box as the older lamps' voxels see it: [`LocalFiller`]); the parts in a voxel add up,
 /// each axis to 255 at most. The voxel then takes each axis's cover times the sun's component along it off the light, whichever side
@@ -2984,7 +1759,21 @@ fn covered(sides: Sides, more: Sides) -> Sides {
 impl SunCover {
 	#[doc(hidden)]
 	pub fn new(fillers: &[Filler], min: Vec3, dims: [usize; 3]) -> Self {
-		let filled: Vec<Vec<(u32, Sides)>> = fillers.par_iter().with_min_len(64).map(|filler| sun_voxels(filler, min, dims)).collect();
+		Self::of(fillers.par_iter().with_min_len(64).map(|filler| sun_voxels(filler, min, dims)).collect(), dims)
+	}
+
+	/// [`SunCover::new`] beside the sky's voxels (`sky`: each filler's [`voxels`]): a box covers of the sun's what it covers of the sky's.
+	fn beside(fillers: &[Filler], sky: &[Vec<(u32, Taken)>], min: Vec3, dims: [usize; 3]) -> Self {
+		let covers = |&(voxel, taken): &(u32, Taken)| match taken {
+			Taken::Covers(sides) => Some((voxel, sides)),
+			Taken::Fills(_) => None,
+		};
+		let filled = |(filler, sky): (&Filler, &Vec<(u32, Taken)>)| if matches!(filler.fill, Fill::Box) { sky.iter().filter_map(covers).collect() } else { sun_voxels(filler, min, dims) };
+		Self::of(fillers.par_iter().zip(sky).with_min_len(64).map(filled).collect(), dims)
+	}
+
+	/// What fillers with these voxels cover together.
+	fn of(filled: Vec<Vec<(u32, Sides)>>, dims: [usize; 3]) -> Self {
 		let mut sides = vec![[0u8; 3]; dims.iter().product()];
 		for &(voxel, more) in filled.iter().flatten() {
 			let sides = &mut sides[voxel as usize];
@@ -3047,15 +1836,18 @@ impl SunCover {
 	}
 }
 
-/// The voxels a filler covers for the sun, ascending, and what it covers of each ([`SunCover`]). A box, ball, cylinder or wedge as the older
+/// The voxels a filler covers for the sun, ascending, and what it covers of each ([`SunCover`]); a box's for the sky too ([`voxels`]). A box, ball, cylinder or wedge as the older
 /// lamps' voxels see it ([`LocalFiller::share`]; a ball's not told apart from its sky's share by the one ball recorded under the sun); the
 /// pieces of a collision shape by their share of the voxel along every axis.
 fn sun_voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Sides)> {
 	// (a share that is a whole 255th but for its sum's rounding is that one)
 	let whole = |share: f32| (share * filler.opacity * 255.0 + 0.01) as u8;
 	if matches!(filler.fill, Fill::Hulls) {
-		let sides = |(voxel, share): (u32, f32)| (voxel, [(hull_steps(share * filler.opacity) * 255.0 + 0.01) as u8; 3]);
-		return voxels(filler, min, dims, SHEET).into_iter().map(sides).filter(|&(_, sides)| sides != [0; 3]).collect();
+		let sides = |(voxel, taken): (u32, Taken)| match taken {
+			Taken::Fills(share) => (voxel, [(hull_steps(share) * 255.0 + 0.01) as u8; 3]),
+			Taken::Covers(sides) => (voxel, sides),
+		};
+		return voxels(filler, min, dims).into_iter().map(sides).filter(|&(_, sides)| sides != [0; 3]).collect();
 	}
 	let Some((first, last)) = reach(filler, min, dims) else {
 		return Vec::new();
@@ -3096,34 +1888,16 @@ fn sun_anew(cover: SunCover, dims: [usize; 3], sun: Vec3, keep: bool) -> (Vec<u8
 	(values, light.map(|light| SunDetail { light, transmission, cover }))
 }
 
-/// The transmission [`full`] gives one voxel: the parts covering all of it in their order, then
-/// those covering some of it together. `near` names the fillers that can cover it, ascending ([`Blocks::near`]).
-fn voxel_transmission(voxel: u32, near: &[u32], fillers: &[Filler], filled: &[Vec<(u32, f32)>], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
-	let mut transmission = 1.0f32;
-	let mut partial: Vec<(usize, f32)> = Vec::new();
-	for number in near.iter().map(|number| *number as usize) {
-		let voxels = &filled[number];
-		let (Some(first), Some(last)) = (voxels.first(), voxels.last()) else {
-			continue;
-		};
-		if voxel < first.0 || voxel > last.0 {
-			continue;
-		}
+/// The transmission [`full`] gives one voxel. `near` names the fillers that can cover it, ascending ([`Blocks::near`]).
+fn voxel_transmission(voxel: u32, near: &[u32], filled: &[Vec<(u32, Taken)>]) -> f32 {
+	let (mut covers, mut fills) = ([0u8; 3], 0.0f32);
+	for &number in near {
+		let voxels = &filled[number as usize];
 		if let Ok(at) = voxels.binary_search_by_key(&voxel, |&(voxel, _)| voxel) {
-			let share = voxels[at].1;
-			if fillers[number].closes(share) {
-				transmission *= 1.0 - fillers[number].opacity;
-			} else {
-				partial.push((number, share));
-			}
+			voxels[at].1.add(&mut covers, &mut fills);
 		}
 	}
-	match partial.as_slice() {
-		[] => {}
-		[(number, share)] => transmission = fillers[*number].alone(*share, transmission),
-		group => transmission = partial_cover(voxel as usize, transmission, group.iter().map(|&(number, _)| number), fillers, min, dims, top),
-	}
-	transmission
+	sky_through(covers, fills, tune().sheet)
 }
 
 /// Whether two grids' transmissions are the same, bit for bit.
@@ -3342,9 +2116,8 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 		detail.ranges.splice(old, std::iter::repeat_n(0..0, inserted));
 	}
 	let changed: Vec<usize> = (0..fillers.len()).filter(|&number| keys[ranges[number].clone()] != detail.keys[detail.ranges[number].clone()]).collect();
-	let top = tune().sheet;
-	let build = |&number: &usize| voxels(&fillers[number], min, dims, top);
-	let fresh: Vec<Vec<(u32, f32)>> = if live && changed.len() <= SERIAL_EDITS {
+	let build = |&number: &usize| voxels(&fillers[number], min, dims);
+	let fresh: Vec<Vec<(u32, Taken)>> = if live && changed.len() <= SERIAL_EDITS {
 		changed.iter().map(build).collect()
 	} else {
 		changed.par_iter().map(build).collect()
@@ -3362,7 +2135,7 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 	worked(affected.len());
 	let transmissions: Vec<f32> = if affected.len() < 64 {
 		let all: Vec<u32> = (0..fillers.len() as u32).collect();
-		let combine = |&voxel: &u32| voxel_transmission(voxel, &all, fillers, &detail.filled, min, dims, top);
+		let combine = |&voxel: &u32| voxel_transmission(voxel, &all, &detail.filled);
 		if live && fillers.len() <= SERIAL_FILLERS {
 			affected.iter().map(combine).collect()
 		} else {
@@ -3370,7 +2143,7 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 		}
 	} else {
 		let blocks = Blocks::new(fillers, &detail.filled, min, dims);
-		affected.par_iter().map(|&voxel| voxel_transmission(voxel, blocks.near(voxel), fillers, &detail.filled, min, dims, top)).collect()
+		affected.par_iter().map(|&voxel| voxel_transmission(voxel, blocks.near(voxel), &detail.filled)).collect()
 	};
 	if crate::testing::on() {
 		UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3510,7 +2283,7 @@ pub fn chunk_floors(min: Vec3, [nx, ny, nz]: [usize; 3], sky_layers: usize) -> C
 /// 0.792 and 0.896 (a fixed amount 0, 0.127, 0.539, 0.824 and 0.904; a share of what enters 0.682, 0.710, 0.833, 0.929 and
 /// 0.961); two of slats over half of every voxel 0.047, 0.164, 0.547, 0.801 and 0.901; one across a grid line, 0.8 and 0.2 of
 /// two layers, 0, 0.059, 0.460, 0.797 and 0.903. (Studio keeps the covers in bytes, rounded down: 127 and 127 of 255 leave the
-/// 0.016, two slats of 63 a voxel the 0.047.) The walls of rooms say the same ([`Filler::sheet_share`]).
+/// 0.016, two slats of 63 a voxel the 0.047.) The walls of rooms say the same ([`sky_through`]).
 #[inline(always)]
 #[doc(hidden)]
 pub fn pass(entering: u8, through: f32) -> u8 {
