@@ -35,7 +35,7 @@ struct GuiWindow {
 	image: vec4<f32>,
 	// the TextStroke of the letters the image holds (colour, opacity in w: 0 without one)
 	text_stroke: vec4<f32>,
-	// what the frames that hold an image or a shape leave of the canvas for it (left, top, right, bottom in the quad's uv)
+	// what the objects that hold a world, an image or a shape leave of the canvas for it (left, top, right, bottom in the quad's uv)
 	clip: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
@@ -278,7 +278,7 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 }
 
-// The share of this pixel that lies in what the frames holding an image or a shape leave for it (scene::guis::Viewport::clip)
+// The share of this pixel that lies in what the objects holding a world, an image or a shape leave for it (scene::guis::Viewport::clip)
 fn clip_share(uv: vec2<f32>) -> f32 {
 	let pixel = max(fwidth(uv), vec2<f32>(1e-9));
 	let past_start = clamp((uv - gui_window.clip.xy) / pixel + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -378,7 +378,7 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		let inside = all(place >= vec2<f32>(0.0)) && all(place <= vec2<f32>(1.0));
 		let world = textureSampleLevel(window_texture, window_sampler, clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 		let t = gradient_t(place);
-		let coverage = select(0.0, world.a * gui_window.tint.a * gradient_opacity(t) * rounded, inside);
+		let coverage = select(0.0, world.a * gui_window.tint.a * gradient_opacity(t) * rounded, inside) * clip_share(input.uv);
 		let picture = world.rgb * gui_window.tint.rgb * gradient_colour(t) * coverage;
 		return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 	}

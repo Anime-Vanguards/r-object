@@ -962,7 +962,7 @@ pub struct GuiDraw {
 	/// A fading name's opacity and what r-interface draws of it then (scene::guis::NameTag::fading)
 	#[doc(hidden)]
 	pub fading: Option<(f32, Arc<Vec<u8>>)>,
-	/// The number each of the GUI's viewports has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by the viewport's index;
+	/// The number each of the GUI's viewports, and each object that cuts them, has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by its index in Gui::numbered;
 	/// `None`: its index, the image drawn for this reading of the GUI. An older picture kept in view numbers the frames of
 	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
 	#[doc(hidden)]
@@ -1250,7 +1250,28 @@ pub fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 impl GuiDraw {
-	/// The number the GUI's viewport of `index` has in this draw's image ([`GuiDraw::numbers`]).
+	/// The rects that what cuts the viewports of `gui`, its own, cuts them to, in its image `texture` (scene::guis::Gui::windows).
+	#[doc(hidden)]
+	pub fn windows(&self, gui: &Gui, texture: Option<&GuiTexture>) -> crate::scene::guis::Windows {
+		let mut windows = gui.windows(self.key.inner(), |index| self.number(index).and_then(|number| laid(texture, number)));
+		if self.numbers.is_some() && !windows.is_empty() {
+			// (an older image doesn't say where it would have what holds a frame only since: that cuts from the next image on)
+			for (index, holder) in gui.numbered().iter().enumerate().skip(gui.viewports.len()) {
+				if self.number(index).is_none() {
+					windows.remove(holder);
+				}
+			}
+		}
+		windows
+	}
+
+	/// Device pixels a GUI pixel, on which the edges of what the GUI's image `texture` holds lie.
+	#[doc(hidden)]
+	pub fn grid(&self, texture: Option<&GuiTexture>) -> f32 {
+		self.key.glyph_scale().unwrap_or_else(|| texture.map_or(self.key.scale(), |texture| texture.fit.scale))
+	}
+
+	/// The number the object of `index` in Gui::numbered (its viewports first) has in this draw's image ([`GuiDraw::numbers`]).
 	#[doc(hidden)]
 	pub fn number(&self, index: usize) -> Option<usize> {
 		match &self.numbers {
