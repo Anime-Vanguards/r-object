@@ -108,7 +108,7 @@ fn of_emitters_at_one_place_the_one_that_can_come_nearest_draws_first() {
 }
 
 /// SpreadAngle widens the box to all sides of the way the particles go, whichever face they leave: the faces' directions lean by a hair
-/// ([`crate::render::particles::NORMALS`]).
+/// ([`crate::render::particles::NORMALS`]), the boxes don't, so opposite faces' boxes mirror each other exactly.
 #[test]
 fn a_spread_widens_an_emitters_box_alike_on_every_face() {
 	let boxes: Vec<[f32; 6]> = (0..6)
@@ -125,6 +125,9 @@ fn a_spread_widens_an_emitters_box_alike_on_every_face() {
 	assert!(boxes[0][2] > 4.0, "a spread of 30 degrees reaches {} studs to a side after 10", boxes[0][2]);
 	for (direction, sides) in boxes.iter().enumerate() {
 		assert!(sides.iter().zip(&boxes[0]).all(|(side, first)| (side - first).abs() < 1e-3), "EmissionDirection {direction}: {sides:?}, and {:?} for Right", boxes[0]);
+	}
+	for face in 0..3 {
+		assert_eq!(boxes[face], boxes[face + 3], "EmissionDirection {face} and the one opposite");
 	}
 }
 

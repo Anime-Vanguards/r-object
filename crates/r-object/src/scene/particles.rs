@@ -484,7 +484,8 @@ impl ParticleEmitter {
 		// the directions' box: each angle's least cosine and largest sine
 		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());
 		let ((least_x, side_x), (least_y, side_y)) = (turned(self.spread_angle.x), turned(self.spread_angle.y));
-		let forward = crate::render::particles::NORMALS[self.emission_direction.min(5) as usize];
+		// (without the hair a card's direction leans by, so that opposite faces' boxes mirror each other to the last bit)
+		let forward = crate::render::particles::NORMALS[self.emission_direction.min(5) as usize].round();
 		let first = if forward.x.abs() > 0.5 { Vec3::Z } else { Vec3::X };
 		let sideways = forward.cross(first).abs() * side_x + first * side_y;
 		let back = forward * least_x.min(least_y).min(least_x * least_y);
