@@ -426,7 +426,8 @@ pub fn filler_count(scene: &Scene) -> usize {
 /// A part as a shadowed local light's voxels see it under LightingStyle Soft (render::voxel_field::visibility): along each axis it
 /// covers of a voxel the share of its cross-section the part's box takes up there, whatever its thickness and wherever in the
 /// voxel it stands; a box that reaches on into the next voxel along the axis covers each by its share of the box's thickness (of a
-/// voxel's, for a thicker one). Parts in one voxel add up, each by 1 - Transparency, to the whole of it at most. A ball, a cylinder and a
+/// voxel's, for a thicker one). Parts in one voxel add up, each in whole 255ths cut down and then times 1 - Transparency
+/// ([`LocalFillers::cover`]), to the whole of it at most. A ball, a cylinder and a
 /// wedge cover by their shape: the area they show along each axis times how deep the voxel lies in them ([`Filler::shape_seen`]). Every
 /// other part that casts shadows counts by its box, MeshParts, unions and SpecialMeshes too, but for MeshParts that collide as their box
 /// (CollisionFidelity Box), which hold nothing back (fixtures/lighting-style.luau "meshes" in a Roblox client: a sphere's shell round the
@@ -445,6 +446,12 @@ pub fn filler_count(scene: &Scene) -> usize {
 /// their voxel's middle, a turned cylinder and most wedges and corner wedges leave the floor 0.3 to 0.5 of a step off, as a bare one is.
 /// Not by this: a narrow wedge holds back more by its upper back edge (one of 1.5 x 6 x 1.5 studs 2.4 steps off). Not measured: a
 /// SpecialMesh drawn as one of these.
+///
+/// The 255ths, by the whole steps of the floors (lane-voxel-turned, -parts, -depth-x, -spread and lane-voxel-lamps' two pictures of lamps by
+/// a border), each with the other parts' covers cut down: a quarter of a voxel (63.75) counts 63.25 at most, three quarters (191.25) 191, 9/16
+/// (143.44) 143, a 6-stud ball's 107.58 between 106.75 and 107.25; the nearest 255th is out. Two boxes of 0.6 x 4 x 2 studs in a voxel are
+/// cut down each by itself. Transparency is not: a block of 0.5 takes 127.3 to 127.6. Of lane-voxel-turned's 4,994 surest voxels 104 are on
+/// another step by the whole shares and 76 by these, of lane-voxel-lamps' 2,798 beside a border 57 and 46.
 ///
 /// A turned box covers by its faces ([`LocalFiller::turned_share`]).
 #[doc(hidden)]
@@ -467,7 +474,7 @@ pub struct LocalFiller {
 
 /// How many studs less a voxel's corners reach towards a turned box's face that has no area, a face as large as a voxel's side none
 /// ([`LocalFiller::turned_share`]).
-const SMALL_FACE: f32 = 0.9;
+const SMALL_FACE: f32 = 0.85;
 
 impl LocalFiller {
 	#[doc(hidden)]
@@ -503,8 +510,8 @@ impl LocalFiller {
 	/// box turned about one axis (walls 0.2 to 8 thick at 13 angles, 7 distances and lying as roofs; boxes of 1 to 4 studs), the light 0.31
 	/// of a step (common.wgsl VOXEL_STEPS) off on average (rms), a bare floor's 0.39 and 0.53, and 2.2 by columns through the box. The
 	/// reach's share by thickness is the simplest of the forms tried that gives them all; SMALL_FACE is fitted on the boxes of 1 to 4 studs
-	/// (0.7 to 1 alike) and on the technology scenes at night, whose 2 x 3 x 2 block turned by 20 degrees holds back at most 0.271 along
-	/// X. 28 floors drawn by lot, read before it: 0.69 (columns 0.93), the 15 with a turned box 0.59 (1.04). Of those one with two small
+	/// (0.75 to 0.85 best) and on the technology scenes at night, whose 2 x 3 x 2 block turned by 20 degrees holds back at most 68 of 255 along
+	/// X (from 0.84 up). 28 floors drawn by lot, read before it: 0.69 (columns 0.93), the 15 with a turned box 0.59 (1.04). Of those one with two small
 	/// boxes turned about two axes is 1.5 off (1.2).
 	fn turned_share(&self, at: Vec3A) -> [f32; 3] {
 		let filler = &self.filler;
@@ -786,7 +793,8 @@ impl LocalFillers {
 						let cover = cover.get_or_insert_with(|| std::array::from_fn(|_| vec![0.0; nx * ny * nz]));
 						for (axis, share) in cover.iter_mut().zip(share) {
 							let covered = &mut axis[x + nx * (z + nz * y)];
-							*covered = (*covered + share * local.filler.opacity).min(1.0);
+							// (in whole 255ths cut down, 1 - Transparency after it: [`LocalFiller`])
+							*covered = (*covered + (share * 255.0 + 0.01).floor() / 255.0 * local.filler.opacity).min(1.0);
 						}
 					}
 				}
