@@ -17,6 +17,12 @@ fn noise(x: u32, y: u32) -> f64 {
 	(52.982_918_9 * (0.067_110_56 * (f64::from(x) + 0.5) + 0.005_837_15 * (f64::from(y) + 0.5)).fract()).fract()
 }
 
+/// Whether the noise is too near its wrap from 1 to 0 to say which end the shader's 32-bit floats put it at: over the picture they are up
+/// to 0.00012 off [`noise`]. An Apple M4 Pro draws pixel (274, 21), 0.00007 here, as 0.99999.
+fn at_the_wrap(noise: f64) -> bool {
+	noise.min(1.0 - noise) < 0.0002
+}
+
 /// The exposure that puts the wall's √light at `steps` of the scene target's
 fn exposure(steps: f64) -> f32 {
 	(2.0 * (steps * f64::from(SCENE_STEP) / (f64::from(AMBIENT_SCALE).sqrt() * f64::from(GRAY) / 255.0)).log2()) as f32
@@ -100,7 +106,7 @@ fn a_flat_wall_crosses_a_level_in_the_noises_order() {
 		let share = levels.iter().filter(|&&(_, level)| level > low).count() as f64 / levels.len() as f64;
 		if (0.1..0.9).contains(&share) {
 			// (the scene target's 16-bit floats hold the wall's root to a fifth of a step)
-			let wrong = levels.iter().filter(|&&(noise, level)| (level > low) != (noise > 1.0 - share) && (noise - (1.0 - share)).abs() > 0.16).count();
+			let wrong = levels.iter().filter(|&&(noise, level)| !at_the_wrap(noise) && (level > low) != (noise > 1.0 - share) && (noise - (1.0 - share)).abs() > 0.16).count();
 			assert_eq!(wrong, 0, "{share:.2} of the pixels at {high} at {steps:.2} steps: out of the noise's order");
 			crossed.entry(low).or_default().push((steps, share));
 		}
