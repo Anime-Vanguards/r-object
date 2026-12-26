@@ -187,22 +187,22 @@ const LOCAL_LIGHT_FAR_END: f32 = 600.0;
 // Roblox's voxels of local light (notes/render.md "Local lights"), which light particles, beams,
 // trails, surfaces far from the camera and, under LightingStyle Soft, every surface: each light is
 // written into 4-stud voxels (centres at 4i + 2) by a fade of its own, (1 - smoothstep(0.71 R, R, d)) /
-// (1 + ((d - 0.71 R) / 4.65)²), d from the voxel's centre to the light (a SurfaceLight's face's nearest
+// (1 + ((d - 0.71 R) / 4.646)²), d from the voxel's centre to the light (a SurfaceLight's face's nearest
 // point), times its cone t, not t² (a voxel centred on a SpotLight takes none); every voxel is averaged
 // with its 26 neighbours, rounded to a whole step (VOXEL_STEPS) and read trilinearly, per axis four
 // voxels weighted (1 - t, 1, 1, t) / 3.
 // Measured on white and grey floors under single PointLights of ten Ranges from 6 to 60 (studio-automation
 // 3d-light/lane-voxel-fade, -fade-far, -colors, -scales-01): each of 2,072 different voxels holds exactly
-// the step this gives. The recordings leave 0.7095 to 0.7105, 0.9995 to 1.0005, 4.65 to 4.66 and 41.67
-// to 41.71 steps. (With 0.713, 1.007 and 4.35, fitted on light-far's walls and light-particle-voxels' particles
-// without the rounding, a third of them were off by half a step to one and a half. The rms of 0.0043 left there is
-// near the 0.0035 the rounding alone leaves at their Brightness 2.)
+// the step this gives. A constant alone may be 0.7099 to 0.7100, 0.9999 to 1.0000, 4.645 to 4.659 or 41.687 to
+// 41.693 steps if the others follow it (41.69 with 4.65 misses 13 voxels). (With 0.713, 1.007 and 4.35, fitted on
+// light-far's walls and light-particle-voxels' particles without the rounding, a third of them were off by half a step
+// to one and a half. The rms of 0.0043 left there is near the 0.0035 the rounding alone leaves at their Brightness 2.)
 const VOXEL_FADE_START: f32 = 0.71;
 const VOXEL_FADE_END: f32 = 1.0;
-const VOXEL_FADE_LENGTH: f32 = 4.65;
-// The steps a voxel's light is rounded to, after the blur: 41.69 for a white light of Brightness 1, whose
+const VOXEL_FADE_LENGTH: f32 = 4.646;
+// The steps a voxel's light is rounded to, after the blur: 41.689 for a white light of Brightness 1, whose
 // voxel_color is 1.98. No limit up to 1,372 of them.
-const VOXEL_STEPS: f32 = 41.69 / 1.98;
+const VOXEL_STEPS: f32 = 41.689 / 1.98;
 // The most light a voxel holds as a colour, 255 steps (a white light of Brightness 6.1 beside it). A brighter voxel holds this much
 // and how many times it, and between two voxels Roblox mixes the colour and the times each by itself, so the light half way from a
 // dimmer to a brighter one is less than their mean, by a quarter of the two differences' product.

@@ -443,6 +443,58 @@ fn a_soft_lamps_light_comes_in_steps_as_recorded() {
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
 }
 
+/// What a lamp gives the voxels round it to the last recorded step (common.wgsl VOXEL_FADE_START, _END, _LENGTH, VOXEL_STEPS): of the 2,072
+/// different voxels read off white and grey floors 6 studs under single white PointLights without parts (studio-automation
+/// 3d-light/lane-voxel-fade, -fade-far, -colors, -scales-01, Technology Voxel, Studio 0.751) the ones that leave the constants the least
+/// room: Range, Brightness, how far the lamp is from the voxel's middle along X, Y and Z, and the steps. 41.69 with 4.65 gives the voxels
+/// marked here a step too many.
+#[test]
+fn a_lamps_voxels_hold_the_recorded_steps() {
+	let common = include_str!("../../shaders/common.wgsl");
+	let constant = |name: &str| -> f32 {
+		let start = format!("const {name}: f32 = ");
+		let value = common.lines().find_map(|line| line.strip_prefix(start.as_str())).expect("common.wgsl's constant");
+		value.trim_end_matches(';').split(" / ").map(|number| number.parse::<f32>().expect("a number")).reduce(|a, b| a / b).expect("a number")
+	};
+	// (VOXEL_STEPS counts a white light of Brightness 1 as 1.98)
+	let (start, end, length, steps) = (constant("VOXEL_FADE_START"), constant("VOXEL_FADE_END"), constant("VOXEL_FADE_LENGTH"), constant("VOXEL_STEPS") * 1.98);
+	let held = |range: f32, brightness: f32, away: Vec3| -> f32 {
+		let fade = |distance: f32| {
+			let edge = ((distance - start * range) / ((end - start) * range)).clamp(0.0, 1.0);
+			let past = (distance - start * range).max(0.0) / length;
+			(1.0 - edge * edge * (3.0 - 2.0 * edge)) / (1.0 + past * past)
+		};
+		// the voxel and its 26 neighbours
+		let sum: f32 = (0..27).map(|cell| fade((away + Vec3::new((cell % 3) as f32, (cell / 3 % 3) as f32, (cell / 9) as f32) * 4.0 - 4.0).length())).sum();
+		steps * brightness * sum / 27.0
+	};
+	for (range, brightness, away, recorded) in [
+		(6.0, 4.5, [5.0, 0.0, 4.6], 31.0),
+		(8.0, 4.5, [4.8, 0.6, 9.3], 17.0),
+		(10.0, 0.88, [4.0, 0.0, 4.0], 21.0),
+		(10.0, 3.0, [8.0, 0.0, 8.0], 16.0),
+		(12.0, 4.5, [9.5, 1.4, 0.2], 82.0),    // 41.69 with 4.65: 83
+		(16.0, 4.506, [0.0, 0.0, 16.0], 42.0), // 43
+		(16.0, 4.5, [17.0, 0.0, 3.4], 18.0),   // 19
+		(20.0, 4.5, [12.8, 0.6, 6.7], 119.0),  // 120
+		(20.0, 4.5, [19.0, 0.0, 11.4], 9.0),
+		(24.0, 4.5, [13.0, 0.0, 11.4], 129.0), // 130
+		(24.0, 4.5, [15.0, 0.0, 12.6], 86.0),
+		(24.0, 4.5, [17.0, 0.0, 15.4], 33.0), // 34
+		(32.0, 4.5, [7.0, 0.0, 24.6], 95.0),  // 96
+		(32.0, 4.5, [25.0, 0.0, 3.4], 101.0),
+		(40.0, 4.5, [3.0, 0.0, 32.6], 82.0),   // 83
+		(40.0, 4.5, [11.0, 0.0, 28.6], 114.0), // 115
+		(40.0, 4.5, [20.0, 0.0, 24.0], 104.0),
+		(60.0, 4.5, [3.0, 0.0, 47.4], 87.0),
+		(60.0, 4.5, [8.0, 0.0, 44.0], 125.0),  // 126
+		(60.0, 4.5, [15.0, 0.0, 43.4], 108.0), // 109
+	] {
+		let held = held(range, brightness, Vec3::from(away));
+		assert_eq!((held + 0.5).floor(), recorded, "Range {range}, Brightness {brightness}, the lamp {away:?} from the voxel's middle: {held}");
+	}
+}
+
 /// Under LightingStyle Soft a voxel brighter than 255 steps holds a colour and how many times it, which mix each by itself between two
 /// voxels (common.wgsl VOXEL_FULL): a dark grey floor 6 studs under a shadowed white PointLight of Brightness 32.925, up to 1,373 steps
 /// (studio-automation 3d-light/lane-voxel-scales-01, as in the test above; means of 4x4 pixels, `dx` and `dz` studs from the lamp). The
