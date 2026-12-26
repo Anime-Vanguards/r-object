@@ -600,6 +600,17 @@ pub struct MaterialBinding {
 	pub group: Mutex<Option<([u32; 5], wgpu::BindGroup)>>,
 }
 
+/// Whether a part without a texture of its own shows its Material's maps: all do but one drawn by a SpecialMesh of MeshType FileMesh
+/// or Head, or of one that draws nothing. The other MeshTypes, a BlockMesh and a CylinderMesh (turned its own way:
+/// geometry::cylinder_mesh) show them tiled in studs over the shape as drawn, whatever Scale and Size make it that large
+/// (render::recorded_mesh_material_tests).
+#[doc(hidden)]
+pub fn shows_material(part: &Part) -> bool {
+	use crate::scene::extract::mesh_type::{FILE_MESH, HEAD, draws_nothing};
+
+	!matches!(part.geometry, Geometry::Special { mesh_type: FILE_MESH | HEAD, .. }) && !draws_nothing(&part.geometry)
+}
+
 /// A part's draw: which mesh and index range, its instance slot and material bind group.
 #[derive(Clone)]
 #[doc(hidden)]

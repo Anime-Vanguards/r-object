@@ -1375,6 +1375,8 @@ enum Primitive {
 	ParallelRamp,
 	Sphere,
 	Cylinder,
+	/// A CylinderMesh's (geometry::cylinder_mesh)
+	CylinderMesh,
 	/// A joint surface's pin and disc (geometry::joint_cylinder)
 	Joint,
 	/// A ConeHandleAdornment's piece (geometry::cone)
@@ -2900,6 +2902,7 @@ impl Renderer {
 			(Primitive::ParallelRamp, geometry::parallel_ramp()),
 			(Primitive::Sphere, geometry::sphere(6)),
 			(Primitive::Cylinder, geometry::cylinder(6)),
+			(Primitive::CylinderMesh, geometry::cylinder_mesh(6)),
 			(Primitive::Cone, geometry::cone(32)),
 			(Primitive::Joint, geometry::joint_cylinder()),
 		] {
@@ -4958,7 +4961,7 @@ impl Renderer {
 					kind::CYLINDER_MESH => {
 						let scaled = size * abs_scale;
 						let diameter = scaled.x.min(scaled.z);
-						(primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(diameter, scaled.y, diameter))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
+						(primitive(Primitive::CylinderMesh), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(diameter, scaled.y, diameter))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
 					}
 					kind::PRISM | kind::PYRAMID | kind::PARALLEL_RAMP | kind::CORNER_WEDGE => {
 						let shape = match *mesh_type {
@@ -10221,7 +10224,7 @@ impl Renderer {
 			// OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED, by instance)
 			// TODO(parity): square or sRGB? (no measurable difference on the models tried)
 			material.flags |= TEX_COLOR;
-		} else if !matches!(part.geometry, Geometry::Special { .. }) {
+		} else if in_draw::shows_material(part) {
 			// material textures: the part's MaterialVariant (or the base material's override), else
 			// the built-in material's maps; the colour map's texels sRGB-encoded
 			let variant = materials.variant(part.material, &part.material_variant);
