@@ -419,7 +419,7 @@
 		let alone = studio.renderer.render(&scene, &[request(10.0)]).unwrap().0.remove(0).rgba;
 		assert!(alone[(48 * 96 + 48) * 4] > 30);
 		for _ in 0..2 {
-			let (far, old_id) = kept(400.0, true);
+			let (far, old_id) = kept(600.0, true);
 			let (near, new_id) = kept(10.0, false);
 			assert_eq!(old_id, new_id, "the fixture must reuse the prepared block");
 			assert!(far[(48 * 96 + 48) * 4] < 10);

@@ -169,7 +169,7 @@ pub struct Quality {
 	/// How `client_level` was mapped to `level` (explicitly unmeasured).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub mapping_basis: Option<&'static str>,
-	/// Distance culling horizon in studs for `level` (`crate::lod::Lod::view_distance`).
+	/// How far from the camera parts are still drawn at `level`, in studs (`crate::quality::view_distance`).
 	pub view_distance: f32,
 	/// Sun shadows: none at 1-8, a short reach at 10 (not to a caster 59 studs from the camera), soft
 	/// from 12, full from 16. Counted from 12.
@@ -187,7 +187,7 @@ impl Quality {
 	pub fn of_scale(level: u32, client_level: Option<u32>, phone: bool) -> Self {
 		let level = level.clamp(1, 21);
 		let client_level = client_level.map(|bar| bar.clamp(1, 10));
-		let view_distance = crate::lod::Lod { quality: level, cull: true }.view_distance();
+		let view_distance = crate::quality::view_distance(level);
 		Self {
 			level,
 			scale: if client_level.is_some() { "client" } else { "edit" },
@@ -392,8 +392,8 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 		items.push(serde_json::json!({
 			"kind": "phoneViewDistance",
 			"scope": "culling",
-			"reason": "--preset phone uses edit quality 2 (300 studs) to preserve the reference GPU anchor; engine level 4 culls at 450 studs.",
-			"settleWith": "Re-anchor the phone GPU reference at engine level 4 (or pass --quality 4 to compare at 450 studs).",
+			"reason": "The phone GPU price (gpuUnit) was set while quality 2 left out parts past 300 studs. It now draws them to 800 studs, as a Roblox client does, so GPU ms reads higher than the price was set to wherever much stands between the two.",
+			"settleWith": "Set the phone GPU price again from the reference place's views at this view distance.",
 		}));
 	}
 	items

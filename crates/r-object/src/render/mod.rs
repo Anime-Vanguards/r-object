@@ -3975,12 +3975,12 @@ impl Renderer {
 				}
 			}
 			stats.guis += view_guis.draws.len();
-			// Roblox's levels of detail from this view's camera: its own copy of the draws while it draws. A
-			// graphics quality level without `lod` culls by the client's view distance and size cull at it
-			let client = view.quality.filter(|_| view.lod.is_none()).map(|_| view_quality(view, &scene.environment));
+			// Roblox's levels of detail from this view's camera, without the parts too far or too small at its graphics
+			// quality level: its own copy of the draws while it draws
+			let client = view.quality.filter(|_| view.lod.is_none()).map(|level| crate::lod::Lod { quality: level.clamp(1, crate::quality::TOP), cull: true });
 			// (an orthographic view is drawn at full detail: which its distances leave out is not documented)
-			let lod = view.lod.or(client.map(|quality| crate::lod::Lod { quality: quality.level, cull: true })).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
-				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.as_ref());
+			let lod = view.lod.or(client).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
+				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.is_some());
 				if let Some(geometry) = geometry {
 					prepared.casters = Some(std::mem::replace(&mut prepared.geometry, Arc::new(geometry)));
 				}

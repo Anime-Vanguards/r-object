@@ -19,7 +19,7 @@ pub mod job {
     pub use r_object_video::job::*;
 }
 pub use r_object_video::lint;
-pub use r_object_base::lod;
+pub use r_object_draw::lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;

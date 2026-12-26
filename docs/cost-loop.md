@@ -49,7 +49,7 @@ Note: `--grid STUDS` only generates top-down maps ([cost.md](cost.md)) and does 
 
 ## Target presets
 
-- `--preset phone`: 2532 x 1170 px (844 x 390 pt at 3x) at Studio edit graphics quality **2** (300-stud culling horizon; pass `--quality 4` for 450 studs with shadows and bloom still off).
+- `--preset phone`: 2532 x 1170 px (844 x 390 pt at 3x) at graphics quality **2** (parts drawn to 800 studs; pass `--quality 4` for 1,600 studs with shadows and bloom still off). The phone GPU price was set while quality 2 left out parts past 300 studs, so GPU ms reads high where much stands between 300 and 800 studs (`unmodeled` says so).
 - `--preset desktop` defaults to 1920 x 1080 px at graphics quality **21**. Match the player's window with `--size`, for example `--preset desktop --size 1280x720`. The camera and pixel counts use that window for both still views and timelines.
 - Without `--preset`, `r-object` uses `--size` and `--quality` (or `--client-quality <1-10>`) and prices the frame with the calibrated phone model so baselines and the ranking of GPU-led findings change only when `--preset desktop` is requested. `analysis.json` records `quality.scale` (`"edit"` or `"client"`), `quality.clientLevel` (when client-scale), and `quality.viewDistance`.
 
@@ -63,7 +63,7 @@ What Roblox renders at each graphics quality level under `Future` lighting (meas
 | 12–14 | Soft | Voxel light grid | Full |
 | 16–21 | Full | Per-pixel with shadows | Full |
 
-The cost model enables sun shadows at quality 12+, per-pixel local lights at 16+, and bloom at 6+. It also applies quality-based view distance culling (300 studs at quality 1–3) and small-part culling ([cost.md](cost.md)), and caps phone particle emission at an estimated 100 particles/s per emitter.
+The cost model enables sun shadows at quality 12+, per-pixel local lights at 16+, and bloom at 6+. It also leaves out the parts that are too far or too small at the quality level (800 studs at quality 2; [cost.md](cost.md)), and caps phone particle emission at an estimated 100 particles/s per emitter.
 
 Only `--preset desktop` applies desktop pricing: its CPU ms is the time a desktop client's render CPU takes for the frame, from prices fitted to Roblox's own `Stats.RenderCPUFrameTime` over 64 views on one PC (4.1 % off a view on average; `prices`, `fidelity.cpuFit`): about 1.35 ms whatever is drawn, and more for each emitter, beam and trail that draws, each object that walls hide, each part in the place and each particle, next to nothing for a draw of parts and nothing for triangles. It reports no desktop GPU milliseconds (`gpuMs: null`, `prices` `gpuUnit`/`gpuToFrame` `value: null`, `fidelity.gpuCalibrated: false`), reports shader and overdraw work in `gpuUnits`, and ranks findings by combined CPU + `gpuUnits` share so GPU findings are not hidden behind smaller CPU savings. `analysis.json` includes `fidelity` and `unmodeled` sections on every preset so callers know which costs are calibrated versus unmodeled and what measurement settles each gap.
 

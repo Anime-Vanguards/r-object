@@ -1,6 +1,6 @@
-//! A view's draws as Roblox draws them from its camera (`ViewRequest::lod`, crate::lod; or a client's
-//! graphics quality level, `ViewRequest::quality`, crate::quality): each MeshPart and union at the level of its chain its
-//! distance and fidelity give, and the parts the quality's view distance and size cull leave out drawing
+//! A view's draws as Roblox draws them from its camera at a graphics quality level (`ViewRequest::lod`, crate::lod, or
+//! `ViewRequest::quality`): each MeshPart and union at the level of its chain its
+//! distance and fidelity give, and the parts too far or too small at that quality (crate::quality::drawn) drawing
 //! nothing. The preparation is shared by every view and kept between
 //! renders, so a view under levels of detail draws a copy of its draw list (the same draws in the same
 //! order, with its index ranges and clip bounds). Shadow maps keep the shared full-detail draws.
@@ -14,7 +14,6 @@ use super::DrawItem;
 use super::camera::Camera;
 use super::prepared::PreparedGeometry;
 use crate::lod::{self, Lod};
-use crate::quality::Quality;
 use crate::scene::{Geometry, Scene};
 
 /// What a view drew under levels of detail (in summary.json, each view's `lod`).
@@ -25,14 +24,13 @@ pub struct LodView {
 	pub quality: u32,
 	/// Whether what the quality culls was left out (`--lod roblox`; `levels`: the levels alone)
 	pub cull: bool,
-	/// Culled by the Roblox client's view distance and size cull at the level (`--quality`), not Studio's
-	/// edit quality's (`--lod`)
+	/// Asked for with `--quality`, not with `--lod` (both leave out the same parts)
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	pub client: bool,
 	/// MeshParts whose fidelity steps (Performance, Automatic with more than one high-quality level)
 	/// at each level of their chain (0: full detail), those the view leaves out not counted
 	pub levels: [usize; 5],
-	/// Parts the quality's view distance or size cull leaves out
+	/// Parts the quality leaves out for being too far or too small
 	pub culled: usize,
 	/// Performance MeshParts past full detail whose mesh has no chain: the file drawn is the upload, its
 	/// level-of-detail representation (which holds the levels Roblox made) did not load, and r-object draws
@@ -60,13 +58,12 @@ pub fn clip_bounds(scene: &Scene, geometry: &PreparedGeometry, index: usize) -> 
 }
 
 /// `geometry`'s draws as `lod` has Roblox draw them from `camera`, and what they were; `None` when
-/// every draw shows as prepared (all at full detail, nothing left out). With `client`, the parts that
-/// level's view distance and size cull leave out are left out instead of Studio's edit quality's: the view
-/// distance from the camera by each part's box, wherever Camera.Focus is (a client at level 1 with its Focus held
-/// 1,020 studs ahead draws the floor and the pillars near its camera: the board's view-distance scenes).
+/// every draw shows as prepared (all at full detail, nothing left out). Parts are left out by their distance from the
+/// camera, wherever Camera.Focus is (a client at level 1 with its Focus held 1,020 studs ahead draws the floor and the pillars
+/// near its camera: the board's view-distance scenes). `client`: the level comes from [`super::ViewRequest::quality`].
 #[doc(hidden)]
-pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod: Lod, client: Option<&Quality>) -> (Option<PreparedGeometry>, LodView) {
-	let mut report = LodView { quality: lod.quality, cull: lod.cull, client: client.is_some(), ..Default::default() };
+pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod: Lod, client: bool) -> (Option<PreparedGeometry>, LodView) {
+	let mut report = LodView { quality: lod.quality, cull: lod.cull, client, ..Default::default() };
 	let eye = camera.eye;
 	let mut shown: Vec<Option<Shown>> = vec![None; scene.parts.len()];
 	let mut changed = false;
@@ -90,11 +87,7 @@ pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod
 				_ => (part.cframe, part.size),
 			};
 			let bounds = lod::world_box(&frame, size);
-			let (center, diameter) = (Vec3::from(frame.translation), lod::world_size(&frame, size).length());
-			let drawn = match client {
-				Some(quality) => quality.drawn(eye, camera.fov, bounds, center, diameter),
-				None => lod.drawn(eye, camera.fov, bounds, center, diameter),
-			};
+			let drawn = lod.drawn(camera, Vec3::from(frame.translation), lod::world_size(&frame, size));
 			let stepping = match &part.geometry {
 				Geometry::MeshPart { mesh, fidelity, .. } if part.class == "MeshPart" && draw.mesh.bind.is_none() => {
 					let levels = draw.mesh.lods.len();

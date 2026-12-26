@@ -23,7 +23,7 @@ pub mod job {
     #[allow(unused_imports)]
     pub(crate) use anyhow::bail;
 }
-pub use r_object_base::lod;
+pub mod lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;

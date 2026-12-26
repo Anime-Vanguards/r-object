@@ -581,17 +581,17 @@ struct RenderArgs {
 	#[arg(long, value_name = "PATH", requires = "ids")]
 	alone: Option<String>,
 	/// Draw what Roblox draws at a graphics quality level: each MeshPart at the level of detail its
-	/// distance and RenderFidelity give from each view's camera, and none of the parts the quality's
-	/// view distance and size cull leave out: roblox (quality 21) or roblox:<1-21> (notes/cost.md
-	/// "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
+	/// distance and RenderFidelity give from each view's camera, and none of the parts too far or too
+	/// small for the quality, as --quality leaves them out: roblox (quality 21) or roblox:<1-21>
+	/// (notes/cost.md "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
 	/// render at full detail). Without it every mesh draws at full detail and every part is drawn
 	#[arg(long, value_name = "roblox[:QUALITY]|levels")]
 	lod: Option<String>,
 	/// Draw what a Roblox client draws at a graphics quality level, 1-21 (notes/render.md "Graphics
 	/// quality levels", under the scene's LightingStyle and PrioritizeLightingQuality): the sun's shadow maps
 	/// to the level's reach and the light grid's voxel sun past it, the share of the emitters' Rate it makes
-	/// and, without --lod, the meshes' levels of detail and the level's view distance and size cull (a
-	/// client's, not Studio's edit quality's). Without it every view draws level 21 (under the scene's Lighting too), every part at full detail
+	/// and, without --lod, the meshes' levels of detail and none of the parts too far or too small for the
+	/// level. Without it every view draws level 21 (under the scene's Lighting too), every part at full detail
 	#[arg(long, value_name = "1-21", value_parser = clap::value_parser!(u32).range(1..=21))]
 	quality: Option<u32>,
 	/// Draw what the parts collide with, not what they show: each MeshPart and union as its saved
@@ -800,17 +800,17 @@ struct VideoArgs {
 	#[arg(long, value_name = "QUALITY[:KBPS]")]
 	nvenc: Option<String>,
 	/// Draw what Roblox draws at a graphics quality level: each MeshPart at the level of detail its
-	/// distance and RenderFidelity give from the camera in each frame, and none of the parts the quality's
-	/// view distance and size cull leave out: roblox (quality 21) or roblox:<1-21> (notes/cost.md
-	/// "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
+	/// distance and RenderFidelity give from the camera in each frame, and none of the parts too far or too
+	/// small for the quality, as --quality leaves them out: roblox (quality 21) or roblox:<1-21>
+	/// (notes/cost.md "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
 	/// render at full detail). Without it every mesh draws at full detail and every part is drawn
 	#[arg(long, value_name = "roblox[:QUALITY]|levels")]
 	lod: Option<String>,
 	/// Draw what a Roblox client draws at a graphics quality level, 1-21 (notes/render.md "Graphics
 	/// quality levels", under the scene's LightingStyle and PrioritizeLightingQuality): the sun's shadow maps
 	/// to the level's reach and the light grid's voxel sun past it, the share of the emitters' Rate it makes
-	/// and, without --lod, the meshes' levels of detail and the level's view distance and size cull (a
-	/// client's, not Studio's edit quality's). Without it every frame draws level 21 (under the scene's Lighting too), every part at full detail
+	/// and, without --lod, the meshes' levels of detail and none of the parts too far or too small for the
+	/// level. Without it every frame draws level 21 (under the scene's Lighting too), every part at full detail
 	#[arg(long, value_name = "1-21", value_parser = clap::value_parser!(u32).range(1..=21))]
 	quality: Option<u32>,
 	/// MSAA samples (1 or 4)

@@ -7,13 +7,15 @@
 //! Lighting, as a client at 21 draws it, with nothing culled. [`Quality`] holds every switch the level moves. The renderer
 //! follows the sun's shadow maps' reach and the voxel sun past it, local lights' per-pixel reach, the shading's
 //! tiers (per pixel round the focus, high quality round the camera), the built-in glow, BloomEffect, ambient
-//! occlusion, anti-aliasing, SunRays and DepthOfField, Glass refraction, the view distance and size cull
-//! (`crate::lod`) and the particles' Rate.
+//! occlusion, anti-aliasing, SunRays and DepthOfField, Glass refraction and the particles' Rate.
 //!
-//! Studio's edit quality is not the client's run-time level: `r-object cost` and `r-object cost --check` keep Studio's
-//! edit table (`crate::lod::Lod::view_distance`, notes/cost.md "Quality").
+//! [`drawn`] says which parts a level leaves out for being too far or too small: the one place with that rule, for
+//! `--quality`, `--lod roblox:N` and `r-object cost` alike.
 
+use glam::Vec3;
 use serde::Serialize;
+
+use crate::render::camera::Camera;
 
 /// The highest level, what every picture draws without a level.
 pub const TOP: u32 = 21;
@@ -74,11 +76,6 @@ pub struct Quality {
 	pub glass_refraction: bool,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
-	/// A part farther from the camera (to its world box) is not drawn.
-	pub view_distance: f32,
-	/// A part whose box's diagonal · 3,780 is under its centre's distance · tan(fov / 2) times this is not
-	/// drawn.
-	pub size_cull: f32,
 	/// The share of what an emitter's Rate emits that it makes (`Emit` bursts in full).
 	pub particle_rate: f32,
 }
@@ -110,14 +107,8 @@ const SUN_REACH_UNPRIORITIZED: [f32; 5] = [84.0, 136.0, 208.0, 308.0, 440.0];
 /// Level 21's reach (render::SUN_SHADOWS: the client's shadow stops 587.5 studs from the camera).
 const SUN_REACH_TOP: f32 = crate::render::SUN_SHADOWS.reach;
 
-/// The view distance by level, from the camera to a part's box: a client's round figures (E16: one isolated cube stepped
-/// across each in 0.5 % steps: 499.6 drawn / 502.1 not at 1, 799.2 / 804.4 at 2, 1,195 / 1,202 at 3, 1,599.5 / 1,604.5 at 4, 8
-/// and 12, 2,189 / 2,200 at 13, 2,999 / 3,011 at 14, 3,985 / 4,004 at 15, 5,968 / 6,006 at 16, 9,994 / 10,043 at 17, 99,725 /
-/// 100,728 at 21 with the fog off; the P23 pillars, `far` and `farfine`, agree). Wherever Camera.Focus is: in the board's
-/// view-distance scenes a client at level 1 with its Focus held 1,020 studs ahead draws the floor and the pillars near its
-/// camera, and r-object's frame drawn by the camera alone is that client's to the level. Under PrioritizeLightingQuality false
-/// the same.
-fn view_distance(level: u32) -> f32 {
+/// How far from the camera a level still draws a part, in studs: [`drawn`]'s first limit.
+pub fn view_distance(level: u32) -> f32 {
 	match level {
 		0 | 1 => 500.0,
 		2 => 800.0,
@@ -132,30 +123,26 @@ fn view_distance(level: u32) -> f32 {
 	}
 }
 
-/// The size cull by level (the `tiny` station: cubes 0.05-0.6 studs 120 studs off at a field of view of 70),
-/// halfway between the last cube drawn and the first culled in Size length · 3,780 / (distance · tan(fov / 2)):
-/// none of the cubes at 1-3 (taken a step above 4-5's), the 0.6 at 4-5, 0.54 at 6-7, 0.48 at 8-9, 0.43 at
-/// 10-11, 0.38, 0.34, 0.30, 0.27, 0.24, 0.21, 0.18, 0.15 and 0.13 at 12-20, 0.09 at 21 (above 13 the smallest
-/// are under 2 pixels: the culled one may only miss every pixel, so those are at most these). About 1.75
-/// times Studio's 28 - level through 13.
-fn size_cull(level: u32) -> f32 {
-	match level {
-		0..=3 => 50.0,
-		4 | 5 => 44.4,
-		6 | 7 => 39.7,
-		8 | 9 => 35.4,
-		10 | 11 => 31.5,
-		12 => 28.0,
-		13 => 24.9,
-		14 => 22.2,
-		15 => 19.8,
-		16 => 17.5,
-		17 => 15.2,
-		18 => 12.9,
-		19 => 10.9,
-		20 => 9.3,
-		_ => 6.2,
+/// Whether graphics quality `level` draws a part whose box in world axes has this middle and size
+/// ([`crate::lod::world_size`]). The box is the one round what the part draws: a SpecialMesh's is its mesh's. Left out is a
+/// part
+///
+/// - too far: the box's nearest point is farther than the level's [`view_distance`], in a straight line, at any field of
+///   view;
+/// - too small: the box's diagonal takes fewer than (24 - level) / 3 pixels in a view 1,080 pixels tall (whatever the
+///   view's own height), seen as deep along the look as the box's middle is, so not in a straight line.
+///
+/// A Roblox client (0.751) at every level (notes/render.md "Too far and too small"): ladders of parts, of which
+/// `Stats.SceneTriangleCount` says how many are drawn, put each limit within 0.15 % of this.
+pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
+	let half = size * 0.5;
+	if crate::lod::box_distance(camera.eye, middle - half, middle + half) > view_distance(level) {
+		return false;
 	}
+	// half of what the view shows, top to bottom, as deep as the middle: 540 pixels (none for a middle behind the camera)
+	let tall = camera.depth(middle) * (camera.fov.to_radians() * 0.5).tan();
+	let least = (24 - level.clamp(1, TOP)) as f32 / 3.0;
+	tall <= 0.0 || size.length() * 540.0 >= tall * least
 }
 
 /// Per-pixel local lights' reach under PrioritizeLightingQuality true (`lightline`: 22 shadowed lights 20
@@ -287,8 +274,6 @@ impl Quality {
 			},
 			glass_refraction: level >= 16,
 			sun_rays_depth_of_field: level >= 16,
-			view_distance: view_distance(level),
-			size_cull: size_cull(level),
 			particle_rate: level.max(2) as f32 / TOP as f32,
 		}
 	}
@@ -303,96 +288,11 @@ impl Quality {
 	pub fn for_environment(level: u32, environment: &crate::scene::Environment) -> Self {
 		Self::new(level, environment.lighting_style == crate::scene::environment::LIGHTING_STYLE_SOFT, environment.prioritize_lighting_quality)
 	}
-
-	/// Whether a part that draws within this box, of this centre and diagonal, is drawn from `eye` under a
-	/// vertical field of view of `fov` degrees (the view distance and the size cull).
-	pub fn drawn(&self, eye: glam::Vec3, fov: f32, (min, max): (glam::Vec3, glam::Vec3), center: glam::Vec3, diameter: f32) -> bool {
-		if crate::lod::box_distance(eye, min, max) > self.view_distance {
-			return false;
-		}
-		let distance = center.distance(eye) * (fov.to_radians() * 0.5).tan();
-		distance <= 0.0 || diameter * 3780.0 >= distance * self.size_cull
-	}
 }
 
 #[cfg(test)]
 mod tests {
-	use glam::{Affine3A, Vec3};
-
 	use super::*;
-
-	/// The `tiny` station in the client: cubes 0.05-0.6 studs side by side 120 studs out (x -16 to 16), the
-	/// camera at their height, fields of view 70 and 8. The smallest drawn per level, and the next one
-	/// culled through 13 (above, the culled ones are under 2 pixels and may only have missed every pixel).
-	#[test]
-	fn the_size_cull_leaves_out_the_cubes_the_client_did() {
-		let sizes = [0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.18, 0.21, 0.24, 0.27, 0.3, 0.34, 0.38, 0.43, 0.48, 0.54, 0.6];
-		let eye = Vec3::new(0.0, 50.0, 0.0);
-		let drawn = |quality: &Quality, index: usize, fov: f32| {
-			let size = Vec3::splat(sizes[index]);
-			let position = Vec3::new(-16.0 + 32.0 * index as f32 / (sizes.len() - 1) as f32, 50.0, -120.0);
-			let bounds = crate::lod::world_box(&Affine3A::from_translation(position), size);
-			quality.drawn(eye, fov, bounds, position, size.length())
-		};
-		let smallest = [(3, None), (4, Some(0.6)), (5, Some(0.6)), (6, Some(0.54)), (7, Some(0.54)), (8, Some(0.48)), (9, Some(0.48)), (10, Some(0.43)), (11, Some(0.43)), (12, Some(0.38)), (13, Some(0.34)), (14, Some(0.3)), (15, Some(0.27)), (16, Some(0.24)), (17, Some(0.21)), (18, Some(0.18)), (19, Some(0.15)), (20, Some(0.13)), (21, Some(0.09))];
-		for level in 1..=21u32 {
-			let quality = Quality::new(level, false, true);
-			let expected = smallest.iter().find(|(at, _)| *at >= level).unwrap().1;
-			let first = sizes.iter().position(|&size| Some(size) == expected);
-			for index in 0..sizes.len() {
-				let shown = drawn(&quality, index, 70.0);
-				match first {
-					None => assert!(!shown, "level {level}: the {} cube is culled", sizes[index]),
-					Some(first) if index >= first => assert!(shown, "level {level}: the {} cube is drawn", sizes[index]),
-					Some(first) if index + 1 == first && level <= 13 => assert!(!shown, "level {level}: the {} cube is culled", sizes[index]),
-					_ => {}
-				}
-				// (at 8 the cubes at the row's ends, 0.05 and 0.6, are out of the client's view)
-				if (1..sizes.len() - 1).contains(&index) {
-					assert!(drawn(&quality, index, 8.0), "level {level}: every cube at a field of view of 8");
-				}
-			}
-		}
-	}
-
-	/// The last cube drawn and the first not, by the distance from the eye to its box (E16's sweeps; the `far` and
-	/// `farfine` pillars agree but at exactly the figure, where a pillar draws by a float's luck: 500, 800, 1,200,
-	/// 4,000 and 6,000 left out there, 2,200, 3,000 and 10,000 drawn; and 19,000 drawn at 18-21).
-	#[test]
-	fn the_view_distance_ends_where_the_clients_did() {
-		let cases: [(&[u32], f32, Option<f32>); 11] = [
-			(&[1], 499.6, Some(502.1)),
-			(&[2], 799.2, Some(804.4)),
-			(&[3], 1195.2, Some(1201.5)),
-			(&[4, 8, 12], 1599.5, Some(1604.5)),
-			(&[13], 2189.0, Some(2205.0)),
-			(&[14], 2998.8, Some(3011.1)),
-			(&[15], 3984.8, Some(4003.8)),
-			(&[16], 5967.8, Some(6005.9)),
-			(&[17], 9994.2, Some(10043.3)),
-			(&[18, 21], 19000.0, None),
-			(&[18, 21], 99724.7, Some(100728.1)),
-		];
-		let eye = Vec3::new(0.0, 50.0, 0.0);
-		let pillar = |distance: f32| {
-			let width = 0.02 * distance;
-			let center = Vec3::new(0.0, 50.0, -(distance + width * 0.5));
-			(crate::lod::world_box(&Affine3A::from_translation(center), Vec3::new(width, 0.25 * distance, width)), center, Vec3::new(width, 0.25 * distance, width).length())
-		};
-		for (levels, shown, hidden) in cases {
-			for &level in levels {
-				for prioritize in [true, false] {
-					let quality = Quality::new(level, false, prioritize);
-					let (bounds, center, diameter) = pillar(shown);
-					assert!(quality.drawn(eye, 70.0, bounds, center, diameter), "level {level}: {shown} drawn");
-					if let Some(hidden) = hidden {
-						let (bounds, center, diameter) = pillar(hidden);
-						assert!(!quality.drawn(eye, 70.0, bounds, center, diameter), "level {level}: {hidden} not drawn");
-					}
-				}
-			}
-		}
-	}
 
 	#[test]
 	fn each_level_holds_its_switches() {

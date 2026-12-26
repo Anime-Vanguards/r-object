@@ -83,7 +83,7 @@ A patch from before the change mostly still applies to the files in the second t
 | Crate | Files |
 | --- | --- |
 | `r-object` | `main.rs` |
-| `r-object-base` | `apng.rs`, `budget.rs`, `clean.rs`, `lod.rs`, `mixer_rules.rs`, `nvenc.rs`, `output.rs`, `par.rs`, `script.rs`, `x264.rs`; `service/`: `http.rs`, `token.rs` |
+| `r-object-base` | `apng.rs`, `budget.rs`, `clean.rs`, `mixer_rules.rs`, `nvenc.rs`, `output.rs`, `par.rs`, `script.rs`, `x264.rs`; `service/`: `http.rs`, `token.rs` |
 | `r-object-calibrate` | `studio/calibrate/`: `bloom.rs`, `legacy.rs`, `lightgrid.rs`, `post.rs`, `scroll.rs`, `shadows.rs`, `trails.rs` |
 | `r-object-calibrate-scenes` | `studio/calibrate/`: `characters.rs`, `environment.rs`, `lights.rs` |
 | `r-object-compare` | `scene/`: `session.rs`; `scene/session/`: `property.rs`; `studio/calibrate/`: `exposure.rs`, `sweep.rs`; `studio/`: `capture.rs`, `control.rs`, `evidence.rs`, `export.rs`, `mcp.rs`, `mod.rs`, `place.rs`; `studio/compare/`: `camera_readback_tests.rs`, `quality_tests.rs`; `studio/control/`: `tests.rs`; `studio/evidence/`: `tests.rs` |
@@ -95,7 +95,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `r-object-light` | `render/`: `kept_skies.rs`, `shadow_reuse.rs` |
 | `r-object-playback` | `scene/playback/`: `live_emitters.rs`; `scene/terrain/`: `live.rs` |
 | `r-object-render` | `render/`: `readback.rs` |
-| `r-object-scene` | `quality.rs`; `render/`: `camera.rs`; `scene/`: `beams.rs`, `build.rs`, `camera.rs`, `character.rs`, `environment.rs`, `follow.rs`, `mod.rs`, `nonfinite.rs`, `particles.rs`, `props.rs`, `terrain.rs`, `trails.rs`; `scene/terrain/`: `old_materials.rs` |
+| `r-object-scene` | `lod.rs`, `quality.rs`; `render/`: `camera.rs`; `scene/`: `beams.rs`, `build.rs`, `camera.rs`, `character.rs`, `environment.rs`, `follow.rs`, `mod.rs`, `nonfinite.rs`, `particles.rs`, `props.rs`, `terrain.rs`, `trails.rs`; `scene/terrain/`: `old_materials.rs` |
 | `r-object-service` | `service/`: `client.rs`, `warm.rs` |
 | `r-object-test-kit` | `render/`: `docs_light_tests.rs`, `docs_meshes_tests.rs`, `docs_parts_tests.rs`, `documented_tests.rs`, `fixture_state.rs`, `plain_frames.rs`, `recorded_pictures.rs`, `recorded_scenes.rs` |
 | `r-object-tests-docs` | `render/`: `camera_docs_tests.rs`, `docs_light_source_tests.rs`, `docs_lighting_tests.rs`, `docs_material_tests.rs`, `docs_post_tests.rs`, `docs_sky_tests.rs`, `docs_surfaces_tests.rs`, `gaps_tests.rs`, `particle_docs_tests.rs`, `recorded_cells.rs`, `recorded_cells_tests.rs`, `recorded_effect_cells_tests.rs`, `surface_rule_tests.rs`, `terrain_docs_tests.rs`, `world_docs_tests.rs`; `render/docs_material_tests/`: `base_materials.rs`, `mapped_reflections.rs`, `mirror_scope.rs`, `newer_materials.rs`; `render/docs_surfaces_tests/`: `mapped_reflections.rs`; `render/terrain_docs_tests/`: `mapped_reflections.rs`, `projection.rs` |

@@ -1,4 +1,4 @@
-//! Roblox's levels of detail and distance culling for a camera, as the capture Studio measured them
+//! Roblox's levels of detail for a camera, as the capture Studio measured them
 //! (notes/cost.md "Levels of detail", cost-probes l4-l17; Studio 0.742, a place with
 //! `Workspace.MeshStreamingAndImprovedLods` Disabled, `MeshPartDetailLevel` DistanceBased as games
 //! draw):
@@ -14,12 +14,7 @@
 //!   SpecialMeshes, full detail (l12, l13, l15). The file is the mesh's upload: one
 //!   uploaded without a chain of levels is drawn at full detail at every distance. Shadows are drawn at full detail whatever level the view draws a mesh at
 //!   (render::levels keeps the shadow maps on the shared preparation).
-//! - Below quality 19 a part farther from the camera than the quality's view distance (to its box,
-//!   whatever the field of view) is not drawn, and at every quality a part too small on screen is
-//!   not: its box's diagonal over the distance to its centre times tan(fov / 2) under (28 - quality)
-//!   / 3,780 (l9, l10, l12, l16: about a pixel of a 1080-pixel-tall view at quality 21, four at 1).
-//!   Both go by the box in world axes round what the part draws: a SpecialMesh's is its mesh's, by its
-//!   Scale and Offset (Studio 0.751: render::recorded_mesh_cull_tests).
+//! - Which parts a quality level leaves out for being too far or too small: `crate::quality::drawn`.
 
 use glam::{Affine3A, Vec3};
 use serde::{Deserialize, Serialize};
@@ -107,38 +102,10 @@ impl Lod {
 		anyhow::bail!("--lod takes roblox, roblox:<quality 1-21>, client:<bar 1-10> or levels (got {text:?})")
 	}
 
-	/// Beyond this distance from the camera to a part's box, the quality draws nothing (l10, l16).
-	pub fn view_distance(self) -> f32 {
-		match self.quality {
-			0..=3 => 300.0,
-			4 => 450.0,
-			5 => 470.0,
-			6 => 550.0,
-			7 => 570.0,
-			8 | 9 => 600.0,
-			10 => 700.0,
-			11 => 1131.0,
-			12 => 1600.0,
-			13 | 14 => 2263.0,
-			15 => 3200.0,
-			16 => 4525.0,
-			17 => 6400.0,
-			18 => 9051.0,
-			_ => 100_000.0,
-		}
-	}
-
-	/// Whether a part that draws within this box, of this centre and diagonal, shows from `eye` under a
-	/// vertical field of view of `fov` degrees.
-	pub fn drawn(self, eye: Vec3, fov: f32, (min, max): (Vec3, Vec3), center: Vec3, diameter: f32) -> bool {
-		if !self.cull {
-			return true;
-		}
-		if box_distance(eye, min, max) > self.view_distance() {
-			return false;
-		}
-		let distance = center.distance(eye) * (fov.to_radians() * 0.5).tan();
-		distance <= 0.0 || diameter * 3780.0 >= distance * (28.0 - self.quality.min(21) as f32)
+	/// Whether a part whose box in world axes has this middle and size shows from `camera`
+	/// ([`crate::quality::drawn`]); every one does without `cull`.
+	pub fn drawn(self, camera: &crate::render::camera::Camera, middle: Vec3, size: Vec3) -> bool {
+		!self.cull || crate::quality::drawn(self.quality, camera, middle, size)
 	}
 }
 
@@ -293,23 +260,6 @@ mod tests {
 		assert_eq!(fidelity_level(PERFORMANCE, 4, 4, 1), 3);
 		assert_eq!(fidelity_level(PERFORMANCE, 4, 1, 1), 0);
 		assert_eq!(fidelity_level(AUTOMATIC, 2, 5, 0), 0);
-	}
-
-	/// l10 and l12: cull distances of the probe mesh to its centre (size-1 at quality 21 771.21, 1
-	/// 199.95; the size-100 one's box at quality 4 450 studs away, at 481.01 to its centre)
-	#[test]
-	fn culls_where_studio_culled() {
-		let mesh = |magnitude: f32| Vec3::new(0.6209, 0.4789, 0.6206) * magnitude;
-		let drawn = |quality: u32, magnitude: f32, distance: f32, fov: f32| {
-			let size = mesh(magnitude);
-			Lod { quality, cull: true }.drawn(Vec3::new(0.0, 0.0, distance), fov, world_box(&Affine3A::IDENTITY, size), Vec3::ZERO, size.length())
-		};
-		assert!(drawn(21, 1.0, 771.0, 70.0) && !drawn(21, 1.0, 771.5, 70.0));
-		assert!(drawn(1, 1.0, 199.8, 70.0) && !drawn(1, 1.0, 200.1, 70.0));
-		assert!(drawn(21, 1.0, 3062.0, 20.0) && !drawn(21, 1.0, 3063.0, 20.0));
-		assert!(drawn(4, 100.0, 480.9, 70.0) && !drawn(4, 100.0, 481.2, 70.0));
-		assert!(drawn(4, 100.0, 480.9, 20.0) && !drawn(4, 100.0, 481.2, 100.0));
-		assert!(drawn(17, 100.0, 6431.0, 70.0) && !drawn(17, 100.0, 6431.2, 70.0));
 	}
 
 	#[test]

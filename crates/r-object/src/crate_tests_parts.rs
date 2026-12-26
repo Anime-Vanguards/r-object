@@ -60,7 +60,7 @@ pub mod job {
 #[cfg(test)]
 pub use r_object_video::lint;
 #[cfg(test)]
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 #[cfg(test)]
 pub use r_object_base::mixer_rules;
 #[cfg(test)]
@@ -267,7 +267,7 @@ pub mod render {
         mod tests;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_base::lod::Lod;
+        pub(crate) use r_object_scene::lod::Lod;
     }
     pub mod light_box {
         #[cfg(test)]
@@ -477,6 +477,8 @@ pub mod render {
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_pictures;
+    #[cfg(test)]
+    mod recorded_quality_cull_tests;
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_scenes;
     pub mod residency {

@@ -31,7 +31,7 @@ pub mod job {
     pub use r_object_video::job::*;
 }
 pub use r_object_video::lint;
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 #[doc(hidden)]
 pub use r_object_base::mixer_rules;
 /// The gain a placed Sound is mixed at for its distance from the listener ([`mixer_rules::attenuation`]), for a program that

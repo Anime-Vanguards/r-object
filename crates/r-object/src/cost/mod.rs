@@ -241,10 +241,10 @@ pub struct CostOptions {
 	/// `Enum.Technology` to count for, the scene's Lighting's when absent (transparent Glass depends
 	/// on it).
 	pub technology: Option<u32>,
-	/// Graphics quality level 1-21 (21 when absent: Studio's edit quality, where most was measured).
+	/// Graphics quality level 1-21 (21 when absent, where most was measured).
 	pub quality: Option<u32>,
 	/// Client graphics slider bar 1-10 (`SavedQualityLevel`), mapped to engine quality 1-21 via
-	/// [`crate::lod::client_to_engine_quality`] (an even spread: bar 3 -> engine 5, 470 studs).
+	/// [`crate::lod::client_to_engine_quality`] (an even spread: bar 3 -> engine 5).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub client_quality: Option<u32>,
 	/// Frustum culling only.
@@ -392,9 +392,9 @@ pub struct Item {
 	/// The box its level goes by: the one round its batch's copies in its cell ([`crate::lod::group_boxes`]), its own when
 	/// absent.
 	pub level_bounds: Option<(Vec3, Vec3)>,
-	/// A part's Size length: left out where the quality's view distance or size cull leaves it
-	/// (crate::lod::Lod::drawn); `None` for what those do not cull.
-	pub cull: Option<f32>,
+	/// The middle and the size of the box in world axes round what a part draws: the quality leaves it out where that is
+	/// too far or too small (crate::quality::drawn). `None` for what that does not leave out.
+	pub cull: Option<(Vec3, Vec3)>,
 	/// The box around it in the world, which the view takes it by.
 	pub bounds: (Vec3, Vec3),
 	/// The corners of a part's own box, turned as it is, by which it is hidden ([`Item::tested`]).
@@ -569,6 +569,11 @@ fn drawn_block(part: &Part, meshes: &Meshes) -> (glam::Affine3A, Vec3) {
 	};
 	let (low, high) = (low * *scale, high * *scale);
 	(part.cframe * glam::Affine3A::from_translation((low + high) * 0.5 + *offset), (high - low).abs())
+}
+
+/// The box in world axes round a drawn block ([`drawn_block`]), as [`Item::cull`] has it.
+fn cull_box(cframe: &glam::Affine3A, size: Vec3) -> (Vec3, Vec3) {
+	(Vec3::from(cframe.translation), crate::lod::world_size(cframe, size))
 }
 
 /// A part's geometry as Roblox batches it: its shape, mesh, file mesh or union.
@@ -1130,7 +1135,7 @@ impl Analysis {
 				}
 				_ => None,
 			};
-			let cull = (cluster == Cluster::Static).then(|| drawn_size.length());
+			let cull = (cluster == Cluster::Static).then(|| cull_box(&drawn_at, drawn_size));
 			let transparent = part.transparency > 0.0;
 			let seen = part.transparency < 1.0;
 			// a part under a Highlight, whatever the Highlight shows and even with Enabled off, is never hidden by what stands
@@ -1299,7 +1304,7 @@ impl Analysis {
 				let (kind, class) = if tiled { (Kind::Texture, "Texture") } else { (Kind::Decal, "Decal") };
 				let label = labels.of(format!("{class} {NO_IMAGE} · {} face · on {} invisible", face_name(face), geometry_label(part)));
 				let base = ItemBase { bounds, center, path: part.path.clone() };
-				items.push(Item { label: Some(label), cull: Some(drawn_size.length()), corners: Some(cull::box_corners(&drawn_at, drawn_size)), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
+				items.push(Item { label: Some(label), cull: Some(cull_box(&drawn_at, drawn_size)), corners: Some(cull::box_corners(&drawn_at, drawn_size)), queued: 1, cell, ..effect(kind, Pass::Opaque, 1, triangles, base, false, f32::INFINITY, false) });
 			}
 		}
 
@@ -2013,7 +2018,7 @@ impl Analysis {
 	/// The cost from one camera (`aspect`: the view's width over its height).
 	pub fn view(&self, name: &str, camera: &Camera, aspect: f32, options: &CostOptions) -> ViewCost {
 		let mut culler = Culler::measured(camera, aspect);
-		// the quality's view distance and size cull (crate::lod)
+		// which parts are too far or too small at the quality (crate::quality::drawn)
 		let lod = crate::lod::Lod { quality: self.quality, cull: true };
 		let mut occlusion = OcclusionWork::default();
 		// meshes in the view too detailed for their size there (missed occluders)
@@ -2119,8 +2124,8 @@ impl Analysis {
 				culled.distance += 1;
 				continue;
 			}
-			if let Some(diameter) = item.cull
-				&& !lod.drawn(camera.eye, camera.fov, item.bounds, item.center, diameter)
+			if let Some((middle, size)) = item.cull
+				&& !lod.drawn(camera, middle, size)
 			{
 				culled.quality += 1;
 				if item.queued > 0 {
@@ -3777,7 +3782,7 @@ mod tests {
 	fn a_client_quality_bar_is_spread_over_the_engine_levels() {
 		let mut model = ModelBuilder::new("QualityDist");
 		model.part(&PartSpec { name: "Near".into(), cframe: Affine3A::from_translation(Vec3::new(-40.0, 0.0, -100.0)), size: Vec3::splat(20.0), ..Default::default() });
-		model.part(&PartSpec { name: "Far".into(), cframe: Affine3A::from_translation(Vec3::new(40.0, 0.0, -380.0)), size: Vec3::splat(20.0), ..Default::default() });
+		model.part(&PartSpec { name: "Far".into(), cframe: Affine3A::from_translation(Vec3::new(40.0, 0.0, -1000.0)), size: Vec3::splat(20.0), ..Default::default() });
 		let document = model.into_document();
 		let scene = crate::scene::extract::extract(&document);
 		let state = std::env::temp_dir().join(format!("r-object-cost-qual-test-{}", std::process::id()));
@@ -3798,8 +3803,8 @@ mod tests {
 
 		let q_e2 = prices::Quality::of_scale(edit2.quality(), edit2.client_quality, true);
 		let q_c3 = prices::Quality::of_scale(client3.quality(), client3.client_quality, true);
-		assert_eq!((q_e2.scale, q_e2.view_distance, q_e2.mapping_basis), ("edit", 300.0, None));
-		assert_eq!((q_c3.scale, q_c3.client_level, q_c3.level, q_c3.view_distance), ("client", Some(3), 5, 470.0));
+		assert_eq!((q_e2.scale, q_e2.view_distance, q_e2.mapping_basis), ("edit", 800.0, None));
+		assert_eq!((q_c3.scale, q_c3.client_level, q_c3.level, q_c3.view_distance), ("client", Some(3), 5, 1600.0));
 		assert!(q_c3.mapping_basis.is_some_and(|s| s.contains("unmeasured")));
 		assert!(!q_c3.sun_shadows && !q_c3.per_pixel_lights && !q_c3.bloom);
 		let _ = std::fs::remove_dir_all(&state);

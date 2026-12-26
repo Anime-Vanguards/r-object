@@ -13,7 +13,7 @@ pub use r_object_base::in_base;
 pub use r_object_cost::inspect;
 pub mod job;
 pub mod lint;
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;

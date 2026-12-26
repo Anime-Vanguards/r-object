@@ -14,7 +14,7 @@ pub mod job {
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::job::in_scene::NamedView;
 }
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;

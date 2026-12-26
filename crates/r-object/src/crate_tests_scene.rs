@@ -31,7 +31,7 @@ pub mod job {
 #[cfg(test)]
 pub use r_object_video::lint;
 #[cfg(test)]
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 #[cfg(test)]
 pub use r_object_base::mixer_rules;
 pub mod mp4 {

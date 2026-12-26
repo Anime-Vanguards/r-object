@@ -8,7 +8,6 @@ pub mod budget;
 pub mod clean;
 #[doc(hidden)]
 pub mod in_base;
-pub mod lod;
 #[doc(hidden)]
 pub mod mixer_rules;
 pub mod mp4;

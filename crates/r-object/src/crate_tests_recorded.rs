@@ -21,7 +21,7 @@ pub mod job {
     pub use r_object_scene::job::in_scene;
 }
 #[cfg(test)]
-pub use r_object_base::lod;
+pub use r_object_scene::lod;
 #[cfg(test)]
 pub use r_object_base::mixer_rules;
 #[cfg(test)]
