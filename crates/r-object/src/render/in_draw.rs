@@ -858,10 +858,57 @@ impl DrawFamilies {
 	}
 }
 
+/// What [`Renderer::make_pipelines_apart`] makes: the slowest first, as they are what a first frame waits for.
+#[doc(hidden)]
+pub fn keys_apart(scene: Option<&crate::scene::Scene>, samples: u32) -> Vec<Key> {
+	let Some(scene) = scene else {
+		return vec![
+			Key::Opaque(samples, false),
+			Key::Sky(samples),
+			Key::Resolve,
+			Key::SunDepth,
+			Key::SunDepthFront,
+			Key::SunMoments,
+			Key::SunMomentsArray,
+			Key::SunBlur,
+			Key::SceneDepth(false),
+			if samples > 1 { Key::AoPrepassSamples(false) } else { Key::AoPrepass(false) },
+			Key::AoResolve,
+			Key::AoHalf,
+			Key::Ao,
+			Key::AoBlur,
+			Key::AoUp,
+			Key::BloomExtract,
+			Key::BloomDown,
+			Key::BloomUp,
+		];
+	};
+	let mut keys = Vec::new();
+	for part in scene.parts.iter().filter(|part| !part.shadow_only) {
+		let side = part.double_sided;
+		if part.transparency >= 1.0 {
+			// (its decals show all the same)
+		} else if part.transparency > 0.0 {
+			keys.push(if part.material == materials::GLASS { Key::Glass(samples, side) } else { Key::Transparent(samples, side) });
+		} else if side {
+			keys.extend([Key::Opaque(samples, true), Key::SceneDepth(true), if samples > 1 { Key::AoPrepassSamples(true) } else { Key::AoPrepass(true) }]);
+		}
+		if !part.decals.is_empty() {
+			keys.push(Key::Decal(samples, part.skeleton.is_some()));
+		}
+	}
+	keys
+}
+
 /// A thread pool for parallel work inside cache loaders (see [`Renderer::environment`]).
 #[doc(hidden)]
 pub fn inner_pool() -> &'static rayon::ThreadPool {
-	INNER_POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(crate::worker_threads()).thread_name(|index| format!("r-object-inner-{index}")).build().expect("inner thread pool"))
+	INNER_POOL.get_or_init(|| {
+		let pool = rayon::ThreadPoolBuilder::new().num_threads(crate::worker_threads()).thread_name(|index| format!("r-object-inner-{index}"));
+		// (a browser build's one thread is the pool: crate::render::in_draw::inner_pool)
+		let pool = if cfg!(target_arch = "wasm32") { pool.num_threads(1).use_current_thread() } else { pool };
+		pool.build().expect("inner thread pool")
+	})
 }
 
 /// Studio's light grid (render::lightgrid); `R_OBJECT_NO_LIGHT_GRID` leaves it open everywhere

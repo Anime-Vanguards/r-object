@@ -3508,7 +3508,7 @@ pub fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, k
 	let rev_x = step_x > 0;
 	std::thread::scope(|scope| {
 		for first in 0..threads {
-			scope.spawn(move || {
+			let layers = move || {
 				let (buf_at, values_at) = (buf_at, values_at);
 				let mut row_z = vec![1.0f32; nx];
 				for order in (first..ny).step_by(threads) {
@@ -3599,7 +3599,13 @@ pub fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, k
 						done[order].store(row + 1, Ordering::Release);
 					}
 				}
-			});
+			};
+			// (one thread: this one, which is all a browser build has)
+			if threads == 1 {
+				layers();
+			} else {
+				scope.spawn(layers);
+			}
 		}
 	});
 	values

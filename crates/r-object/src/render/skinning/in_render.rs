@@ -46,15 +46,17 @@ impl Renderer {
 	}
 
 	/// Like [`Renderer::skinned`], also returning `false` when a local skin source moved while
-	/// being read (even if the resulting bone matrices were identity or the mesh had no bones).
-	pub(crate) fn skinned_checked(&self, part: &Part, drawn: (Arc<GpuMesh>, Affine3A, bool), live: Option<usize>) -> ((Arc<GpuMesh>, Affine3A, bool), bool) {
+	/// being read (even if the resulting bone matrices were identity or the mesh had no bones), and why
+	/// its pose is not drawn where it could not be made.
+	#[doc(hidden)]
+	pub fn skinned_checked(&self, part: &Part, drawn: (Arc<GpuMesh>, Affine3A, bool), live: Option<usize>) -> ((Arc<GpuMesh>, Affine3A, bool), bool, Option<String>) {
 		let (Some(skeleton), Geometry::MeshPart { mesh: uri, .. }) = (&part.skeleton, &part.geometry) else {
-			return (drawn, true);
+			return (drawn, true, None);
 		};
 		match self.posed_mesh(uri, skeleton, part, &drawn.0, &drawn.1, live) {
-			Ok((Some(mesh), stable)) => ((mesh, drawn.1, drawn.2), stable),
-			Ok((None, stable)) => (drawn, stable),
-			Err(_) => (drawn, !super::super::names_local_file(uri)),
+			Ok((Some(mesh), stable)) => ((mesh, drawn.1, drawn.2), stable, None),
+			Ok((None, stable)) => (drawn, stable, None),
+			Err(error) => (drawn, !super::super::names_local_file(uri), error.is::<Unposed>().then(|| format!("{error:#}"))),
 		}
 	}
 
@@ -102,11 +104,13 @@ impl Renderer {
 		}
 		let key = format!("{stamped}#{hash:016x}");
 		let pose = |pooled: bool| {
-			let start = std::time::Instant::now();
+			self.gpu.upload_room(std::mem::size_of_val(source.vertices.as_slice()) as u64)?;
+			let start = web_time::Instant::now();
 			let (vertices, drawn) = skin_with_bounds(&source, &matrices, mesh_scale, origin);
 			let skinned = start.elapsed();
 			let bytes: &[u8] = bytemuck::cast_slice(&vertices);
-			let (vertex_buffer, guard) = if pooled {
+			// (where what the GPU holds is counted, each has a buffer of its own size and gives it up)
+			let (vertex_buffer, guard) = if pooled && !self.gpu.never_waits() {
 				let buffer = self.skins.scratch.take(&self.gpu.device, bytes.len() as u64);
 				self.gpu.write_buffer(&buffer, 0, bytes);
 				let guard = PooledVertexBuffer::new(self.skins.scratch.clone(), buffer.clone());
@@ -120,11 +124,14 @@ impl Renderer {
 				(buffer, None)
 			};
 			self.record_live_skin_stats(skinned.as_nanos() as u64, (start.elapsed() - skinned).as_nanos() as u64, bytes.len() as u64);
-			Ok(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof.clone(), guard))
+			self.gpu.count_upload(bytes.len() as u64);
+			let own = self.gpu.count_held(bytes.len() as u64, [super::super::gpu::Owned::Buffer(vertex_buffer.clone())]);
+			Ok(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof.clone(), guard, own))
 		};
+		let unposed = |error: anyhow::Error| error.context(Unposed);
 		if !stable {
 			self.skins.posed.misses.fetch_add(1, Ordering::Relaxed);
-			return Ok((Some(Arc::new(pose(true)?)), false));
+			return Ok((Some(Arc::new(pose(true).map_err(LoadError::into_inner).map_err(unposed)?)), false));
 		}
 		if let Some(mesh) = self.skins.posed.get(&key) {
 			return Ok((Some(mesh), true));
@@ -142,7 +149,7 @@ impl Renderer {
 		};
 		let mesh = if first {
 			self.skins.posed.misses.fetch_add(1, Ordering::Relaxed);
-			let mesh = Arc::new(pose(true)?);
+			let mesh = Arc::new(pose(true).map_err(LoadError::into_inner).map_err(unposed)?);
 			let mut in_flight = self.skins.in_flight.lock();
 			if in_flight.len() >= 256 {
 				in_flight.retain(|_, weak| weak.strong_count() > 0);
@@ -150,7 +157,7 @@ impl Renderer {
 			in_flight.insert(key, Arc::downgrade(&mesh));
 			mesh
 		} else {
-			self.skins.posed.get_or_load(&key, || pose(false))?
+			self.skins.posed.get_or_try(&key, || pose(false)).map_err(unposed)?
 		};
 		Ok((Some(mesh), true))
 	}
@@ -169,7 +176,7 @@ impl Renderer {
 		{
 			return part.mesh.clone();
 		}
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let (vertices, drawn) = skin_with_bounds(source, matrices, mesh_scale, origin);
 		let skinned = start.elapsed();
 		let bytes: &[u8] = bytemuck::cast_slice(&vertices);
@@ -190,7 +197,7 @@ impl Renderer {
 		// ordered after the draws already submitted with it, before the next submit's
 		self.gpu.write_buffer(&vertex_buffer, 0, bytes);
 		// the part's one buffer, with this pose's box
-		let mesh = Arc::new(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof, None));
+		let mesh = Arc::new(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof, None, None));
 		if stable {
 			let mut live = self.skins.live.lock();
 			if live.len() >= LIVE_KEPT && !live.contains_key(&slot) {

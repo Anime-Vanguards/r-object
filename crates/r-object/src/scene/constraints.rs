@@ -45,16 +45,29 @@ pub fn is_piece(part: &Part) -> bool {
 /// The pieces a client draws of the constraint `instance` (none when it draws none).
 #[doc(hidden)]
 pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
-	let class = instance.class.as_str();
-	if !DRAWN.contains(&class) || !props::bool(instance, "Visible", false) || !props::bool(instance, "Enabled", true) {
+	if !shows(instance) {
 		return Vec::new();
 	}
+	pieces(document, instance, Some(&document.path_of(referent))).parts
+}
+
+/// How many [`parts`] has, told without making them.
+#[doc(hidden)]
+pub fn count(document: &Document, instance: &Instance) -> usize {
+	if shows(instance) { pieces(document, instance, None).count } else { 0 }
+}
+
+fn shows(instance: &Instance) -> bool {
+	DRAWN.contains(&instance.class.as_str()) && props::bool(instance, "Visible", false) && props::bool(instance, "Enabled", true)
+}
+
+fn pieces<'a>(document: &Document, instance: &'a Instance, path: Option<&'a str>) -> Pieces<'a> {
+	let class = instance.class.as_str();
+	let mut pieces = Pieces { path, class, color: props::color(instance, "Color", Vec3::ONE), count: 0, parts: Vec::new() };
 	let attachment = |name: &str| props::reference(instance, name).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
 	let (Some((ref0, a0)), Some((ref1, a1))) = (attachment("Attachment0"), attachment("Attachment1")) else {
-		return Vec::new();
+		return pieces;
 	};
-	let path = document.path_of(referent);
-	let mut pieces = Pieces { path: &path, class, color: props::color(instance, "Color", Vec3::ONE), parts: Vec::new() };
 	let (p0, p1) = (Vec3::from(a0.translation), Vec3::from(a1.translation));
 	match class {
 		"RopeConstraint" => pieces.tube(&rope(p0, p1, props::f32(instance, "Length", 5.0)), props::f32(instance, "Thickness", 0.1)),
@@ -102,7 +115,7 @@ pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Par
 		}
 		_ => {}
 	}
-	pieces.parts
+	pieces
 }
 
 /// A rope's curve from `p0` to `p1`: when `length` is longer than the distance between them, the catenary of
@@ -177,12 +190,15 @@ pub fn spring(a0: Affine3A, p1: Vec3, radius: f32, coils: f32) -> Vec<Vec3> {
 
 #[doc(hidden)]
 pub struct Pieces<'a> {
+	/// `None`: the pieces are counted alone.
 	#[doc(hidden)]
-	pub path: &'a str,
+	pub path: Option<&'a str>,
 	#[doc(hidden)]
 	pub class: &'a str,
 	#[doc(hidden)]
 	pub color: Vec3,
+	#[doc(hidden)]
+	pub count: usize,
 	#[doc(hidden)]
 	pub parts: Vec<Part>,
 }
@@ -192,8 +208,10 @@ impl Pieces<'_> {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() {
 			return;
 		}
+		self.count += 1;
+		let Some(path) = self.path else { return };
 		self.parts.push(Part {
-			path: self.path.to_string(),
+			path: path.to_string(),
 			class: self.class.to_string(),
 			cframe,
 			size,

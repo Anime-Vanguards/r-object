@@ -2,6 +2,9 @@
 //! crates below it stand here under the same paths, so `crate::a::b` in a file means what it always meant. A new module inside
 //! one of these goes into its parent's file, a new one beside them goes here and, for other crates, into theirs (lib.rs: the package's).
 
+// (a browser build has what draws alone: some of this goes unused there)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
+
 #[doc(hidden)]
 pub mod apng;
 pub mod budget;

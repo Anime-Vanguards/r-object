@@ -8,7 +8,7 @@
 //! frame, each made by the driver and dropped again a frame later.
 
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use glam::Vec3;
 use parking_lot::Mutex;

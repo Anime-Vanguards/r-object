@@ -20,7 +20,7 @@ use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 use super::super::highlights::PreparedHighlights;
 use super::super::ids::IdPipelines;
 

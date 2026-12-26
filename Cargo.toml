@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive", "crates/r-object-deps", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
+# The browser build, a workspace of its own: its [patch] and profile are the browser's alone (docs/web.md)
+exclude = ["crates/r-object-web"]
 # Every crate of the library, so that clippy and `cargo test --lib` without -p take all of it
 default-members = ["crates/r-object", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
 
@@ -26,6 +28,8 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["float_roundtrip"] }
 parking_lot = "0.12.5"
 rayon = "1.11.0"
+# std::time itself, but in a browser, whose std has no clock (docs/web.md)
+web-time = "1.1"
 
 foldhash = "0.2"
 
@@ -42,7 +46,7 @@ rbx_dom_weak = "4.2.0"
 rbx_reflection = "7.0.0"
 rbx_reflection_database = "3.0.1"
 rbx_xml = "3.0.1"
-wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan", "counters"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters"] }
 # Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
 ash = { version = "0.38", default-features = false }
 dhat = { version = "0.3" }

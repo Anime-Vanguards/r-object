@@ -144,6 +144,12 @@ pub mod render {
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::fixture_state;
+    pub mod downloads {
+        #[cfg(test)]
+        pub use r_object_draw::render::downloads::*;
+        #[cfg(test)]
+        mod tests;
+    }
     pub mod geometry {
         #[cfg(test)]
         pub use r_object_draw::render::geometry::*;

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+use web_time::Instant;
 use super::super::Prepared;
 use super::super::chrome::ChromeJob;
 use super::super::chrome::ChromeState;

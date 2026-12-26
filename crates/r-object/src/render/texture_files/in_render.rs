@@ -19,6 +19,12 @@ impl super::super::Renderer {
 		}
 	}
 
+	/// Whether the texture of `key` is looked for on disk and kept there ([`cacheable`]): not one made from what the program
+	/// supplied, which is not the asset's own download and is in memory as it is, nor any in a browser, which has no disk.
+	fn keeps(&self, key: &str) -> bool {
+		cacheable(key) && !cfg!(target_arch = "wasm32") && !self.assets.is_provided(super::super::downloads::key_source(key))
+	}
+
 	/// The texture of a texture cache key: a composite's, a local image file's (kept on disk by content hash so unchanged files skip decode
 	/// and stream mips through `residency`), or an image's with r-object's own mips. Proves its local-file
 	/// [`super::resources::StampProof`] against the snapshot taken before loading (`local_snap` of a local file's key,
@@ -79,7 +85,7 @@ impl super::super::Renderer {
 				return Ok(LoadOutcome { value: texture, keep: verified });
 			}
 			let image = made.into_image();
-			if let Err(err) = self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()) {
+			if let Err(err) = self.gpu_room(GpuTexture::upload_bytes(&self.gpu, &image)) {
 				return Err(LoadError::Uncached(err));
 			}
 			let mut texture = match GpuTexture::upload(&self.gpu, uri, &image, usage) {
@@ -89,7 +95,7 @@ impl super::super::Renderer {
 			texture.proof = proof;
 			return Ok(LoadOutcome { value: texture, keep: verified });
 		}
-		let kept = cacheable(uri).then(|| name(uri, usage, self.gpu.supports_bc()));
+		let kept = self.keeps(uri).then(|| name(uri, usage, self.gpu.supports_bc()));
 		if let Some(name) = kept.as_deref().filter(|_| !config.refresh) {
 			let own = dir.join(name);
 			if let Some(texture) = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, name, &own, uri)) {
@@ -110,7 +116,7 @@ impl super::super::Renderer {
 			}
 		}
 		let image = made.into_image();
-		self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()).map_err(LoadError::Cached)?;
+		self.gpu_room(GpuTexture::upload_bytes(&self.gpu, &image)).map_err(|error| LoadError::or_no_room(error.context(uri.to_string()), LoadError::Cached))?;
 		let texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
 		Ok(LoadOutcome { value: texture, keep: true })
 	}

@@ -21,16 +21,25 @@ dhat-heap = []
 
 r-object-assets = { workspace = true }
 anyhow = { workspace = true }
+web-time = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }
 rayon = { workspace = true }
 blake3 = { workspace = true }
-libloading = { workspace = true }
 png = { workspace = true }
 crc32fast = { workspace = true }
 wgpu = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+libloading = { workspace = true }
+
+# A browser draws with its own WebGPU (docs/web.md). Its objects belong to one thread; a build without atomics has
+# one alone, so they may be held where Send and Sync are asked for.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { workspace = true }

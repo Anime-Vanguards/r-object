@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+use web_time::Instant;
 
 /// A layer's side in texels.
 #[doc(hidden)]
@@ -11,6 +11,9 @@ pub const SIDE: u32 = 512;
 /// The levels of a 512 x 512 chain.
 #[doc(hidden)]
 pub const LEVELS: u32 = 10;
+/// The bytes of a layer with its levels.
+#[doc(hidden)]
+pub const LAYER_BYTES: u64 = (4u64.pow(LEVELS) - 1) / 3 * 4;
 /// How long an array with a layer that did not load stands before it is made again.
 #[doc(hidden)]
 pub const RETRY: Duration = Duration::from_secs(30);

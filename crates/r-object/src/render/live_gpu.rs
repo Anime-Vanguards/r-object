@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use anyhow::{Result, anyhow};
 use glam::{Affine3A, Mat4, Vec3};
@@ -789,7 +789,7 @@ impl Renderer {
 							let up_ns = t_up.elapsed().as_nanos() as u64;
 							self.record_live_skin_stats(skin_ns, up_ns, bytes_len);
 							let posed_bytes = (cached.scratch_verts.len() * std::mem::size_of::<super::geometry::Vertex>()) as u64;
-							let mesh = Arc::new(super::skinning::posed_copy(&cached.bind, cached.vertex_buffer.clone(), posed_bytes, drawn, resources::StampProof::Remote, None));
+							let mesh = Arc::new(super::skinning::posed_copy(&cached.bind, cached.vertex_buffer.clone(), posed_bytes, drawn, resources::StampProof::Remote, None, None));
 							cached.pose = Some(pose);
 							cached.mesh = Some(mesh.clone());
 							Some(mesh)
@@ -831,7 +831,7 @@ impl Renderer {
 					fallback_jobs.iter().map(skin_one).collect()
 				};
 				for (pos, cframe_changed, res) in skinned_results {
-					let Ok(((new_mesh, local, _), stable)) = res else {
+					let Ok(((new_mesh, local, _), stable, _)) = res else {
 						full_reprepare.push(pos);
 						continue;
 					};

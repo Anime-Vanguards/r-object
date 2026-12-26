@@ -637,7 +637,7 @@ impl Live {
 		let time = self.time();
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
-		let started = std::time::Instant::now();
+		let started = web_time::Instant::now();
 		// (a frame drawn by the latest camera: a ViewportFrame's world in a GUI out of its view is read when it comes into view; a
 		// checked one reads everything, as the scene resolved anew does)
 		let view = match (self.mode, self.camera()) {
@@ -770,7 +770,7 @@ impl Live {
 		let time = self.time();
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
-		let started = std::time::Instant::now();
+		let started = web_time::Instant::now();
 		let Self { document, playback, scans, reuse, grafts, documents_differed, history_fast, terrain, .. } = self;
 		let mut resolved = playback.resolve_at(document, time)?;
 		resolved.for_live(*history_fast);

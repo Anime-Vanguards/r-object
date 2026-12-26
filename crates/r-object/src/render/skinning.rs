@@ -71,9 +71,10 @@ pub enum SkinLiveOutcome {
 	Updated { pose: u64, drawn: Option<(Vec3, Vec3)>, skin_ns: u64 },
 }
 
-/// The mesh `bind` posed: its indices over the posed vertices (`bytes` of them), whose box is `drawn` (none: the bind pose's).
+/// The mesh `bind` posed: its indices over the posed vertices (`bytes` of them, counted by `own`: [`super::gpu::Gpu::count_held`]),
+/// whose box is `drawn` (none: the bind pose's).
 #[doc(hidden)]
-pub fn posed_copy(bind: &GpuMesh, vertex_buffer: wgpu::Buffer, bytes: u64, drawn: Option<(Vec3, Vec3)>, proof: StampProof, pooled: Option<PooledVertexBuffer>) -> GpuMesh {
+pub fn posed_copy(bind: &GpuMesh, vertex_buffer: wgpu::Buffer, bytes: u64, drawn: Option<(Vec3, Vec3)>, proof: StampProof, pooled: Option<PooledVertexBuffer>, own: Option<Arc<super::gpu::HeldBytes>>) -> GpuMesh {
 	GpuMesh {
 		vertex_buffer,
 		index_buffer: bind.index_buffer.clone(),
@@ -91,6 +92,7 @@ pub fn posed_copy(bind: &GpuMesh, vertex_buffer: wgpu::Buffer, bytes: u64, drawn
 		bytes,
 		proof,
 		_pooled: pooled,
+		counted: bind.counted.iter().cloned().chain(own).collect(),
 	}
 }
 
@@ -166,6 +168,17 @@ pub struct LivePart {
 	pub mesh: Arc<GpuMesh>,
 }
 
+/// The error of a pose there is no mesh for.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct Unposed;
+
+impl std::fmt::Display for Unposed {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "drawn as its mesh is, without its pose")
+	}
+}
+
 /// Poses met once that [`Skins::posed`] remembers, to keep the next copy of one: past this many it
 /// forgets them all.
 #[doc(hidden)]
@@ -221,12 +234,21 @@ impl Skins {
 		self.totals.each_ref().map(|total| total.load(Ordering::Relaxed))
 	}
 
-	/// Lets go of every posed copy; returns their bytes.
+	/// Lets go of every posed copy; returns their bytes. One something still draws with is found again meanwhile, as in the caches:
+	/// made anew, it would be there twice.
 	#[doc(hidden)]
 	pub fn release_posed(&self) -> u64 {
 		self.seen.lock().clear();
-		self.in_flight.lock().clear();
+		self.in_flight.lock().retain(|_, mesh| mesh.strong_count() > 0);
 		self.posed.shrink_to(0) + self.scratch.clear()
+	}
+
+	/// Lets go of the meshes' bones and weights, and of what was posed with them; returns the bytes of the first.
+	#[doc(hidden)]
+	pub fn release_sources(&self) -> u64 {
+		self.release_posed();
+		self.live.lock().clear();
+		self.sources.shrink_to(0)
 	}
 
 	pub fn stats(&self) -> serde_json::Value {
@@ -397,7 +419,7 @@ pub fn skin_live_pose_into(
 		if prev_pose == Some(hash) {
 			return SkinLiveOutcome::Unchanged;
 		}
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let drawn = skin_slice_from_bind_with_bounds(source, matrices, mesh_scale, origin, allow_par_verts, folded, out);
 		let skin_ns = start.elapsed().as_nanos() as u64;
 		SkinLiveOutcome::Updated { pose: hash, drawn, skin_ns }

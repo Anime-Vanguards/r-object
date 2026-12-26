@@ -182,3 +182,72 @@
 		assert!(shared.is_file() && temporary.is_file(), "never the shared file or a temporary");
 		assert!(!is_shader_dir_cache(key) && !is_shader_dir_cache("-shaders-000000000000000a") && !is_shader_dir_cache(&format!("{key}-shaders-00000000000000zz")));
 	}
+
+	/// In one task of a page, whose callbacks have had no turn, four batches of 64 MB go out and a fifth is held back; it goes
+	/// out once the GPU's word on the first is in. What a frame's own submission carried counts as well.
+	#[test]
+	fn a_browsers_fifth_upload_batch_waits_for_room() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.never_wait_for_tests();
+		gpu.untold_for_tests(true);
+		for batch in 1..=4 {
+			gpu.upload_room(UPLOAD_FLUSH_BYTES).unwrap_or_else(|error| panic!("batch {batch}: {error}"));
+			if batch == 2 {
+				// (not a batch's worth yet when a frame is submitted)
+				gpu.uploaded(UPLOAD_FLUSH_BYTES - 1);
+				gpu.submit([]);
+				gpu.uploaded(1);
+			} else {
+				gpu.uploaded(UPLOAD_FLUSH_BYTES);
+			}
+			assert_eq!(gpu.outstanding_uploads(), batch * UPLOAD_FLUSH_BYTES);
+		}
+		assert!(!gpu.held_back());
+		assert!(gpu.upload_room(UPLOAD_FLUSH_BYTES).is_err() && gpu.upload_room(1).is_err());
+		assert_eq!(gpu.outstanding_uploads(), MAX_IN_FLIGHT_UPLOAD_BYTES, "a refused batch is not counted");
+		assert!(gpu.take_held_back() && !gpu.take_held_back());
+		// the browser's turn: its callbacks say what the GPU has done
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		gpu.upload_room(UPLOAD_FLUSH_BYTES).expect("room once the first are done");
+		assert_eq!(gpu.outstanding_uploads(), 0);
+		// one past the budget by itself never has room, and is no reason to come back
+		assert!(gpu.upload_room(MAX_IN_FLIGHT_UPLOAD_BYTES + 1).is_err() && !gpu.take_held_back());
+	}
+
+	/// What is counted as held is so until the last who counts it lets go, and the GPU's until it is freed: a browser frees a buffer
+	/// or texture nobody has any more when it likes.
+	#[test]
+	fn what_is_let_go_of_is_counted_until_it_is_freed() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+		let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		let texture = gpu.device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+		let count = || gpu.count_held(MAX_HELD_BYTES - 1, [Owned::Buffer(buffer.clone()), Owned::Texture(texture.clone())]);
+		let writes = || {
+			let writes: [&dyn Fn(); 2] = [&|| gpu.queue.write_buffer(&buffer, 0, &[0; 4]), &|| gpu.queue.write_texture(texture.as_image_copy(), &[0; 4], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) }, size)];
+			writes.map(|write| {
+				gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+				write();
+				pollster::block_on(gpu.device.pop_error_scope()).is_none()
+			})
+		};
+		assert!(count().is_none() && gpu.held_bytes() == 0, "counted where the system does");
+		gpu.never_wait_for_tests();
+		let first = count().unwrap();
+		let second = first.clone();
+		gpu.upload_room(1).expect("room for the last byte");
+		let full = gpu.upload_room(2).unwrap_err();
+		assert_eq!(full, NoRoom::Full { bytes: 2, held: MAX_HELD_BYTES - 1, most: MAX_HELD_BYTES });
+		assert_eq!(full.to_string(), "no room for 1 KB more: the GPU holds 1535 MB, of 1536 at most in a browser");
+		assert!(!gpu.take_held_back(), "a later call finds no more room");
+		assert!(gpu.take_full() && !gpu.take_full());
+		drop(first);
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "somebody has it still");
+		drop(second);
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "a frame may still draw with it");
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (0, [false; 2]));
+		gpu.upload_room(2).unwrap();
+	}
