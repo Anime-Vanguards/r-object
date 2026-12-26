@@ -40,6 +40,9 @@ pub(super) struct Extra {
 	pub(super) track_from: HashMap<usize, f32>,
 	/// First frame at which a new CFrame or parent assignment takes effect.
 	pub(super) written_from: f32,
+	/// First frame an action of the last take moves something in or parents it (a trail scanned through it already is
+	/// scanned again)
+	pub(super) placed_from: f32,
 	/// Earliest change across tracks, for mounts that can have changed parents.
 	pub(super) motion_from: f32,
 	/// Each emitter's history from the frame before ([`super::live_emitters`])
@@ -594,6 +597,11 @@ fn changes_place(name: &str) -> bool {
 	matches!(name, "CFrame" | "Position" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
 }
 
+/// Whether an action moves something or parents it elsewhere.
+pub(super) fn places(action: &Action) -> bool {
+	action.parent.is_some() || action.set.keys().any(|name| changes_place(name))
+}
+
 fn birth_property(name: &str) -> bool {
 	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "Rotation" | "RotSpeed")
 }
@@ -711,6 +719,7 @@ impl LiveState {
 			versions: Default::default(),
 			track_from: Default::default(),
 			written_from: f32::INFINITY,
+			placed_from: f32::INFINITY,
 			motion_from: f32::INFINITY,
 			emitters: Default::default(),
 			touched: Vec::new(),
@@ -873,7 +882,7 @@ impl LiveState {
 	/// What its history keeps for a resolution made anew ([`super::Scans`]).
 	#[doc(hidden)]
 	pub fn into_scans(self) -> super::Scans {
-		self.resolved.into_scans()
+		self.resolved.into_scans(self.actions)
 	}
 
 	/// A kept scene also needs the calls a sweep removed from its actions.
@@ -931,9 +940,9 @@ impl LiveState {
 	/// Splice by frame, never by count. A retained mixed action may have
 	/// replayed some of the prefix. World spans are applied to raw calls once.
 	#[doc(hidden)]
-	pub fn resume(&mut self, kept: LiveScans, file: &Document) {
+	pub fn resume(&mut self, kept: LiveScans, file: &Document, playback: &Playback) {
 		let r = &mut self.resolved;
-		r.resume(kept.scans);
+		r.resume(kept.scans, playback);
 		let start = -r.playback.prewarm;
 		if let Some((through, worlds)) = kept.worlds {
 			self.parents_through = Some(through);
@@ -1002,7 +1011,7 @@ impl LiveState {
 			let mut needs = Needs::default();
 			let mut retain = |id, frame: f32| {
 				let oldest = frame - super::live_emitters::NEED_MARGIN;
-				for at in std::iter::once(id).chain(r.birth_chain(document, id, frame)) {
+				for at in std::iter::once(id).chain(r.birth_chain(document, r.birth_parent(document, id, frame), frame)) {
 					// Moving parent chains and model pivots can involve other
 					// supports between births. Keep the conservative floor there.
 					if r.changing_mount(at) || document.dom.get_by_ref(at).is_some_and(|instance| props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot")) {
@@ -1030,6 +1039,9 @@ impl LiveState {
 				if scan.time == r.time && let Some(birth) = scan.live.front() {
 					retain(id, birth.frame);
 				}
+			}
+			for scan in r.trails.lock().values() {
+				r.trail_needs(document, scan, &mut needs);
 			}
 			if let Some(live) = r.live.as_mut() {
 				*live.needs.get_mut() = needs;
@@ -1453,6 +1465,7 @@ impl LiveState {
 		// Exact-frame sets only need settling, even on a take with no new actions.
 		// Re-quantizing can coalesce writes in a different order. Parenting and
 		// effects also need their spans and step clocks worked out again.
+		let mut placed_from = f32::INFINITY;
 		let ahead = |at: f32| at - 1e-5 > grid_end;
 		while self.pending.last().is_some_and(|&(at, _)| !ahead(at)) {
 			let (at, pending) = self.pending.pop().unwrap();
@@ -1482,8 +1495,9 @@ impl LiveState {
 				return Ok(grown);
 			}
 			let at = quantize(&self.resolved.grid, action.at);
-			if action.parent.is_some() || action.set.keys().any(|name| changes_place(name)) {
+			if places(action) {
 				written_from = written_from.min(at);
+				placed_from = placed_from.min(at);
 			}
 			if at < self.last_action {
 				early.push((offset, "an action before the last"));
@@ -1525,6 +1539,7 @@ impl LiveState {
 		if let Some(extra) = r.live.as_mut() {
 			extra.take += 1;
 			extra.written_from = written_from;
+			extra.placed_from = placed_from;
 			extra.motion_from = extra.track_from.values().copied().fold(f32::INFINITY, f32::min);
 			extra.structure = !grown.parents.is_empty() || !grown.grafted.is_empty() || grown.movers || grown.new_movers > 0;
 			extra.channels.clone_from(&grown.channels);

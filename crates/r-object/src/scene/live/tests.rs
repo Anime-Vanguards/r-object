@@ -2161,6 +2161,63 @@
 		}
 	}
 
+	/// A trail and the legacy effects on a part and an attachment set frame by frame: kept as resolved anew, with a move
+	/// arriving a frame late and the moves before the window forgotten.
+	#[test]
+	fn a_live_trail_and_fire_follow_what_is_set() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let world = |effects: bool| {
+			let (a, b) = (end("A", 1.0), end("B", -1.0));
+			let b = if effects { b.with_child(InstanceBuilder::new("Smoke")) } else { b };
+			let trail = InstanceBuilder::new("Trail").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+				.with_property("Lifetime", 0.2f32).with_property("Enabled", true);
+			let arm = InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail]);
+			model(vec![if effects { arm.with_children([InstanceBuilder::new("Fire"), InstanceBuilder::new("Sparkles")]) } else { arm }])
+		};
+		let read = |scene: &Scene| {
+			let points = scene.trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>();
+			let births = scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born, birth.cframe))).collect::<Vec<_>>();
+			(points, births)
+		};
+		let parents = [String::new()];
+		let run = |target: &str, effects: bool, mode: super::Mode, fast: bool| {
+			let bytes = world(effects);
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let moved = |i: usize, x: f32| serde_json::json!({"at": i as f32 / 64.0, "target": target, "set": {"Position": [x, 0, 0]}});
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=60 {
+				let actions = match i {
+					22 | 45 => vec![],
+					23 | 46 => vec![moved(i - 1, 90.0), moved(i, i as f32)],
+					_ => vec![moved(i, i as f32)],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(read(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0 - 0.1).states;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten)
+		};
+		for (target, effects) in [("Arm", false), ("Arm.B", false), ("Arm", true), ("Arm.B", true)] {
+			let (whole, _) = run(target, effects, super::Mode::Anew, true);
+			let (points, births) = whole.last().unwrap();
+			assert!(points.len() > 10 && points[0].2.x + 8.0 < points[points.len() - 1].2.x, "{target}: {points:?}");
+			assert_eq!(births.iter().any(|(_, _, cframe)| cframe.translation.x < 40.0), effects, "{target}");
+			assert!([23, 46].iter().all(|&i| whole[i].0.iter().any(|point| point.2.x == 90.0)), "{target}: the late moves");
+			for fast in [true, false] {
+				assert!(run(target, effects, super::Mode::Check, fast).0 == whole, "{target}, both, fast {fast}");
+				let (seen, forgotten) = run(target, effects, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{target}, kept, fast {fast}, frame {i}");
+				}
+				// (the particles live longer than this, and read where they were born)
+				assert!(effects || forgotten > 25, "{target}: {forgotten} forgotten");
+			}
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {
