@@ -1214,9 +1214,10 @@ impl Renderer {
 
 	/// The worlds a view's GUIs show (scene::guis::Viewport), by the draw's index: a window's drawn by
 	/// this view's camera, at the view's size, transparent where it draws nothing; each framed
-	/// ViewportFrame's by its own camera, at the size the view shows it. Problems go into `warnings`.
+	/// ViewportFrame's by its own camera, at the size the view shows it. Problems and what the worlds
+	/// could not load go into `stats`.
 	#[allow(clippy::too_many_arguments)]
-	pub(crate) fn render_worlds(&self, scene: &Scene, draws: &[GuiDraw], textures: &HashMap<GuiKey, Arc<GuiTexture>>, request: &ViewRequest, bounds: Option<(Vec3, Vec3)>, clip: Option<&super::super::ClipKept>, warnings: &mut Vec<String>) -> HashMap<usize, Worlds> {
+	pub(crate) fn render_worlds(&self, scene: &Scene, draws: &[GuiDraw], textures: &HashMap<GuiKey, Arc<GuiTexture>>, request: &ViewRequest, bounds: Option<(Vec3, Vec3)>, clip: Option<&super::super::ClipKept>, stats: &mut super::super::RenderStats) -> HashMap<usize, Worlds> {
 		let mut worlds: HashMap<usize, Worlds> = HashMap::new();
 		let world_clip = |key: String| clip.map(|clip| self.world_clip(clip, key));
 		for (index, draw) in draws.iter().enumerate() {
@@ -1241,7 +1242,7 @@ impl Renderer {
 							Ok(image) => worlds.entry(index).or_default().pictures.push(Picture { texture: None, view: image.view(), framed: at, image: Some(image) }),
 							// (one a window is still loading comes with a later frame)
 							Err(error) if error.is::<super::super::streaming::Pending>() => {}
-							Err(error) => warnings.push(format!("{}: an image not drawn ({error:#})", gui.path)),
+							Err(error) => stats.warnings.push(format!("{}: an image not drawn ({error:#})", gui.path)),
 						}
 						continue;
 					}
@@ -1270,14 +1271,16 @@ impl Renderer {
 				};
 				let sub_clip = world_clip(format!("{}#f{at}", gui.path));
 				match self.render_viewport(&viewport.scene, &picture, sub_clip.as_deref()) {
-					Ok((mut images, stats)) => {
-						warnings.extend(stats.warnings);
+					Ok((mut images, world)) => {
+						stats.warnings.extend(world.warnings);
+						stats.missing.extend(world.missing);
+						stats.any_missing |= world.any_missing;
 						if let Some(texture) = images.pop().and_then(|image| image.texture) {
 							let view = texture.create_view(&Default::default());
 							worlds.entry(index).or_default().pictures.push(Picture { texture: Some(texture), view, framed: at, image: None });
 						}
 					}
-					Err(error) => warnings.push(format!("{}: a ViewportFrame's world not drawn ({error:#})", gui.path)),
+					Err(error) => stats.warnings.push(format!("{}: a ViewportFrame's world not drawn ({error:#})", gui.path)),
 				}
 			}
 			let windows = gui.viewports.iter().filter(|viewport| viewport.kind == ViewportKind::Window).count();
@@ -1286,11 +1289,11 @@ impl Renderer {
 			};
 			let viewport = &gui.viewports[at];
 			if draw.overlay {
-				warnings.push(format!("{}: an AlwaysOnTop window (its world not drawn)", gui.path));
+				stats.warnings.push(format!("{}: an AlwaysOnTop window (its world not drawn)", gui.path));
 				continue;
 			}
 			if windows > 1 {
-				warnings.push(format!("{}: {windows} window ViewportFrames (the first drawn)", gui.path));
+				stats.warnings.push(format!("{}: {windows} window ViewportFrames (the first drawn)", gui.path));
 			}
 			let (width, height) = (request.width.max(1), request.height.max(1));
 			let camera = request.camera.place(bounds, width, height);
@@ -1327,8 +1330,10 @@ impl Renderer {
 			}
 			let sub_clip = world_clip(format!("{}#w", gui.path));
 			match self.render_viewport(&viewport.scene, &window, sub_clip.as_deref()) {
-				Ok((mut images, stats)) => {
-					warnings.extend(stats.warnings);
+				Ok((mut images, world)) => {
+					stats.warnings.extend(world.warnings);
+					stats.missing.extend(world.missing);
+					stats.any_missing |= world.any_missing;
 					if let Some(image) = images.pop()
 						&& let Some(texture) = image.texture
 					{
@@ -1339,7 +1344,7 @@ impl Renderer {
 						worlds.entry(index).or_default().window = Some(Window { texture, view, share: image.opaque_share, share_view, rect: placed.fractions(canvas), tint: viewport.tint, corner: viewport.corner(placed, canvas) });
 					}
 				}
-				Err(error) => warnings.push(format!("{}: its window's world not drawn ({error:#})", gui.path)),
+				Err(error) => stats.warnings.push(format!("{}: its window's world not drawn ({error:#})", gui.path)),
 			}
 		}
 		worlds

@@ -3961,7 +3961,7 @@ impl Renderer {
 			let view_lease = self.reuse.lease(&self.gpu);
 			// the worlds their ViewportFrames show: a window's drawn by this view's camera, a framed one's by
 			// its own
-			let worlds = self.render_worlds(scene, gui_plan, &gui_textures, view, prepared.bounds, kept.map(|(kept, _)| kept), &mut stats.warnings);
+			let worlds = self.render_worlds(scene, gui_plan, &gui_textures, view, prepared.bounds, kept.map(|(kept, _)| kept), &mut stats);
 			let view_guis = self.gui_geometry(scene, gui_plan, &gui_textures, &worlds, &view_lease);
 			for draw in gui_plan {
 				let Some(gui) = scene.guis.get(draw.gui) else {
