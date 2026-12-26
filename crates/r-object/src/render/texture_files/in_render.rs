@@ -57,24 +57,27 @@ impl super::super::Renderer {
 				Some((_, snap, stamped)) if snap.verify_read(&path, &bytes) => (true, StampProof::Proven(stamped.clone())),
 				_ => (false, StampProof::Moved),
 			};
+			let refused = |err| if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) };
 			let file_name = local_name(uri, &bytes, usage, self.gpu.supports_bc());
 			let own = dir.join(&file_name);
 			if !config.refresh
 				&& let Some(mut texture) = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, &file_name, &own, uri))
 			{
 				mark_used_in(&dir);
+				texture.fits(&self.gpu).map_err(refused)?;
 				texture.proof = proof;
 				return Ok(LoadOutcome { value: texture, keep: verified });
 			}
 			let made = match super::super::texels::local_texture(uri, &bytes, usage, self.gpu.supports_bc()) {
 				Ok(made) => made,
-				Err(err) => return Err(if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) }),
+				Err(err) => return Err(refused(err)),
 			};
 			if made.kept(usage, self.gpu.supports_bc()).is_some_and(|file| keep(&own, &file))
 				&& let Some(mut texture) = open(&own, uri)
 			{
 				publish_to(&own, store_root);
 				mark_used_in(&dir);
+				texture.fits(&self.gpu).map_err(refused)?;
 				texture.proof = proof;
 				return Ok(LoadOutcome { value: texture, keep: verified });
 			}
@@ -84,7 +87,7 @@ impl super::super::Renderer {
 			}
 			let mut texture = match GpuTexture::upload(&self.gpu, uri, &image, usage) {
 				Ok(texture) => texture,
-				Err(err) => return Err(if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) }),
+				Err(err) => return Err(refused(err)),
 			};
 			texture.proof = proof;
 			return Ok(LoadOutcome { value: texture, keep: verified });
@@ -94,6 +97,7 @@ impl super::super::Renderer {
 			let own = dir.join(name);
 			if let Some(texture) = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, name, &own, uri)) {
 				mark_used_in(&dir);
+				texture.fits(&self.gpu).map_err(LoadError::Cached)?;
 				return Ok(LoadOutcome { value: texture, keep: true });
 			}
 		}
@@ -106,6 +110,7 @@ impl super::super::Renderer {
 				&& let Some(texture) = open(&own, uri)
 			{
 				publish_to(&own, store_root);
+				texture.fits(&self.gpu).map_err(LoadError::Cached)?;
 				return Ok(LoadOutcome { value: texture, keep: true });
 			}
 		}

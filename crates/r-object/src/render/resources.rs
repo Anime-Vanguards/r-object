@@ -303,10 +303,7 @@ impl GpuTexture {
 		let image = &*super::texels::uploadable(image, gpu.supports_bc());
 		let format = texture_format(image.format);
 		let levels = image.levels.len().max(1) as u32;
-		let max_dimension = gpu.device.limits().max_texture_dimension_2d;
-		if image.width == 0 || image.height == 0 || image.width > max_dimension || image.height > max_dimension {
-			return Err(anyhow!("{label}: texture size {}x{} unsupported", image.width, image.height));
-		}
+		check_size(gpu, label, image.width, image.height)?;
 		let size = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
 		let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
 			label: Some(label),
@@ -346,6 +343,12 @@ impl GpuTexture {
 		gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 		Ok(Self::whole(texture, view, image.width, image.height, [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5], bytes))
+	}
+
+	/// Refuses a texture opened from its kept file as [`GpuTexture::upload`] refuses one: by its full size.
+	#[doc(hidden)]
+	pub fn fits(&self, gpu: &Gpu) -> Result<()> {
+		check_size(gpu, self.source.as_ref().map_or("texture", |source| &source.label), self.width, self.height)
 	}
 
 	/// A texture the GPU holds whole: `[has_alpha, dxt5nm, normal_rg]`, its levels' bytes.
@@ -441,6 +444,13 @@ impl GpuTexture {
 		let image = r_object_image::Image::from_rgba8(1, 1, rgba.to_vec());
 		Self::upload(gpu, label, &image, usage).expect("1x1 texture")
 	}
+}
+
+/// Refuses a texture larger than the device takes, or of no size.
+fn check_size(gpu: &Gpu, label: &str, width: u32, height: u32) -> Result<()> {
+	let most = gpu.device.limits().max_texture_dimension_2d;
+	anyhow::ensure!((1..=most).contains(&width) && (1..=most).contains(&height), "{label}: texture size {width}x{height} unsupported");
+	Ok(())
 }
 
 /// The texture format a pixel format uploads as (raw UNORM: the shader decodes colour itself).

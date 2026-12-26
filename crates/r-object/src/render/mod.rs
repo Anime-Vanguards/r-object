@@ -2936,7 +2936,7 @@ impl Renderer {
 			packs_cache.insert_cached(key, pack);
 		}
 		if prewarm.supports_bc == gpu.supports_bc() {
-			for (key, tex) in prewarm.textures.get_mut().drain() {
+			for (key, tex) in prewarm.textures.get_mut().drain().filter(|(_, tex)| tex.fits(&gpu).is_ok()) {
 				textures_cache.insert_cached(key, tex);
 			}
 		} else {

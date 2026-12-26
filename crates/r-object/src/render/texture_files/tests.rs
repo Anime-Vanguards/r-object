@@ -169,6 +169,30 @@
 		}
 	}
 
+	/// A texture of a size the device doesn't take is refused whether it goes up from a picture or from a kept file.
+	#[test]
+	fn a_kept_texture_has_the_size_limit_of_an_upload() {
+		let fixture = FixtureState::new("texture-size");
+		let renderer = fixture.renderer();
+		let wide = |width: u32| r_object_image::Image::from_rgba8(width, 1, vec![90; width as usize * 4]);
+		let most = renderer.gpu.device.limits().max_texture_dimension_2d;
+		assert!(GpuTexture::upload(&renderer.gpu, "test", &wide(most + 1), TextureUse::Data).is_err());
+		let state = renderer.assets.config().state_dir.clone();
+		for (width, taken) in [(most, true), (most + 1, false)] {
+			// a small picture whose kept file holds a texture `width` wide
+			let picture = fixture.path().join(format!("{width}.png"));
+			crate::output::write_png(&picture, 1, 1, &[(width % 251) as u8, 0, 0, 255], false).unwrap();
+			let uri = file_uri(&picture);
+			let name = local_name(&uri, &std::fs::read(&picture).unwrap(), TextureUse::Data, renderer.gpu.supports_bc());
+			let kept = directory_for(&state).join(name);
+			std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+			assert!(write(&kept, &wide(width), TextureUse::Data));
+			let loaded = renderer.load_whole(&uri, TextureUse::Data);
+			assert_eq!(loaded.as_ref().map(|texture| texture.width).ok(), taken.then_some(width));
+			assert!(loaded.err().is_none_or(|error| format!("{error:#}").contains(&format!("{width}x1 unsupported"))));
+		}
+	}
+
 	#[test]
 	fn a_texture_kept_elsewhere_is_taken_whole_or_not_at_all() {
 		let fixture = FixtureState::new("texture-take");
