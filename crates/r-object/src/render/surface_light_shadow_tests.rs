@@ -114,10 +114,13 @@
 		assert!(lit > 50.0 && shadowed < 0.05 * lit, "the floor behind a board: {shadowed} with Shadows, {lit} without");
 		// six faces (Angle 180) read a board's far side as one aimed face (Angle 90) does, as in the client
 		// (23 of 255 either way behind a board 1 stud thick 25 studs before a 100-stud face): their near
-		// plane at 0.05 studs had left its depth 0.007 studs coarse, 31 and flickering by 2 for the aimed 28
+		// plane at 0.05 studs had left its depth 0.007 studs coarse, 31 and flickering by 2 for the aimed 28.
+		// (The board stands 25.4 studs before the face and not 25: there its side lay in the middle of the
+		// lamp's depth, whose moments are 1 to the last bit. The maps cut them to 16-bit floats, so a depth a
+		// 32-bit rounding short of the middle, as the software renderer's, lost a whole step of them: 48 and 51.)
 		let far_side = |angle: f32| {
 			let lamp = Lamp { at: Vec3::new(0.0, 20.0, -0.5), size: Vec3::new(100.0, 100.0, 1.0), opaque: false, face: 2, angle, range: 100.0, shadows: true };
-			level(&renderer, &scene(&lamp, &[(Vec3::new(0.0, 20.0, 25.5), Vec3::new(30.0, 30.0, 1.0))], false), [0.0, 20.0, 60.0], [0.0, 20.0, 26.0])
+			level(&renderer, &scene(&lamp, &[(Vec3::new(0.0, 20.0, 25.9), Vec3::new(30.0, 30.0, 1.0))], false), [0.0, 20.0, 60.4], [0.0, 20.0, 26.4])
 		};
 		let (aimed, six) = (far_side(90.0), far_side(180.0));
 		assert!(aimed > 5.0 && (six - aimed).abs() < 0.03 * aimed + 0.3, "a board's far side, Angle 90 and 180: {aimed} and {six}");
