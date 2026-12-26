@@ -133,6 +133,9 @@ struct Piece {
 	invisible_glass: Vec<(Ref, Part)>,
 	highlights: Vec<Ref>,
 	any_highlights: Vec<Ref>,
+	/// Whether the stretch was in a PlayerGui, for one with a world GUI that holds a ViewportFrame: what such a frame draws goes by
+	/// where the GUI is ([`super::guis::in_player_gui`]), and what is above the stretch may have moved since
+	in_player_gui: Option<bool>,
 }
 
 /// A stretch of a walk ([`RootReuse`]): one instance alone (a touched root's or container's own step,
@@ -586,6 +589,10 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		});
 		(document.roots.iter().copied().collect(), trees.collect())
 	});
+	let placed = |unit: Unit| match unit {
+		Unit::Tree { root, .. } => document.dom.get_by_ref(root).map(|root| super::guis::in_player_gui(document, root)),
+		Unit::One(_) => None,
+	};
 	for (index, &unit) in units.iter().enumerate() {
 		if let Some((roots, trees)) = &moved
 			&& let Unit::One(referent) | Unit::Tree { root: referent, .. } = unit
@@ -599,7 +606,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			.as_ref()
 			.and_then(|reuse| reuse.pieces.get(index))
 			.and_then(Option::as_ref)
-			.is_some_and(|(signature, _)| signature == signature_of(index));
+			.is_some_and(|(signature, piece)| signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
 		if !kept {
 			let start = order.len();
 			match unit {
@@ -747,6 +754,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
 				any_highlights: any_highlights[before.10..].to_vec(),
+				in_player_gui: met.iter().any(|&referent| holds_world_viewport(document, referent)).then(|| placed(unit)).flatten(),
 			}));
 		}
 	}
@@ -935,6 +943,11 @@ impl Lineages {
 /// to take it out of the world. A model file that is only a GUI object still shows what is in it.
 pub(crate) fn walk_stops(document: &Document, referent: Ref, class: &str) -> bool {
 	props::class_is_a(class, "LayerCollector") || (props::class_is_a(class, "GuiObject") && (document.is_place || document.roots != [referent]))
+}
+
+/// Whether an instance is a SurfaceGui or BillboardGui that holds a ViewportFrame.
+fn holds_world_viewport(document: &Document, referent: Ref) -> bool {
+	document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "SurfaceGui" | "BillboardGui")) && super::guis::holds_viewport(document, referent)
 }
 
 /// Whether a stretch at `referent` is walked now that the moment moved instances: it stands in the world, under
@@ -2618,5 +2631,47 @@ mod reuse_tests {
 			assert_eq!(reused.parts[0].transparency, expected, "at {time} s");
 			undo.restore(&mut document);
 		}
+	}
+
+	/// What a part's own SurfaceGui shows of its ViewportFrame goes by whether it is in a PlayerGui. A Folder above the part moved into one
+	/// and out again changes nothing in the part, whose stretch is kept: every frame of the clip is the whole extraction's.
+	#[test]
+	fn a_kept_part_moved_into_a_player_gui_with_its_folder_shows_its_viewport_frame() {
+		let camera = InstanceBuilder::new("Camera");
+		let block = InstanceBuilder::new("Part").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::Z * -12.0)));
+		let frame = InstanceBuilder::new("ViewportFrame").with_property("CurrentCamera", Variant::Ref(camera.referent())).with_child(camera).with_child(block);
+		let board = InstanceBuilder::new("Part").with_name("Board").with_child(InstanceBuilder::new("SurfaceGui").with_child(frame));
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Folder").with_name("Holder").with_child(board)));
+		dom.insert(root, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+		let state = std::env::temp_dir().join(format!("r-object-kept-viewport-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let input = state.join("scene.rbxm");
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+		std::fs::write(&input, bytes).unwrap();
+		let playback = serde_json::json!({"play": true, "actions": [
+			{"at": 1.0, "parent": "PlayerGui", "target": "World.Holder"},
+			{"at": 2.0, "parent": "World", "target": "World.Holder"},
+		]});
+		let mut document = super::super::load::Document::new(dom);
+		document.play = true;
+		let times = [0.0f32, 0.5, 1.25, 1.5, 2.5, 1.75];
+		let shown = times.map(|time| {
+			let playback: crate::scene::playback::Playback = serde_json::from_value(playback.clone()).unwrap();
+			let undo = playback.resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+			let shown = extract(&document).guis.iter().map(|gui| gui.viewports.len()).sum::<usize>();
+			undo.restore(&mut document);
+			shown
+		});
+		assert_eq!(shown, [0, 0, 1, 1, 0, 1]);
+		let view = crate::render::ViewRequest { width: 64, height: 64, ..Default::default() };
+		let job: crate::video::VideoJob = serde_json::from_value(serde_json::json!({"input": input, "view": view, "playback": playback, "duration": 3.0, "fps": 4.0})).unwrap();
+		// (`R_OBJECT_SCENE_REUSE=check`)
+		let checked = crate::video::check_scene_reuse(&job, &Default::default(), &times);
+		let _ = std::fs::remove_dir_all(&state);
+		let (frames, kept, ..) = checked.expect("every frame is the whole extraction's");
+		assert_eq!((frames, kept > 0), (times.len(), true));
 	}
 }

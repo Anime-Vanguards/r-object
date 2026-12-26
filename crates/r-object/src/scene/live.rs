@@ -2129,9 +2129,14 @@ mod tests {
 			if frame == 0 {
 				let hidden = InstanceBuilder::new("Frame").with_name("Panel").with_property("Visible", false).with_child(Self::frame("Hidden", "ViewportFrame"));
 				let label = InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "Units").with_property("ZIndex", 3i32);
-				let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_child(Self::frame("Shown", "ViewportFrame")).with_child(Self::frame("Fading", "ViewportFrame")).with_child(hidden).with_child(label);
-				let sign = InstanceBuilder::new("BillboardGui").with_name("Sign").with_child(Self::frame("Shown", "ViewportFrame"));
-				let post = InstanceBuilder::new("Part").with_name("Post").with_property("Size", Vector3::new(8.0, 6.0, 1.0)).with_child(board).with_child(sign);
+				// (as r-engine records a PlayerGui's GUIs, in the Adornee they name; the last one is the part's own, whose frames a client leaves
+				// empty)
+				let post = InstanceBuilder::new("Part").with_name("Post").with_property("Size", Vector3::new(8.0, 6.0, 1.0));
+				let adornee = rbx_dom_weak::types::Variant::Ref(post.referent());
+				let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_property("Adornee", adornee.clone()).with_child(Self::frame("Shown", "ViewportFrame")).with_child(Self::frame("Fading", "ViewportFrame")).with_child(hidden).with_child(label);
+				let sign = InstanceBuilder::new("BillboardGui").with_name("Sign").with_property("Adornee", adornee).with_child(Self::frame("Shown", "ViewportFrame"));
+				let bare = InstanceBuilder::new("SurfaceGui").with_name("Bare").with_child(Self::frame("Shown", "ViewportFrame"));
+				let post = post.with_child(board).with_child(sign).with_child(bare);
 				roots.push((InstanceBuilder::new("Folder").with_name("World").with_child(post), String::new()));
 				// a menu's, on the screen (a live scene without its screen leaves it out)
 				let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(Self::frame("Shown", "ViewportFrame")).with_child(InstanceBuilder::new("TextLabel").with_name("Label"));
@@ -2141,7 +2146,7 @@ mod tests {
 			// round apart)
 			let (sin, cos) = (frame as f64 * 0.07).sin_cos();
 			let turned = |x: f64| serde_json::json!([x + sin, cos, 0.25 * sin, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-			for (at_frame, x) in [("World.Post.Board.Shown", 0.0), ("World.Post.Board.Fading", 0.5), ("World.Post.Board.Panel.Hidden", 1.0), ("World.Post.Sign.Shown", 1.5), ("PlayerGui.Menu.Shown", 2.0)] {
+			for (at_frame, x) in [("World.Post.Board.Shown", 0.0), ("World.Post.Board.Fading", 0.5), ("World.Post.Board.Panel.Hidden", 1.0), ("World.Post.Sign.Shown", 1.5), ("World.Post.Bare.Shown", 1.8), ("PlayerGui.Menu.Shown", 2.0)] {
 				for (what, x) in [("Root", x), ("Root.Hip", x + 0.1), ("Root.Hip.Knee", x + 0.2), ("Body", x + 0.3)] {
 					if !self.events || self.next() % 100 < 70 {
 						motion.push(serde_json::json!({"keys": [{"at": t, "cframe": turned(x)}], "target": format!("{at_frame}.World.Rig.{what}")}));

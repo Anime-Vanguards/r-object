@@ -2113,6 +2113,7 @@ fn subtree_gui_only_mapped(
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 	let mut map: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState> = std::collections::HashMap::with_capacity_and_hasher(64, Default::default());
 	let mut patch_safe = check_patch_safe;
+	let empty = leaves_viewports_empty(document, referent);
 	if patch_safe {
 		// Ensure no ancestor above the GUI root is another LayerCollector or Lighting/MaterialService.
 		let mut anc = document.dom.get_by_ref(referent).map_or(Ref::none(), |i| i.parent());
@@ -2132,7 +2133,7 @@ fn subtree_gui_only_mapped(
 		dst: &mut WeakDom,
 		id: Ref,
 		parent: Ref,
-		is_root: bool,
+		empty: bool,
 		map: &mut std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState>,
 		patch_safe: &mut bool,
 	) -> Option<Ref> {
@@ -2140,7 +2141,7 @@ fn subtree_gui_only_mapped(
 		let class = inst.class.as_str();
 		let viewport = class == "ViewportFrame";
 		if *patch_safe
-			&& !is_root
+			&& parent != dst.root_ref()
 			&& (viewport
 				|| props::class_is_a(class, "LayerCollector")
 				|| props::is_a(inst, "BasePart")
@@ -2162,17 +2163,20 @@ fn subtree_gui_only_mapped(
 		if viewport && let Some(color) = viewport_background(inst) && let Some(copy) = dst.get_by_ref_mut(cloned) {
 			copy.properties.insert(rbx_dom_weak::ustr("BackgroundColor3"), color);
 		}
+		if viewport && empty && let Some(copy) = dst.get_by_ref_mut(cloned) {
+			copy.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
+		}
 		map.insert(id, cloned);
 		for &child in inst.children() {
 			if viewport && src.get_by_ref(child).is_some_and(|c| !is_gui(c)) {
 				continue;
 			}
-			copy(src, dst, child, cloned, false, map, patch_safe);
+			copy(src, dst, child, cloned, empty, map, patch_safe);
 		}
 		Some(cloned)
 	}
 	let root = dom.root_ref();
-	let clone = copy(&document.dom, &mut dom, referent, root, true, &mut map, &mut patch_safe).expect("GUI referent exists in document");
+	let clone = copy(&document.dom, &mut dom, referent, root, empty, &mut map, &mut patch_safe).expect("GUI referent exists in document");
 	let mut stack = vec![clone];
 	while let Some(id) = stack.pop() {
 		let Some(inst) = dom.get_by_ref_mut(id) else {
@@ -2430,6 +2434,14 @@ fn clear_own(dom: &mut WeakDom, referent: Ref) {
 #[allow(clippy::type_complexity)]
 fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], strokes_apart: bool, global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
 	let (mut dom, clone) = subtree(document, gui);
+	if leaves_viewports_empty(document, gui) {
+		let frames: Vec<Ref> = dom.descendants_of(clone).filter(|instance| instance.class == "ViewportFrame").map(Instance::referent).collect();
+		for frame in frames {
+			if let Some(frame) = dom.get_by_ref_mut(frame) {
+				frame.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
+			}
+		}
+	}
 	// an object's copy, found by its child indices from the GUI
 	let copy_of = |dom: &WeakDom, object: Ref| {
 		let mut path = Vec::new();
@@ -2522,6 +2534,28 @@ fn skewed_camera(document: &Document, frame: Ref) -> bool {
 	document.dom.get_by_ref(frame).and_then(|frame| props::cframe(frame, "CameraCFrame")).is_some_and(|cframe| super::playback::skewed(&cframe))
 }
 
+/// Whether an instance is in a PlayerGui, or, while nothing plays, in the StarterGui a client copies into it.
+pub(super) fn in_player_gui(document: &Document, instance: &Instance) -> bool {
+	let held = |referent| document.dom.get_by_ref(referent);
+	std::iter::successors(held(instance.parent()), |current| held(current.parent())).any(|current| current.class == "PlayerGui" || current.class == "StarterGui" && !document.play)
+}
+
+/// Whether Studio leaves the ViewportFrames of a GUI empty, their world and their background alike (the GUI objects they hold, their
+/// UIStrokes and their place in a layout stay): those of a SurfaceGui or BillboardGui that is not in a PlayerGui, or in the StarterGui of a
+/// place that isn't playing (Studio 0.751 in Edit mode and a play test's client; one filled in a PlayerGui and then moved into a part is
+/// drawn there by a client, which nothing in a file tells). A model has no such place: its frames are drawn, with a line in `warnings`.
+fn leaves_viewports_empty(document: &Document, gui: Ref) -> bool {
+	let instance = |referent| document.dom.get_by_ref(referent);
+	let Some(own) = instance(gui).filter(|own| matches!(own.class.as_str(), "SurfaceGui" | "BillboardGui")) else {
+		return false;
+	};
+	if !(document.play || document.is_place) || in_player_gui(document, own) {
+		return false;
+	}
+	// (r-engine records a PlayerGui's GUI in its Adornee; one that lies in its own Adornee looks the same)
+	!(document.play && props::reference(own, "Adornee") == Some(own.parent()))
+}
+
 /// A GUI's visible ViewportFrames that draw a world ([`Viewport`]), each with its world extracted and
 /// lit as the frame lights it (Roblox's defaults: Ambient 200, LightColor 140, LightDirection (-1, -1,
 /// -1)): windows (a SurfaceGui's alone, `windows`; another GUI's window is left to r-interface), then the
@@ -2530,6 +2564,9 @@ fn skewed_camera(document: &Document, frame: Ref) -> bool {
 /// background.
 fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeletons: &mut Skeletons, warnings: &mut Vec<String>) -> (Vec<Viewport>, Frames) {
 	let mut frames = Frames::default();
+	if leaves_viewports_empty(document, gui) {
+		return (Vec::new(), frames);
+	}
 	let mut found = Vec::new();
 	let mut framed = Vec::new();
 	let mut stack = vec![(gui, Vec::new())];
@@ -2977,6 +3014,11 @@ pub(crate) fn worlds_lazy() -> bool {
 	*ON.get_or_init(|| std::env::var("R_OBJECT_GUI_WORLDS_LAZY").map_or(true, |value| value != "0"))
 }
 
+/// Whether a GUI holds a ViewportFrame.
+pub(super) fn holds_viewport(document: &Document, gui: Ref) -> bool {
+	document.dom.descendants_of(gui).any(|instance| instance.class == "ViewportFrame")
+}
+
 /// Whether a ViewportFrame in `gui` holds a skinned part, which reads the joints.
 pub(crate) fn reads_joints(document: &Document, gui: Ref) -> bool {
 	let mut stack = vec![(gui, false)];
@@ -3268,6 +3310,11 @@ fn read_inner(
 	// through the frame's own camera (a portal arm drawn over the screen by a camera that follows the
 	// player's)
 	let (mut viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
+	// (a frame that shows neither a world nor a background is as Studio draws it)
+	let shows = |frame: &Ref| frames.drawn.contains(frame) || document.dom.get_by_ref(*frame).is_some_and(|frame| props::f32(frame, "BackgroundTransparency", 0.0) < 1.0);
+	if !matches!(kind, GuiKind::Screen(_)) && !document.play && !document.is_place && frames.reached.iter().any(shows) && !in_player_gui(document, instance) {
+		warnings.push(format!("{path}: its ViewportFrames are drawn, but Studio leaves them empty in a GUI outside PlayerGui (in PlayerGui, with the part as the GUI's Adornee, they show)"));
+	}
 	// (a BillboardGui whose image is kept as it changes size, [`Gui::scale_invariant`], stays one image)
 	let panel = frames.reached.is_empty()
 		&& match &kind {
@@ -3275,7 +3322,8 @@ fn read_inner(
 			GuiKind::Billboard(billboard) => !(clips && billboard.size[1] == 0.0 && billboard.size[3] == 0.0 && analyze_gui_2d(&document.dom, referent, false, true).1),
 			_ => false,
 		};
-	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
+	// (a world that moves in a frame left empty changes nothing either)
+	let worlds = (keep && worlds_kept() && (!frames.reached.is_empty() || leaves_viewports_empty(document, referent) && holds_viewport(document, referent))).then(|| GuiWorlds::new(document, referent, frames));
 	let mut under = 0;
 	let mut text_stroke = (panel && matches!(kind, GuiKind::Surface(_))).then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
 	let read = loop {
@@ -4047,6 +4095,40 @@ mod tests {
 		let mut selected = place(true);
 		selected.select("Workspace.Floor").unwrap();
 		assert!(screens(&selected).is_empty());
+	}
+
+	/// Whose ViewportFrames a place leaves empty: a GUI's in the Workspace, one's in StarterGui while it plays, and no ScreenGui's.
+	#[test]
+	fn a_place_leaves_the_viewport_frames_of_its_worlds_guis_empty() {
+		for (class, service, empty, playing) in [("SurfaceGui", "Workspace", true, true), ("BillboardGui", "Workspace", true, true), ("SurfaceGui", "StarterGui", false, true), ("BillboardGui", "StarterGui", false, true), ("ScreenGui", "StarterGui", false, false), ("SurfaceGui", "PlayerGui", false, false)] {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let holder = ["Workspace", "StarterGui", "PlayerGui"].map(|class| (class, dom.insert(root, InstanceBuilder::new(class)))).into_iter().find(|(class, _)| *class == service).unwrap().1;
+			let folder = dom.insert(holder, InstanceBuilder::new("Folder"));
+			let gui = dom.insert(folder, InstanceBuilder::new(class));
+			let mut document = crate::scene::load::Document::new(dom);
+			for (play, empty) in [(false, empty), (true, playing)] {
+				document.play = play;
+				assert_eq!(super::leaves_viewports_empty(&document, gui), empty, "a {class} in {service}, playing: {play}");
+			}
+		}
+	}
+
+	/// A model's SurfaceGui whose ViewportFrame shows nothing is as Studio draws it: `warnings` says nothing of it.
+	#[test]
+	fn a_model_warns_of_viewport_frames_that_show_something() {
+		for (transparency, block, warned) in [(1.0f32, false, false), (0.5, false, true), (1.0, true, true)] {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec { name: "Board".into(), ..Default::default() });
+			let camera = InstanceBuilder::new("Camera");
+			let mut frame = InstanceBuilder::new("ViewportFrame").with_property("BackgroundTransparency", transparency).with_property("CurrentCamera", rbx_dom_weak::types::Variant::Ref(camera.referent())).with_child(camera);
+			if block {
+				frame = frame.with_child(InstanceBuilder::new("Part").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Z * -12.0))));
+			}
+			model.child(part, InstanceBuilder::new("SurfaceGui").with_child(frame));
+			let warnings = crate::scene::extract::extract(&model.into_document()).warnings;
+			assert_eq!(warnings.iter().any(|warning| warning.contains("Studio leaves them empty")), warned, "transparency {transparency}, a block: {block}: {warnings:?}");
+		}
 	}
 
 	/// A BillboardGui as an emote builds its portrait: a backdrop, a ViewportFrame holding a
