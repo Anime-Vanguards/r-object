@@ -1052,8 +1052,6 @@ impl<'a> Builder<'a> {
 
 	fn document_proven(&self) -> Result<(Document, bool, Option<r_object_assets::FileStamp>)> {
 		let mut document = scene::load::read_bytes_as(&self.bytes, self.playback.play)?;
-		document.play = self.playback.play;
-		document.salt = self.playback.salt.clone();
 		if let Some(select) = self.select {
 			document.select(select)?;
 		}
@@ -1061,6 +1059,7 @@ impl<'a> Builder<'a> {
 			document.read_relative_to(folder);
 		}
 		let map_proven = if let Some(map) = self.map { self.scenes.add_map(&mut document, map)? } else { None };
+		self.playback.played_on(&mut document);
 		let lent = self.scenes.give_lighting(&mut document, &self.playback, self.lend.1)?;
 		Ok((document, lent, map_proven))
 	}

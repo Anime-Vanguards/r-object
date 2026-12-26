@@ -246,6 +246,109 @@
 		}
 	}
 
+	/// A character whose limbs were painted after its BodyColors wrote them: a file draws the BodyColors' colours on the parts before it, if
+	/// the Humanoid is before it too, and the paint on the others (Studio 0.751, R6 and R15: opened places, imported models and
+	/// SerializationService's). A recording draws the BodyColors' on all of them, whatever the order
+	#[test]
+	fn a_files_body_colors_colour_the_limbs_before_it() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Color3uint8, Content, Enum};
+		let (skin, paint) = (glam::Vec3::new(204.0, 51.0, 0.0) / 255.0, glam::Vec3::new(40.0, 60.0, 110.0) / 255.0);
+		for (rig, class, torso, arm) in [(0, "Part", "Torso", "Left Arm"), (1, "MeshPart", "UpperTorso", "LeftHand")] {
+			let orders = [
+				(["Torso", "Humanoid", "BodyColors", "Arm"], skin, paint),
+				(["Humanoid", "Torso", "Arm", "BodyColors"], skin, skin),
+				(["BodyColors", "Humanoid", "Torso", "Arm"], paint, paint),
+				(["Torso", "Arm", "BodyColors", "Humanoid"], paint, paint),
+			];
+			for ((order, torso_in_a_file, arm_in_a_file), dressed) in orders.into_iter().flat_map(|order| [(order, true), (order, false)]) {
+				let mut model = crate::scene::build::ModelBuilder::new("Rig");
+				let root = model.model;
+				if dressed {
+					model.child(root, InstanceBuilder::new("Shirt").with_property("ShirtTemplateContent", Content::from_uri("rbxassetid://1")));
+				}
+				for name in order {
+					model.child(root, match name {
+						"Humanoid" => InstanceBuilder::new(name).with_property("RigType", Enum::from_u32(rig)),
+						"BodyColors" => InstanceBuilder::new(name).with_property("TorsoColor3", Color3::new(0.8001, 0.2001, 0.0)).with_property("LeftArmColor3", Color3::new(0.8001, 0.2001, 0.0)),
+						_ => InstanceBuilder::new(class).with_name(if name == "Torso" { torso } else { arm }).with_property("Color", Color3uint8::new(40, 60, 110)),
+					});
+				}
+				let bytes = model.to_rbxm().unwrap();
+				for recorded in [false, true] {
+					let mut document = super::read_bytes_as(&bytes, recorded).unwrap();
+					document.play = recorded;
+					let scene = crate::scene::extract::extract(&document);
+					for (limb, region, read) in [(torso, 0, torso_in_a_file), (arm, if rig == 0 { 1 } else { 0 }, arm_in_a_file)] {
+						let part = scene.parts.iter().find(|part| part.path.ends_with(limb)).unwrap();
+						let expected = if recorded { skin } else { read };
+						assert_eq!(part.color, expected, "{limb}, {order:?}, recorded: {recorded}");
+						assert_eq!(part.composite.as_ref().map(|composite| composite.colors[region]), dressed.then_some(expected.to_array()), "{limb}'s clothing, {order:?}, recorded: {recorded}");
+					}
+				}
+			}
+		}
+	}
+
+	/// Of two BodyColors in a file's character the last one's colours stay on the limbs before both; one between them has the first's no
+	/// longer, and one after them its own
+	#[test]
+	fn the_last_of_a_files_body_colors_stands() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Color3uint8};
+		let mut model = crate::scene::build::ModelBuilder::new("Rig");
+		let root = model.model;
+		let body_colors = |color: Color3| InstanceBuilder::new("BodyColors").with_property("HeadColor3", color).with_property("TorsoColor3", color).with_property("LeftArmColor3", color);
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("Color", Color3uint8::new(0, 0, 255));
+		model.child(root, InstanceBuilder::new("Humanoid"));
+		model.child(root, part("Head"));
+		model.child(root, body_colors(Color3::new(1.0, 0.0, 0.0)));
+		model.child(root, part("Torso"));
+		// (a second Head is no limb)
+		model.child(root, part("Head"));
+		model.child(root, body_colors(Color3::new(0.0, 1.0, 0.0)));
+		model.child(root, part("Left Arm"));
+		let scene = crate::scene::extract::extract(&super::read_bytes(&model.to_rbxm().unwrap()).unwrap());
+		let colors: Vec<_> = scene.parts.iter().map(|part| (part.path.rsplit('.').next().unwrap(), part.color)).collect();
+		assert_eq!(colors, [("Head", glam::Vec3::Y), ("Torso", glam::Vec3::Y), ("Head", glam::Vec3::Z), ("Left Arm", glam::Vec3::Z)]);
+	}
+
+	/// A file's document gives the limbs of all its characters back as the file holds them, ones without a Color among them, its own and a map's drawn around it
+	#[test]
+	fn a_files_limbs_are_put_back_as_read() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3uint8, Variant};
+		// (a file holds each property for all instances of a class or for none)
+		let mut model = crate::scene::build::ModelBuilder::new("Rig");
+		let top = model.dom.root_ref();
+		let other = model.child(top, InstanceBuilder::new("Model").with_name("Other"));
+		for (rig, torso) in [(model.model, Color3uint8::new(0, 255, 0)), (other, Color3uint8::new(0, 0, 255))] {
+			model.child(rig, InstanceBuilder::new("Humanoid"));
+			model.child(rig, InstanceBuilder::new("Part").with_name("Head"));
+			model.child(rig, InstanceBuilder::new("WedgePart").with_name("Torso").with_property("Color", torso));
+			model.child(rig, InstanceBuilder::new("BodyColors"));
+		}
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &model.dom, model.dom.root().children()).unwrap();
+		let colors = |document: &super::Document| -> Vec<Option<Variant>> {
+			document.dom.descendants().filter(|instance| ["Head", "Torso"].contains(&instance.name.as_str())).map(|limb| limb.properties.get(&rbx_dom_weak::ustr("Color")).cloned()).collect()
+		};
+		let unwritten = colors(&super::read_bytes_as(&bytes, true).unwrap());
+		assert_eq!(unwritten, [None, Some(Color3uint8::new(0, 255, 0).into()), None, Some(Color3uint8::new(0, 0, 255).into())]);
+		for map in [false, true] {
+			let mut document = super::read_bytes(&bytes).unwrap();
+			if map {
+				let mut alone = crate::scene::build::ModelBuilder::new("Effect").into_document();
+				alone.add_setting(&document, None);
+				document = alone;
+			}
+			assert!(colors(&document).iter().zip(&unwritten).all(|(written, unwritten)| written.is_some() && written != unwritten), "map: {map}");
+			document.limbs_as_read();
+			assert_eq!(colors(&document), unwritten, "map: {map}");
+			assert!(!document.limbs_written && document.has_body_colors(), "map: {map}");
+		}
+	}
+
 	/// A content ID's old name and its Content property name one value, either way round, on the class
 	/// that has it and the classes inheriting it; other properties are none.
 	#[test]

@@ -1139,12 +1139,13 @@ fn no_face_head(no_face_mesh: bool, character: Option<&Character>, name: &str) -
 	no_face_mesh && name == "Head" && character.is_some_and(|character| character.rig_type == 0)
 }
 
-/// A Humanoid's body part as its character draws it: in its BodyColors colour (an R15 limb group in
-/// one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
+/// A Humanoid's body part as its character draws it: in its Color or its BodyColors colour (an R15 limb
+/// group in one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
 /// CharacterMesh for the limb), and the composited texture of its body colours and clothing on R6
 /// limb meshes and R15 MeshPart limbs, an R15 limb group's TextureID over the clothing.
 fn dress(part: &mut Part, name: &str, character: &Character) {
-	if (character.body_colors.is_some() || character.rig_type == 1)
+	// (an R15 head is in no group: where the parts hold their colours it keeps its own, which another part named Head may not have)
+	if (character.body_colors.is_some() || character.rig_type == 1 && !(character.limbs_written && name == "Head"))
 		&& let Some(color) = character.color(name)
 	{
 		part.color = color;
@@ -2681,6 +2682,23 @@ mod tests {
 		}
 	}
 
+	/// Two heads on an R15 character (Studio 0.751 gives its BodyColors' colour to the first alone): each draws in its own Color
+	#[test]
+	fn two_heads_of_an_r15_character_keep_their_colours() {
+		use crate::scene::build::PartSpec;
+		let mut model = ModelBuilder::new("Rig");
+		let root = model.model;
+		model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", rbx_dom_weak::types::Enum::from_u32(1)));
+		for color in [[40, 60, 110], [200, 30, 30]] {
+			model.part(&PartSpec { class: "MeshPart", name: "Head".into(), color, ..Default::default() });
+		}
+		let mut document = model.into_document();
+		document.limbs_written = true;
+		let colors: Vec<_> = super::extract(&document).parts.iter().map(|part| part.color * 255.0).collect();
+		assert_eq!(colors.len(), 2);
+		assert!((colors[0] - glam::Vec3::new(40.0, 60.0, 110.0)).length() < 0.1 && (colors[1] - glam::Vec3::new(200.0, 30.0, 30.0)).length() < 0.1, "{colors:?}");
+	}
+
 	/// BasePart.BrickColor: "Determines the color of a part." The clothing base and the part
 	/// underneath it must agree, including when a model supplies only BrickColor.
 	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BasePart#BrickColor
@@ -2917,6 +2935,72 @@ mod reuse_tests {
 			let expected = if (1.0..2.0).contains(&time) { 0.5 } else { 0.0 };
 			assert_eq!(reused.parts[0].transparency, expected, "at {time} s");
 			undo.restore(&mut document);
+		}
+	}
+
+	/// A playback over a file that writes a BodyColors, or parents one, draws the file by its BodyColors at every moment, as a document whose
+	/// limbs nothing wrote, in a clip that keeps what doesn't change too. One that paints a limb alone draws what the file has, and the paint
+	#[test]
+	fn a_playback_that_touches_a_body_colors_draws_by_it() {
+		use crate::scene::load::read_bytes_as;
+		use crate::scene::playback::Playback;
+		use rbx_dom_weak::types::{Color3, Color3uint8};
+		let mut model = ModelBuilder::new("Rigs");
+		let root = model.model;
+		for (name, own) in [("One", Color3uint8::new(0, 0, 255)), ("Two", Color3uint8::new(255, 255, 0))] {
+			let rig = model.child(root, InstanceBuilder::new("Model").with_name(name));
+			model.child(rig, InstanceBuilder::new("Humanoid"));
+			model.child(rig, InstanceBuilder::new("Part").with_name("Head").with_property("Color", own));
+			if name == "One" {
+				let red = Color3::new(1.0, 0.0, 0.0);
+				model.child(rig, InstanceBuilder::new("BodyColors").with_property("HeadColor3", red).with_property("TorsoColor3", red));
+			}
+			model.child(rig, InstanceBuilder::new("Part").with_name("Torso").with_property("Color", own));
+		}
+		let bytes = model.to_rbxm().unwrap();
+		let body_colors = "Rigs.One.BodyColors";
+		let (blue, red, green, yellow) = (Vec3::Z, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0));
+		// (the heads and torsos of One and Two at 0 s and at 2 s)
+		let cases = [
+			("a set", true, serde_json::json!({ "actions": [{ "target": body_colors, "at": 1, "set": { "HeadColor3": [0, 1, 0] } }] }), [red, red, yellow, yellow], [green, red, yellow, yellow]),
+			("a palette set", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "set": { "HeadColor": 23 } }] }), [red, red, yellow, yellow], [red, red, yellow, yellow]),
+			("a tween", true, serde_json::json!({ "tweens": [{ "target": body_colors, "property": "TorsoColor3", "at": 1, "duration": 0.5, "to": [0, 1, 0] }] }), [red, red, yellow, yellow], [red, green, yellow, yellow]),
+			("into another character", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "parent": "Rigs.Two" }] }), [red, red, yellow, yellow], [blue, blue, red, red]),
+			("out of its character", true, serde_json::json!({ "actions": [{ "target": body_colors, "at": 1, "parent": "" }] }), [red, red, yellow, yellow], [blue, blue, yellow, yellow]),
+			("a painted limb", false, serde_json::json!({ "actions": [{ "target": "Rigs.One.Head", "at": 1, "set": { "Color": [0, 1, 0] } }] }), [red, blue, yellow, yellow], [green, blue, yellow, yellow]),
+			("another instance parented", false, serde_json::json!({ "actions": [{ "target": "Rigs.Two.Head", "at": 1, "parent": "" }] }), [red, blue, yellow, yellow], [red, blue, yellow, yellow]),
+		];
+		for (case, touches, playback, first, last) in cases {
+			let playback: Playback = serde_json::from_value(playback).unwrap();
+			let (mut document, mut unwritten) = (read_bytes_as(&bytes, false).unwrap(), read_bytes_as(&bytes, true).unwrap());
+			playback.played_on(&mut document);
+			assert_eq!(document.limbs_written, !touches, "{case}");
+			let mut reuse: Option<RootReuse> = None;
+			for time in [0.0f32, 1.2, 2.0, 0.5, 1.0, 2.0, 0.0] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+				let scene = extract_reusing(&document, reuse, &undo);
+				assert!(scene == extract(&document), "{case} at {time} s");
+				undo.restore(&mut document);
+				let colors = |scene: &crate::scene::Scene| -> Vec<(String, Vec3)> { scene.parts.iter().map(|part| (part.path.clone(), part.color)).collect() };
+				// (and the document `cost` places its views by)
+				let counted = Playback::document_at(&bytes, None, Some(&Playback { time, ..playback.clone() })).unwrap();
+				assert_eq!(colors(&extract(&counted)), colors(&scene), "{case} at {time} s, for cost");
+				if touches {
+					let undo = playback.resolve_at(&unwritten, time).unwrap().apply_state(&mut unwritten).unwrap();
+					assert_eq!(colors(&scene), colors(&extract(&unwritten)), "{case} at {time} s");
+					undo.restore(&mut unwritten);
+				}
+				if time == 0.0 || time == 2.0 {
+					let expected = if time == 0.0 { first } else { last };
+					let names = ["One.Head", "One.Torso", "Two.Head", "Two.Torso"];
+					for (path, color) in colors(&scene) {
+						let index = names.iter().position(|name| path.ends_with(name)).unwrap();
+						assert_eq!(color, expected[index], "{case} at {time} s: {path}");
+					}
+				}
+			}
 		}
 	}
 }

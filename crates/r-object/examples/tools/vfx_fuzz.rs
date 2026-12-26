@@ -426,6 +426,7 @@ fn scene_of(case: &Case, bare: bool) -> anyhow::Result<r_object::scene::Scene> {
 	let bytes = case.model.to_rbxm()?;
 	let mut document = r_object::scene::load::read_bytes(&bytes)?;
 	let playback = playback(case);
+	playback.played_on(&mut document);
 	let resolved = playback.resolve(&document)?;
 	resolved.apply_state(&mut document)?;
 	let mut scene = r_object::scene::extract::extract(&document);

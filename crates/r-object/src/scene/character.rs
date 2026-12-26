@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec3;
-use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Color3uint8, Ref, Variant};
+use rbx_dom_weak::{Instance, WeakDom};
 use serde::{Deserialize, Serialize};
 
 use super::load::{ContentNames, Document};
@@ -98,12 +98,15 @@ pub struct Character {
 	pub shirt: Option<Layer>,
 	pub pants: Option<Layer>,
 	pub graphic: Option<Layer>,
-	/// The colour of each body part by name: the part's own, or its BodyColors colour.
+	/// The colour of each body part by name: the part's own, or its BodyColors colour where that isn't written to it.
 	pub colors: HashMap<String, Vec3>,
 	/// An R15 body part MeshPart's TextureID, by name.
 	pub textures: HashMap<String, String>,
-	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1), cut to whole 255ths.
+	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1), cut to whole 255ths. None where the parts hold them
+	/// already (`limbs_written`).
 	pub body_colors: Option<[Vec3; 6]>,
+	/// [`Document::limbs_written`]
+	pub limbs_written: bool,
 	/// CharacterMeshes by `Enum.BodyPart` (0 Head, 1 Torso, 2 LeftArm, 3 RightArm, 4 LeftLeg, 5 RightLeg).
 	pub meshes: HashMap<u32, LimbMesh>,
 }
@@ -121,10 +124,75 @@ pub fn body_part_index(limb: &str) -> Option<usize> {
 	})
 }
 
+/// A BodyColors' colours and their palette names, by [`body_part_index`].
+#[doc(hidden)]
+pub const BODY_COLORS: [(&str, &str); 6] = [
+	("HeadColor3", "HeadColor"),
+	("TorsoColor3", "TorsoColor"),
+	("LeftArmColor3", "LeftArmColor"),
+	("RightArmColor3", "RightArmColor"),
+	("LeftLegColor3", "LeftLegColor"),
+	("RightLegColor3", "RightLegColor"),
+];
+
+/// A BodyColors' colours as a limb's Color holds them, by [`body_part_index`]: bytes, so a fraction of a step is lost on the way.
+fn body_colors(instance: &Instance) -> [Vec3; 6] {
+	BODY_COLORS.map(|(name, brick)| props::color_or_brick(instance, name, brick).map(props::cut_to_255ths))
+}
+
+/// The body parts a BodyColors writes among a Model's children: those of its Humanoid's rig, the first child of each limb's name (none for
+/// a child that is no BasePart).
+#[derive(Default)]
+struct Limbs {
+	rig: Option<&'static [&'static str]>,
+	named: HashMap<&'static str, Option<Ref>>,
+}
+
+impl Limbs {
+	/// The next child.
+	fn see(&mut self, child: &Instance) {
+		if child.class == "Humanoid" && self.rig.is_none() {
+			self.rig = Some(if props::enum_value(child, "RigType", 0) == 1 { &R15_BODY_PARTS } else { &R6_BODY_PARTS });
+		}
+		if let Some(&limb) = R6_BODY_PARTS.iter().chain(&R15_BODY_PARTS).find(|&&limb| child.name == limb) {
+			self.named.entry(limb).or_insert_with(|| props::is_a(child, "BasePart").then(|| child.referent()));
+		}
+	}
+
+	/// Those among the children seen so far, each with its colour's [`body_part_index`]; none before the Humanoid.
+	fn parts(&self) -> impl Iterator<Item = (Ref, usize)> + '_ {
+		self.rig.into_iter().flatten().filter_map(|&limb| Some(((*self.named.get(limb)?)?, body_part_index(limb)?)))
+	}
+}
+
+/// Writes the Color of each body part that a BodyColors among `model`'s children has written once Studio has read the file: child by child,
+/// so only the parts before it, if the Humanoid is before it too (Studio 0.751: opened places, imported models and SerializationService's).
+/// What each held goes to `former`.
+pub(super) fn write_limbs_as_read(dom: &mut WeakDom, model: Ref, former: &mut Vec<(Ref, Option<Variant>)>) {
+	let Some(model) = dom.get_by_ref(model).filter(|model| props::is_a(model, "Model")) else {
+		return;
+	};
+	let mut limbs = Limbs::default();
+	let mut written: HashMap<Ref, Vec3> = HashMap::new();
+	for child in model.children().iter().filter_map(|&child| dom.get_by_ref(child)) {
+		if child.class == "BodyColors" {
+			let colors = body_colors(child);
+			written.extend(limbs.parts().map(|(part, index)| (part, colors[index])));
+		}
+		limbs.see(child);
+	}
+	for (referent, color) in written {
+		if let Some(part) = dom.get_by_ref_mut(referent) {
+			let [r, g, b] = (color * 255.0).round().to_array().map(|channel| channel as u8);
+			former.push((referent, part.properties.insert(rbx_dom_weak::ustr("Color"), Variant::Color3uint8(Color3uint8::new(r, g, b)))));
+		}
+	}
+}
+
 impl Character {
 	fn read(document: &Document, model: &Instance, humanoid: &Instance) -> Character {
 		let rig_type = props::enum_value(humanoid, "RigType", 0);
-		let mut character = Character { rig_type, shirt: None, pants: None, graphic: None, colors: HashMap::new(), textures: HashMap::new(), body_colors: None, meshes: HashMap::new() };
+		let mut character = Character { rig_type, shirt: None, pants: None, graphic: None, colors: HashMap::new(), textures: HashMap::new(), body_colors: None, limbs_written: document.limbs_written, meshes: HashMap::new() };
 		let layer = |instance: &Instance, names: &[&str]| -> Option<Layer> {
 			let image = props::content(instance, names)?;
 			let tint = props::color(instance, "Color3", Vec3::ONE);
@@ -136,18 +204,7 @@ impl Character {
 				"Shirt" if character.shirt.is_none() => character.shirt = layer(child, &["ShirtTemplateContent", "ShirtTemplate"]),
 				"Pants" if character.pants.is_none() => character.pants = layer(child, &["PantsTemplateContent", "PantsTemplate"]),
 				"ShirtGraphic" if character.graphic.is_none() => character.graphic = layer(child, &["TextureContent", "Graphic"]),
-				"BodyColors" if character.body_colors.is_none() => {
-					let names = [
-						("HeadColor3", "HeadColor"),
-						("TorsoColor3", "TorsoColor"),
-						("LeftArmColor3", "LeftArmColor"),
-						("RightArmColor3", "RightArmColor"),
-						("LeftLegColor3", "LeftLegColor"),
-						("RightLegColor3", "RightLegColor"),
-					];
-					// (the limb's own Color holds bytes, so a fraction of a step is lost on the way)
-					character.body_colors = Some(names.map(|(name, brick)| props::color_or_brick(child, name, brick).map(props::cut_to_255ths)));
-				}
+				"BodyColors" if !document.limbs_written && character.body_colors.is_none() => character.body_colors = Some(body_colors(child)),
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
 					if let Some(mesh) = character_mesh_asset(child, MESH) {

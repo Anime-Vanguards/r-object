@@ -139,6 +139,7 @@ pub(super) const VIEW: (u32, u32) = (1644, 1116);
 /// The scene r-object draws for `playback` at its moment, as a timeline run draws it (60 frames a second).
 pub(super) fn scene_at(bytes: &[u8], playback: &Playback) -> Result<crate::scene::Scene> {
 	let mut document = crate::scene::load::read_bytes(bytes)?;
+	playback.played_on(&mut document);
 	let resolved = playback.resolve(&document)?;
 	resolved.apply_state(&mut document)?;
 	let mut scene = crate::scene::extract::extract(&document);

@@ -113,6 +113,7 @@ pub fn scene(bytes: &[u8], timeline: &Timeline, captured: &Captured) -> Result<c
 	let mut playback = timeline.playback.clone();
 	playback.time = captured.time;
 	playback.frames = Some(captured.frames.clone());
+	playback.played_on(&mut document);
 	let resolved = playback.resolve(&document)?;
 	resolved.apply_state(&mut document)?;
 	let mut scene = crate::scene::extract::extract(&document);
