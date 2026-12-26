@@ -84,6 +84,10 @@ struct Plate {
 	color: u8,
 	/// a black Decal over a part
 	decal: bool,
+	/// a black image as the TextureID of a mesh of `material`
+	own: bool,
+	/// `material` shows a MaterialVariant with the pre-2022 Metal's roughness and metalness maps
+	variant: bool,
 	/// in a place with the 2022 materials
 	use_2022: bool,
 	/// a normal map of one direction, its x and y
@@ -102,11 +106,11 @@ struct Place {
 }
 
 fn maps(color: u8, metalness: u8, roughness: u8) -> Plate {
-	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, use_2022: true, normal: None, leans: 0.0 }
+	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, own: false, variant: false, use_2022: true, normal: None, leans: 0.0 }
 }
 
 fn part(material: u32, color: u8) -> Plate {
-	Plate { maps: None, material, color, decal: false, use_2022: true, normal: None, leans: 0.0 }
+	Plate { maps: None, material, color, decal: false, own: false, variant: false, use_2022: true, normal: None, leans: 0.0 }
 }
 
 fn sun() -> Vec3 {
@@ -145,8 +149,9 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
-		None if plate.decal => {
+		None if plate.decal || plate.own => {
 			let (roughness, metalness): (f32, f32) = match plate.material {
+				_ if plate.variant => METAL_MAPS[0].map(|(left, right)| (left as f32 + right as f32) / 510.0).into(),
 				1088 => METAL_MAPS[plate.use_2022 as usize].map(|(left, right)| (left as f32 + right as f32) / 510.0).into(),
 				material => materials::decal_shine(material, plate.use_2022, |_| None),
 			};
@@ -267,6 +272,12 @@ impl Kit {
 				surface = surface.with_property("NormalMap", ContentId::from(self.image([nx, ny, blue]).as_str()));
 			}
 			model.child(part, surface);
+		} else if plate.own {
+			let size = Vec3::new(4.0, 4.0, 0.1);
+			let part = model.part(&PartSpec { class: "MeshPart", name: "Plate".into(), cframe, size, color: [plate.color; 3], material: plate.material, cast_shadow: false, ..Default::default() });
+			model.set(part, "MeshId", ContentId::from(self.quad.as_str()));
+			model.set(part, "InitialSize", Vector3::new(1.0, 1.0, 0.1));
+			model.set(part, "TextureID", ContentId::from(self.black.as_str()));
 		} else {
 			// its back face, NormalId Back, is the plate
 			let at = Affine3A::from_mat3_translation(glam::Mat3::from_cols(x, y, normal), centre - normal * 0.05);
@@ -277,6 +288,25 @@ impl Kit {
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.materials.use_2022 = plate.use_2022;
+		if plate.variant {
+			let [_, _, metalness_map, roughness_map] = materials::built_in_textures(1088, false).expect("Metal has maps").maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+			scene.materials.overrides.push((plate.material, "Variant".into()));
+			scene.materials.variants.push(crate::scene::MaterialVariant {
+				name: "Variant".into(),
+				base_material: plate.material,
+				color_map: None,
+				normal_map: None,
+				metalness_map,
+				roughness_map,
+				emissive_mask: None,
+				texture_pack: None,
+				studs_per_tile: 10.0,
+				pattern: 0,
+				alpha_mode: 3,
+				emissive_strength: 0.0,
+				emissive_tint: Vec3::ONE,
+			});
+		}
 		// (the renderer's own target is 10 bits of √: the dim ones under a brighter sun)
 		let brightness = (0.4 / expected).clamp(1.0, 10.0);
 		// the picture holds √(radiance · linear_scale): 0.7 of it at the radiance expected
@@ -326,7 +356,8 @@ fn the_sun_s_light_is_the_microfacet_model() {
 }
 
 /// Parts without textures shine by the law of every light's highlight (materials::HIGHLIGHT_LEAST), whatever EnvironmentSpecularScale is;
-/// a Decal at the averages of its part's maps (materials::decal_shine).
+/// a Decal at the averages of its part's maps (materials::decal_shine), a mesh's own texture too, and an image over a MaterialVariant at the averages
+/// of the variant's.
 #[test]
 fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
@@ -336,11 +367,17 @@ fn parts_and_decals_shine_at_their_roughness() {
 		kit.check("white SmoothPlastic at EnvironmentSpecularScale 1", part(272, 255), place, 1.0, 0.03);
 		if place.turn < 40.0 {
 			kit.check("a black Decal", Plate { decal: true, ..part(272, 255) }, place, 0.0, 0.03);
+			kit.check("a black mesh texture", Plate { own: true, ..part(272, 255) }, place, 0.0, 0.03);
+			// (Granite and Plastic alike: the base material counts for nothing)
+			for material in [256, 832] {
+				kit.check("a black Decal over a variant", Plate { decal: true, variant: true, ..part(material, 255) }, place, 1.0, 0.03);
+			}
 			// (its part's material and the place's material set give it another roughness, and Metal its metalness, whole at
 			// EnvironmentSpecularScale 1: what is left of a black one's highlight is Schlick's rise)
 			for use_2022 in [false, true] {
 				for scale in [0.0, 1.0] {
 					kit.check("a black Decal over Metal", Plate { decal: true, use_2022, ..part(1088, 255) }, place, scale, 0.03);
+					kit.check("a black mesh texture over Metal", Plate { own: true, use_2022, ..part(1088, 255) }, place, scale, 0.03);
 				}
 			}
 		}

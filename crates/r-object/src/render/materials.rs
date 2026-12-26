@@ -84,8 +84,8 @@ pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 /// TEXTURE_ALBEDO_SCALE; a material's packed colour map takes MATERIAL_ALBEDO_SCALE).
 pub const TEXTURE_ALBEDO: f32 = 0.977;
 
-/// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the part shows the 2022 materials:
-/// (roughness, metalness), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). It is of the part's own substance: the averages of
+/// How a Decal or Texture without maps of its own shines, and a mesh's own texture (TextureID, TextureId), by its part's `Enum.Material` and
+/// whether the part shows the 2022 materials: (roughness, metalness), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). It is of the part's own substance: the averages of
 /// the roughness and the metalness map its part's material has, which `mean` gives by a map's asset id, and none of their grain. Where the material
 /// has no such map, or it isn't at hand, what the part itself shines with there.
 ///
@@ -94,6 +94,12 @@ pub const TEXTURE_ALBEDO: f32 = 0.977;
 /// 3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e and -off/2026-12-19-192332-515462): 2022 Sand 0.734, Fabric 0.872, Metal 0.168,
 /// Glass 0.117; pre-2022 Sand 0.528, Fabric 0.905, Metal 0.397, each within 0.05 of its map's average, all but the last two within 0.02.
 /// SmoothPlastic and Plastic, which have no maps, came out at 0.24 (sharper than SmoothPlastic's own 0.4) and at Plastic's own 0.6.
+///
+/// The averages, written down before the recording, then gave 35 more plates 34 studs away (studio-automation takes O and P of 25 December: the sun
+/// at five angles, the sky at three): a black Texture over 23 materials of the older set and over 2022 Plastic, SmoothPlastic, Metal and Granite,
+/// and black MeshParts with a TextureID over SmoothPlastic, Plastic, Wood, Slate, Concrete, Granite, Brick and Cobblestone of the 2022 set. The
+/// roughness recorded is 0.01 from the map's average (0.042 at most, Grass's 0.832), the metalness 0.01 (0.03 at most; the older CorrodedMetal's
+/// 0.53, DiamondPlate's 0.66 and Metal's 0.79 among them). A mesh's own texture over a metal is not recorded: as a Texture there.
 ///
 /// The metalness: on 2022 Metal, whose map is white, the plate's decal reflected 0.0082 head-on 250 studs away, 0.04 times what the fade with
 /// distance leaves of a dielectric there (0.206); and in the scene board's decals/fuzz-07 and -09, 7 studs away, the black strokes of an image are
@@ -114,8 +120,17 @@ pub fn decal_shine(part_material: u32, shows_2022: bool, mut mean: impl FnMut(&s
 	}
 }
 
-/// A Decal's or Texture's roughness over a material without maps and without a recording (Neon, ForceField): a plain middle value of our own.
-pub const DECAL_ROUGHNESS: f32 = 0.4;
+/// How a Decal or Texture without maps of its own shines on a part that shows a MaterialVariant, by the averages of the variant's roughness and
+/// metalness map (None: it has none): (roughness, metalness). The base material counts for nothing. Recorded in the same take O as
+/// [`decal_shine`]'s: a variant with a colour map alone 0.500 over Plastic, Metal and Granite and no metal on any, with a roughness map of 0.159 on
+/// average 0.165, with a white metalness map 0.98 metal.
+pub fn variant_decal_shine(roughness: Option<f32>, metalness: Option<f32>) -> (f32, f32) {
+	(roughness.unwrap_or(DECAL_ROUGHNESS), metalness.unwrap_or(0.0))
+}
+
+/// A Decal's or Texture's roughness over what has no roughness map: 127 of 255, the middle grey. Recorded 0.500 over a MaterialVariant without one
+/// and 0.505 over Neon ([`variant_decal_shine`]); over a ForceField and a SurfaceAppearance not recorded.
+pub const DECAL_ROUGHNESS: f32 = 127.0 / 255.0;
 
 /// A Decal's or Texture's roughness over SmoothPlastic: 0.236 by its highlight (see [`decal_shine`]), and by the sky's reflection
 /// 0.25 (the scene board's studio-automation takes, sim-53d9d2c: a Texture over a SmoothPlastic floor seen low read darker toward the
@@ -129,24 +144,12 @@ pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.6;
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
-/// The roughness of a MeshPart or SpecialMesh that its own texture draws (TextureID, TextureId), by its `Enum.Material`, `own` being
-/// the material's: over SmoothPlastic the image shines sharper than the part's 0.4, as a Decal's over it does, at the same value
-/// ([`DECAL_ROUGHNESS_SMOOTH`], fitted apart from this). On the textured mesh cubes of studio-automation
-/// `3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256` the sky's reflection was too weak the more a face turns from the camera: their
-/// tops 11 of 255 low in blue at 0.4, at 0.25 every recorded point within 1.2 (3.7 at 0.3, 5.4 at 0.15), and their steep sides, not in the
-/// fit, 22 low -> 1. The scene board's five textured SpecialMeshes on SmoothPlastic (sim-53d9d2c, not in the fit either) all come closer,
-/// 12.95 -> 12.39 % of their pixels past its rule summed (12.46 at 0.2, 12.46 at 0.3). Over the other materials it isn't recorded, and
-/// keeps the part's own.
-pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
-	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
-}
-
 /// How rough a part is to the highlight it has where it is lit by vertex, at graphics quality levels 1 to 4 and far off at others (mesh.wgsl
 /// `vertex_glint`, exp(2 (n·h - 1) / r²) / r²): the average of the roughness map it is drawn with (`map_mean`), SmoothPlastic what a Decal on it
 /// has ([`DECAL_ROUGHNESS_SMOOTH`]), else its own. Read off black plates at level 1: SmoothPlastic 0.240, Plastic 0.604, and where the map's
 /// average is 0.114, 0.177, 0.433, 0.629, 0.710 and 0.887 (Glass, Metal, Marble, Wood, Concrete, Fabric) 0.118, 0.184, 0.435, 0.631, 0.716 and 0.904.
 pub fn vertex_roughness(material: u32, own: f32, map_mean: Option<f32>) -> f32 {
-	map_mean.unwrap_or_else(|| own_texture_roughness(material, own))
+	map_mean.unwrap_or(if material == SMOOTH_PLASTIC { DECAL_ROUGHNESS_SMOOTH } else { own })
 }
 
 /// One law for the highlight of every light, the sun's and a PointLight's, SpotLight's and SurfaceLight's, on every surface, textured or
@@ -856,15 +859,17 @@ mod tests {
 		assert_eq!(decal_shine(2305, false, |id| (id == map(2305, true, 3)).then_some(0.3)).0, 0.3);
 	}
 
-	/// A mesh's own texture shines over SmoothPlastic as a Decal's image does, and over any other material as the material
+	/// What an image shone with on the plates of studio-automation take O of 25 December (its roughness by the sun at five angles, its metalness by
+	/// the sky), beside the averages of the maps under it. Over a variant with a colour map alone that is 127 / 255 and no metal, on Metal too.
 	#[test]
-	fn a_meshs_own_texture_shines_over_smooth_plastic_as_a_decal_does() {
-		for material in [256, 272, 512, 1088, 1312] {
-			let own = params(material).roughness;
-			let want = if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own };
-			assert_eq!(own_texture_roughness(material, own), want, "material {material}");
+	fn an_image_shines_as_recorded_over_variants_and_neon() {
+		// (the averages of the variant's roughness and metalness map, None without one; then the roughness and metalness recorded)
+		for (roughness, metalness, recorded) in [(None, None, [0.500, 0.0]), (Some(0.159), None, [0.165, 0.0]), (Some(0.159), Some(1.0), [0.165, 0.98])] {
+			let shine = variant_decal_shine(roughness, metalness);
+			assert!((shine.0 - recorded[0]).abs() < 0.01 && (shine.1 - recorded[1]).abs() < 0.03, "{shine:?}, {recorded:?} recorded");
 		}
-		assert!(own_texture_roughness(272, params(272).roughness) < params(272).roughness);
+		let (roughness, metalness) = decal_shine(288, true, |_| unreachable!("it has no maps"));
+		assert!((roughness - 0.505).abs() < 0.01 && metalness == 0.0, "Neon: {roughness}");
 	}
 
 	#[test]

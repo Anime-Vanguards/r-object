@@ -4378,6 +4378,18 @@ impl Renderer {
 		self.load_texture_in(uri, usage, None)
 	}
 
+	/// The average of a material's roughness or metalness map ([`GpuTexture::mean`]); None while it streams in, which `streaming` then says, and
+	/// where it can't be had.
+	fn map_mean(&self, map: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
+		match self.load_texture_in(map, TextureUse::Scalar, stand_ins) {
+			Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
+			Err(error) => {
+				*streaming |= error.is::<streaming::Pending>();
+				None
+			}
+		}
+	}
+
 	/// [`Renderer::load_texture`], reusing offline stand-in textures already decoded during `stand_ins`'s
 	/// clip so a texture standing in for another is decoded once per clip rather
 	/// than on every part or frame, while keeping the shared texture cache free of offline GPU bytes.
@@ -6329,10 +6341,17 @@ impl Renderer {
 					tiling = [decal.uv_scale[0], decal.uv_scale[1], decal.uv_offset[0], decal.uv_offset[1]];
 				}
 				let instance_index = instances.len() as u32;
-				// the image is of its part's substance, the averages of its material's maps; how it shines over a MaterialVariant or a
+				// the image is of its part's substance, the averages of its MaterialVariant's or its material's maps; how it shines over a
 				// SurfaceAppearance isn't recorded: as over a material without maps. Maps of its own say how metallic it is themselves
 				let (shine, metalness) = *substance.get_or_insert_with(|| {
-					if (varied || part.surface_appearance.is_some()) && !matches!(part.decal_material(), materials::PLASTIC | materials::SMOOTH_PLASTIC) {
+					if varied {
+						// (the roughness map's plain average, without its normal map's relief)
+						let roughness = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness));
+						let [roughness, metalness] =
+							[roughness, key.metalness.as_deref()].map(|map| map.and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming)));
+						return materials::variant_decal_shine(roughness, metalness);
+					}
+					if part.surface_appearance.is_some() && !matches!(part.decal_material(), materials::PLASTIC | materials::SMOOTH_PLASTIC) {
 						return (materials::DECAL_ROUGHNESS, 0.0);
 					}
 					let mean = |map: &str| self.map_mean(&format!("rbxassetid://{map}"), context.stand_ins, &mut out.streaming);
@@ -6613,14 +6632,29 @@ impl Renderer {
 			}
 			let index = instances.len() as u32;
 			let specular = specular_params(&params);
-			// the roughness map by its own key: the relief its smaller levels take in (texels::rough_key) has no part in this
-			let map_mean = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness)).and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming));
-			let vertex_roughness = materials::vertex_roughness(texture_material, params.roughness, map_mean);
+			// (a mesh's own texture is of the material's substance, as a Texture on the part is. A character's classic Head shows none of its
+			// Material's maps: it shines by the Material's own numbers, bare or under its mesh's texture, SmoothPlastic as sharply as a Decal on it)
+			let (roughness, metalness) = if head_material.is_some() {
+				let smooth = texture_material == materials::SMOOTH_PLASTIC && (part_texture || part.transparency <= 0.0);
+				(if smooth { materials::DECAL_ROUGHNESS_SMOOTH } else { params.roughness }, params.metalness)
+			} else if part_texture {
+				let mean = |map: &str| self.map_mean(&format!("rbxassetid://{map}"), context.stand_ins, &mut out.streaming);
+				materials::decal_shine(texture_material, materials::shows_2022(&part.class, context.use_2022), mean)
+			} else {
+				(params.roughness, params.metalness)
+			};
+			let vertex_roughness = if part_texture {
+				roughness
+			} else {
+				// the roughness map by its own key: the relief its smaller levels take in (texels::rough_key) has no part in this
+				let map_mean = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness)).and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming));
+				materials::vertex_roughness(texture_material, params.roughness, map_mean)
+			};
 			instances.push(InstanceData {
 				model: model.to_cols_array_2d(),
 				normal_matrix: normal_matrix.to_cols_array_2d(),
 				color: [base.x, base.y, base.z, opacity],
-				params: [if part_texture || (head_material.is_some() && part.transparency <= 0.0) { materials::own_texture_roughness(texture_material, params.roughness) } else { params.roughness }, params.metalness, reflectance, emissive],
+				params: [roughness, metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],
 				flags: [
 					if unlit && adorned.facing {
@@ -10364,18 +10398,6 @@ impl Renderer {
 			let error = self.load_texture_in(key.as_deref().unwrap_or(uri), usage, stand_ins).err()?;
 			refused_for_good(&self.assets.local_only().fetch(uri).err()?).then(|| format!("{error:#}"))
 		})
-	}
-
-	/// How rough or metallic the map at `uri` is as a whole ([`GpuTexture::mean`]); None for a stand-in, one that can't be loaded, and one that is
-	/// still on its way (then `streaming` is set).
-	fn map_mean(&self, uri: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
-		match self.load_texture_in(uri, TextureUse::Scalar, stand_ins) {
-			Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
-			Err(error) => {
-				*streaming |= error.is::<streaming::Pending>();
-				None
-			}
-		}
 	}
 
 	#[doc(hidden)]
