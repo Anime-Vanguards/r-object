@@ -2122,7 +2122,8 @@ mod tests {
 
 	/// A TrussPart is the box it draws (super::truss_box): whole 2-stud segments from the negative end of its longest
 	/// side, 2 x 2 across, one centred segment when it is shorter; its Style is read from the name files keep it
-	/// under ("style") as well as from "Style", and a number Enum.Style doesn't have is NoSupports.
+	/// under ("style") as well as from "Style", and a number Enum.Style doesn't have is AlternatingSupports, as a client reads 3, 10 and 1009
+	/// (studio-automation fleet-1224/review-ro-rec truss-styles of 2026-12-25, two takes).
 	#[test]
 	fn a_truss_is_the_box_of_its_segments() {
 		use crate::scene::build::PartSpec;
@@ -2143,7 +2144,7 @@ mod tests {
 		let scene = super::extract(&model.into_document());
 		let part = |name: &str| scene.parts.iter().find(|part| part.path.ends_with(name)).expect(name);
 		for unknown in ["Unknown", "Furthest"] {
-			assert_eq!(part(unknown).geometry, Geometry::Truss { style: 2 }, "{unknown}");
+			assert_eq!(part(unknown).geometry, Geometry::Truss { style: 0 }, "{unknown}");
 		}
 		let tall = part("Tall");
 		assert_eq!((tall.size, tall.geometry.clone()), (Vec3::new(2.0, 4.0, 2.0), Geometry::Truss { style: 2 }));
