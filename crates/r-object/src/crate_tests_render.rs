@@ -161,6 +161,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_appearance_reflectance_tests;
     #[cfg(test)]
+    mod recorded_beam_half_turn_tests;
+    #[cfg(test)]
     mod recorded_character_heads_tests;
     #[cfg(test)]
     mod recorded_decal_material_tests;
