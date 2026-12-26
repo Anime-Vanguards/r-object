@@ -199,7 +199,7 @@
 		}
 	}
 
-	/// The near blur's last spread grows with the view's height, and past [`super::DOF_NEAR_SMALL_VIEW`] its level gets coarser: two boards side
+	/// The near blur's spread grows with the view's height, and past [`super::DOF_NEAR_SMALL_VIEW`] its level gets coarser: two boards side
 	/// by side 8 studs off before a field from 35, at NearIntensity 0.2, where that spread is the only blur, and at 0.5. The share of the light one has over the other in the columns across their edge, as Studio
 	/// 0.752 shows it in a view 1063 x 1189 and in ones 1037 wide.
 	#[test]
@@ -469,16 +469,16 @@
 		}
 	}
 
-	/// Where the near blur spreads wide, a tap counts by the square of how near it is: the levels just within the side edges of the plates 0.7, 0.9 and
-	/// 1 near, with a strip along the bottom border that is wholly near, as recorded (parity-opus-1223/post/20261225T0500Z-near-iso, view low1-n0_75,
-	/// Roblox Studio 0.751). Counted by the cover they come out 3 to 6 levels too dark.
+	/// Where the near blur spreads wide it does so before the level's own blur: the levels just within the side edges of the plates 0.7, 0.9 and
+	/// 1 near, and in the middle of the gap between the last two, with a strip along the bottom border that is wholly near, as recorded
+	/// (parity-opus-1223/post/20261225T0500Z-near-iso, view low1-n0_75, Roblox Studio 0.751). Spread after that blur the gap is 16 to 18 levels too dark.
 	#[test]
 	fn a_wide_near_blur_keeps_a_plate_s_edge_as_light_as_in_studio() {
 		let state = FixtureState::new("dof-near-wide");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let picture = plates_in_rows(&renderer, &NEAR_PLATES, 202, 0.75, true);
-		let studio: [(usize, f32); 9] = [(328, 158.0), (330, 170.0), (470, 158.0), (472, 142.0), (486, 141.0), (488, 157.0), (490, 169.0), (630, 158.0), (632, 142.0)];
+		let studio: [(usize, f32); 13] = [(328, 158.0), (330, 170.0), (470, 158.0), (472, 142.0), (478, 45.0), (479, 42.0), (480, 43.0), (481, 51.0), (486, 141.0), (488, 157.0), (490, 169.0), (630, 158.0), (632, 142.0)];
 		let drawn = studio.map(|(x, _)| picture[300 * 644 + x]);
 		assert!(drawn.iter().zip(studio).all(|(drawn, (_, level))| (drawn - level).abs() <= 3.0), "{drawn:?}, Studio {studio:?}");
 	}

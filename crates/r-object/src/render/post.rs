@@ -101,11 +101,11 @@ const DOF_FAR_FINE_RIM: f32 = 1.5 * DOF_FAR_RIM;
 
 /// The near layer (post.wgsl fs_dof_near_*, which has the weights of its own blur), as read off Studio 0.752 through its public API: grey boards
 /// 1.5 to 33 studs off before a wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view
-/// 1063 x 1189. The level and its own blur are in view pixels; the last spread's reach goes with the view's height: two boards side by side at
+/// 1063 x 1189. The level and its own blur are in view pixels; the spread's reach goes with the view's height: two boards side by side at
 /// NearIntensity 0.2, where it is the only blur, have an edge of variance 6.3 px in that view, 6.1 in one of 581 x 1163 and 1.45 in one of 1037 x 580.
-/// The last spread's reach a unit of NearIntensity, as a share of the view's height; on the picture's own pixels, where that is the only
+/// The spread's reach a unit of NearIntensity, as a share of the view's height; on the picture's own pixels, where that is the only
 /// blur, wider.
-const DOF_NEAR_REACH: f32 = 14.1 / 1189.0;
+const DOF_NEAR_REACH: f32 = 14.8 / 1189.0;
 const DOF_NEAR_FINE_REACH: f32 = 21.2 / 1189.0;
 
 /// The tallest view the near layer draws on no coarser a level than 2 pixels a texel: 540 has that one, 541 the one of 4, a view 300 wide
@@ -708,11 +708,11 @@ impl<'a> PostPasses<'a> {
 		let texels = [size.0 as f32 / working.0 as f32, size.1 as f32 / working.1 as f32, 0.0, 0.0];
 		let reach = if level > 1 { DOF_NEAR_REACH } else { DOF_NEAR_FINE_REACH } * size.1 as f32 / field.view[3];
 		let mut steps = vec![(Pass::NearLevel, [0.0; 4])];
+		let spread = |direction: f32| (Pass::NearSpread, [reach * intensity / level as f32, direction, 0.0, 0.0]);
+		steps.extend([1.0, 0.0].map(spread));
 		if level > 1 {
 			steps.extend([0.0, 1.0].map(|direction| (Pass::NearBlur, [0.0, direction, 0.0, 0.0])));
 		}
-		let spread = |direction: f32| (Pass::NearSpread, [reach * intensity / level as f32, direction, 0.0, 0.0]);
-		steps.extend([1.0, 0.0].map(spread));
 		let mut source = color.clone();
 		for (pass, blur) in steps {
 			let target = self.target(lease, "dof near", working, HDR_FORMAT);

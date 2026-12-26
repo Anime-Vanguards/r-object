@@ -370,9 +370,9 @@ fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // The near layer: the picture's radiance blurred, laid over the sharp one by how near each pixel is. It is drawn on a level of 1,
-// 2 or 4 pixels a texel by NearIntensity (render::post near_level): a small blur of the level's own (fs_dof_near_blur), then a
-// spread down the columns and along the rows as wide as NearIntensity says (fs_dof_near_spread). A spread takes the near texels, so the near
-// picture reaches past its outline by as much.
+// 2 or 4 pixels a texel by NearIntensity (render::post near_level): a spread down the columns and along the rows as wide as NearIntensity
+// says (fs_dof_near_spread), then on a coarser level a small blur of its own (fs_dof_near_blur). A spread takes the near texels, so the near
+// picture reaches past its outline by as much, and the blur after it adds up what two near things on either side of a gap reach into it.
 //
 // Studio looks up how wide the spread is at another place than the pixel's: from the picture's top left corner so many times
 // as far to the right as the level is coarse, and that squared as far down, held at the border (dof_near_reach). On a coarse
@@ -384,7 +384,7 @@ fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // distances, NearIntensity 0.03 to 0.2; 0.5 pixels to the right and up at 0.22, 0.35 and 0.5).
 const DOF_NEAR_COVER: f32 = 2.5;
 const DOF_NEAR_LEAST: f32 = 0.01;
-const DOF_NEAR_LEAST_COARSE: f32 = 0.004;
+const DOF_NEAR_LEAST_COARSE: f32 = 0.05;
 const DOF_NEAR_GAIN: f32 = 1.028;
 const DOF_NEAR_OFF: f32 = 0.25;
 
@@ -400,7 +400,7 @@ fn dof_near_reach(position: vec2<f32>) -> f32 {
 // level of 4 what is still counts from DOF_NEAR_FROM as well, and then from DOF_NEAR_FIRST on with DOF_NEAR_RISE of its steps: six plates before a
 // band from 30 studs, 0.1 to 0.6 of the way near, show 0.146, 0.240, 0.336, 0.430, 0.523 and 0.618 (simulator recording, 0.751), one 28.06 studs off
 // before a band from 35 0.287 and one 8.47 off before a band from 10 0.257 (studio-automation 3d-light/audit-depthoffieldeffect-*). The rule is
-// at most 0.005 off them. Where the spread is full the plain distance fits: 3.0 and 4.9 levels of 255 off in two recorded views, 3.2 and 5.0 by the rule
+// at most 0.005 off them. Where the spread is full the plain distance fits: 2.2 and 2.4 levels of 255 off in two recorded views, 2.9 and 3.0 by the rule
 // for what is still.
 const DOF_NEAR_FIRST: f32 = 0.047;
 const DOF_NEAR_RISE: f32 = 0.913;
@@ -501,11 +501,13 @@ fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return half_stored(sum);
 }
 
-// One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side. On the coarser levels each counts by
-// the square of how near it is, DOF_NEAR_LEAST_COARSE at the least: over five views that took the picture from 1.5 to 6.0 levels off
-// Studio's to 1.3 to 5.3, against counting by its cover (simulator recordings, 0.751; how the level reads the picture was refined after). On the picture's own pixels it counts by how near it is. There a tap between
-// a near pixel and one in focus so counts by its share of the near one: just inside the right and lower edges of four plates, NearIntensity 0.07,
-// 0.12 and 0.2, the plate's light is then 0.004 off Studio's, about what rounding leaves, and 0.018 by the square (simulator recordings, 0.751)
+// One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side, each counting by how near it is,
+// DOF_NEAR_LEAST_COARSE at the least on the coarser levels. That floor and render::post DOF_NEAR_REACH are what fits three views of 644 x 720 with a
+// near strip along the border best: they are 2.1, 2.6 and 2.8 levels of 255 off. Spread after the level's own blur, and counting by the square, they
+// were 2.6, 5.4 and 3.8 off, a gap between two near things up to 46 too dark (simulator recordings, 0.751).
+// On the picture's own pixels DOF_NEAR_LEAST is the least. There a tap between a near pixel and one in focus so counts by its share of the near
+// one: just inside the right and lower edges of four plates, NearIntensity 0.07, 0.12 and 0.2, the plate's light is then 0.004 off Studio's, about
+// what rounding leaves, and 0.018 by the square (simulator recordings, 0.751)
 @fragment
 fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let size = vec2<f32>(textureDimensions(source));
@@ -514,12 +516,13 @@ fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		return textureLoad(source, vec2<i32>(input.clip.xy), 0);
 	}
 	let step = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), post.blur.y > 0.5) * reach / 4.0;
+	let least = select(DOF_NEAR_LEAST_COARSE, DOF_NEAR_LEAST, post.view.z <= 1.0);
 	var sum = vec4<f32>(0.0);
 	var total = 0.0;
 	for (var i = -4; i <= 4; i++) {
 		let place = abs(input.clip.xy + step * f32(i));
 		let texel = textureSampleLevel(source, post_sampler, min(place, 2.0 * size - place) / size, 0.0);
-		let weight = select(max(texel.a * texel.a, DOF_NEAR_LEAST_COARSE), max(texel.a, DOF_NEAR_LEAST), post.view.z <= 1.0);
+		let weight = max(texel.a, least);
 		sum += texel * weight;
 		total += weight;
 	}
