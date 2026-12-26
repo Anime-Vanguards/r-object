@@ -863,7 +863,7 @@ fn takes(existing: &Variant) -> String {
 pub fn tween_at(tween: &Tween, time: f32, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
 	keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-	let value = |key: &TweenKey| resolved_value(&key.value, initial, initial).unwrap_or_else(|| key.value.clone());
+	let value = |key: &TweenKey| resolved_value(&key.value, false, initial, initial).unwrap_or_else(|| key.value.clone());
 	let first = keys.first()?;
 	if time <= first.at {
 		return Some(value(first));
@@ -977,8 +977,9 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 
 /// A playback value as the property then takes it: `{"add": x}` added to `current` (a number, or a
 /// vector or colour component by component; a number adds to every component), `{"initial": true}`
-/// its value in the file, anything else as it is. None when there is nothing to add to.
-fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+/// its value in the file, anything else as it is. With `place` the value is a Position ([`is_place`]): the CFrame it has,
+/// its place written so. None when there is nothing to add to.
+fn resolved_value(value: &serde_json::Value, place: bool, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	fn added(base: &serde_json::Value, add: &serde_json::Value) -> serde_json::Value {
 		match (base, add) {
 			(serde_json::Value::Number(a), serde_json::Value::Number(b)) => serde_json::json!(a.as_f64().unwrap_or_default() + b.as_f64().unwrap_or_default()),
@@ -987,6 +988,13 @@ fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>
 			_ => base.clone(),
 		}
 	}
+	if place {
+		let place = |cframe: &serde_json::Value| cframe.as_array().and_then(|numbers| numbers.get(..3)).map(|place| serde_json::json!(place));
+		let mut cframe = current.or(initial)?.clone();
+		let moved = resolved_value(value, false, place(&cframe).as_ref(), initial.and_then(place).as_ref())?;
+		cframe.as_array_mut()?.get_mut(..3)?.clone_from_slice(moved.as_array()?.get(..3)?);
+		return Some(cframe);
+	}
 	match value {
 		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => initial.cloned(),
 		serde_json::Value::Object(map) if map.contains_key("add") => Some(added(current.or(initial)?, &map["add"])),
@@ -994,10 +1002,26 @@ fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>
 	}
 }
 
+/// Whether `property` is the Position of a part or an attachment: its CFrame's place, not a property of its own (no file
+/// holds it), so a playback's writes of it are the CFrame's.
+fn is_place(document: &Document, referent: Ref, property: &str) -> bool {
+	property == "Position" && document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment"))
+}
+
+/// What such a Position takes.
+fn check_place(value: &serde_json::Value) -> Result<()> {
+	let place = |value: &serde_json::Value| value.as_array().is_some_and(|numbers| numbers.len() == 3 && numbers.iter().all(|number| number.is_number()));
+	let relative = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) || value.get("add").is_some_and(|add| add.is_number() || place(add));
+	if !relative && !place(value) {
+		bail!("{} is not a Vector3 ([x, y, z])", shown(value));
+	}
+	Ok(())
+}
+
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
 fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(to, Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
+	let to = tween.to.as_ref().and_then(|to| resolved_value(to, channel.moved_by(tween), Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
@@ -1095,8 +1119,8 @@ impl ChannelState {
 
 #[doc(hidden)]
 pub enum Event {
-	/// The value from this time on (an action's `set` or `enabled`).
-	Set(serde_json::Value),
+	/// The value from this time on (an action's `set` or `enabled`), and whether it is a Position ([`is_place`]).
+	Set(serde_json::Value, bool),
 	/// A TweenService tween starts.
 	Tween(std::sync::Arc<Tween>),
 }
@@ -1120,6 +1144,11 @@ impl Channel {
 			return nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64);
 		}
 		value
+	}
+
+	/// Whether a tween of this channel is one of the Position ([`is_place`]): it keeps the name the playback gave it.
+	fn moved_by(&self, tween: &Tween) -> bool {
+		self.property == "CFrame" && tween.property == "Position"
 	}
 
 	/// Check the spelling used by the recording before the two names share one timeline.
@@ -1180,7 +1209,7 @@ impl Channel {
 			self.sorted_keyframes = keys
 				.into_iter()
 				.map(|key| {
-					let value = resolved_value(&key.value, initial, initial).unwrap_or_else(|| key.value.clone());
+					let value = resolved_value(&key.value, self.moved_by(tween), initial, initial).unwrap_or_else(|| key.value.clone());
 					(key.at, value, key.easing.clone(), key.direction.clone())
 				})
 				.collect();
@@ -1233,9 +1262,9 @@ impl Channel {
 			let writes = running.as_ref().is_some_and(|run| !run.delaying);
 			for (_, event) in here {
 				match event {
-					Event::Set(set) => {
+					Event::Set(set, place) => {
 						if !writes {
-							value = resolved_value(set, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
+							value = resolved_value(set, *place, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
 						}
 					}
 					Event::Tween(tween) => running = Some(Running { tween: tween.clone(), from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 }),
@@ -1261,7 +1290,7 @@ impl Channel {
 					match run.from.clone() {
 						// nothing to go from (a value r-object cannot read): the end at once
 						None => {
-							value = tween.to.as_ref().and_then(|to| resolved_value(to, None, initial)).map(|v| self.written(v));
+							value = tween.to.as_ref().and_then(|to| resolved_value(to, self.moved_by(&tween), None, initial)).map(|v| self.written(v));
 							running = None;
 						}
 						Some(from) => {
@@ -2252,9 +2281,14 @@ impl StateEvents {
 				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, value) else {
 					continue;
 				};
+				let place = is_place(document, referent, name);
+				if place {
+					check_place(&value).with_context(|| format!("playback: {}.Position", path_of(document, referent)))?;
+				}
+				let name = if place { "CFrame" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
 				self.channels[index].check_asset(name, &value)?;
-				self.channels[index].events.push((at, Event::Set(value)));
+				self.channels[index].events.push((at, Event::Set(value, place)));
 				if let Some(touched) = touched.as_deref_mut() {
 					touched.channels.push(index);
 				}
@@ -2282,7 +2316,7 @@ impl StateEvents {
 				for &referent in reached(document, target, reach).iter() {
 					if document.dom.get_by_ref(referent).is_some_and(|instance| switches(action, instance, referent, &targets)) {
 						let index = self.channel(document, referent, "Enabled");
-						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled))));
+						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), false)));
 						if let Some(touched) = touched.as_deref_mut() {
 							touched.channels.push(index);
 						}
@@ -3441,7 +3475,13 @@ impl Playback {
 			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
 			let start = quantize(&grid, tween.at);
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
-				let index = state.channel(document, referent, &tween.property);
+				let place = is_place(document, referent, &tween.property);
+				if place {
+					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+						check_place(value).with_context(|| format!("playback: {}.Position", path_of(document, referent)))?;
+					}
+				}
+				let index = state.channel(document, referent, if place { "CFrame" } else { &tween.property });
 				if state.channels[index].integer_id {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
 						state.channels[index].check_asset(&tween.property, value)?;

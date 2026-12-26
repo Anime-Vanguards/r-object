@@ -309,6 +309,49 @@
 		}
 	}
 
+	/// A part's and an attachment's Position is their CFrame's place: a set or a tween of it moves them and leaves them turned
+	/// as they are.
+	#[test]
+	fn a_position_moves_a_part_and_an_attachment() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		let turned = |x: f32, y: f32, z: f32| Affine3A::from_rotation_translation(Quat::from_rotation_y(0.7), Vec3::new(x, y, z));
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Block".into(), cframe: turned(1.0, 2.0, 3.0), ..PartSpec::default() });
+		model.child(part, rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(turned(0.0, 1.0, 0.0))));
+		let mut document = model.into_document();
+		let mut check = |actions: &[&str], tweens: &[&str], at: f32, path: &str, expected: Affine3A| {
+			let playback = Playback { actions: actions.iter().map(|text| spec::set(text).unwrap()).collect(), tweens: tweens.iter().map(|text| spec::tween(text).unwrap()).collect(), ..Default::default() };
+			let undo = state_at(&playback, &mut document, at);
+			let found = props::cframe(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), "CFrame").unwrap();
+			assert!(found.abs_diff_eq(expected, 1e-4), "{actions:?} {tweens:?} at {at} s: {found:?}, not {expected:?}");
+			undo.restore(&mut document);
+		};
+		check(&["Fx.Block.Position=[5,8,0]"], &[], 0.0, "Fx.Block", turned(5.0, 8.0, 0.0));
+		check(&["Fx.Block.Position+=[0,3,0]@0.1", "Fx.Block.Position+=[0,3,0]@0.2"], &[], 0.3, "Fx.Block", turned(1.0, 8.0, 3.0));
+		check(&["Fx.Block.Position=[5,8,0]", "Fx.Block.Position=initial@0.2"], &[], 0.3, "Fx.Block", turned(1.0, 2.0, 3.0));
+		check(&["Fx.Block.Tip.Position=[0,4,0]"], &[], 0.0, "Fx.Block.Tip", turned(0.0, 4.0, 0.0));
+		// 31 of the 60 steps at 0.5 s: a tween takes its first in the frame it is played in
+		check(&[], &["Fx.Block.Position=[1,8,3]@0+1:Linear"], 0.5, "Fx.Block", turned(1.0, 2.0 + 6.0 * 31.0 / 60.0, 3.0));
+		check(&[], &["Fx.Block.Position=[1,8,3]@0+1:Linear"], 2.0, "Fx.Block", turned(1.0, 8.0, 3.0));
+		let wrong = Playback { actions: vec![spec::set("Fx.Block.Position=5").unwrap()], ..Default::default() };
+		let error = format!("{:#}", wrong.resolve(&document).err().expect("a refusal"));
+		assert!(error.contains("Fx.Block.Position: 5.0 is not a Vector3 ([x, y, z])"), "{error}");
+		// how the place gets to the CFrame is not a form a playback can write
+		for (property, value) in [("Size", "[1,2,3]"), ("Color", "[1,0,0]"), ("CFrame", "[3,1,0]"), ("Transparency", "0.5"), ("Position", "[3,1,0]")] {
+			let written = format!(r#"{{"position":{value}}}"#);
+			let expected = if property == "Position" { format!("Fx.Block.Position: {written} is not a Vector3 ([x, y, z])") } else { format!("Fx.Block.{property}: playback: cannot set {written}") };
+			for text in [
+				format!(r#"{{"actions":[{{"at":0,"target":"Fx.Block","set":{{"{property}":{written}}}}}]}}"#),
+				format!(r#"{{"tweens":[{{"at":0,"target":"Fx.Block","property":"{property}","to":{written}}}]}}"#),
+				format!(r#"{{"tweens":[{{"target":"Fx.Block","property":"{property}","keys":[{{"at":0,"value":{written}}}]}}]}}"#),
+			] {
+				let playback: Playback = serde_json::from_str(&text).unwrap();
+				let error = playback.resolve_at(&document, 2.0).and_then(|resolved| resolved.apply_state(&mut document).map(|_| ())).expect_err(&text);
+				assert!(format!("{error:#}").contains(&expected), "{text}: {error:#}");
+			}
+		}
+	}
+
 	/// TweenService tweens and sets against a Roblox client (a headless client's frames, deltaTime 1/60 s,
 	/// each case its own NumberValue, five sessions alike; rendered sessions draw each frame the value after
 	/// its step, a set in Heartbeat never): what each frame drew, frames 9 to 71, plays and sets in a

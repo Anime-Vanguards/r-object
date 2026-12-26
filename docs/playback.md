@@ -118,6 +118,8 @@ r-object video Effect.rbxm \
 | Instance Ref | Dotted path string, or `null` |
 | Relative / Reset | `{"add": 4}` (offset from current value), `{"initial": true}` (file default) |
 
+A part's or an attachment's `Position` is the place of its `CFrame`: setting or tweening it moves the instance and keeps its rotation. Turn one through its `CFrame` or a `motion`; its `Orientation` and `Rotation` are not read.
+
 Properties are strictly type-checked: passing an incompatible value fails the render with an error listing accepted forms. Legacy content string properties and newer `Content` properties alias to the same underlying value (`Image`/`ImageContent`, `Texture`/`TextureContent`, `MeshId`/`MeshContent`, etc.).
 
 Recordings produced by `r-engine` from `.luau` scripts use this exact JSON format (plus recorded frame timestamps); see [scripts.md](scripts.md). A client's recording also keeps its players and what Roblox draws over the game for them, as plain `set` and `parent` actions on roots of its `scene.rbxm`:
