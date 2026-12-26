@@ -365,7 +365,7 @@ impl Scene {
 		Some((middle - half, middle + half))
 	}
 
-	/// Bounds for framing the camera and fitting the shadow map: [`Scene::bounds`] without extreme
+	/// Bounds for framing the camera: [`Scene::bounds`] without extreme
 	/// outliers, parts whose centre lies more than ten times the 90th-percentile distance (and at
 	/// least 50 studs) from the median centre — a place's kill brick a million studs below the map
 	/// would otherwise shrink everything else to a dot.
