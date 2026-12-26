@@ -62,7 +62,8 @@ pub struct LiveFrame<'a> {
 	pub parents: &'a [String],
 	/// Instance references to set as the file's values: (instance, property, the instance it names), each a path
 	pub refs: &'a [(String, String, String)],
-	/// The playback's new entries: `{"actions": [...], "motion": [...], "frames": [...]}`
+	/// The playback's new entries: `{"playbackVersion": 2, "actions": [...], "motion": [...], "frames": [...]}`, the recorder's format in
+	/// its first take, and in the later ones or not ([`Playback::playback_version`])
 	pub playback: &'a [u8],
 	/// The camera's new keys (camera.json's form)
 	pub camera: &'a [u8],
@@ -71,6 +72,8 @@ pub struct LiveFrame<'a> {
 /// The playback entries of one take.
 #[derive(Deserialize, Default)]
 struct Entries {
+	#[serde(default, rename = "playbackVersion")]
+	playback_version: Option<u32>,
 	#[serde(default)]
 	actions: Vec<Action>,
 	#[serde(default)]
@@ -308,8 +311,23 @@ impl Live {
 		}
 	}
 
+	/// Takes the recorder's format from the first take that gives one ([`Document::format`]) and went well, at its end; it is the whole
+	/// recording's.
+	fn format(&mut self, version: Option<u32>) {
+		if version.is_none() || self.playback.playback_version.is_some() {
+			return;
+		}
+		self.playback.playback_version = version;
+		self.document.format(version);
+		// (what was drawn before it came is read again)
+		self.grafts += 1;
+		self.anew = true;
+		self.dirty_since_draw = true;
+	}
+
 	/// Adds a take.
 	pub fn push(&mut self, frame: LiveFrame<'_>) -> Result<()> {
+		let entries: Entries = if frame.playback.is_empty() { Entries::default() } else { serde_json::from_slice(frame.playback).context("a live frame's playback")? };
 		if let Some(bytes) = frame.scene {
 			let mut fragment = super::load::read_bytes_as(bytes, true).context("a live frame's new instances")?;
 			let mut parents = frame.parents.to_vec();
@@ -351,7 +369,6 @@ impl Live {
 				self.dirty_since_draw = true;
 			}
 		}
-		let entries: Entries = if frame.playback.is_empty() { Entries::default() } else { serde_json::from_slice(frame.playback).context("a live frame's playback")? };
 		let actions_before = self.playback.actions.len();
 		for action in entries.actions.into_iter().filter(|action| screen || !in_player_gui(&action.target)) {
 			self.dirty_since_draw = true;
@@ -399,6 +416,7 @@ impl Live {
 			self.anew = true;
 			self.dirty_since_draw = true;
 		}
+		self.format(entries.playback_version);
 		Ok(())
 	}
 
@@ -499,6 +517,7 @@ impl Live {
 			self.anew = true;
 			self.dirty_since_draw = true;
 		}
+		self.format(frame.playback_version);
 		Ok(())
 	}
 

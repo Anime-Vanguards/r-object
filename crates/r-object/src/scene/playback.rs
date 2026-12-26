@@ -115,6 +115,10 @@ pub struct Playback {
 	/// ([`super::Scene::play`]).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub play: bool,
+	/// The format a recording was made in (r-engine's `playbackVersion`; its docs/cli.md says what each number means): None is
+	/// version 1. From 2 on a character's body parts hold in their Color what its BodyColors wrote ([`super::load::Document::format`]).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub playback_version: Option<u32>,
 	/// The camera the playback was watched through (a recording's camera track: `r-object video
 	/// --camera-track` gives it), each key from its moment until the next: Studio updates only the
 	/// emitters it could draw, so one out of that camera's view neither emits nor ages ([`ViewerKey`]).
@@ -3616,12 +3620,14 @@ impl Playback {
 		Ok(playback)
 	}
 
-	/// Has `document`, read whole (with its map), drawn with this playback: as a recording of play or not, with its random streams, and
-	/// its limbs by their BodyColors ([`Document::limbs_as_read`]) in a recording and where it touches one.
+	/// Has `document`, read whole (with its map), drawn with this playback: as a recording of play in its format or not, with its random
+	/// streams, and a file's limbs by their BodyColors where it touches one ([`Document::limbs_as_read`]).
 	pub fn played_on(&self, document: &mut Document) {
 		document.play = self.play;
 		document.salt = self.salt.clone();
-		if self.play || self.touches_body_colors(document) {
+		if self.play {
+			document.format(self.playback_version);
+		} else if self.touches_body_colors(document) {
 			document.limbs_as_read();
 		}
 	}
@@ -3654,6 +3660,9 @@ impl Playback {
 		self.motion.extend(overlay.motion);
 		if overlay.play {
 			self.play = true;
+		}
+		if overlay.playback_version.is_some() {
+			self.playback_version = overlay.playback_version;
 		}
 		if !overlay.viewer.is_empty() {
 			self.viewer = overlay.viewer;

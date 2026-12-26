@@ -1058,7 +1058,8 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				guis: Default::default(),
 				weightless: Motion::default().weightless(),
 				cost: Some(cost),
-				warnings: Vec::new(),
+				// (what reading the file and its playback had to say: a recording in a newer format)
+				warnings: document.notes.clone(),
 				timings,
 			};
 			output::write_json_atomic(&out.join("summary.json"), &result, true)?;
@@ -1919,6 +1920,27 @@ mod tests {
 		let err = run(&renderer, &scenes, &job).expect_err("--edits with playbackFile must not silently reload bare file without playback");
 		assert!(err.to_string().contains("not a playback"), "unexpected error: {err:#}");
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A cost over a timeline says that the recording is in a newer format, as a still's does
+	#[test]
+	fn timeline_warns_of_a_recording_in_a_newer_format() {
+		let temp = std::env::temp_dir().join(format!("r-object-timeline-format-{}", std::process::id()));
+		std::fs::create_dir_all(&temp).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(temp.join("cache")) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Recorded");
+		model.part(&crate::scene::build::PartSpec { name: "Wall".into(), ..Default::default() });
+		let input = temp.join("recorded.rbxm");
+		std::fs::write(&input, model.to_rbxm().unwrap()).unwrap();
+		for timeline in [None, Some(crate::cost::timeline::TimelineOptions { times: Some(vec![0.0, 0.5]), ..Default::default() })] {
+			let mut job: Job = serde_json::from_value(serde_json::json!({ "input": input, "out": temp.join("out"), "noPng": true, "playback": { "play": true, "playbackVersion": 99 } })).unwrap();
+			let shown = format!("timeline: {}", timeline.is_some());
+			job.cost = Some(crate::cost::CostOptions { no_images: true, timeline, ..Default::default() });
+			let warnings = run(&renderer, &SceneCache::default(), &job).unwrap().warnings;
+			assert_eq!(warnings.iter().filter(|warning| warning.contains("update r-object")).count(), 1, "{shown}: {warnings:?}");
+		}
+		let _ = std::fs::remove_dir_all(&temp);
 	}
 
 	/// Jobs that ask for a draw under way take its images, a job on other views draws beside it, nothing

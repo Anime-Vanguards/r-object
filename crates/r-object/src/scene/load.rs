@@ -41,9 +41,10 @@ pub struct Document {
 	/// Drawn as a running game draws it, a recording of play (the playback's `play`): see
 	/// [`super::Scene::play`].
 	pub play: bool,
-	/// Its characters' body parts hold in their Color what a BodyColors wrote, as Studio's do: a file's, once read ([`file_body_colors`]).
-	/// Else a character's BodyColors colours every limb as it is drawn: in a recording, a ViewportFrame's snapshot, a scene made in code and
-	/// a file whose playback touches a BodyColors ([`Document::limbs_as_read`]).
+	/// Its characters' body parts hold in their Color what a BodyColors wrote, as Studio's do: a file's, once read ([`file_body_colors`]),
+	/// and a recording's whose format says so ([`Document::format`]). Else a character's BodyColors colours every limb as it is drawn: in an
+	/// older recording, a ViewportFrame's snapshot, a scene made in code and a file whose playback touches a BodyColors
+	/// ([`Document::limbs_as_read`]).
 	pub limbs_written: bool,
 	/// The limbs [`file_body_colors`] wrote, each with the Color it held; None in a document without a BodyColors, or never written so.
 	limbs_former: Option<Vec<(Ref, Option<Variant>)>>,
@@ -163,6 +164,10 @@ pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 	}
 	Ok(document)
 }
+
+/// The newest format of a recording this r-object knows ([`super::Playback::playback_version`]).
+#[doc(hidden)]
+pub const PLAYBACK_VERSION: u32 = 2;
 
 /// What an archive's reader reports, as a document's notes: content kept as opaque objects reads as
 /// empty (nothing documents the objects' layout), and whatever else it could not check.
@@ -775,6 +780,22 @@ impl Document {
 				Some(former) => part.properties.insert(color, former),
 				None => part.properties.remove(&color),
 			};
+		}
+	}
+
+	/// Draws a recording by its format's number (r-engine's docs/cli.md "The playback's format number"). None, version 1: its body parts
+	/// may not hold what their BodyColors wrote, so they draw in the BodyColors' colours. 2: each draws in its own Color. A number this
+	/// r-object does not know is drawn as the newest it does, and a warning says so.
+	pub fn format(&mut self, version: Option<u32>) {
+		const NEWER: &str = "the recording is in format ";
+		if version.is_some_and(|version| version >= 2) {
+			self.limbs_written = true;
+		} else {
+			self.limbs_as_read();
+		}
+		self.notes.retain(|note| !note.starts_with(NEWER));
+		if let Some(version) = version.filter(|&version| version > PLAYBACK_VERSION) {
+			self.notes.push(format!("{NEWER}{version} and this r-object knows formats up to {PLAYBACK_VERSION}, so the picture can be wrong: update r-object"));
 		}
 	}
 
