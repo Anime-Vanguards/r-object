@@ -113,7 +113,8 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 		for (var x = 0; x < 2; x++) {
 			let q = min(first + vec2<i32>(x, y), size - 1);
 			let d = textureLoad(depths, q, 0).x;
-			if (d < farthest) {
+			// (of equally far ones, as beside each other on a level floor, the later: the direction is read round it)
+			if (d <= farthest) {
 				farthest = d;
 				chosen = q;
 			}

@@ -196,6 +196,41 @@ fn a_turned_walls_foot_is_shaded_as_recorded() {
 	}
 }
 
+/// Of equally far pixels among a half-resolution pixel's 2 x 2, as the left and right one on a level floor always are, the direction is read
+/// round the later. 48 pixels along six steps turned by 25 degrees (the simulator's recording crease1 of 2026-12-24, view stairs, white
+/// Ambient alone), spread evenly over the 1,495 whose level that decides: Roblox's mean is 140.2, and with the direction read round the
+/// first pixel ours was 139.3.
+#[test]
+fn of_equally_far_pixels_the_later_gives_the_direction() {
+	let rules = Rules::new("equally-far");
+	let mut model = ModelBuilder::new("Turned");
+	let mut part = |at: Vec3, turn: f32, size: Vec3| {
+		let cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(turn.to_radians()), at);
+		model.part(&PartSpec { name: "Part".into(), cframe, size, color: [153; 3], cast_shadow: false, ..Default::default() });
+	};
+	part(Vec3::new(0.0, -1.0, 0.0), 0.0, Vec3::new(400.0, 2.0, 400.0));
+	for step in 1..=6 {
+		let step = step as f32;
+		part(Vec3::new(0.0, step / 2.0, -11.0 - step), 25.0, Vec3::new(40.0, step, 1.0));
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = crate::scene::Environment { ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, brightness: 0.0, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+	let (down, level) = 15f32.to_radians().sin_cos();
+	let eye = Vec3::new(0.0, 6.0, 0.0);
+	let target = eye + 20.0 * Vec3::new(0.0, -down, -level);
+	let picture = rules.red(&scene, (644, 404), CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 });
+	// (row, column)
+	let pixels: [(usize, usize); 48] = [
+		(81, 506), (87, 372), (89, 442), (92, 374), (94, 243), (96, 117), (98, 44), (104, 47), (156, 563), (164, 482),
+		(174, 302), (181, 314), (190, 166), (194, 530), (196, 543), (198, 555), (202, 65), (210, 439), (232, 288), (238, 586),
+		(244, 543), (253, 496), (262, 468), (268, 83), (273, 366), (279, 361), (288, 277), (293, 279), (296, 251), (299, 429),
+		(304, 229), (307, 404), (311, 410), (314, 374), (318, 149), (321, 367), (325, 313), (328, 79), (329, 322), (332, 287),
+		(335, 277), (338, 269), (342, 239), (346, 226), (349, 201), (351, 222), (355, 183), (359, 175),
+	];
+	let mean = pixels.iter().map(|&(row, column)| picture[row * 644 + column] as f32).sum::<f32>() / 48.0;
+	assert!((mean - 140.2).abs() <= 0.5, "the mean of the 48 pixels: {mean}, Roblox 140.2");
+}
+
 /// No dark spots along the foot of a face that runs steeply through the picture: both steps of a surface's direction stay on the
 /// pixel's own surface. Roblox's levels, 160 on the open floor (the simulator's recording crease1 of 2026-12-24, view box, white Ambient
 /// alone): of the 702 pixels within 6 rows of the block's left foot the darkest fiftieth reads 127 at most, the median 133. The darkest
