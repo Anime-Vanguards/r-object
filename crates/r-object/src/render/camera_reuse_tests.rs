@@ -387,8 +387,13 @@
 
 	/// MeshParts of the skinned mesh `rbxassetid://42` ([`skinned_quad`]), each with its bone turned by an angle of its own.
 	fn unlike_poses(count: usize) -> Scene {
+		poses_of(count, |_| "rbxassetid://42".into())
+	}
+
+	/// [`unlike_poses`], each of the mesh `mesh` names for it.
+	fn poses_of(count: usize, mesh: impl Fn(usize) -> String) -> Scene {
 		copies("MeshPart", count, |model, part, copy| {
-			model.set(part, "MeshContent", Content::from_uri("rbxassetid://42"));
+			model.set(part, "MeshContent", Content::from_uri(mesh(copy)));
 			model.set(part, "InitialSize", rbx_dom_weak::types::Vector3::new(2.0, 2.0, 2.0));
 			model.set(part, "HasSkinnedMesh", true);
 			let bone = |name: &str, frame: Affine3A| rbx_dom_weak::InstanceBuilder::new("Bone").with_name(name).with_property("CFrame", crate::scene::build::cframe(frame));
@@ -457,7 +462,9 @@
 			let all = on_one_thread(|| renderer.prefetch_held(&scene));
 			let takes = gpu.held_bytes() - base;
 			let sizes: std::collections::HashMap<*const GpuMesh, u64> = all.meshes.iter().map(|mesh| (Arc::as_ptr(mesh), mesh.bytes)).collect();
-			assert!(all.whole && sizes.len() == COPIES, "{what}: {} meshes", sizes.len());
+			// (the poses' own mesh is held beside them)
+			let made_from = usize::from(what == "poses");
+			assert!(all.whole && sizes.len() == COPIES + made_from, "{what}: {} meshes", sizes.len());
 			assert!(takes >= sizes.values().sum::<u64>(), "{what}: {takes} bytes counted");
 			// (a pose draws with its mesh's indices, which nobody else holds)
 			renderer.release_assets();
@@ -488,6 +495,63 @@
 			let_go();
 			gpu.hold_at_most_for_tests(u64::MAX);
 		}
+	}
+
+	/// A scene of posed skinned meshes that take more turns than one, with a cache that keeps no mesh nothing draws, gets to its
+	/// first frame all the same: the mesh a pose is made from is held beside it, not uploaded again every turn.
+	#[test]
+	fn posed_meshes_past_the_idle_cache_are_all_there_after_some_turns() {
+		const MESHES: usize = 12;
+		let state = FixtureState::new("upload-poses");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let uri = |index: usize| format!("rbxassetid://{}", 200 + index);
+		let small_cache = || {
+			let mut renderer = supplied_renderer(gpu.clone(), state.path());
+			Arc::get_mut(&mut renderer.inner).expect("no other user of it").meshes = crate::render::resources::Cache::new(1);
+			for index in 0..MESHES {
+				renderer.assets.provide(&uri(index), skinned_quad()).unwrap();
+			}
+			// what any frame has: the parts' material
+			drop(on_one_thread(|| renderer.prefetch_held(&copies("Part", 1, |_, _, _| {}))));
+			renderer
+		};
+		let scene = poses_of(MESHES, uri);
+		let done = || {
+			gpu.untold_for_tests(false);
+			gpu.wait_for(gpu.submit([])).unwrap();
+			assert_eq!(gpu.outstanding_uploads(), 0);
+		};
+		let leave = |room: u64| {
+			gpu.untold_for_tests(true);
+			gpu.uploaded(BUDGET - room);
+		};
+		// (what all of it takes, in one turn)
+		let takes = {
+			let renderer = small_cache();
+			done();
+			gpu.untold_for_tests(true);
+			let held = on_one_thread(|| renderer.prefetch_held(&scene));
+			assert!(held.whole && held.meshes.len() == 2 * MESHES, "{} meshes", held.meshes.len());
+			gpu.outstanding_uploads()
+		};
+		assert!(takes > 0);
+		let renderer = small_cache();
+		let (mut held, mut turns) = (Prefetched::default(), 0);
+		while !held.whole {
+			assert!(turns < MESHES, "no first frame after {turns} turns, with {} meshes held", held.meshes.len());
+			done();
+			leave(takes / 4);
+			held = on_one_thread(|| renderer.prefetch_held(&scene));
+			turns += 1;
+		}
+		assert!(turns > 2, "{turns} turns");
+		done();
+		let tried = || renderer.meshes.misses.load(std::sync::atomic::Ordering::Relaxed);
+		let before = tried();
+		let (_, stats) = on_one_thread(|| renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new())).unwrap();
+		assert!(!gpu.take_held_back() && !stats.missing.iter().any(|reason| reason.contains("rbxassetid://")), "{:?}", stats.missing);
+		assert_eq!(tried(), before, "a mesh loaded again for the frame");
 	}
 
 	/// What the caches keep of a scene no longer drawn makes room for the one that is.

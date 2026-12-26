@@ -5332,9 +5332,23 @@ impl Renderer {
 				keep(&texture);
 			}
 		};
-		let meshes: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().filter(|_| !stopped()).map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
+		// each part's mesh and, where that is a posed copy, the mesh it was made from: the next turn and the frame ask for that one
+		// first, and would upload it again each time had the cache let go of it
+		let meshes: Vec<Result<[Option<Arc<GpuMesh>>; 2]>> = scene
+			.parts
+			.par_iter()
+			.enumerate()
+			.filter(|_| !stopped())
+			.map(|(index, part)| {
+				let drawn = self.part_mesh(part)?;
+				let made_from = drawn.0.clone();
+				let (mesh, ..) = self.skinned(part, drawn, scene.live.then_some(index));
+				let made_from = (!Arc::ptr_eq(&made_from, &mesh)).then_some(made_from);
+				Ok([Some(mesh), made_from])
+			})
+			.collect();
 		match held {
-			Some(held) => held.lock().meshes.extend(meshes.into_iter().flatten().map(|(mesh, _, _)| mesh)),
+			Some(held) => held.lock().meshes.extend(meshes.into_iter().flatten().flatten().flatten()),
 			None => drop(meshes),
 		}
 		let materials: Vec<PartMaterial> = scene.parts.par_iter().map(|part| self.part_material(part, &scene.materials, &mut Vec::new(), None, None)).collect();
