@@ -290,6 +290,8 @@ mod recorded_statement_tests;
 #[cfg(test)]
 mod recorded_finish_tests;
 #[cfg(test)]
+mod recorded_mesh_material_tests;
+#[cfg(test)]
 mod recorded_terrain_tests;
 #[cfg(test)]
 mod recorded_sun_tests;
@@ -1793,6 +1795,16 @@ fn drawn_composited(part: &Part) -> bool {
 /// 112 x 112) with their own best offsets and scales.
 const R6_FACE: [f32; 4] = [116.0 / 115.5, 1.0, 0.5 / 115.5, 0.0];
 
+/// Whether a part without a texture of its own shows its Material's maps: all do but one drawn by a SpecialMesh of MeshType FileMesh
+/// or Head, or of one that draws nothing. The other MeshTypes, a BlockMesh and a CylinderMesh (turned its own way:
+/// geometry::cylinder_mesh) show them tiled in studs over the shape as drawn, whatever Scale and Size make it that large
+/// (render::recorded_mesh_material_tests).
+fn shows_material(part: &Part) -> bool {
+	use crate::scene::extract::mesh_type::{FILE_MESH, HEAD, draws_nothing};
+
+	!matches!(part.geometry, Geometry::Special { mesh_type: FILE_MESH | HEAD, .. }) && !draws_nothing(&part.geometry)
+}
+
 /// Whether a Plastic part shows a file's mesh through a SpecialMesh with no texture on it: it shines as SmoothPlastic does. The hats
 /// of the scene board's characters (studio-automation sim-53d9d2c) are 14.4 and 9.9 levels of 255 off (RMS) with Plastic's roughness
 /// and 0.9 and 0.8 with SmoothPlastic's (1.7 and 1.5 at 0.38, 1.5 and 1.2 at 0.42). In the same pictures the blocks a character wears,
@@ -2180,6 +2192,8 @@ enum Primitive {
 	ParallelRamp,
 	Sphere,
 	Cylinder,
+	/// A CylinderMesh's (geometry::cylinder_mesh)
+	CylinderMesh,
 	/// A joint surface's pin and disc (geometry::joint_cylinder)
 	Joint,
 	/// A ConeHandleAdornment's piece (geometry::cone)
@@ -4583,6 +4597,7 @@ impl Renderer {
 			(Primitive::ParallelRamp, geometry::parallel_ramp()),
 			(Primitive::Sphere, geometry::sphere(6)),
 			(Primitive::Cylinder, geometry::cylinder(6)),
+			(Primitive::CylinderMesh, geometry::cylinder_mesh(6)),
 			(Primitive::Cone, geometry::cone(32)),
 			(Primitive::Joint, geometry::joint_cylinder()),
 		] {
@@ -6677,7 +6692,7 @@ impl Renderer {
 					kind::CYLINDER_MESH => {
 						let scaled = size * abs_scale;
 						let diameter = scaled.x.min(scaled.z);
-						(primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(diameter, scaled.y, diameter))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
+						(primitive(Primitive::CylinderMesh), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(diameter, scaled.y, diameter))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
 					}
 					kind::PRISM | kind::PYRAMID | kind::PARALLEL_RAMP | kind::CORNER_WEDGE => {
 						let shape = match *mesh_type {
@@ -12007,7 +12022,7 @@ impl Renderer {
 			// OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED, by instance)
 			// TODO(parity): square or sRGB? (no measurable difference on the models tried)
 			material.flags |= TEX_COLOR;
-		} else if !matches!(part.geometry, Geometry::Special { .. }) {
+		} else if shows_material(part) {
 			// material textures: the part's MaterialVariant (or the base material's override), else
 			// the built-in material's maps; the colour map's texels sRGB-encoded
 			let variant = materials.variant(part.material, &part.material_variant);
