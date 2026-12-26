@@ -7,8 +7,8 @@
 //! - metalness, as its square root, and roughness lie in the red and the green of one BC1 block ([`rough_level`]).
 
 use crate::PixelFormat;
-use crate::encode::{LevelEncoder, flat_block};
-use crate::material::{Colours, LANES, colour_blocks, green_blocks};
+use crate::encode::LevelEncoder;
+use crate::material::{Colours, LANES, colour_blocks, green_blocks, or_even};
 
 /// A `width` x `height` level of a normal map (x in red, y in green), as BC3 blocks with x in alpha and y in green.
 pub fn normal_level(width: u32, height: u32) -> LevelEncoder {
@@ -40,29 +40,7 @@ fn pair_blocks(reds: &[[u8; 16]], greens: &[[u8; 16]]) -> Vec<[u8; 8]> {
 		let colours = |red: &[u8; 16], green: &[u8; 16]| -> Colours { std::array::from_fn(|texel| [red[texel] as f32 / 255.0, green[texel] as f32 / 255.0, 0.0]) };
 		colour_blocks(&reds.iter().zip(greens).map(|(red, green)| (0, colours(red, green))).collect::<Vec<_>>())
 	};
-	let mean = |values: &[u8; 16]| ((values.iter().map(|&value| value as u32).sum::<u32>() + 8) / 16) as u8;
-	let better = |((red, green), fit): ((&[u8; 16], &[u8; 16]), [u8; 8])| {
-		let even = flat_block([mean(red), mean(green), 0]);
-		if left_of_pair(even, red, green) < left_of_pair(fit, red, green) { even } else { fit }
-	};
-	reds.iter().zip(greens).zip(fits).map(better).collect()
-}
-
-/// The sum of the squares a BC1 block of four colours leaves of 16 texels' red and green.
-fn left_of_pair(block: [u8; 8], red: &[u8; 16], green: &[u8; 16]) -> f32 {
-	let ends = [0, 2].map(|at| u16::from_le_bytes([block[at], block[at + 1]]));
-	let steps = |ends: [u16; 2]| {
-		let [first, second] = ends.map(f32::from);
-		[first, second, (2.0 * first + second) / 3.0, (first + 2.0 * second) / 3.0]
-	};
-	let reds = steps(ends.map(|end| (end >> 11) << 3 | end >> 13));
-	let greens = steps(ends.map(|end| (end >> 5 & 63) << 2 | end >> 9 & 3));
-	let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
-	let left = |texel: usize| {
-		let step = (indices >> (2 * texel) & 3) as usize;
-		(reds[step] - red[texel] as f32).powi(2) + (greens[step] - green[texel] as f32).powi(2)
-	};
-	(0..16).map(left).sum()
+	reds.iter().zip(greens).zip(fits).map(|((red, green), fit)| or_even(fit, &std::array::from_fn(|texel| [red[texel], green[texel], 0]))).collect()
 }
 
 /// One channel of each block of RGBA8 texels: blocks past an edge repeat its last texels.

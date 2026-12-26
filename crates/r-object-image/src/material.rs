@@ -6,7 +6,7 @@
 //!   averaged over each texel, in linear light and before that rounding, the map repeating at its edges;
 //! - a block's two colours are the least squares ends of the best of all splits of its 16 texels, in their order along the
 //!   block's main axis, into the four steps between them (a cluster fit, every channel counting the same), and a texel
-//!   takes the step its place in that split says;
+//!   takes the step its place in that split says; or the block is one colour, its mean, where that leaves less ([`or_even`]);
 //! - a block's alpha takes the eight steps that leave the least ([`least_error_block`]), as a normal map's x does.
 //!
 //! The levels are made as the first one's rows come: a level's first rows read the last ones of the level above, so each
@@ -311,7 +311,8 @@ fn encode_blocks(rgba: &[u8], width: u32, height: u32, by_alpha: bool) -> Vec<u8
 			waiting.push((at + 8, colours()));
 		}
 		if waiting.len() == LANES || index + 1 == count {
-			for ((at, _), colour) in waiting.iter().zip(colour_blocks(&waiting)) {
+			for ((at, colours), fit) in waiting.iter().zip(colour_blocks(&waiting)) {
+				let colour = if by_alpha { fit } else { or_even(fit, &colours.map(|colour| colour.map(|value| (value * 255.0 + 0.5) as u8))) };
 				out[*at..at + 8].copy_from_slice(&colour);
 			}
 			waiting.clear();
@@ -369,6 +370,34 @@ fn splits() -> &'static [Split] {
 		}
 		splits
 	})
+}
+
+/// The BC1 block `fit` of 16 texels, or one colour for all of them, their mean, where that leaves no more: a channel has 32 or 64 steps, and a
+/// third of the way between two of them often lies nearer a nearly even block than any of the steps does. A client's material maps are packed
+/// so: the grain of Metal's colour maps (up to all blocks of their small levels) agrees better with a client's pictures than with the fit
+/// alone in every channel, on the lit top and on the shaded front, on four takes of either generation (48 of 48). The NVIDIA Texture Tools
+/// 2.1.0 publish the same choice.
+/// Source: studio-automation audit-materials-soft-pre-2022 and audit-materials-soft-2022 of 2026-12-17
+pub(crate) fn or_even(fit: [u8; 8], texels: &[[u8; 3]; 16]) -> [u8; 8] {
+	let mean = |c: usize| ((texels.iter().map(|texel| texel[c] as u32).sum::<u32>() + 8) / 16) as u8;
+	let even = flat_block([mean(0), mean(1), mean(2)]);
+	if left_of(fit, texels) < left_of(even, texels) { fit } else { even }
+}
+
+/// The sum of the squares a BC1 block of four colours leaves of its 16 texels.
+fn left_of(block: [u8; 8], texels: &[[u8; 3]; 16]) -> f32 {
+	let ends = [0, 2].map(|at| u16::from_le_bytes([block[at], block[at + 1]]));
+	let channels: [fn(u16) -> u16; 3] = [|end| ((end >> 11) << 3) | (end >> 13), |end| (((end >> 5) & 63) << 2) | ((end >> 9) & 3), |end| ((end & 31) << 3) | ((end >> 2) & 7)];
+	let steps = channels.map(|channel| {
+		let [first, second] = ends.map(|end| channel(end) as f32);
+		[first, second, (2.0 * first + second) / 3.0, (first + 2.0 * second) / 3.0]
+	});
+	let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+	let left = |(texel, colour): (usize, &[u8; 3])| {
+		let step = ((indices >> (2 * texel)) & 3) as usize;
+		(0..3).map(|c| (steps[c][step] - colour[c] as f32).powi(2)).sum::<f32>()
+	};
+	texels.iter().enumerate().map(left).sum()
 }
 
 /// The steps of a channel of a block's colours: 5 bits, 6 for green.
@@ -747,6 +776,25 @@ mod tests {
 			let made = squares(&decoded(block));
 			assert!((made - least).abs() < 1e-5, "round {round}: {made} for {least}");
 		}
+	}
+
+	/// A material's block that varies by one level is one colour more often than not, always one within 2 of its texels, and one that varies by
+	/// 40 keeps its detail.
+	/// Source: studio-automation audit-materials-soft-pre-2022 of 2026-12-17 ([`or_even`])
+	#[test]
+	fn a_nearly_even_block_is_one_colour() {
+		let drawn = |grey: u8, span: usize| -> (u8, bool) {
+			let texels: [u8; 16] = std::array::from_fn(|texel| grey + (texel * 7 % 16 * span / 16) as u8);
+			let block = encode_level(&texels.map(|value| [value, value, value, 255]).concat(), 4, 4)[8..].to_vec();
+			let image = crate::to_rgba8(&Image { format: PixelFormat::Bc1, levels: vec![block], ..Image::from_rgba8(4, 4, vec![0; 64]) });
+			let greens: Vec<u8> = image.levels[0].chunks_exact(4).map(|texel| texel[1]).collect();
+			let furthest = greens.iter().zip(texels).map(|(&green, texel)| green.abs_diff(texel)).max().unwrap();
+			(furthest, greens.iter().all(|&green| green == greens[0]))
+		};
+		let faint: Vec<_> = (60..200).map(|grey| drawn(grey, 2)).collect();
+		assert!(faint.iter().all(|&(furthest, _)| furthest <= 2), "{faint:?}");
+		assert!(faint.iter().filter(|(_, even)| *even).count() > 70, "{faint:?}");
+		assert!((60..200).all(|grey| matches!(drawn(grey, 40), (0..=8, false))));
 	}
 
 	/// The blocks, a batch at a time or a level's first rows last, are each made of their own texels; an opaque map keeps the colour
