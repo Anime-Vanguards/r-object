@@ -94,3 +94,49 @@ fn a_part_that_falls_through_a_casters_shade_takes_the_grid_along() {
 		assert!(greens[2] > greens[0] + 5, "{name}: the shade grows lighter on its way down: {greens:?}");
 	}
 }
+
+/// The sky's shade shares that grid, and a grid that goes on for the sun gives it as Roblox does: the block and the screen above under
+/// OutdoorAmbient (128, 128, 128) alone, in a Roblox 0.751 client at graphics quality level 21, whose light under the block
+/// is 2 of 255 right under it and 86 a hundred studs down (studio-automation light-grid-sky, two takes). A lit emitter out of the picture
+/// has the grid carry the sun.
+#[test]
+fn the_skys_shade_in_a_grid_that_carries_the_sun_fades_far_under_a_block() {
+	let state = FixtureState::new("grid-sky-reach");
+	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+	let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+	let mut model = crate::scene::build::ModelBuilder::new("Docs");
+	let lean = Affine3A::from_rotation_translation(glam::Quat::from_rotation_x(-30.0f32.to_radians()), Vec3::new(72.0, 64.0, 64.0));
+	model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(72.0, 122.0, 64.0)), size: Vec3::new(64.0, 4.0, 512.0), color: [90; 3], ..Default::default() });
+	model.part(&PartSpec { cframe: lean, size: Vec3::new(340.0, 160.0 / 30.0f32.to_radians().cos(), 0.05), color: [255; 3], cast_shadow: false, ..Default::default() });
+	let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(72.0, 64.0, 32.0)), size: Vec3::ONE, transparency: 1.0, cast_shadow: false, ..Default::default() });
+	model.child(holder, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Rate", 0.0f32));
+	let root = model.dom.root_ref();
+	let grey = rbx_dom_weak::types::Color3::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0);
+	model.child(root, super::docs_light_tests::lighting(&[("LightingStyle", rbx_dom_weak::types::Enum::from_u32(1).into()), ("GlobalShadows", true.into()), ("OutdoorAmbient", grey.into()), ("ClockTime", 13.0f32.into()), ("GeographicLatitude", 23.5f32.into())], Vec::new()));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let view = ViewRequest { width: 1920, height: 1080, camera: CameraSpec::LookAt { eye: [72.0, 64.0, 364.0], target: [72.0, 64.0, 64.0], fov: 28.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+	let across = [32.0f32, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 96.0, 104.0, 112.0];
+	let recorded: [(f32, [f32; 11]); 6] = [
+		(100.0, [131.0, 126.0, 87.0, 26.0, 4.0, 2.0, 4.0, 27.0, 88.0, 126.0, 131.0]),
+		(84.0, [131.0, 127.0, 103.0, 55.0, 21.0, 10.0, 21.0, 56.0, 103.0, 127.0, 131.0]),
+		(68.0, [131.0, 127.0, 110.0, 74.0, 39.0, 25.0, 40.0, 75.0, 110.0, 128.0, 131.0]),
+		(52.0, [131.0, 128.0, 114.0, 87.0, 56.0, 43.0, 56.0, 88.0, 115.0, 128.0, 131.0]),
+		(28.0, [131.0, 128.0, 119.0, 99.0, 77.0, 66.0, 77.0, 100.0, 119.0, 128.0, 131.0]),
+		(12.0, [131.0, 128.0, 121.0, 105.0, 88.0, 80.0, 88.0, 106.0, 121.0, 128.0, 131.0]),
+	];
+	let mut misses = Vec::new();
+	for (height, row) in recorded {
+		for (x, studio) in across.into_iter().zip(row) {
+			let up = height - 3.0 - 64.0;
+			let depth = 300.0 + up * 30.0f32.to_radians().tan() - 0.025 / 30.0f32.to_radians().cos();
+			let scale = 540.0 / 14.0f32.to_radians().tan() / depth;
+			let (column, line) = ((960.0 + (x - 72.0) * scale) as usize, (540.0 - up * scale) as usize);
+			let drawn = f32::from(images[0].rgba[(line * 1920 + column) * 4 + 1]);
+			if (drawn - studio).abs() > 5.0 {
+				misses.push(format!("({x}, {height}): {drawn}, Studio {studio}"));
+			}
+		}
+	}
+	assert!(misses.is_empty(), "{}", misses.join("; "));
+}
