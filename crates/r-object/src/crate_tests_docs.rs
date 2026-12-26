@@ -12,6 +12,8 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
     #[cfg(test)]
+    pub use r_object_scene::cost::in_scene::FORCEFIELD;
+    #[cfg(test)]
     pub use r_object_draw::cost::cull;
     #[cfg(test)]
     pub use r_object_draw::cost::in_draw;

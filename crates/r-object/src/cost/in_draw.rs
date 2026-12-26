@@ -110,7 +110,7 @@ pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, O
 #[doc(hidden)]
 pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	let cutout = part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY);
-	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() {
+	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() {
 		return None;
 	}
 	let (triangles, detail) = occluder_shape(part, meshes).ok()?;

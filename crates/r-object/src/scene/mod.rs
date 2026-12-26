@@ -583,6 +583,9 @@ pub struct Part {
 	/// A part of a Humanoid's model, at any depth (its body parts, its accessories' handles, anything else in it;
 	/// [`character::Characters::holds`]): see [`opaque_transparency`].
 	pub in_character: bool,
+	/// Drawn among what blends, without writing depth, even where it covers all behind it: a ForceField on a FileMesh without a texture,
+	/// which looks as SmoothPlastic does (extract.rs `mesh_material`).
+	pub blends_opaque: bool,
 	/// What an adornment's piece has that a part doesn't.
 	pub adorned: Option<Adorned>,
 	/// Stands in for what Studio draws at random per part (some materials' texture offset, the

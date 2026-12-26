@@ -1104,7 +1104,8 @@ fn r6_limb_mesh(name: &str) -> Option<(&'static str, Vec3)> {
 /// Without a texture every material draws as SmoothPlastic there, Neon without its glow: recorded with our own automation tool
 /// (studio-automation ro-issues-1223/neon3, two takes) on a FileMesh ball and a Head under the sun as Neon, Plastic, SmoothPlastic, Wood,
 /// Metal, Foil, DiamondPlate, Glass, Ice and Slate, all within 2 of 255 of each other, and black in the dark. ForceField does so on a
-/// FileMesh (forcefield-specialmesh plain, vc) and on a Head. The other MeshTypes glow as Neon and keep their material. Under a texture
+/// FileMesh (forcefield-specialmesh plain, vc), where it still draws among what blends ([`Part::blends_opaque`]), and on a Head, where that
+/// is not recorded. The other MeshTypes glow as Neon and keep their material. Under a texture
 /// a FileMesh's Neon shines as Plastic does, as a MeshPart's own texture makes it (sun-smball-Neon-face).
 /// A character's Head keeps its own here, and is drawn as render's `classic_head_material` says. A character's other body parts drawn
 /// by such a mesh were not recorded and keep theirs, but for a FileMesh's ForceField.
@@ -1487,6 +1488,7 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		body_part: character.as_ref().map(|character| character.rig_type),
 		composite: None,
 		in_character: characters.holds(document, instance),
+		blends_opaque: false,
 		adorned: None,
 		seed,
 		collision,
@@ -1597,6 +1599,7 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 	let own_material = part.material;
 	part.material = mesh_material(&part, texture.is_some(), character.is_some(), character.is_some() && instance.name == "Head");
 	part.own_material = (part.material != own_material).then_some(own_material);
+	part.blends_opaque = own_material == FORCEFIELD && part.material != FORCEFIELD && matches!(part.geometry, Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. });
 	if no_face_head(no_face_mesh, character.as_deref(), instance.name.as_str()) {
 		part.decals.clear();
 	}

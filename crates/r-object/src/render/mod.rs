@@ -1896,7 +1896,7 @@ fn hidden_effects(scene: &Scene, effects: &[(usize, (Vec3, Vec3))], camera: &Cam
 		.filter(|part| {
 			// Match `cost::part_occluder` + `cost::ranked_occluders` eligibility before loading mesh stats.
 			let cutout = scene.materials.cuts_out(part);
-			if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() {
+			if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() {
 				return false;
 			}
 			let bounds = crate::cost::cull::world_box(&part.cframe, part.size);
@@ -6398,7 +6398,7 @@ impl Renderer {
 					// a see-through part's decals sort with it among the transparent things, drawn right
 					// after it (particle-decal-order); a ForceField is one at Transparency 0 too
 					// (recorded_forcefield_decal_tests)
-					transparent: part.transparency > 0.0 || part.material == crate::cost::FORCEFIELD,
+					transparent: part.transparency > 0.0 || part.material == crate::cost::FORCEFIELD || part.blends_opaque,
 					double_sided: false,
 					casts_shadow: decal_casts,
 					casts_light_shadow: decal_casts,
@@ -6664,7 +6664,7 @@ impl Renderer {
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
 			// A SelectionSphere's outline draws with what blends, opaque or not, and writes no depth: its surface, a smaller ball
 			// behind it, shows over it when see-through (scene::adornments)
-			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
+			let transparent = forcefield || part.blends_opaque || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			// a terrain's material over another (scene::terrain::layers), drawn as a decal is

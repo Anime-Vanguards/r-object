@@ -758,6 +758,7 @@ fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, middle: Opti
 		body_part: None,
 		composite: None,
 		in_character: false,
+		blends_opaque: false,
 		adorned: None,
 		seed: key,
 		collision: None,

@@ -140,6 +140,33 @@ fn a_see_through_file_mesh_sorts_by_the_middle_of_its_meshs_box() {
 	}
 }
 
+/// A ForceField FileMesh without a texture covers what is behind it at Transparency 0, but draws among what blends and writes no depth: a
+/// see-through pane 3 studs behind it whose own middle is nearer the camera shows over it, and one 3 studs before it whose middle lies
+/// farther shows over nothing of it, as at Transparency 0.3. Over the same mesh in SmoothPlastic it is the other way round (studio-automation
+/// fleet-1224/review-ro-rec ff-slanted of 2026-12-25, two takes, Roblox Studio 0.751, graphics quality level 21).
+#[test]
+fn an_untextured_forcefield_file_mesh_draws_among_what_blends() {
+	let stage = Stage::new("file-mesh-forcefield");
+	let mesh = stage.mesh("square.mesh", &[(Vec3::ZERO, 0.5)]);
+	let mut model = ModelBuilder::new("Order");
+	let mut points = Vec::new();
+	for (row, (material, transparency)) in [(crate::cost::FORCEFIELD, 0.0), (crate::cost::FORCEFIELD, 0.3), (materials::SMOOTH_PLASTIC, 0.0)].into_iter().enumerate() {
+		// (each pane starts at its mesh's middle and turns away from the camera or towards it)
+		for (x, turn, length, middle) in [(-14.0, -45.0f32, 12.0, Vec3::new(6.0, 0.0, 2.0)), (2.4, 45.0, 11.0, Vec3::new(5.5, 0.0, -1.5))] {
+			let at = Vec3::new(x, (1.0 - row as f32) * 6.0, 0.0);
+			let card = model.part(&PartSpec { name: "Card".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(3.2), color: BLUE, material, transparency, cast_shadow: false, ..Default::default() });
+			let kind = Enum::from_u32(crate::scene::extract::mesh_type::FILE_MESH);
+			model.child(card, InstanceBuilder::new("SpecialMesh").with_property("MeshType", kind).with_property("MeshId", ContentId::from(mesh.as_str())).with_property("Scale", Vector3::new(3.2, 3.2, 3.2)));
+			let pane = Affine3A::from_translation(at + middle) * Affine3A::from_rotation_y(turn.to_radians());
+			model.part(&PartSpec { name: "Pane".into(), cframe: pane, size: Vec3::new(length * std::f32::consts::SQRT_2, 4.8, 0.1), color: RED, transparency: 0.5, cast_shadow: false, ..Default::default() });
+			points.push(at + Vec3::new(1.2, 0.4, 0.0));
+		}
+	}
+	let pixels = stage.pixels(model, vec![], [0.0, 0.0, 80.0], &points);
+	let shows = pixels.iter().map(|pixel| pixel[0] > pixel[2] / 2).collect::<Vec<_>>();
+	assert_eq!(shows, [true, false, true, false, false, true], "the pane behind and the one before, over the ForceField at 0 and 0.3 and over SmoothPlastic: {pixels:?}");
+}
+
 /// A depth of field blurs a see-through FileMesh by how far its mesh is, not its part: in Studio, with all that is more than 22 studs out
 /// blurred, one drawn 20 studs out stays sharp with its part 80 studs behind it, and one drawn 80 studs out blurs with its part beside
 /// the camera, each as a block there and a FileMesh with its part 1.25 studs behind it do.

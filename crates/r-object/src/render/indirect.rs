@@ -1802,7 +1802,7 @@ impl IndirectScene {
 		megabuffer: &GeometryMegabuffer,
 		(cube_ic, cube_fi, cube_bv): (u32, u32, i32),
 	) -> Option<GpuOccluder> {
-		if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
+		if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 			return None;
 		}
 		let (model, ic, fi, bv, positions) = match &part.geometry {
