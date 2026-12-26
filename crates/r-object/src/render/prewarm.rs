@@ -534,9 +534,9 @@ impl CpuPrewarm {
 				.iter()
 				.map(|part| part_drawn_bounds(part, &decoded_meshes))
 				.collect();
-			let bounds = scene.framing_bounds_drawn(&drawn);
-			let sun = super::grid_sun_for(scene, views, bounds);
-			let light_box = super::light_box::first(scene, views, bounds, None);
+			let framing = scene.framing_drawn(&drawn);
+			let sun = super::grid_sun_for(scene, views, &framing);
+			let light_box = super::light_box::first(scene, views, framing.camera, None);
 			let key = lightgrid::key(scene, sun, light_box);
 			lightgrid::build_in(scene, None, keep_detail, sun, light_box).map(|state| (key, state))
 		} else {

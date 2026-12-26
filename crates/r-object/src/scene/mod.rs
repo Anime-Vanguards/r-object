@@ -365,7 +365,7 @@ impl Scene {
 		Some((middle - half, middle + half))
 	}
 
-	/// Bounds for framing the camera and fitting the shadow map: [`Scene::bounds`] without extreme
+	/// Bounds of what matters of the scene ([`Framing::all`]): [`Scene::bounds`] without extreme
 	/// outliers, parts whose centre lies more than ten times the 90th-percentile distance (and at
 	/// least 50 studs) from the median centre — a place's kill brick a million studs below the map
 	/// would otherwise shrink everything else to a dot.
@@ -378,19 +378,14 @@ impl Scene {
 	/// mesh at its Scale: an accessory's Handle) or fill little of it (a sword's thin blade). One larger than any part can be
 	/// that reaches past the outliers' distance is left out of a part that doesn't ([`framed_box`]).
 	pub fn framing_bounds_drawn(&self, drawn: &[Option<(Vec3, Vec3)>]) -> Option<(Vec3, Vec3)> {
+		self.framing_drawn(drawn).all
+	}
+
+	/// [`Scene::framing_bounds_drawn`], and that box as an orbit camera frames it.
+	pub fn framing_drawn<'a>(&'a self, drawn: &[Option<(Vec3, Vec3)>]) -> Framing {
 		let drawn = |index: usize| drawn.get(index).copied().flatten();
-		let union = |parts: &mut dyn Iterator<Item = (usize, &Arc<Part>)>, world_box: &dyn Fn(usize, &Part) -> (Vec3, Vec3)| {
-			let mut min = Vec3::splat(f32::INFINITY);
-			let mut max = Vec3::splat(f32::NEG_INFINITY);
-			for (index, part) in parts {
-				let (low, high) = world_box(index, part);
-				min = min.min(low);
-				max = max.max(high);
-			}
-			(min.x <= max.x).then_some((min, max))
-		};
 		if self.parts.len() <= 8 {
-			return union(&mut self.parts.iter().enumerate(), &|index, part| world_box(part, drawn(index)));
+			return Framing::of(self.parts.iter().enumerate().map(|(index, part)| (world_box(part, drawn(index)), part)));
 		}
 		let centers: Vec<Vec3> = self.parts.iter().map(|part| Vec3::from(part.cframe.translation)).collect();
 		let median = |axis: usize| {
@@ -403,10 +398,94 @@ impl Scene {
 		let mut distances: Vec<f32> = centers.iter().map(|center| center.distance(middle)).collect();
 		let tenth = distances.len() * 9 / 10;
 		let limit = (*distances.select_nth_unstable_by(tenth, f32::total_cmp).1 * 10.0).max(50.0);
-		let mut kept = self.parts.iter().enumerate().filter(|(index, _)| centers[*index].distance(middle) <= limit);
-		let framed = |index: usize, part: &Part| framed_box(part, drawn(index), middle, limit);
-		union(&mut kept, &framed).or_else(|| union(&mut self.parts.iter().enumerate(), &framed))
+		let framed = |(index, part): (usize, &'a Arc<Part>)| (framed_box(part, drawn(index), middle, limit), part);
+		let kept = Framing::of(self.parts.iter().enumerate().filter(|(index, _)| centers[*index].distance(middle) <= limit).map(framed));
+		if kept.all.is_some() { kept } else { Framing::of(self.parts.iter().enumerate().map(framed)) }
 	}
+}
+
+/// The box round a scene's parts, and the box an orbit camera frames of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Framing {
+	/// Every part's, a ground's too: what the light has to reach
+	pub all: Option<(Vec3, Vec3)>,
+	/// Without a large ground under much smaller things ([`ground_in_frame`])
+	pub camera: Option<(Vec3, Vec3)>,
+}
+
+impl Framing {
+	fn of<'a>(parts: impl Iterator<Item = ((Vec3, Vec3), &'a Arc<Part>)>) -> Self {
+		let (mut rest, mut grounds, mut shown) = (None, Vec::new(), false);
+		for (each, part) in parts {
+			if is_ground(each) {
+				grounds.push(each);
+			} else {
+				rest = Some(joined(rest, each));
+				shown |= shows(part);
+			}
+		}
+		Self::over(rest, grounds.into_iter(), || shown)
+	}
+
+	/// Of the box round everything but the grounds, the grounds' boxes ([`is_ground`]), and whether anything but them shows
+	/// ([`shows`]; asked where one would be left out).
+	#[doc(hidden)]
+	pub fn over(rest: Option<(Vec3, Vec3)>, grounds: impl Iterator<Item = (Vec3, Vec3)> + Clone, shown: impl FnOnce() -> bool) -> Self {
+		let all = grounds.clone().fold(rest, |all, ground| Some(joined(all, ground)));
+		// (tiles side by side are as wide a ground as they lie)
+		let spread = grounds.clone().fold(None, |spread, ground| Some(joined(spread, ground))).map_or(0.0, |(low, high)| (high.x - low.x).max(high.z - low.z));
+		let camera = rest.map(|rest| {
+			grounds.fold(rest, |framed, ground| {
+				let (whole, share) = (joined(Some(rest), ground), ground_in_frame(rest, ground, spread));
+				match share {
+					0.0 => framed,
+					1.0 => joined(Some(framed), whole),
+					_ => joined(Some(framed), (rest.0.lerp(whole.0, share), rest.1.lerp(whole.1, share))),
+				}
+			})
+		});
+		// (a scene of grounds alone frames them, one with an invisible spawn on them too)
+		Self { all, camera: camera.filter(|_| camera == all || shown()).or(all) }
+	}
+}
+
+/// `each` and the boxes before it.
+#[doc(hidden)]
+pub fn joined(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> (Vec3, Vec3) {
+	let (low, high) = before.unwrap_or((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
+	(low.min(each.0), high.max(each.1))
+}
+
+/// The studs a ground is at least long and wide, and how many times wider than thick (a tilted one's box is thick).
+const GROUND_STUDS: f32 = 256.0;
+const GROUND_FLAT: f32 = 16.0;
+/// How many times wider than everything else the grounds are from which the camera leaves them out; up to half as many it frames
+/// all of them, and between the two a part.
+const GROUND_WIDER: f32 = 8.0;
+
+/// Whether a part itself draws anything.
+#[doc(hidden)]
+pub fn shows(part: &Part) -> bool {
+	!part.shadow_only && (part.transparency < 1.0 || !part.decals.is_empty())
+}
+
+/// Whether a part's box in the world is a ground's: large, flat and level.
+#[doc(hidden)]
+pub fn is_ground((low, high): (Vec3, Vec3)) -> bool {
+	let size = high - low;
+	size.x.min(size.z) >= GROUND_STUDS && size.y * GROUND_FLAT <= size.x.min(size.z)
+}
+
+/// How much of a ground the camera frames round `rest`, the box of everything else: all (1) unless the grounds, `spread` studs
+/// across, are many times wider and `rest` stands on this one. It goes over from one to the other bit by bit, so that the
+/// picture of a live scene whose things spread out doesn't jump.
+fn ground_in_frame(rest: (Vec3, Vec3), ground: (Vec3, Vec3), spread: f32) -> f32 {
+	let wider = spread / (rest.1 - rest.0).max_element().max(f32::MIN_POSITIVE);
+	let narrow = ((GROUND_WIDER - wider) / (GROUND_WIDER * 0.5)).clamp(0.0, 1.0);
+	// (from above, a ground hides what lies under it)
+	let (middle, top) = ((rest.0.y + rest.1.y) * 0.5, ground.1.y);
+	let under = ((top - middle) / ((top - ground.0.y) * 0.5).max(1.0)).clamp(0.0, 1.0);
+	narrow.max(under)
 }
 
 /// The most studs a part's Size can have along an axis.
