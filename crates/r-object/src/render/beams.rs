@@ -8,7 +8,7 @@ use glam::{Quat, Vec3};
 use wgpu::util::DeviceExt;
 
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
-use crate::scene::Beam;
+use crate::scene::{Beam, turns};
 
 #[doc(hidden)]
 pub use r_object_draw::render::beams::in_draw;
@@ -203,7 +203,7 @@ pub fn beam_curve_hash(beam: &Beam, segs: u32) -> u64 {
 pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::CachedBeamCurve {
 	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
 	let ctrl = control(beam);
-	let (rotation0, rotation1) = (rotation(a0), rotation(a1));
+	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
 	let y0 = rotation0 * Vec3::Y;
 	let points: Vec<Vec3> = (0..=segments).map(|index| bezier(ctrl, index as f32 / segments as f32)).collect();
 	let mut along = Vec::with_capacity(points.len());
@@ -314,63 +314,12 @@ pub fn face_camera_side(beam: &Beam, eye: Vec3, y0: Vec3) -> impl FnMut(Vec3, Ve
 }
 
 /// The width direction a fraction `f` of the way from Attachment0 to Attachment1: the Y axis of
-/// their rotations slerped, not a normalised lerp of the axes (beam-shape: twist), nor a slerp of
-/// the Y axes alone (beam-misc: twist-diagonal, Attachment1 turned about the diagonal).
-///
-/// The way round is the one `CFrame:Lerp` takes between the attachments' `WorldCFrame`s. It counts when
-/// they are half a turn apart, as the two ends of a flat arch are: one way the arch keeps its width, the
-/// other it is pinched twice, and only the last bits of the rotations' dot decide
-/// (recorded_beam_half_turn_tests). So its sum is written out: the order of the sums, here and in
-/// [`rotation`], and 0.99981 are those of r-engine's `CFrame:Lerp` (`lerp_rotation`, measured with its
-/// `cframe_order.luau` by what a script prints), and glam's `Quat::dot`, which adds in another order, sends
-/// 30 of the 476 pairs measured the other way.
+/// their rotations slerped ([`turns`]), not a normalised lerp of the axes (beam-shape: twist), nor a slerp of
+/// the Y axes alone (beam-misc: twist-diagonal, Attachment1 turned about the diagonal). Where they are half a
+/// turn apart, as the two ends of a flat arch are, one way round the arch keeps its width and the other it is
+/// pinched twice (recorded_beam_half_turn_tests).
 fn twist(rotation0: Quat, rotation1: Quat, f: f32) -> Vec3 {
-	let (a, b) = (rotation0.to_array(), rotation1.to_array());
-	let dot = (a[0] * b[0] + a[1] * b[1]) + (a[2] * b[2] + a[3] * b[3]);
-	let (rotation1, dot) = if dot < 0.0 { (-rotation1, -dot) } else { (rotation1, dot) };
-	// too near for a slerp's sines, and a blend gives the same there
-	let (weight0, weight1) = if dot > 0.99981 {
-		(1.0 - f, f)
-	} else {
-		let angle = dot.acos();
-		(((1.0 - f) * angle).sin(), (f * angle).sin())
-	};
-	(rotation0 * weight0 + rotation1 * weight1).normalize() * Vec3::Y
-}
-
-/// An attachment's rotation (its CFrame may carry scale from an odd parent; only the axes count), as
-/// [`twist`] needs it: from the CFrame's own numbers, down to their last bits, with the sign Studio's has.
-fn rotation(cframe: &glam::Affine3A) -> Quat {
-	let mut m = glam::Mat3::from(cframe.matrix3);
-	if !(m.transpose() * m).abs_diff_eq(glam::Mat3::IDENTITY, 1e-4) || m.determinant() < 0.0 {
-		let x = m.x_axis.normalize_or(Vec3::X);
-		let z = x.cross(m.y_axis).normalize_or(Vec3::Z);
-		m = glam::Mat3::from_cols(x, z.cross(x), z);
-	}
-	let diagonal = [m.x_axis.x, m.y_axis.y, m.z_axis.z];
-	let trace = (diagonal[0] + diagonal[1]) + diagonal[2];
-	if trace > 0.0 {
-		let root = (trace + 1.0).sqrt();
-		let scale = 0.5 / root;
-		return Quat::from_xyzw((m.y_axis.z - m.z_axis.y) * scale, (m.z_axis.x - m.x_axis.z) * scale, (m.x_axis.y - m.y_axis.x) * scale, root * 0.5);
-	}
-	// around the largest of the diagonal, which comes out negative, where r-engine has it positive: for 10 of the
-	// 476 pairs measured the dot with a rotation from above is exactly 0, and only this sign gives Studio's way. It
-	// is fitted to those pairs, not seen in a number. Which branch a trace of exactly 0 takes isn't settled: the one
-	// pair with one (the test's 11th) goes the same way in both
-	let mut i = if diagonal[1] > diagonal[0] { 1 } else { 0 };
-	if diagonal[2] > diagonal[i] {
-		i = 2;
-	}
-	let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-	let root = (((1.0 + diagonal[i]) - diagonal[j.min(k)]) - diagonal[j.max(k)]).sqrt();
-	let scale = -0.5 / root;
-	let mut q = [0.0; 4];
-	q[i] = root * -0.5;
-	q[j] = (m.col(i)[j] + m.col(j)[i]) * scale;
-	q[k] = (m.col(i)[k] + m.col(k)[i]) * scale;
-	q[3] = (m.col(j)[k] - m.col(k)[j]) * scale;
-	Quat::from_array(q)
+	turns::lerp(rotation0, rotation1, f) * Vec3::Y
 }
 
 fn bezier(p: [Vec3; 4], t: f32) -> Vec3 {
@@ -476,7 +425,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 	let start = Vec3::from(a0.translation);
 	let end = Vec3::from(a1.translation);
 	let control = control(beam);
-	let (rotation0, rotation1) = (rotation(a0), rotation(a1));
+	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
 	let y0 = rotation0 * Vec3::Y;
 	let segments = lod_segments(beam.segments, start, end, eye);
 	let points: Vec<Vec3> = (0..=segments).map(|index| bezier(control, index as f32 / segments as f32)).collect();

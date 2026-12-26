@@ -59,6 +59,8 @@ pub mod terrain;
 pub mod camera;
 pub mod props;
 pub mod trails;
+#[doc(hidden)]
+pub mod turns;
 
 use std::sync::Arc;
 

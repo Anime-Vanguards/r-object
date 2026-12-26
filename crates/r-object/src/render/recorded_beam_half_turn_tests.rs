@@ -6,7 +6,7 @@
 //! goes the way `CFrame:Lerp` goes between the two `WorldCFrame`s, in all 216.
 
 use super::beams::{BeamVertex, build_cached_beam_curve, triangles};
-use crate::scene::beams::Beam;
+use crate::scene::{beams::Beam, playback};
 use glam::{Affine3A, Mat3, Vec3};
 
 /// Whether the arch kept its width, and what `WorldCFrame:GetComponents()` gave for the rotation of each of its Attachments, R00
@@ -114,6 +114,25 @@ fn a_flat_arch_turns_the_way_studio_turns_it() {
 				}
 			}
 			false
+		})
+		.collect();
+	assert!(wrong.is_empty(), "{} of {} the other way round: {wrong:?}", wrong.len(), ARCHES.len());
+}
+
+/// `CFrame:Lerp` itself, for a motion between two keys and a tweened CFrame: halfway the Y axis points along the start's X where the
+/// arch keeps its width (its `up` above), against it where it's pinched.
+#[test]
+fn a_motion_turns_the_way_cframe_lerp_does() {
+	let wrong: Vec<usize> = (0..ARCHES.len())
+		.filter(|&index| {
+			let (keeps, rotations) = ARCHES[index];
+			let beam = arch(rotations);
+			let up = Vec3::from(beam.attachment0.matrix3.x_axis) * if keeps { 1.0 } else { -1.0 };
+			let keys = [beam.attachment0, beam.attachment1].map(|key| serde_json::json!(playback::transform_cframe(&key)));
+			let halfway = playback::lerp_value(&keys[0], &keys[1], 0.5);
+			let tweened = Vec3::from_array([4, 7, 10].map(|place| halfway[place].as_f64().unwrap() as f32));
+			let moved = Vec3::from(playback::between(&beam.attachment0, &beam.attachment1, 0.5).matrix3.y_axis);
+			[moved, tweened].iter().any(|side| !side.abs_diff_eq(up, 1e-5))
 		})
 		.collect();
 	assert!(wrong.is_empty(), "{} of {} the other way round: {wrong:?}", wrong.len(), ARCHES.len());

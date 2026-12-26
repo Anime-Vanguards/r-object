@@ -8,7 +8,7 @@
 
 
 use anyhow::{Context, Result, bail};
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{Ref, Variant};
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::nonfinite;
 use super::load::Document;
 use super::trails::TrailPoint;
-use super::{Scene, props};
+use super::{Scene, props, turns};
 use crate::render::particles::in_scene::{LONGEST_LIFE, expired};
 
 #[doc(hidden)]
@@ -485,17 +485,9 @@ pub fn transform_cframe(transform: &Affine3A) -> [f32; 12] {
 	[p.x, p.y, p.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z]
 }
 
-/// A rotation without scale (an odd CFrame may carry some), for slerping.
-fn rotation(transform: &Affine3A) -> Quat {
-	let m = transform.matrix3;
-	let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
-	let y = Vec3::from(m.y_axis);
-	let z = x.cross(y).normalize_or(Vec3::Z);
-	Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z))
-}
-
-/// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped. What a motion draws
-/// between two keys, and a camera track ([`crate::video::track_camera`]) the same way, so a camera that
+/// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped, the way round `CFrame:Lerp`
+/// goes ([`turns`]). What a motion draws between two keys, and a camera track
+/// ([`crate::video::track_camera`]) the same way, so a camera that
 /// rides a moving part stays where it is on the part. One rotation at both keys stays to its last bit, which
 /// a quaternion would round: it turns the image of a flat particle going straight up (render::particles
 /// `perpendicular_up`).
@@ -504,7 +496,7 @@ pub fn between(a: &Affine3A, b: &Affine3A, alpha: f32) -> Affine3A {
 	if a.matrix3 == b.matrix3 {
 		return Affine3A { matrix3: a.matrix3, translation: position.into() };
 	}
-	Affine3A::from_rotation_translation(rotation(a).slerp(rotation(b), alpha), position)
+	Affine3A::from_rotation_translation(turns::lerp(turns::rotation(a), turns::rotation(b), alpha), position)
 }
 
 /// The last world update before `time`: the playback's frames, else the 1/60 s grid ([`frame_times`]);
@@ -911,7 +903,7 @@ pub fn lerp_value(a: &serde_json::Value, b: &serde_json::Value, alpha: f32) -> s
 		(serde_json::Value::Array(_), serde_json::Value::Array(_)) if cframe(a).is_some_and(|from| !skewed(&from)) && cframe(b).is_some_and(|to| !skewed(&to)) => {
 			let (from, to) = (cframe(a).unwrap_or_default(), cframe(b).unwrap_or_default());
 			let position = Vec3::from(from.translation).lerp(Vec3::from(to.translation), alpha);
-			cframe_json(Affine3A::from_rotation_translation(rotation(&from).slerp(rotation(&to), alpha), position))
+			cframe_json(Affine3A::from_rotation_translation(turns::lerp(turns::rotation(&from), turns::rotation(&to), alpha), position))
 		}
 		(serde_json::Value::Array(a), serde_json::Value::Array(b)) if a.len() == b.len() => {
 			serde_json::Value::Array(a.iter().zip(b).map(|(a, b)| lerp_value(a, b, alpha)).collect())
