@@ -173,6 +173,8 @@ pub mod render {
         pub(crate) use r_object_test_kit::render::recorded_mesh_sort_tests::in_test_kit::squares;
     }
     #[cfg(test)]
+    mod recorded_sky_alpha_tests;
+    #[cfg(test)]
     pub use r_object_test_kit::render::recorded_pictures;
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_scenes;

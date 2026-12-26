@@ -138,7 +138,7 @@ pub mod render {
     #[allow(unused_imports)]
     pub(crate) use r_object_draw::render::resources::GpuMesh;
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::in_light::{LiveGrid, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyFaceImages, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, sky_texel_levels, stretched_texels};
+    pub(crate) use r_object_light::render::in_light::{LiveGrid, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, sky_texel_levels, stretched_texels};
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::in_scene::ViewRequest;
     #[allow(unused_imports)]

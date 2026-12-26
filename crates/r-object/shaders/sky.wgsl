@@ -6,7 +6,8 @@
 
 struct SkyParams {
 	// x radiance multiplier, y draw sky (1) or transparent background (0), z 1 when the background is a
-	// ViewportFrame's clear colour, written as it is (not premultiplied: Background::Frame)
+	// ViewportFrame's clear colour, written as it is (not premultiplied: Background::Frame), w which images have
+	// see-through parts: bits 0 to 5 the skybox's, 6 the sun's, 7 the moon's (render::SkyImages::see_through)
 	params: vec4<f32>,
 	// background colour when the sky is off
 	background: vec4<f32>,
@@ -98,11 +99,16 @@ fn buffered_clouds(ndc: vec2<f32>) -> vec4<f32> {
 		+ textureSampleLevel(cloud_buffer, sky_sampler, uv + vec2<f32>(half.x, -half.y), 0.0) + textureSampleLevel(cloud_buffer, sky_sampler, uv + vec2<f32>(-half.x, half.y), 0.0));
 }
 
+// An image's texel, or several filtered: its alpha counts only when the image has see-through parts (`image` its bit in sky.params.w)
+fn with_alpha(texel: vec4<f32>, image: u32) -> vec4<f32> {
+	return vec4<f32>(texel.rgb, select(1.0, texel.a, (u32(sky.params.w) & (1u << image)) != 0u));
+}
+
 // A celestial body's texture along `direction`: a square of the body's angular size facing the
 // viewer, upright and mirrored left to right (sky-elements: a white square sun texture covers 10.5
 // degrees each way at SunAngularSize 21; moon-black-size30 shows the moon texture's right edge on
 // the left)
-fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
+fn body(texture: texture_2d<f32>, image: u32, centre: vec4<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let facing = dot(direction, centre.xyz);
 	if (facing <= 0.0 || centre.w <= 0.0) {
 		return vec3<f32>(0.0);
@@ -122,7 +128,9 @@ fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>, ddx: 
 	let scale = -0.5 / (facing * centre.w);
 	let du = vec2<f32>(dot(dx, right), dot(dx, up)) * scale;
 	let dv = vec2<f32>(dot(dy, right), dot(dy, up)) * scale;
-	return textureSampleGrad(texture, sky_sampler, uv * 0.5 + 0.5, du, dv).rgb;
+	// what is see-through in the image adds nothing: its colour and its alpha are filtered each on its own, then multiplied
+	let texel = with_alpha(textureSampleGrad(texture, sky_sampler, uv * 0.5 + 0.5, du, dv), image);
+	return texel.rgb * texel.a;
 }
 
 // The stars (notes/render.md "Sky elements"): StarCount stars (up to 5,000) strewn over the whole sky, 0.635 of them above the
@@ -442,13 +450,13 @@ fn skybox_neighbour(turned: vec3<f32>, edge: f32) -> vec3<f32> {
 // A bilinear tap reaches the next face within half a texel of this level, before the two levels
 // are mixed. Using the full-size face's half texel misses the wider seam in a wide view
 // (the scene board's default-9, celestial-hidden and sky-horizon-clock9).
-fn skybox_level(at: vec3<f32>, other: vec3<f32>, edge: f32, level: f32) -> vec3<f32> {
-	let own = textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), level).rgb;
+fn skybox_level(at: vec3<f32>, other: vec3<f32>, edge: f32, level: f32) -> vec4<f32> {
+	let own = with_alpha(textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), level), u32(at.z));
 	let weight = 0.5 - edge * f32(textureDimensions(sky_images, i32(level)).x);
 	if (weight <= 0.0) {
 		return own;
 	}
-	let neighbour = textureSampleLevel(sky_images, sky_sampler, other.xy, i32(other.z), level).rgb;
+	let neighbour = with_alpha(textureSampleLevel(sky_images, sky_sampler, other.xy, i32(other.z), level), u32(other.z));
 	return mix(own, neighbour, weight);
 }
 
@@ -458,13 +466,15 @@ fn skybox_level(at: vec3<f32>, other: vec3<f32>, edge: f32, level: f32) -> vec3<
 // where the (u, v)'s own derivatives jump). A view at an angle to the images minifies them in parts
 // and Studio blends in coarser mips there (a skybox survey: 99.26 → 99.44 % of pixels within 2
 // of 255 against one level for the whole view)
+// An image's alpha multiplies what is drawn, the haze of an Atmosphere over it too, so where it is clear the sky is black:
+// its colour and its alpha are filtered each on its own (render::recorded_sky_alpha_tests)
 fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let rotation = mat3x3<f32>(sky.rotation[0].xyz, sky.rotation[1].xyz, sky.rotation[2].xyz);
 	let turned = rotation * direction;
 	let at = roblox_sky(turned);
 	let du = roblox_sky_on(turned + rotation * ddx, at.z) - at.xy;
 	let dv = roblox_sky_on(turned + rotation * ddy, at.z) - at.xy;
-	var texel = textureSampleGrad(sky_images, sky_sampler, at.xy, i32(at.z), du, dv).rgb;
+	var texel = with_alpha(textureSampleGrad(sky_images, sky_sampler, at.xy, i32(at.z), du, dv), u32(at.z));
 	// Only the default sky's images blend across faces. A custom sky's keep their edges, even square
 	// ones (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
 	// at most one footprint. Check the actual levels only in that narrow strip.
@@ -477,16 +487,17 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	// with another picture on every face (studio-automation, the scene board's sky/fuzz-11) shows such pixels at 0.26, 0.50
 	// and 0.75 of the bright face beside a black one.
 	if (sky.images.w < 0.5 && sky.images.y == 4.0 && edge * edge < span2) {
-		var seen = vec3<f32>(0.0);
+		var seen = vec4<f32>(0.0);
 		for (var sample = 0u; sample < 4u; sample++) {
 			let offset = STAR_SAMPLES[sample];
 			let image = roblox_sky(turned + rotation * (ddx * offset.x + ddy * offset.y)).z;
 			let on = roblox_sky_on(turned, image);
 			let along = roblox_sky_on(turned + rotation * ddx, image) - on;
 			let down = roblox_sky_on(turned + rotation * ddy, image) - on;
-			seen += 0.25 * textureSampleGrad(sky_images, sky_sampler, on, i32(image), along, down).rgb;
+			let face = with_alpha(textureSampleGrad(sky_images, sky_sampler, on, i32(image), along, down), u32(image));
+			seen += 0.25 * vec4<f32>(face.rgb * face.a, face.a);
 		}
-		texel = seen;
+		texel = vec4<f32>(seen.rgb / max(seen.a, 1e-6), seen.a);
 	}
 	if (sky.images.w > 0.5 && (edge * size < 0.5 || edge * edge < span2)) {
 		let lod = min(0.5 * log2(max(1.0, span2 * size * size)), f32(textureNumLevels(sky_images) - 1u));
@@ -504,14 +515,14 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 			}
 		}
 	}
-	var radiance = texel * texel * sky.images.z;
+	var radiance = texel.rgb * texel.rgb * sky.images.z;
 	if (sky.tint_above.w > 0.5) {
 		radiance *= tint_at(direction);
 	}
 	if (sky.haze.w > 0.5) {
 		radiance = through_atmosphere(direction, radiance);
 	}
-	return radiance;
+	return radiance * (texel.a * texel.a);
 }
 
 @fragment
@@ -546,8 +557,8 @@ fn fs_sky(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// centre is (√sky + 1.11)², its texture's value times the weight, at any exposure), the clouds over
 	// them (the skybox and its haze behind: clouds stay white over an Atmosphere)
 	var shown = sqrt(max(color * sky.params.x, vec3<f32>(0.0)));
-	shown += body(sun_texture, sky.sun, direction, ddx, ddy) * sky.bodies.x;
-	shown += body(moon_texture, sky.moon, direction, ddx, ddy) * sky.bodies.y;
+	shown += body(sun_texture, 6u, sky.sun, direction, ddx, ddy) * sky.bodies.x;
+	shown += body(moon_texture, 7u, sky.moon, direction, ddx, ddy) * sky.bodies.y;
 	// an Atmosphere fades the clouds by their elevation
 	// (render::clouds::atmosphere_fade; notes/render.md "Clouds")
 	if (sky.clouds.x > 0.5 && sky.cloud_spare.z > 0.0) {
@@ -575,8 +586,9 @@ fn fs_sky_simple(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let rotation = mat3x3<f32>(sky.rotation[0].xyz, sky.rotation[1].xyz, sky.rotation[2].xyz);
 		let turned = rotation * direction;
 		let at = roblox_sky(turned);
-		let texel = textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), 0.0).rgb;
-		color = texel * texel * sky.images.z;
+		let texel = with_alpha(textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), 0.0), u32(at.z));
+		let shown = texel.rgb * texel.a;
+		color = shown * shown * sky.images.z;
 		if (sky.tint_above.w > 0.5) {
 			color *= tint_at(direction);
 		}
@@ -584,7 +596,7 @@ fn fs_sky_simple(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		color = textureSampleLevel(sky_cube, sky_sampler, direction, 0.0).rgb;
 	}
 	var shown = sqrt(max(color * sky.params.x, vec3<f32>(0.0)));
-	shown += body(sun_texture, sky.sun, direction, ddx, ddy) * sky.bodies.x;
-	shown += body(moon_texture, sky.moon, direction, ddx, ddy) * sky.bodies.y;
+	shown += body(sun_texture, 6u, sky.sun, direction, ddx, ddy) * sky.bodies.x;
+	shown += body(moon_texture, 7u, sky.moon, direction, ddx, ddy) * sky.bodies.y;
 	return vec4<f32>(shown, 1.0);
 }

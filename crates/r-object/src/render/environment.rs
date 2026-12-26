@@ -86,6 +86,8 @@ pub struct SkyFace {
 	pub width: u32,
 	pub height: u32,
 	pub pixels: SkyPixels,
+	/// Whether some of it is see-through (r_object_image::Image::has_alpha)
+	pub has_alpha: bool,
 }
 
 /// A sky face's texels: their linear radiance, or an 8-bit image's RGBA texels with the radiance of
@@ -115,13 +117,23 @@ impl SkyFace {
 	}
 
 	fn sample(&self, u: f32, v: f32) -> Vec3 {
+		self.filtered(u, v, |x, y| self.texel(x, y))
+	}
+
+	/// The alpha at (u, v), filtered on its own as the colour is.
+	fn sample_alpha(&self, u: f32, v: f32) -> Vec3 {
+		let texels = self.texels().unwrap_or_default();
+		self.filtered(u, v, |x, y| Vec3::splat(texels.get(((y * self.width + x) * 4 + 3) as usize).map_or(1.0, |&alpha| alpha as f32 / 255.0)))
+	}
+
+	fn filtered(&self, u: f32, v: f32, texel: impl Fn(u32, u32) -> Vec3) -> Vec3 {
 		let x = (u * self.width as f32 - 0.5).clamp(0.0, self.width as f32 - 1.0);
 		let y = (v * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
 		let (x0, y0) = (x.floor() as u32, y.floor() as u32);
 		let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
 		let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-		let top = self.texel(x0, y0).lerp(self.texel(x1, y0), fx);
-		let bottom = self.texel(x0, y1).lerp(self.texel(x1, y1), fx);
+		let top = texel(x0, y0).lerp(texel(x1, y0), fx);
+		let bottom = texel(x0, y1).lerp(texel(x1, y1), fx);
 		top.lerp(bottom, fy)
 	}
 }
@@ -142,6 +154,19 @@ pub fn sky_cube(images: &[SkyFace; 6], size: u32, orientation_degrees: Vec3) -> 
 	cube_from(size, |_, _, direction| {
 		let (image, u, v) = roblox_sky_direction(rotation * direction);
 		images[image].sample(u, v)
+	})
+}
+
+/// The alpha of the skybox images as a cube like [`sky_cube`]'s, in every channel; `None` when all six are solid. Surfaces
+/// mirror the sky's light times it, once ([`CubeImage::times`]), where the sky is drawn with its colour as stored times it, so
+/// with its square on the light (shaders/sky.wgsl `skybox`); the sky light doesn't heed it (render::recorded_sky_alpha_tests).
+pub fn sky_alpha(images: &[SkyFace; 6], size: u32, orientation_degrees: Vec3) -> Option<CubeImage> {
+	let rotation = sky_rotation(orientation_degrees);
+	images.iter().any(|face| face.has_alpha).then(|| {
+		cube_from(size, |_, _, direction| {
+			let (image, u, v) = roblox_sky_direction(rotation * direction);
+			images[image].sample_alpha(u, v)
+		})
 	})
 }
 
@@ -217,6 +242,12 @@ impl CubeImage {
 	/// Every texel times the time of day's tint along its direction ([`tint_at`]).
 	pub fn tinted(&self, tint: (Vec3, Vec3)) -> CubeImage {
 		cube_from(self.size, |face, index, direction| self.faces[face][index] * tint_at(tint, direction))
+	}
+
+	/// Every texel times `other`'s, a cube of the same size.
+	pub fn times(mut self, other: &CubeImage) -> CubeImage {
+		self.faces.iter_mut().zip(&other.faces).for_each(|(face, other)| face.iter_mut().zip(other).for_each(|(texel, other)| *texel *= *other));
+		self
 	}
 
 	/// The sky a surface mirrors under the time of day's tint: where the sky is drawn at T of its daytime light, the one

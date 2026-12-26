@@ -233,7 +233,7 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 		Some(mip) if mip > 0 => {
 			let (width, height, _) = image.level_size(mip);
 			let pixels = image.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0) * light_scale).collect();
-			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels) }
+			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels), has_alpha: false }
 		}
 		_ => {
 			let side = SKY_LIGHT_TEXELS;
@@ -253,13 +253,13 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 					pixels.push(sum / count * light_scale);
 				}
 			}
-			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels) }
+			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels), has_alpha: false }
 		}
 	};
 	let (width, height) = (image.width, image.height);
 	let rgba = std::mem::take(&mut image.levels[0]);
 	let below = blocks.is_some().then(|| image.levels.split_off(1));
-	let face = environment::SkyFace { width, height, pixels: environment::SkyPixels::Texels { rgba, radiance: table } };
+	let face = environment::SkyFace { width, height, pixels: environment::SkyPixels::Texels { rgba, radiance: table }, has_alpha: image.has_alpha };
 	Ok(SkyFaceImages { radiance: face, light, blocks, below, width, height, verified })
 }
 
@@ -344,14 +344,21 @@ pub type SpecularLevel = (u32, Vec<u16>);
 #[doc(hidden)]
 pub type SpecularChain = (u32, Vec<SpecularLevel>);
 
-/// Prefilters `source` into `levels` specular mip levels packed as `Rgba16Float` words.
+/// Prefilters `source` into `levels` specular mip levels packed as `Rgba16Float` words, times the skybox images' `alpha`
+/// ([`environment::sky_alpha`]) where they have any.
 #[doc(hidden)]
-pub fn build_specular_chain(source: &CubeImage, haze: Option<&environment::AtmosphereSky>, levels: u32) -> SpecularChain {
-	let mut base = source.clone();
-	while base.size > 128 {
-		base = base.downsample();
-	}
-	let haze = haze.map(|hazed| hazed.haze_cube(base.size));
+pub fn build_specular_chain(source: &CubeImage, alpha: Option<&CubeImage>, haze: Option<&environment::AtmosphereSky>, levels: u32) -> SpecularChain {
+	let halved = |mut cube: CubeImage| {
+		while cube.size > 128 {
+			cube = cube.downsample();
+		}
+		cube
+	};
+	let base = halved(alpha.map_or_else(|| source.clone(), |alpha| source.clone().times(alpha)));
+	let haze = haze.map(|hazed| hazed.haze_cube(base.size)).map(|haze| match alpha {
+		Some(alpha) => haze.times(&halved(alpha.clone())),
+		None => haze,
+	});
 	let make = || filtered_chain(&base, haze.as_ref(), levels);
 	if crate::testing::on() { kept_skies::chain(&base, haze.as_ref(), levels, make) } else { make() }
 }
@@ -394,6 +401,40 @@ pub struct SkyImages {
 	/// (lane-sky-seam-custom-square), softened only by the pixel's own four samples (sky.wgsl `skybox`).
 	#[doc(hidden)]
 	pub seamless: bool,
+	/// Which of the six images have see-through parts, by bits. The others' alpha is not read: a BC1 image without alpha can
+	/// hold blocks whose fourth colour is black, which the GPU, taking them for BC1 with alpha, reads as clear
+	#[doc(hidden)]
+	pub see_through: u32,
+}
+
+/// The skybox images' alpha as a cube like the sky's ([`environment::sky_alpha`]), when they have any, and the same without
+/// SkyboxOrientation's turn, when it turns the skybox.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct SkyAlpha {
+	/// Which of the six have some, by bits ([`SkyImages::see_through`])
+	#[doc(hidden)]
+	pub faces: u32,
+	#[doc(hidden)]
+	pub turned: Option<CubeImage>,
+	#[doc(hidden)]
+	pub upright: Option<CubeImage>,
+}
+
+impl SkyAlpha {
+	#[doc(hidden)]
+	pub fn of(faces: &[environment::SkyFace; 6], orientation: Vec3) -> Self {
+		let turned = environment::sky_alpha(faces, SKY_CUBE_TEXELS, orientation);
+		let upright = (turned.is_some() && orientation != Vec3::ZERO).then(|| environment::sky_alpha(faces, SKY_CUBE_TEXELS, Vec3::ZERO)).flatten();
+		let faces = faces.iter().enumerate().fold(0, |bits, (index, face)| bits | u32::from(face.has_alpha) << index);
+		Self { faces, turned, upright }
+	}
+
+	/// The one of the sky distant surfaces fade into, which keeps the skybox unturned
+	#[doc(hidden)]
+	pub fn faded(&self) -> Option<&CubeImage> {
+		self.upright.as_ref().or(self.turned.as_ref())
+	}
 }
 
 impl Weighed for EnvironmentMaps {

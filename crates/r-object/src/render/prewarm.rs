@@ -233,6 +233,8 @@ pub struct PrewarmedEnvironment {
 	pub rotation: glam::Mat3,
 	pub tint: Option<(Vec3, Vec3)>,
 	pub atmosphere: Option<environment::AtmosphereParams>,
+	/// SkyImages::see_through
+	pub see_through: u32,
 	pub cube: [Vec3; 6],
 	pub haze: Option<[Vec3; 6]>,
 }
@@ -753,6 +755,7 @@ fn repack_environment(e: PrewarmedEnvironment) -> PrewarmedEnvironment {
 		rotation: e.rotation,
 		tint: e.tint,
 		atmosphere: e.atmosphere,
+		see_through: e.see_through,
 		cube: e.cube,
 		haze: e.haze,
 	}
@@ -907,6 +910,8 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 
+		let alpha = super::SkyAlpha::of(&faces, sky.skybox_orientation);
+
 		fn tinted(cube: &CubeImage, tint: Option<(Vec3, Vec3)>) -> std::borrow::Cow<'_, CubeImage> {
 			match tint {
 				Some(tint) => std::borrow::Cow::Owned(cube.tinted(tint)),
@@ -944,10 +949,10 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 
 		let sky_halves = PrewarmedHalves::from_raw(super::cube_to_halves(drawn_final, None), compress);
 		let haze_sky = haze.as_ref().map(|(_, h)| h);
-		let (specular_size, specular_raw) = super::build_specular_chain(reflected, haze_sky, 6);
+		let (specular_size, specular_raw) = super::build_specular_chain(reflected, alpha.turned.as_ref(), haze_sky, 6);
 		let specular_levels = specular_raw.into_iter().map(|(s, v)| (s, PrewarmedHalves::from_raw(v, compress))).collect();
 		let faded = faded_cube.as_ref().map(|f| {
-			let (s, lvls) = super::build_specular_chain(f, haze_sky, 6);
+			let (s, lvls) = super::build_specular_chain(f, alpha.faded(), haze_sky, 6);
 			(s, lvls.into_iter().map(|(sz, v)| (sz, PrewarmedHalves::from_raw(v, compress))).collect())
 		});
 		Some(PrewarmedEnvironment {
@@ -960,6 +965,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			rotation: environment::sky_rotation(sky.skybox_orientation),
 			tint,
 			atmosphere: drawn_params,
+			see_through: alpha.faces,
 			cube: ambient,
 			haze: haze.map(|(h, _)| h),
 		})
