@@ -307,8 +307,8 @@ impl Kit {
 				emissive_tint: Vec3::ONE,
 			});
 		}
-		// (the renderer's own target is 10 bits of √: the dim ones under a brighter sun)
-		let brightness = (0.4 / expected).clamp(1.0, 10.0);
+		// (the renderer's own target is 10 bits of √ and ends at EXPOSED_CAP: the dim ones under a brighter sun, those asked for past it under a dimmer one)
+		let brightness = (0.4 / expected).clamp(if expected > EXPOSED_CAP { 0.0 } else { 1.0 }, 10.0);
 		// the picture holds √(radiance · linear_scale): 0.7 of it at the radiance expected
 		let linear_scale = 0.49 / (expected * brightness);
 		let (images, stats) = self.close_up(scene, (brightness, 14.5), scale, centre, view, linear_scale);
