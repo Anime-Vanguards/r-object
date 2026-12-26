@@ -1424,6 +1424,30 @@ fn a_soft_shadow_edge_reads_the_blurs_columns_on_the_clients_grid_of_rows() {
 	assert!(sorted[10] <= 1.0 && sorted[14] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
+/// Where the two triangles of a floor meet, each is lit at the first of a pixel's samples that it covers, not at the pixel's middle (mesh.wgsl
+/// `covered_position`), so a shadow's edge has a thin seam there. (x, y, level) are 24 of the 2880 x 1620 pixels of studio-automation
+/// 3d-light/lane-sun-map-2-s010 on the floor's diagonal, drawn at random from those that moves by 3 levels and more, 40 or brighter. In a calculation of the
+/// map with it half are within 0.4 levels and 23 within 1.5; with both triangles lit at the pixel's middle none are, and half are 3.6 off or more.
+#[test]
+fn a_shadow_edge_shows_where_the_floors_two_triangles_meet() {
+	const POLES: [([f32; 2], [f32; 2]); 18] = [
+		([-21.609, -20.669], [0.556, 0.748]), ([-22.029, -17.767], [0.762, 0.716]), ([-22.298, -14.539], [0.352, 0.473]),
+		([-21.856, -12.112], [0.725, 1.132]), ([-21.638, -9.074], [0.597, 0.944]), ([-21.671, -6.002], [0.607, 1.376]),
+		([-6.593, -4.795], [0.302, 0.471]), ([-7.034, -1.618], [0.429, 0.586]), ([-6.556, 0.694], [0.784, 0.485]),
+		([-6.803, 3.504], [0.48, 1.087]), ([-6.874, 7.231], [0.594, 0.89]), ([-7.347, 9.869], [0.421, 1.375]),
+		([7.559, 7.747], [0.667, 0.658]), ([8.238, 10.616], [0.391, 0.722]), ([8.256, 13.837], [0.328, 0.696]),
+		([7.522, 16.787], [0.409, 1.104]), ([7.849, 20.416], [0.719, 1.246]), ([7.757, 22.927], [0.561, 0.408]),
+	];
+	const PIXELS: [(usize, usize, f32); 24] = [
+		(2035, 214, 51.0), (2031, 218, 123.0), (1904, 345, 45.0), (1865, 384, 49.0), (1795, 454, 66.0), (1770, 479, 56.0), (1596, 653, 70.0), (1584, 665, 55.0),
+		(1580, 669, 125.0), (1529, 720, 85.0), (1514, 735, 43.0), (1459, 790, 44.0), (1391, 858, 43.0), (1331, 918, 50.0), (1309, 940, 62.0), (1160, 1089, 128.0),
+		(1155, 1094, 44.0), (1138, 1111, 80.0), (1084, 1165, 87.0), (1066, 1183, 50.0), (1026, 1223, 80.0), (999, 1250, 82.0), (911, 1338, 62.0), (867, 1382, 68.0),
+	];
+	let parts = POLES.map(|([x, z], [deep, wide])| (Vec3::new(x, 2.5, z), Vec3::new(deep, 5.0, wide)));
+	let (off, sorted) = levels_off(&parts, 0.1, CameraSpec::LookAt { eye: [0.01, 60.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
+	assert!(sorted[11] <= 1.0 && sorted[17] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
 /// [`levels_off`] of the shadows of eight of the poles of studio-automation 3d-light/lane-sun-map-1-s020, seen from above.
 fn eight_poles_levels_off(pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
 	const POLES: [([f32; 2], [f32; 2]); 8] = [

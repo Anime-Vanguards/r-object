@@ -198,7 +198,7 @@ fn gui_light(input: GuiOutput) -> vec3<f32> {
 	// "backlit", 0.748 at level 21), the trend of the sun through the holder's voxels; the shadow maps from behind lit it
 	// whole or black in patches
 	let facing = n_dot_l >= 0.0;
-	let shade = select(light_grid_sun(input.world_position, n), sun_shade(input.world_position, n), facing) * cloud_sun(input.world_position);
+	let shade = select(light_grid_sun(input.world_position, n), sun_shade(input.world_position, input.world_position, n), facing) * cloud_sun(input.world_position);
 	// from behind shadow.wgsl `sun_back_share`, with GlobalShadows or not, wherever the GUI is (Studio's edit viewport: 0.39
 	// without them, none with them)
 	let sun = frame.sun_color.rgb / PI * select(sun_back_share(n_dot_l), n_dot_l, facing) * shade;

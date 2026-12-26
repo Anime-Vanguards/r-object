@@ -138,8 +138,10 @@ struct VertexOutput {
 	// Vertex lighting (the lowest shading's glint, a joint's light or a SurfaceSelection's). The AO prepass
 	// needs no lighting, so it uses this slot for camera-relative world position.
 	@location(8) light_or_ao_position: vec3<f32>,
-	// The world position inside what the triangle covers of the pixel, which local lights are measured from: a lit floor shows its two
-	// triangles' shared edge in Roblox, up to 6 levels where the light changes fast (the scene board's crowds/lights-64 and lights-144).
+	// The world position inside what the triangle covers of the pixel, which local lights are measured from and the sun's shadow is read at: a lit
+	// floor shows its two triangles' shared edge in Roblox, up to 6 levels where the light changes fast (the scene board's crowds/lights-64 and
+	// lights-144), and so does one with a shadow's edge on it (studio-automation 3d-light/lane-sun-map-2-s005, -2-s010 and -1-s005: each half of a
+	// pixel is read at the first of the four samples it covers).
 	@location(9) @interpolate(perspective, centroid) covered_position: vec3<f32>,
 }
 
@@ -1689,7 +1691,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let light_grid_sky_sample = light_grid_sky(input.world_position, input.world_normal * select(-1.0, 1.0, front_facing));
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
-	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
+	let shadow = sun_shade(input.world_position, input.covered_position, geometric_normal) * cloud_sun(input.world_position);
 	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, false);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
@@ -1889,7 +1891,7 @@ const WATER_GRAZING: vec2<f32> = vec2<f32>(1.07, 2.42);
 fn shade_water(input: VertexOutput, albedo: vec3<f32>, n: vec3<f32>, reflectance: f32) {
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	let reach = light_grid_sky(input.world_position, n);
-	let shadow = sun_shade(input.world_position, n) * cloud_sun(input.world_position);
+	let shadow = sun_shade(input.world_position, input.world_position, n) * cloud_sun(input.world_position);
 	let ambient = flat_ambient_light(reach) + light_grid_sky_light(n, sky_light(frame, n), reach) * frame.environment.x;
 	water_body = albedo * (WATER_AMBIENT * ambient + WATER_SUN / PI * frame.sun_color.rgb * shadow);
 	water_share = reflectance * clamp(WATER_GRAZING.x - WATER_GRAZING.y * abs(dot(n, v)), WATER_REFLECTED, 1.0);
@@ -2111,7 +2113,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	let lg = light_grid_sky(input.world_position, gn);
 	let sky_open = lg.x;
-	let shadow = sun_shade(input.world_position, gn) * cloud_sun(input.world_position);
+	let shadow = sun_shade(input.world_position, input.covered_position, gn) * cloud_sun(input.world_position);
 	var color = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, false).light;
 	let away = -dot(n, frame.sun_direction.xyz);
 	if (away > 0.0) {

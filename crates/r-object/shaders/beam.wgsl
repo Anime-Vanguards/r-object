@@ -54,7 +54,7 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	let alpha = saturate(input.color.a * texel.a);
 	var lit = vec3<f32>(0.0);
 	if (input.params.y > 0.0) {
-		lit = even_light(input.lit_at, sun_shade(input.lit_at, vec3<f32>(0.0)));
+		lit = even_light(input.lit_at, sun_shade(input.lit_at, input.lit_at, vec3<f32>(0.0)));
 		// and the local lights' voxels where the ribbon is (light-particle-field beams)
 		if (camera_distance(frame, input.lit_at) < VOXEL_LIGHT_REACH) {
 			lit += voxel_lights(input.lit_at) * VOXEL_LIGHT_PARTICLES;

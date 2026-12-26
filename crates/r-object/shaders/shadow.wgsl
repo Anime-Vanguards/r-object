@@ -241,14 +241,15 @@ fn light_grid_sun(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // from the camera (crate::quality::SunReach; both 0 at a level without the maps: the voxels everywhere). The
 // client's rails 6 studs up cast their strips to 587.5 studs at level 21 and none past, fading out over the last
 // ~14 studs below 19; past them its floors take the voxel sun at every level (notes/render.md "Graphics quality
-// levels")
-fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+// levels"). The maps are read at `covered`, the point inside what a triangle covers of the pixel (mesh.wgsl `covered_position`), the grid at the
+// pixel's middle.
+fn sun_shade(position: vec3<f32>, covered: vec3<f32>, normal: vec3<f32>) -> f32 {
 	let from_camera = camera_distance(frame, position);
 	let near = from_camera <= frame.shadow.x;
 	// (called in one place: each call is a copy of it in the compiled shader)
 	var maps = 1.0;
 	if (near || from_camera < frame.shadow.z) {
-		maps = shadow_factor(position, normal);
+		maps = shadow_factor(covered, normal);
 	}
 	if (near) {
 		return maps;
