@@ -1584,6 +1584,53 @@
 		}
 	}
 
+	/// Bursts a live scene comes to late, its Rate particles already out, take the places a still gives them.
+	#[test]
+	fn late_bursts_go_in_front_of_the_rate_particles() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let mut model = ModelBuilder::new("Fx");
+		let core = model.part(&PartSpec { name: "Core".into(), ..PartSpec::default() });
+		model.child(core, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 400.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
+		let mut document = model.into_document();
+		let playback = |last: usize| {
+			let frame = |index: usize| index as f32 / 60.0;
+			let burst = |(index, count)| Action { at: frame(index), target: "Fx.Core.Dust".into(), emit: Some(Emit::Count(count)), ..Default::default() };
+			Playback {
+				time: frame(last),
+				frames: Some((0..=last).map(frame).collect()),
+				actions: [(2, 3), (32, 70), (32, 5), (33, 40)].into_iter().filter(|&(index, _)| index <= last).map(burst).collect(),
+				..Default::default()
+			}
+		};
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.stream, birth.index, birth.at.to_bits(), birth.born.to_bits())).collect::<Vec<_>>();
+		let still = births(&drawn_scene(&playback(34).resolve(&document).unwrap(), &mut document));
+		assert_eq!(still.iter().filter(|birth| birth.0 >= 1 << 40).count(), 118);
+		assert!(still.len() > 118 + 200, "{}", still.len());
+
+		let start = playback(30);
+		let (mut live, mut overlay) = LiveState::new_in_place(&start, &mut document, start.time, true, true).unwrap();
+		live.resolved().apply_history(&document, &mut crate::scene::extract::extract(&document));
+		// (the bursts' own frames are not drawn: the last one goes on from frame 31)
+		for last in 31..=34 {
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback(last), &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			if last == 31 || last == 34 {
+				let mut scene = crate::scene::extract::extract(&document);
+				let kept = live.resolved().apply_history_timed(&document, &mut scene).emitters_kept;
+				if last == 34 {
+					assert_eq!(kept, 1);
+					assert_eq!(births(&scene), still);
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn emitters_stream_through_their_window() {
 		// the particles drawn at 0.6 s: the window's Rate stream and the bursts (Lifetime 5-10 s)

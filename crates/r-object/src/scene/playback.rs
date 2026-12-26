@@ -4707,12 +4707,21 @@ impl Resolved<'_> {
 		let spawn_now = timeline.spawn_time(start, time);
 		let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
 		let longest = self.longest_born(emitter, referent);
-		let mut births = Vec::new();
+		// a burst that has not come yet, or that a Clear took
+		let out = |at: f32| at > time + 1e-6 || at < cleared;
+		let in_bursts: usize = timeline.emits.iter().filter(|burst| !out(burst.at)).map(|burst| made_of_burst(burst.count, emitter.emit_count) as usize).sum();
+		let mut births = Vec::with_capacity(in_bursts);
 		// (each birth's frame, and for Dynamic anchors its cached track poses [t, t+1/120, t-1/120], for a kept emitter)
 		let mut birth_frames: Vec<f32> = Vec::new();
 		let mut birth_poses: Vec<[Affine3A; 3]> = Vec::new();
 		let keeping = kept.is_some();
 		let keeping_dynamic = keeping && !historical && matches!(anchor, TrailAnchor::Dynamic { .. });
+		if keeping {
+			birth_frames.reserve_exact(in_bursts);
+		}
+		if keeping_dynamic {
+			birth_poses.reserve_exact(in_bursts);
+		}
 		let sample_birth = |at: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
 			if keeping_dynamic && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 				let p0 = self.tracks[track].pose(at);
@@ -4734,10 +4743,10 @@ impl Resolved<'_> {
 		for emitted in &timeline.emits {
 			bursts_before.push(bursts_before[bursts_before.len() - 1] + emitted.count as u64 * per_burst);
 		}
-		let mut burst_births: Vec<(usize, usize)> = Vec::new();
+		let mut burst_births: Vec<(usize, usize)> = Vec::with_capacity(in_bursts);
 		for (burst, emitted) in timeline.emits.iter().enumerate() {
 			let (at, count) = (emitted.at, emitted.count);
-			if at > time + 1e-6 || at < cleared {
+			if out(at) {
 				continue;
 			}
 			let pt = timeline.particle_time(start, at);

@@ -614,6 +614,12 @@ impl Resolved<'_> {
 		// cap on births)
 		let emits = &timeline.emits;
 		let ordinal = live.prior.get(&referent).map_or(0, |&(ordinal, _)| ordinal);
+		// (a frame grown but not drawn brings bursts its history has not counted)
+		let per_burst = u64::from(emitter.emit_count.unwrap_or(1));
+		while worked.bursts_before.len() <= emits.len() {
+			let last = worked.bursts_before.len() - 1;
+			worked.bursts_before.push(worked.bursts_before[last] + u64::from(emits[last].count) * per_burst);
+		}
 		let mut new_bursts = false;
 		while worked.burst_next < emits.len() && emits[worked.burst_next].at <= time + 1e-6 {
 			let burst = worked.burst_next;
@@ -626,15 +632,15 @@ impl Resolved<'_> {
 			let spawned = timeline.spawn_time(start, at);
 			let (cframe, velocity, birth_poses) = sample_birth(at);
 			let size = size_at(at);
-			for index in 0..super::made_of_burst(count, emitter.emit_count) {
-				let index_in = worked.bursts;
-				births.insert(index_in, Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: worked.bursts_before[burst] + index, size, follow: None });
-				frames.insert(index_in, at);
-				if let Some(p) = birth_poses {
-					poses.insert(index_in, p);
-				}
-				worked.bursts += 1;
+			// after the bursts before it, in front of the Rate births
+			let made = super::made_of_burst(count, emitter.emit_count);
+			let (stream, before) = ((1 << 40) + ((ordinal + burst as u64) << 20), worked.bursts_before[burst]);
+			insert_all(births, worked.bursts, (0..made).map(|index| Birth { at, born: pt, spawned, cframe, velocity, stream: stream + index, index: before + index, size, follow: None }));
+			insert_all(frames, worked.bursts, std::iter::repeat_n(at, made as usize));
+			if let Some(p) = birth_poses {
+				insert_all(poses, worked.bursts, std::iter::repeat_n(p, made as usize));
 			}
+			worked.bursts += made as usize;
 			new_bursts = true;
 		}
 		if let Some(scan) = scan {
@@ -763,4 +769,12 @@ impl Resolved<'_> {
 		// (its births' ages are the time on its clocks since they were born: the clocks move on, the births stay)
 		Some((substeps, (now, spawn_now)))
 	}
+}
+
+/// Puts `new` in `list` at `at`, all at once: what is behind it moves once.
+fn insert_all<T>(list: &mut VecDeque<T>, at: usize, new: impl Iterator<Item = T>) {
+	let before = list.len();
+	list.extend(new);
+	let added = list.len() - before;
+	list.make_contiguous()[at..].rotate_right(added);
 }
