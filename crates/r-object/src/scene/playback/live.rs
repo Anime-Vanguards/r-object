@@ -578,8 +578,9 @@ impl AttachmentFrames {
 	}
 }
 
+/// By the name a write has in the recording: `Position` too, which moves the `CFrame`.
 fn changes_place(name: &str) -> bool {
-	matches!(name, "CFrame" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
+	matches!(name, "CFrame" | "Position" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
 }
 
 fn birth_property(name: &str) -> bool {
@@ -2695,9 +2696,9 @@ fn extend(channel: &mut Channel, grid: &[f32], fast: bool) {
 			next += 1;
 		}
 		for (_, event) in &channel.events[first..next] {
-			if let Event::Set(set) = event {
+			if let Event::Set(set, place) = event {
 				let current = value.as_ref().or(initial);
-				if let Some(resolved) = super::resolved_value(set, current, initial) {
+				if let Some(resolved) = super::resolved_value(set, *place, current, initial) {
 					value = Some(channel.written(resolved));
 				}
 			}
@@ -2804,7 +2805,7 @@ fn forget_channel(channel: &mut Channel, forgotten: usize, through: usize, eager
 	let (at, value) = (*at, value.clone());
 	let done = channel.done.min(channel.events.len());
 	channel.states.drain(..forgotten);
-	channel.events.splice(..through, [(at, Event::Set(value))]).for_each(drop);
+	channel.events.splice(..through, [(at, Event::Set(value, false))]).for_each(drop);
 	channel.done = done - through + 1;
 	if eager {
 		channel.states.shrink_to_fit();
