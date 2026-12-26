@@ -102,10 +102,10 @@ struct CostArgs {
 	#[arg(long, default_value = "default")]
 	views: String,
 	/// Orbit camera yaw in degrees (overrides --views)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees (Roblox's default camera: 70); a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -515,10 +515,10 @@ struct RenderArgs {
 	#[arg(long, default_value = "default")]
 	views: String,
 	/// Orbit camera yaw in degrees (overrides --views)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -529,7 +529,7 @@ struct RenderArgs {
 	camera: Option<String>,
 	/// Orbit views frame this box instead of the model: minX,minY,minZ,maxX,maxY,maxZ, or as
 	/// summary.json's stats.framed prints it ([[x,y,z],[x,y,z]]); one camera for a timeline's moments
-	#[arg(long, value_name = "BOX", conflicts_with = "focus")]
+	#[arg(long, value_name = "BOX", conflicts_with = "focus", allow_hyphen_values = true)]
 	frame: Option<String>,
 	/// Orbit views frame what is at or under this instance (a dotted path from the file's root, or its
 	/// last names: Head, Armor.Torso), the rest drawn around it
@@ -612,7 +612,7 @@ struct RenderArgs {
 	map: Option<PathBuf>,
 	/// The point of the map that lands on the input's origin, x,y,z, and a yaw in degrees turning the
 	/// map about it (x,y,z,yaw)
-	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map")]
+	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map", allow_hyphen_values = true)]
 	map_origin: Option<String>,
 	/// Draw a moment of an effect's timeline: a playback as JSON, inline ('{...}') or a file
 	/// (docs/playback.md)
@@ -740,10 +740,10 @@ struct VideoArgs {
 	#[arg(long, default_value = "default")]
 	view: String,
 	/// Orbit camera yaw in degrees (overrides --view)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -752,10 +752,10 @@ struct VideoArgs {
 	#[arg(long)]
 	camera: Option<String>,
 	/// The orbit camera turns this many degrees round what it frames over the clip (360: once round)
-	#[arg(long, default_value_t = 0.0)]
+	#[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
 	orbit: f32,
 	/// The orbit frames this box instead of what the clip draws: minX,minY,minZ,maxX,maxY,maxZ
-	#[arg(long, value_name = "BOX", conflicts_with = "focus")]
+	#[arg(long, value_name = "BOX", conflicts_with = "focus", allow_hyphen_values = true)]
 	frame: Option<String>,
 	/// The orbit frames what is at or under this instance over the clip (a dotted path, or its last names)
 	#[arg(long, value_name = "PATH")]
@@ -839,7 +839,7 @@ struct VideoArgs {
 	#[arg(long, value_name = "FILE")]
 	map: Option<PathBuf>,
 	/// The point of the map that lands on the input's origin: x,y,z or x,y,z,yaw
-	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map")]
+	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map", allow_hyphen_values = true)]
 	map_origin: Option<String>,
 	/// The effect's timeline: a playback as JSON, inline ('{...}') or a file (docs/playback.md)
 	#[arg(long)]
@@ -2736,6 +2736,26 @@ mod tests {
 			let msg = err.to_string();
 			assert!(msg.contains(expected), "refusal for {argv:?} should mention {expected:?}, got {msg:?}");
 		}
+	}
+
+	/// An angle, a box or a map's point may start with a minus after a space, as after an `=`
+	#[test]
+	fn cameras_and_boxes_take_a_value_that_starts_with_a_minus() {
+		let parse = |command: &str, extra: &[&str]| Cli::try_parse_from(["r-object", command, "a.rbxmx", "--yaw", "-30", "--pitch", "-12.5"].into_iter().chain(extra.iter().copied())).map(|cli| cli.command);
+		let placed = ["--frame", "-4,0,-4,4,8,4", "--map", "m.rbxl", "--map-origin", "-10,0,5,-90"];
+		match parse("render", &placed).unwrap() {
+			Command::Render(args) => assert_eq!((args.yaw, args.pitch, args.frame.as_deref(), args.map_origin.as_deref()), (Some(-30.0), -12.5, Some("-4,0,-4,4,8,4"), Some("-10,0,5,-90"))),
+			_ => panic!("expected render"),
+		}
+		match parse("video", &[&placed[..], &["--orbit", "-360"]].concat()).unwrap() {
+			Command::Video(args) => assert_eq!((args.yaw, args.pitch, args.orbit, args.frame.as_deref(), args.map_origin.as_deref()), (Some(-30.0), -12.5, -360.0, Some("-4,0,-4,4,8,4"), Some("-10,0,5,-90"))),
+			_ => panic!("expected video"),
+		}
+		match parse("cost", &[]).unwrap() {
+			Command::Cost(args) => assert_eq!((args.yaw, args.pitch), (Some(-30.0), -12.5)),
+			_ => panic!("expected cost"),
+		}
+		assert!(Cli::try_parse_from(["r-object", "render", "a.rbxmx", "--yaw", "--json"]).is_err(), "an option is no angle");
 	}
 
 	#[test]
