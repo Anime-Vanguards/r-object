@@ -2166,7 +2166,8 @@ impl Casters {
 			}
 		}
 		let layers = |from: f32, to: f32| ((to - from) / VOXEL) as usize;
-		let dims = [layers(low.x, high.x), layers(low.y, high.y), layers(low.z, high.z)];
+		// (at least a voxel along each axis: from about 3e8 studs on a float cannot hold the few voxels of a small part)
+		let dims = [layers(low.x, high.x), layers(low.y, high.y), layers(low.z, high.z)].map(|voxels| voxels.max(1));
 		Some(Place { origin: low, dims, sky_layers: layers(low.y, top.max(low.y)).min(dims[1]), sun_apart })
 	}
 }

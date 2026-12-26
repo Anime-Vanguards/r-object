@@ -218,6 +218,28 @@ pub(crate) use in_test_kit::block;
 		assert_eq!(grid.values.len(), grid.dims.iter().product::<usize>());
 	}
 
+	/// The same in a view's box, from 3e8 studs on: a part of 4 studs left the grid no voxel along the axis it lies far out on.
+	#[test]
+	fn a_part_far_off_leaves_the_grid_in_a_views_box_a_voxel_at_least() {
+		let chunk = Vec3::new(128.0, 64.0, 128.0);
+		for far in [3.0e8f32, 1.0e9, 1.0e10, 1.0e12] {
+			for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z] {
+				let middle = axis * far;
+				let scene = Scene { parts: vec![Arc::new(block(middle - 2.0, middle + 2.0))], ..Default::default() };
+				let light_box = LightBox::at((middle / chunk).floor() * chunk, (middle / chunk).floor() * chunk);
+				for sun in [None, Some(Vec3::new(0.3, 0.9, 0.3).normalize())] {
+					// (none at all where the box's own span is lost too)
+					let Some(grid) = build_in(&scene, None, false, sun, Some(light_box)) else {
+						assert!(far > 5.0e9, "{middle}");
+						continue;
+					};
+					assert!(grid.dims.iter().all(|&n| n >= 1), "{middle}: {:?}", grid.dims);
+					assert_eq!(grid.values.len(), grid.dims.iter().product::<usize>());
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn parts_side_by_side_fill_a_voxel_together() {
 		// two halves of every voxel from two parts close the layer below as one roof would
