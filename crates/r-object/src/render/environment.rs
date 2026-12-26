@@ -697,8 +697,13 @@ fn viewport_tune() -> [f32; 4] {
 pub fn viewport_light(lighting: &crate::scene::environment::ViewportLighting) -> DirectLight {
 	let [light, _, towards, _] = viewport_tune();
 	let travels = lighting.light_direction.try_normalize().unwrap_or(Vec3::NEG_Y);
-	DirectLight { direction: -travels * towards.signum(), strength: lighting.light_color * lighting.light_color * light }
+	// (a colour whose square a float barely holds, or doesn't: [`sun_tint`] squares it again, and an infinity there came out as no light)
+	let strength = (lighting.light_color * lighting.light_color * light).min(Vec3::splat(VIEWPORT_LIGHT_MOST));
+	DirectLight { direction: -travels * towards.signum(), strength }
 }
+
+/// The strongest a ViewportFrame's light is worked out with, far past where every surface shows its most.
+const VIEWPORT_LIGHT_MOST: f32 = 1e12;
 
 /// A ViewportFrame's flat ambient (the shader's `Frame.ambient`).
 pub fn viewport_ambient(lighting: &crate::scene::environment::ViewportLighting) -> Vec3 {
@@ -1232,8 +1237,13 @@ mod tests {
 		assert!((light.strength - Vec3::splat((175.0f32 / 255.0).powi(2) * VIEWPORT_LIGHT)).abs().max_element() < 1e-6);
 		assert!((viewport_ambient(&lighting) - Vec3::splat((210.0f32 / 255.0).powi(2) * VIEWPORT_AMBIENT)).abs().max_element() < 1e-6);
 		// a LightDirection of zero length: straight down
-		let down = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::ZERO, ..lighting });
+		let down = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::ZERO, ..lighting.clone() });
 		assert_eq!(down.direction, Vec3::Y);
+		for colour in [1e6, 1e14, 1e20] {
+			let strong = viewport_light(&crate::scene::environment::ViewportLighting { light_color: Vec3::splat(colour), ..lighting.clone() });
+			let tinted = sun_tint(strong.strength, Vec3::ZERO, 0.0);
+			assert!(tinted.is_finite() && tinted.min_element() > 1e11, "{colour}: {tinted}");
+		}
 	}
 
 	#[test]
