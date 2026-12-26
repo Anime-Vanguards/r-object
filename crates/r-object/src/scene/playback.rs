@@ -1164,6 +1164,43 @@ impl Channel {
 		Ok(())
 	}
 
+	/// A tween's `to` and keys as a set of the property would take them, before it plays: on its way a value of another form
+	/// would leave the property as it was, without a word. A property r-object doesn't know, and a NaN or an infinity a set
+	/// passes over, go by.
+	fn check_tween(&self, document: &Document, tween: &Tween) -> Result<()> {
+		/// Whether `added` in [`resolved_value`] has a number for every one of the base's.
+		fn adds(base: &serde_json::Value, add: &serde_json::Value) -> bool {
+			match (base, add) {
+				(serde_json::Value::Number(_), add) => add.is_number(),
+				(serde_json::Value::Array(base), serde_json::Value::Array(add)) => base.len() == add.len() && base.iter().zip(add).all(|(base, add)| adds(base, add)),
+				(serde_json::Value::Array(base), add) => add.is_number() && base.iter().all(|base| adds(base, add)),
+				_ => false,
+			}
+		}
+		let instance = document.dom.get_by_ref(self.referent);
+		let named = |name: &str| instance.and_then(|instance| props::get(instance, name));
+		let Some(existing) = named(&tween.property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
+			return Ok(());
+		};
+		for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+			let value = match value.as_object() {
+				Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => continue,
+				Some(map) if map.contains_key("add") => {
+					if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
+						continue;
+					}
+					&map["add"]
+				}
+				_ => value,
+			};
+			if nonfinite::taken(instance, &tween.property, value).is_none() {
+				continue;
+			}
+			self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{}", path_of(document, self.referent), tween.property))?;
+		}
+		Ok(())
+	}
+
 	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
 		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys.
 		if self.integer_id {
@@ -3487,6 +3524,7 @@ impl Playback {
 						state.channels[index].check_asset(&tween.property, value)?;
 					}
 				}
+				state.channels[index].check_tween(document, tween)?;
 				if tween.keys.is_empty() {
 					state.channels[index].events.push((start, Event::Tween(tween.clone())));
 				} else {

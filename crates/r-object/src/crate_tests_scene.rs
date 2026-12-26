@@ -242,6 +242,8 @@ pub mod scene {
         #[cfg(test)]
         mod tests;
         pub(crate) use crate::scene::playback::in_tests_scene::drawn_scene;
+        #[cfg(test)]
+        pub(crate) use anyhow::Result;
         #[allow(unused_imports)]
         pub(crate) use glam::{Affine3A, Quat, Vec3};
         #[allow(unused_imports)]

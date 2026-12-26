@@ -108,7 +108,7 @@ r-object video Effect.rbxm \
 | Number / Bool / String / Content URI | JSON number / boolean / string; NaN and infinity below |
 | Enum | Numeric enum item value |
 | `Vector3` / `Color3` | `[x, y, z]` or `[r, g, b]` |
-| `CFrame` | 12-number array `[x, y, z, R00..R22]` (or `[x, y, z]` translation) |
+| `CFrame` | 12-number array `[x, y, z, R00..R22]` (a `motion` key also takes `[x, y, z]` and keeps the rotation the target has at rest) |
 | `NumberSequence` | `[[t, v, envelope], ...]` |
 | `ColorSequence` | `[[t, r, g, b], ...]` |
 | `NumberRange` | `[min, max]` |

@@ -609,6 +609,92 @@
 		assert!(!ray(&bisected, &mut document, 2.5), "unforced, the last switch wins");
 	}
 
+	/// A tween to a value its property can't take is refused with the message a set of it gets, at every moment; what the
+	/// property takes plays on.
+	#[test]
+	fn a_tween_takes_the_values_a_set_takes() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+		let mut model = ModelBuilder::new("Fx");
+		let block = model.part(&PartSpec { name: "Block".into(), ..PartSpec::default() });
+		model.child(block, InstanceBuilder::new("ParticleEmitter").with_name("Dust"));
+		model.child(block, InstanceBuilder::new("Decal").with_name("Face"));
+		let gui = model.child(block, InstanceBuilder::new("SurfaceGui").with_name("Gui"));
+		model.child(gui, InstanceBuilder::new("TextLabel").with_name("Label"));
+		let mut document = model.into_document();
+		let mut drawn = |playback: &Playback, at: f32| -> Result<()> {
+			playback.resolve_at(&document, at)?.apply_state(&mut document)?.restore(&mut document);
+			Ok(())
+		};
+		let tweens = |(target, class): (&str, &str), property: &str, value: &serde_json::Value| {
+			let tween = Tween { target: target.into(), property: property.into(), duration: 1.0, ..Default::default() };
+			let key = |at: f32, value: &serde_json::Value| TweenKey { at, value: value.clone(), ..Default::default() };
+			[
+				Tween { to: Some(value.clone()), ..tween.clone() },
+				Tween { keys: vec![key(0.0, value), key(1.0, value)], ..tween.clone() },
+				Tween { target: "Fx".into(), class: Some(class.into()), to: Some(value.clone()), ..tween },
+			]
+		};
+		let (block, dust, face, label) = (("Fx.Block", "BasePart"), ("Fx.Block.Dust", "ParticleEmitter"), ("Fx.Block.Face", "Decal"), ("Fx.Block.Gui.Label", "TextLabel"));
+		for (target, property, value) in [
+			(block, "Size", json!(5)),
+			(block, "Size", json!("big")),
+			(block, "Size", json!([1, 2])),
+			(block, "Transparency", json!([1, 2, 3])),
+			(block, "Transparency", json!("half")),
+			(block, "Color", json!("red")),
+			(block, "Color", json!(5)),
+			(block, "CFrame", json!([3, 1, 0])),
+			(block, "Anchored", json!(5)),
+			(block, "Material", json!("Neon")),
+			(dust, "Lifetime", json!([1, 2, 3])),
+			(face, "Texture", json!(5)),
+			(label, "Size", json!([1, 2, 3])),
+		] {
+			let set = Playback { actions: vec![Action { target: target.0.into(), set: [(property.into(), value.clone())].into(), ..Default::default() }], ..Default::default() };
+			let refused = drawn(&set, 0.5).expect_err("a refused set").root_cause().to_string();
+			for value in [value.clone(), json!({"add": value})] {
+				// (a number is added to every number of a value)
+				if value["add"].is_number() && matches!(property, "Size" | "Color") {
+					continue;
+				}
+				for tween in tweens(target, property, &value) {
+					let error = drawn(&Playback { tweens: vec![tween], ..Default::default() }, 0.5).expect_err(&format!("{property} {value}"));
+					assert_eq!(format!("{error:#}"), format!("playback: {}.{property}: {refused}", target.0));
+				}
+			}
+		}
+		for (target, property, value) in [
+			(block, "Size", json!([1, 2, 3])),
+			(block, "Size", json!({"add": 1})),
+			(block, "Size", json!({"add": [0, 1, 0]})),
+			(block, "Size", json!(["inf", 1, 1])),
+			(block, "Transparency", json!("nan")),
+			(block, "Transparency", json!({"add": "inf"})),
+			(block, "Anchored", json!(false)),
+			(block, "Material", json!(288)),
+			(block, "CFrame", json!([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])),
+			(block, "CFrame", json!({"add": [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]})),
+			(block, "BrickColor", json!(21)),
+			(block, "Transparancy", json!(5)),
+			(dust, "Size", json!(2)),
+			(dust, "Size", json!({"add": 1})),
+			(dust, "Size", json!([[0, 1, 0], [1, 0, 0]])),
+			(dust, "Color", json!([1, 0, 0])),
+			(dust, "Color", json!([[0, 1, 0, 0], [1, 0, 0, 1]])),
+			(dust, "Lifetime", json!(2)),
+			(dust, "Lifetime", json!([1, 2])),
+			(face, "Texture", json!("rbxassetid://1")),
+			(label, "Size", json!([0, 10, "inf", 10])),
+			(label, "Text", json!(5)),
+		] {
+			for tween in tweens(target, property, &value) {
+				drawn(&Playback { tweens: vec![tween], ..Default::default() }, 0.5).unwrap_or_else(|error| panic!("{property} {value}: {error:#}"));
+			}
+		}
+	}
+
 	#[test]
 	fn a_cframe_turns_on_the_way() {
 		let quarter = cframe_json(Affine3A::from_rotation_y(std::f32::consts::FRAC_PI_2) * Affine3A::from_translation(Vec3::ZERO));

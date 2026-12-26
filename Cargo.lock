@@ -1785,6 +1785,7 @@ dependencies = [
 name = "r-object-tests-scene"
 version = "0.35.0"
 dependencies = [
+ "anyhow",
  "glam",
  "png",
  "r-object-archive",
