@@ -518,15 +518,6 @@ pub struct BoundsCache {
 }
 
 #[inline]
-fn part_world_box(part: &Part, drawn: Option<(Vec3, Vec3)>) -> (Vec3, Vec3) {
-	let half = part.size * 0.5;
-	let (low, high) = drawn.unwrap_or((-half, half));
-	let center = Vec3::from(part.cframe.transform_point3a(Vec3A::from((low + high) * 0.5)));
-	let extent = Vec3::from(part.cframe.matrix3.abs() * Vec3A::from((high - low) * 0.5));
-	(center - extent, center + extent)
-}
-
-#[inline]
 fn strictly_same_side(old: f32, new: f32, pivot: f32) -> bool {
 	(old < pivot && new < pivot) || (old > pivot && new > pivot)
 }
@@ -540,10 +531,10 @@ pub fn box_strictly_inside(inner: (Vec3, Vec3), outer: (Vec3, Vec3)) -> bool {
 impl BoundsCache {
 	pub fn from_scene(scene: &Scene, drawn: &[Option<(Vec3, Vec3)>]) -> Self {
 		let centers: Vec<Vec3> = scene.parts.iter().map(|part| Vec3::from(part.cframe.translation)).collect();
-		let boxes: Vec<(Vec3, Vec3)> = scene.parts.iter().enumerate().map(|(i, part)| part_world_box(part, drawn.get(i).copied().flatten())).collect();
 		if scene.parts.len() <= 8 {
+			// (so few are worked out anew each time: no boxes to go on from)
 			let bounds = scene.framing_bounds_drawn(drawn);
-			return Self { middle: Vec3::ZERO, p90_dist: 0.0, limit: 0.0, bounds, centers, boxes };
+			return Self { middle: Vec3::ZERO, p90_dist: 0.0, limit: 0.0, bounds, centers, boxes: Vec::new() };
 		}
 		let median = |axis: usize| {
 			let mut values: Vec<f32> = centers.iter().map(|center| center[axis]).collect();
@@ -555,6 +546,7 @@ impl BoundsCache {
 		let tenth = distances.len() * 9 / 10;
 		let p90_dist = *distances.select_nth_unstable_by(tenth, f32::total_cmp).1;
 		let limit = (p90_dist * 10.0).max(50.0);
+		let boxes: Vec<(Vec3, Vec3)> = scene.parts.iter().enumerate().map(|(i, part)| crate::scene::framed_box(part, drawn.get(i).copied().flatten(), middle, limit)).collect();
 		let mut min = Vec3::splat(f32::INFINITY);
 		let mut max = Vec3::splat(f32::NEG_INFINITY);
 		for (i, &(low, high)) in boxes.iter().enumerate() {
@@ -592,7 +584,7 @@ impl BoundsCache {
 			let old_center = self.centers[pos];
 			let new_center = Vec3::from(scene.parts[pos].cframe.translation);
 			let old_box = self.boxes[pos];
-			let new_box = part_world_box(&scene.parts[pos], drawn.get(pos).copied().flatten());
+			let new_box = crate::scene::framed_box(&scene.parts[pos], drawn.get(pos).copied().flatten(), self.middle, self.limit);
 			if !new_center.is_finite() || !new_box.0.is_finite() || !new_box.1.is_finite() {
 				need_rebuild = true;
 				break;

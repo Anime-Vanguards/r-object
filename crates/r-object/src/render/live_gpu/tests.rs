@@ -80,7 +80,11 @@
 				Vec3::new(rand_f32(&mut rng, 1.0, 10.0), rand_f32(&mut rng, 1.0, 10.0), rand_f32(&mut rng, 1.0, 10.0)),
 			));
 		}
-		let drawn = vec![None; n];
+		// (three draw what no part can be as large as: far past the outliers' distance, across it as they move, and within it)
+		let mut drawn = vec![None; n];
+		for (index, half) in [(3, 50_000.0), (20, 1_050.0), (41, 1_025.0)] {
+			drawn[index] = Some((Vec3::new(-half, -1.0, -1.0), Vec3::new(half, 1.0, 1.0)));
+		}
 		let mut cache = BoundsCache::from_scene(&scene, &drawn);
 		let assert_eq_bounds = |got: Option<(Vec3, Vec3)>, want: Option<(Vec3, Vec3)>, step: usize| {
 			let (g, w) = (got.unwrap(), want.unwrap());
@@ -104,6 +108,49 @@
 			let got = cache.update_dirty(&scene, &drawn, &dirty);
 			let want = scene.framing_bounds_drawn(&drawn);
 			assert_eq_bounds(got, want, step);
+		}
+	}
+
+	/// A mesh larger than any part can be, past the outliers' distance, doesn't frame a map: in a still, and in a live scene as
+	/// it goes on. One that a part could be as large as does, however small the rest.
+	#[test]
+	fn a_mesh_larger_than_any_part_leaves_the_map_in_the_frame() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, Vector3};
+
+		let state = FixtureState::new("huge-mesh-frame");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// twelve blocks along X, and a beam of light over them: a thin cylinder mesh along X, `length` studs long
+		let scene = |length: Option<f32>| {
+			let mut model = ModelBuilder::new("Map");
+			for index in 0..12 {
+				model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::X * (index as f32 * 10.0 - 55.0)), size: Vec3::splat(4.0), ..Default::default() });
+			}
+			let beam = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * 10.0), size: Vec3::ONE, ..Default::default() });
+			if let Some(length) = length {
+				model.child(beam, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::CYLINDER)).with_property("Scale", Vector3::new(length, 1.0, 1.0)));
+			}
+			crate::scene::extract::extract(&model.into_document())
+		};
+		let width = |scene: &Scene| renderer.framing_bounds(scene).map(|(low, high)| high.x - low.x).unwrap();
+		let plain = width(&scene(None));
+		assert!(plain < 130.0, "{plain}");
+		assert_eq!(width(&scene(Some(1_000_000.0))), plain);
+		assert!((width(&scene(Some(2_000.0))) - 2_000.0).abs() < 1.0);
+
+		// a live scene: a block moves, then the beam itself
+		let kept = ClipKept::live();
+		let views = [ViewRequest { width: 32, height: 32, bloom: false, ..Default::default() }];
+		let mut scene = scene(Some(1_000_000.0));
+		scene.live = true;
+		for (part, at) in [(5, Vec3::Z * 3.0), (12, Vec3::Y * 12.0), (0, Vec3::X * -70.0), (12, Vec3::Y * 8.0)] {
+			Arc::make_mut(&mut scene.parts[part]).cframe = Affine3A::from_translation(at);
+			renderer.render_kept(&scene, &views, &kept).unwrap();
+			let bounds = kept.live_cache.lock().as_ref().unwrap().bounds_cache.bounds;
+			assert_eq!(bounds, renderer.framing_bounds(&scene));
+			assert!(width(&scene) < 130.0, "{bounds:?}");
 		}
 	}
 
