@@ -42,6 +42,19 @@ pub(crate) fn block_surface_bytes(format: PixelFormat, width: u32, height: u32) 
 	blocks.checked_mul(block)
 }
 
+/// Bytes of the whole mip chain as RGBA8, over all layers: a level is counted as its blocks where those are more (4 x 4
+/// texels at the least). `u64::MAX` where that is past counting.
+pub(crate) fn chain_bytes(format: PixelFormat, width: u32, height: u32, depth: u32, layers: u32) -> u64 {
+	(0..full_chain_len(width, height, depth))
+		.map(|level| {
+			let (w, h, d) = level_dims(width, height, depth, level);
+			let texels = u64::from(w) * u64::from(h) * 4;
+			let blocks = format.block_bytes().map_or(0, |block| u64::from(w.div_ceil(4)) * u64::from(h.div_ceil(4)) * block as u64);
+			texels.max(blocks).saturating_mul(u64::from(d)).saturating_mul(u64::from(layers))
+		})
+		.fold(0, u64::saturating_add)
+}
+
 /// Bytes of one 2D surface in `format` (blocks or RGBA8).
 pub(crate) fn surface_bytes(format: PixelFormat, width: u32, height: u32) -> Option<usize> {
 	match format {

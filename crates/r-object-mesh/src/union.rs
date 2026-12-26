@@ -35,6 +35,31 @@ fn deobfuscated<const N: usize>(bytes: &[u8], offset: usize) -> [u8; N] {
 	std::array::from_fn(|index| bytes[offset + index] ^ KEY[(offset + index) % KEY.len()])
 }
 
+/// The vertices and indices `bytes` say they hold, where those are more than the data itself: versions 2 and 4 have every one of
+/// both written out.
+pub(crate) fn declared(bytes: &[u8]) -> Option<(u64, u64)> {
+	if crate::solid::is_solid(bytes) {
+		return crate::solid::declared(bytes);
+	}
+	let header = if bytes.starts_with(b"CSGMDL") { bytes.first_chunk::<HEADER_SIZE>().copied()? } else { (bytes.len() >= HEADER_SIZE).then(|| deobfuscated::<HEADER_SIZE>(bytes, 0))? };
+	if &header[..6] != b"CSGMDL" || le_u32(&header, 6) != 5 {
+		return None;
+	}
+	let mut reader = Reader::new(&bytes[HEADER_SIZE..]);
+	let vertices = reader.u16("union position count").ok()?;
+	reader.array(vertices.into(), 12, "union positions").ok()?;
+	// (normals and tangents have their bytes after their count, the others a fixed size each)
+	for size in [None, Some(4), Some(1), Some(8), None] {
+		let count = reader.u16("union value count").ok()?;
+		let bytes = match size {
+			Some(size) => usize::from(count) * size,
+			None => reader.u32("union values size").ok()? as usize,
+		};
+		reader.bytes(bytes, "union values").ok()?;
+	}
+	Some((vertices.into(), reader.u32("union index count").ok()?.into()))
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	if crate::solid::is_solid(bytes) {
 		return crate::solid::decode(bytes);

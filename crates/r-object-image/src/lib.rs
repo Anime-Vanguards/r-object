@@ -208,6 +208,30 @@ pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 	}
 }
 
+/// What an image says it is, read from its header alone ([`declared`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+	pub width: u32,
+	pub height: u32,
+	/// Slices of a volume texture (1 for 2D)
+	pub depth: u32,
+	/// Array layers, a cube map's faces among them (1 for a plain texture)
+	pub layers: u32,
+	/// The most it takes once drawn: every level down to one texel, of every layer and slice, as RGBA8 (blocks become that
+	/// where a device takes none, or not at their size), and what a decoder holds past that (16 bits a channel).
+	pub bytes: u64,
+}
+
+/// What [`decode`] would read `bytes` as, before anything of it is unpacked. `None` where it would read nothing, whatever
+/// the header says.
+pub fn declared(bytes: &[u8]) -> Option<Declared> {
+	match sniff(bytes)? {
+		Container::Dds | Container::RobloxTex => dds::declared(bytes),
+		Container::Ktx2 => ktx2::declared(bytes),
+		container => raster::declared(bytes, container),
+	}
+}
+
 /// [`decode`] with the file extension (without the dot, any case) as a hint: DDS data from a
 /// `.tex` file reports [`Container::RobloxTex`], and `.tga` files are decoded as TGA even when the
 /// header heuristic of [`sniff`] does not recognise them.
