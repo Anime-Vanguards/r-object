@@ -54,7 +54,7 @@ Tip: Appending `#lod=N` to a mesh URI forces LOD level `N` from that mesh file's
 ## Image options
 
 - `--size WxH`: output dimensions in pixels (default `1536x1536`).
-- `--supersample N`: render at `N`x resolution and downsample.
+- `--supersample N`: render at `N`x resolution (1 to 4) and downsample.
 - `--msaa 1|4`: multisample antialiasing level.
 - `--background sky|transparent|#rrggbb`: background mode.
 - `--no-bloom`: disable bloom post-processing.

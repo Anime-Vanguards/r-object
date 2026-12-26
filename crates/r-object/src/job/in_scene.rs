@@ -16,6 +16,9 @@ pub struct NamedView {
 	pub view: ViewRequest,
 }
 
+/// The names [`preset_views`] knows, for its errors
+const PRESETS: &str = "front, back, left, right, top, bottom, iso, default, current, turntable:N";
+
 /// Named camera presets: `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, `default`,
 /// and `turntable:N` (N views around the model).
 pub fn preset_views(spec: &str, width: u32, height: u32, background: Background, fov: Option<f32>) -> Result<Vec<NamedView>> {
@@ -43,10 +46,13 @@ pub fn preset_views(spec: &str, width: u32, height: u32, background: Background,
 						push(format!("turntable-{index:02}"), orbit(yaw, 20.0));
 					}
 				} else {
-					bail!("unknown view {other:?} (front, back, left, right, top, bottom, iso, default, current, turntable:N)");
+					bail!("unknown view {other:?} ({PRESETS})");
 				}
 			}
 		}
+	}
+	if views.is_empty() {
+		bail!("no view named ({PRESETS})");
 	}
 	Ok(views)
 }
