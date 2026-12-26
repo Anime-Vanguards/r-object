@@ -109,15 +109,14 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 	// reversed depth: 0 uncovered, smaller further
 	var farthest = 2.0;
 	var chosen = first;
-	for (var y = 0; y < 2; y++) {
-		for (var x = 0; x < 2; x++) {
-			let q = min(first + vec2<i32>(x, y), size - 1);
-			let d = textureLoad(depths, q, 0).x;
-			// (of equally far ones, as beside each other on a level floor, the later: the direction is read round it)
-			if (d <= farthest) {
-				farthest = d;
-				chosen = q;
-			}
+	for (var i = 0; i < 4; i++) {
+		// Lower left, lower right, upper right, upper left, as a gather returns them. Of equally far ones, as beside each other on a
+		// level floor, the first counts: the direction is read round it.
+		let q = min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1);
+		let d = textureLoad(depths, q, 0).x;
+		if (d < farthest) {
+			farthest = d;
+			chosen = q;
 		}
 	}
 	var output: AoHalf;

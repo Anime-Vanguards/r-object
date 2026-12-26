@@ -196,12 +196,13 @@ fn a_turned_walls_foot_is_shaded_as_recorded() {
 	}
 }
 
-/// Of equally far pixels among a half-resolution pixel's 2 x 2, as the left and right one on a level floor always are, the direction is read
-/// round the later. 48 pixels along six steps turned by 25 degrees (the simulator's recording crease1 of 2026-12-24, view stairs, white
+/// Of equally far pixels among a half-resolution pixel's 2 x 2 the direction is read round the first in a gather's order (lower left, lower
+/// right, upper right, upper left). On a level floor the two of a row are equally far and the upper row is the farther, so the right one
+/// counts there. 48 pixels along six steps turned by 25 degrees (the simulator's recording crease1 of 2026-12-24, view stairs, white
 /// Ambient alone), spread evenly over the 1,495 whose level that decides: Roblox's mean is 140.2, and with the direction read round the
 /// first pixel ours was 139.3.
 #[test]
-fn of_equally_far_pixels_the_later_gives_the_direction() {
+fn of_equally_far_pixels_in_the_upper_row_the_right_one_gives_the_direction() {
 	let rules = Rules::new("equally-far");
 	let mut model = ModelBuilder::new("Turned");
 	let mut part = |at: Vec3, turn: f32, size: Vec3| {
@@ -229,6 +230,34 @@ fn of_equally_far_pixels_the_later_gives_the_direction() {
 	];
 	let mean = pixels.iter().map(|&(row, column)| picture[row * 644 + column] as f32).sum::<f32>() / 48.0;
 	assert!((mean - 140.2).abs() <= 0.5, "the mean of the 48 pixels: {mean}, Roblox 140.2");
+}
+
+/// The other half of the rule above: where a ball hangs over the floor the upper row shows the ball, the floor's two pixels are the lower
+/// row, and the left one counts. The parts of the scene board's camera/far-x-1000 at the origin, in one grey under white Ambient alone. The
+/// nine pixels at the ball's foot that this decides by 3.5 % of their shade or more: Roblox's pictures of that scene, far-xz-1000 and
+/// far-y-1000 show them with 0.531 to 0.540 of the light, a level of 113.4 here (160 on the open floor); round the right one it was 120.0.
+#[test]
+fn of_equally_far_pixels_in_the_lower_row_the_left_one_gives_the_direction() {
+	let rules = Rules::new("equally-far-foot");
+	let mut model = ModelBuilder::new("Foot");
+	let mut part = |shape: u32, at: Vec3, turn: f32, size: Vec3| {
+		let cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(turn.to_radians()), at);
+		model.part(&PartSpec { name: "Part".into(), shape: Some(shape), cframe, size, color: [153; 3], cast_shadow: false, ..Default::default() });
+	};
+	const BALL: u32 = 0;
+	const BLOCK: u32 = 1;
+	part(BLOCK, Vec3::new(0.0, -0.5, 0.0), 0.0, Vec3::new(64.0, 1.0, 64.0));
+	part(BLOCK, Vec3::new(-2.0, 1.5, 0.0), 20.0, Vec3::new(2.0, 3.0, 2.0));
+	part(BALL, Vec3::new(1.5, 1.0, 1.0), 0.0, Vec3::splat(2.0));
+	part(BLOCK, Vec3::new(0.5, 2.0, -1.0), 0.0, Vec3::new(0.1, 4.0, 0.1));
+	part(BLOCK, Vec3::new(0.0, 0.025, 3.0), 0.0, Vec3::new(3.0, 0.05, 3.0));
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = crate::scene::Environment { ambient: Vec3::ONE, outdoor_ambient: Vec3::ONE, brightness: 0.0, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+	let picture = rules.red(&scene, (640, 360), CameraSpec::LookAt { eye: [6.0, 4.0, 8.0], target: [0.0, 1.2, 0.0], fov: 50.0 });
+	// (row, column)
+	let pixels: [(usize, usize); 9] = [(246, 325), (247, 325), (247, 326), (248, 325), (248, 326), (248, 327), (248, 328), (249, 326), (249, 327)];
+	let mean = pixels.iter().map(|&(row, column)| picture[row * 640 + column] as f32).sum::<f32>() / 9.0;
+	assert!((mean - 113.4).abs() <= 2.5, "the mean of the nine pixels: {mean}, Roblox 113.4");
 }
 
 /// No dark spots along the foot of a face that runs steeply through the picture: both steps of a surface's direction stay on the
