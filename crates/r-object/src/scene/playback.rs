@@ -869,7 +869,7 @@ fn takes(existing: &Variant) -> String {
 pub fn tween_at(tween: &Tween, time: f32, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
 	keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-	let value = |key: &TweenKey| resolved_value(&key.value, false, initial, initial).unwrap_or_else(|| key.value.clone());
+	let value = |key: &TweenKey| resolved_value(&key.value, None, initial, initial).unwrap_or_else(|| key.value.clone());
 	let first = keys.first()?;
 	if time <= first.at {
 		return Some(value(first));
@@ -933,6 +933,10 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 		};
 		return Some(json!(uri.unwrap_or_default()));
 	}
+	if property == "Color" && props::is_a(instance, "BasePart") && !instance.properties.contains_key(&rbx_dom_weak::ustr(property)) {
+		// (the BrickColor, where the file holds only that)
+		return Some(json!(props::part_color(instance).to_array()));
+	}
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
 	let unheld = super::environment::Environment::unheld(instance, property);
@@ -987,9 +991,10 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 
 /// A playback value as the property then takes it: `{"add": x}` added to `current` (a number, or a
 /// vector or colour component by component; a number adds to every component), `{"initial": true}`
-/// its value in the file, anything else as it is. With `place` the value is a Position ([`is_place`]): the CFrame it has,
-/// its place written so. None when there is nothing to add to.
-fn resolved_value(value: &serde_json::Value, place: bool, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+/// its value in the file, anything else as it is. With `facet` the value is that of a CFrame ([`Facet`]): the CFrame it has,
+/// that part of it written so. None when there is nothing to add to.
+#[doc(hidden)]
+pub fn resolved_value(value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	fn added(base: &serde_json::Value, add: &serde_json::Value) -> serde_json::Value {
 		match (base, add) {
 			(serde_json::Value::Number(a), serde_json::Value::Number(b)) => serde_json::json!(a.as_f64().unwrap_or_default() + b.as_f64().unwrap_or_default()),
@@ -998,12 +1003,17 @@ fn resolved_value(value: &serde_json::Value, place: bool, current: Option<&serde
 			_ => base.clone(),
 		}
 	}
-	if place {
-		let place = |cframe: &serde_json::Value| cframe.as_array().and_then(|numbers| numbers.get(..3)).map(|place| serde_json::json!(place));
-		let mut cframe = current.or(initial)?.clone();
-		let moved = resolved_value(value, false, place(&cframe).as_ref(), initial.and_then(place).as_ref())?;
-		cframe.as_array_mut()?.get_mut(..3)?.clone_from_slice(moved.as_array()?.get(..3)?);
-		return Some(cframe);
+	if let Some(facet) = facet {
+		let cframe = current.or(initial)?;
+		if value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) {
+			// (the file's own numbers: angles and back would round them)
+			let (mut cframe, held) = (cframe.clone(), initial?.as_array()?);
+			let range = if facet == Facet::Place { 0..3 } else { 3..12 };
+			cframe.as_array_mut()?.get_mut(range.clone())?.clone_from_slice(held.get(range)?);
+			return Some(cframe);
+		}
+		let numbers = resolved_value(value, None, facet.read(cframe).as_ref(), initial.and_then(|initial| facet.read(initial)).as_ref())?;
+		return facet.write(cframe, &numbers);
 	}
 	match value {
 		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => initial.cloned(),
@@ -1012,26 +1022,121 @@ fn resolved_value(value: &serde_json::Value, place: bool, current: Option<&serde
 	}
 }
 
-/// Whether `property` is the Position of a part or an attachment: its CFrame's place, not a property of its own (no file
-/// holds it), so a playback's writes of it are the CFrame's.
-fn is_place(document: &Document, referent: Ref, property: &str) -> bool {
-	property == "Position" && document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment"))
+/// What a property of a part or an attachment is of its CFrame: no property of its own (no file holds it), so a playback's
+/// writes of it are the CFrame's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Facet {
+	/// Position: its place
+	Place,
+	/// Orientation: its rotation about Y, X, then Z, in degrees (`CFrame.fromEulerAnglesYXZ`)
+	Orientation,
+	/// Rotation: the same about X, Y, then Z (`CFrame.fromEulerAnglesXYZ`)
+	Rotation,
 }
 
-/// What such a Position takes.
-fn check_place(value: &serde_json::Value) -> Result<()> {
-	let place = |value: &serde_json::Value| value.as_array().is_some_and(|numbers| numbers.len() == 3 && numbers.iter().all(|number| number.is_number()));
-	let relative = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) || value.get("add").is_some_and(|add| add.is_number() || place(add));
-	if !relative && !place(value) {
-		bail!("{} is not a Vector3 ([x, y, z])", shown(value));
+impl Facet {
+	fn named(property: &str) -> Option<Self> {
+		match property {
+			"Position" => Some(Self::Place),
+			"Orientation" => Some(Self::Orientation),
+			"Rotation" => Some(Self::Rotation),
+			_ => None,
+		}
 	}
-	Ok(())
+
+	fn of(document: &Document, referent: Ref, property: &str) -> Option<Self> {
+		let facet = Self::named(property)?;
+		document.dom.get_by_ref(referent).filter(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment")).map(|_| facet)
+	}
+
+	/// What such a property takes.
+	fn check(value: &serde_json::Value) -> Result<()> {
+		let vector = |value: &serde_json::Value| value.as_array().is_some_and(|numbers| numbers.len() == 3 && numbers.iter().all(|number| number.is_number()));
+		let relative = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) || value.get("add").is_some_and(|add| add.is_number() || vector(add));
+		if !relative && !vector(value) {
+			bail!("{} is not a Vector3 ([x, y, z])", shown(value));
+		}
+		Ok(())
+	}
+
+	/// What it reads from a CFrame's numbers: angles as Studio 0.751 reads them back (an Orientation of 350 is -10, one of
+	/// (100, 0, 0) is (80, 180, 180), and at 90 up or down the last angle is 0).
+	#[doc(hidden)]
+	pub fn read(self, cframe: &serde_json::Value) -> Option<serde_json::Value> {
+		let numbers = cframe.as_array()?;
+		if self == Self::Place {
+			return numbers.get(..3).map(|place| serde_json::json!(place));
+		}
+		let turn: Vec<f64> = numbers.get(3..12)?.iter().map(serde_json::Value::as_f64).collect::<Option<_>>()?;
+		use std::f64::consts::FRAC_PI_2;
+		let r = |row: usize, column: usize| turn[row * 3 + column];
+		// Straight up or down the last angle is 0 and the first holds the whole turn: Studio 0.751 takes it so from a sine 7
+		// steps of a 32-bit float below 1, not from 8. A rotation that isn't quite square can stand on end with a smaller one:
+		// what is left of the level axis is rounding then, and Studio reads angles from it that turn the part when written back.
+		// Those keep the turn here.
+		const UPRIGHT: f64 = 1.0 - 7.5 / (1u32 << 24) as f64;
+		const LEVEL: f64 = 1e-4;
+		let on_end = |up: f64, a: f64, b: f64| up.abs() >= UPRIGHT || a.hypot(b) < LEVEL;
+		let angles = if self == Self::Orientation {
+			let up = -r(1, 2);
+			if on_end(up, r(0, 2), r(2, 2)) {
+				[FRAC_PI_2.copysign(up), (-r(2, 0)).atan2(r(0, 0)), 0.0]
+			} else {
+				[up.clamp(-1.0, 1.0).asin(), r(0, 2).atan2(r(2, 2)), r(1, 0).atan2(r(1, 1))]
+			}
+		} else {
+			let up = r(0, 2);
+			if on_end(up, r(1, 2), r(2, 2)) {
+				[r(2, 1).atan2(r(1, 1)), FRAC_PI_2.copysign(up), 0.0]
+			} else {
+				[(-r(1, 2)).atan2(r(2, 2)), up.clamp(-1.0, 1.0).asin(), (-r(0, 1)).atan2(r(0, 0))]
+			}
+		};
+		// (half a turn is 180, whichever side the rounding falls)
+		Some(serde_json::json!(angles.map(f64::to_degrees).map(|angle| if angle < -180.0 + 1e-4 { 180.0 } else { angle })))
+	}
+
+	/// The CFrame with it written so, the rest as it was.
+	#[doc(hidden)]
+	pub fn write(self, cframe: &serde_json::Value, value: &serde_json::Value) -> Option<serde_json::Value> {
+		let mut cframe = cframe.clone();
+		let (numbers, value) = (cframe.as_array_mut()?, value.as_array()?.get(..3)?);
+		if self == Self::Place {
+			numbers.get_mut(..3)?.clone_from_slice(value);
+			return Some(cframe);
+		}
+		let [(sx, cx), (sy, cy), (sz, cz)] = [0, 1, 2].map(|axis| value[axis].as_f64().unwrap_or_default().to_radians().sin_cos());
+		let turn = if self == Self::Orientation {
+			[cy * cz + sy * sx * sz, sy * sx * cz - cy * sz, sy * cx, cx * sz, cx * cz, -sx, cy * sx * sz - sy * cz, sy * sz + cy * sx * cz, cy * cx]
+		} else {
+			[cy * cz, -cy * sz, sy, cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy, sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy]
+		};
+		numbers.get_mut(3..12)?.clone_from_slice(&turn.map(|number| serde_json::json!(number)));
+		Some(cframe)
+	}
+}
+
+/// A BrickColor written to a part as its Color takes it: the palette's colour (Studio 0.751).
+fn brick_colour(value: &serde_json::Value) -> Result<serde_json::Value> {
+	if value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) {
+		return Ok(value.clone());
+	}
+	let Variant::BrickColor(color) = variant(value, Some(&Variant::BrickColor(rbx_dom_weak::types::BrickColor::MediumStoneGrey)))? else {
+		bail!("{} is not a BrickColor", shown(value));
+	};
+	let color = color.to_color3uint8();
+	Ok(serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0)))
+}
+
+fn is_brick_colour(document: &Document, referent: Ref, property: &str) -> bool {
+	property == "BrickColor" && document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "BasePart"))
 }
 
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
 fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(to, channel.moved_by(tween), Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
+	let to = tween.to.as_ref().and_then(|to| resolved_value(to, None, Some(from), channel.file_value(channel.facet(tween)).as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
@@ -1087,10 +1192,14 @@ fn time_value(property: &str, value: &serde_json::Value) -> Result<serde_json::V
 /// leftover dropped, and the playing steps start from that frame; an iteration ends at the first frame
 /// its steps reach its length (twice that reversing, the turn's time carried), writing its end, and a
 /// repeat starts again from the next frame, after the delay again when it has one, from the same start
-/// value. A set is lost in a frame the tween writes (fixtures: notes/render.md "Playback").
+/// value. A set is lost in a frame the tween writes (fixtures: notes/render.md "Playback"). Tweens of a CFrame and of its
+/// facets ([`Facet`]) run together, only one of the same property ending the other: each frame the last played steps first
+/// and the first played last, each writing what it is of, so that the first played shows where two write the same
+/// (Studio 0.751; a delay or a repeat keeps a tween's place in that order).
 struct Running {
 	tween: std::sync::Arc<Tween>,
-	/// The value it goes from, taken at its first playing step.
+	facet: Option<Facet>,
+	/// The value it goes from (its facet's), taken at its first playing step.
 	from: Option<serde_json::Value>,
 	/// Where the steps of the current phase are counted from: the frame before the one the tween was
 	/// played in, the frame its delay ended in, or the frame its last iteration ended in.
@@ -1122,10 +1231,10 @@ pub struct Channel {
 	#[doc(hidden)]
 	pub events: Vec<(f32, Event)>,
 	#[doc(hidden)]
-	pub keyframes: Option<std::sync::Arc<Tween>>,
-	/// Pre-sorted and pre-resolved keyframe entries (populated in [`Channel::finalize`]).
+	pub keyframes: Vec<std::sync::Arc<Tween>>,
+	/// Pre-sorted and pre-resolved keyframe entries (populated in [`Channel::finalize`]), one list per tween.
 	#[doc(hidden)]
-	pub sorted_keyframes: Vec<Key<serde_json::Value>>,
+	pub sorted_keyframes: Vec<(Option<Facet>, Vec<Key<serde_json::Value>>)>,
 	/// Precomputed state immediately after each event in `events` (populated in [`Channel::finalize`]),
 	/// so [`Channel::at`] runs in O(log E) with bit-for-bit identical results.
 	#[doc(hidden)]
@@ -1147,8 +1256,18 @@ pub enum ChannelState {
 		/// Lazily converted alias property Variant (`Some(None)` when instance lacks the alias property)
 		alias: std::sync::OnceLock<Option<Variant>>,
 	},
-	/// A TweenService tween's iteration: its value `t - start` into it from `from` ([`tweened`]).
-	Tween { start: f32, from: serde_json::Value, tween: std::sync::Arc<Tween> },
+	/// TweenService tweens' iterations over `base` (None: one of them writes it all), in the order they write.
+	Tween { base: Option<serde_json::Value>, steps: Vec<Step> },
+}
+
+/// A tween's iteration: its value `t - start` into it from `from` ([`tweened`]).
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct Step {
+	start: f32,
+	from: serde_json::Value,
+	tween: std::sync::Arc<Tween>,
+	facet: Option<Facet>,
 }
 
 impl ChannelState {
@@ -1159,8 +1278,8 @@ impl ChannelState {
 
 #[doc(hidden)]
 pub enum Event {
-	/// The value from this time on (an action's `set` or `enabled`), and whether it is a Position ([`is_place`]).
-	Set(serde_json::Value, bool),
+	/// The value from this time on (an action's `set` or `enabled`), and what it is of a CFrame.
+	Set(serde_json::Value, Option<Facet>),
 	/// A TweenService tween starts.
 	Tween(std::sync::Arc<Tween>),
 }
@@ -1190,9 +1309,15 @@ impl Channel {
 		value
 	}
 
-	/// Whether a tween of this channel is one of the Position ([`is_place`]): it keeps the name the playback gave it.
-	fn moved_by(&self, tween: &Tween) -> bool {
-		self.property == "CFrame" && tween.property == "Position"
+	/// What a tween of this channel writes of a CFrame: it keeps the name the playback gave it.
+	fn facet(&self, tween: &Tween) -> Option<Facet> {
+		if self.property == "CFrame" { Facet::named(&tween.property) } else { None }
+	}
+
+	/// The value in the file, or a facet's of it.
+	fn file_value(&self, facet: Option<Facet>) -> Option<serde_json::Value> {
+		let initial = self.initial.as_ref()?;
+		facet.map_or_else(|| Some(initial.clone()), |facet| facet.read(initial))
 	}
 
 	/// Check the spelling used by the recording before the two names share one timeline.
@@ -1212,6 +1337,11 @@ impl Channel {
 	/// would leave the property as it was, without a word. A property r-object doesn't know, and a NaN or an infinity a set
 	/// passes over, go by.
 	fn check_tween(&self, document: &Document, tween: &Tween) -> Result<()> {
+		tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)).try_for_each(|value| self.check_value(document, &tween.property, value))
+	}
+
+	/// A value of `property` (the name the playback gave it), an `add` among them, as a set of the property would take it.
+	fn check_value(&self, document: &Document, property: &str, value: &serde_json::Value) -> Result<()> {
 		/// Whether `added` in [`resolved_value`] has a number for every one of the base's.
 		fn adds(base: &serde_json::Value, add: &serde_json::Value) -> bool {
 			match (base, add) {
@@ -1223,25 +1353,23 @@ impl Channel {
 		}
 		let instance = document.dom.get_by_ref(self.referent);
 		let named = |name: &str| instance.and_then(|instance| props::get(instance, name));
-		let Some(existing) = named(&tween.property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
+		let Some(existing) = named(property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
 			return Ok(());
 		};
-		for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
-			let value = match value.as_object() {
-				Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => continue,
-				Some(map) if map.contains_key("add") => {
-					if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
-						continue;
-					}
-					&map["add"]
+		let value = match value.as_object() {
+			Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => return Ok(()),
+			Some(map) if map.contains_key("add") => {
+				if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
+					return Ok(());
 				}
-				_ => value,
-			};
-			if nonfinite::taken(instance, &tween.property, value).is_none() {
-				continue;
+				&map["add"]
 			}
-			self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{}", path_of(document, self.referent), tween.property))?;
+			_ => value,
+		};
+		if nonfinite::taken(instance, property, value).is_none() {
+			return Ok(());
 		}
+		self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{property}", path_of(document, self.referent)))?;
 		Ok(())
 	}
 
@@ -1284,17 +1412,29 @@ impl Channel {
 	#[doc(hidden)]
 	pub fn finalize(&mut self, grid: &[f32]) {
 		let initial = self.initial.as_ref();
-		if let Some(tween) = &self.keyframes {
-			let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
-			keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-			self.sorted_keyframes = keys
-				.into_iter()
-				.map(|key| {
-					let value = resolved_value(&key.value, self.moved_by(tween), initial, initial).unwrap_or_else(|| key.value.clone());
-					(key.at, value, key.easing.clone(), key.direction.clone())
+		if !self.keyframes.is_empty() {
+			self.sorted_keyframes = self
+				.keyframes
+				.iter()
+				.map(|tween| {
+					let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
+					keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+					let facet = self.facet(tween);
+					let held = self.file_value(facet);
+					let keys = keys
+						.into_iter()
+						.map(|key| {
+							let value = resolved_value(&key.value, None, held.as_ref(), held.as_ref()).unwrap_or_else(|| key.value.clone());
+							(key.at, value, key.easing.clone(), key.direction.clone())
+						})
+						.collect();
+					(facet, keys)
 				})
 				.collect();
-			return;
+			// (keys of the whole property leave its sets and other tweens nothing; those of a facet, what they don't write)
+			if self.sorted_keyframes.iter().any(|(facet, _)| facet.is_none()) {
+				return;
+			}
 		}
 		// sets and plays in time order, an action's before a tween's at one time; the tweens stepped frame
 		// by frame on the playback's grid as a Roblox client steps them ([`Running`])
@@ -1306,7 +1446,8 @@ impl Channel {
 			index => grid[index - 1],
 		};
 		let mut value: Option<serde_json::Value> = None;
-		let mut running: Option<Running> = None;
+		// (in the order they were played)
+		let mut running: Vec<Running> = Vec::new();
 		let mut states: Vec<(f32, ChannelState)> = Vec::with_capacity(events.len());
 		let mut next = 0usize;
 		let mut last: Option<f32> = None;
@@ -1314,7 +1455,7 @@ impl Channel {
 			// the next frame: the next event's, or the next one of the grid while a tween runs
 			let after = |t: f32| last.is_none_or(|last| t > last + 1e-6);
 			let event_time = events.get(next).map(|(time, _)| *time);
-			let time = if running.is_some() {
+			let time = if !running.is_empty() {
 				let index = grid.partition_point(|&frame| last.is_some_and(|last| frame <= last + 1e-6));
 				match (grid.get(index).copied(), event_time) {
 					(Some(frame), Some(event)) if event < frame - 1e-6 && after(event) => event,
@@ -1334,72 +1475,83 @@ impl Channel {
 				next += 1;
 			}
 			let here = &events[first..next];
-			// a tween played in the frame takes the property from the one before before either steps: that
-			// one writes no more (its value stays the last it wrote), and the frame's sets reach the new one
-			if here.iter().any(|(_, event)| matches!(event, Event::Tween(_))) {
-				running = None;
-			}
-			// a set is lost in a frame the running tween writes (its step comes after the frame's scripts)
-			let writes = running.as_ref().is_some_and(|run| !run.delaying);
+			// the frame's sets, and its plays: a tween takes the property from the one of the same name before, before either
+			// steps (that one writes no more, its value stays the last it wrote)
+			let mut set_here = false;
 			for (_, event) in here {
 				match event {
-					Event::Set(set, place) => {
-						if !writes {
-							value = resolved_value(set, *place, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
-						}
+					Event::Set(set, facet) => {
+						// (lost where a tween writes the same: its step comes after the frame's scripts)
+						value = resolved_value(set, *facet, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
+						set_here = true;
 					}
-					Event::Tween(tween) => running = Some(Running { tween: tween.clone(), from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 }),
+					Event::Tween(tween) => {
+						let facet = self.facet(tween);
+						running.retain(|run| run.facet != facet);
+						running.push(Running { tween: tween.clone(), facet, from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 });
+					}
 				}
 			}
-			// the frame's tween step
-			let mut piece = None;
-			if let Some(run) = running.as_mut() {
-				let tween = run.tween.clone();
+			// the frame's tween steps, the first played writing last
+			let base = value.clone();
+			let mut steps: Vec<Step> = Vec::new();
+			let mut ended = false;
+			for index in (0..running.len()).rev() {
+				let run = &mut running[index];
+				let (tween, facet) = (run.tween.clone(), run.facet);
 				if run.delaying {
 					// the delay ends in the frame its steps reach it, which writes nothing
 					if time - run.origin >= tween.delay - FRAME_SLACK {
 						run.delaying = false;
 						run.origin = time;
-						if run.from.is_none() {
-							run.from = current(&value);
-						}
+					}
+					continue;
+				}
+				let now = current(&value);
+				if run.from.is_none() {
+					run.from = now.as_ref().and_then(|now| facet.map_or_else(|| Some(now.clone()), |facet| facet.read(now)));
+				}
+				let write = |wrote: serde_json::Value| match facet {
+					Some(facet) => now.as_ref().and_then(|now| facet.write(now, &wrote)),
+					None => Some(wrote),
+				};
+				let Some(from) = run.from.clone() else {
+					// nothing to go from (a value r-object cannot read): the end at once
+					value = tween.to.as_ref().and_then(|to| resolved_value(to, facet, None, initial)).map(|v| self.written(v));
+					running.remove(index);
+					ended = true;
+					continue;
+				};
+				let elapsed = time - run.origin;
+				let cycle = tween_cycle(&tween);
+				if cycle <= 0.0 || elapsed >= cycle - FRAME_SLACK {
+					// the iteration ends: its end value, then the next one from the next frame
+					value = write(tweened(self, &tween, &from, cycle));
+					ended = true;
+					run.done += 1;
+					if tween.repeat_count < 0 || run.done <= tween.repeat_count {
+						run.origin = time;
+						run.delaying = tween.delay > 0.0;
+					} else {
+						running.remove(index);
 					}
 				} else {
-					if run.from.is_none() {
-						run.from = current(&value);
-					}
-					match run.from.clone() {
-						// nothing to go from (a value r-object cannot read): the end at once
-						None => {
-							value = tween.to.as_ref().and_then(|to| resolved_value(to, self.moved_by(&tween), None, initial)).map(|v| self.written(v));
-							running = None;
-						}
-						Some(from) => {
-							let elapsed = time - run.origin;
-							let cycle = tween_cycle(&tween);
-							if cycle <= 0.0 || elapsed >= cycle - FRAME_SLACK {
-								// the iteration ends: its end value, then the next one from the next frame
-								value = Some(tweened(self, &tween, &from, cycle));
-								run.done += 1;
-								if tween.repeat_count < 0 || run.done <= tween.repeat_count {
-									run.origin = time;
-									run.delaying = tween.delay > 0.0;
-								} else {
-									running = None;
-								}
-							} else {
-								value = Some(tweened(self, &tween, &from, elapsed));
-								piece = Some(ChannelState::Tween { start: run.origin, from, tween });
-							}
-						}
-					}
+					value = write(tweened(self, &tween, &from, elapsed));
+					steps.push(Step { start: run.origin, from, tween, facet });
 				}
 			}
-			let state = piece.unwrap_or_else(|| ChannelState::value(value.clone()));
+			// (an end is the frame's alone where another goes on: that one shows from the next)
+			let state = if ended || steps.is_empty() {
+				ChannelState::value(value.clone())
+			} else {
+				ChannelState::Tween { base: base.filter(|_| steps.iter().all(|step| step.facet.is_some())), steps }
+			};
 			// the same piece goes on: one state per change
 			let same = match (states.last().map(|(_, state)| state), &state) {
 				(Some(ChannelState::Value { json: a, .. }), ChannelState::Value { json: b, .. }) => a == b,
-				(Some(ChannelState::Tween { start: a, tween: ta, .. }), ChannelState::Tween { start: b, tween: tb, .. }) => a.to_bits() == b.to_bits() && std::sync::Arc::ptr_eq(ta, tb),
+				(Some(ChannelState::Tween { steps: a, .. }), ChannelState::Tween { base, steps: b }) => {
+					(base.is_none() || !set_here) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.start.to_bits() == b.start.to_bits() && std::sync::Arc::ptr_eq(&a.tween, &b.tween))
+				}
 				_ => false,
 			};
 			if !same {
@@ -1414,23 +1566,43 @@ impl Channel {
 	/// The property at `t`; None while nothing has changed it.
 	#[doc(hidden)]
 	pub fn at(&self, t: f32) -> Option<serde_json::Value> {
-		if self.keyframes.is_some() {
+		if !self.keyframes.is_empty() {
 			// (a key back to a value the file doesn't hold is still `{"initial": true}`: until the next one nothing has changed)
 			let unheld = |value: &serde_json::Value| value.get("initial").is_some();
-			return match sample_keys(&self.sorted_keyframes, t, None)? {
-				KeySample::Key(value) if unheld(value) => None,
-				KeySample::Between(a, b, _) if unheld(a) || unheld(b) => None,
-				KeySample::Key(value) => Some(self.written(value.clone())),
-				KeySample::Between(a, b, alpha) => Some(self.interpolate(a, b, alpha)),
-			};
+			let mut held = self.event_value(t);
+			for (facet, keys) in &self.sorted_keyframes {
+				let value = match sample_keys(keys, t, None) {
+					None => continue,
+					Some(KeySample::Key(value)) if unheld(value) => continue,
+					Some(KeySample::Between(a, b, _)) if unheld(a) || unheld(b) => continue,
+					Some(KeySample::Key(value)) => self.written(value.clone()),
+					Some(KeySample::Between(a, b, alpha)) => self.interpolate(a, b, alpha),
+				};
+				held = match facet {
+					Some(facet) => held.as_ref().or(self.initial.as_ref()).and_then(|cframe| facet.write(cframe, &value)).or(held),
+					None => Some(value),
+				};
+			}
+			return held;
 		}
+		self.event_value(t)
+	}
+
+	/// What the sets and the tweens without keys leave of it at `t`; None before the first, and under keys of the whole property.
+	fn event_value(&self, t: f32) -> Option<serde_json::Value> {
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
 			return None;
 		}
 		match &self.states[index - 1].1 {
 			ChannelState::Value { json, .. } => json.clone(),
-			ChannelState::Tween { start, from, tween } => Some(tweened(self, tween, from, t - start)),
+			ChannelState::Tween { base, steps } => steps.iter().fold(base.clone(), |value, step| {
+				let wrote = tweened(self, &step.tween, &step.from, t - step.start);
+				match step.facet {
+					Some(facet) => value.as_ref().or(self.initial.as_ref()).and_then(|cframe| facet.write(cframe, &wrote)),
+					None => Some(wrote),
+				}
+			}),
 		}
 	}
 
@@ -1441,7 +1613,7 @@ impl Channel {
 			let values = value.as_array().filter(|values| values.len() == 3)?;
 			Some(Vec3::new(values[0].as_f64().unwrap_or_default() as f32, values[1].as_f64().unwrap_or_default() as f32, values[2].as_f64().unwrap_or_default() as f32))
 		};
-		if self.keyframes.is_none() {
+		if self.keyframes.is_empty() {
 			let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 			if index == 0 {
 				return self.initial.as_ref().and_then(to_vec3);
@@ -1456,7 +1628,7 @@ impl Channel {
 	/// Reads a scalar property at `t` without cloning `serde_json::Value` on the common non-tweened path.
 	#[doc(hidden)]
 	pub fn at_f32(&self, t: f32) -> Option<f32> {
-		if self.keyframes.is_none() {
+		if self.keyframes.is_empty() {
 			let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 			if index == 0 {
 				return None;
@@ -2344,7 +2516,7 @@ impl StateEvents {
 				integer_id,
 				initial,
 				events: Vec::new(),
-				keyframes: None,
+				keyframes: Vec::new(),
 				sorted_keyframes: Vec::new(),
 				states: Vec::new(),
 				done: 0,
@@ -2391,14 +2563,20 @@ impl StateEvents {
 				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, time.as_ref().unwrap_or(value)) else {
 					continue;
 				};
-				let place = is_place(document, referent, name);
-				if place {
-					check_place(&value).with_context(|| format!("playback: {}.Position", path_of(document, referent)))?;
+				let facet = Facet::of(document, referent, name);
+				if facet.is_some() {
+					Facet::check(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?;
 				}
-				let name = if place { "CFrame" } else { name.as_str() };
+				let brick = is_brick_colour(document, referent, name);
+				let value = if brick { brick_colour(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))? } else { value };
+				let name = if facet.is_some() { "CFrame" } else if brick { "Color" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
 				self.channels[index].check_asset(name, &value)?;
-				self.channels[index].events.push((at, Event::Set(value, place)));
+				// (what doesn't add would leave the property as it was, without a word; any other wrong value is refused as it is set)
+				if facet.is_none() && value.get("add").is_some() {
+					self.channels[index].check_value(document, name, &value)?;
+				}
+				self.channels[index].events.push((at, Event::Set(value, facet)));
 				if let Some(touched) = touched.as_deref_mut() {
 					touched.channels.push(index);
 				}
@@ -2426,7 +2604,7 @@ impl StateEvents {
 				for &referent in reached(document, target, reach).iter() {
 					if document.dom.get_by_ref(referent).is_some_and(|instance| switches(action, instance, referent, &targets)) {
 						let index = self.channel(document, referent, "Enabled");
-						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), false)));
+						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), None)));
 						if let Some(touched) = touched.as_deref_mut() {
 							touched.channels.push(index);
 						}
@@ -3631,13 +3809,16 @@ impl Playback {
 			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
 			let start = quantize(&grid, tween.at);
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
-				let place = is_place(document, referent, &tween.property);
-				if place {
+				if is_brick_colour(document, referent, &tween.property) {
+					bail!("playback: {}.BrickColor can't be tweened, its Color can", path_of(document, referent));
+				}
+				let facet = Facet::of(document, referent, &tween.property);
+				if facet.is_some() {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
-						check_place(value).with_context(|| format!("playback: {}.Position", path_of(document, referent)))?;
+						Facet::check(value).with_context(|| format!("playback: {}.{}", path_of(document, referent), tween.property))?;
 					}
 				}
-				let index = state.channel(document, referent, if place { "CFrame" } else { &tween.property });
+				let index = state.channel(document, referent, if facet.is_some() { "CFrame" } else { &tween.property });
 				if state.channels[index].integer_id {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
 						state.channels[index].check_asset(&tween.property, value)?;
@@ -3647,7 +3828,10 @@ impl Playback {
 				if tween.keys.is_empty() {
 					state.channels[index].events.push((start, Event::Tween(tween.clone())));
 				} else {
-					state.channels[index].keyframes = Some(tween.clone());
+					let channel = &mut state.channels[index];
+					let same = channel.keyframes.iter().position(|other| channel.facet(other) == facet);
+					same.map(|same| channel.keyframes.remove(same));
+					channel.keyframes.push(tween.clone());
 				}
 			}
 		}
@@ -4064,7 +4248,7 @@ impl Resolved<'_> {
 		}
 		// every property as its sets, switches and tweens leave it by then
 		for channel in &self.channels {
-			if channel.keyframes.is_none() {
+			if channel.keyframes.is_empty() {
 				let index = channel.states.partition_point(|(at, _)| *at <= time + 1e-6);
 				if index == 0 {
 					continue;
@@ -4214,12 +4398,11 @@ impl Resolved<'_> {
 		let Some(channel) = self.channel(referent, property) else {
 			return Vec::new();
 		};
-		let keyed = &channel.sorted_keyframes;
-		if channel.keyframes.is_none() && !channel.states.iter().any(|(_, state)| matches!(state, ChannelState::Tween { .. })) {
+		if channel.keyframes.is_empty() && !channel.states.iter().any(|(_, state)| matches!(state, ChannelState::Tween { .. })) {
 			return self.change_times(referent, property);
 		}
 		let unlisted = self.unlisted_end().into_iter().flat_map(|drawn| {
-			let end = keyed.last().map_or(0.0, |key| key.0);
+			let end = channel.sorted_keyframes.iter().filter_map(|(_, keys)| keys.last()).map(|key| key.0).reduce(f32::max).unwrap_or(0.0);
 			(1..).map(|index| index as f32 / FRAME_RATE).take_while(move |&frame| frame <= end + 1.0 / FRAME_RATE && frame <= drawn)
 		});
 		let mut steps: Vec<(f32, serde_json::Value)> = Vec::new();
@@ -4991,7 +5174,7 @@ impl Resolved<'_> {
 					moments.extend(self.frames.iter().copied().filter(|frame| frame > at && *frame <= until));
 				}
 			}
-			if channel.keyframes.is_some() {
+			if !channel.keyframes.is_empty() {
 				moments.extend(self.frames.iter().copied());
 			}
 		}
