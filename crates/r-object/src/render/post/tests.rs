@@ -395,14 +395,15 @@
 		}
 	}
 
-	/// The near layer's texels are a whole number and span the view: 721, 722 and 723 rows have 180, 180 and 181 of them, 647 columns 162.
+	/// The near layer's texels are a whole number and span the view: on the level of 4, 721, 722 and 723 rows have 180, 180 and 181 of them and 647
+	/// columns 162; on the level of 2, 1037 columns have 519.
 	#[test]
 	fn the_near_layer_has_the_nearest_whole_number_of_texels() {
 		let rows = [404, 720, 721, 722, 723, 724, 1189, 1620].map(|pixels| super::near_size(pixels, 4));
 		assert_eq!(rows, [101, 180, 180, 180, 181, 181, 297, 405]);
 		assert_eq!(super::near_size(647, 4), 162);
 		assert_eq!([1, 2, 404].map(|pixels| super::near_size(pixels, 1)), [1, 2, 404]);
-		assert_eq!([super::near_size(1, 4), super::near_size(404, 2)], [1, 202]);
+		assert_eq!([super::near_size(1, 4), super::near_size(404, 2), super::near_size(1037, 2)], [1, 202, 519]);
 	}
 
 	/// Light plates of 100 x 90 pixels in views of four shapes, 647 x 722 no multiple of 4 either way: the levels two pixels apart from the third pixel

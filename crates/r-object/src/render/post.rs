@@ -124,12 +124,15 @@ fn near_level(near_intensity: f32, height: u32) -> u32 {
 	}
 }
 
-/// The texels of the near layer's level along a side of `pixels` view pixels, `level` of them a texel: the nearest whole number, the lower one halfway
-/// between two. They span the side, so a texel is a little more or less than `level` pixels. Views 721, 722 and 723 pixels tall and 647 wide have
-/// 180, 180, 181 and 162 on the level of 4 (simulator recordings, Roblox Studio 0.751).
+/// The texels of the near layer's level along a side of `pixels` view pixels, `level` of them a texel: the nearest whole number. They span the
+/// side, so a texel is a little more or less than `level` pixels. Halfway between two it is the lower one on the level of 4: views 721, 722 and 723
+/// pixels tall and 647 wide have 180, 180, 181 and 162 there (simulator recordings, Roblox Studio 0.751). On the level of 2 it is the upper one: two
+/// boards side by side in a view 1037 wide and 540 tall (Studio 0.752 through its public API) show the light 519 texels give, worked out 0.015 of it
+/// off at the most, and 0.060 with 518, which put it half a pixel too far left.
 #[doc(hidden)]
 pub fn near_size(pixels: u32, level: u32) -> u32 {
-	((2 * pixels + level - 1) / (2 * level)).max(1)
+	let texels = if level == 4 { (2 * pixels + 3) / 8 } else { pixels.div_ceil(level) };
+	texels.max(1)
 }
 
 
