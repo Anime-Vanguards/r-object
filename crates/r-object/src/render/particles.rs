@@ -1638,7 +1638,7 @@ impl ParticlePipelines {
 			})
 		};
 		let (sampler, layer_sampler) = (sampler("particle", wgpu::AddressMode::ClampToEdge), sampler("particle layers", wgpu::AddressMode::Repeat));
-		let particle_source = format!("{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("particle.wgsl", PARTICLE), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
+		let particle_source = format!("{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("particle.wgsl", PARTICLE), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("particle"), source: wgpu::ShaderSource::Wgsl(particle_source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particle"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
 		let texture = |binding: u32| wgpu::BindGroupLayoutEntry {

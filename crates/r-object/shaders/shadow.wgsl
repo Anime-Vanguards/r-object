@@ -135,6 +135,9 @@ const LIGHT_GRID_SKY_CLOSED_YPOS: vec3<f32> = vec3<f32>(0.1069, 0.1034, 0.0948);
 const LIGHT_GRID_SKY_CLOSED_YNEG: vec3<f32> = vec3<f32>(0.0569, 0.0492, 0.0444);
 const LIGHT_GRID_SKY_CLOSED_ZPOS: vec3<f32> = vec3<f32>(0.0845, 0.0759, 0.0720);
 const LIGHT_GRID_SKY_CLOSED_ZNEG: vec3<f32> = vec3<f32>(0.1114, 0.1068, 0.0973);
+// the same on what has no side, a particle, a beam or a trail: their mean, within 1 of 255 along a ribbon under a roof, where the one
+// grey above left it up to 7 too bright (soft-lights shade-sky)
+const LIGHT_GRID_SKY_CLOSED_EVEN: vec3<f32> = (LIGHT_GRID_SKY_CLOSED_XPOS + LIGHT_GRID_SKY_CLOSED_XNEG + LIGHT_GRID_SKY_CLOSED_YPOS + LIGHT_GRID_SKY_CLOSED_YNEG + LIGHT_GRID_SKY_CLOSED_ZPOS + LIGHT_GRID_SKY_CLOSED_ZNEG) / 6.0;
 
 fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 	let n2 = n * n;
@@ -236,4 +239,14 @@ fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 		return voxels;
 	}
 	return mix(shadow_factor(position, normal), voxels, (from_camera - frame.shadow.x) / (frame.shadow.z - frame.shadow.x));
+}
+
+// What lights a particle, a beam or a trail at `position` by its LightInfluence, before the local lights: the sun at full strength whichever
+// way it faces, `sun` of it getting there, the flat ambient and the sky's light (`even_sky_light`) as far as the light grid sees the sky at
+// that very point, towards the mean of the closed grid's greys by side: what lights a world GUI, with no side of its own.
+// In the open, on nine board scenes of lit particles, day and night, none of which chose this rule, that leaves 0.27 levels of 255 on average
+// where the sky by the particle's side towards the camera and parts of 1 and 0.983 left 0.90; a lit beam at 19:30 is within 0.03.
+fn even_light(position: vec3<f32>, sun: f32) -> vec3<f32> {
+	let sky = light_grid_sky(position, vec3<f32>(0.0));
+	return (frame.sun_color.rgb / PI * sun + flat_ambient_light(vec2<f32>(sky.x, 1.0)) + mix(LIGHT_GRID_SKY_CLOSED_EVEN, even_sky_light(frame), sky.x) * frame.environment.x) * EVEN_LIT_SCALE;
 }

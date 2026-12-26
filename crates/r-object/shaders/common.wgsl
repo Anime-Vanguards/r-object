@@ -73,7 +73,7 @@ struct Frame {
 	cloud_sun: vec4<f32>,
 	// the view's lights by cluster (render::light_clusters, mesh.wgsl `light_cluster`): x the tile side
 	// in pixels, y tiles across, z tiles down, w u32s a cluster (0: no clusters, every light everywhere);
-	// xyz the camera's forward axis, w the depth slices per unit of ln(depth)
+	// xyz the camera's forward axis (with or without clusters), w the depth slices per unit of ln(depth)
 	light_clusters: vec4<f32>,
 	light_cluster_view: vec4<f32>,
 	// where surfaces start taking the local lights' voxels and take them alone at the view's graphics quality
@@ -585,11 +585,3 @@ fn even_sky_light(frame: Frame) -> vec3<f32> {
 
 // World GUIs, particles, beams and trails take this much of what lights a white part (gui.wgsl GUI_LIT_SCALE)
 const EVEN_LIT_SCALE: f32 = 0.98;
-
-// What lights a particle, a beam or a trail in the open, by its LightInfluence, before the local lights: the sun at full strength
-// whichever way it faces (beam-color: lit-sun), the flat ambient and the sky's light (even_sky_light), as they light a world GUI.
-// On nine board scenes of lit particles, day and night, none of which chose this rule, that leaves 0.27 levels of 255 on average
-// where the sky by the particle's side towards the camera and parts of 1 and 0.983 left 0.90; a lit beam at 19:30 is within 0.03.
-fn even_light(frame: Frame) -> vec3<f32> {
-	return (frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) + even_sky_light(frame) * frame.environment.x) * EVEN_LIT_SCALE;
-}
