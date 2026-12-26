@@ -913,8 +913,8 @@ pub fn cframe_json(cframe: Affine3A) -> serde_json::Value {
 	serde_json::json!([t.x, t.y, t.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z])
 }
 
-/// A property's value as the file holds it (or its class's default), as a playback value: what a
-/// tween starts from when nothing changed the property before, and `{"initial": true}`. A content
+/// A property's value as the file holds it (or its class's default; Lighting's as it is drawn without it), as a playback
+/// value: what a tween starts from when nothing changed the property before, and `{"initial": true}`. A content
 /// value is the URI drawn from either of its names ("" for none).
 #[doc(hidden)]
 pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
@@ -929,7 +929,11 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 	}
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
-	let value = props::get(instance, property)?;
+	let unheld = super::environment::Environment::unheld(instance, property);
+	let value = match &unheld {
+		Some(value) => value,
+		None => props::get(instance, property)?,
+	};
 	if nonfinite::is_field_of_view(property) {
 		match value {
 			Variant::Float32(fov) => return Some(number(nonfinite::instance_field_of_view(*fov))),
@@ -1038,6 +1042,33 @@ fn tween_cycle(tween: &Tween) -> f32 {
 	tween.duration.max(0.0) * if tween.reverses { 2.0 } else { 1.0 }
 }
 
+/// Whether `property` is the time of a Lighting: ClockTime, or its other name.
+fn is_time(document: &Document, referent: Ref, property: &str) -> bool {
+	matches!(property, "ClockTime" | "TimeOfDay") && document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Lighting")
+}
+
+/// A value written to a Lighting's `property` ([`is_time`]) as its ClockTime takes it: ClockTime takes a number, TimeOfDay text
+/// or a number read as text, either of them something to add and `{"initial": true}`.
+fn time_value(property: &str, value: &serde_json::Value) -> Result<serde_json::Value> {
+	// (a NaN or an infinity becomes 0 in Studio as any number outside the day does: `Channel::written`)
+	let number = |value: &serde_json::Value| nonfinite::number(value).map(|number| serde_json::json!(if number.is_finite() { number } else { 1e30 }));
+	let text = property == "TimeOfDay";
+	let taken = match value {
+		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => Some(value.clone()),
+		serde_json::Value::Object(map) => map.get("add").and_then(number).map(|add| serde_json::json!({"add": add})),
+		serde_json::Value::String(_) | serde_json::Value::Number(_) if text => {
+			let written = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+			let Some(hours) = super::environment::time_of_day(&written) else {
+				bail!("{} is not a time (\"18:00:00\")", shown(value));
+			};
+			Some(serde_json::json!(hours))
+		}
+		_ if text => None,
+		value => number(value),
+	};
+	taken.with_context(|| format!("{} is not {}", shown(value), takes(&if text && value.get("add").is_none() { Variant::String(String::new()) } else { Variant::Float32(0.0) })))
+}
+
 /// A TweenService tween as a Roblox client steps it, once a frame after the frame's scripts and before
 /// its render (TweenService's clock is the frames' steps; a headless and a rendered client step it by
 /// RenderStepped's deltaTime, 1/60 s each frame): in the frame it is played in it takes the property
@@ -1142,6 +1173,10 @@ impl Channel {
 			&& let Some(fov) = nonfinite::number(&value)
 		{
 			return nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64);
+		}
+		// (Lighting's alone has the name.) A time outside the day becomes 0 in Studio (0.751), on a tween's way too
+		if self.property == "ClockTime" && value.as_f64().is_some_and(|hours| !(0.0..24.0).contains(&(hours as f32))) {
+			return serde_json::json!(0);
 		}
 		value
 	}
@@ -2251,6 +2286,8 @@ impl StateEvents {
 	/// The channel of a property of an instance, made when there is none.
 	fn channel(&mut self, document: &Document, referent: Ref, property: &str) -> usize {
 		let instance = document.dom.get_by_ref(referent);
+		let time = is_time(document, referent, property);
+		let text = time && property == "TimeOfDay";
 		let names = instance.and_then(|instance| match property {
 			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
 			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
@@ -2258,10 +2295,12 @@ impl StateEvents {
 		});
 		let (property, alias) = match names {
 			Some((name, other)) => (name, Some(other)),
+			// one time under two names, and ClockTime is the one drawn where a Lighting has both
+			None if time => ("ClockTime", None),
 			None => (interned(property), None),
 		};
 		let channels = &mut self.channels;
-		*self.known.entry((referent, property)).or_insert_with(|| {
+		let index = *self.known.entry((referent, property)).or_insert_with(|| {
 			// Restore what the file draws even when only the serialized property has a value.
 			let initial = instance.and_then(|instance| match alias {
 				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
@@ -2285,7 +2324,14 @@ impl StateEvents {
 				tweens: false,
 			});
 			channels.len() - 1
-		})
+		});
+		// what a TimeOfDay starts from is the file's, as hours
+		let initial = &mut self.channels[index].initial;
+		if text && initial.is_none() {
+			let hours = instance.and_then(|instance| props::string(instance, "TimeOfDay")).and_then(|text| super::environment::time_of_day(&text));
+			*initial = hours.map(|hours| serde_json::json!(hours));
+		}
+		index
 	}
 
 	/// An action's sets, switches, new parents and references (to those of `reach` only when it is given: [`reached`]).
@@ -2321,7 +2367,8 @@ impl StateEvents {
 					}
 					continue;
 				}
-				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, value) else {
+				let time = if is_time(document, referent, name) { Some(time_value(name, value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?) } else { None };
+				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, time.as_ref().unwrap_or(value)) else {
 					continue;
 				};
 				let place = is_place(document, referent, name);
@@ -3515,6 +3562,17 @@ impl Playback {
 			if tween.keys.is_empty() && tween.to.is_none() {
 				bail!("playback: tween {}.{} has neither keys nor to", tween.target, tween.property);
 			}
+			// a Lighting's time as the values its channel holds
+			let mut tween = tween.clone();
+			if matches!(tween.property.as_str(), "ClockTime" | "TimeOfDay")
+				&& let Some(referent) = of_class(document, paths.get(&tween.target)?, tween.class.as_deref()).into_iter().find(|&referent| is_time(document, referent, &tween.property))
+			{
+				let Tween { property, to, keys, .. } = std::sync::Arc::make_mut(&mut tween);
+				for value in to.iter_mut().chain(keys.iter_mut().map(|key| &mut key.value)) {
+					*value = time_value(property, value).with_context(|| format!("playback: {}.{property}", path_of(document, referent)))?;
+				}
+			}
+			let tween = &tween;
 			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
 			let start = quantize(&grid, tween.at);
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
