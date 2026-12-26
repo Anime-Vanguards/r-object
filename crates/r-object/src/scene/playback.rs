@@ -987,7 +987,8 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 /// vector or colour component by component; a number adds to every component), `{"initial": true}`
 /// its value in the file, anything else as it is. With `facet` the value is that of a CFrame ([`Facet`]): the CFrame it has,
 /// that part of it written so. None when there is nothing to add to.
-fn resolved_value(value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+#[doc(hidden)]
+pub fn resolved_value(value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	fn added(base: &serde_json::Value, add: &serde_json::Value) -> serde_json::Value {
 		match (base, add) {
 			(serde_json::Value::Number(a), serde_json::Value::Number(b)) => serde_json::json!(a.as_f64().unwrap_or_default() + b.as_f64().unwrap_or_default()),
@@ -1062,16 +1063,29 @@ impl Facet {
 			return numbers.get(..3).map(|place| serde_json::json!(place));
 		}
 		let turn: Vec<f64> = numbers.get(3..12)?.iter().map(serde_json::Value::as_f64).collect::<Option<_>>()?;
+		use std::f64::consts::FRAC_PI_2;
 		let r = |row: usize, column: usize| turn[row * 3 + column];
-		const UPRIGHT: f64 = 1.0 - 1e-7;
+		// Straight up or down the last angle is 0 and the first holds the whole turn: Studio 0.751 takes it so from a sine 7
+		// steps of a 32-bit float below 1, not from 8. A rotation that isn't quite square can stand on end with a smaller one:
+		// what is left of the level axis is rounding then, and Studio reads angles from it that turn the part when written back.
+		// Those keep the turn here.
+		const UPRIGHT: f64 = 1.0 - 7.5 / (1u32 << 24) as f64;
+		const LEVEL: f64 = 1e-4;
+		let on_end = |up: f64, a: f64, b: f64| up.abs() >= UPRIGHT || a.hypot(b) < LEVEL;
 		let angles = if self == Self::Orientation {
 			let up = -r(1, 2);
-			let (y, z) = if up.abs() < UPRIGHT { (r(0, 2).atan2(r(2, 2)), r(1, 0).atan2(r(1, 1))) } else { ((-r(2, 0)).atan2(r(0, 0)), 0.0) };
-			[up.clamp(-1.0, 1.0).asin(), y, z]
+			if on_end(up, r(0, 2), r(2, 2)) {
+				[FRAC_PI_2.copysign(up), (-r(2, 0)).atan2(r(0, 0)), 0.0]
+			} else {
+				[up.clamp(-1.0, 1.0).asin(), r(0, 2).atan2(r(2, 2)), r(1, 0).atan2(r(1, 1))]
+			}
 		} else {
 			let up = r(0, 2);
-			let (x, z) = if up.abs() < UPRIGHT { ((-r(1, 2)).atan2(r(2, 2)), (-r(0, 1)).atan2(r(0, 0))) } else { (r(2, 1).atan2(r(1, 1)), 0.0) };
-			[x, up.clamp(-1.0, 1.0).asin(), z]
+			if on_end(up, r(1, 2), r(2, 2)) {
+				[r(2, 1).atan2(r(1, 1)), FRAC_PI_2.copysign(up), 0.0]
+			} else {
+				[(-r(1, 2)).atan2(r(2, 2)), up.clamp(-1.0, 1.0).asin(), (-r(0, 1)).atan2(r(0, 0))]
+			}
 		};
 		// (half a turn is 180, whichever side the rounding falls)
 		Some(serde_json::json!(angles.map(f64::to_degrees).map(|angle| if angle < -180.0 + 1e-4 { 180.0 } else { angle })))
