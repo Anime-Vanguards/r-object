@@ -4802,8 +4802,9 @@ impl Resolved<'_> {
 		// particle-moving stream: the particles sit where the emitter was at frames). Each frame's
 		// step spawns with the state of the frame before: an emitter enabled in a frame adds Rate times
 		// each later step's particle time and emits a particle at that frame for every whole one, the
-		// frame it is disabled in still counts, and a TimeScale set in a frame spawns at the old one
-		// for that step (particle-rate-edges: Rate 4 enabled at 0.37 s emits in the frame of its
+		// frame it is disabled in still counts while it holds a particle or an Emit waits
+		// (recorded_stray_particles_tests), and a TimeScale set in a frame spawns at the old one for
+		// that step (particle-rate-edges: Rate 4 enabled at 0.37 s emits in the frame of its
 		// disabling at 1.62 s; frozen emitters still spawn in the freezing frame). A step counts up to
 		// 1/60 s in its own frame and the rest with the next frame (particle-rate-start: Rates 2-18
 		// from the first frame and from 0.3 s, 22 ms frames: Studio's particles a frame younger where a
