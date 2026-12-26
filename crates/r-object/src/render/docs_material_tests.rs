@@ -531,27 +531,29 @@ fn a_parts_material_sets_its_texture() {
 /// a striped wall: Glass moves the stripes seen through it and takes on a white sky, SmoothPlastic as clear does neither.
 #[test]
 fn glass_distorts_what_is_behind_it_and_reflects_a_bit() {
-	let picture = |material: Option<&str>, light: fn(&mut Environment)| {
+	let scene = |material: Option<&str>, light: fn(&mut Environment)| {
 		let mut place = Place::new().variant("Stripes", "Plastic", |builder| map(builder, "ColorMap", STRIPES).with_property("StudsPerTile", 2.0f32));
 		place.block("Plastic", "Stripes", Vec3::new(0.0, 0.0, 6.0), Vec3::new(40.0, 40.0, 1.0), [255; 3], 0.0);
 		if let Some(material) = material {
 			let ball = place.block(material, "", Vec3::ZERO, Vec3::splat(4.0), [255; 3], 0.9);
 			place.dom.get_by_ref_mut(ball).unwrap().properties.insert(rbx_dom_weak::ustr("Shape"), Enum::from_u32(0).into());
 		}
-		bench().bare(&place.scene(light))
+		place.scene(light)
 	};
-	// where the wall's stripes change from dark to light and back along the middle row
-	let edges = |picture: &Picture| {
-		let row = picture.row();
+	// where the wall's stripes change from dark to light and back along the middle row, seen close up through one side of the ball: the wall
+	// moves by some 2 pixels there. In the view of the whole ball it moves by less than one, which can leave every edge in its pixel
+	let close = CameraSpec::LookAt { eye: [1.2, 0.0, -10.0], target: [1.2, 0.0, 0.0], fov: 12.0 };
+	let edges = |material: Option<&str>| {
+		let row = bench().draw(&scene(material, flat_light), ViewRequest { camera: close.clone(), background: Background::Color([0.0; 3]), ..front() }).0.row();
 		let half = (row.iter().max().unwrap() + row.iter().min().unwrap()) / 2;
 		row.windows(2).enumerate().filter(|(_, pair)| (pair[0] > half) != (pair[1] > half)).map(|(x, _)| x as i32).collect::<Vec<i32>>()
 	};
-	let bare = edges(&picture(None, flat_light));
-	let (clear, glass) = (edges(&picture(Some("SmoothPlastic"), flat_light)), edges(&picture(Some("Glass"), flat_light)));
+	let bare = edges(None);
+	let (clear, glass) = (edges(Some("SmoothPlastic")), edges(Some("Glass")));
 	assert!(bare.len() >= 2 && clear == bare, "through SmoothPlastic {clear:?}, bare {bare:?}");
 	assert!(glass != bare, "through Glass {glass:?}, bare {bare:?}");
 	// (the ball's rim, 14 pixels off its middle)
-	let rim = |material: &str| picture(Some(material), white_sky).at((MIDDLE.0, MIDDLE.1 - 14))[1];
+	let rim = |material: &str| bench().bare(&scene(Some(material), white_sky)).at((MIDDLE.0, MIDDLE.1 - 14))[1];
 	assert!(rim("Glass") > 12, "Glass reflects {} of the sky", rim("Glass"));
 }
 
