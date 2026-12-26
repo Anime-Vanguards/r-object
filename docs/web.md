@@ -117,6 +117,11 @@ format is given: 4096 x 4096 is 85 MB. Cube maps, arrays, volumes and sides past
 whose six images would take more than 256 MB once they are of one size gives way to the default sky, and `stats` says so under
 `missing`.
 
+**Unions.** A union counts as 56 bytes a vertex and 4 an index, a plain solid mesh as if each of its corners were a vertex of its
+own. One that comes in a model of its own, as Roblox delivers them, counts what that model's chunks unpack to as well. A union
+whose mesh is in the model's file is held to the same: `load` throws where one takes more than 128 MB, or all of them more than
+1 GB.
+
 **Requests.** `page.js` has 6 under way at most and gives each a minute. A model may name 20,000 assets and ask for 5,000 files,
 those that are not there and those a texture pack names included. A file is fetched once, whatever the model calls it, and all
 that comes counts towards the 512 MB, also of a file that turns out too large.

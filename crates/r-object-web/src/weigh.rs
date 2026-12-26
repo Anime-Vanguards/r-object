@@ -1,11 +1,15 @@
 //! What a file takes once it is read or decoded, told before it is: a small download can hold more than a tab has.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use anyhow::{Result, anyhow, bail};
 use r_object::render::name_bytes;
 use r_object::scene::load::Document;
 use r_object::scene::made::{Made, made};
-use r_object::scene::{Scene, terrain};
+use r_object::scene::{Geometry, Scene, terrain};
 use r_object_archive::{Limits, SceneFormat};
+use r_object_mesh::Kind;
 
 /// The most one asset may take, unpacked and decoded: a 4096 x 4096 texture with its levels is 85 MB.
 pub const MOST_ASSET: u64 = 128 << 20;
@@ -31,7 +35,11 @@ pub const MOST_SIDE: u32 = 8192;
 pub fn check_file(bytes: &[u8]) -> Result<()> {
 	let (takes, instances) = match SceneFormat::sniff(bytes) {
 		Some(SceneFormat::Binary) => {
-			let takes = chunk_bytes(bytes)?.max(bytes.len() as u64);
+			let (chunks, whole) = chunk_bytes(bytes);
+			if !whole {
+				bail!("a model file that is cut short");
+			}
+			let takes = chunks.max(bytes.len() as u64);
 			// (its chunks are read below: none past this)
 			let most = Limits { max_chunk_bytes: MOST_MODEL as usize, ..Limits::default() };
 			let instances = || {
@@ -75,18 +83,34 @@ pub fn check_document(document: &mut Document) -> Result<()> {
 	Ok(())
 }
 
-/// Refuses a scene whose parts are drawn with names of more than `most` bytes together ([`name_bytes`]).
+/// Refuses a scene whose parts are drawn with names of more than `most` bytes together ([`name_bytes`]), and one with the mesh of
+/// a union in it that is too much for an asset, or with too much of them for all assets.
 pub fn check_scene(scene: &Scene, most: u64) -> Result<()> {
 	let names = name_bytes(scene);
 	if names > most {
 		bail!("the names of what the model's parts are drawn with take {} KB written out for each, of {} at most", names >> 10, most >> 10);
 	}
+	let (mut seen, mut unions) = (HashSet::new(), 0);
+	for part in &scene.parts {
+		let Geometry::Union { mesh_data: Some(data), .. } = &part.geometry else { continue };
+		if !seen.insert(Arc::as_ptr(data)) {
+			continue;
+		}
+		let takes = union_bytes(data);
+		if takes > MOST_ASSET {
+			bail!("{}: a union whose mesh takes {} MB decoded, of {} at most", part.path, takes >> 20, MOST_ASSET >> 20);
+		}
+		unions += takes;
+		if unions > MOST_ASSETS {
+			bail!("the meshes of the model's unions take more than {} MB decoded", MOST_ASSETS >> 20);
+		}
+	}
 	Ok(())
 }
 
 /// The bytes an asset decodes to, by what its headers declare: an image's texels as RGBA8 with all its levels, which a GPU
-/// without its format is given; a Draco mesh's vertices. Anything else is as large as it is. An image no texture of a model has
-/// the shape of is refused.
+/// without its format is given; a Draco mesh's vertices; a union's, and what the model it comes in unpacks to. Anything else is as
+/// large as it is. An image no texture of a model has the shape of is refused.
 pub fn asset_bytes(bytes: &[u8]) -> Result<u64> {
 	let declared = if let Some(image) = r_object_image::declared(bytes) {
 		if image.depth > 1 || image.layers > 1 {
@@ -96,15 +120,24 @@ pub fn asset_bytes(bytes: &[u8]) -> Result<u64> {
 			bail!("an image of {} x {} texels, of {MOST_SIDE} a side at most", image.width, image.height);
 		}
 		image.bytes
+	} else if matches!(r_object_mesh::sniff(bytes), Kind::Union | Kind::Model) {
+		union_bytes(bytes)
 	} else {
 		r_object_mesh::draco_decoded_bytes(bytes)?.unwrap_or(0)
 	};
 	Ok(declared.max(bytes.len() as u64))
 }
 
-/// A binary model's chunks unpacked: after a header of 32 bytes each has a name, its bytes stored (0: as they are) and unpacked,
-/// and 4 bytes of nothing.
-fn chunk_bytes(bytes: &[u8]) -> Result<u64> {
+/// The bytes a union's data takes decoded. That of a model whose chunks alone are more than an asset may take is not looked for.
+fn union_bytes(bytes: &[u8]) -> u64 {
+	let chunks = if bytes.starts_with(b"<roblox!") { chunk_bytes(bytes).0 } else { 0 };
+	let mesh = if chunks > MOST_ASSET { 0 } else { r_object_mesh::union_decoded_bytes(bytes) };
+	(chunks + mesh).max(bytes.len() as u64)
+}
+
+/// A binary model's chunks unpacked, and whether its last is there: after a header of 32 bytes each has a name, its bytes stored
+/// (0: as they are) and unpacked, and 4 bytes of nothing.
+fn chunk_bytes(bytes: &[u8]) -> (u64, bool) {
 	let mut rest = bytes.get(32..).unwrap_or_default();
 	let mut total = 0u64;
 	while let Some((header, after)) = rest.split_first_chunk::<16>() {
@@ -112,12 +145,12 @@ fn chunk_bytes(bytes: &[u8]) -> Result<u64> {
 		let (stored, unpacked) = (word(4), word(8));
 		total += u64::from(unpacked);
 		if header.starts_with(b"END\0") {
-			return Ok(total);
+			return (total, true);
 		}
 		let Some(next) = after.get(if stored == 0 { unpacked } else { stored } as usize..) else { break };
 		rest = next;
 	}
-	bail!("a model file that is cut short")
+	(total, false)
 }
 
 /// The `Item` elements of an XML model, by its tags alone. Refuses them nested too deep, and a document type, which can define
@@ -197,9 +230,10 @@ pub mod tests {
 
 	#[test]
 	fn a_model_counts_what_its_chunks_unpack_to() {
-		assert_eq!(chunk_bytes(&binary(&[(b"INST", 3, 4_000_000_000, b"abc"), (b"PROP", 0, 2, b"ab"), END])).unwrap(), 4_000_000_011);
+		assert_eq!(chunk_bytes(&binary(&[(b"INST", 3, 4_000_000_000, b"abc"), (b"PROP", 0, 2, b"ab"), END])), (4_000_000_011, true));
 		assert!(refused(check_file(&binary(&[(b"INST", 3, 4_000_000_000, b"abc"), END]))).contains("unpacks to 3814 MB"));
-		assert!(chunk_bytes(&binary(&[(b"INST", 300, 4, b"abc")])).is_err());
+		assert_eq!(chunk_bytes(&binary(&[(b"INST", 300, 4, b"abc")])), (4, false));
+		assert!(refused(check_file(&binary(&[(b"INST", 300, 4, b"abc")]))).contains("cut short"));
 		assert!(check_file(b"<roblox!").is_err());
 		check_file(&ModelBuilder::new("Empty").to_rbxm().unwrap()).unwrap();
 	}
@@ -302,6 +336,75 @@ pub mod tests {
 		check_scene(&scene, names).unwrap();
 		assert!(refused(check_scene(&scene, names - 1)).contains("KB written out for each"));
 		assert!(check_scene(&scene, 4 * 1100).is_err(), "the variant's own names alone fit");
+	}
+
+	/// A union's mesh in a model of its own, as Roblox delivers it: `stored` bytes that say they unpack to `unpacked`.
+	pub fn packed_union(stored: usize, unpacked: u32) -> Vec<u8> {
+		binary(&[(b"PROP", stored as u32, unpacked, &vec![7; stored]), END])
+	}
+
+	/// A union's plain mesh of `corners` corners, all of them on one point: two bytes each.
+	pub fn solid_union(corners: usize) -> Vec<u8> {
+		let count = |values: usize| (values as u64).to_le_bytes();
+		let mut body = [&b"SolidMesh"[..], &[0; 4]].concat();
+		for values in [1, 1, 0, 0] {
+			body.extend(count(values));
+			body.extend(vec![0; values * 12]);
+		}
+		for indices in [corners, corners, 0, 0] {
+			body.extend(count(indices));
+			body.extend(vec![0; indices]);
+		}
+		let size = (body.len() as u32).to_le_bytes();
+		[&[3, 1][..], &size, &[0; 4], &size, &body].concat()
+	}
+
+	/// A model of unions that have their meshes in it, each in the property named.
+	pub fn unions(meshes: &[(&str, &[u8])]) -> Vec<u8> {
+		let mut model = ModelBuilder::new("Unions");
+		for (property, mesh) in meshes {
+			let union = model.part(&PartSpec { class: "UnionOperation", ..Default::default() });
+			match *property {
+				"MeshData" => model.set(union, property, rbx_dom_weak::types::BinaryString::from(mesh.to_vec())),
+				"MeshData2" => model.set(union, property, rbx_dom_weak::types::SharedString::new(mesh.to_vec())),
+				_ => model.set(union, property, rbx_dom_weak::types::NetAssetRef::new(mesh.to_vec())),
+			}
+		}
+		model.to_rbxm().unwrap()
+	}
+
+	/// By the model it comes in, and by its corners.
+	#[test]
+	fn a_union_counts_what_its_mesh_unpacks_to() {
+		let small = solid_union(30_000);
+		assert_eq!(r_object_mesh::decode_union(&small).unwrap().indices.len(), 30_000);
+		assert_eq!(asset_bytes(&small).unwrap(), 30_000 * 60);
+		assert_eq!(asset_bytes(&packed_union(1 << 20, 200 << 20)).unwrap(), (200 << 20) + 9);
+		// a property of a class with one instance, whose value is the mesh
+		let name = |name: &str| [&(name.len() as u32).to_le_bytes()[..], name.as_bytes()].concat();
+		let class = [&[0; 4][..], &name("PartOperationAsset"), &[0], &1u32.to_le_bytes(), &[0; 4]].concat();
+		let mesh = [&[0; 4][..], &name("MeshData"), &[1], &(small.len() as u32).to_le_bytes(), &small].concat();
+		let model = binary(&[(b"INST", 0, class.len() as u32, &class), (b"PROP", 0, mesh.len() as u32, &mesh), END]);
+		assert_eq!(r_object_mesh::decode_union(&model).unwrap().indices.len(), 30_000);
+		assert_eq!(asset_bytes(&model).unwrap(), (class.len() + mesh.len() + 9) as u64 + 30_000 * 60);
+		// (cut short, its chunks before that are unpacked all the same)
+		assert_eq!(asset_bytes(&packed_union(1 << 20, 200 << 20)[..(1 << 20) + 48]).unwrap(), 200 << 20);
+	}
+
+	#[test]
+	fn a_scenes_unions_count_like_assets() {
+		let check = |meshes: &[(&str, &[u8])]| check_scene(&r_object::scene::extract::extract(&load::read_bytes(&unions(meshes)).unwrap()), MOST_NAMES);
+		let (small, packed, solid) = (solid_union(30_000), packed_union(1 << 20, 200 << 20), solid_union(3_000_000));
+		check(&[("MeshData", &small), ("MeshData2", &small), ("SolidMeshHolder", &small)]).unwrap();
+		for property in ["MeshData", "MeshData2", "SolidMeshHolder"] {
+			assert!(refused(check(&[(property, &small), (property, &packed)])).contains("a union whose mesh takes 200 MB decoded, of 128 at most"), "{property}");
+			assert!(refused(check(&[(property, &solid)])).contains("takes 171 MB decoded"), "{property}");
+		}
+		// one mesh on many parts counts once, and as many meshes all
+		let large = packed_union(1000, 100 << 20);
+		check(&[("MeshData2", &large[..]); 20]).unwrap();
+		check(&[("MeshData", &large[..]); 10]).unwrap();
+		assert!(refused(check(&[("MeshData", &large[..]); 11])).contains("take more than 1024 MB decoded"));
 	}
 
 	#[test]

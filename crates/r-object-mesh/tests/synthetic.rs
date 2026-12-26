@@ -305,6 +305,30 @@ fn union_solid_mesh() {
 	assert!(decode_union(&longer).is_err());
 }
 
+/// What a union takes is told by its counts, whatever its data is in: at least what it decodes to.
+#[test]
+fn a_unions_decoded_size() {
+	let drawn = |file: &[u8]| decode_union(file).map(|mesh| mesh.positions.len() as u64 * 56 + mesh.indices.len() as u64 * 4).unwrap();
+	let v5 = csgmdl_v5(300, &(0..3000).map(|index| index % 300).collect::<Vec<_>>(), &[]);
+	assert_eq!(r_object_mesh::union_decoded_bytes(&v5), 300 * 56 + 3000 * 4);
+	assert_eq!(r_object_mesh::union_decoded_bytes(&v5), drawn(&v5));
+	for compress in [false, true] {
+		assert_eq!(r_object_mesh::union_decoded_bytes(&rbxm_with_mesh_data(&v5, compress)), drawn(&v5));
+	}
+	// (a vertex a corner at most: this one's corners share some)
+	let solid = solid_mesh();
+	let corners = decode_union(&solid).unwrap().indices.len() as u64;
+	assert_eq!(r_object_mesh::union_decoded_bytes(&solid), corners * 60);
+	assert!(corners * 60 >= drawn(&solid));
+	let mut own = b"RENGMESH".to_vec();
+	own.extend([2u32, 1_000_000, 2_000_000].into_iter().flat_map(u32::to_le_bytes));
+	assert_eq!(r_object_mesh::union_decoded_bytes(&own), 1_000_000 * 56 + 6_000_000 * 4);
+	// every vertex and index of these is in the file as it is, and these have none
+	for file in [&csgmdl_v2_v4(2)[..], &csgmdl_v2_v4(4), b"CSGK", b"RENGMESH", b"<roblox!", b"<roblox>", b"", b"version 2.00\n"] {
+		assert_eq!(r_object_mesh::union_decoded_bytes(file), 0);
+	}
+}
+
 #[test]
 fn union_csgk_and_models() {
 	let key = b"CSGK0123456789abcdef0123456789abcdef";
@@ -369,6 +393,7 @@ fn truncation_never_panics() {
 		assert!(decode_any(&data).is_ok());
 		for length in 0..data.len() {
 			let _ = decode_any(&data[..length]);
+			let _ = r_object_mesh::union_decoded_bytes(&data[..length]);
 		}
 	}
 }
@@ -389,6 +414,10 @@ fn corruption_never_panics() {
 			for _ in 0..1 + next() % 4 {
 				let at = (next() % corrupt.len() as u64) as usize;
 				corrupt[at] = next() as u8;
+			}
+			let told = r_object_mesh::union_decoded_bytes(&corrupt).max(corrupt.len() as u64);
+			if let Ok(mesh) = decode_union(&corrupt) {
+				assert!(told >= mesh.positions.len() as u64 * 56 + mesh.indices.len() as u64 * 4);
 			}
 			if let Ok(mesh) = decode_any(&corrupt) {
 				// Whatever decodes must be structurally sound.

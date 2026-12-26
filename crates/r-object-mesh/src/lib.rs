@@ -272,6 +272,22 @@ pub fn draco_decoded_bytes(bytes: &[u8]) -> Result<Option<u64>, MeshError> {
 	Ok(Some(u64::from(faces) * 12 + u64::from(points) * 52))
 }
 
+/// The bytes the vertices and indices of a union's mesh take as they are drawn, by the counts its data declares: a corner can be
+/// two bytes of it. That of data [`decode_union`] takes, out of its model where it is in one (which this unpacks: a caller looks at
+/// what its chunks declare first). 0 for data that is none, or is cut short before its counts.
+pub fn union_decoded_bytes(bytes: &[u8]) -> u64 {
+	if bytes.starts_with(b"<roblox") {
+		return rbxm::find_mesh_data(bytes).ok().flatten().map_or(0, |data| union::declared(&data).map_or(0, drawn_bytes));
+	}
+	let counts = if rengine::is_rengine_mesh(bytes) { rengine::declared(bytes) } else { union::declared(bytes) };
+	counts.map_or(0, drawn_bytes)
+}
+
+/// (a position, a normal, a texture coordinate, a tangent and a colour a vertex)
+fn drawn_bytes((vertices, indices): (u64, u64)) -> u64 {
+	vertices * 56 + indices * 4
+}
+
 /// Decodes union / CSG graphics mesh data (`PartOperation.MeshData` or its `AssetId` asset).
 ///
 /// Accepts the `CSGMDL` blob itself (versions 2 and 4, XOR-obfuscated, and 5), an unpublished

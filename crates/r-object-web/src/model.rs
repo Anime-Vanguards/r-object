@@ -324,6 +324,23 @@ mod tests {
 		assert!(model.warnings().iter().any(|warning| warning.contains("recorded terrain")), "the one before is gone");
 	}
 
+	/// A union of 1 MB can unpack to 200 MB: refused as an asset, and in a model's file with the model.
+	#[test]
+	fn a_union_that_unpacks_to_too_much_is_refused() {
+		let packed = weigh::tests::packed_union(1 << 20, 200 << 20);
+		let mut model = model("unions");
+		model.load(&file(&item("UnionOperation", "<Content name=\"AssetId\"><url>rbxassetid://42</url></Content>", ""))).unwrap();
+		assert_eq!(model.wanted(), ["rbxassetid://42"]);
+		let error = model.provide("rbxassetid://42", packed.clone()).unwrap_err().to_string();
+		assert!(error.contains("200 MB decoded, of 128 at most"), "{error}");
+		for property in ["MeshData", "MeshData2", "SolidMeshHolder"] {
+			let error = model.load(&weigh::tests::unions(&[(property, &packed)])).unwrap_err().to_string();
+			assert!(error.contains("200 MB decoded, of 128 at most"), "{property}: {error}");
+		}
+		model.provide("rbxassetid://42", weigh::tests::solid_union(3000)).unwrap();
+		assert_eq!(model.brought, 3000 * 60);
+	}
+
 	/// A decal of a packed texture alone: the pack first, and then what it names.
 	#[test]
 	fn a_decals_pack_is_asked_for_and_then_its_maps() {
