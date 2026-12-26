@@ -106,17 +106,20 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 	let size = vec2<i32>(textureDimensions(depths));
 	// (a half-resolution pixel stands for the second and third pixel from its start, not the first two)
 	let first = vec2<i32>(input.clip.xy) * 2 + 1;
-	// reversed depth: 0 uncovered, smaller further
-	var farthest = 2.0;
-	var chosen = first;
+	// Lower left, lower right, upper right, upper left, as a gather returns them. Reversed depth: 0 uncovered, smaller further
+	var there = vec4<f32>(0.0);
 	for (var i = 0; i < 4; i++) {
-		// Lower left, lower right, upper right, upper left, as a gather returns them. Of equally far ones, as beside each other on a
-		// level floor, the first counts: the direction is read round it.
-		let q = min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1);
-		let d = textureLoad(depths, q, 0).x;
-		if (d < farthest) {
-			farthest = d;
-			chosen = q;
+		there[i] = textureLoad(depths, min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1), 0).x;
+	}
+	let farthest = min(min(there.x, there.y), min(there.z, there.w));
+	// Of equally far ones, as beside each other on a level floor, the first counts: the direction is read round it. A graphics card draws a level
+	// row with one depth, the software renderer (SOFTWARE, set by render::pipelines) with depths up to a last bit apart, so there two last bits
+	// still count as equal. On a card too they would move a few pixels of many pictures.
+	let equally_far = farthest * select(1.0, 1.00000024, SOFTWARE);
+	var chosen = first;
+	for (var i = 3; i >= 0; i--) {
+		if (there[i] <= equally_far) {
+			chosen = min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1);
 		}
 	}
 	var output: AoHalf;

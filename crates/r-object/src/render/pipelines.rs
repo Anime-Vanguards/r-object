@@ -850,7 +850,7 @@ impl Pipelines {
 				Module::Sky => ("sky", format!("{}\n{}\n{}\n{}", common(), fullscreen(), shader_source("clouds.wgsl", CLOUDS), shader_source("sky.wgsl", SKY))),
 				Module::Resolve => ("resolve", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("resolve.wgsl", RESOLVE))),
 				Module::Bloom => ("bloom", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("bloom.wgsl", BLOOM))),
-				Module::Ao => ("ao", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("ao.wgsl", AO))),
+				Module::Ao => ("ao", format!("const SOFTWARE: bool = {};\n{}\n{}\n{}", self.software, common(), fullscreen(), shader_source("ao.wgsl", AO))),
 				Module::SunBlur => ("sun blur", format!("{}\n{}", fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
 				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),
