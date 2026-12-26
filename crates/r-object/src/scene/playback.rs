@@ -5202,7 +5202,11 @@ impl Resolved<'_> {
 		let valid = |scan: &BeamScan| scan.time <= time && scan.index <= frames.len() && (initial.is_some() || scan.speed.to_bits() == speed.to_bits());
 		let prefix = self.beam_prefixes.get(&referent).copied().filter(valid);
 		let scan = kept.filter(valid).filter(|scan| prefix.is_none_or(|old| scan.index >= old.index)).or(prefix);
-		let (mut offset, mut previous, first) = scan.map_or((0.0f64, None, 0usize), |scan| (scan.offset, scan.previous, scan.index));
+		let (mut offset, mut previous, mut first) = scan.map_or((0.0f64, None, 0usize), |scan| (scan.offset, scan.previous, scan.index));
+		// nothing before the frame the scroll last starts again in counts, an offset set there neither
+		if let Some(restart) = self.beam_restart(referent, &timeline.clears, frames, first) {
+			(offset, previous, first) = (0.0, None, restart);
+		}
 		// SetTextureOffset does nothing without a texture at the call's frame. Both texture names share one channel.
 		let textured_at = |frame| {
 			let Some(channel) = self.channel(referent, "TextureContent") else {
@@ -5244,6 +5248,33 @@ impl Resolved<'_> {
 			final_offset += (speed_at(time) * (time - prev)) as f64;
 		}
 		(scan, final_offset.rem_euclid(1.0) as f32)
+	}
+
+	/// The last frame, from the `first` on, in which a beam's scroll starts again at 0: its Attachment0 or Attachment1 is
+	/// another than in the frame before (exchanged for one at the same place too, or the two swapped), or a clear falls in
+	/// it (the beam or what holds it parented out of the world and back between two frames). A beam is not drawn while an
+	/// attachment is none, and starts again where it has it back. Only which attachments they are counts: set to none and
+	/// back within a frame, moved to another part, or out of the world for a while they leave the scroll going (a Roblox
+	/// client 0.751, beam-scroll and beam-ends).
+	fn beam_restart(&self, referent: Ref, clears: &[f32], frames: &[f32], first: usize) -> Option<usize> {
+		let &last = frames.last()?;
+		let frame_of = |at: f32| Some(frames.partition_point(|&frame| frame + 1e-6 < at)).filter(|&index| index >= first.max(1));
+		let mut restart = clears[..clears.partition_point(|&at| at <= last + 1e-6)].last().and_then(|&at| frame_of(at));
+		for (file, steps) in ["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(referent, name)) {
+			let given = |frame: f32| steps.partition_point(|&(at, _)| at <= frame + 1e-6);
+			let end = |count: usize| count.checked_sub(1).map_or(file, |index| steps[index].1);
+			let mut count = given(last);
+			// back from the last step to the last frame that changed the attachment
+			while let Some(index) = count.checked_sub(1).and_then(|step| frame_of(steps[step].0)) {
+				let before = given(frames[index - 1]);
+				if end(before) != end(count) {
+					restart = restart.max(Some(index));
+					break;
+				}
+				count = before;
+			}
+		}
+		restart
 	}
 
 	/// [`Resolved::apply_history`], returning particle stepping time and evaluated emission substeps
@@ -5309,8 +5340,8 @@ impl Resolved<'_> {
 		let particle_ms = particle_start.elapsed().as_secs_f64() * 1000.0;
 		let after_start = std::time::Instant::now();
 		// beams: TextureSpeed scrolls the texture frame by frame, each frame by its step times the speed
-		// set in that frame, from the frame the beam is enabled in; a disabled beam starts again at 0
-		// (beam-scroll: within 0.003 of a repeat in every mode, late, toggle and tween)
+		// set in that frame, from the frame the beam is enabled in; a disabled beam starts again at 0, as one
+		// given another attachment does (beam-scroll: within 0.003 of a repeat in every mode, late, toggle and tween)
 		match self.live.as_deref() {
 			// a live scene's beams go on from the frame before ([`live_emitters`])
 			Some(live) if self.fast => self.live_beams(live, &mut scene.beams),

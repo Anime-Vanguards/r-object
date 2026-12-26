@@ -1757,14 +1757,14 @@
 					assert_eq!(live.forget_before_all(0.45).states, 1);
 				}
 			}
-			// A missing endpoint skips a draw. Reattaching and holding still includes the skipped step.
+			// A missing endpoint starts the scroll again.
 			for stream in [&mut live, &mut whole] {
 				let hide = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.Ray","set":{"Attachment1":null}}]}"#;
 				stream.push(LiveFrame { playback: hide, ..Default::default() }).unwrap();
 				assert!(stream.frame().unwrap().beams.is_empty());
 				let show = br#"{"frames":[1],"actions":[{"at":1,"target":"World.Ray","set":{"Attachment1":"World.End","TextureSpeed":0}}]}"#;
 				stream.push(LiveFrame { playback: show, ..Default::default() }).unwrap();
-				assert_eq!(stream.frame().unwrap().beams[0].texture_offset, 0.625);
+				assert_eq!(stream.frame().unwrap().beams[0].texture_offset, 0.0);
 			}
 			assert_eq!(live.remade(), 0);
 		}
@@ -2543,11 +2543,14 @@
 		])]);
 		for single in [true, false] {
 			let mut live = Live::new().with_mode(super::Mode::Kept).with_single_doc(single);
+			// its end is out of the world: not drawn, its scroll goes on
 			let playback = br#"{"frames":[0,0.125,0.25,0.375],"actions":[
+				{"at":0,"target":"World.End","parent":""},
 				{"at":0.125,"target":"World.Lamp","enabled":false},
 				{"at":0.25,"target":"World.Lamp","enabled":true}
 			]}"#;
-			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			let refs = [("Attachment0", "Start"), ("Attachment1", "End")].map(|(property, name)| ("World.Holder.Ray".to_string(), property.to_string(), format!("World.{name}")));
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback, ..Default::default() }).unwrap();
 			assert!(live.frame().unwrap().beams.is_empty());
 			assert_eq!(live.forget_before_all(0.3).actions, 1);
 			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
@@ -2560,7 +2563,7 @@
 			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
 			let show = br#"{"frames":[0.75],"actions":[
 				{"at":0.5625,"target":"World.Holder.Ray","set":{"Width0":2}},
-				{"at":0.75,"target":"World.Holder.Ray","set":{"Attachment0":"World.Start","Attachment1":"World.End"}}
+				{"at":0.75,"target":"World.End","parent":"World"}
 			]}"#;
 			assert_eq!(ray_phase(&mut live, show), Some(0.0));
 			assert_eq!(live.remade(), 1);
@@ -2630,12 +2633,14 @@
 	}
 
 	#[test]
-	fn a_beam_without_an_endpoint_keeps_the_texture_at_an_offset_through_trimming() {
+	fn a_beam_with_an_endpoint_out_of_the_world_keeps_the_texture_at_an_offset_through_trimming() {
 		for fast in [true, false] {
 			for trim in [false, true] {
 				let mut live = scrolling_ray(fast);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.1875]}"#), Some(0.0625));
 				let gap = br#"{"frames":[0.25,0.375,0.5],"actions":[
-					{"at":0.25,"target":"World.Ray","set":{"Attachment1":null,"TextureSpeed":0,"Texture":""}},
+					{"at":0.25,"target":"World.End","parent":""},
+					{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":0,"Texture":""}},
 					{"at":0.375,"target":"World.Ray","textureOffset":0.25},
 					{"at":0.5,"target":"World.Ray","set":{"TextureContent":"rbxassetid://2"}}
 				]}"#;
@@ -2645,8 +2650,8 @@
 				if trim {
 					live.forget_before_all(0.55);
 				}
-				let show = br#"{"frames":[0.75],"actions":[{"at":0.75,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#;
-				assert_eq!(ray_phase(&mut live, show), Some(0.0), "fast {fast}, trim {trim}");
+				let show = br#"{"frames":[0.75],"actions":[{"at":0.75,"target":"World.End","parent":"World"}]}"#;
+				assert_eq!(ray_phase(&mut live, show), Some(0.0625), "fast {fast}, trim {trim}");
 			}
 		}
 	}
@@ -2697,7 +2702,8 @@
 		for fast in [true, false] {
 			let mut live = scrolling_ray(fast);
 			let leave = br#"{"frames":[0.25,0.375,0.5],"actions":[
-				{"at":0.25,"target":"World.Ray","set":{"Attachment1":null,"TextureSpeed":2}},
+				{"at":0.25,"target":"World.End","parent":""},
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
 				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}},
 				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":3}}
 			]}"#;
@@ -2710,9 +2716,111 @@
 			]}"#;
 			assert_eq!(ray_phase(&mut live, revise), None);
 			assert_eq!(live.forget_before_all(0.7).states, 2);
-			let show = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#;
-			// (2 - 0.5 + 1 - 2) / 8, held through reattachment.
+			let show = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.End","parent":"World"}]}"#;
+			// (2 - 0.5 + 1 - 2) / 8, held until its end is back in the world.
 			assert_eq!(ray_phase(&mut live, show), Some(0.0625));
+		}
+	}
+
+	/// Another attachment, or a clear, starts the scroll again in its own frame, whether it comes with that frame or late,
+	/// and still does once what came before is forgotten and the resolution made anew.
+	#[test]
+	fn a_live_beam_starts_its_scroll_again_with_another_endpoint_or_a_clear() {
+		let swapped = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"Attachment0": "World.End", "Attachment1": "World.Start"}});
+		let back = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"Attachment0": "World.Start", "Attachment1": "World.End"}});
+		let clear = |at: f32| serde_json::json!({"at": at, "target": "World", "class": "Beam", "clear": true});
+		// (either kind first, so that forgetting one alone shows)
+		let ends = vec![
+			(0.25, vec![], 0.125),
+			(0.375, vec![swapped(0.375)], 0.0),
+			(0.5, vec![back(0.5)], 0.0),
+			(0.625, vec![], 0.125),
+			(0.75, vec![], 0.25),
+			(0.875, vec![clear(0.75)], 0.125),
+			(1.0, vec![clear(0.95)], 0.0),
+			(1.125, vec![], 0.125),
+			(1.25, vec![swapped(1.125)], 0.125),
+			(1.375, vec![swapped(1.375)], 0.25),
+			(1.5, vec![back(1.5)], 0.0),
+			(1.625, vec![], 0.125),
+		];
+		let clears = vec![
+			(0.25, vec![clear(0.25)], 0.0),
+			(0.375, vec![], 0.125),
+			(0.5, vec![], 0.25),
+			(0.625, vec![clear(0.625)], 0.0),
+			(0.75, vec![], 0.125),
+		];
+		// (speeds from before the last start are forgotten with the scroll they gave)
+		let speed = |at: f32, to: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"TextureSpeed": to}});
+		let speeds = vec![
+			(0.25, vec![swapped(0.25)], 0.0),
+			(0.375, vec![speed(0.375, 2.0)], 0.25),
+			(0.5, vec![speed(0.5, 1.0)], 0.375),
+			(0.625, vec![], 0.5),
+			(0.75, vec![speed(0.75, 0.0)], 0.5),
+			(0.875, vec![], 0.5),
+		];
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for takes in [&ends, &clears, &speeds] {
+				// after which take all before its frame is forgotten, and whether the next is resolved anew
+				for (cut, anew) in (0..=takes.len()).flat_map(|cut| [(cut, false), (cut, true)]) {
+					let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+					let mut whole = ray_stream(Live::new().with_mode(super::Mode::Anew));
+					for (index, &(t, ref actions, phase)) in takes.iter().enumerate() {
+						let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "actions": actions})).unwrap();
+						whole.scans = None;
+						let label = format!("time {t} of {}, single {single}, fast {fast}, cut {cut}, anew {anew}", takes.len());
+						assert_eq!(ray_phase(&mut whole, &playback), Some(phase), "whole: {label}");
+						assert_eq!(ray_phase(&mut live, &playback), Some(phase), "{label}");
+						if index == cut {
+							live.forget_before_all(t);
+							live.anew = anew;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	/// An attachment the file names only after the playback's first set of it changes what the frames before that set had.
+	#[test]
+	fn a_live_beams_scroll_follows_an_attachment_the_file_names_late() {
+		let named = |end: &str| vec![("World.Ray".to_string(), "Attachment1".to_string(), format!("World.{end}"))];
+		// (what the file has first, the scroll as the End is set at 1/4, and at 3/8 once the file has the End too; the stream begins at 1/8)
+		for (first, before, after) in [(None, 0.0, 0.25), (Some("Other"), 0.0, 0.25), (Some("End"), 0.125, 0.25)] {
+			for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+				for late in [false, true] {
+					let [kept, whole] = [super::Mode::Kept, super::Mode::Anew].map(|mode| {
+						let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+						let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+							end("Start", 0.0),
+							end("End", 8.0),
+							end("Other", 8.0),
+							InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32)
+								.with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")),
+						])]);
+						let mut refs = vec![("World.Ray".to_string(), "Attachment0".to_string(), "World.Start".to_string())];
+						refs.extend(first.into_iter().flat_map(named));
+						let mut live = Live::new().with_mode(mode).with_single_doc(single).with_history_fast(fast);
+						live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback: br#"{"frames":[0.125]}"#, camera: b"[]" }).unwrap();
+						live.frame().unwrap();
+						let mut phases = vec![ray_phase(&mut live, br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#)];
+						if late {
+							phases.push(ray_phase(&mut live, br#"{"frames":[0.375]}"#));
+						}
+						let next: &[u8] = if late { br#"{"frames":[0.5]}"# } else { br#"{"frames":[0.375]}"# };
+						live.push(LiveFrame { refs: &named("End"), playback: next, ..Default::default() }).unwrap();
+						phases.push(live.frame().unwrap().beams.first().map(|beam| beam.texture_offset));
+						phases
+					});
+					let label = format!("{first:?} first, single {single}, fast {fast}, late {late}");
+					let step = if late { 0.125 } else { 0.0 };
+					assert_eq!(whole.first(), Some(&Some(before)), "{label}");
+					assert_eq!(whole.last(), Some(&Some(after + step)), "{label}");
+					assert_eq!(kept, whole, "{label}");
+				}
+			}
 		}
 	}
 

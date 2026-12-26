@@ -1,6 +1,6 @@
 //! A live scene's emitters, beams and trails from frame to frame ([`Resolved::live_particles`], [`Resolved::live_beams`],
-//! [`Resolved::live_trails`]). A beam's scroll goes on through the new frames where its switches and TextureSpeed stand
-//! still from before them on ([`BeamSlot`]); a trail's scan goes on from its slot, its attachments' anchors kept while
+//! [`Resolved::live_trails`]). A beam's scroll goes on through the new frames where its switches, TextureSpeed and
+//! attachments stand still from before them on ([`BeamSlot`]); a trail's scan goes on from its slot, its attachments' anchors kept while
 //! nothing they are worked out from changed ([`TrailSlot`]).
 //!
 //! An emitter: Each keeps the births it drew and what
@@ -61,7 +61,7 @@ struct BeamSlot {
 	steady: Option<Steady>,
 }
 
-/// A beam's switch and TextureSpeed from some moment on (each from its last change, `enabled_from` and `speed_from`, as
+/// A beam's switch, TextureSpeed and attachments from some moment on (each from its last change, `enabled_from`, `speed_from` and `anew`, as
 /// [`Timeline::enabled_at`] and [`super::Channel::at_f32`] read them there), for its TextureSpeed property and its speed
 /// channel then.
 #[derive(Clone, Copy)]
@@ -70,6 +70,8 @@ struct Steady {
 	enabled: bool,
 	speed_from: f32,
 	speed: f32,
+	/// The last clear or attachment set: its scroll can start again there
+	anew: f32,
 	texture_speed: f32,
 	speed_index: Option<usize>,
 }
@@ -428,7 +430,8 @@ impl Resolved<'_> {
 			{
 				let frames = &self.frames[scan.index..];
 				let steady_at = |t: f32| steady.enabled_from <= t + 1e-6 && steady.speed_from <= t + 1e-6;
-				if frames.first().is_none_or(|&first| steady_at(first)) && steady_at(time) {
+				let scanned = scan.index.checked_sub(1).map_or(f32::NEG_INFINITY, |index| self.frames[index]);
+				if frames.first().is_none_or(|&first| steady_at(first)) && steady_at(time) && steady.anew <= scanned + 1e-6 {
 					for &frame in frames {
 						if !steady.enabled {
 							scan.offset = 0.0;
@@ -473,6 +476,12 @@ impl Resolved<'_> {
 			Some(&(at, on)) => (at, on),
 			None => (f32::NEG_INFINITY, false),
 		};
+		let mut anew = self.timelines.get(&beam.referent).and_then(|timeline| timeline.clears.last()).copied().unwrap_or(f32::NEG_INFINITY);
+		for name in ["Attachment0", "Attachment1"] {
+			if let Some(&(at, _)) = self.reference_steps(beam.referent, name).and_then(|(_, steps)| steps.last()) {
+				anew = anew.max(at);
+			}
+		}
 		let speed_index = self.channel_by_key.get(&(beam.referent, "TextureSpeed")).copied();
 		let (speed_from, speed) = match speed_index.map(|index| &self.channels[index]) {
 			None => (f32::NEG_INFINITY, beam.texture_speed),
@@ -483,7 +492,7 @@ impl Resolved<'_> {
 				Some(_) => return None,
 			},
 		};
-		Some(Steady { enabled_from, enabled, speed_from, speed, texture_speed: beam.texture_speed, speed_index })
+		Some(Steady { enabled_from, enabled, speed_from, speed, anew, texture_speed: beam.texture_speed, speed_index })
 	}
 
 	/// An emitter going on from the frame before (module docs): its births brought to the moment drawn, and the Rate

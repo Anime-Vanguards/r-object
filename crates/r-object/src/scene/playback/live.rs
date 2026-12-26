@@ -48,7 +48,7 @@ pub(super) struct Extra {
 	/// changed; whether instances came or went or moved under others, or the movers were found again (any emitter's
 	/// place may have changed: `places` too); the channels it gave states; and the instances whose place-making
 	/// channels changed (a new channel, an attachment's: what an emitter's place on its track follows)
-	pub(super) touched: Vec<Ref>,
+	pub(super) touched: HashSet<Ref>,
 	pub(super) structure: bool,
 	pub(super) channels: Vec<usize>,
 	pub(super) places: bool,
@@ -100,7 +100,7 @@ impl Extra {
 	/// Notes an effect's timeline changed.
 	fn bump(&mut self, referent: Ref) {
 		*self.versions.entry(referent).or_default() += 1;
-		self.touched.push(referent);
+		self.touched.insert(referent);
 	}
 }
 
@@ -713,7 +713,7 @@ impl LiveState {
 			written_from: f32::INFINITY,
 			motion_from: f32::INFINITY,
 			emitters: Default::default(),
-			touched: Vec::new(),
+			touched: HashSet::new(),
 			structure: false,
 			channels: Vec::new(),
 			places: false,
@@ -1182,8 +1182,8 @@ impl LiveState {
 		let mut parents = false;
 		for action in dropped {
 			parents |= action.parent.is_some();
-			let subtree = action.texture_offset.is_some() || action.enabled.is_some();
-			if subtree || action.set.keys().any(|name| matches!(name.as_str(), "TextureSpeed" | "Texture" | "TextureContent" | "Enabled")) {
+			let subtree = action.texture_offset.is_some() || action.enabled.is_some() || action.clear;
+			if subtree || action.set.keys().any(|name| matches!(name.as_str(), "TextureSpeed" | "Texture" | "TextureContent" | "Enabled" | "Attachment0" | "Attachment1")) {
 				scopes.insert((action.target.as_str(), action.class.as_deref(), subtree || action.class.is_some()));
 			}
 		}
@@ -1529,6 +1529,8 @@ impl LiveState {
 			extra.structure = !grown.parents.is_empty() || !grown.grafted.is_empty() || grown.movers || grown.new_movers > 0;
 			extra.channels.clone_from(&grown.channels);
 			extra.new_channels = grown.channels.iter().any(|&index| index >= channels_before);
+			// another attachment starts a beam's scroll again
+			extra.touched.extend(grown.refs.iter().map(|&index| &r.refs[index]).filter(|(_, property, _)| matches!(*property, "Attachment0" | "Attachment1")).map(|(referent, ..)| *referent));
 			if !grown.parents.is_empty() {
 				let _ = r.birth_children.take();
 			}
@@ -1587,9 +1589,14 @@ impl LiveState {
 				}
 			}
 		}
+		// the beams whose attachment before the playback's first is another now
+		let mut renamed = Vec::new();
 		for &(referent, property) in file_refs {
 			if let Some(&index) = self.resolved.ref_by_key.get(&(referent, property)) {
-				self.resolved.named[index] = file.dom.get_by_ref(referent).and_then(|instance| props::reference(instance, property)).unwrap_or(Ref::none());
+				let named = file.dom.get_by_ref(referent).and_then(|instance| props::reference(instance, property)).unwrap_or(Ref::none());
+				if std::mem::replace(&mut self.resolved.named[index], named) != named && matches!(property, "Attachment0" | "Attachment1") {
+					renamed.push(referent);
+				}
 			}
 			grown.file_refs.push((referent, property));
 		}
@@ -1646,10 +1653,16 @@ impl LiveState {
 				*first = first.min(at);
 			}
 		};
+		for referent in renamed {
+			revise(referent, f32::NEG_INFINITY);
+		}
 		for (&referent, lens) in &lens {
 			let r = &self.resolved;
 			if let Some(raw) = r.out_of_world.get(&referent).map(|(raw, _)| raw).or_else(|| r.timelines.get(&referent)) {
 				for &(at, _) in &raw.enabled[lens[0]..] {
+					revise(referent, at);
+				}
+				for &at in &raw.clears[lens[4]..] {
 					revise(referent, at);
 				}
 				for &(at, _) in &raw.offsets[lens[5]..] {
@@ -1691,6 +1704,15 @@ impl LiveState {
 		}
 		let mut refs = touched.refs;
 		refs.sort_unstable();
+		// each named once for each step it was given, its last ones
+		for given in refs.chunk_by(|a, b| a == b) {
+			let (referent, property, steps) = &self.resolved.refs[given[0]];
+			if matches!(*property, "Attachment0" | "Attachment1") {
+				for &(at, _) in &steps[steps.len() - given.len()..] {
+					revise(*referent, at);
+				}
+			}
+		}
 		refs.dedup();
 		for &index in &refs {
 			self.resolved.refs[index].2.sort_by(|a, b| a.0.total_cmp(&b.0));
