@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use super::beams::{BEAM_RADIANCE, BeamVertex, SEGMENT};
 use crate::scene::particles::{color_at, number_at};
-use crate::scene::trails::TrailPoint;
+use crate::scene::trails::{TrailPoint, along};
 use crate::scene::Trail;
 
 
@@ -72,10 +72,6 @@ fn camera_sides(points: &[TrailPoint], middles: &[Vec3], eye: Vec3) -> Vec<Vec3>
 		.collect()
 }
 
-/// The least way of one of its ends that `Stretch` stretches an image along, in studs: an end that went 6e-5 studs in all shows 6 %
-/// of the image, one that went 6e-4 studs 59 %, one that went 6e-3 studs all of it (`recorded_trail_length_tests`).
-const LEAST_STRETCH: f32 = 1e-3;
-
 /// Appends a trail's triangles (a list) seen from `eye`; returns the point it sorts by among the
 /// transparent geometry (the middle of its newest point), `None` without at least two points.
 pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<Vec3> {
@@ -85,20 +81,8 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	}
 	let lifetime = trail.lifetime.max(1e-6);
 	let middles: Vec<Vec3> = points.iter().map(|point| (point.position0 + point.position1) * 0.5).collect();
-	// Each point's way to the head: that of the end that goes further in each segment, and each end's own. As in trail_history, a
-	// gap while disabled contributes nothing.
-	let mut to_head = vec![(0.0f32, [0.0f32; 2]); points.len()];
-	for index in (0..points.len() - 1).rev() {
-		let (mut way, mut ends) = to_head[index + 1];
-		if !points[index + 1].starts_strip {
-			let ways = points[index].ways(&points[index + 1]);
-			way += ways[0].max(ways[1]);
-			ends = [ends[0] + ways[0], ends[1] + ways[1]];
-		}
-		to_head[index] = (way, ends);
-	}
-	let (length, lengths) = to_head[0];
-	let texture_length = if trail.texture_length.abs() > 1e-6 { trail.texture_length } else { 1e-6 };
+	let laid = trail.laid.places();
+	let mut along = laid.is_none().then(|| along(points, trail.texture_mode, trail.texture_length, trail.dropped_length));
 	let emission = trail.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, trail.light_influence.clamp(0.0, 1.0), trail.light_emission, 0.0];
 	let sides = if trail.face_camera { camera_sides(points, &middles, eye) } else { Vec::new() };
@@ -124,18 +108,7 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 		} else {
 			across
 		} * width_scale.clamp(0.0, 1.0);
-		// the image runs from the head towards the tail (trail-texture: the arrow pointer's tiles)
-		let (way, ends) = to_head[index];
-		let u: [f32; 2] = match trail.texture_mode {
-			// Stretch: TextureLength times over the whole trail (stretch-1, stretch-2), each side by its own end's way, of at least
-			// LEAST_STRETCH: one that stands still, but for rounding, keeps the head's place in the image all along
-			0 => std::array::from_fn(|end| ends[end] / lengths[end].max(LEAST_STRETCH) * trail.texture_length),
-			// Static: every TextureLength studs, fixed where the trail began (static-3: the tiles
-			// start at the tail, a third of a tile on at the head after 8 studs, still and moving)
-			2 => [(way - trail.dropped_length - length) / texture_length; 2],
-			// Wrap: every TextureLength studs from the head (wrap-3)
-			_ => [way / texture_length; 2],
-		};
+		let u = laid.map_or_else(|| along.as_mut().and_then(Iterator::next).unwrap_or_default(), |laid| laid[index]);
 		let opacity = 1.0 - transparency.clamp(0.0, 1.0);
 		// flat over each segment's two triangles, not in perspective as a beam's: a trail's stripes stay as far apart where it
 		// narrows (recorded_trail_flat_tests)
@@ -182,6 +155,7 @@ mod tests {
 			points,
 			time: 1.0,
 			dropped_length: 0.0,
+			laid: Default::default(),
 		}
 	}
 
@@ -202,39 +176,42 @@ mod tests {
 		trail(vec![point(0.0, 0.0, 0.0, true), point(0.2, 2.0, 0.0, false), point(0.6, 2.0, 7.0, true), point(1.0, 6.0, 7.0, false)])
 	}
 
-	/// Trail.Enabled and TextureMode (create.roblox.com/docs/reference/engine/classes/Trail):
-	/// no segments while disabled. Stretch repeats across the overall length, Wrap tiles from the head.
+	/// Trail.Enabled: no segments while disabled. Each strip has the texture of a trail of its own (recorded_trail_piece_tests):
+	/// Stretch repeats across its length, Wrap from its newest point, Static from its oldest.
 	#[test]
-	fn interrupted_trail_textures_span_only_drawn_segments() {
+	fn interrupted_trail_textures_each_strip_by_itself() {
 		let mut ribbon = interrupted();
 		ribbon.texture_length = 3.0;
-		for (mode, repeats) in [(0, 3.0), (1, 2.0)] {
+		for (mode, strips) in [(0, [[3.0, 0.0]; 2]), (1, [[2.0 / 3.0, 0.0], [4.0 / 3.0, 0.0]]), (2, [[0.0, -2.0 / 3.0], [0.0, -4.0 / 3.0]])] {
 			ribbon.texture_mode = mode;
 			let mut vertices = Vec::new();
 			assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut vertices).is_some());
 			assert_eq!(vertices.len(), 12);
-			let u = |i: usize| vertices[i].uvq[0] / vertices[i].uvq[2];
-			assert_eq!(u(2), u(6), "no texture between strips, mode {mode}");
-			assert!((u(0) - u(2) - repeats / 3.0).abs() < 1e-5, "first strip, mode {mode}");
-			assert!((u(6) - 2.0 * repeats / 3.0).abs() < 1e-5 && u(8) == 0.0, "second strip, mode {mode}");
+			for (strip, ends) in vertices.chunks_exact(6).zip(strips) {
+				let u = [0, 2].map(|corner| strip[corner].uvq[0] / strip[corner].uvq[2]);
+				assert!((u[0] - ends[0]).abs() < 1e-5 && (u[1] - ends[1]).abs() < 1e-5, "mode {mode}: {u:?} instead of {ends:?}");
+			}
 		}
 	}
 
-	/// Trail.TextureMode.Static stays stamped in place when the preceding strip expires.
+	/// Trail.TextureMode.Static stays stamped in place when the oldest points and the preceding strip expire.
 	#[test]
 	fn interrupted_trail_keeps_its_static_texture() {
 		let mut ribbon = interrupted();
+		ribbon.points.insert(3, TrailPoint { time: 0.8, position0: Vec3::new(3.0, 7.5, 0.0), position1: Vec3::new(3.0, 6.5, 0.0), starts_strip: false });
 		ribbon.texture_mode = 2;
 		ribbon.texture_length = 3.0;
 		let mut before = Vec::new();
 		assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut before).is_some());
-		ribbon.points.drain(..2);
-		ribbon.dropped_length = 2.0;
-		let mut after = Vec::new();
-		assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut after).is_some());
-		assert_eq!((before.len(), after.len()), (12, 6));
-		for (old, new) in before[6..].iter().zip(after) {
-			assert_eq!(old.uvq, new.uvq);
+		for (gone, dropped, left) in [(2, 0.0, 12), (1, 1.0, 6)] {
+			ribbon.points.drain(..gone);
+			ribbon.dropped_length = dropped;
+			let mut after = Vec::new();
+			assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut after).is_some());
+			assert_eq!((before.len(), after.len()), (18, left));
+			for (old, new) in before[18 - left..].iter().zip(after) {
+				assert!((0..3).all(|part| (old.uvq[part] - new.uvq[part]).abs() < 1e-6), "{:?} {:?}", old.uvq, new.uvq);
+			}
 		}
 	}
 

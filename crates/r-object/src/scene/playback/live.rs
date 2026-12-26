@@ -70,6 +70,8 @@ pub(super) struct Extra {
 	/// The frames before this are swept ([`LiveState::begin_sweep`]): what an emitter's view is worked out from can be forgotten there, and
 	/// what was seen stays.
 	swept: f32,
+	/// Keys, states or actions of the recording are gone ([`crate::scene::live::Live::forget_before`])
+	pub(super) forgot: bool,
 }
 
 /// How far back the last frame's live particles read ([`Resolved::live_particles`]): an emitter worked out again reads its
@@ -686,6 +688,7 @@ pub struct LiveScans {
 	/// The emitters' views and whether each was drawn at the last frame, and the frames that stand of them ([`Extra::swept`])
 	views: Vec<((Ref, u64), ViewScan, bool)>,
 	swept: f32,
+	forgot: bool,
 }
 
 /// A recording's resolution a live scene extends take by take (module docs).
@@ -794,6 +797,7 @@ impl LiveState {
 			prior: Default::default(),
 			late_sets: Default::default(),
 			swept: f32::NEG_INFINITY,
+			forgot: false,
 		}));
 		let alias_of = resolved.channels.iter().enumerate().filter_map(|(index, channel)| channel.alias.map(|alias| ((channel.referent, alias), index))).collect();
 		let mut state = Self {
@@ -954,9 +958,9 @@ impl LiveState {
 	#[doc(hidden)]
 	pub fn into_live_scans(mut self, file: &Document) -> LiveScans {
 		let mut calls = Vec::new();
-		let (mut prior, mut views, mut swept) = (HashMap::new(), Vec::new(), f32::NEG_INFINITY);
+		let (mut prior, mut views, mut swept, mut forgot) = (HashMap::new(), Vec::new(), f32::NEG_INFINITY, false);
 		if let Some(live) = self.resolved.live.as_mut() {
-			(prior, swept) = (std::mem::take(&mut live.prior), live.swept);
+			(prior, swept, forgot) = (std::mem::take(&mut live.prior), live.swept, live.forgot);
 			views.extend(live.views.get_mut().drain().map(|(key, view)| (key, view, false)));
 			views.extend(live.emitters.get_mut().take_views().into_iter().map(|(key, view)| (key, view, true)));
 		}
@@ -1020,7 +1024,7 @@ impl LiveState {
 				scan.burst_rates = scan.burst_rates.split_off(n.min(scan.burst_rates.len()));
 			}
 		}
-		LiveScans { scans, through, prior, calls, worlds, clocks, views, swept }
+		LiveScans { scans, through, prior, calls, worlds, clocks, views, swept, forgot }
 	}
 
 	/// Splice by frame, never by count. A retained mixed action may have
@@ -1035,6 +1039,9 @@ impl LiveState {
 		let newest = kept.scans.grid.last().copied().unwrap_or(f32::NEG_INFINITY);
 		let corrected = playback.actions[kept.scans.actions.min(playback.actions.len())..].iter().any(|action| self.action_frame(action.at) <= newest);
 		let r = &mut self.resolved;
+		if let Some(live) = r.live.as_mut() {
+			live.forgot = kept.forgot;
+		}
 		let goes_on = kept.scans.grid.len() <= r.grid.len() && kept.scans.grid.iter().zip(&r.grid).all(|(a, b)| a.to_bits() == b.to_bits());
 		r.resume(kept.scans, playback);
 		let start = -r.playback.prewarm;
@@ -1288,7 +1295,9 @@ impl LiveState {
 		let floor = |track: usize| needs.as_ref().map_or(cut, |needs| needs.floor(cut, Some(track), Some(self.resolved.tracks[track].referent)));
 		let floors: Vec<(usize, f32)> = tracks.map(|track| (track, floor(track))).collect();
 		drop(needs);
-		floors.into_iter().map(|(track, floor)| forget_track(&mut self.resolved.tracks[track], floor, eager)).sum()
+		let forgotten = floors.into_iter().map(|(track, floor)| forget_track(&mut self.resolved.tracks[track], floor, eager)).sum();
+		self.note_forgotten(forgotten);
+		forgotten
 	}
 
 	/// How far back the playback's motion `index` is read ([`Needs`]): `cut`, or its tracks' oldest live birth.
@@ -1547,7 +1556,14 @@ impl LiveState {
 		} else if channel.property == "Rate" {
 			self.checkpoint_rate(document, channel.referent, floor);
 		}
+		self.note_forgotten(forgotten);
 		forget_channel(&mut self.resolved.channels[index], forgotten, through, eager)
+	}
+
+	fn note_forgotten(&mut self, count: usize) {
+		if let Some(live) = self.resolved.live.as_mut() {
+			live.forgot |= count > 0;
+		}
 	}
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
@@ -1568,6 +1584,7 @@ impl LiveState {
 			next += usize::from(keep);
 		}
 		self.resolved.unread.forgot(&now);
+		self.note_forgotten(kept.len());
 		let taken = self.actions.min(kept.len());
 		self.actions = kept[..taken].iter().filter(|&&keep| keep).count() + (self.actions - taken);
 		self.reaching.retain(|_, indices| {
@@ -1971,7 +1988,7 @@ impl LiveState {
 		// when the first event in this take changes an already integrated step.
 		let mut revised: HashMap<Ref, f32> = HashMap::new();
 		let mut revise = |referent, at: f32| {
-			if at <= prev_time + 1e-6 && file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Beam") {
+			if at <= prev_time + 1e-6 && file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Beam" || instance.class == "Trail") {
 				let first = revised.entry(referent).or_insert(at);
 				*first = first.min(at);
 			}
@@ -2008,7 +2025,7 @@ impl LiveState {
 			if let Some(alias) = channel.alias {
 				self.alias_of.insert((channel.referent, alias), index);
 			}
-			if super::BEAM_PROPERTIES.contains(&channel.property) {
+			if super::BEAM_PROPERTIES.contains(&channel.property) || super::LAID_BY.contains(&channel.property) {
 				for &(at, _) in &channel.events[channel.done..] {
 					revise(channel.referent, at);
 				}
@@ -2068,7 +2085,9 @@ impl LiveState {
 		}
 		if !revised.is_empty() {
 			if let Some(live) = self.resolved.live.as_mut() {
-				live.emitters.get_mut().revise_beams(&revised);
+				let forgot = live.forgot;
+				live.emitters.get_mut().revise(&revised, forgot);
+				self.resolved.trails.get_mut().retain(|referent, scan| forgot || !scan.revised(revised.get(referent)));
 			}
 			let parked = self.resolved.beams.get_mut();
 			for (referent, at) in revised {
