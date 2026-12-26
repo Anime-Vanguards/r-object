@@ -10,8 +10,8 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Content, ContentId, Vector3};
 
-/// SmoothPlastic, Plastic, Metal, Glass (at Transparency 0.4), Neon, DiamondPlate, CorrodedMetal and Wood
-const MATERIALS: [u32; 8] = [272, 256, 1088, 1568, 288, 1056, 1040, 512];
+/// SmoothPlastic, Plastic, Metal, Glass (at Transparency 0.4), Neon, DiamondPlate, Foil and Wood
+const MATERIALS: [u32; 8] = [272, 256, 1088, 1568, 288, 1056, 1072, 512];
 
 /// A SurfaceAppearance leaves nothing of the part's Reflectance, whatever the part's Material: with a ColorMap, with a MetalnessMap and
 /// a RoughnessMap beside it, and with no map at all; at an EnvironmentSpecularScale of 1 and of 0. In Studio every ball with one looks
