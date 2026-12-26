@@ -27,7 +27,7 @@ pub(crate) use in_draw::{
 };
 use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
-use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texel_levels, stretched_texels, sun_reach};
+use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texel_levels, stretched_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
 
 /// A frame's preparation and what it holds until its views are submitted ([`Renderer::prepare_frame`]).
@@ -1541,6 +1541,7 @@ pub struct SkyBase {
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
 	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
+	alpha: SkyAlpha,
 	/// The sky pass's images, their size in bytes, and whether they are the default sky's own (SkyImages::seamless)
 	images: Option<(wgpu::TextureView, u64, bool)>,
 	bytes: u64,
@@ -4591,7 +4592,7 @@ impl Renderer {
 							while light.size > SKY_LIGHT_TEXELS {
 								light = light.downsample();
 							}
-							self.upload_environment(&fallback, &fallback, None, None, SkyLight { cube: light.ambient_cube(), haze: None })
+							self.upload_environment(&fallback, &fallback, None, None, &SkyAlpha::default(), SkyLight { cube: light.ambient_cube(), haze: None })
 						}))
 					})
 				})
@@ -4644,7 +4645,7 @@ impl Renderer {
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
-		let images = base.images.clone().map(|(view, _, seamless)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless });
+		let images = base.images.clone().map(|(view, _, seamless)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless, see_through: base.alpha.faces });
 		let reflected = shown.as_ref().unwrap_or(mirrored);
 		// what distant surfaces fade into is the sky that lights them: a chain of its own where the one mirrored differs from it
 		let faded = upright.as_deref().or(tint.map(|_| cube)).map(|drawn| match &hazed {
@@ -4652,7 +4653,7 @@ impl Renderer {
 			None => drawn.clone(),
 		});
 		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
-		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, SkyLight { cube: ambient, haze })
+		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, &base.alpha, SkyLight { cube: ambient, haze })
 	}
 
 	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws.
@@ -4707,9 +4708,10 @@ impl Renderer {
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
-		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light)];
+		let alpha = SkyAlpha::of(&faces, sky.skybox_orientation);
+		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light), alpha.turned.as_ref(), alpha.upright.as_ref()];
 		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes, _)| *bytes);
-		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, images, bytes, stable }, keep: stable })
+		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, alpha, images, bytes, stable }, keep: stable })
 	}
 
 	/// The skybox's six images as stored, [level][face] ([`sky_texel_levels`]: the first level `width` x `height`), in a 2D
@@ -4782,13 +4784,13 @@ impl Renderer {
 	/// its `haze`, what the shown haze adds to the reflected one's ([`environment::AtmosphereSky::light_over`])
 	/// with the reflected Atmosphere, whose haze share the chain's alpha holds, blurred as its colour;
 	/// `faded`, when it differs from `reflected` (the skybox unturned, or not dimmed as a mirror's), gets a chain of its own that
-	/// distant surfaces fade into.
-	fn upload_environment(&self, cube: &CubeImage, reflected: &CubeImage, faded: Option<&CubeImage>, images: Option<SkyImages>, light: SkyLight) -> EnvironmentMaps {
+	/// distant surfaces fade into; `alpha` is the skybox images', which dims what the chains hold.
+	fn upload_environment(&self, cube: &CubeImage, reflected: &CubeImage, faded: Option<&CubeImage>, images: Option<SkyImages>, alpha: &SkyAlpha, light: SkyLight) -> EnvironmentMaps {
 		let sky_halves = cube_to_halves(cube, None);
 		let levels = 6;
 		let haze_sky = light.haze.as_ref().map(|(_, hazed)| hazed);
-		let (chain_size, specular_levels) = build_specular_chain(reflected, haze_sky, levels);
-		let faded_chain = faded.map(|faded| build_specular_chain(faded, haze_sky, levels));
+		let (chain_size, specular_levels) = build_specular_chain(reflected, alpha.turned.as_ref(), haze_sky, levels);
+		let faded_chain = faded.map(|faded| build_specular_chain(faded, alpha.faded(), haze_sky, levels));
 		self.upload_environment_halves(EnvironmentUpload {
 			sky_size: cube.size,
 			sky_halves: &sky_halves,
@@ -4811,7 +4813,7 @@ impl Renderer {
 					unreachable!("decompressed above")
 				}
 			};
-			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, seamless }
+			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, seamless, see_through: pre.see_through }
 		});
 		let sky_halves = pre.sky_halves.into_raw();
 		let specular_levels: Vec<SpecularLevel> = pre.specular_levels.into_iter().map(|(s, h)| (s, h.into_raw())).collect();
@@ -8489,6 +8491,8 @@ impl Renderer {
 		sky_uniform.bodies = bodies.weights;
 		sky_uniform.rays = camera.ray_unprojection(render_width as f32 / render_height as f32).to_cols_array_2d();
 		sky_uniform.stars = star_uniform(environment, supersample);
+		let see_through = |texture: &Option<Arc<GpuTexture>>, bit: u32| u32::from(texture.as_ref().is_some_and(|texture| texture.has_alpha)) << bit;
+		sky_uniform.params[3] = (prepared.environment.images.as_ref().map_or(0, |images| images.see_through) | see_through(&bodies.sun_texture, 6) | see_through(&bodies.moon_texture, 7)) as f32;
 		if let Some(images) = &prepared.environment.images {
 			sky_uniform.images = [1.0, samples as f32, SKY_RADIANCE, if images.seamless { 1.0 } else { 0.0 }];
 			sky_uniform.rotation = [images.rotation.x_axis, images.rotation.y_axis, images.rotation.z_axis].map(|column| column.extend(0.0).to_array());
