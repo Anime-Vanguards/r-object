@@ -75,8 +75,8 @@ fn a_vertex_color_far_past_any_colour_stays_one() {
 	}
 }
 
-/// Nor does it harm what is drawn beside or over it: see-through Glass in a ViewportFrame, which nothing else limits, stays within what
-/// the frame's half floats hold. The Glass block before the card and the blocks at its sides look the same at any VertexColor. No recording.
+/// Nor does it harm what is drawn beside or over it, on see-through Glass in a ViewportFrame. The Glass block before the card and the
+/// blocks at its sides look the same at any VertexColor. No recording.
 #[test]
 fn a_vertex_color_far_past_any_colour_harms_no_neighbour_in_a_viewport_frame() {
 	let kit = Kit::new("vertex-color-viewport");

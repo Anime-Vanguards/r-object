@@ -2157,7 +2157,11 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		let byte = floor(t * 255.0 + 1e-3) / 255.0;
 		let cover = saturate(1.0 - 2.0 * byte);
 		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * byte - 1.0));
-		return vec4<f32>(sqrt(cover * max(surface.rgb, vec3<f32>(0.0)) + frame.ambient.w) + (1.0 - cover) * tint * behind.rgb, max(behind.a, cover));
+		// at most EXPOSED_CAP once exposed, as every surface (`shade`): its own light, and with what is behind it
+		let most = EXPOSED_CAP / frame.environment.z;
+		let lit = clamp(surface.rgb, vec3<f32>(0.0), vec3<f32>(most));
+		let shown = sqrt(cover * lit + frame.ambient.w) + (1.0 - cover) * tint * behind.rgb;
+		return vec4<f32>(min(shown, vec3<f32>(sqrt(most))), max(behind.a, cover));
 	}
 	let light = glass_light(t, surface.rgb, c);
 	var color = light.own + light.passed * d;

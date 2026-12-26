@@ -1486,9 +1486,8 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 				let mesh = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["MeshContent", "MeshId"]) } else { None };
 				texture = props::content(child, &["TextureContent", "TextureId"]);
 				// each channel counts squared (render's `linear`), above 1 and below 0 too: only a ForceField stops at 2, either way. The
-				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38, and Glass in a ViewportFrame,
-				// which nothing else limits, still fits the half floats it is drawn in. One that is no finite number counts 0
-				// (render::recorded_vertex_color_tests)
+				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38. One that is no finite number
+				// counts 0 (render::recorded_vertex_color_tests)
 				// It "determines the hue change of the FileMesh.TextureId of a FileMesh" (reference/engine/classes/DataModelMesh): a
 				// BlockMesh and a CylinderMesh have no texture
 				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {

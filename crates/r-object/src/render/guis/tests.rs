@@ -899,6 +899,24 @@
 		}
 	}
 
+	/// Its light has the limit of every surface (EXPOSED_CAP), so in any light the smoothed edge of a white pane before a black Neon plate
+	/// stays between the two, and the picture is that of a merely strong light. A second pane before it adds up within the limit too.
+	/// No recording.
+	#[test]
+	fn glass_in_a_viewport_frame_has_the_limit_of_every_surface() {
+		// (at 64 pixels the first pane ends about a third into the ninth pixel from the middle, the second in the fifth)
+		let panes = [frame_part(0.0, 1.87, [255; 3], 1568, 0.25), frame_part(2.0, 0.7, [255; 3], 1568, 0.25), frame_part(-2.0, 30.0, [0; 3], 288, 0.0)];
+		for (name, [ambient, light]) in [("glass-limit-ambient", [1.0, 0.0]), ("glass-limit-light", [0.0, 1.0])] {
+			let strong = frame_picture(name, ambient * 100.0, light * 100.0, &panes);
+			assert_eq!(middle(&strong), [255; 3], "{name}: the panes");
+			let edge = &strong[(32 * 64 + 40) * 4..][..3];
+			assert!(edge.iter().all(|level| (30..=235).contains(level)), "{name}: the first pane's edge reads {edge:?}");
+			for power in [1e6, 1e12, 1e18] {
+				assert_eq!(frame_picture(name, ambient * power, light * power, &panes), strong, "{name}: at {power}");
+			}
+		}
+	}
+
 	/// A Humanoid's name over its head is drawn over the finished image at the text size its distance gives, fading
 	/// out over the last tenth of NameDisplayDistance, and not while a part stands between the camera and the head
 	/// (the scene board's name-tags in a 0.751 client).
