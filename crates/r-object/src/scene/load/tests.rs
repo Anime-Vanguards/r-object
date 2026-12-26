@@ -1,6 +1,7 @@
 	use super::split_path;
 
-	/// A binary model with any byte changed is refused or read, and one cut short at any byte is refused: never a panic.
+	/// A binary model with any one byte changed after its magic and version is refused or read, and one cut short after
+	/// its magic is refused: never a panic, and no memory reserved for a count or a length the file cannot hold.
 	#[test]
 	fn a_damaged_binary_model_is_refused() {
 		use rbx_dom_weak::{InstanceBuilder, WeakDom};
@@ -9,7 +10,7 @@
 		let mut whole = Vec::new();
 		rbx_binary::to_writer(&mut whole, &dom, &[model]).unwrap();
 		assert!(super::read_bytes(&whole).is_ok());
-		for at in 32..whole.len() {
+		for at in 16..whole.len() {
 			let mut damaged = whole.clone();
 			damaged[at] ^= 1;
 			let _ = super::read_bytes(&damaged);
@@ -19,6 +20,50 @@
 			let error = format!("{:#}", super::read_bytes(&whole[..end]).err().unwrap());
 			assert_eq!(error, "binary model: the file is cut short", "{end} of {} bytes", whole.len());
 		}
+	}
+
+	/// What a binary model is refused for, by the number changed in its headers: the reader would reserve memory for the
+	/// counts and the size, and panic on the reserved field.
+	#[test]
+	fn a_binary_model_with_impossible_headers_says_what_is_wrong() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let model = dom.insert(dom.root_ref(), InstanceBuilder::new("Model"));
+		let mut whole = Vec::new();
+		rbx_binary::to_writer(&mut whole, &dom, &[model]).unwrap();
+		// the first chunk's header follows the file's 32 bytes: name, compressed size, size, reserved
+		for (at, value, message) in [
+			(14, 1, "file version 1 is not supported"),
+			(16, u32::MAX, "the file is damaged"),
+			(20, u32::MAX, "the file is damaged"),
+			(36, u32::MAX, "the file is cut short"),
+			(40, u32::MAX, "the file is damaged"),
+			(44, 1, "the file is damaged"),
+		] {
+			let mut changed = whole.clone();
+			// (the version is two bytes, and the count of classes after it is not read then)
+			changed[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
+			let error = format!("{:#}", super::read_bytes(&changed).err().unwrap());
+			assert_eq!(error, format!("binary model: {message}"), "{value} at {at}");
+		}
+	}
+
+	/// Every binary place this repository keeps loads.
+	#[test]
+	fn the_repositorys_own_places_load() {
+		let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+		let mut loaded = 0;
+		for folder in ["fixtures", "fixtures/recorded", "tools/board", "tools/board/places"] {
+			let Ok(files) = std::fs::read_dir(root.join(folder)) else { continue };
+			for path in files.map(|file| file.unwrap().path()) {
+				if path.extension().is_some_and(|extension| extension == "rbxl" || extension == "rbxm") {
+					let document = super::read_file(&path).unwrap_or_else(|error| panic!("{error:#}"));
+					assert!(!document.dom.root().children().is_empty(), "{} is empty", path.display());
+					loaded += 1;
+				}
+			}
+		}
+		assert!(loaded > 0, "no places under {}", root.display());
 	}
 
 	/// A file whose ParticleEmitters mix the two generations of their texture: a writer that knows only

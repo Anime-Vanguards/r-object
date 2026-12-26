@@ -36,7 +36,7 @@ use std::ops::Range;
 
 pub use manifest::{Asset, Content, Manifest, Package};
 pub use pack::Builder;
-pub use scene::{EmbeddedContent, Report};
+pub use scene::{BinaryCondition, EmbeddedContent, Report, binary_condition};
 
 /// The ZIP local file header signature every archive starts with.
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";

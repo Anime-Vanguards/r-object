@@ -9,7 +9,7 @@ use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
 use crate::manifest::digest_hex;
 use crate::scene::{self, Reader, Reference, TAG_EMBEDDED, TYPE_CONTENT, write_chunk, write_references};
-use crate::{Archive, Asset, Builder, EmbeddedContent, Error, Limits, SceneFormat, is_archive, unwrap, unwrap_with, zip};
+use crate::{Archive, Asset, BinaryCondition, Builder, EmbeddedContent, Error, Limits, SceneFormat, binary_condition, is_archive, unwrap, unwrap_with, zip};
 
 const LONG_SOURCE: &str = "-- a module long enough to be moved out of the scene\nlocal Module = {}\nfunction Module.greet(name)\n\treturn `hello {name}`\nend\nreturn Module\n";
 
@@ -942,6 +942,122 @@ fn a_scene_cut_inside_the_archive_fails_cleanly() {
 		let cut = &root.bytes[..len];
 		assert!(unwrap(&with_scene(&stored, cut)).is_err(), "scene cut at {len}");
 	}
+}
+
+/// `bytes` with the `u32` at `at` replaced.
+fn with_number(bytes: &[u8], at: usize, value: u32) -> Vec<u8> {
+	let mut out = bytes.to_vec();
+	out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+	out
+}
+
+/// A binary file whose header counts nothing, from chunks given as name, compressed size, size and
+/// stored data. It has no `END` of its own.
+fn file_of(chunks: &[(&[u8; 4], u32, u32, &[u8])]) -> Vec<u8> {
+	let mut out = scene::MAGIC.to_vec();
+	out.resize(scene::HEADER_LEN, 0);
+	for (name, compressed, size, stored) in chunks {
+		out.extend_from_slice(*name);
+		out.extend_from_slice(&compressed.to_le_bytes());
+		out.extend_from_slice(&size.to_le_bytes());
+		out.extend_from_slice(&[0; 4]);
+		out.extend_from_slice(stored);
+	}
+	out
+}
+
+const END: (&[u8; 4], u32, u32, &[u8]) = (b"END\0", 0, 0, &[]);
+
+#[test]
+fn a_file_a_writer_makes_is_whole() {
+	let dom = rbx_binary::from_reader(&sample_place()[..]).unwrap();
+	for compression in [rbx_binary::CompressionType::Lz4, rbx_binary::CompressionType::None, rbx_binary::CompressionType::Zstd] {
+		let mut bytes = Vec::new();
+		rbx_binary::Serializer::new().compression_type(compression).serialize(&mut bytes, &dom, dom.root().children()).unwrap();
+		assert_eq!(binary_condition(&bytes), BinaryCondition::Whole, "{compression:?}");
+		// the counts are what a reader reserves for: too few is no harm
+		assert_eq!(binary_condition(&with_number(&with_number(&bytes, 16, 0), 20, 1)), BinaryCondition::Whole);
+		// a reader stops at the first END, whatever follows it
+		bytes.extend_from_slice(b"END\0 and more");
+		assert_eq!(binary_condition(&bytes), BinaryCondition::Whole);
+	}
+	let mut empty = Vec::new();
+	rbx_binary::to_writer(&mut empty, &dom, &[]).unwrap();
+	assert_eq!(binary_condition(&empty), BinaryCondition::Whole);
+}
+
+#[test]
+fn a_file_cut_at_any_byte_is_cut_short() {
+	let place = sample_place();
+	for len in 0..place.len() {
+		assert_eq!(binary_condition(&place[..len]), BinaryCondition::CutShort, "{len} of {} bytes", place.len());
+	}
+	// lengths past the end, up to the largest a header can hold, for stored and compressed data alike
+	for length in [1, 1 << 31, u32::MAX - 15, u32::MAX] {
+		assert_eq!(binary_condition(&file_of(&[(b"PROP", 0, length, &[])])), BinaryCondition::CutShort);
+		assert_eq!(binary_condition(&file_of(&[(b"PROP", length, 1, &[])])), BinaryCondition::CutShort);
+	}
+	// chunks of no length lead somewhere, and without an END they lead to the end of the file
+	let nothing: Vec<_> = (0..1000).map(|_| (b"PROP", 0, 0, &[][..])).collect();
+	assert_eq!(binary_condition(&file_of(&nothing)), BinaryCondition::CutShort);
+	assert_eq!(binary_condition(&file_of(&[&nothing[..], &[END, END]].concat())), BinaryCondition::Whole);
+}
+
+#[test]
+fn a_file_of_another_kind_or_version_is_named_so() {
+	let place = sample_place();
+	assert_eq!(binary_condition(b"<roblox xmlns"), BinaryCondition::Damaged);
+	let mut newer = place.clone();
+	newer[14] = 1;
+	assert_eq!(binary_condition(&newer), BinaryCondition::UnsupportedVersion(1));
+	// a newer version may lay its chunks out another way, so they are not looked at
+	assert_eq!(binary_condition(&newer[..60]), BinaryCondition::UnsupportedVersion(1));
+}
+
+#[test]
+fn a_reserved_field_in_use_is_damage() {
+	let place = sample_place();
+	for chunk in scene::chunks(&place).unwrap().0 {
+		assert_eq!(binary_condition(&with_number(&place, chunk.whole.start + 12, 1)), BinaryCondition::Damaged);
+	}
+}
+
+#[test]
+fn a_chunk_that_claims_more_than_its_data_can_hold_is_damage() {
+	let condition = |stored: &[u8], size: usize| binary_condition(&file_of(&[(b"PROP", stored.len() as u32, size as u32, stored), END]));
+	// an LZ4 block, at the most its length allows and past it
+	assert_eq!(condition(&[0; 8], 8 * 255 + 16), BinaryCondition::Whole);
+	assert_eq!(condition(&[0; 8], 8 * 255 + 17), BinaryCondition::Damaged);
+	assert_eq!(condition(&[0; 8], u32::MAX as usize), BinaryCondition::Damaged);
+	// a zstd frame that does not say what it holds
+	let run = frame(WINDOWED, &[Block::Run(BLOCK)]);
+	assert_eq!(condition(&run, BLOCK), BinaryCondition::Whole);
+	assert_eq!(condition(&run, run.len() * 32_768 + 1), BinaryCondition::Damaged);
+	// one that does
+	let said = frame(&[0x20, 64], &[Block::Run(64)]);
+	assert_eq!(condition(&said, 64), BinaryCondition::Whole);
+	assert_eq!(condition(&said, 65), BinaryCondition::Damaged);
+	// one that is cut
+	assert_eq!(condition(&run[..run.len() - 1], BLOCK), BinaryCondition::Damaged);
+	// two in one chunk, which rbx_binary decodes as one, though an archive's scene may not hold them
+	assert_eq!(condition(&[&said[..], &said[..]].concat(), 128), BinaryCondition::Whole);
+}
+
+#[test]
+fn header_counts_the_chunks_cannot_hold_are_damage() {
+	let place = sample_place();
+	let classes: Vec<_> = scene::chunks(&place).unwrap().0.into_iter().filter(|chunk| &chunk.name == b"INST").collect();
+	let room: usize = classes.iter().map(|chunk| (chunk.size - 13) / 4).sum();
+	let (classes, room) = (classes.len() as u32, room as u32);
+	for (at, most) in [(16, classes), (20, room)] {
+		assert_eq!(binary_condition(&with_number(&place, at, most)), BinaryCondition::Whole);
+		assert_eq!(binary_condition(&with_number(&place, at, most + 1)), BinaryCondition::Damaged);
+		assert_eq!(binary_condition(&with_number(&place, at, u32::MAX)), BinaryCondition::Damaged);
+	}
+	// INST chunks too short to hold an instance
+	let short = file_of(&[(b"INST", 0, 0, &[]), (b"INST", 0, 13, &[0; 13]), END]);
+	assert_eq!(binary_condition(&with_number(&short, 16, 2)), BinaryCondition::Whole);
+	assert_eq!(binary_condition(&with_number(&short, 20, 1)), BinaryCondition::Damaged);
 }
 
 /// A place whose string and shared string columns hold more than text and bytes: tags, attributes,
