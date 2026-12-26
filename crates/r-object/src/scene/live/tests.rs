@@ -2085,6 +2085,64 @@
 		}
 	}
 
+	/// A part turned by its Orientation or Rotation a frame at a time bears the particles of its attachment where one turned
+	/// by its CFrame does, a turn that comes a frame late too; a BrickColor is its Color.
+	#[test]
+	fn a_live_part_turned_by_its_angles_bears_its_particles_as_one_turned_by_cframe() {
+		let at = |x: f32, z: f32| CFrame::new(Vector3::new(x, 0.0, z), Matrix3::identity());
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(3.0, 0.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", at(0.0, 2.0))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+					.with_property("Rate", 80.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.1, 0.1))))]);
+		let parents = [String::new()];
+		let run = |property: &str, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let turned = |i: usize| {
+				let angle = i as f64 * 4.0;
+				let (sin, cos) = angle.to_radians().sin_cos();
+				let value = if property == "CFrame" { serde_json::json!([3, 0, 0, cos, 0, sin, 0, 1, 0, -sin, 0, cos]) } else { serde_json::json!([0, angle, 0]) };
+				serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {property: value}})
+			};
+			let (mut seen, mut colour) = (Vec::new(), None);
+			for i in 0..=40 {
+				let mut actions = match i {
+					11 => vec![],
+					// the turn of the frame before comes late
+					12 => vec![turned(11), turned(12)],
+					_ => vec![turned(i)],
+				};
+				if i == 20 {
+					actions.push(serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {"BrickColor": 21}}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let scene = live.frame().unwrap();
+				seen.push(scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.cframe)).collect::<Vec<_>>());
+				colour = Some(scene.parts[0].color);
+				live.forget_before_all(i as f32 / 64.0);
+			}
+			assert_eq!(live.differed(), 0);
+			assert!((colour.unwrap() - glam::Vec3::new(196.0, 40.0, 28.0) / 255.0).abs().max_element() < 1e-3, "{property}: {colour:?}");
+			seen
+		};
+		let whole = run("CFrame", super::Mode::Anew, true);
+		assert!(whole[40].len() > 4 && whole[40].iter().any(|(_, cframe)| cframe.translation.x > 3.5), "{:?}", whole[40]);
+		for property in ["Orientation", "Rotation"] {
+			for (mode, fast) in [(super::Mode::Anew, true), (super::Mode::Check, true), (super::Mode::Check, false), (super::Mode::Kept, true), (super::Mode::Kept, false)] {
+				for (i, (seen, whole)) in run(property, mode, fast).iter().zip(&whole).enumerate() {
+					assert_eq!(seen.len(), whole.len(), "{property}, fast {fast}, frame {i}");
+					assert!(seen.iter().zip(whole).all(|(a, b)| a.0 == b.0 && a.1.abs_diff_eq(b.1, 1e-4)), "{property}, fast {fast}, frame {i}: {seen:?}, not {whole:?}");
+				}
+			}
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {

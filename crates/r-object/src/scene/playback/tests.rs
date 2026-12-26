@@ -497,6 +497,201 @@
 		}
 	}
 
+	/// A block and its attachment, turned, for the writes of a CFrame's facets.
+	fn turned_block() -> Document {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		let at = Affine3A::from_rotation_translation(Quat::from_euler(glam::EulerRot::YXZ, 0.7, 0.2, 0.1), Vec3::new(1.0, 2.0, 3.0));
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Block".into(), cframe: at, ..PartSpec::default() });
+		model.child(part, rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(at)));
+		model.into_document()
+	}
+
+	fn pose_at(document: &mut Document, playback: &Playback, path: &str, at: f32) -> Affine3A {
+		let undo = state_at(playback, document, at);
+		let found = props::cframe(document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap(), "CFrame").unwrap();
+		undo.restore(document);
+		found
+	}
+
+	fn degrees(order: glam::EulerRot, a: f32, b: f32, c: f32) -> Quat {
+		Quat::from_euler(order, a.to_radians(), b.to_radians(), c.to_radians())
+	}
+
+	/// Orientation is a turn about Y, X, then Z and Rotation one about X, Y, then Z; both leave the place, and a tween goes
+	/// through the angles as they are read back (Studio 0.751.0.7511593).
+	#[test]
+	fn an_orientation_and_a_rotation_turn_a_part_and_an_attachment() {
+		use glam::EulerRot::{XYZ, YXZ};
+		let mut document = turned_block();
+		let place = Vec3::new(1.0, 2.0, 3.0);
+		let steps = |seconds: f32| (seconds * 60.0 + 1.0) / 60.0;
+		let cases: &[(&[&str], &[&str], f32, Quat)] = &[
+			(&["Orientation=[30,50,70]"], &[], 0.0, degrees(YXZ, 50.0, 30.0, 70.0)),
+			(&["Rotation=[30,50,70]"], &[], 0.0, degrees(XYZ, 30.0, 50.0, 70.0)),
+			(&["Orientation=[30,50,70]", "Orientation=initial@0.2"], &[], 0.3, Quat::from_euler(YXZ, 0.7, 0.2, 0.1)),
+			(&["Orientation=[0,40,0]", "Orientation+=[0,20,0]@0.1"], &[], 0.3, degrees(YXZ, 60.0, 0.0, 0.0)),
+			// (100, 0, 0) is read as (80, 180, 180)
+			(&["Orientation=[100,0,0]", "Orientation+=[5,0,0]@0.1"], &[], 0.3, degrees(YXZ, 180.0, 85.0, 180.0)),
+			(&["Rotation=[100,0,0]", "Rotation+=[5,0,0]@0.1"], &[], 0.3, degrees(XYZ, 105.0, 0.0, 0.0)),
+			// up on end the last angle is 0
+			(&["Orientation=[90,30,40]", "Orientation+=[-90,0,0]@0.1"], &[], 0.3, degrees(YXZ, -10.0, 0.0, 0.0)),
+			// from 170 to -170 through 0, not the short way
+			(&["Orientation=[0,170,0]"], &["Orientation=[0,-170,0]@0+1:Linear"], 0.5, degrees(YXZ, 170.0 - 340.0 * steps(0.5), 0.0, 0.0)),
+			// a whole turn
+			(&["Orientation=[0,0,0]"], &["Orientation=[0,360,0]@0+1:Linear"], 0.25, degrees(YXZ, 360.0 * steps(0.25), 0.0, 0.0)),
+			// 350 is read as -10
+			(&["Orientation=[0,350,0]"], &["Orientation=[0,360,0]@0+1:Linear"], 0.5, degrees(YXZ, -10.0 + 370.0 * steps(0.5), 0.0, 0.0)),
+			(&["Rotation=[0,0,0]"], &["Rotation=[90,0,0]@0+1:Linear"], 2.0, degrees(XYZ, 90.0, 0.0, 0.0)),
+		];
+		for target in ["Fx.Block", "Fx.Block.Tip"] {
+			for (actions, tweens, at, turn) in cases {
+				let playback = Playback {
+					actions: actions.iter().map(|text| spec::set(&format!("{target}.{text}")).unwrap()).collect(),
+					tweens: tweens.iter().map(|text| spec::tween(&format!("{target}.{text}")).unwrap()).collect(),
+					..Default::default()
+				};
+				let (found, expected) = (pose_at(&mut document, &playback, target, *at), Affine3A::from_rotation_translation(*turn, place));
+				assert!(found.abs_diff_eq(expected, 1e-4), "{target} {actions:?} {tweens:?} at {at} s: {found:?}, not {expected:?}");
+			}
+		}
+		for property in ["Orientation", "Rotation"] {
+			let wrong = Playback { actions: vec![spec::set(&format!("Fx.Block.{property}=5")).unwrap()], ..Default::default() };
+			let error = format!("{:#}", wrong.resolve(&document).err().expect("a refusal"));
+			assert!(error.contains(&format!("Fx.Block.{property}: 5.0 is not a Vector3 ([x, y, z])")), "{error}");
+		}
+	}
+
+	/// What a part's CFrame reads as Orientation and Rotation in Studio 0.751.0.7511593.
+	#[test]
+	fn angles_are_read_back_as_studio_reads_them() {
+		let held = cframe_json(Affine3A::from_translation(Vec3::new(1.0, 2.0, 3.0)));
+		for (written, orientation, rotation) in [
+			([100.0, 0.0, 0.0], [80.0, 180.0, 180.0], [100.0, 0.0, 0.0]),
+			([90.0, 30.0, 40.0], [90.0, -10.0, 0.0], [90.0, 0.0, 10.0]),
+			([0.0, 180.0, 0.0], [0.0, 180.0, 0.0], [180.0, 0.0, 180.0]),
+			([0.0, -180.0, 0.0], [0.0, 180.0, 0.0], [180.0, 0.0, 180.0]),
+			([0.0, 350.0, 0.0], [0.0, -10.0, 0.0], [0.0, -10.0, 0.0]),
+		] {
+			let cframe = Facet::Orientation.write(&held, &serde_json::json!(written)).unwrap();
+			for (facet, expected) in [(Facet::Orientation, orientation), (Facet::Rotation, rotation)] {
+				let read: Vec<f64> = facet.read(&cframe).unwrap().as_array().unwrap().iter().map(|angle| angle.as_f64().unwrap()).collect();
+				assert!(read.iter().zip(expected).all(|(read, expected)| (read - expected).abs() < 1e-3), "{written:?} as {facet:?}: {read:?}, not {expected:?}");
+			}
+		}
+	}
+
+	/// Tweens of a part's CFrame, Position and Orientation run together; where two write the same the first played shows,
+	/// whatever their delays and repeats, and the other goes on under it (Studio 0.751.0.7511593, each order taken twice).
+	#[test]
+	fn tweens_of_a_cframe_and_its_facets_run_together() {
+		let mut document = turned_block();
+		let origin = "Fx.Block.CFrame=[0,0,0,1,0,0,0,1,0,0,0,1]";
+		// to (0, 500, 10) turned 90 degrees about Y; to (10, 500, 0); to 60 degrees about Z
+		let (c, p, o) = ("Fx.Block.CFrame=[0,500,10,0,0,1,0,1,0,-1,0,0]", "Fx.Block.Position=[10,500,0]", "Fx.Block.Orientation=[0,0,60]");
+		let step = 1.0 / 60.0;
+		let mut check = |actions: &[&str], tweens: &[String], cases: &[(f32, [f32; 3], [f32; 2])]| {
+			let playback = Playback {
+				actions: [origin].iter().chain(actions).map(|text| spec::set(text).unwrap()).collect(),
+				tweens: tweens.iter().map(|text| spec::tween(text).unwrap()).collect(),
+				..Default::default()
+			};
+			for &(at, [x, y, z], [about_y, about_z]) in cases {
+				let found = pose_at(&mut document, &playback, "Fx.Block", at);
+				let expected = Affine3A::from_rotation_translation(degrees(glam::EulerRot::YXZ, about_y, 0.0, about_z), Vec3::new(x, y, z));
+				let near = (found.translation - expected.translation).abs().max_element() < 2e-2 && found.matrix3.abs_diff_eq(expected.matrix3, 1e-3);
+				assert!(near, "{actions:?} {tweens:?} at {at} s: {found:?}, not {expected:?}");
+			}
+		};
+		let tween = |what: &str, rest: &str| format!("{what}{rest}");
+		// both count where they write different things
+		check(&[], &[tween(p, "@0+1:Linear"), tween(o, "@0+1:Linear")], &[(0.5, [10.0 * 31.0 * step, 500.0 * 31.0 * step, 0.0], [0.0, 60.0 * 31.0 * step]), (2.0, [10.0, 500.0, 0.0], [0.0, 60.0])]);
+		// Position first: its place until it ends, the CFrame's turn meanwhile, then the CFrame's place, which began where
+		// the Position had it the frame before
+		let from = 10.0 * 24.0 * step;
+		let late = |frames: f32| from * (1.0 - frames * step);
+		let y = |frames: f32| 500.0 * (24.0 * step + (1.0 - 24.0 * step) * frames * step);
+		check(&[], &[tween(p, "@0+1:Linear"), tween(c, "@0.4+1:Linear")], &[
+			(0.6, [10.0 * 37.0 * step, 500.0 * 37.0 * step, 0.0], [90.0 * 13.0 * step, 0.0]),
+			(1.1, [late(43.0), y(43.0), 10.0 * 43.0 * step], [90.0 * 43.0 * step, 0.0]),
+			(2.0, [0.0, 500.0, 10.0], [90.0, 0.0]),
+		]);
+		// CFrame first: all of it until it ends, then the Position's place
+		check(&[], &[tween(c, "@0+1:Linear"), tween(p, "@0.4+1:Linear")], &[
+			(0.6, [0.0, 500.0 * 37.0 * step, 10.0 * 37.0 * step], [90.0 * 37.0 * step, 0.0]),
+			(1.1, [10.0 * 43.0 * step, y(43.0), late(43.0)], [90.0, 0.0]),
+			(2.0, [10.0, 500.0, 0.0], [90.0, 0.0]),
+		]);
+		// Orientation and CFrame, the same rule for the turn
+		check(&[], &[tween(o, "@0+1:Linear"), tween(c, "@0.4+1:Linear")], &[(0.6, [0.0, 500.0 * 13.0 * step, 10.0 * 13.0 * step], [0.0, 60.0 * 37.0 * step])]);
+		check(&[], &[tween(c, "@0+1:Linear"), tween(o, "@0.4+1:Linear")], &[(0.6, [0.0, 500.0 * 37.0 * step, 10.0 * 37.0 * step], [90.0 * 37.0 * step, 0.0])]);
+		// both in one frame: the first played shows, from what the other wrote in its first step
+		check(&[], &[tween(c, "@0+1:Linear"), tween(p, "@0+1:Linear")], &[(0.0, [10.0 * step * (1.0 - step), 500.0 * step * (2.0 - step), 10.0 * step], [90.0 * step, 0.0])]);
+		// a delay keeps the place in the order: the CFrame shows while the Position waits, then the Position's place does
+		let waiting = |frames: f32| [0.0, 500.0 * frames * step, 10.0 * frames * step];
+		check(&[], &[tween(p, "@0+1:Linear:delay=0.4"), tween(c, "@0.2+1:Linear")], &[(0.3, waiting(7.0), [90.0 * 7.0 * step, 0.0])]);
+		let mut other = turned_block();
+		let mut place = |tweens: [String; 2], at: f32| {
+			let playback = Playback { actions: vec![spec::set(origin).unwrap()], tweens: tweens.iter().map(|text| spec::tween(text).unwrap()).collect(), ..Default::default() };
+			pose_at(&mut other, &playback, "Fx.Block", at).translation
+		};
+		let after = place([tween(p, "@0+1:Linear:delay=0.4"), tween(c, "@0.2+1:Linear")], 0.8);
+		assert!(after.x > 3.0 && after.z < 2.5, "the Position's after its delay: {after}");
+		// so do a repeat and a way back: the Position's place until the last of it, then the CFrame's
+		for (rest, inside, past) in [("@0+0.5:Linear:repeat=2", 1.3, 1.7), ("@0+0.5:Linear:reverses", 0.8, 1.2)] {
+			let [inside, past] = [inside, past].map(|at| place([tween(p, rest), tween(c, "@0.2+2:Linear")], at));
+			assert!(inside.x > 2.0 && inside.z == 0.0, "{rest}: the Position's until it ends: {inside}");
+			assert!(past.x < 4.0 && past.z > 3.0, "{rest}: the CFrame's then: {past}");
+		}
+		// the same property twice: the later one ends the earlier
+		check(&[], &[tween(p, "@0+1:Linear"), tween("Fx.Block.Position=[0,0,0]", "@0.5+0.5:Linear")], &[(2.0, [0.0, 0.0, 0.0], [0.0, 0.0])]);
+		// sets under a running tween: what it doesn't write stays, what it writes is lost
+		check(&["Fx.Block.Orientation=[0,30,0]@0.3"], &[tween(p, "@0+1:Linear")], &[(0.5, [10.0 * 31.0 * step, 500.0 * 31.0 * step, 0.0], [30.0, 0.0])]);
+		check(&["Fx.Block.CFrame=[7,8,9,0,0,1,0,1,0,-1,0,0]@0.3"], &[tween(o, "@0+1:Linear")], &[(0.5, [7.0, 8.0, 9.0], [0.0, 60.0 * 31.0 * step])]);
+	}
+
+	/// Keys of a Position and of an Orientation play together, and a key back to the file's value counts for its own facet.
+	#[test]
+	fn keys_of_two_facets_play_together() {
+		let mut document = turned_block();
+		let playback: Playback = serde_json::from_value(serde_json::json!({"tweens": [
+			{"target": "Fx.Block", "property": "Position", "keys": [{"at": 0, "value": {"initial": true}}, {"at": 1, "value": [5, 2, 3], "easing": "Linear"}]},
+			{"target": "Fx.Block", "property": "Orientation", "keys": [{"at": 0, "value": [0, 170, 0]}, {"at": 1, "value": [0, -170, 0], "easing": "Linear"}]},
+		]})).unwrap();
+		let found = pose_at(&mut document, &playback, "Fx.Block", 0.25);
+		let expected = Affine3A::from_rotation_translation(degrees(glam::EulerRot::YXZ, 85.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 3.0));
+		assert!(found.abs_diff_eq(expected, 1e-3), "{found:?}, not {expected:?}");
+	}
+
+	/// A BrickColor written to a part is its Color, the palette's (Studio 0.751.0.7511593); it can't be tweened there.
+	#[test]
+	fn a_brick_colour_colours_a_part() {
+		use rbx_dom_weak::types::BrickColor;
+		let mut document = turned_block();
+		let bare = document.dom.insert(document.roots[0], rbx_dom_weak::InstanceBuilder::new("Part").with_name("Bare").with_property("BrickColor", BrickColor::BrightBlue));
+		assert!(document.dom.get_by_ref(bare).is_some());
+		let mut drawn = |target: &str, actions: &[&str], at: f32| {
+			let playback = Playback { actions: actions.iter().map(|text| spec::set(&format!("{target}.{text}")).unwrap()).collect(), ..Default::default() };
+			let undo = state_at(&playback, &mut document, at);
+			let found = props::part_color(document.dom.get_by_ref(resolve(&document, target).unwrap()[0]).unwrap());
+			undo.restore(&mut document);
+			found
+		};
+		let red = Vec3::new(196.0, 40.0, 28.0) / 255.0;
+		for target in ["Fx.Block", "Fx.Bare"] {
+			let held = drawn(target, &[], 0.0);
+			assert_eq!(drawn(target, &["BrickColor=21"], 0.0), red, "{target}");
+			assert_eq!(drawn(target, &["Color=[0,1,0]", "BrickColor=21@0.1"], 0.2), red, "{target}: the later write counts");
+			assert_eq!(drawn(target, &["BrickColor=21", "Color=[0,1,0]@0.1"], 0.2), Vec3::Y, "{target}: the later write counts");
+			assert_eq!(drawn(target, &["BrickColor=21", "BrickColor=initial@0.1"], 0.2), held, "{target}: back");
+		}
+		for tween in [serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "to": 21}), serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "keys": [{"at": 0, "value": 21}]})] {
+			let playback: Playback = serde_json::from_value(serde_json::json!({"tweens": [tween]})).unwrap();
+			let error = format!("{:#}", playback.resolve(&document).err().expect("a refusal"));
+			assert_eq!(error, "playback: Fx.Block.BrickColor can't be tweened, its Color can");
+		}
+	}
+
 	/// TweenService tweens and sets against a Roblox client (a headless client's frames, deltaTime 1/60 s,
 	/// each case its own NumberValue, five sessions alike; rendered sessions draw each frame the value after
 	/// its step, a set in Heartbeat never): what each frame drew, frames 9 to 71, plays and sets in a
@@ -865,7 +1060,8 @@
 			(block, "CFrame", json!([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])),
 			(block, "CFrame", json!({"add": [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]})),
 			(block, "Position", json!({"add": [0, 1, 0]})),
-			(block, "BrickColor", json!(21)),
+			(block, "Orientation", json!([0, 90, 0])),
+			(block, "Rotation", json!({"add": [0, 90, 0]})),
 			(block, "Transparancy", json!(5)),
 			(dust, "Size", json!(2)),
 			(dust, "Size", json!({"add": 1})),
@@ -3625,7 +3821,7 @@
 			],
 			..Default::default()
 		};
-		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, integer_id: false, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: Some(std::sync::Arc::new(tween.clone())), sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
+		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, integer_id: false, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: vec![std::sync::Arc::new(tween.clone())], sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
 		key_channel.finalize(&[]);
 		for step in -2..=24 {
 			let t = step as f32 * 0.05;

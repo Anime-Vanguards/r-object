@@ -476,7 +476,7 @@ impl Resolved<'_> {
 		let speed_index = self.channel_by_key.get(&(beam.referent, "TextureSpeed")).copied();
 		let (speed_from, speed) = match speed_index.map(|index| &self.channels[index]) {
 			None => (f32::NEG_INFINITY, beam.texture_speed),
-			Some(channel) if channel.keyframes.is_some() => return None,
+			Some(channel) if !channel.keyframes.is_empty() => return None,
 			Some(channel) => match channel.states.last() {
 				None => (f32::NEG_INFINITY, beam.texture_speed),
 				Some((at, ChannelState::Value { json, .. })) => (*at, json.as_ref().and_then(|value| value.as_f64()).map_or(beam.texture_speed, |value| value as f32)),

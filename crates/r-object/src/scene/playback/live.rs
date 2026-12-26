@@ -589,13 +589,13 @@ impl AttachmentFrames {
 	}
 }
 
-/// By the name a write has in the recording: `Position` too, which moves the `CFrame`.
+/// By the name a write has in the recording: `Position`, `Orientation` and `Rotation` too, which move the `CFrame`.
 fn changes_place(name: &str) -> bool {
-	matches!(name, "CFrame" | "Position" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
+	matches!(name, "CFrame" | "Position" | "Orientation" | "Rotation" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "Rotation" | "RotSpeed")
+	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "RotSpeed")
 }
 
 /// A write already resolved beyond the last recorded frame. Indices stay valid
@@ -2540,7 +2540,7 @@ impl LiveState {
 /// What a channel sets its property to at `time` in a document whose value there is `existing` (None: it sets
 /// nothing then), converted as [`Resolved::apply_state`] converts it.
 pub(super) fn channel_value(document: &Document, channel: &Channel, time: f32, existing: Option<&Variant>) -> Result<Option<Variant>> {
-	if channel.keyframes.is_none() {
+	if channel.keyframes.is_empty() {
 		let index = if channel.states.last().is_some_and(|(at, _)| *at <= time + 1e-6) {
 			channel.states.len()
 		} else {
@@ -2574,7 +2574,7 @@ pub(super) fn channel_value(document: &Document, channel: &Channel, time: f32, e
 
 /// What a channel sets its content ID name (its alias) to at `time`, where the instance holds `old` there.
 fn alias_value(document: &Document, channel: &Channel, time: f32, old: &Variant) -> Result<Option<Variant>> {
-	if channel.keyframes.is_none() {
+	if channel.keyframes.is_empty() {
 		let index = if channel.states.last().is_some_and(|(at, _)| *at <= time + 1e-6) {
 			channel.states.len()
 		} else {
@@ -2683,7 +2683,7 @@ pub fn extend(channel: &mut Channel, grid: &[f32], fast: bool) {
 	let from = channel.done;
 	// (a tween's state comes of a tween's play: [`Channel::finalize`] notes those it went through, the take's are the rest;
 	// `R_OBJECT_LIVE_HISTORY_FAST=0` looks through them all, as before)
-	let tweened = channel.keyframes.is_some()
+	let tweened = !channel.keyframes.is_empty()
 		|| if fast {
 			channel.tweens || channel.events.get(from..).is_some_and(|new| new.iter().any(|(_, event)| matches!(event, Event::Tween(_))))
 		} else {
@@ -2711,9 +2711,9 @@ pub fn extend(channel: &mut Channel, grid: &[f32], fast: bool) {
 			next += 1;
 		}
 		for (_, event) in &channel.events[first..next] {
-			if let Event::Set(set, place) = event {
+			if let Event::Set(set, facet) = event {
 				let current = value.as_ref().or(initial);
-				if let Some(resolved) = super::resolved_value(set, *place, current, initial) {
+				if let Some(resolved) = super::resolved_value(set, *facet, current, initial) {
 					value = Some(channel.written(resolved));
 				}
 			}
@@ -2754,7 +2754,7 @@ pub(super) fn forget_track(track: &mut Track, cut: f32, eager: bool) -> usize {
 /// as many as those kept: its value at `cut` and after is what it was. A keyframe tween's channel, or one a tween plays,
 /// keeps all. Returns the counts of states and events to replace.
 fn channel_cut(channel: &Channel, cut: f32, eager: bool) -> Option<(usize, usize)> {
-	if channel.keyframes.is_some() || channel.tweens {
+	if !channel.keyframes.is_empty() || channel.tweens {
 		return None;
 	}
 	let before = channel.states.partition_point(|(at, _)| *at < cut - FORGET_MARGIN);
@@ -2782,7 +2782,7 @@ fn forget_channel(channel: &mut Channel, forgotten: usize, through: usize, eager
 	let (at, value) = (*at, value.clone());
 	let done = channel.done.min(channel.events.len());
 	channel.states.drain(..forgotten);
-	channel.events.splice(..through, [(at, Event::Set(value, false))]).for_each(drop);
+	channel.events.splice(..through, [(at, Event::Set(value, None))]).for_each(drop);
 	channel.done = done - through + 1;
 	if eager {
 		channel.states.shrink_to_fit();
