@@ -632,6 +632,18 @@
 				assert_eq!(crate::scene::extract::extract(&document).environment.clock_time, hour, "at {at} s, from {start}");
 				undo.restore(&mut document);
 			}
+			// a tween without a start and a relative set go from it too
+			let mut hour = |playback: serde_json::Value, at: f32| -> f32 {
+				let playback: Playback = serde_json::from_value(playback).unwrap();
+				let undo = playback.resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap();
+				let hour = crate::scene::extract::extract(&document).environment.clock_time;
+				undo.restore(&mut document);
+				hour
+			};
+			let later = json!({"tweens": [{"target": "Lighting", "property": "ClockTime", "to": 18, "at": 0.0, "duration": 1.0, "easing": "Linear"}]});
+			assert!((hour(later.clone(), 0.5) - (start + 18.0) / 2.0).abs() < 0.5, "half way from {start} to 18: {}", hour(later.clone(), 0.5));
+			assert_eq!(hour(later, 1.5), 18.0);
+			assert_eq!(hour(json!({"actions": [{"at": 0.0, "target": "Lighting", "set": {"ClockTime": {"add": 4}}}]}), 0.5), start + 4.0);
 			for at in [0.0, 0.51, 1.0] {
 				tween("NoSuchProperty").resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap().restore(&mut document);
 			}
