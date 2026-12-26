@@ -214,6 +214,31 @@
 		assert_eq!((normal_drawn, reported), (true, 0), "the texture is there now");
 	}
 
+	/// 18 parts of 1 stud in Pebble, each with a BlockMesh at Scale 4, in a place without the 2022 materials, straight from above
+	/// (studio-automation sim-93a6145, mesh-materials-pre-2022, session my4wuixc-4e94, Roblox 0.751): where the texture starts on each top, in tiles
+	/// right and down. All 36 numbers lie within 0.0002 of a start of a 4-stud block, as those of the six plain 4-stud blocks beside them do; 2 of the
+	/// 36 lie within 0.001 of a 1-stud block's (5 would by chance).
+	#[test]
+	fn a_start_goes_by_the_size_a_mesh_draws() {
+		const RECORDED: [[f32; 2]; 18] = [
+			[0.5104, 0.4914], [0.1357, 0.9200], [0.8584, 0.4700], [0.2566, 0.5520], [0.8183, 0.8203], [0.8203, 0.9200],
+			[0.7657, 0.9912], [0.6371, 0.5707], [0.1767, 0.1654], [0.8585, 0.5335], [0.5005, 0.5708], [0.4597, 0.8183],
+			[0.8305, 0.6384], [0.9912, 0.4699], [0.8203, 0.8337], [0.5335, 0.8184], [0.5099, 0.8514], [0.5005, 0.0662],
+		];
+		let pebble = materials::built_in_textures(864, false).expect("Pebble's maps");
+		let part = |size: f32, geometry: Geometry| crate::scene::Part { geometry, ..lightgrid::tests::block(Vec3::ZERO, Vec3::splat(size)) };
+		let mesh = part(1.0, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::BLOCK_MESH, mesh: None, scale: Vec3::splat(4.0), offset: Vec3::ZERO });
+		assert_eq!(start_size(&mesh), start_size(&part(4.0, Geometry::Block)));
+		// (a seed's lowest 6 bits choose the start to the right)
+		let starts = |part: &Part| -> Vec<f32> { (0..64).map(|seed| materials::texture_start(&pebble, start_size(part), seed)[0].fract()).collect() };
+		let among = |starts: &[f32], within: f32| {
+			let near = |tiles: f32| starts.iter().any(|start| { let apart = (tiles - start).abs(); apart.min(1.0 - apart) < within });
+			RECORDED.as_flattened().iter().filter(|&&tiles| near(tiles)).count()
+		};
+		assert_eq!(among(&starts(&mesh), 0.0005), 36, "the starts of the size drawn");
+		assert_eq!(among(&starts(&part(1.0, Geometry::Block)), 0.001), 2, "the starts of the part's own Size");
+	}
+
 	#[test]
 	fn surface_groups_pack_per_face() {
 		let block = |material: u32, geometry: Geometry| crate::scene::Part {

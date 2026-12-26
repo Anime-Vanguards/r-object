@@ -1313,6 +1313,17 @@ pub fn classic_head_material(part: &Part) -> Option<u32> {
 /// 112 x 112) with their own best offsets and scales.
 const R6_FACE: [f32; 4] = [116.0 / 115.5, 1.0, 0.5 / 115.5, 0.0];
 
+/// The size, in studs, that a built-in material's start on `part` goes by ([`materials::texture_start`], [`materials::noise_start`]): that of the
+/// block, SpecialMesh or cylinder as drawn, the part's Size times the mesh's Scale. Recorded on Pebble with a BlockMesh (the test
+/// `a_start_goes_by_the_size_a_mesh_draws`). Not measured: a CylinderMesh whose Scale differs along X and Z, drawn round at the smaller.
+#[doc(hidden)]
+pub fn start_size(part: &Part) -> [f32; 3] {
+	match &part.geometry {
+		Geometry::Special { scale, .. } => (part.size * scale.abs()).to_array(),
+		_ => part.size.to_array(),
+	}
+}
+
 /// Whether a Plastic part shows a file's mesh through a SpecialMesh with no texture on it: it shines as SmoothPlastic does. The hats
 /// of the scene board's characters (studio-automation sim-53d9d2c) are 14.4 and 9.9 levels of 255 off (RMS) with Plastic's roughness
 /// and 0.9 and 0.8 with SmoothPlastic's (1.7 and 1.5 at 0.38, 1.5 and 1.2 at 0.42). In the same pictures the blocks a character wears,
@@ -10631,7 +10642,7 @@ impl Renderer {
 				// (a terrain's maps lie by its vertices: scene::terrain::layers)
 				let on_terrain = part.class == "Terrain";
 				if textures.random_offset && !on_terrain {
-					material.offset = materials::texture_start(&textures, part.size.to_array(), part.seed);
+					material.offset = materials::texture_start(&textures, start_size(part), part.seed);
 				}
 				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
@@ -10649,7 +10660,7 @@ impl Renderer {
 					material.flags |= TEX_ORGANIC;
 					// Leather and Plaster: frequency 0 and no random offsets (materials::ORGANIC_FIXED)
 					if textures.random_offset {
-						material.noise_offset = materials::noise_start(&textures, part.size.to_array(), part.seed);
+						material.noise_offset = materials::noise_start(&textures, start_size(part), part.seed);
 					}
 					material.noise_frequency = frequency;
 					// offsets measured from a Studio capture, for seeded comparisons
