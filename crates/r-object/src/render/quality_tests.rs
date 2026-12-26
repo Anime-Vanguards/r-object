@@ -426,7 +426,7 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	near("beside the plate", open, 181.92);
 	scene.environment.prioritize_lighting_quality = false;
 	let (shade, open) = (under(&scene, 10.0), under(&scene, -10.0));
-	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels past 284 studs, the shadow lit like the other side ({shade} and {open})");
+	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels alone past 300 studs, the shadow lit like the other side ({shade} and {open})");
 	near("under the plate with it false", shade, 225.47);
 	near("beside the plate with it false", open, 231.19);
 	assert!(apart.is_empty(), "{} of 7 levels differ: {}", apart.len(), apart.join("; "));
@@ -476,6 +476,37 @@ fn low_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
 		}
 	}
 	assert!(apart.is_empty(), "{} of 13 places differ: {}", apart.len(), apart.join("; "));
+}
+
+/// The same at the levels that reach farther ([`crate::quality::Quality::light_reach`]): from 100 to 119 studs from the camera at 15, 171 to 190 at
+/// 16, 269 to 289 at 17 and 404 to 424 at 18, and under PrioritizeLightingQuality false 167 to 187 at 18 and 280 to 300 from 19 up. Places
+/// in the posts' shadows, black per pixel alone and 231 to 232 of 255 from the voxels alone, so a handover one or two studs off misses them by 4 to 18. The
+/// levels are the means of squares of 0.375 studs across the view in the recordings fl-tests/far-true and far-false-b (studio-automation, 1280 x 720).
+#[test]
+fn high_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
+	let views = Views::new();
+	let mut scene = lamp_over_posts(&views);
+	let mut apart = Vec::new();
+	for (prioritize, quality, eye, places) in [
+		(true, 15, [3.0, 55.0, 95.26], &[(7.3, 7.4, 128.4), (-14.3, 7.1, 153.7)][..]),
+		(true, 16, [3.0, 90.0, 155.88], &[(-14.3, 7.2, 125.6)]),
+		(true, 17, [3.0, 140.0, 242.49], &[(-15.3, 7.7, 144.7)]),
+		(true, 18, [3.0, 207.5, 359.4], &[(6.9, 6.9, 148.6)]),
+		(false, 18, [3.0, 90.0, 155.88], &[(-7.2, 7.2, 173.0)]),
+		(false, 21, [3.0, 140.0, 242.49], &[(-8.0, -7.9, 171.8), (13.0, -13.0, 204.3)]),
+	] {
+		scene.environment.prioritize_lighting_quality = prioritize;
+		let eye = Vec3::from_array(eye);
+		for &(x, z, client) in places {
+			let point = Vec3::new(x, 0.0, z);
+			let distance = point.distance(eye);
+			let level = views.level(&scene, view(eye, point, 2.0 * (0.1875 / distance).atan().to_degrees(), Some(quality)));
+			if (level - client).abs() > 3.0 {
+				apart.push(format!("level {quality}, {distance:.1} studs off: {level:.1}, the client {client}"));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of 8 places differ: {}", apart.len(), apart.join("; "));
 }
 
 /// At graphics quality level 13 a client lights surfaces per pixel to 21 studs from the camera and from the lamps' voxels alone

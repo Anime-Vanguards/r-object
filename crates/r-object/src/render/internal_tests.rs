@@ -131,7 +131,7 @@ fn a_level_draws_its_samples() {
 
 /// A view without a level draws level 21 under its scene's LightingStyle and PrioritizeLightingQuality, as a Roblox client
 /// at 21 does, which is what `--quality 21` draws: with PrioritizeLightingQuality true as before (Realistic's switches are
-/// [`Quality::top`]'s); under Realistic with it false local lights per pixel only to 284 studs; under Soft with it false no
+/// [`Quality::top`]'s); under Realistic with it false local lights per pixel only to 280 studs; under Soft with it false no
 /// sun shadow maps.
 #[test]
 fn a_view_without_a_level_draws_21_under_its_scenes_lighting() {
@@ -144,7 +144,7 @@ fn a_view_without_a_level_draws_21_under_its_scenes_lighting() {
 	}
 	let realistic = |prioritize: bool| crate::scene::Environment { prioritize_lighting_quality: prioritize, ..Default::default() };
 	assert_eq!(view_quality(&ViewRequest::default(), &realistic(true)), Quality::top());
-	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, [279.0, 299.0]);
+	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, [280.0, 300.0]);
 }
 
 /// A part's cluster: the box round every part whose middle shares its 128 x 64 x 128-stud cell (`cluster`: a ball's far

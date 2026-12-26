@@ -145,7 +145,7 @@ pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
 }
 
 /// Where local lights stop lighting per pixel alone and where their voxels light alone, under PrioritizeLightingQuality true
-/// from level 12 to 18; r-object's 580-600 from 19.
+/// from level 12 to 18; r-object's 580-600 from 19 (595 studs off, 19 and 20 draw what 21 does).
 ///
 /// 12 to 14, and 15 to 17 under false, are read off a floor of posts round one PointLight, seen from 56, 32 and 12 studs beside
 /// it (simulator recordings, Roblox Studio 0.751, two takes): the voxels' share of a lit point goes by its distance from the camera,
@@ -155,11 +155,13 @@ pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
 /// 10 and 16 gives the same two as 13 here. (At 12 some of the posts within 14 studs of the camera take more of the voxels than the
 /// line; the floor beside them doesn't. Not drawn.)
 ///
-/// The others are older and coarser (`lightline`: 22 shadowed lights 20 studs apart along a rail, ±10 studs: its shadow ends ~104, 175,
-/// 275 and 410 studs out at 15 to 18, and ~170 and 284 at 18 and 19 under false), each with a handover of 20 studs from 5 short of it.
-const LIGHT_REACH: [[f32; 2]; 7] = [[2.0, 18.0], [21.0, 38.0], [51.0, 69.0], [99.0, 119.0], [170.0, 190.0], [270.0, 290.0], [405.0, 425.0]];
+/// The others are read off the same floor from 110, 180, 280 and 415 studs, against 21 (all per pixel there) and 11 (all voxels) from the same
+/// place: 100.01 and 118.99, 171.01 and 189.99, 269.02 and 288.96, 404.02 and 423.97, and under false 167.01 and 187.00 at 18 and 279.99 and
+/// 300.01 at 19, 20 and 21 alike, each a line within 0.0012 (rms); 17 under false gives 90.01 and 109.99 again. An older recording
+/// (`lightline`: 22 shadowed lights 20 studs apart along a rail) had its shadow end inside each: ~104, 175, 275 and 410 studs, 170 and 284 under false.
+const LIGHT_REACH: [[f32; 2]; 7] = [[2.0, 18.0], [21.0, 38.0], [51.0, 69.0], [100.0, 119.0], [171.0, 190.0], [269.0, 289.0], [404.0, 424.0]];
 /// Under false, from 15 to 18 and from 19 up
-const LIGHT_REACH_UNPRIORITIZED: [[f32; 2]; 5] = [[10.0, 29.0], [40.0, 59.0], [90.0, 110.0], [165.0, 185.0], [279.0, 299.0]];
+const LIGHT_REACH_UNPRIORITIZED: [[f32; 2]; 5] = [[10.0, 29.0], [40.0, 59.0], [90.0, 110.0], [167.0, 187.0], [280.0, 300.0]];
 
 /// The high-quality shading's radius under PrioritizeLightingQuality true (`hqline`: Metal and Foil strips
 /// 800 studs long): 55 studs at 7 to 756 at 17, past the strip from 18.
@@ -329,7 +331,8 @@ mod tests {
 		assert!(!Quality::new(6, false, false).specular && Quality::new(7, false, false).specular);
 		assert_eq!([11, 12, 13, 14].map(|level| Quality::new(level, false, true).light_reach), [[0.0, 0.0], [2.0, 18.0], [21.0, 38.0], [51.0, 69.0]]);
 		assert_eq!([14, 15, 16, 17].map(|level| Quality::new(level, false, false).light_reach), [[0.0, 0.0], [10.0, 29.0], [40.0, 59.0], [90.0, 110.0]]);
-		assert_eq!(Quality::new(21, false, false).light_reach, [279.0, 299.0]);
+		assert_eq!([15, 16, 17, 18].map(|level| Quality::new(level, false, true).light_reach), [[100.0, 119.0], [171.0, 190.0], [269.0, 289.0], [404.0, 424.0]]);
+		assert_eq!([18, 19, 21].map(|level| Quality::new(level, false, false).light_reach), [[167.0, 187.0], [280.0, 300.0], [280.0, 300.0]]);
 		assert_eq!(Quality::new(21, true, true).light_reach, [0.0; 2]);
 		for (soft, prioritize) in [(false, true), (false, false)] {
 			let reaches: Vec<[f32; 2]> = (1..=21).map(|level| Quality::new(level, soft, prioritize).light_reach).collect();
