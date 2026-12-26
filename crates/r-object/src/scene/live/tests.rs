@@ -1799,6 +1799,82 @@
 		}
 	}
 
+	/// A beam whose end is written before that end is in the scene: r-engine's stream sets it to none, and to the end in the take
+	/// that brings it. The beam is drawn from that frame on, in a scene that is kept and in one resolved anew, from written and typed
+	/// takes.
+	#[test]
+	fn a_beam_is_drawn_from_the_take_that_brings_its_late_end() {
+		use crate::scene::typed_delta::{TypedDeltaAction, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaRef};
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::ustr;
+
+		let place = |x: f32| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", place(x));
+		let world = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([end("Near", -5.0), end("Here", 3.0), InstanceBuilder::new("Beam").with_name("Ray")])]);
+		let late = model(vec![InstanceBuilder::new("Folder").with_name("Late").with_children([end("There", 8.0)])]);
+		let refs = [("Attachment0", "Here"), ("Attachment1", "Near")].map(|(property, name)| ("World.Ray".to_string(), property.to_string(), format!("World.{name}")));
+		let typed_instance = |record_id: u32, parent_record: Option<u32>, class: &str, path: &str, x: Option<f32>| TypedDeltaInstance {
+			record_id,
+			parent_record,
+			parent_folder: None,
+			create_folder: None,
+			class_name: class.into(),
+			name: path.rsplit('.').next().unwrap().into(),
+			path: path.into(),
+			properties: x.map(|x| (ustr("CFrame"), Variant::CFrame(place(x)))).into_iter().collect(),
+			inline_refs: Vec::new(),
+		};
+		let set = |frame: u32, target_record: Option<u32>| TypedDeltaAction::SetRef { at: at(frame), record_id: 3, property: ustr("Attachment0"), target_record };
+		let completed = |property: &str, target_record: u32| TypedDeltaRef { source_record: 3, property: ustr(property), target_record };
+
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let (mut written, mut typed) = (Live::new().with_mode(mode), Live::new().with_mode(mode));
+			// Per frame: where the beam's first end is, None while it is not drawn
+			for (frame, drawn) in [Some(3.0), None, None, Some(8.0), Some(8.0)].into_iter().enumerate() {
+				let frame = frame as u32;
+				let mut take = LiveFrame { camera: b"[]", ..Default::default() };
+				let mut typed_take = TypedDeltaFrame { frame, time: at(frame), frames: vec![at(frame)], ..Default::default() };
+				let mut actions = Vec::new();
+				let parents = [String::new()];
+				match frame {
+					0 => {
+						take.scene = Some(&world);
+						take.parents = &parents;
+						take.refs = &refs;
+						typed_take.instances = vec![
+							typed_instance(0, None, "Folder", "World", None),
+							typed_instance(1, Some(0), "Attachment", "World.Near", Some(-5.0)),
+							typed_instance(2, Some(0), "Attachment", "World.Here", Some(3.0)),
+							typed_instance(3, Some(0), "Beam", "World.Ray", None),
+						];
+						typed_take.refs = vec![completed("Attachment0", 2), completed("Attachment1", 1)];
+					}
+					1 => {
+						actions.push(serde_json::json!({"at": at(frame), "set": {"Attachment0": null}, "target": "World.Ray"}));
+						typed_take.actions.push(set(frame, None));
+					}
+					3 => {
+						take.scene = Some(&late);
+						take.parents = &parents;
+						actions.push(serde_json::json!({"at": at(frame), "set": {"Attachment0": "Late.There"}, "target": "World.Ray"}));
+						typed_take.instances = vec![typed_instance(4, None, "Folder", "Late", None), typed_instance(5, Some(4), "Attachment", "Late.There", Some(8.0))];
+						typed_take.actions.push(set(frame, Some(5)));
+					}
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "frames": [at(frame)]})).unwrap();
+				take.playback = &playback;
+				written.push(take).unwrap();
+				typed.push_typed(typed_take).unwrap();
+				for (form, live) in [("written", &mut written), ("typed", &mut typed)] {
+					let beams: Vec<f32> = live.frame().unwrap().beams.iter().map(|beam| beam.attachment0.translation.x).collect();
+					assert_eq!(beams, Vec::from_iter(drawn), "frame {frame}, {form} takes, {mode:?}");
+				}
+			}
+			assert_eq!((written.differed(), typed.differed()), (0, 0), "{mode:?}");
+		}
+	}
+
 	fn scrolling_ray(fast: bool) -> Live {
 		ray_stream(Live::new().with_mode(super::Mode::Kept).with_history_fast(fast))
 	}
