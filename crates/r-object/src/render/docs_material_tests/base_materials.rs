@@ -155,7 +155,10 @@ fn metals_rocks_and_organic_materials_draw_their_own_maps() {
 				let at = Vec3::new((1.0 - (i % 3) as f32) * 1.45, if i < 3 { 1.0 } else { -1.0 }, 0.0);
 				place.block(name, "", at, Vec3::new(1.3, 1.8, 0.5), [255; 3], 0.0);
 			}
-			place.scene(light)
+			let mut scene = place.scene(light);
+			// (the blocks shade each other where they nearly touch, over most of so small a picture, and the plate they are held against stands alone)
+			scene.environment.ambient_occlusion_intensity = 0.0;
+			scene
 		};
 		let color = listed(Varied::Color).picture(&panel(flat_light), 0.0);
 		let sky = panel(white_sky);
