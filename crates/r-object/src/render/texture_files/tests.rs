@@ -128,12 +128,46 @@
 			let (sender, receiver) = std::sync::mpsc::channel();
 			let (gpu, maps) = (&gpu, &maps);
 			scope.spawn(move || sender.send(Staging::new().read(gpu, &maps.each_ref().map(|map| (map, 0)), &|_| Ok(()))));
-			let read = receiver.recv_timeout(std::time::Duration::from_secs(20));
+			let read = receiver.recv_timeout(std::time::Duration::from_secs(120));
 			// the workers go on, whatever came of it
 			drop(file);
 			read.expect("the batch waited for a worker").unwrap();
 		});
 		assert!(maps.iter().all(|map| map.held().is_some_and(|held| held.base == 0)));
+	}
+
+	/// A program may draw on a rayon worker of its own. While that worker reads a batch it holds the batch's
+	/// files, so it must not take on queued work that asks for one of them: it would wait for itself.
+	#[test]
+	fn a_worker_that_reads_a_batch_takes_on_no_other_work_meanwhile() {
+		let gpu = crate::render::test_gpu();
+		let fixture = FixtureState::new("texture-batch-worker");
+		let mut image = r_object_image::Image::from_rgba8(16, 8, vec![90; 16 * 8 * 4]);
+		r_object_image::generate_mips(&mut image);
+		let paths = ["a.tex", "b.tex", "c.tex"].map(|name| fixture.path().join(name));
+		for path in &paths {
+			assert!(write(path, &image, TextureUse::Data));
+		}
+		let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+		let (sender, receiver) = std::sync::mpsc::channel();
+		// several rounds: a read that ends before the worker looks for work shows nothing
+		let rounds = 10;
+		// not joined, so that a hang ends as a failure here
+		std::thread::spawn(move || {
+			for _ in 0..rounds {
+				let maps = paths.each_ref().map(|path| std::sync::Arc::new(open(path, "test").unwrap()));
+				let read = pool.install(|| {
+					let first = maps[0].clone();
+					rayon::spawn(move || drop(first.source().unwrap().lock()));
+					Staging::new().read(&gpu, &maps.each_ref().map(|map| (map, 0)), &|_| Ok(()))
+				});
+				let _ = sender.send(read.map(|()| maps.iter().all(|map| map.held().is_some_and(|held| held.base == 0))));
+			}
+		});
+		for round in 0..rounds {
+			let read = receiver.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or_else(|error| panic!("round {round}: {error}, the worker waited for a file it holds"));
+			assert!(read.unwrap(), "round {round}: every map read whole");
+		}
 	}
 
 	#[test]

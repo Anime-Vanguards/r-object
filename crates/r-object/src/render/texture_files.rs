@@ -305,9 +305,16 @@ impl Staging {
 				for (index, slice) in slices {
 					jobs.push((by_index[index].take().expect("one read per source"), batch[index].2, batch[index].1, slice));
 				}
-				// Not on the shared pool: every worker there can be waiting for one of these files, held until
-				// their levels are in (another clip's effects load their textures on it together).
-				super::inner_pool().install(|| jobs.into_par_iter().try_for_each(|(file, base, source, slice)| source.read_into(file, base, slice)))
+				let read = |(file, base, source, slice): (&mut std::fs::File, u32, &Source, &mut [u8])| source.read_into(file, base, slice);
+				if jobs.len() <= 1 {
+					jobs.into_iter().try_for_each(read)
+				} else {
+					// Not on the shared pool: every worker there can be waiting for one of these files, held until
+					// their levels are in (another clip's effects load their textures on it together). And from a
+					// thread of no pool: a worker that waits for another pool takes on its own pool's queued work,
+					// which can ask for a file this very thread holds.
+					std::thread::scope(|scope| scope.spawn(|| super::inner_pool().install(|| jobs.into_par_iter().try_for_each(read))).join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+				}
 			};
 			staging.unmap();
 			read?;
