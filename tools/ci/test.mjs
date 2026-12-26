@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { depsCrate, depsManifest } from "./deps-crate.mjs";
 import { refresh, testSeconds } from "./refresh-weights.mjs";
 import { RUN_MS, chunks, parseTestList, readWeights, run, shares, unmeasured } from "./test-shard.mjs";
+import { builtLines, calls, cratesOf, webCalls } from "./web-calls.mjs";
 
 const WORKFLOW = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const binary = path.resolve("target/release/deps/r-object-0123abcd.exe");
@@ -256,4 +257,28 @@ shared = { workspace = true, features = ["b"] }
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "27", default-features = false }
 `));
+});
+
+test("nothing the browser build is made of calls a clock or a thread that would end the page, but for the known places", () => {
+	const repo = path.resolve(fileURLToPath(import.meta.url), "../../..");
+	const { crates, files, wrong } = webCalls(repo);
+	assert.deepEqual(wrong, []);
+	// it reads what the viewer is built from: a file of each kind of crate, one inside another module, and no program's or test's
+	for (const file of ["r-object/src/render/mod.rs", "r-object/src/render/skinning/in_render.rs", "r-object/src/scene/made.rs", "r-object-assets/src/lib.rs", "r-object-image/src/dds.rs", "r-object-web/src/viewer.rs"]) assert.ok(files.includes(`crates/${file}`), file);
+	assert.deepEqual(files.filter((file) => /tests\.rs$|main\.rs$|studio\/calibrate|video\.rs$/.test(file)), []);
+	assert.ok(cratesOf(path.join(repo, "crates/r-object-web")).size >= 13);
+	for (const folder of ["r-object", "r-object-render", "r-object-web"]) assert.ok(crates.includes(`crates/${folder}`), folder);
+	// one more call in a file, and an exception nothing needs any more
+	assert.match(webCalls(repo, {}).wrong.join("\n"), /render\/pipelines\.rs: 1 calls that panic in a browser, 0 known: thread::scope \(line \d+\)/);
+	assert.match(webCalls(repo, { "crates/r-object-mesh/src/lib.rs": [1, ""], "crates/gone.rs": [1, ""] }).wrong.join("\n"), /r-object-mesh\/src\/lib\.rs: 0 calls .* lower it[^]*crates\/gone\.rs: has an exception/);
+});
+
+test("a call that would end the page is told from one that would not", () => {
+	const found = (text) => calls(text).map(([line, call]) => `${line} ${call}`);
+	assert.deepEqual(found("let a = std::thread::spawn(run);\nthread::sleep(wait);\nstd::thread::scope(|scope| {});\nlet b = SystemTime::now();"), ["1 thread::spawn", "2 thread::sleep", "3 thread::scope", "4 SystemTime::now"]);
+	assert.deepEqual(found("use std::time::Instant;\nuse std::time::{Duration, Instant};\nlet a = std::time::Instant::now();"), ["1 std::time::Instant", "2 use std::time::{Duration, Instant", "3 std::time::Instant"]);
+	assert.deepEqual(found("use web_time::Instant;\nuse std::time::Duration;\nlet a = Instant::now(); // not thread::spawn\nstd::thread::Builder::new();\nstd::thread::yield_now();"), []);
+	const parts = "fn a() {}\n#[cfg(test)]\nmod tests {\n\tfn b() {\n\t\tthread::spawn(run);\n\t}\n}\n#[cfg(not(target_arch = \"wasm32\"))]\n#[inline]\nfn c(\n\td: u32,\n) {\n\tthread::spawn(run);\n}\n#[cfg(test)]\nmod more;\nfn e() {\n\tthread::spawn(run);\n}";
+	assert.deepEqual(found(parts), ["18 thread::spawn"]);
+	assert.deepEqual(builtLines(parts).map(([line]) => line), [1, 17, 18, 19]);
 });
