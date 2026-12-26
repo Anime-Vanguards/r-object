@@ -1367,7 +1367,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 
 	// Part.Reflectance (reflectance): a mirror image of the sky lit by half the diffuse light there,
 	// blended over the diffuse shading (direct and sky specular stay on top); metals show none
-	// Both custom metalness map properties specify no effect at EnvironmentSpecularScale zero.
+	// (the mask is a MaterialVariant's MetalnessMap alone: a part with a SurfaceAppearance has no Reflectance left to mask, as in Studio)
+	// Its docs page gives the map no effect at EnvironmentSpecularScale zero.
 	// Keep the existing mirror mask at positive scales until its response has been measured.
 	let mirror_mask = select(map_metalness, 0.0, specular_scale == 0.0 && (flags & TEX_CUSTOM_METAL_MASK) != 0u);
 	var reflectance = instance.params.z * (1.0 - mirror_mask);
