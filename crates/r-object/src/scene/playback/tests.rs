@@ -441,6 +441,23 @@
 		for (name, from, to) in [("past the widest, radians", 0.6981317, 2.0943952), ("past the widest, degrees", 40.0, 120.0), ("past the widest, to degrees", 0.6981317, 120.0)] {
 			shows(name, from, tween(to), &[(0.6, 120.0), (0.7, 120.0), (2.0, 120.0)]);
 		}
+		// below 0 on its way it keeps the least view, where 0 would be none
+		let dips = serde_json::json!({"tweens": [{"target": target, "property": property, "to": 100, "easing": "Back", "direction": "In", "duration": 1}]});
+		shows("below 0 on its way", 5f32.to_radians(), dips, &[(0.3, 1.0), (0.4, 1.0), (2.0, 100.0)]);
+		// a file above the widest, tweens to above it and to below 0 (no view, at the end), and what is added after each
+		let mixed = serde_json::json!({
+			"actions": [
+				{"target": target, "set": {(property): {"add": -20}}},
+				{"target": target, "at": 2, "set": {(property): {"add": -3}}},
+				{"target": target, "at": 4, "set": {(property): {"add": 5}}},
+				{"target": target, "at": 5, "set": {(property): {"add": 1}}},
+			],
+			"tweens": [
+				{"target": target, "property": property, "at": 1, "to": 130, "easing": "Linear", "duration": 0.5},
+				{"target": target, "property": property, "at": 3, "to": -10, "duration": 0.5},
+			],
+		});
+		shows("mixed", 130.0, mixed, &[(0.0, 100.0), (1.0 + 14.0 / 60.0, 115.0), (1.4, 120.0), (2.0, 117.0), (3.2, 117.0), (3.5, 0.0), (4.0, 5.0), (5.0, 5.0 + 1f32.to_degrees())]);
 		let keys = |keys: serde_json::Value| {
 			let keys: Vec<_> = keys.as_array().unwrap().iter().enumerate().map(|(at, value)| serde_json::json!({"at": at, "value": value})).collect();
 			serde_json::json!({"tweens": [{"target": target, "property": property, "keys": keys}]})

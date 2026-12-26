@@ -1306,7 +1306,7 @@ fn frame_camera(document: &Document, frame: &Instance) -> Option<FrameCamera> {
 	let (cframe, fov) = match camera {
 		Some(camera) => (props::cframe(camera, "CFrame")?, props::f32(camera, "FieldOfView", 70.0)),
 		None => {
-			// (a file without a CameraFieldOfView: 70 degrees)
+			// (without a CameraFieldOfView `props` gives the class's default, 1.2217 radians: 70 degrees)
 			match super::nonfinite::viewport_field_of_view(props::f32(frame, "CameraFieldOfView", 70.0)) {
 				Some(fov) => (props::cframe(frame, "CameraCFrame").unwrap_or_default(), fov),
 				None => (Affine3A::IDENTITY, 70.0),
@@ -1666,6 +1666,11 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 	} else {
 		Some(frame_camera(document, item).filter(|_| frame_tint(item)[3] > 0.0)?)
 	};
+	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
+	// (nothing in it but its own camera: no need to read its light)
+	if camera.is_some() && roots.iter().all(|&root| document.dom.get_by_ref(root).is_some_and(|root| root.class == "Camera" && root.children().is_empty())) {
+		return None;
+	}
 	let lighting = ViewportLighting {
 		ambient: props::color(item, "Ambient", Vec3::splat(200.0 / 255.0)),
 		light_color: props::color(item, "LightColor", Vec3::splat(140.0 / 255.0)),
@@ -1674,7 +1679,6 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 		// (environment::VIEWPORT_SKY, docs https://create.roblox.com/docs/ui/viewport-frames)
 		sky: super::environment::Environment::viewport_sky(document, item),
 	};
-	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
 	let mut scene = super::extract::extract_roots_with(document, &roots, skeletons, parts_only);
 	scene.in_viewport_frame(lighting);
 	// (the emitters' names and families, which a ViewportFrame draws none of)

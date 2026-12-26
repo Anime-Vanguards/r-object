@@ -1403,12 +1403,19 @@ impl Channel {
 		if self.integer_id {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
-		// a frame without a view (0) gets one, or loses it, at once
-		let none = |value: &serde_json::Value| nonfinite::number(value) == Some(0.0);
-		if nonfinite::in_radians(self.property) && (none(from) || none(to)) {
-			return if alpha < 1.0 { from.clone() } else { to.clone() };
+		let value = lerp_value(from, to, alpha);
+		if nonfinite::in_radians(self.property) {
+			// a frame without a view (0, and less, which is written as 0) gets one, or loses it, at once
+			let none = |value: &serde_json::Value| nonfinite::number(value).is_some_and(|fov| fov <= 0.0);
+			if none(from) || none(to) {
+				return self.written(if alpha < 1.0 { from.clone() } else { to.clone() });
+			}
+			// (between two views an easing that goes below 0 on its way keeps one: a camera's least)
+			if let Some(fov) = nonfinite::number(&value).filter(|fov| !fov.is_nan()) {
+				return self.written(nonfinite::json(fov.max(1f64.to_radians())));
+			}
 		}
-		self.written(lerp_value(from, to, alpha))
+		self.written(value)
 	}
 
 	fn primary_variant(&self, value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {

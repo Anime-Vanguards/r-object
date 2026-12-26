@@ -158,7 +158,7 @@ GUI objects and their modifiers draw them as a Roblox client does (measured on a
 | `UIPadding` right or bottom, or any side infinite | no content |
 | `UIAspectRatioConstraint.AspectRatio` NaN | nothing of the object |
 
-A camera's field of view is clamped as Roblox clamps it: `inf` is 120 and `-inf` is 1. `"nan"` holds the field of view before it (70 for a track's first key), as Roblox ignores a written NaN. A `ViewportFrame`'s `CameraFieldOfView` is in radians, as in Roblox's files (a value above 2.0944, 120 degrees, is read as degrees: recordings of `r-engine` 0.37.0 and older hold those), and may be 0, which stands for no camera: from and to it the view changes at once, without a blend. It ignores `"nan"` too, in a set and in a key. Elsewhere (parts, lights, effects) a set holding one of these is passed over and the property keeps the value it had.
+A camera's field of view is clamped as Roblox clamps it: `inf` is 120 and `-inf` is 1. `"nan"` holds the field of view before it (70 for a track's first key), as Roblox ignores a written NaN. A `ViewportFrame`'s `CameraFieldOfView` is in radians, as in Roblox's files (a value above 2.0944, 120 degrees, is read as degrees: recordings of `r-engine` 0.37.0 and older hold those; an `add` is read the same way, so `{"add": 1}` adds 57 degrees and `{"add": 5}` adds 5), and may be 0, which stands for no camera: from and to it the view changes at once, without a blend. It ignores `"nan"` too, in a set and in a key. Elsewhere (parts, lights, effects) a set holding one of these is passed over and the property keeps the value it had.
 
 ## A recording drawn as it is made (`scene::live`)
 
