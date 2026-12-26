@@ -365,23 +365,18 @@ impl Scene {
 		Some((middle - half, middle + half))
 	}
 
-	/// Bounds of what matters of the scene ([`Framing::all`]): [`Scene::bounds`] without extreme
-	/// outliers, parts whose centre lies more than ten times the 90th-percentile distance (and at
-	/// least 50 studs) from the median centre — a place's kill brick a million studs below the map
-	/// would otherwise shrink everything else to a dot.
+	/// The whole box of what matters of the scene ([`Framing::all`], a large ground's too; `Renderer::framing_bounds` is what an
+	/// orbit camera frames): [`Scene::bounds`] without extreme outliers, parts whose centre lies more than ten times the
+	/// 90th-percentile distance (and at least 50 studs) from the median centre — a place's kill brick a million studs below the
+	/// map would otherwise shrink everything else to a dot.
 	pub fn framing_bounds(&self) -> Option<(Vec3, Vec3)> {
-		self.framing_bounds_drawn(&[])
+		self.framing_drawn(&[]).all
 	}
 
-	/// [`Scene::framing_bounds`] by what each part draws: `drawn[i]` is part i's drawn box in its own
-	/// space, its box where `None`. A mesh can reach far outside its part's box (a SpecialMesh's file
-	/// mesh at its Scale: an accessory's Handle) or fill little of it (a sword's thin blade). One larger than any part can be
-	/// that reaches past the outliers' distance is left out of a part that doesn't ([`framed_box`]).
-	pub fn framing_bounds_drawn(&self, drawn: &[Option<(Vec3, Vec3)>]) -> Option<(Vec3, Vec3)> {
-		self.framing_drawn(drawn).all
-	}
-
-	/// [`Scene::framing_bounds_drawn`], and that box as an orbit camera frames it.
+	/// [`Scene::framing_bounds`] by what each part draws, and that box as an orbit camera frames it: `drawn[i]` is part i's drawn
+	/// box in its own space, its box where `None`. A mesh can reach far outside its part's box (a SpecialMesh's file mesh at its
+	/// Scale: an accessory's Handle) or fill little of it (a sword's thin blade). One larger than any part can be that reaches
+	/// past the outliers' distance is left out of a part that doesn't ([`framed_box`]).
 	pub fn framing_drawn<'a>(&'a self, drawn: &[Option<(Vec3, Vec3)>]) -> Framing {
 		let drawn = |index: usize| drawn.get(index).copied().flatten();
 		if self.parts.len() <= 8 {
@@ -420,7 +415,7 @@ impl Framing {
 			if is_ground(each) {
 				grounds.push(each);
 			} else {
-				rest = Some(joined(rest, each));
+				rest = joined_finite(rest, each);
 				shown |= shows(part);
 			}
 		}
@@ -428,9 +423,11 @@ impl Framing {
 	}
 
 	/// Of the box round everything but the grounds, the grounds' boxes ([`is_ground`]), and whether anything but them shows
-	/// ([`shows`]; asked where one would be left out).
+	/// ([`shows`]; asked where one would be left out). A damaged file's boxes, not finite or of a Size below 0 alone, frame nothing.
 	#[doc(hidden)]
 	pub fn over(rest: Option<(Vec3, Vec3)>, grounds: impl Iterator<Item = (Vec3, Vec3)> + Clone, shown: impl FnOnce() -> bool) -> Self {
+		let rest = rest.filter(is_wide);
+		let grounds = grounds.filter(is_finite);
 		let all = grounds.clone().fold(rest, |all, ground| Some(joined(all, ground)));
 		// (tiles side by side are as wide a ground as they lie)
 		let spread = grounds.clone().fold(None, |spread, ground| Some(joined(spread, ground))).map_or(0.0, |(low, high)| (high.x - low.x).max(high.z - low.z));
@@ -449,9 +446,24 @@ impl Framing {
 	}
 }
 
-/// `each` and the boxes before it.
+fn is_finite((low, high): &(Vec3, Vec3)) -> bool {
+	low.is_finite() && high.is_finite()
+}
+
+/// Whether a box is one: a part's with a Size below 0 has its ends the wrong way round.
 #[doc(hidden)]
-pub fn joined(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> (Vec3, Vec3) {
+pub fn is_wide((low, high): &(Vec3, Vec3)) -> bool {
+	low.x <= high.x
+}
+
+/// `each` and the boxes before it, those alone where `each` isn't finite.
+#[doc(hidden)]
+pub fn joined_finite(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
+	if is_finite(&each) { Some(joined(before, each)) } else { before }
+}
+
+/// `each` and the boxes before it.
+fn joined(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> (Vec3, Vec3) {
 	let (low, high) = before.unwrap_or((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
 	(low.min(each.0), high.max(each.1))
 }
@@ -500,7 +512,7 @@ fn world_box(part: &Part, drawn: Option<(Vec3, Vec3)>) -> (Vec3, Vec3) {
 	(center - extent, center + extent)
 }
 
-/// The box a part adds to [`Scene::framing_bounds_drawn`]: what it draws, but its Size's where only its mesh reaches farther
+/// The box a part adds to [`Scene::framing_drawn`]: what it draws, but its Size's where only its mesh reaches farther
 /// than `limit` from `middle` and is larger than any part can be. A map's light beam is a cylinder mesh at a Scale of a
 /// million, and with it in the frame the map is a dot.
 #[doc(hidden)]

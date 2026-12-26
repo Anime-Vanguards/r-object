@@ -123,6 +123,47 @@
 		}
 	}
 
+	/// A damaged file's parts, with a position or a Size that is no number or a Size below 0, frame nothing, and the others are
+	/// framed as without them, in a still and in a live scene, where a part can be mended or break.
+	#[test]
+	fn parts_without_a_proper_box_frame_nothing() {
+		let part = |at: Vec3, size: Vec3| Arc::new(Part { path: "P".into(), cframe: Affine3A::from_translation(at), size, seed: 1, ..block(Vec3::ZERO, Vec3::ONE) });
+		let row = |count: usize| (0..count).map(|index| part(Vec3::X * (index as f32 * 10.0), Vec3::splat(4.0))).collect::<Vec<_>>();
+		let framing = |parts: &[Arc<Part>]| {
+			let scene = Scene { parts: parts.to_vec(), ..Default::default() };
+			let still = scene.framing_drawn(&[]);
+			assert_eq!(BoundsCache::from_scene(&scene, &[]).framing, still);
+			still
+		};
+		let nothing = Framing::default();
+		let nowhere = part(Vec3::splat(f32::NAN), Vec3::ONE);
+		for broken in [nowhere.clone(), part(Vec3::ZERO, Vec3::splat(-4.0)), part(Vec3::ZERO, Vec3::splat(f32::NAN)), part(Vec3::ZERO, Vec3::new(f32::INFINITY, 1.0, 300.0))] {
+			assert_eq!(framing(std::slice::from_ref(&broken)), nothing);
+			assert_eq!(framing(&vec![broken; 12]), nothing);
+		}
+		for count in [3, 12] {
+			let whole = framing(&row(count));
+			assert!(whole.camera.is_some() && whole.all == whole.camera);
+			for broken in [nowhere.clone(), part(Vec3::X * 20.0, Vec3::splat(f32::NAN)), part(Vec3::X * 20.0, Vec3::new(f32::NAN, 1.0, 300.0))] {
+				let mut parts = row(count);
+				parts.push(broken);
+				assert_eq!(framing(&parts), whole);
+			}
+		}
+
+		// one that breaks and is mended, as a ground too, in a live scene
+		for size in [Vec3::splat(4.0), Vec3::new(300.0, 1.0, 300.0)] {
+			let mut scene = Scene { parts: row(12), ..Default::default() };
+			Arc::make_mut(&mut scene.parts[5]).size = size;
+			let mut cache = BoundsCache::from_scene(&scene, &[]);
+			for size in [Vec3::new(f32::NAN, 1.0, 300.0), size, Vec3::splat(f32::NAN), size, Vec3::new(f32::INFINITY, 1.0, 300.0), size] {
+				Arc::make_mut(&mut scene.parts[5]).size = size;
+				assert_eq!(cache.update_dirty(&scene, &[], &[5]), scene.framing_drawn(&[]), "{size:?}");
+				assert_eq!(cache.update_dirty(&scene, &[], &[]), scene.framing_drawn(&[]), "{size:?}");
+			}
+		}
+	}
+
 	/// A mesh larger than any part can be, past the outliers' distance, doesn't frame a map: in a still, and in a live scene as
 	/// it goes on. One that a part could be as large as does, however small the rest.
 	#[test]

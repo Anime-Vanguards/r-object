@@ -10,7 +10,7 @@ use crate::render::in_draw::decal_runs;
 use crate::render::in_draw::names_local_file;
 use crate::render::in_light::EffectBindings;
 use crate::render::in_light::LightData;
-use crate::scene::{Framing, is_ground, joined, shows};
+use crate::scene::{Framing, is_ground, is_wide, joined_finite, shows};
 use glam::Affine3A;
 use glam::Mat4;
 use glam::Vec3;
@@ -558,10 +558,10 @@ impl BoundsCache {
 			if is_ground(each) {
 				grounds.push((i, each));
 			} else {
-				rest = Some(joined(rest, each));
+				rest = joined_finite(rest, each);
 			}
 		}
-		let mut cache = Self { middle, p90_dist, limit, framing: Framing::default(), rest, grounds, centers, boxes };
+		let mut cache = Self { middle, p90_dist, limit, framing: Framing::default(), rest: rest.filter(is_wide), grounds, centers, boxes };
 		cache.framing = cache.over_grounds(scene);
 		cache
 	}
@@ -573,7 +573,7 @@ impl BoundsCache {
 	}
 
 	pub fn update_dirty(&mut self, scene: &Scene, drawn: &[Option<(Vec3, Vec3)>], dirty: &[usize]) -> Framing {
-		if scene.parts.len() <= 8 || scene.parts.len() != self.centers.len() || self.rest.is_none() {
+		if scene.parts.len() <= 8 || scene.parts.len() != self.centers.len() || (self.rest.is_none() && !dirty.is_empty()) {
 			*self = Self::from_scene(scene, drawn);
 			return self.framing;
 		}
