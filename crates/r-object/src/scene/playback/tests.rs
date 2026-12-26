@@ -628,6 +628,16 @@
 		] {
 			check(&facet.write(&held, &serde_json::json!(written)).unwrap(), facet, expected);
 		}
+		// a sine 7 steps of a 32-bit float below 1 is on end, one 8 steps below isn't
+		let near = |steps: f64| (1.0 - steps / f64::from(1u32 << 24)).asin().to_degrees();
+		for (facet, written, expected) in [
+			(Facet::Orientation, [near(7.0), 30.0, 40.0], [90.0, -10.0, 0.0]),
+			(Facet::Orientation, [near(8.0), 30.0, 40.0], [89.944, 30.0, 40.0]),
+			(Facet::Rotation, [30.0, near(7.0), 40.0], [70.0, 90.0, 0.0]),
+			(Facet::Rotation, [30.0, near(8.0), 40.0], [30.0, 89.944, 40.0]),
+		] {
+			check(&facet.write(&held, &serde_json::json!(written)).unwrap(), facet, expected);
+		}
 	}
 
 	/// Nothing added to an angle leaves the turn as it was, whatever rounding left of the level axis: for rotations from
@@ -705,14 +715,16 @@
 		check(&[], &[tween(c, "@0+1:Linear"), tween(p, "@0+1:Linear")], &[(0.0, [10.0 * step * (1.0 - step), 500.0 * step * (2.0 - step), 10.0 * step], [90.0 * step, 0.0])]);
 		// a delay keeps the place in the order: the CFrame shows while the Position waits, then the Position's place does
 		let waiting = |frames: f32| [0.0, 500.0 * frames * step, 10.0 * frames * step];
-		check(&[], &[tween(p, "@0+1:Linear:delay=0.4"), tween(c, "@0.2+1:Linear")], &[(0.3, waiting(7.0), [90.0 * 7.0 * step, 0.0])]);
+		// (from where the CFrame had it in the Position's first moving frame, 13 steps in)
+		check(&[], &[tween(p, "@0+1:Linear:delay=0.4"), tween(c, "@0.2+1:Linear")], &[
+			(0.3, waiting(7.0), [90.0 * 7.0 * step, 0.0]),
+			(0.8, [10.0 * 25.0 * step, 500.0 * (13.0 * step + (1.0 - 13.0 * step) * 25.0 * step), 10.0 * 13.0 * step * (1.0 - 25.0 * step)], [90.0 * 37.0 * step, 0.0]),
+		]);
 		let mut other = turned_block();
 		let mut place = |tweens: [String; 2], at: f32| {
 			let playback = Playback { actions: vec![spec::set(origin).unwrap()], tweens: tweens.iter().map(|text| spec::tween(text).unwrap()).collect(), ..Default::default() };
 			pose_at(&mut other, &playback, "Fx.Block", at).translation
 		};
-		let after = place([tween(p, "@0+1:Linear:delay=0.4"), tween(c, "@0.2+1:Linear")], 0.8);
-		assert!(after.x > 3.0 && after.z < 2.5, "the Position's after its delay: {after}");
 		// so do a repeat and a way back: the Position's place until the last of it, then the CFrame's
 		for (rest, inside, past) in [("@0+0.5:Linear:repeat=2", 1.3, 1.7), ("@0+0.5:Linear:reverses", 0.8, 1.2)] {
 			let [inside, past] = [inside, past].map(|at| place([tween(p, rest), tween(c, "@0.2+2:Linear")], at));
@@ -737,6 +749,15 @@
 		let found = pose_at(&mut document, &playback, "Fx.Block", 0.25);
 		let expected = Affine3A::from_rotation_translation(degrees(glam::EulerRot::YXZ, 85.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 3.0));
 		assert!(found.abs_diff_eq(expected, 1e-3), "{found:?}, not {expected:?}");
+		// with keys of the whole CFrame the later one in the file shows where both write
+		let whole = serde_json::json!({"target": "Fx.Block", "property": "CFrame", "keys": [{"at": 0, "value": [1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1]}, {"at": 1, "value": [5, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1], "easing": "Linear"}]});
+		let turning = serde_json::json!({"target": "Fx.Block", "property": "Orientation", "keys": [{"at": 0, "value": [0, 0, 0]}, {"at": 1, "value": [0, 80, 0], "easing": "Linear"}]});
+		for (tweens, about) in [([&whole, &turning], 20.0), ([&turning, &whole], 0.0)] {
+			let playback: Playback = serde_json::from_value(serde_json::json!({"tweens": tweens})).unwrap();
+			let found = pose_at(&mut document, &playback, "Fx.Block", 0.25);
+			let expected = Affine3A::from_rotation_translation(degrees(glam::EulerRot::YXZ, about, 0.0, 0.0), Vec3::new(2.0, 2.0, 3.0));
+			assert!(found.abs_diff_eq(expected, 1e-3), "{tweens:?}: {found:?}, not {expected:?}");
+		}
 	}
 
 	/// Keys of an Orientation hold the turn and leave the place to the CFrame's and the Position's sets and tweens; keys of a

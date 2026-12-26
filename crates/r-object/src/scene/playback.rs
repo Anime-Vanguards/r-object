@@ -1074,7 +1074,9 @@ impl Facet {
 		// Straight up or down the last angle is 0 and the first holds the whole turn: Studio 0.751 takes it so from a sine 7
 		// steps of a 32-bit float below 1, not from 8. A rotation that isn't quite square can stand on end with a smaller one:
 		// what is left of the level axis is rounding then, and Studio reads angles from it that turn the part when written back.
-		// Those keep the turn here.
+		// Those keep the turn here. (r-engine's recordings gave the same seven steps, `orientation` in its src/world/frame.rs.
+		// `LEVEL` is chosen, not measured: well above that rounding, and a square rotation with so little left is within
+		// `UPRIGHT` anyway.)
 		const UPRIGHT: f64 = 1.0 - 7.5 / (1u32 << 24) as f64;
 		const LEVEL: f64 = 1e-4;
 		let on_end = |up: f64, a: f64, b: f64| up.abs() >= UPRIGHT || a.hypot(b) < LEVEL;
@@ -2536,8 +2538,10 @@ impl StateEvents {
 		} else {
 			set_on(action, document, if action.enabled.is_none() { std::mem::take(&mut targets) } else { targets.clone() }, reach)
 		};
+		// each BrickColor's colour, the same for every target
+		let mut colours = vec![None; action.set.len()];
 		for &referent in &own {
-			for (name, value) in &action.set {
+			for ((name, value), colour) in action.set.iter().zip(&mut colours) {
 				// an instance reference names an instance by its path (null: none), as a beam is given
 				// its attachments after it appeared
 				if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_reference(instance, name)) {
@@ -2568,7 +2572,11 @@ impl StateEvents {
 					Facet::check(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?;
 				}
 				let brick = is_brick_colour(document, referent, name);
-				let value = if brick { brick_colour(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))? } else { value };
+				let value = match colour {
+					Some(colour) if brick => serde_json::Value::clone(colour),
+					_ if brick => colour.insert(brick_colour(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?).clone(),
+					_ => value,
+				};
 				let name = if facet.is_some() { "CFrame" } else if brick { "Color" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
 				self.channels[index].check_asset(name, &value)?;
