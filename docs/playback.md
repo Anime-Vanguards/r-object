@@ -122,7 +122,7 @@ A part's or an attachment's `Position` is the place of its `CFrame`: setting or 
 
 Properties are strictly type-checked: passing an incompatible value fails the render with an error listing accepted forms. Legacy content string properties and newer `Content` properties alias to the same underlying value (`Image`/`ImageContent`, `Texture`/`TextureContent`, `MeshId`/`MeshContent`, etc.).
 
-Lighting's `ClockTime` and `TimeOfDay` are one time as well: the later write counts, whichever name it uses. A `ClockTime` outside 0 to 24 becomes 0, as in Studio; a `TimeOfDay` goes round (`"26:00:00"` is 2).
+Lighting's `ClockTime` and `TimeOfDay` are one time as well: the later write counts, whichever name it uses. A `ClockTime` outside 0 to 24 becomes 0, as in Studio (NaN becomes 20:45:52); a `TimeOfDay` goes round (`"26:00:00"` is 2). An `add` to either is in hours.
 
 Recordings produced by `r-engine` from `.luau` scripts use this exact JSON format (plus recorded frame timestamps); see [scripts.md](scripts.md). A client's recording also keeps its players and what Roblox draws over the game for them, as plain `set` and `parent` actions on roots of its `scene.rbxm`:
 

@@ -371,11 +371,11 @@ impl Environment {
 		environment
 	}
 
-	/// What a Lighting without the property is drawn with, as the property's value: None for one it holds, for one not read
-	/// here, and for ClockTime, which a file gives as TimeOfDay.
+	/// What a Lighting without the property is drawn with, as the property's value (the ClockTime a file gives as TimeOfDay
+	/// among them): None for one it holds and for one not read here.
 	#[doc(hidden)]
 	pub fn unheld(lighting: &Instance, property: &str) -> Option<rbx_dom_weak::types::Variant> {
-		if lighting.class != "Lighting" || property == "ClockTime" || lighting.properties.contains_key(&rbx_dom_weak::ustr(property)) {
+		if lighting.class != "Lighting" || lighting.properties.contains_key(&rbx_dom_weak::ustr(property)) {
 			return None;
 		}
 		Self::from_properties(lighting).lighting_properties().into_iter().find_map(|(name, value)| (name == property).then_some(value))
@@ -396,7 +396,7 @@ impl Environment {
 			ambient: color("Ambient", Vec3::ZERO),
 			outdoor_ambient: color("OutdoorAmbient", Vec3::splat(127.0 / 255.0)),
 			brightness: props::f32(lighting, "Brightness", fallback.brightness),
-			clock_time: clock_hour(lighting),
+			clock_time: clock_time(lighting).unwrap_or(fallback.clock_time),
 			geographic_latitude: props::f32(lighting, "GeographicLatitude", fallback.geographic_latitude),
 			color_shift_top: props::color(lighting, "ColorShift_Top", fallback.color_shift_top),
 			color_shift_bottom: props::color(lighting, "ColorShift_Bottom", fallback.color_shift_bottom),
@@ -538,12 +538,6 @@ impl Environment {
 	}
 }
 
-/// The hour a Lighting has: [`clock_time`], or the default of a file that holds neither.
-#[doc(hidden)]
-pub fn clock_hour(lighting: &Instance) -> f32 {
-	clock_time(lighting).unwrap_or_else(|| Environment::default().clock_time)
-}
-
 /// `ClockTime` if stored, else parsed from `TimeOfDay` ("14:30:00").
 fn clock_time(lighting: &Instance) -> Option<f32> {
 	if lighting.properties.contains_key(&rbx_dom_weak::ustr("ClockTime")) {
@@ -553,10 +547,13 @@ fn clock_time(lighting: &Instance) -> Option<f32> {
 }
 
 /// The ClockTime a `TimeOfDay` gives, as Studio (0.751) reads it: whole hours, minutes and seconds, the last ones left out or
-/// not, brought into the day ("26:00:00" is 2, "-1:00:00" 23). None for text it refuses.
+/// not, brought into the day ("26:00:00" is 2, "-1:00:00" 23). None for text it refuses, and for text longer than any time.
 #[doc(hidden)]
 pub fn time_of_day(text: &str) -> Option<f32> {
-	let parts: Result<Vec<i32>, _> = text.split(['-', ':', ',', '.']).filter(|part| !part.is_empty()).map(str::parse).collect();
+	if text.len() > 64 {
+		return None;
+	}
+	let parts: Result<Vec<i32>, _> = text.split(['-', ':', ',', '.']).filter(|part| !part.is_empty()).take(3).map(str::parse).collect();
 	let parts = parts.ok().filter(|parts| !parts.is_empty())?;
 	let part = |index: usize| parts.get(index).map_or(0, |&part| i64::from(part));
 	let (mut hours, mut minutes, mut seconds) = (part(0), part(1), part(2));

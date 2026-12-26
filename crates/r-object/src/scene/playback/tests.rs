@@ -227,6 +227,12 @@
 				format!(r#"{{"tweens":[{{"target":"Lighting","property":"{name}","keys":[{{"at":0,"value":{value}}}]}}]}}"#),
 			].map(|text| serde_json::from_str(&text).unwrap())
 		};
+		// a file that holds neither name starts from the hour it is drawn with
+		let mut bare = Document::new(WeakDom::new(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Lighting"))));
+		for name in ["ClockTime", "TimeOfDay"] {
+			let later = Playback { actions: vec![spec::set(&format!("Lighting.{name}+=1")).unwrap()], ..Default::default() };
+			assert_eq!(hours(&mut bare, &later, 0.5), 15.0, "{name}");
+		}
 		for (name, value) in [("TimeOfDay", Variant::String("14:00:00".into())), ("ClockTime", Variant::Float32(14.0))] {
 			let mut document = place(name, value);
 			let mut check = |sets: &[&str], tweens: &[&str], times: &[(f32, f32)]| {
@@ -249,7 +255,7 @@
 			for (time, expected) in [("26:00:00", 2.0), ("24:00:00", 0.0), ("-1:00:00", 23.0), ("6:30", 6.5), ("07:15:30.5", 7.0 + 15.5 / 60.0)] {
 				check(&[&format!("Lighting.TimeOfDay={time}")], &[], &[(0.0, expected)]);
 			}
-			for (written, value, time) in [("ClockTime", "\"nan\"", 0.0), ("ClockTime", "\"inf\"", 0.0), ("ClockTime", "1e9", 0.0), ("TimeOfDay", "18", 18.0), ("TimeOfDay", "26", 2.0), ("TimeOfDay", "18.5", 18.0 + 5.0 / 60.0), ("TimeOfDay", "\"25:61:61\"", 2.0 + 121.0 / 3600.0), ("TimeOfDay", "\"18:\"", 18.0)] {
+			for (written, value, time) in [("ClockTime", "\"nan\"", 20.0 + 2752.0 / 3600.0), ("ClockTime", "\"inf\"", 0.0), ("ClockTime", "1e9", 0.0), ("TimeOfDay", "18", 18.0), ("TimeOfDay", "26", 2.0), ("TimeOfDay", "18.5", 18.0 + 5.0 / 60.0), ("TimeOfDay", "\"25:61:61\"", 2.0 + 121.0 / 3600.0), ("TimeOfDay", "\"18:\"", 18.0)] {
 				for playback in time_forms(written, value) {
 					let found = hours(&mut document, &playback, 2.0);
 					assert!((found - time).abs() < 1e-4, "{written} {value}: {found}");

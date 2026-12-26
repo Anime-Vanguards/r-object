@@ -1050,8 +1050,10 @@ fn is_time(document: &Document, referent: Ref, property: &str) -> bool {
 /// A value written to a Lighting's `property` ([`is_time`]) as its ClockTime takes it: ClockTime takes a number, TimeOfDay text
 /// or a number read as text, either of them something to add and `{"initial": true}`.
 fn time_value(property: &str, value: &serde_json::Value) -> Result<serde_json::Value> {
-	// (a NaN or an infinity becomes 0 in Studio as any number outside the day does: `Channel::written`)
+	// (an infinity becomes 0 in Studio as any number outside the day does: `Channel::written`)
 	let number = |value: &serde_json::Value| nonfinite::number(value).map(|number| serde_json::json!(if number.is_finite() { number } else { 1e30 }));
+	// a NaN is 20:45:52 there (Studio 0.751)
+	const NAN_TIME: f64 = 20.0 + 45.0 / 60.0 + 52.0 / 3600.0;
 	let text = property == "TimeOfDay";
 	let taken = match value {
 		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => Some(value.clone()),
@@ -1064,6 +1066,7 @@ fn time_value(property: &str, value: &serde_json::Value) -> Result<serde_json::V
 			Some(serde_json::json!(hours))
 		}
 		_ if text => None,
+		value if nonfinite::number(value).is_some_and(f64::is_nan) => Some(serde_json::json!(NAN_TIME)),
 		value => number(value),
 	};
 	taken.with_context(|| format!("{} is not {}", shown(value), takes(&if text && value.get("add").is_none() { Variant::String(String::new()) } else { Variant::Float32(0.0) })))
@@ -2287,7 +2290,6 @@ impl StateEvents {
 	fn channel(&mut self, document: &Document, referent: Ref, property: &str) -> usize {
 		let instance = document.dom.get_by_ref(referent);
 		let time = is_time(document, referent, property);
-		let text = time && property == "TimeOfDay";
 		let names = instance.and_then(|instance| match property {
 			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
 			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
@@ -2300,13 +2302,11 @@ impl StateEvents {
 			None => (interned(property), None),
 		};
 		let channels = &mut self.channels;
-		let index = *self.known.entry((referent, property)).or_insert_with(|| {
+		*self.known.entry((referent, property)).or_insert_with(|| {
 			// Restore what the file draws even when only the serialized property has a value.
 			let initial = instance.and_then(|instance| match alias {
 				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
 				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
-				// (r-engine's recordings hold the clock as TimeOfDay alone)
-				_ if property == "ClockTime" && instance.class == "Lighting" => Some(serde_json::json!(super::environment::clock_hour(instance))),
 				_ => authored(instance, property),
 			});
 			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");
@@ -2324,14 +2324,7 @@ impl StateEvents {
 				tweens: false,
 			});
 			channels.len() - 1
-		});
-		// what a TimeOfDay starts from is the file's, as hours
-		let initial = &mut self.channels[index].initial;
-		if text && initial.is_none() {
-			let hours = instance.and_then(|instance| props::string(instance, "TimeOfDay")).and_then(|text| super::environment::time_of_day(&text));
-			*initial = hours.map(|hours| serde_json::json!(hours));
-		}
-		index
+		})
 	}
 
 	/// An action's sets, switches, new parents and references (to those of `reach` only when it is given: [`reached`]).
