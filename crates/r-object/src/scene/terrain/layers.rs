@@ -4,8 +4,8 @@
 //! by `b c` tiles across and `floor(2.666 b) c` down, `c` the material's ([`spread`]): the scene board's takes of 21 materials
 //! (studio-automation, terrain/*), the byte the one that moves a Rock vertex along X. Inside one material a pixel mixes the three
 //! places linearly (the takes' Concrete, normalised cross-correlation 0.90; by the squares 0.88, the nearest alone 0.59). Between
-//! materials a vertex counts by its share of the way times its material's height ([`height`]), and the highest wins but for a band
-//! where they mix: a tenth of the way without maps, four times as wide between materials with theirs (mesh.wgsl `terrain_corners`).
+//! materials a vertex counts by its share of the way times its material's height, and the highest wins but for a band where they mix, as
+//! wide as the materials are soft ([`stands`], mesh.wgsl `terrain_corners`).
 //!
 //! r-object draws a triangle once for each material on it: first one whole, then the others over it, each by its share of what lies
 //! there by then.
@@ -40,18 +40,41 @@ pub(super) fn spread(material: &str, face: usize) -> f32 {
 	}
 }
 
-/// How high a built-in material with its maps stands where it meets others: one without maps is 1 (studio-automation fl-terrain/r1)
-pub(super) fn height(material: &str) -> f32 {
+/// How high a built-in material stands where it meets others, and how soft it is there. studio-automation fl-terrain/r4c: the top of each against a
+/// MaterialVariant without maps, which stands at [`FLAT`], along a straight border and round patches of it; what the two views tell of a height
+/// is within 0.03 (Pavement and Brick 0.09, Basalt 0.06). The height is one for the whole tile: Roblox's goes by the maps' relief on Cobblestone,
+/// Pavement, Brick, Snow, Mud, Sand and Sandstone, whose joints and hollows the neighbour fills. Two of them that meet do so by the same two
+/// numbers each: Sand and Rock as near the recording as the best two could be.
+pub(super) fn stands(material: &str) -> [f32; 2] {
 	match material {
-		"Rock" => 0.288,
-		"Mud" => 0.191,
-		"Sand" => 0.212,
-		_ => HEIGHT_OF_MAPS,
+		"Concrete" => [1.0, 0.31],
+		"Rock" => [1.0, 0.27],
+		"Slate" => [1.0, 0.51],
+		"Glacier" => [0.99, 0.42],
+		"Ice" => [0.99, 0.48],
+		"Limestone" => [0.98, 0.41],
+		"Grass" => [0.97, 0.34],
+		"LeafyGrass" => [0.95, 0.54],
+		"Ground" => [0.93, 0.39],
+		"Pavement" => [0.86, 0.43],
+		"Snow" => [0.86, 0.5],
+		"Brick" => [0.83, 0.59],
+		"Sand" => [0.68, 0.4],
+		"Salt" => [0.62, 0.21],
+		"Basalt" => [0.61, 0.22],
+		"Mud" => [0.58, 0.29],
+		"Sandstone" => [0.55, 0.35],
+		"CrackedLava" => [0.53, 0.58],
+		"Asphalt" => [0.45, 0.25],
+		"WoodPlanks" => [0.33, 0.11],
+		"Cobblestone" => [0.24, 0.31],
+		_ => FLAT,
 	}
 }
 
-/// How high a material with maps stands whose height is not measured, a MaterialVariant's too: a guess between those that are
-pub(super) const HEIGHT_OF_MAPS: f32 = 0.23;
+/// How high and how soft a MaterialVariant is where it meets others, with a colour or a roughness map as without (studio-automation fl-terrain/r4c;
+/// one with a normal map stands by its relief, from 0 to 1, which is left out: its middle is this)
+pub(super) const FLAT: [f32; 2] = [0.5, 0.05];
 
 /// A material as a vertex shows it: its slot, and which of the slot's looks ([`Dress::faces`]); none for a slot without one
 type Shown = Option<(u8, usize)>;
@@ -138,9 +161,10 @@ pub(super) fn layers(solid: &Triangles, corners: &[Corner], dresses: &[Option<Dr
 					mesh.normals.push(solid.normals[from]);
 					if dress.is_some() {
 						// (its material's height goes by role too, and so arrives times the corner's weight)
-						let stands = shows[corner].and_then(|(slot, _)| dresses[usize::from(slot)].as_ref()).map_or(1.0, |dress| dress.height);
-						let mut heights = [0, 0, 0, 255];
-						heights[role] = (stands * 255.0).round() as u8;
+						let stands = shows[corner].and_then(|(slot, _)| dresses[usize::from(slot)].as_ref()).map_or(FLAT, |dress| dress.stands);
+						let [height, softness] = stands.map(|stands| (stands * 255.0).round() as u8);
+						let mut heights = [0, 0, 0, softness];
+						heights[role] = height;
 						mesh.colors.push(heights);
 						let mut codes = [0.0, 0.0, 0.0, spread];
 						codes[role] = code(&corners[from], shows[corner].cmp(&material), own);

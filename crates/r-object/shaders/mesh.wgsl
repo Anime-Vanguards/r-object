@@ -462,10 +462,13 @@ var<private> smooth_maps: SmoothMaps;
 // A corner's place in its map moves by this many whole steps down for each of its random byte's across (studio-automation, the
 // scene board's terrain/*: at least 2.6651 and under 2.6667 on 16 vertices)
 const TERRAIN_STEPS_DOWN: f32 = 2.666;
-// Between two materials a corner counts by how near the pixel is to it, w of 1, times its material's height, h, against the highest one,
-// q': (1 + (w h - q') / TERRAIN_BORDER)^3, nothing below 0 (studio-automation fl-terrain/r1: two tints of one material without textures,
-// height 1, 0.044 of the way from one to the other off, half the pixels within 0.011)
-const TERRAIN_BORDER: f32 = 0.1374;
+// Between materials a corner counts by how near the pixel is to it, w of 1, times its material's height, h, against the greatest of the other
+// two, q': 1/2 + (w h - q') / 2D from 0 to 1, D the three corners' softness mixed by w. (studio-automation fl-terrain/r4c: two tints without maps,
+// whose colours mix as they are stored, 0.0039 off on average and 0.008 at most, two of the picture's levels; Concrete, Rock and Slate against one
+// of them, 0.002 to 0.005.) Two corners of one material in such a triangle go by the same rule, but as the others' weight falls from this to
+// none they go back to the weights alone, by which a triangle of one material mixes (the same recording's Glacier: 0.0047 off by the weights, the
+// best D 0.0083).
+const TERRAIN_BORDER_REACH: f32 = 0.06;
 
 // The ways a terrain's corner lays its map (scene/terrain/surface.rs `faced`): along the six sides as a part does; between up and +X +Z -X -Z, and
 // down and those, the top's and the bottom's turned about the edge between; and level half way between two sides. All between two sides lie at
@@ -505,13 +508,15 @@ const TERRAIN_KIND: u32 = 256u * 18u;
 // the code again: the random byte, 256 times the way its map lies, and TERRAIN_KIND times what it is: 1 where its material was drawn before this one,
 // 2 where it is to come, and for this one's own 3 in a triangle of several materials, 4 in one whose corners all have their map in one
 // place, 0 in others. The fourth number is the tiles a step of the byte moves the map by. Its colour holds its material's height in the
-// same way, which arrives times the corner's weight.
+// same way, which arrives times the corner's weight, and as its alpha its material's softness, which arrives mixed by the weights.
 fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, down: vec3<f32>) -> TerrainCorners {
 	var out: TerrainCorners;
 	out.on = true;
 	let near = vec3<f32>(1.0 - input.uv.x - input.uv.y, input.uv);
 	let high = input.color.rgb;
 	let highest = max(max(high.x, high.y), high.z);
+	let second = max(min(high.x, high.y), min(max(high.x, high.y), high.z));
+	let width = 2.0 * max(input.color.a, 1e-3);
 	// (the heaviest corner tells best what the triangle is)
 	var heaviest = select(0, 1, near.y > near.x);
 	if (near.z > near[heaviest]) {
@@ -530,6 +535,7 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	}
 	// (one that is one map is its first corner alone, all of it)
 	var before = 0.0;
+	var ramps = vec3<f32>(0.0);
 	for (var i = 0; i < 3; i++) {
 		let weight = select(near[i], select(0.0, 1.0, i == 0), out.one);
 		// (too thin a share to read the code from, and to see)
@@ -540,18 +546,23 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 		if (!out.one) {
 			code = u32(round(input.world_tangent[i] / weight));
 		}
-		var share = weight;
-		if (mixed) {
-			let left = max(1.0 + (high[i] - highest) / TERRAIN_BORDER, 0.0);
-			share = left * left * left;
-		}
+		let ramp = saturate(0.5 + (high[i] - select(highest, second, high[i] == highest)) / width);
 		let kind = code / TERRAIN_KIND;
 		if (kind == 1u || kind == 2u) {
-			before += select(0.0, share, kind == 1u);
+			before += select(0.0, ramp, kind == 1u);
 			continue;
 		}
 		place_corner(&out, i, code, input.world_position, spread, tile, across, down);
-		out.share[i] = share;
+		out.share[i] = weight;
+		ramps[i] = ramp;
+	}
+	let weights = max(out.share.x + out.share.y + out.share.z, 1e-6);
+	let own = ramps.x + ramps.y + ramps.z;
+	out.cover = select(1.0, own / max(own + before, 1e-6), mixed);
+	out.share /= weights;
+	if (mixed) {
+		// (its maps aren't read where none of it shows)
+		out.share = select(vec3<f32>(0.0), mix(out.share, ramps / max(own, 1e-6), saturate((1.0 - weights) / TERRAIN_BORDER_REACH)), own > 1e-4);
 	}
 	// (corners that have their map in one place, as all of a material's that doesn't move have on one face, are read once)
 	for (var i = 1; i < 3; i++) {
@@ -562,9 +573,6 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 			}
 		}
 	}
-	let own = out.share.x + out.share.y + out.share.z;
-	out.cover = own / max(own + before, 1e-6);
-	out.share /= max(own, 1e-6);
 	return out;
 }
 

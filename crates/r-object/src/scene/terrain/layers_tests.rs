@@ -1,4 +1,4 @@
-use glam::{IVec3, Vec3, Vec4};
+use glam::{IVec3, Vec4};
 
 use super::super::surface::{Field, Surface, ground};
 use super::super::{Cell, DEFAULT_MATERIALS, SLOTS, Shape, Voxels, hash_of};
@@ -20,7 +20,7 @@ fn bumpy(slots: &[u8]) -> Surface {
 }
 
 fn dressed(slots: &[u8]) -> Vec<Option<Dress>> {
-	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), tint: [slot; 3], level: 1.0, spread: [0.25; 3], height: f32::from(slot) / 255.0 })).collect()
+	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), tint: [slot; 3], level: 1.0, spread: [0.25; 3], stands: [f32::from(slot), 51.0].map(|stands| stands / 255.0) })).collect()
 }
 
 /// What the shader reads of a triangle at a point (mesh.wgsl `terrain_corners`): each corner's random byte, face and kind
@@ -53,8 +53,9 @@ fn a_pixel_knows_its_three_vertices() {
 		let mut wanted = from.map(|vertex| surface.corners[vertex as usize]).map(|corner| [u32::from(corner.random), u32::from(corner.face), 0]);
 		wanted.sort_unstable();
 		for near in [[0.2, 0.3, 0.5], [0.9, 0.05, 0.05], [0.01, 0.98, 0.01]] {
-			let heights: Vec3 = triangle.iter().zip(near).map(|(&vertex, near)| near * Vec4::from(layer.mesh.colors[vertex as usize].map(f32::from)).truncate()).sum();
-			assert!((heights.element_sum() - f32::from(SAND)).abs() < 1e-4 && heights.min_element() > 0.0, "Sand's height by corner: {heights}");
+			let stands: Vec4 = triangle.iter().zip(near).map(|(&vertex, near)| near * Vec4::from(layer.mesh.colors[vertex as usize].map(f32::from))).sum();
+			let heights = stands.truncate();
+			assert!((heights.element_sum() - f32::from(SAND)).abs() < 1e-4 && heights.min_element() > 0.0 && (stands.w - 51.0).abs() < 1e-4, "Sand's height by corner and its softness: {stands}");
 			let mut found = read(&layer.mesh, triangle, near);
 			found.sort_unstable();
 			assert_eq!(found, wanted);
@@ -96,6 +97,29 @@ fn a_sides_maps_move_by_their_own_step() {
 		for (look, step) in steps.into_iter().enumerate() {
 			let of = layers.iter().filter(|layer| layer.shown == Some((SAND, look))).flat_map(|layer| &layer.mesh.corners).collect::<Vec<_>>();
 			assert!(!of.is_empty() && of.iter().all(|(_, codes)| codes[3] == step), "{material}, look {look}");
+		}
+	}
+}
+
+/// How much of a built-in material shows beside a MaterialVariant without maps, by its corner's share of the way (studio-automation fl-terrain/r4c,
+/// the middle of about 115 pixels each at the straight border): with [`stands`]' two numbers the rule gives all of them.
+#[test]
+fn materials_mix_beside_a_flat_one_as_recorded() {
+	let near = [0.5, 0.45, 0.4, 0.36, 0.32, 0.28, 0.24];
+	for (material, recorded) in [
+		("Concrete", [0.983, 0.983, 0.828, 0.640, 0.424, 0.169, 0.003]),
+		("Rock", [0.986, 0.979, 0.857, 0.651, 0.412, 0.136, 0.003]),
+		("Slate", [0.940, 0.836, 0.710, 0.592, 0.447, 0.277, 0.069]),
+		("Ice", [0.972, 0.860, 0.726, 0.597, 0.446, 0.267, 0.045]),
+		("Glacier", [0.985, 0.905, 0.751, 0.604, 0.440, 0.237, 0.003]),
+		("Ground", [0.975, 0.828, 0.665, 0.558, 0.359, 0.156, 0.003]),
+		("Salt", [0.719, 0.497, 0.248, 0.016, 0.007, 0.007, 0.003]),
+	] {
+		let [height, softness] = stands(material);
+		for (near, recorded) in near.into_iter().zip(recorded) {
+			let lead = near * height - (1.0 - near) * FLAT[0];
+			let shown = (0.5 + lead / (2.0 * (near * softness + (1.0 - near) * FLAT[1]))).clamp(0.0, 1.0);
+			assert!((shown - recorded).abs() < 0.04, "{material}, {near} of the way: {shown} for {recorded}");
 		}
 	}
 }
