@@ -934,7 +934,6 @@ fn materials_soft_pre_2022_material_diamondplate_lightingstyle_soft_pre_2022_mat
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.5 too low"]
 fn materials_soft_pre_2022_material_metal_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Metal, LightingStyle Soft (pre-2022 materials)");
 }
