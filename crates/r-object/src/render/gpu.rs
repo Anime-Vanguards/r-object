@@ -46,6 +46,13 @@ pub struct Gpu {
 	never_waits: std::sync::atomic::AtomicBool,
 	/// An upload was refused for the ones before it ([`Gpu::upload_room`])
 	held_back: std::sync::atomic::AtomicBool,
+	/// The bytes the GPU holds, counted where nothing waits for it ([`Gpu::count_held`])
+	held_memory: Arc<HeldMemory>,
+	/// Something was refused for what the GPU holds already ([`Gpu::upload_room`])
+	full: std::sync::atomic::AtomicBool,
+	/// The most it may hold instead of [`MAX_HELD_BYTES`]
+	#[cfg(test)]
+	most_held: std::sync::atomic::AtomicU64,
 	/// What the GPU has done is not told, as while a browser's page is in one task
 	#[cfg(test)]
 	untold: std::sync::atomic::AtomicBool,
@@ -74,6 +81,8 @@ pub(super) enum NoRoom {
 	/// There will be once the GPU has done some
 	Yet,
 	Ever { bytes: u64, budget: u64 },
+	/// Not while the GPU holds what it does
+	Full { bytes: u64, held: u64, most: u64 },
 }
 
 impl std::fmt::Display for NoRoom {
@@ -81,11 +90,39 @@ impl std::fmt::Display for NoRoom {
 		match self {
 			Self::Yet => write!(f, "waiting for the uploads before it"),
 			Self::Ever { bytes, budget } => write!(f, "{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, budget >> 20),
+			Self::Full { bytes, held, most } => write!(f, "no room for {} KB more: the GPU holds {} MB, of {} at most in a browser", bytes.div_ceil(1 << 10), held >> 20, most >> 20),
 		}
 	}
 }
 
 impl std::error::Error for NoRoom {}
+
+/// What [`Gpu::count_held`] counts.
+#[derive(Default)]
+struct HeldMemory {
+	bytes: std::sync::atomic::AtomicU64,
+	/// Let go of, and the GPU's until [`Gpu::free_let_go`]
+	let_go: Mutex<Vec<(Vec<Owned>, u64)>>,
+}
+
+/// A buffer or texture that is freed with the last who counts it ([`Gpu::count_held`]).
+pub(super) enum Owned {
+	Buffer(wgpu::Buffer),
+	Texture(wgpu::Texture),
+}
+
+/// Bytes the GPU holds: whoever draws with them keeps this beside them.
+pub(super) struct HeldBytes {
+	memory: Arc<HeldMemory>,
+	bytes: u64,
+	owned: Vec<Owned>,
+}
+
+impl Drop for HeldBytes {
+	fn drop(&mut self) {
+		self.memory.let_go.lock().push((std::mem::take(&mut self.owned), self.bytes));
+	}
+}
 
 /// The adapter's own memory in use by every program, as Windows counts it (the "GPU Adapter Memory"
 /// counter of the adapter's LUID, what Task Manager shows as dedicated GPU memory: within ~15 ms of an
@@ -439,6 +476,10 @@ const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (768 + 192);
 /// Maximum queued upload bytes allowed in flight across non-blocking submissions before waiting on
 /// the oldest batch (`R_OBJECT_ASYNC_UPLOAD=1`).
 const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
+
+/// The most meshes and textures the GPU may hold where nothing says how much it has room for, as in a browser: the 1 GB a page
+/// may give a model in assets, and half as much again for what is made of them and of its parts.
+const MAX_HELD_BYTES: u64 = 1536 << 20;
 
 #[derive(Default)]
 struct UploadRing {
@@ -1090,6 +1131,10 @@ impl Gpu {
 			upload_ring: Mutex::default(),
 			never_waits: cfg!(target_arch = "wasm32").into(),
 			held_back: false.into(),
+			held_memory: Arc::default(),
+			full: false.into(),
+			#[cfg(test)]
+			most_held: MAX_HELD_BYTES.into(),
 			#[cfg(test)]
 			untold: false.into(),
 			queue_lock: RwLock::new(()),
@@ -1162,7 +1207,7 @@ impl Gpu {
 		ring.push(submission, pending);
 	}
 
-	fn never_waits(&self) -> bool {
+	pub(super) fn never_waits(&self) -> bool {
 		self.never_waits.load(std::sync::atomic::Ordering::Relaxed)
 	}
 
@@ -1183,12 +1228,18 @@ impl Gpu {
 
 	/// Refuses to write `bytes` more where they would take the uploads the GPU has not done yet past
 	/// [`Gpu::upload_budget`]: what is queued goes on its way, and the caller tries again in a later task, once the browser has
-	/// had a turn to say what is done ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good.
+	/// had a turn to say what is done ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good, and so
+	/// is one that would take what the GPU holds past [`MAX_HELD_BYTES`] ([`Gpu::count_held`]).
 	pub(super) fn upload_room(&self, bytes: u64) -> std::result::Result<(), NoRoom> {
 		use std::sync::atomic::Ordering;
 		let Some(budget) = self.upload_budget() else { return Ok(()) };
 		if bytes > budget {
 			return Err(NoRoom::Ever { bytes, budget });
+		}
+		let (held, most) = (self.held_bytes(), self.most_held());
+		if held + bytes > most {
+			self.full.store(true, Ordering::Relaxed);
+			return Err(NoRoom::Full { bytes, held, most });
 		}
 		if self.outstanding_uploads() + bytes <= budget {
 			return Ok(());
@@ -1214,6 +1265,53 @@ impl Gpu {
 		let mut ring = self.upload_ring.lock();
 		ring.retire(done);
 		ring.in_flight_bytes + self.pending_uploads.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Counts `bytes` the GPU holds in `owned` until what this gives is dropped, all clones of it. `None` where the system says how
+	/// much memory is in use ([`Gpu::vram`]) and a dropped buffer or texture is freed by itself: a browser does neither.
+	pub(super) fn count_held(&self, bytes: u64, owned: impl IntoIterator<Item = Owned>) -> Option<Arc<HeldBytes>> {
+		self.never_waits().then(|| {
+			self.held_memory.bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+			Arc::new(HeldBytes { memory: self.held_memory.clone(), bytes, owned: owned.into_iter().collect() })
+		})
+	}
+
+	/// The bytes [`Gpu::count_held`] counts now.
+	pub fn held_bytes(&self) -> u64 {
+		self.held_memory.bytes.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Frees what was counted and is let go of. A browser would by itself only when it collects its garbage, which it does by the
+	/// size of its own memory and not the GPU's. Not while a frame is recorded: it may still draw with some of it.
+	pub(super) fn free_let_go(&self) {
+		let let_go = std::mem::take(&mut *self.held_memory.let_go.lock());
+		for (owned, bytes) in let_go {
+			for owned in owned {
+				match owned {
+					Owned::Buffer(buffer) => buffer.destroy(),
+					Owned::Texture(texture) => texture.destroy(),
+				}
+			}
+			self.held_memory.bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+		}
+	}
+
+	/// Whether something was refused for what the GPU holds since this was last asked.
+	pub(super) fn take_full(&self) -> bool {
+		self.full.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	fn most_held(&self) -> u64 {
+		#[cfg(test)]
+		return self.most_held.load(std::sync::atomic::Ordering::Relaxed);
+		#[cfg(not(test))]
+		MAX_HELD_BYTES
+	}
+
+	/// Gives the GPU room for `most` bytes in all.
+	#[cfg(test)]
+	pub(crate) fn hold_at_most_for_tests(&self, most: u64) {
+		self.most_held.store(most, std::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// Whether an upload was refused for the ones before it since this was last asked: what was drawn meanwhile lacks it, and a
@@ -1420,6 +1518,11 @@ impl Gpu {
 
 	/// Whether this device supports GPU-driven indirect multi-draw and bindless texture arrays.
 	pub(super) fn supports_gpu_driven(&self) -> bool {
+		// (no browser's device does, so neither does one that stands for it)
+		#[cfg(test)]
+		if self.never_waits() {
+			return false;
+		}
 		self.adapter_info.device_type != wgpu::DeviceType::Cpu
 			&& self.features.contains(
 				wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
@@ -1853,6 +1956,43 @@ mod cache_tests {
 		assert_eq!(gpu.outstanding_uploads(), 0);
 		// one past the budget by itself never has room, and is no reason to come back
 		assert!(gpu.upload_room(MAX_IN_FLIGHT_UPLOAD_BYTES + 1).is_err() && !gpu.take_held_back());
+	}
+
+	/// What is counted as held is so until the last who counts it lets go, and the GPU's until it is freed: a browser frees a buffer
+	/// or texture nobody has any more when it likes.
+	#[test]
+	fn what_is_let_go_of_is_counted_until_it_is_freed() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+		let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		let texture = gpu.device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+		let count = || gpu.count_held(MAX_HELD_BYTES - 1, [Owned::Buffer(buffer.clone()), Owned::Texture(texture.clone())]);
+		let writes = || {
+			let writes: [&dyn Fn(); 2] = [&|| gpu.queue.write_buffer(&buffer, 0, &[0; 4]), &|| gpu.queue.write_texture(texture.as_image_copy(), &[0; 4], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) }, size)];
+			writes.map(|write| {
+				gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+				write();
+				pollster::block_on(gpu.device.pop_error_scope()).is_none()
+			})
+		};
+		assert!(count().is_none() && gpu.held_bytes() == 0, "counted where the system does");
+		gpu.never_wait_for_tests();
+		let first = count().unwrap();
+		let second = first.clone();
+		gpu.upload_room(1).expect("room for the last byte");
+		let full = gpu.upload_room(2).unwrap_err();
+		assert_eq!(full, NoRoom::Full { bytes: 2, held: MAX_HELD_BYTES - 1, most: MAX_HELD_BYTES });
+		assert_eq!(full.to_string(), "no room for 1 KB more: the GPU holds 1535 MB, of 1536 at most in a browser");
+		assert!(!gpu.take_held_back(), "a later call finds no more room");
+		assert!(gpu.take_full() && !gpu.take_full());
+		drop(first);
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "somebody has it still");
+		drop(second);
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "a frame may still draw with it");
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (0, [false; 2]));
+		gpu.upload_room(2).unwrap();
 	}
 
 	/// Pipelined non-blocking `Gpu::uploaded` ring produces identical GPU buffer/texture contents to

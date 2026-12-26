@@ -2102,6 +2102,7 @@ impl Renderer {
 								bytes: (cached.scratch_verts.len() * std::mem::size_of::<super::geometry::Vertex>()) as u64,
 								proof: resources::StampProof::Remote,
 								_pooled: None,
+								counted: bind.counted.clone(),
 							});
 							cached.pose = Some(pose);
 							cached.mesh = Some(mesh.clone());
@@ -2144,7 +2145,7 @@ impl Renderer {
 					fallback_jobs.iter().map(skin_one).collect()
 				};
 				for (pos, cframe_changed, res) in skinned_results {
-					let Ok(((new_mesh, local, _), stable)) = res else {
+					let Ok(((new_mesh, local, _), stable, _)) = res else {
 						full_reprepare.push(pos);
 						continue;
 					};

@@ -127,7 +127,11 @@ those that are not there and those a texture pack names included. A file is fetc
 that comes counts towards the 512 MB, also of a file that turns out too large.
 
 **The GPU.** Uploads it has not finished stay within 256 MB: textures, meshes and all that r-object makes itself. What finds no
-room is loaded by a later call of `draw`.
+room is loaded by a later call of `draw`. A browser does not say how much memory the GPU has, so what it holds is counted too and
+stays within 1.5 GB: every texture and mesh, with what is made of them, such as a union smoothed at another angle, a skinned mesh in
+another pose or a truss of another length. What does not fit is left out of the frame, a skinned mesh drawn without its pose, and
+`stats` says so under `missing`. What a frame is drawn into, and the lists of what it draws, are not in this: they go by the size of
+the canvas and by the number of parts, which have limits of their own.
 
 **The canvas.** A view is drawn at 8192 pixels a side at most, or what the GPU has if that is less, and at no more pixels than
 4096 x 4096. A larger one, in `Viewer.create` or `resize`, is made smaller in its own shape.

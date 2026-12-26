@@ -140,7 +140,7 @@ fn an_r6_character_mesh_keeps_its_neon_limb_material() {
 		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
 		let mut errors = Vec::new();
 		let surface = kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
-		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
+		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true, None));
 		let (draw, _) = kit.renderer.prepare_part(part, mesh, surface, errors, 0, &context);
 		assert!(draw.missing.is_empty(), "{:?}", draw.missing);
 		assert_ne!(draw.instances[0].flags[1] & TEX_COLOR, 0, "{property}");
@@ -166,7 +166,7 @@ fn only_a_neon_meshparts_own_texture_replaces_the_material() {
 		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
 		let mut errors = Vec::new();
 		let surface = kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
-		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
+		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true, None));
 		let (prepared, _) = kit.renderer.prepare_part(part, mesh, surface, errors, 0, &context);
 		assert!(prepared.material_missing.is_empty(), "{:?}", prepared.material_missing);
 		if texture == Some(missing.as_str()) {

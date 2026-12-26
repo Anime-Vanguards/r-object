@@ -263,7 +263,9 @@ impl Source {
 			);
 		}
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-		super::resources::Held { texture, view, base, bytes: self.span(base).1 }
+		let bytes = self.span(base).1;
+		let _counted = gpu.count_held(bytes, [super::gpu::Owned::Texture(texture.clone())]);
+		super::resources::Held { texture, view, base, bytes, _counted }
 	}
 
 	/// Its levels from `base` on, read straight into a staging buffer of their own and copied level
@@ -576,7 +578,7 @@ impl super::Renderer {
 			}
 		}
 		let image = made.into_image();
-		self.gpu_room(GpuTexture::upload_bytes(&self.gpu, &image)).map_err(|error| LoadError::or_no_room(error, LoadError::Cached))?;
+		self.gpu_room(GpuTexture::upload_bytes(&self.gpu, &image)).map_err(|error| LoadError::or_no_room(error.context(uri.to_string()), LoadError::Cached))?;
 		let texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
 		Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false })
 	}

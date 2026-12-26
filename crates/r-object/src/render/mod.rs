@@ -2370,6 +2370,8 @@ pub struct EnvironmentMaps {
 	/// specular chain's alpha holds the haze's share, blurred level by level as the colour)
 	haze: Option<[Vec3; 6]>,
 	bytes: u64,
+	/// What counts them ([`gpu::Gpu::count_held`]), its images' apart
+	_counted: Option<Arc<gpu::HeldBytes>>,
 }
 
 /// A skybox image's RGBA8 texels at `width` x `height`: its own when it has that size, else sampled
@@ -2631,6 +2633,7 @@ struct EnvironmentUpload<'a> {
 struct SkyImages {
 	view: wgpu::TextureView,
 	bytes: u64,
+	_counted: Option<Arc<gpu::HeldBytes>>,
 	rotation: glam::Mat3,
 	tint: Option<(Vec3, Vec3)>,
 	atmosphere: Option<environment::AtmosphereParams>,
@@ -2746,11 +2749,19 @@ struct SkyBase {
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
 	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
-	/// The sky pass's images, their size in bytes, and whether they are the default sky's own (SkyImages::seamless)
-	images: Option<(wgpu::TextureView, u64, bool)>,
+	/// The sky pass's images, and whether they are the default sky's own (SkyImages::seamless)
+	images: Option<(SkyTexture, bool)>,
 	bytes: u64,
 	/// True when every local skybox face was proven to match its snapshot (`false` if any moved).
 	stable: bool,
+}
+
+/// A sky's images on the GPU: their size in bytes, and what counts them ([`gpu::Gpu::count_held`]).
+#[derive(Clone)]
+struct SkyTexture {
+	view: wgpu::TextureView,
+	bytes: u64,
+	counted: Option<Arc<gpu::HeldBytes>>,
 }
 
 impl Weighed for SkyBase {
@@ -5029,6 +5040,7 @@ impl Renderer {
 		self.meshes.fit();
 		self.megabuffer.prune();
 		self.prune_bindless();
+		self.gpu.free_let_go();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		Released { kept, guis, skins, assets }
 	}
@@ -5042,6 +5054,7 @@ impl Renderer {
 		self.materials.lock().retain(|_, material| material.strong_count() > 0);
 		self.megabuffer.prune();
 		self.prune_bindless();
+		self.gpu.free_let_go();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		freed
 	}
@@ -6114,11 +6127,12 @@ impl Renderer {
 					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
-			mesh.smooth(smoothing);
-			let cpu = geometry::from_mesh(&mesh);
-			if let Err(err) = self.gpu_room(mesh_bytes(&cpu)) {
+			// (before it is smoothed, which takes the longest and is for nothing without room)
+			if let Err(err) = self.gpu_room((mesh.vertex_count() * std::mem::size_of::<geometry::Vertex>() + mesh.indices.len() * 4) as u64) {
 				return Err(LoadError::or_no_room(err, LoadError::Uncached));
 			}
+			mesh.smooth(smoothing);
+			let cpu = geometry::from_mesh(&mesh);
 			let mut uploaded = GpuMesh::upload(&self.gpu, "union", &cpu);
 			uploaded.proof = proof;
 			if self.gpu.supports_gpu_driven() {
@@ -6466,7 +6480,7 @@ impl Renderer {
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
-		let images = base.images.clone().map(|(view, _, seamless)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless });
+		let images = base.images.clone().map(|(SkyTexture { view, counted, .. }, seamless)| SkyImages { view, bytes: 0, _counted: counted, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless });
 		let reflected = shown.as_ref().unwrap_or(mirrored);
 		// what distant surfaces fade into is the sky that lights them: a chain of its own where the one mirrored differs from it
 		let faded = upright.as_deref().or(tint.map(|_| cube)).map(|drawn| match &hazed {
@@ -6525,8 +6539,7 @@ impl Renderer {
 		let images = if square && self.sky_blocks && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
 			self.gpu.upload_room(blocks.iter().flat_map(|face| &face[first_sky_level(face.len(), size)..]).map(|level| level.len() as u64).sum())?;
-			let (view, bytes) = self.upload_sky_blocks(&blocks, size);
-			Some((view, bytes, default_images))
+			Some((self.upload_sky_blocks(&blocks, size), default_images))
 		} else {
 			let width = sizes.iter().map(|(width, _)| *width).max().unwrap_or(1);
 			let height = sizes.iter().map(|(_, height)| *height).max().unwrap_or(1);
@@ -6538,14 +6551,13 @@ impl Renderer {
 			let texels: Vec<&[u8]> = resampled.iter().map(|face| face.as_ref()).collect();
 			let (width, height, levels) = sky_texel_levels(&texels, below, &sizes, width, height);
 			self.gpu.upload_room(levels.iter().flatten().map(|face| face.len() as u64).sum())?;
-			let (view, bytes) = self.upload_sky_rgba_levels(&levels, width, height);
-			Some((view, bytes, default_images))
+			Some((self.upload_sky_rgba_levels(&levels, width, height), default_images))
 		};
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light)];
-		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes, _)| *bytes);
+		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(images, _)| images.bytes);
 		Ok(resources::LoadOutcome { value: SkyBase { instead: None, cube, light, upright, images, bytes, stable }, keep: stable, offline_fallback: false })
 	}
 
@@ -6557,7 +6569,7 @@ impl Renderer {
 
 	/// The skybox's six images as stored, [level][face] ([`sky_texel_levels`]: the first level `width` x `height`), in a 2D
 	/// array for the sky pass; returns the array and its size in bytes.
-	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> (wgpu::TextureView, u64) {
+	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> SkyTexture {
 		let device = &self.gpu.device;
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("sky images"),
@@ -6580,15 +6592,20 @@ impl Renderer {
 				);
 			}
 		}
-		let bytes = levels.iter().flatten().map(|face| face.len() as u64).sum();
+		self.sky_texture(texture, levels.iter().flatten().map(|face| face.len() as u64).sum())
+	}
+
+	/// The sky images just written to `texture`, of `bytes`.
+	fn sky_texture(&self, texture: wgpu::Texture, bytes: u64) -> SkyTexture {
 		self.gpu.count_upload(bytes);
-		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
+		let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+		SkyTexture { view, bytes, counted: self.gpu.count_held(bytes, [gpu::Owned::Texture(texture)]) }
 	}
 
 	/// The skybox's six BC1 images (all `size` square, the same number of levels) in a 2D array of
 	/// their own blocks and mips, from the first level of at most SKY_IMAGE_TEXELS a side; returns the
 	/// array and its size in bytes.
-	fn upload_sky_blocks(&self, images: &[Vec<Vec<u8>>], size: u32) -> (wgpu::TextureView, u64) {
+	fn upload_sky_blocks(&self, images: &[Vec<Vec<u8>>], size: u32) -> SkyTexture {
 		let device = &self.gpu.device;
 		let levels = images[0].len();
 		let first = first_sky_level(levels, size);
@@ -6616,9 +6633,7 @@ impl Renderer {
 				);
 			}
 		}
-		let bytes = images.iter().flat_map(|face| &face[first..]).map(|level| level.len() as u64).sum();
-		self.gpu.count_upload(bytes);
-		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
+		self.sky_texture(texture, images.iter().flat_map(|face| &face[first..]).map(|level| level.len() as u64).sum())
 	}
 
 	/// Uploads the sky shown (the skybox, or the skybox through the Atmosphere) and the specular chain
@@ -6649,14 +6664,14 @@ impl Renderer {
 	fn upload_prewarmed_environment(&self, mut pre: prewarm::PrewarmedEnvironment) -> EnvironmentMaps {
 		pre.decompress_in_place();
 		let images = pre.images.map(|img| {
-			let ((view, bytes), seamless) = match img {
+			let (SkyTexture { view, bytes, counted }, seamless) = match img {
 				prewarm::PrewarmedSkyImages::Blocks { blocks, size, seamless } => (self.upload_sky_blocks(&blocks, size), seamless),
 				prewarm::PrewarmedSkyImages::Rgba { levels, width, height, seamless } => (self.upload_sky_rgba_levels(&levels, width, height), seamless),
 				prewarm::PrewarmedSkyImages::CompressedBlocks { .. } | prewarm::PrewarmedSkyImages::CompressedRgba { .. } => {
 					unreachable!("decompressed above")
 				}
 			};
-			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, seamless }
+			SkyImages { view, bytes, _counted: counted, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, seamless }
 		});
 		let sky_halves = pre.sky_halves.into_raw();
 		let specular_levels: Vec<SpecularLevel> = pre.specular_levels.into_iter().map(|(s, h)| (s, h.into_raw())).collect();
@@ -6717,8 +6732,11 @@ impl Renderer {
 		let image_bytes = images.as_ref().map_or(0, |images| images.bytes);
 		let chain_bytes = (chain_size * chain_size * 6 * 8 * 4 / 3) as u64 * if faded_texture.is_some() { 2 } else { 1 };
 		let specular = cube_view(&specular_texture);
-		self.gpu.count_upload((sky_size * sky_size * 6 * 8) as u64 + chain_bytes);
+		let bytes = (sky_size * sky_size * 6 * 8) as u64 + chain_bytes;
+		self.gpu.count_upload(bytes);
+		let owned = [Some(&sky_texture), Some(&specular_texture), faded_texture.as_ref()].into_iter().flatten().map(|texture| gpu::Owned::Texture(texture.clone()));
 		EnvironmentMaps {
+			_counted: self.gpu.count_held(bytes, owned),
 			instead: None,
 			sky: cube_view(&sky_texture),
 			images,
@@ -6727,7 +6745,7 @@ impl Renderer {
 			specular_levels: specular_levels.len() as u32,
 			cube: cube_light,
 			haze,
-			bytes: (sky_size * sky_size * 6 * 8) as u64 + chain_bytes + image_bytes,
+			bytes: bytes + image_bytes,
 		}
 	}
 
@@ -6886,11 +6904,21 @@ impl Renderer {
 
 	/// [`Renderer::prefetch`] that gives back what it loaded, so that nothing of it is let go of before a frame draws it. Where
 	/// nothing can wait for the GPU, as in a browser, it may stop short ([`Prefetched::whole`]): called again in a later task,
-	/// with what it loaded still held, it goes on from there.
+	/// with what it loaded still held, it goes on from there. What the GPU then has no memory for ([`gpu::Gpu::count_held`]) stays
+	/// out of the scene's frames, and they say so.
 	pub fn prefetch_held(&self, scene: &Scene) -> Prefetched {
 		self.gpu.take_held_back();
 		let held = Mutex::default();
 		self.load_ahead(scene, Some(&held));
+		if !self.gpu.held_back() && self.gpu.take_full() {
+			// the caches keep what nothing draws with any more: without it there may be room
+			let before = self.gpu.held_bytes();
+			self.release_assets();
+			if self.gpu.held_bytes() < before {
+				self.forget_failures();
+				self.load_ahead(scene, Some(&held));
+			}
+		}
 		Prefetched { whole: !self.gpu.take_held_back(), ..held.into_inner() }
 	}
 
@@ -7879,7 +7907,7 @@ impl Renderer {
 			instances: Vec::new(),
 			draws: Vec::new(),
 			main: None,
-			drawn: mesh.as_ref().ok().map(|((mesh, local, _), _)| transformed_bounds(local, mesh.drawn)),
+			drawn: mesh.as_ref().ok().map(|((mesh, local, _), ..)| transformed_bounds(local, mesh.drawn)),
 			organic: material.flags & TEX_ORGANIC != 0,
 			plain: !material.varied && matches!(part.material, materials::PLASTIC | materials::SMOOTH_PLASTIC),
 			material_missing,
@@ -7930,8 +7958,9 @@ impl Renderer {
 				flags &= !TEX_VERTEX_COLOR;
 			}
 			let (mesh, local, is_mesh) = match mesh {
-				Ok((mesh, skin_stable)) => {
+				Ok((mesh, skin_stable, unposed)) => {
 					stable &= skin_stable;
+					missing.extend(unposed.map(|why| format!("{}: {why}", part.path)));
 					if let (Some(local_keys), Some(uri)) = (local_keys, mesh_uri) {
 						stable &= proof_matches(uri, &mesh.0.proof, local_keys);
 					}
@@ -10412,15 +10441,13 @@ impl Renderer {
 			}
 		}
 		let volume = match environment.clouds.filter(|_| sky_on > 0.5) {
-			// (made by a later frame once there is room)
-			Some(_) if self.clouds.get().is_none() && self.gpu.upload_room(clouds::VOLUME_BYTES).is_err() => None,
-			Some(_) => match self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)) {
-				Ok(volume) => Some(volume),
-				Err(error) => {
-					stats.missing.push(format!("Terrain Clouds: {error}"));
-					None
-				}
-			},
+			// (without room for them now, made by a later frame)
+			Some(_) => match self.clouds.get().map_or_else(|| self.gpu.upload_room(clouds::VOLUME_BYTES), |_| Ok(())) {
+				Ok(()) => self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)).as_ref().map_err(String::clone),
+				Err(error) => Err(error.to_string()),
+			}
+			.map_err(|error| stats.missing.push(format!("Terrain Clouds: {error}")))
+			.ok(),
 			None => None,
 		};
 		let (buffer_width, buffer_height) = clouds::buffer_size(render_width, render_height, supersample);
@@ -12649,7 +12676,7 @@ struct PartContext<'a> {
 
 /// A part's mesh as [`Renderer::prepare_part`] takes it: [`Renderer::part_mesh`]'s, through
 /// [`Renderer::skinned_checked`].
-type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool)>;
+type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool, Option<String>)>;
 
 /// A fresh part's position in the scene and the rest of its inputs to [`Renderer::prepare_part`].
 type PartInput = (usize, PartMesh, PartMaterial, Vec<String>, Option<Part>);
@@ -15439,6 +15466,235 @@ mod camera_reuse_tests {
 			}
 		}
 		assert_eq!(held.meshes.len(), 256);
+	}
+
+	/// Work done as a browser does it, on one thread: several would each find the same room.
+	fn on_one_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+		rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(work)
+	}
+
+	/// `count` parts of `class`, each made its own by `set`.
+	fn copies(class: &'static str, count: usize, set: impl Fn(&mut ModelBuilder, rbx_dom_weak::types::Ref, usize)) -> Scene {
+		let mut model = ModelBuilder::new("Copies");
+		for copy in 0..count {
+			let part = model.part(&PartSpec { class, name: format!("{copy}"), cframe: Affine3A::from_translation(Vec3::X * copy as f32), size: Vec3::splat(2.0), ..Default::default() });
+			set(&mut model, part, copy);
+		}
+		crate::scene::extract::extract(&model.into_document())
+	}
+
+	/// Trusses of a style and a length of their own, from `first` on.
+	fn unlike_trusses(count: usize, first: usize) -> Scene {
+		copies("TrussPart", count, |model, part, copy| {
+			model.set(part, "Style", rbx_dom_weak::types::Enum::from_u32((first + copy) as u32));
+			model.set(part, "Size", rbx_dom_weak::types::Vector3::new(2.0, (first + copy + 100) as f32 * 2.0, 2.0));
+		})
+	}
+
+	/// Unions of one mesh, a bumpy sheet, each with a SmoothingAngle of its own.
+	fn unlike_unions(count: usize) -> Scene {
+		const SIDE: u32 = 24;
+		let corners = || (0..SIDE * SIDE).map(|corner| (corner % SIDE, corner / SIDE));
+		let floats = |values: [f32; 3]| values.into_iter().flat_map(f32::to_le_bytes);
+		let mut data = b"RENGMESH".to_vec();
+		data.extend([1, SIDE * SIDE, (SIDE - 1) * (SIDE - 1) * 2].into_iter().flat_map(u32::to_le_bytes));
+		data.extend(corners().flat_map(|(x, y)| floats([x as f32 / SIDE as f32, y as f32 / SIDE as f32, (x * y % 3) as f32 * 0.1])));
+		data.extend(corners().flat_map(|_| floats([0.0, 0.0, 1.0])));
+		data.extend([200, 200, 200, 255].repeat((SIDE * SIDE) as usize));
+		data.extend(vec![0; (SIDE * SIDE) as usize]);
+		data.extend(corners().filter(|(x, y)| x + 1 < SIDE && y + 1 < SIDE).flat_map(|(x, y)| [0, 1, SIDE + 1, 0, SIDE + 1, SIDE].map(|step| y * SIDE + x + step)).flat_map(u32::to_le_bytes));
+		copies("UnionOperation", count, |model, part, copy| {
+			model.set(part, "MeshData", rbx_dom_weak::types::BinaryString::from(data.clone()));
+			model.set(part, "InitialSize", rbx_dom_weak::types::Vector3::new(1.0, 1.0, 1.0));
+			model.set(part, "SmoothingAngle", (copy + 1) as f32);
+		})
+	}
+
+	/// MeshParts of the skinned mesh `rbxassetid://42` ([`skinned_quad`]), each with its bone turned by an angle of its own.
+	fn unlike_poses(count: usize) -> Scene {
+		copies("MeshPart", count, |model, part, copy| {
+			model.set(part, "MeshContent", Content::from_uri("rbxassetid://42"));
+			model.set(part, "InitialSize", rbx_dom_weak::types::Vector3::new(2.0, 2.0, 2.0));
+			model.set(part, "HasSkinnedMesh", true);
+			let bone = |name: &str, frame: Affine3A| rbx_dom_weak::InstanceBuilder::new("Bone").with_name(name).with_property("CFrame", crate::scene::build::cframe(frame));
+			let root = model.child(part, bone("Root", Affine3A::IDENTITY));
+			model.child(root, bone("Child", Affine3A::from_translation(Vec3::Y) * Affine3A::from_rotation_z((copy + 1) as f32 * 0.1)));
+		})
+	}
+
+	/// A mesh of a quad with two bones, Root and Child, that follows Child.
+	fn skinned_quad() -> Vec<u8> {
+		let floats = |values: &[f32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let words = |values: &[u32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let shorts = |values: &[u16]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let names = b"Root\0Child\0";
+		let mut mesh = b"version 4.01\n".to_vec();
+		// the header: its bytes, what made it; vertices, faces; levels, bones; the names' bytes; subsets, and the levels of full detail
+		mesh.extend([shorts(&[24, 3]), words(&[4, 4]), shorts(&[0, 2]), words(&[names.len() as u32]), shorts(&[1]), vec![1, 0]].concat());
+		for corner in [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]] {
+			mesh.extend(floats(&[corner[0], corner[1], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+			mesh.extend([254, 127, 127, 254, 255, 255, 255, 255]);
+		}
+		mesh.extend([0, 0, 0, 0, 255, 0, 0, 0].repeat(4));
+		mesh.extend(words(&[0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]));
+		for (name, parent, up) in [(0, u16::MAX, 0.0), (5, 0, 1.0)] {
+			mesh.extend([words(&[name]), shorts(&[parent, u16::MAX]), floats(&[2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, up, 0.0])].concat());
+		}
+		mesh.extend(names);
+		mesh.extend(words(&[0, 4, 0, 4, 2]));
+		mesh.extend(shorts(&[&[1, 0][..], &[u16::MAX; 24]].concat()));
+		mesh
+	}
+
+	/// A small file can have meshes made for it without end: a truss of every kind, a union smoothed at every angle, a skinned
+	/// mesh in every pose. Those there is no memory for on the GPU are left out of the frame, which says so, and all of it is
+	/// free again for the next scene.
+	#[test]
+	fn meshes_made_without_end_stop_at_what_the_gpu_may_hold() {
+		const COPIES: usize = 12;
+		let state = FixtureState::new("held-meshes");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
+		let views = [view([7.0, 6.0, -14.0])];
+		let frame = |scene: &Scene| on_one_thread(|| renderer.render_kept(scene, &views, &ClipKept::new())).unwrap();
+		let let_go = || {
+			renderer.forget_failures();
+			renderer.release_assets();
+		};
+		// (what every frame has is there before and stays: the sky, its sun and moon, and what all of them are made of)
+		let plain = copies("Part", 1, |_, _, _| {});
+		let _sky = renderer.environment(&plain, &mut Vec::new(), &mut 0);
+		let _bodies = ["sun", "moon"].map(|body| renderer.load_whole(&format!("rbxasset://sky/{body}.jpg"), TextureUse::Color).unwrap());
+		let _plastic = on_one_thread(|| renderer.prefetch_held(&plain));
+		let (_, stats) = frame(&plain);
+		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
+		let_go();
+		let base = gpu.held_bytes();
+		for what in ["trusses", "unions", "poses"] {
+			let unlike = |count: usize| match what {
+				"trusses" => unlike_trusses(count, 0),
+				"unions" => unlike_unions(count),
+				_ => unlike_poses(count),
+			};
+			let scene = unlike(COPIES);
+			let all = on_one_thread(|| renderer.prefetch_held(&scene));
+			let takes = gpu.held_bytes() - base;
+			let sizes: HashMap<*const GpuMesh, u64> = all.meshes.iter().map(|mesh| (Arc::as_ptr(mesh), mesh.bytes)).collect();
+			assert!(all.whole && sizes.len() == COPIES, "{what}: {} meshes", sizes.len());
+			assert!(takes >= sizes.values().sum::<u64>(), "{what}: {takes} bytes counted");
+			// (a pose draws with its mesh's indices, which nobody else holds)
+			renderer.release_assets();
+			assert_eq!(gpu.held_bytes() - base, takes, "{what}: freed while they are held");
+			let (whole, stats) = frame(&scene);
+			assert!(stats.missing.is_empty(), "{what}: {:?}", stats.missing);
+			drop(all);
+			let_go();
+			assert_eq!(gpu.held_bytes(), base, "{what}: held by nothing");
+
+			let most = base + takes / 3;
+			gpu.hold_at_most_for_tests(most);
+			let held = on_one_thread(|| renderer.prefetch_held(&scene));
+			assert!(held.whole && gpu.held_bytes() > base && gpu.held_bytes() <= most, "{what}: {} of {most} bytes held", gpu.held_bytes());
+			let tried = || renderer.meshes.misses.load(std::sync::atomic::Ordering::Relaxed);
+			let before = tried();
+			let (some, stats) = frame(&scene);
+			assert!(gpu.held_bytes() <= most, "{what}: the frame took more");
+			assert_eq!(tried(), before, "{what}: made again only to be refused");
+			let left_out = stats.missing.iter().filter(|reason| reason.contains("at most in a browser")).count();
+			assert!((COPIES / 2..COPIES).contains(&left_out) && left_out == stats.missing.len(), "{what}: {:?}", stats.missing);
+			assert!(some[0].rgba.len() == whole[0].rgba.len() && some[0].rgba != whole[0].rgba, "{what}: the same with and without them");
+			drop(held);
+			let_go();
+			assert_eq!(gpu.held_bytes(), base, "{what}: held by nothing");
+			let (again, stats) = frame(&unlike(1));
+			assert!(stats.missing.is_empty() && !again.is_empty(), "after the {what}: {:?}", stats.missing);
+			let_go();
+			gpu.hold_at_most_for_tests(u64::MAX);
+		}
+	}
+
+	/// What the caches keep of a scene no longer drawn makes room for the one that is.
+	#[test]
+	fn what_nothing_draws_with_gives_way_on_a_full_gpu() {
+		let state = FixtureState::new("held-idle");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		drop(on_one_thread(|| renderer.prefetch_held(&unlike_trusses(6, 0))));
+		let most = gpu.held_bytes() + (64 << 10);
+		gpu.hold_at_most_for_tests(most);
+		let other = unlike_trusses(5, 6);
+		let held = on_one_thread(|| renderer.prefetch_held(&other));
+		assert!(held.whole && held.meshes.len() == 5, "{} meshes", held.meshes.len());
+		assert!(gpu.held_bytes() <= most);
+		// and what is drawn does not: it is there still, and not made again
+		let first: Vec<*const GpuMesh> = held.meshes.iter().map(Arc::as_ptr).collect();
+		let more = on_one_thread(|| renderer.prefetch_held(&unlike_trusses(11, 0)));
+		assert!(more.whole && more.meshes.len() < 11 && gpu.held_bytes() <= most);
+		let again = on_one_thread(|| renderer.prefetch_held(&other));
+		assert_eq!(again.meshes.iter().map(Arc::as_ptr).collect::<Vec<_>>(), first);
+	}
+
+	/// All that goes up to the GPU for a scene is counted as held there, and nothing of it once the scene is gone.
+	#[test]
+	fn what_goes_up_to_the_gpu_is_held_there() {
+		let state = FixtureState::new("held-all");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
+		let mut scene = card(&renderer);
+		for other in [unlike_trusses(1, 0), unlike_unions(1), unlike_poses(1)] {
+			scene.parts.extend(other.parts);
+		}
+		scene.parts.push(Arc::new(shaped(Vec3::ONE, Geometry::Collision { mesh: Arc::new(crate::scene::collision::Triangles { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 3], colors: Vec::new(), indices: vec![0, 1, 2], hulls: 1 }), key: 9, initial_size: Vec3::ONE })));
+		gpu.untold_for_tests(true);
+		let (before, sent) = (gpu.held_bytes(), gpu.outstanding_uploads());
+		let loaded = on_one_thread(|| renderer.prefetch_held(&scene));
+		let maps = renderer.environment(&scene, &mut Vec::new(), &mut 0);
+		let detail = renderer.draw_detail_maps(&mut Vec::new());
+		assert!(loaded.whole && maps.images.is_some() && detail.is_some());
+		assert_eq!(gpu.held_bytes() - before, gpu.outstanding_uploads() - sent);
+		let (held, sent) = (gpu.held_bytes(), gpu.outstanding_uploads());
+		let clouds = clouds::load(&gpu, &renderer.assets).unwrap();
+		assert!(gpu.held_bytes() - held >= gpu.outstanding_uploads() - sent && gpu.held_bytes() > held);
+		drop((loaded, maps, detail, clouds));
+		renderer.assets.forget_provided();
+		renderer.forget_failures();
+		renderer.release_assets();
+		assert!((1 << 20..2 << 20).contains(&(gpu.held_bytes() - before)), "the detail maps alone are kept: {} bytes", gpu.held_bytes() - before);
+		// an image refused is said like any other that is missing
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let scene = card(&renderer);
+		gpu.hold_at_most_for_tests(gpu.held_bytes() + (1 << 20));
+		let (_, stats) = on_one_thread(|| renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new())).unwrap();
+		assert!(stats.missing.iter().any(|reason| reason.contains("rbxassetid://7") && reason.contains("at most in a browser")), "{:?}", stats.missing);
+	}
+
+	/// A GPU with room for nothing more still has a frame drawn, which says what it lacks of what r-object makes itself.
+	#[test]
+	fn a_frame_on_a_full_gpu_says_what_it_lacks() {
+		let state = FixtureState::new("held-full");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let mut scene = copies("Part", 1, |model, part, _| model.set(part, "Material", rbx_dom_weak::types::Enum::from_u32(256)));
+		scene.materials.use_2022 = false;
+		scene.environment.clouds = Some(crate::scene::environment::Clouds { cover: 0.5, density: 0.7, color: Vec3::ONE });
+		let views = [view([7.0, 6.0, -14.0])];
+		let frame = || on_one_thread(|| renderer.render_kept(&scene, &views, &ClipKept::new())).unwrap();
+		gpu.hold_at_most_for_tests(gpu.held_bytes());
+		let (images, stats) = frame();
+		assert_eq!(images.len(), 1);
+		for (start, end) in [("rbxasset://", "at most in a browser"), ("detail normal maps: ", "at most in a browser"), ("Terrain Clouds: ", "at most in a browser"), ("", "at most in a browser (using a gradient sky)")] {
+			assert!(stats.missing.iter().any(|reason| reason.starts_with(start) && reason.ends_with(end)), "{start}: {:?}", stats.missing);
+		}
+		gpu.hold_at_most_for_tests(u64::MAX);
+		renderer.forget_failures();
+		assert_eq!(frame().1.missing, Vec::<String>::new());
 	}
 
 	/// Six small images can be six vast ones once stretched to one size: 8192 x 1 and 1 x 8192 to 8192 x 8192 each. A browser

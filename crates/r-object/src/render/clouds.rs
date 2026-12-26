@@ -208,6 +208,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 pub struct Volumes {
 	pub shape: wgpu::TextureView,
 	pub detail: wgpu::TextureView,
+	_counted: Option<std::sync::Arc<super::gpu::HeldBytes>>,
 }
 
 /// The file of a cloud volume: the install's, or without one its stand-in.
@@ -222,7 +223,9 @@ fn load_volume(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets, path: &s
 
 /// The cloud volumes with their mips (the install's, or r-object's own without one), or why not.
 pub fn load(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets) -> Result<Volumes, String> {
-	Ok(Volumes { shape: load_volume(gpu, assets, "sky/clouds.dds")?, detail: load_volume(gpu, assets, "sky/cloudDetail3D.dds")? })
+	let (shape, detail) = (load_volume(gpu, assets, "sky/clouds.dds")?, load_volume(gpu, assets, "sky/cloudDetail3D.dds")?);
+	let owned = [&shape, &detail].map(|view| super::gpu::Owned::Texture(view.texture().clone()));
+	Ok(Volumes { _counted: gpu.count_held(VOLUME_BYTES, owned), shape, detail })
 }
 
 /// A volume's first level on the CPU: its size (x, y, z) and texels, x fastest.

@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use wgpu::util::DeviceExt;
 
 use super::geometry::CpuMesh;
-use super::gpu::Gpu;
+use super::gpu::{Gpu, HeldBytes, Owned};
 
 /// Provenance of a cached resource with respect to local files on disk: what stamp its bytes were
 /// proven to match at read time, so higher-level caches (materials, prepared parts/scenes, skies,
@@ -88,6 +88,8 @@ pub struct GpuMesh {
 	pub proof: StampProof,
 	/// Pool return guard for single-use skinned vertex buffers.
 	pub(super) _pooled: Option<PooledVertexBuffer>,
+	/// What counts its buffers, those it shares with its bind mesh included ([`Gpu::count_held`])
+	pub(super) counted: Vec<Arc<HeldBytes>>,
 }
 
 /// The triangles of a mesh's finest level (`lods[0]`) a decal may draw on, per box face (NormalId
@@ -224,6 +226,7 @@ impl GpuMesh {
 		let bytes = (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64;
 		// staged until a submission carries them, as queued writes are
 		gpu.uploaded(bytes);
+		let counted = gpu.count_held(bytes, [Owned::Buffer(vertex_buffer.clone()), Owned::Buffer(index_buffer.clone())]).into_iter().collect();
 		Self {
 			vertex_buffer,
 			index_buffer,
@@ -240,6 +243,7 @@ impl GpuMesh {
 			bytes,
 			proof: StampProof::Remote,
 			_pooled: None,
+			counted,
 		}
 	}
 }
@@ -279,6 +283,8 @@ pub struct Held {
 	pub view: wgpu::TextureView,
 	pub base: u32,
 	pub bytes: u64,
+	/// What counts them ([`Gpu::count_held`])
+	pub(super) _counted: Option<Arc<HeldBytes>>,
 }
 
 impl Drop for GpuTexture {
@@ -353,12 +359,18 @@ impl GpuTexture {
 		}
 		gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-		Ok(Self::whole(texture, view, image.width, image.height, [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5], bytes))
+		let _counted = gpu.count_held(bytes, [Owned::Texture(texture.clone())]);
+		let flags = [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5];
+		Ok(Self::holding(Held { texture, view, base: 0, bytes, _counted }, image.width, image.height, flags))
 	}
 
 	/// A texture the GPU holds whole: `[has_alpha, dxt5nm, normal_rg]`, its levels' bytes.
-	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None }
+	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, flags: [bool; 3], bytes: u64) -> Self {
+		Self::holding(Held { texture, view, base: 0, bytes, _counted: None }, width, height, flags)
+	}
+
+	fn holding(held: Held, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3]) -> Self {
+		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: held.bytes, held: parking_lot::RwLock::new(Some(held)), source: None, id: 0, proof: StampProof::Remote, stand_in: None }
 	}
 
 	/// A texture whose levels are read from `source` once asked for, with its slot in the residency
@@ -515,19 +527,20 @@ impl LoadError {
 
 	/// `error`, which goes by `other` unless it is of an upload that had no room ([`super::gpu::NoRoom`]).
 	pub(super) fn or_no_room(error: anyhow::Error, other: fn(anyhow::Error) -> LoadError) -> LoadError {
-		match error.downcast::<super::gpu::NoRoom>() {
-			Ok(error) => error.into(),
-			Err(error) => other(error),
+		match error.downcast_ref::<super::gpu::NoRoom>() {
+			Some(super::gpu::NoRoom::Yet) => LoadError::Uncached(error),
+			Some(super::gpu::NoRoom::Ever { .. } | super::gpu::NoRoom::Full { .. }) => LoadError::Cached(error),
+			None => other(error),
 		}
 	}
 }
 
-/// Room for the uploads before it is there in a moment; for one past their whole budget it never is.
+/// Room for the uploads before it is there in a moment; for one past their whole budget it never is, nor on a full GPU.
 impl From<super::gpu::NoRoom> for LoadError {
 	fn from(error: super::gpu::NoRoom) -> Self {
 		match error {
 			super::gpu::NoRoom::Yet => LoadError::Uncached(error.into()),
-			super::gpu::NoRoom::Ever { .. } => LoadError::Cached(error.into()),
+			super::gpu::NoRoom::Ever { .. } | super::gpu::NoRoom::Full { .. } => LoadError::Cached(error.into()),
 		}
 	}
 }

@@ -22,6 +22,7 @@ const RETRY: Duration = Duration::from_secs(30);
 pub(super) struct DetailMaps {
 	texture: wgpu::Texture,
 	pub view: wgpu::TextureView,
+	_counted: Option<Arc<super::gpu::HeldBytes>>,
 }
 
 pub(super) struct DetailCache {
@@ -56,10 +57,12 @@ impl Renderer {
 	pub(super) fn detail_maps(&self, missing: &mut Vec<String>) -> Option<Arc<DetailMaps>> {
 		let mut held = self.detail_maps.lock();
 		let due = held.as_ref().is_none_or(|cache| !cache.missing.is_empty() && cache.made.elapsed() >= RETRY);
-		if due && self.gpu.upload_room(LAYER_BYTES * materials::DETAIL_MAPS.len() as u64).is_ok() {
-			match held.as_mut() {
-				Some(cache) => self.retry_detail_maps(cache),
-				None => *held = Some(self.make_detail_maps()),
+		if due {
+			match (self.gpu.upload_room(LAYER_BYTES * materials::DETAIL_MAPS.len() as u64), held.as_mut()) {
+				(Ok(()), Some(cache)) => self.retry_detail_maps(cache),
+				(Ok(()), None) => *held = Some(self.make_detail_maps()),
+				(Err(super::gpu::NoRoom::Yet), _) => {}
+				(Err(error), _) => missing.push(format!("detail normal maps: {error}")),
 			}
 		}
 		let cache = held.as_ref()?;
@@ -114,7 +117,8 @@ impl Renderer {
 		self.gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		let missing = errors.iter().flatten().cloned().collect();
-		DetailCache { maps: Arc::new(DetailMaps { texture, view }), loaded, errors, missing, made: Instant::now(), uploads: bytes }
+		let _counted = self.gpu.count_held(LAYER_BYTES * materials::DETAIL_MAPS.len() as u64, [super::gpu::Owned::Texture(texture.clone())]);
+		DetailCache { maps: Arc::new(DetailMaps { texture, view, _counted }), loaded, errors, missing, made: Instant::now(), uploads: bytes }
 	}
 
 	/// Retries only layers that have not loaded yet, uploading into the existing array texture so loaded
