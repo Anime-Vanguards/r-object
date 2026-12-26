@@ -973,11 +973,12 @@ pub(crate) use in_test_kit::block;
 			}
 			let mut patches = Patches::default();
 			let before = (grid.origin, grid.dims, grid.sky_layers);
-			grid = build_live(&scene, Some(grid), sun, light_box, &mut patches).unwrap();
+			grid = build_live(&scene, Some(grid), sun, light_box, None, &mut patches).unwrap();
 			if matches!(step % 15, 7..=9) && before == (grid.origin, grid.dims, grid.sky_layers) {
 				assert_ne!(grid.change, Change::Anew, "a count or order change rebuilt the grid");
 			}
 			grid.check(&scene, sun, light_box);
+			assert_eq!(Some(grid.place()), place_in(&scene, light_box, sun));
 		}
 	}
 
@@ -1229,7 +1230,7 @@ pub(crate) use in_test_kit::block;
 				let anew = propagate_sun(&transmission, dims, sun, Some(&mut fresh));
 				assert!(values == anew, "sun {round} step {step}: {} values differ", values.iter().zip(&anew).filter(|(a, b)| a != b).count());
 				assert!(light.iter().map(|value| value.to_bits()).eq(fresh.iter().map(|value| value.to_bits())), "sun {round} step {step}: the kept light differs");
-				let state = GridState { origin: Vec3::ZERO, dims, sky_layers: dims[1], sun_apart: false, values: values.clone(), sun: None, change, fillers: 0, casters: None, detail: None };
+				let state = GridState { origin: Vec3::ZERO, dims, sky_layers: dims[1], sun_apart: false, values: values.clone(), sun: None, change, fillers: 0, detail: None };
 				within(&state, &before, None, step);
 				assert_eq!(change.none(), before == values, "sun {round} step {step}");
 			}

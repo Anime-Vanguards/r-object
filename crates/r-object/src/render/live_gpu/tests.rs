@@ -839,9 +839,10 @@
 	}
 
 	/// A live view keeps where its grid's casters stand and what reads it, and looks only at what changed: after every move, removal and
-	/// change of what shows, its grid lies where one placed anew would.
+	/// change of what shows it knows what a look at the whole scene finds, and its grid reaches as far as one placed anew once the next
+	/// one is built, though it moves less often.
 	#[test]
-	fn a_live_views_grid_lies_where_one_placed_anew_does() {
+	fn a_live_views_grid_reaches_as_far_as_one_placed_anew() {
 		use super::super::{Background, CameraSpec, ClipKept, Renderer, ViewRequest};
 		use crate::render::lightgrid::tests::random_shares;
 		let state = FixtureState::new("live-gpu-grid-place");
@@ -863,7 +864,7 @@
 		}
 		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 90.0, 60.0], target: [0.0, 90.0, 0.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, quality: Some(1), ..Default::default() }];
 		let kept = ClipKept::live();
-		let mut places = Vec::new();
+		let (mut places, mut anews) = (Vec::new(), Vec::new());
 		for step in 0..60 {
 			let any = 1 + (random() * (scene.parts.len() - 2) as f32) as usize;
 			match step % 10 {
@@ -882,14 +883,86 @@
 				}
 			}
 			renderer.render_kept(&scene, &views, &kept).expect("a frame");
-			let cache = kept.live_cache.lock();
-			let geometry = &cache.as_ref().expect("the live cache stays seeded").geometry;
-			let light_box = light_box::first(&scene, &views, geometry.framing.camera, Some(&kept.light_boxes));
-			let anew = lightgrid::place_in(&scene, light_box, lightgrid::grid_sun(&scene));
-			assert_eq!(geometry.grid_place, anew, "step {step}");
-			if places.last() != Some(&anew) {
-				places.push(anew);
+			if let Some(next) = &mut kept.live_cache.lock().as_mut().expect("the live cache stays seeded").grid_next {
+				next.wait();
+			}
+			renderer.render_kept(&scene, &views, &kept).expect("the next frame");
+			let mut cache = kept.live_cache.lock();
+			let cache = cache.as_mut().expect("the live cache stays seeded");
+			let light_box = light_box::first(&scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes)).unwrap();
+			let sun = lightgrid::grid_sun(&scene);
+			let anew = lightgrid::place_in(&scene, Some(light_box), sun).unwrap();
+			let lies = cache.geometry.grid_place.unwrap();
+			assert!(lies.reaches(&anew), "step {step}: {lies:?} for {anew:?}");
+			if let Some(grid) = cache.grid.as_ref().filter(|grid| grid.state.kept()) {
+				assert_eq!(grid.state.place(), lies, "step {step}");
+				grid.state.check(&scene, sun, Some(light_box));
+			}
+			let [reads, reads_anew] = cache.grid_lies.readers_and_anew(&scene, light_box.sun_corners());
+			assert!(reads.is_none() || reads == reads_anew, "step {step}: {reads:?} for {reads_anew:?}");
+			for (places, place) in [(&mut places, lies), (&mut anews, anew)] {
+				if places.last() != Some(&place) {
+					places.push(place);
+				}
 			}
 		}
-		assert!(places.len() > 8, "the grid moved {} times", places.len());
+		assert!(anews.len() > 8 && places.len() < anews.len(), "the grid moved {} times, one placed anew {}", places.len(), anews.len());
+	}
+
+	/// No frame of a live view builds its light grid anew for a part that falls out of it, however far: the grid that goes on to the part
+	/// is built beside the frames, and the frame that takes it brings it up to date where a caster has moved meanwhile. Counted in voxels.
+	#[test]
+	fn a_part_that_falls_out_of_a_live_views_grid_costs_no_frame_a_grid() {
+		use super::super::{Background, CameraSpec, ClipKept, Renderer, ViewRequest};
+		let state = FixtureState::new("live-gpu-grid-falling");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut scene = crate::scene::extract::extract(&crate::scene::build::ModelBuilder::new("Falling").into_document());
+		assert!(scene.parts.is_empty());
+		(scene.live, scene.play, scene.environment.global_shadows) = (true, true, true);
+		let mut part = |low: Vec3, size: Vec3, casts: bool| {
+			let path = format!("P{}", scene.parts.len());
+			scene.parts.push(Arc::new(Part { path, cast_shadow: casts, ..block(low, low + size) }));
+		};
+		part(Vec3::new(-20.0, 80.0, -20.0), Vec3::splat(2.0), false);
+		part(Vec3::new(-20.0, 92.0, -20.0), Vec3::splat(2.0), true);
+		part(Vec3::new(-100.0, 100.0, -100.0), Vec3::new(200.0, 4.0, 200.0), true);
+		for index in 0..2000 {
+			part(Vec3::new((index % 50) as f32 * 4.0 - 100.0, 88.0, (index / 50) as f32 * 5.0 - 100.0), Vec3::splat(2.0), true);
+		}
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 90.0, 60.0], target: [0.0, 90.0, 0.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, quality: Some(1), ..Default::default() }];
+		let kept = ClipKept::live();
+		let mut frame = |fall: f32, slide: f32, wait: bool| {
+			Arc::make_mut(&mut scene.parts[0]).cframe.translation.y = 81.0 - fall;
+			Arc::make_mut(&mut scene.parts[1]).cframe.translation.x = -19.0 + slide;
+			if wait && let Some(next) = kept.live_cache.lock().as_mut().and_then(|cache| cache.grid_next.as_mut()) {
+				next.wait();
+			}
+			lightgrid::work();
+			renderer.render_kept(&scene, &views, &kept).expect("a frame");
+			let work = lightgrid::work();
+			let cache = kept.live_cache.lock();
+			let cache = cache.as_ref().expect("the live cache stays seeded");
+			let light_box = light_box::first(&scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes));
+			let sun = lightgrid::grid_sun(&scene);
+			let grid = cache.grid.as_ref().expect("a live grid");
+			// (builds one of its size to compare)
+			grid.state.check(&scene, sun, light_box);
+			let rebuilt = lightgrid::work();
+			let (lies, building) = (grid.state.place(), cache.grid_next.is_some());
+			(work, rebuilt, building, lies.reaches(&lightgrid::place_in(&scene, light_box, sun).unwrap()))
+		};
+		assert!(frame(0.0, 0.0, false).3, "the first grid reaches the part");
+		let (mut built_beside, mut outgrown) = (false, false);
+		for step in 1..=24 {
+			let (work, rebuilt, building, reaches) = frame(step as f32 * 8.0, step as f32 * 0.5, false);
+			built_beside |= building;
+			outgrown |= !reaches;
+			assert!(work * 4 < rebuilt, "frame {step} worked on {work} voxels, a grid takes {rebuilt}");
+		}
+		assert!(built_beside && outgrown, "the part never left the grid");
+		let (work, rebuilt, building, reaches) = frame(200.0, 20.0, true);
+		assert!(work * 4 < rebuilt, "the frame that takes the next grid worked on {work} voxels, a grid takes {rebuilt}");
+		assert!(reaches && !building);
+		assert_eq!(frame(200.0, 20.0, true).0, 0, "a frame in which nothing moves");
 	}

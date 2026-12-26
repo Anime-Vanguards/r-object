@@ -654,3 +654,67 @@ pub struct LiveGrid {
 	#[doc(hidden)]
 	pub key: Option<Vec<u8>>,
 }
+
+/// A live view's next light grid, built on a thread of its own while the frames draw with the one they have ([`lightgrid::LivePlace`]).
+#[doc(hidden)]
+pub struct NextGrid {
+	place: lightgrid::Place,
+	made: std::sync::mpsc::Receiver<LiveGrid>,
+	/// What its thread made, once that is done: none in it where that made no grid
+	ready: Option<Option<LiveGrid>>,
+}
+
+impl NextGrid {
+	/// Starts to build the grid at `place`. One thread builds them all, and what a build spreads over threads stays on it: a frame
+	/// that waits for the pool's threads would take up such work itself.
+	pub fn start(place: lightgrid::Place, build: impl FnOnce() -> Option<LiveGrid> + Send + 'static) -> NextGrid {
+		static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+		let (sender, made) = std::sync::mpsc::sync_channel(1);
+		let run = move || {
+			// (a panic ends the process on such a pool: without a grid the view goes on with the one it has)
+			if let Ok(Some(grid)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
+				let _ = sender.send(grid);
+			}
+		};
+		match POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "r-object-next-grid".into()).build().ok()) {
+			Some(pool) => pool.spawn(run),
+			None => run(),
+		}
+		NextGrid { place, made, ready: None }
+	}
+
+	pub fn place(&self) -> lightgrid::Place {
+		self.place
+	}
+
+	fn asked(&mut self) -> Option<&Option<LiveGrid>> {
+		if self.ready.is_none() {
+			self.ready = match self.made.try_recv() {
+				Err(std::sync::mpsc::TryRecvError::Empty) => None,
+				made => Some(made.ok()),
+			};
+		}
+		self.ready.as_ref()
+	}
+
+	pub fn is_ready(&mut self) -> bool {
+		matches!(self.asked(), Some(Some(_)))
+	}
+
+	/// Whether its thread ended without a grid.
+	pub fn failed(&mut self) -> bool {
+		matches!(self.asked(), Some(None))
+	}
+
+	/// The grid, once it [`is_ready`](Self::is_ready).
+	pub fn take(self) -> Option<LiveGrid> {
+		self.ready.flatten()
+	}
+
+	/// Waits for its thread (a test's frames would go by faster).
+	pub fn wait(&mut self) {
+		if self.ready.is_none() {
+			self.ready = Some(self.made.recv().ok());
+		}
+	}
+}

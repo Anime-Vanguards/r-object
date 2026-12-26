@@ -176,6 +176,7 @@
 		let under = |light_box: LightBox, sun, point: Vec3| {
 			let grid = lightgrid::build_in(&scene, None, true, sun, Some(light_box)).unwrap();
 			grid.check(&scene, sun, Some(light_box));
+			assert_eq!(Some(grid.place()), lightgrid::place_in(&scene, Some(light_box), sun));
 			let voxel = ((point - grid.origin) / lightgrid::VOXEL).floor();
 			(grid.values[voxel.x as usize + grid.dims[0] * (voxel.y as usize + grid.dims[1] * voxel.z as usize)], grid.dims[1])
 		};

@@ -70,14 +70,21 @@ fn a_part_that_falls_through_a_casters_shade_takes_the_grid_along() {
 			let mut scene = scene(&parts, &[("Brightness", 1.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 13.0f32.into()), ("GeographicLatitude", 23.5f32.into())], Vec::new());
 			scene.live = live;
 			let view = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [72.0, height + 15.0, 104.0], target: [72.0, height, 64.0], fov: 28.0 }, background: Background::Color([0.0; 3]), bloom: false, quality: Some(1), ..Default::default() };
-			let (images, _) = kept_by.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let (mut images, _) = kept_by.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			// (a live view's next grid is built beside its frames)
+			let next = kept.live_cache.lock().as_mut().and_then(|cache| cache.grid_next.as_mut()).map(|next| next.wait());
+			if next.is_some() {
+				(images, _) = kept_by.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			}
 			scene.live = false;
 			let (alone, _) = renderer().render(&scene, &[view]).unwrap();
-			assert!(images[0].rgba == alone[0].rgba, "{name}, frame {frame}: the panel at {height} differs from a picture of its own");
+			// (a graphics card rounds a voxel's share by the grid's size, and the live view's is larger: a level apart at most)
+			let most = images[0].rgba.iter().zip(&alone[0].rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+			assert!(most <= 1, "{name}, frame {frame}: the panel at {height} is up to {most} levels from a picture of its own");
 			greens.push(images[0].rgba[(32 * 64 + 32) * 4 + 1]);
 		}
 		if live {
-			// (the panel gone, the grid no longer goes on to it: nothing else changed)
+			// (the panel gone, the grid stays as it is: nothing else changed)
 			let view = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [72.0, 35.0, 104.0], target: [72.0, 20.0, 64.0], fov: 28.0 }, background: Background::Color([0.0; 3]), bloom: false, quality: Some(1), ..Default::default() };
 			let part = |height: f32, size: [f32; 3], cast_shadow: bool| PartSpec { cframe: Affine3A::from_translation(Vec3::new(72.0, height, 64.0)), size: size.into(), cast_shadow, ..Default::default() };
 			let mut scene = scene(&[part(122.0, [64.0, 4.0, 64.0], true), part(20.0, [24.0, 1.0, 24.0], false)], &[("GlobalShadows", true.into()), ("ClockTime", 13.0f32.into())], Vec::new());
@@ -89,7 +96,7 @@ fn a_part_that_falls_through_a_casters_shade_takes_the_grid_along() {
 			};
 			let with = [bottom(&scene), bottom(&scene)];
 			scene.parts.pop();
-			assert_eq!((with, bottom(&scene)), ([0.0; 2], 112.0));
+			assert_eq!((with, bottom(&scene)), ([0.0; 2], 0.0));
 		}
 		assert!(greens[2] > greens[0] + 5, "{name}: the shade grows lighter on its way down: {greens:?}");
 	}

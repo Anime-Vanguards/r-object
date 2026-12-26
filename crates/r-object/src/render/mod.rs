@@ -2113,9 +2113,23 @@ fn resident_grid_enabled() -> bool {
 
 #[doc(hidden)]
 pub fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec3>, light_box: Option<light_box::LightBox>, previous: Option<Box<LiveGrid>>) -> Option<Box<LiveGrid>> {
-	resident_grid_with_prewarm(gpu, lease, None, scene, sun, light_box, previous)
+	resident_grid_with_prewarm(gpu, lease, None, scene, sun, light_box, previous, None)
 }
 
+/// Starts to build a live view's next grid, of the parts as they are, and its texture.
+fn next_grid(gpu: &Arc<Gpu>, scene: &Scene, place: lightgrid::Place, sun: Option<Vec3>, light_box: light_box::LightBox) -> in_light::NextGrid {
+	let (gpu, scene) = (gpu.clone(), Scene { parts: scene.parts.clone(), ..Default::default() });
+	in_light::NextGrid::start(place, move || {
+		let state = lightgrid::build_at(&scene, place, sun, light_box)?;
+		let mut texture = None;
+		let make = |desc: &wgpu::TextureDescriptor| texture.insert(gpu.device.create_texture(desc)).clone();
+		let view = light_grid_texture(&gpu, make, state.dims.map(|voxels| voxels as u32), &state.values, state.sun.as_deref(), None);
+		let drawn = prepared::PreparedGrid { texture: texture?, view, origin: state.origin, size: lightgrid::size(state.dims), sun: state.sun.as_ref().and(sun), bytes: state.values.len() as u64 * 2 };
+		Some(LiveGrid { state, drawn: Arc::new(drawn), key: None })
+	})
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resident_grid_with_prewarm(
 	gpu: &Gpu,
 	lease: &reuse::Lease,
@@ -2124,6 +2138,7 @@ fn resident_grid_with_prewarm(
 	sun: Option<Vec3>,
 	light_box: Option<light_box::LightBox>,
 	previous: Option<Box<LiveGrid>>,
+	choose: Option<lightgrid::Choose>,
 ) -> Option<Box<LiveGrid>> {
 	if let Some(prev) = previous.as_ref()
 		&& !prev.state.kept()
@@ -2146,11 +2161,11 @@ fn resident_grid_with_prewarm(
 			}
 			prewarmed
 		} else {
-			lightgrid::build_live(scene, None, sun, light_box, &mut patches)?
+			lightgrid::build_live(scene, None, sun, light_box, choose, &mut patches)?
 		}
 	} else {
 		let prev_with_detail = previous_state.filter(lightgrid::GridState::kept);
-		lightgrid::build_live(scene, prev_with_detail, sun, light_box, &mut patches)?
+		lightgrid::build_live(scene, prev_with_detail, sun, light_box, choose, &mut patches)?
 	};
 	static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) && state.kept() {
@@ -2235,6 +2250,7 @@ fn write_grid(gpu: &Gpu, texture: &wgpu::Texture, values: &[u8], sun: Option<&[u
 	let dims = [texture.width(), texture.height(), texture.depth_or_array_layers()];
 	let texel = |index: usize| [values[index], sun.map_or(255, |sun| sun[index])];
 	if (0..3).all(|axis| min[axis] < max[axis]) {
+		lightgrid::worked((0..3).map(|axis| max[axis] - min[axis]).product());
 		let [nx, ny, _] = dims.map(|n| n as usize);
 		let mut texels = Vec::with_capacity((max[0] - min[0]) * (max[1] - min[1]) * (max[2] - min[2]) * 2);
 		for z in min[2]..max[2] {
@@ -5207,6 +5223,9 @@ impl Renderer {
 							maps_ready,
 							last_grid_sun,
 						);
+						if let Some(grid) = &live_grid {
+							cache.grid_lies.built(&grid.state);
+						}
 						cache.grid = live_grid;
 						*clip_ref.live_cache.lock() = Some(cache);
 						(true, geometry)
@@ -5855,7 +5874,7 @@ impl Renderer {
 			grid_for = Some(lightgrid::MadeFor::new(scene, light_box, sun));
 			grid_place = lightgrid::place_in(scene, light_box, sun);
 			if clip.is_some_and(|clip| clip.live_gpu) && resident_grid_enabled() {
-				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None);
+				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
 				self.light_grid(scene, lease, sun, light_box, clip.is_some())
