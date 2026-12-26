@@ -5,7 +5,8 @@ use super::*;
 
 /// SurfaceAppearance.MetalnessMap: "For the most realistic reflections, it's recommended to set Lighting.EnvironmentSpecularScale and
 /// Lighting.EnvironmentDiffuseScale to 1, as well as Lighting.Ambient and Lighting.OutdoorAmbient to (0,0,0)."
-/// "When EnvironmentSpecularScale is 0, metalness has no effect." This includes the part's own Reflectance.
+/// "When EnvironmentSpecularScale is 0, metalness has no effect." The part's own Reflectance
+/// shows nowhere on it (recorded_appearance_reflectance_tests).
 #[test]
 fn the_sky_lights_the_paint_and_the_metal_differently_until_specular_is_off() {
 	let studio = Studio::without_an_install("appearance-sky-mirror");
@@ -37,22 +38,11 @@ fn the_sky_lights_the_paint_and_the_metal_differently_until_specular_is_off() {
 		metal[0] > 100 && metal[1] < 8 && reflected[0] > glint[0] + 30,
 		"metal reflects red: {metal:?}, {reflected:?}"
 	);
-	let [silver, red] = draw(1.0, 1.0, 1.0);
-	assert!(silver[1] > red[1] + 30 && hue(red) == 0, "metal masks the part's mirror: {silver:?}, {red:?}");
-	let [top, bottom] = draw(1.0, 1.0, 0.0);
-	assert!(top[1] > 30 && (top[0] - top[1]).abs() <= 2, "the sky in the mirror: {top:?}");
-	assert_eq!(top, bottom, "the white texels must no longer mask the mirror");
+	assert_eq!(draw(1.0, 1.0, 1.0), [plain, metal], "no mirror of the part's own on either half");
 	let paint = draw(0.0, 1.0, 0.0);
 	assert_eq!(paint.map(hue), [0, 0], "the paint without either reflection");
 	assert_eq!(paint[0], paint[1], "the map cannot change the diffuse paint at zero specular scale");
-
-	let mut scene = lit(with(card(&studio, builder), "Reflectance", 1.0f32), daylight);
-	under_sky(&studio, &mut scene, [0, 0, 220]);
-	scene.environment.environment_specular_scale = 0.0;
-	let blue = shoot(&studio, &scene, &view(FRONT, 0.0));
-	for y in [1.0, -1.0] {
-		assert_eq!(hue(blue.at(0.5, y)), 2, "both halves reflect the blue sky");
-	}
+	assert_eq!(draw(1.0, 1.0, 0.0), paint, "nor the part's Reflectance");
 }
 
 /// G:parts/meshes: "Combining multiple texture maps can more accurately simulate color, roughness, and reflectivity in any lighting
