@@ -492,18 +492,6 @@ const TERRAIN_V = array<vec3<f32>, 18>(
 	vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
 );
 
-// Where corner `i` has its map at a pixel, by its code
-fn place_corner(out: ptr<function, TerrainCorners>, i: i32, code: u32, at: vec3<f32>, spread: f32, tile: f32, across: vec3<f32>, down: vec3<f32>) {
-	let face = (code >> 8u) % 18u;
-	let random = f32(code & 255u);
-	let u_axis = TERRAIN_U[face];
-	let v_axis = TERRAIN_V[face];
-	(*out).face[i] = face;
-	(*out).uv[i] = vec2<f32>(dot(at, u_axis), dot(at, v_axis)) / tile + spread * vec2<f32>(random, floor(random * TERRAIN_STEPS_DOWN));
-	(*out).dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis)) / tile;
-	(*out).dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis)) / tile;
-}
-
 const TERRAIN_KIND: u32 = 256u * 18u;
 
 // A vertex holds its own corner's code at its number in the triangle and 0 at the others, so what arrives over the corner's weight is
@@ -529,34 +517,32 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	let mixed = first / TERRAIN_KIND != 0u && !out.one;
 	let spread = input.world_tangent.w;
 	let tile = max(instance.size.w, 1e-3);
-	if (out.one && !SHORT) {
-		place_corner(&out, 0, first, input.world_position, spread, tile, across, down);
-		out.share = vec3<f32>(1.0, 0.0, 0.0);
-		out.cover = 1.0;
-		return out;
-	}
-	// (one that is one map is its first corner alone, all of it)
-	var before = 0.0;
-	var ramps = vec3<f32>(0.0);
+	// (one that is one map is its first corner alone, all of it; too thin a share to read the code from is too thin to see)
+	let weight = select(near, vec3<f32>(1.0, 0.0, 0.0), out.one);
+	let seen = weight >= vec3<f32>(0.004);
+	let codes = select(vec3<u32>(round(input.world_tangent.xyz / max(weight, vec3<f32>(0.004)))), vec3<u32>(first), out.one);
+	let kinds = codes / TERRAIN_KIND;
+	let ramp = saturate(0.5 + (high - select(vec3<f32>(highest), vec3<f32>(second), high == vec3<f32>(highest))) / width);
+	let under = select(vec3<f32>(0.0), ramp, seen & (kinds == vec3<u32>(1u)));
+	let before = under.x + under.y + under.z;
+	let drawn = seen & (kinds != vec3<u32>(1u)) & (kinds != vec3<u32>(2u));
+	out.share = select(vec3<f32>(0.0), weight, drawn);
+	let ramps = select(vec3<f32>(0.0), ramp, drawn);
+	// where each has its map at this pixel (all three at once: the compiler writes a loop over them out three times)
+	let faces = (codes >> vec3<u32>(8u)) % 18u;
+	let bytes = vec3<f32>(codes & vec3<u32>(255u));
+	let along = spread * bytes;
+	let below = spread * floor(bytes * TERRAIN_STEPS_DOWN);
 	for (var i = 0; i < 3; i++) {
-		let weight = select(near[i], select(0.0, 1.0, i == 0), out.one);
-		// (too thin a share to read the code from, and to see)
-		if (weight < 0.004) {
+		if (!drawn[i]) {
 			continue;
 		}
-		var code = first;
-		if (!out.one) {
-			code = u32(round(input.world_tangent[i] / weight));
-		}
-		let ramp = saturate(0.5 + (high[i] - select(highest, second, high[i] == highest)) / width);
-		let kind = code / TERRAIN_KIND;
-		if (kind == 1u || kind == 2u) {
-			before += select(0.0, ramp, kind == 1u);
-			continue;
-		}
-		place_corner(&out, i, code, input.world_position, spread, tile, across, down);
-		out.share[i] = weight;
-		ramps[i] = ramp;
+		let u_axis = TERRAIN_U[faces[i]] / tile;
+		let v_axis = TERRAIN_V[faces[i]] / tile;
+		out.face[i] = faces[i];
+		out.uv[i] = vec2<f32>(dot(input.world_position, u_axis) + along[i], dot(input.world_position, v_axis) + below[i]);
+		out.dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis));
+		out.dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis));
 	}
 	let weights = max(out.share.x + out.share.y + out.share.z, 1e-6);
 	let own = ramps.x + ramps.y + ramps.z;
