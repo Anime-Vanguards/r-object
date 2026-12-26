@@ -37,7 +37,7 @@ fn middle(kit: &Kit, material: u32, color: Vec3, ambient: f32) -> [f32; 3] {
 }
 
 /// VertexColor tints a texture by its square, with no end at 2: a white one at 2.5, 3, 4, 6, 8 and 12 goes on getting brighter, and one
-/// below 0 looks as the same number above it. r-object drew all above 2 as 2 and all below 0 black.
+/// below 0 looks as the same number above it.
 #[test]
 fn a_vertex_color_tints_by_its_square_above_2_and_below_0_too() {
 	let kit = Kit::new("vertex-color");
