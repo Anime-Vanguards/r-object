@@ -340,6 +340,8 @@ struct Split {
 	ab: f32,
 	first: f32,
 	second: f32,
+	/// The places the steps change at, a bit each ([`open_places`])
+	cuts: u32,
 }
 
 impl Split {
@@ -363,13 +365,21 @@ fn splits() -> &'static [Split] {
 					let ab = (steps[1] + steps[2]) * 2.0 / 9.0;
 					let det = aa * bb - ab * ab;
 					if det > 1e-6 {
-						splits.push(Split { ends: [i, j, k], aa: aa as f32, bb: bb as f32, ab: ab as f32, first: ((bb + ab) / det) as f32, second: (-(aa + ab) / det) as f32 });
+						let (first, second) = (((bb + ab) / det) as f32, (-(aa + ab) / det) as f32);
+						splits.push(Split { ends: [i, j, k], aa: aa as f32, bb: bb as f32, ab: ab as f32, first, second, cuts: (1 << i) | (1 << j) | (1 << k) });
 					}
 				}
 			}
 		}
 		splits
 	})
+}
+
+/// Where a block's texels, in `order`, can be split into steps, a bit for each place from before the first to after the last: not between two
+/// of one colour, which always take the same step, as in squish and the NVIDIA Texture Tools, which merge them before the fit. It matters on
+/// maps of few values: pre-2022 Wood's grey one, where 0.2 to 0.4 % of the texels change and the change is in a client's pictures.
+fn open_places<Colour: PartialEq>(colours: &[Colour; 16], order: &[usize; 16]) -> u32 {
+	(1..16).filter(|&place| colours[order[place]] != colours[order[place - 1]]).fold(1 | (1 << 16), |open, place| open | (1 << place))
 }
 
 /// The BC1 block `fit` of 16 texels, or one colour for all of them, their mean, where that leaves no more: a channel has 32 or 64 steps, and a
@@ -407,6 +417,7 @@ const STEPS: [f32; 3] = [31.0, 63.0, 31.0];
 pub(crate) fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 	// each block's texels in order along its main axis, and the sums of the first of them, about their mean
 	let mut orders = [[0usize; 16]; LANES];
+	let mut open = [0u32; LANES];
 	let mut means = [[0f32; LANES]; 3];
 	let mut sums = [[[0f32; LANES]; 3]; 17];
 	for (lane, (_, colours)) in blocks.iter().enumerate() {
@@ -425,6 +436,7 @@ pub(crate) fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 			means[c][lane] = mean[c];
 		}
 		orders[lane] = order;
+		open[lane] = open_places(colours, &order);
 	}
 	let mut least = [f32::MAX; LANES];
 	let mut best = [0f32; LANES];
@@ -438,7 +450,7 @@ pub(crate) fn colour_blocks(blocks: &[(usize, Colours)]) -> [[u8; 8]; LANES] {
 			}
 		}
 		for lane in 0..LANES {
-			let better = error[lane] < least[lane];
+			let better = error[lane] < least[lane] && open[lane] & split.cuts == split.cuts;
 			least[lane] = if better { error[lane] } else { least[lane] };
 			best[lane] = if better { index as f32 } else { best[lane] };
 		}
@@ -462,6 +474,7 @@ fn uneven_blocks(blocks: &[(usize, Colours, [f32; 16])]) -> [[u8; 8]; LANES] {
 	// each block's texels in order along its main axis, and over the first of them the sums of the weights and of the weighted colours, about
 	// the weighted mean
 	let mut orders = [[0usize; 16]; LANES];
+	let mut open = [0u32; LANES];
 	let mut means = [[0f32; LANES]; 3];
 	let mut weights = [[0f32; LANES]; 17];
 	let mut sums = [[[0f32; LANES]; 3]; 17];
@@ -484,6 +497,7 @@ fn uneven_blocks(blocks: &[(usize, Colours, [f32; 16])]) -> [[u8; 8]; LANES] {
 			means[c][lane] = mean[c];
 		}
 		orders[lane] = order;
+		open[lane] = open_places(colours, &order);
 	}
 	// the codes of a split's two colours in each lane, and what they leave (less what every split leaves)
 	let fit = |split: &Split| -> ([[Lanes; 2]; 3], Lanes) {
@@ -518,7 +532,7 @@ fn uneven_blocks(blocks: &[(usize, Colours, [f32; 16])]) -> [[u8; 8]; LANES] {
 	for (index, split) in splits().iter().enumerate() {
 		let error = fit(split).1;
 		for lane in 0..LANES {
-			if error[lane] < least[lane] {
+			if error[lane] < least[lane] && open[lane] & split.cuts == split.cuts {
 				(least[lane], best[lane]) = (error[lane], index);
 			}
 		}
@@ -549,6 +563,7 @@ fn nearest_code(value: f32, steps: f32) -> f32 {
 /// of three.
 pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
 	let mut orders = [[0usize; 16]; LANES];
+	let mut open = [0u32; LANES];
 	let mut means = [0f32; LANES];
 	let mut sums = [[0f32; LANES]; 17];
 	for (lane, block) in blocks.iter().enumerate() {
@@ -561,6 +576,7 @@ pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
 		}
 		means[lane] = mean;
 		orders[lane] = order;
+		open[lane] = open_places(block, &order);
 	}
 	let steps = STEPS[1];
 	let ends = |split: &Split| ends_of(split, split.ends.map(|end| &sums[end]), &means, steps);
@@ -571,7 +587,7 @@ pub(crate) fn green_blocks(blocks: &[[u8; 16]], red: u8) -> [[u8; 8]; LANES] {
 		for lane in 0..LANES {
 			let (a, b) = (first[lane] * (1.0 / steps) - means[lane], second[lane] * (1.0 / steps) - means[lane]);
 			let error = a * a * split.aa + b * b * split.bb + 2.0 * (a * b * split.ab - x[lane] * (a - b));
-			let better = error < least[lane];
+			let better = error < least[lane] && open[lane] & split.cuts == split.cuts;
 			least[lane] = if better { error } else { least[lane] };
 			best[lane] = if better { index as f32 } else { best[lane] };
 		}
@@ -775,6 +791,30 @@ mod tests {
 			}
 			let made = squares(&decoded(block));
 			assert!((made - least).abs() < 1e-5, "round {round}: {made} for {least}");
+		}
+	}
+
+	/// Texels of one colour take one step, in every fit: greys of few values, as a grey map's blocks have them, by one channel, by three and by
+	/// an uneven count.
+	/// Source: studio-automation audit-materials-soft-pre-2022 of 2026-12-17 ([`open_places`])
+	#[test]
+	fn equal_texels_take_the_same_step() {
+		let mut seed = 5u32;
+		for round in 0..600 {
+			let greys: [u8; 16] = std::array::from_fn(|_| {
+				seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+				60 + (round / 4) as u8 + ((seed >> 16) % (2 + round % 7)) as u8 * 3
+			});
+			if greys.iter().all(|&grey| grey == greys[0]) {
+				continue;
+			}
+			let colours: Colours = greys.map(|grey| [grey as f32 / 255.0; 3]);
+			let counts: [f32; 16] = std::array::from_fn(|texel| (texel as f32 + 1.0) / 16.0);
+			for block in [colour_blocks(&[(0, colours)])[0], green_blocks(&[greys], 0)[0], uneven_blocks(&[(0, colours, counts)])[0]] {
+				let steps = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+				let step = |texel: usize| (steps >> (2 * texel)) & 3;
+				assert!((0..16).all(|a| (0..a).all(|b| greys[a] != greys[b] || step(a) == step(b))), "{greys:?}: {block:?}");
+			}
 		}
 	}
 
