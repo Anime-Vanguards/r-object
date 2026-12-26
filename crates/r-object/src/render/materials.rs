@@ -771,9 +771,9 @@ pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
 }
 
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
-/// terrain always does: its materials take the Materials guide's 2022 maps (scene::terrain), whether or not the place uses the 2022
-/// materials on its parts (own choice where it doesn't, in the colours Studio shows there: scene::terrain::old_materials. The guide lists
-/// the maps of that set too, as "Pre-2022 Terrain"; they are not drawn yet).
+/// terrain always does: its materials take the Materials guide's 2022 maps (scene::terrain) where the place uses the 2022 materials, and
+/// elsewhere the guide's "Pre-2022 Terrain" ones, which it draws as MaterialVariants (scene::terrain::old_materials). The other pre-2022
+/// maps the guide lists are those of parts.
 pub fn shows_2022(class: &str, use_2022: bool) -> bool {
 	use_2022 || class == "Terrain"
 }

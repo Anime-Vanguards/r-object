@@ -40,8 +40,8 @@ const MIDDLE: (usize, usize) = (SIDE / 2, SIDE / 2);
 type Pixel = [i32; 3];
 
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
-struct Bench {
-	renderer: Renderer,
+pub(super) struct Bench {
+	pub(super) renderer: Renderer,
 	_state: FixtureState,
 }
 
@@ -56,7 +56,7 @@ fn flat(color: [u8; 4]) -> Vec<[u8; 4]> {
 
 impl Bench {
 	/// `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
-	fn new(images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
+	pub(super) fn new(images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
 		let Views { renderer, state } = Views::with_studio(files);
 		// Warm the asset cache before drawing. The renderer still uses the folder for textures.
 		for (id, pixels) in images {

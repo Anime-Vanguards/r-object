@@ -20,7 +20,7 @@ fn bumpy(slots: &[u8]) -> Surface {
 }
 
 fn dressed(slots: &[u8]) -> Vec<Option<Dress>> {
-	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), tint: [slot; 3], level: 1.0, spread: [0.25; 3], stands: [f32::from(slot), 51.0].map(|stands| stands / 255.0) })).collect()
+	(0..SLOTS as u8).map(|slot| slots.contains(&slot).then(|| Dress { base: 0, faces: std::array::from_fn(|_| (String::new(), 8.0)), color: [slot; 3], spread: [0.25; 3], stands: [f32::from(slot), 51.0].map(|stands| stands / 255.0) })).collect()
 }
 
 /// What the shader reads of a triangle at a point (mesh.wgsl `terrain_corners`): each corner's random byte, face and kind

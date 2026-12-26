@@ -1694,6 +1694,7 @@ dependencies = [
  "r-object-effects",
  "r-object-extract",
  "r-object-gui",
+ "r-object-image",
  "r-object-light",
  "r-object-playback",
  "r-object-render",

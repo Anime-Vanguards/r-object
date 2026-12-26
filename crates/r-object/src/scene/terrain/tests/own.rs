@@ -351,18 +351,10 @@ fn a_recordings_terrain_is_drawn_under_a_playback() {
 	assert_eq!(scene.terrain.as_ref().unwrap().look.wind, Vec3::new(30.0, 0.0, 0.0));
 }
 
-/// A colour within the procedural variation (0.94 to 1.06) of `expected`
-fn near(color: [u8; 4], expected: [u8; 3]) -> bool {
-	(0..3).all(|channel| {
-		let (got, want) = (f32::from(color[channel]), f32::from(expected[channel]));
-		got >= (want * 0.94).floor() - 1.0 && got <= (want * 1.06).ceil() + 1.0
-	})
-}
-
-/// Without the 2022 materials a default slot, one a place set again and a custom slot take the tint that gives the 2022 map the
-/// colour Studio shows ([`super::old_materials`]), which can be above 1; a MaterialVariant's slot keeps its own.
+/// Without the 2022 materials a default slot, one a place set again and a custom slot show the older pictures, in the slot's colour
+/// ([`super::old_materials`]); a MaterialVariant's slot keeps its own.
 #[test]
-fn a_place_without_the_2022_materials_shifts_its_terrain_colours() {
+fn a_place_without_the_2022_materials_shows_its_older_terrain_materials() {
 	use rbx_dom_weak::types::Enum;
 
 	let mut voxels = Voxels::default();
@@ -379,17 +371,66 @@ fn a_place_without_the_2022_materials_shifts_its_terrain_colours() {
 		let scene = extract(&document);
 		// (each fill is in parts of its own: by where it starts at)
 		[0.0, 40.0, 80.0, 120.0].map(|x| {
-			let part = terrain_parts(&scene, "Terrain").find(|part| (x - 4.0..x + 12.0).contains(&vertices([*part].into_iter())[0].0.x)).expect("the fill");
-			part.color * 255.0
+			let mut maps: Vec<(Option<String>, f32)> = Vec::new();
+			let mut color = Vec3::ZERO;
+			for part in terrain_parts(&scene, "Terrain").filter(|part| (x - 4.0..x + 12.0).contains(&vertices([*part].into_iter())[0].0.x)) {
+				let variant = scene.materials.variant(part.material, &part.material_variant);
+				maps.push((variant.and_then(|variant| variant.color_map.clone()), variant.map_or(0.0, |variant| variant.studs_per_tile)));
+				color = part.color;
+			}
+			// (a fill in several chunks has parts in each)
+			maps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+			maps.dedup();
+			(maps, color)
 		})
 	};
+	let id = |id: u64, studs: f32| (Some(format!("rbxassetid://{id}")), studs);
+	let grass = vec![id(7547307376, 16.84), id(7547621556, 21.05), id(7551927733, 9.3)];
+	let [plain, sand, red, lawn] = shown(false);
+	assert_eq!(plain, (grass.clone(), Vec3::new(106.0, 127.0, 63.0) / 255.0));
+	// (its bottom is as its top)
+	assert_eq!(sand, (vec![id(7546658461, 16.84), id(7547635114, 16.84)], Vec3::X));
+	assert_eq!(red, (grass, Vec3::X));
 	let modern = shown(true);
-	let red = Vec3::new(255.0, 0.0, 0.0);
-	assert!(modern.iter().zip([Vec3::new(106.0, 127.0, 63.0), red, red, red]).all(|(shown, wanted)| shown.abs_diff_eq(wanted, 0.01)), "{modern:?}");
-	let old = shown(false);
-	// Grass as it comes: 80, 85, 42 over its 2022 map's 187, 186, 178
-	assert!(near(old[0].extend(255.0).to_array().map(|channel| channel as u8), [109, 116, 60]), "{old:?}");
-	// red Sand and red Grass: the grass's red is more than its map's
-	assert!(old[1].y > 100.0 && old[2].x > 1.3 * 255.0 && old[2].z > old[2].y, "{old:?}");
-	assert_eq!(old[3], modern[3], "a variant's slot");
+	let colors = [Vec3::new(106.0, 127.0, 63.0) / 255.0, Vec3::X, Vec3::X, Vec3::X];
+	assert!(modern.iter().zip(colors).all(|((maps, color), wanted)| maps.iter().all(|(map, _)| map.is_none()) && *color == wanted), "{modern:?}");
+	assert_eq!(lawn, modern[3], "a variant's slot");
+}
+
+/// The older pictures change where Studio changes them: the top one is where the surface points up by more than 0.4, the bottom one
+/// where it points down by more than 0.6 (measured on balls of four materials, studio-public-api old-terrain). Each vertex shows its own.
+#[test]
+fn an_older_terrain_material_changes_its_picture_by_the_slope() {
+	let mut voxels = Voxels::default();
+	for x in -10..10 {
+		for y in -10..10 {
+			for z in -10..10 {
+				let away = (IVec3::new(x, y, z).as_vec3() + 0.5).length();
+				let solid = ((8.5 - away).clamp(0.0, 1.0) * 255.0) as u8;
+				if solid > 0 {
+					voxels.set(IVec3::new(x, y, z), Cell { slot: 2, solid, liquid: 0 });
+				}
+			}
+		}
+	}
+	let mut document = place(&voxels, vec![], Vec3::ZERO);
+	let service = document.material_service.expect("a MaterialService");
+	document.dom.get_by_ref_mut(service).unwrap().properties.insert(rbx_dom_weak::ustr("Use2022Materials"), Variant::Bool(false));
+	let scene = extract(&document);
+	let mut seen = [0; 3];
+	for part in terrain_parts(&scene, "Terrain") {
+		let studs = scene.materials.variant(part.material, &part.material_variant).expect("a picture").studs_per_tile;
+		let face = [16.84, 21.05, 9.3].iter().position(|other| *other == studs).unwrap();
+		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("a terrain mesh") };
+		for (normal, (_, codes)) in mesh.normals.iter().zip(&mesh.corners) {
+			// (a vertex of another picture's, or of this one's own: mesh.wgsl TERRAIN_KIND)
+			if matches!(codes[..3].iter().sum::<f32>() as u32 / (256 * 18), 1 | 2) {
+				continue;
+			}
+			let up = Vec3::from(*normal).normalize().y;
+			assert!([up > 0.399, (-0.601..=0.401).contains(&up), up < -0.599][face], "a vertex that points up by {up} shows picture {face}");
+			seen[face] += 1;
+		}
+	}
+	assert!(seen.iter().all(|&count| count > 50), "{seen:?}");
 }

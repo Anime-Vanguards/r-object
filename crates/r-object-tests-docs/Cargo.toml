@@ -35,6 +35,7 @@ r-object-extract = { path = "../r-object-extract" }
 r-object-draw = { path = "../r-object-draw" }
 r-object-light = { path = "../r-object-light" }
 r-object-gui = { path = "../r-object-gui" }
+r-object-image = { workspace = true }
 r-object-effects = { path = "../r-object-effects" }
 r-object-render = { path = "../r-object-render" }
 r-object-test-kit = { path = "../r-object-test-kit" }

@@ -623,6 +623,8 @@ struct OrganicLayers {
 	// derivatives of the unshifted coordinate (the shifts jump where the level changes)
 	dx: vec2<f32>,
 	dy: vec2<f32>,
+	// the terrain's textures without the 2022 materials (`older_texel`)
+	terrain: bool,
 }
 
 // `uv` already carries the part's texture offset (instance.tiling.xy); the noise reads the face's own
@@ -633,6 +635,7 @@ fn organic_layers(uv: vec2<f32>, tiles: vec2<f32>, instance: Instance, inst: u32
 	layers.dx = dpdx(uv);
 	layers.dy = dpdy(uv);
 	layers.on = (instance.flags.y & TEX_ORGANIC) != 0u;
+	layers.terrain = instance.flags.w == UV_TERRAIN && (instance.flags.y & TEX_TERRAIN_SHIFT) != 0u;
 	if (layers.on) {
 		let k = mat_sample_organic(inst, tiles * instance.material.w + instance.tiling.zw);
 		let level = k * ORGANIC_LEVELS;
@@ -776,6 +779,52 @@ fn face_texel(inst: u32, uv: vec2<f32>, tiling: vec4<f32>, r6: bool) -> vec4<f32
 	return vec4<f32>(sum.rgb / max(sum.a, 1e-4), sum.a);
 }
 
+// A map of the terrain's textures in a place without the 2022 materials at `uv` (scene::terrain::old_materials): shifted, and in some
+// materials turned, at each corner of the 4-stud grid, and mixed between a triangle's three corners. Studio's shifts are its own draw,
+// the same for the same place; these are a hash of the corner. instance.tiling.z: the steps a tile a shift takes (0: any), w: the most
+// it is turned by, either way, in radians.
+const TERRAIN_GRID: f32 = 4.0;
+// Studio's are blurrier than the maps: read half a mip level further down than the footprint's, and at least 1.25 levels down. Fitted on
+// Mud, Cobblestone, Grass and Rock from 10, 20, 40 and 80 studs straight above: the contrast in five bands of detail is within 6 % of
+// Studio's at each distance and 4 % in each band. At 5 studs it is up to 1.5 times Studio's still.
+const TERRAIN_LEVELS: vec2<f32> = vec2<f32>(0.5, 1.25);
+fn older_texel(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+	let instance = instances[inst];
+	let at = uv * instance.size.w / TERRAIN_GRID;
+	let cell = floor(at);
+	let part = at - cell;
+	let near = part.x + part.y < 1.0;
+	let weights = select(vec3<f32>(part.x + part.y - 1.0, 1.0 - part.y, 1.0 - part.x), vec3<f32>(1.0 - part.x - part.y, part.x, part.y), near);
+	let corners = array<vec2<f32>, 3>(cell + select(1.0, 0.0, near), cell + vec2<f32>(1.0, 0.0), cell + vec2<f32>(0.0, 1.0));
+	let wider = exp2(max(TERRAIN_LEVELS.x, TERRAIN_LEVELS.y - sampled_lod(mat_size(inst, slot), dx, dy, false)));
+	var sum = vec4<f32>(0.0);
+	for (var i = 0u; i < 3u; i++) {
+		// (PCG's output step, O'Neill 2014, twice)
+		let corner = vec2<i32>(corners[i]);
+		var h = bitcast<u32>(corner.x) * 747796405u + bitcast<u32>(corner.y) * 2891336453u;
+		h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+		h = (h >> 22u) ^ h;
+		var shift = vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 65536.0;
+		if (instance.tiling.z > 0.0) {
+			shift = floor(shift * instance.tiling.z) / instance.tiling.z;
+		}
+		h = h * 747796405u + 2891336453u;
+		h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+		let angle = (f32(h >> 16u) / 32768.0 - 1.0) * instance.tiling.w;
+		let turn = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
+		let middle = corners[i] * TERRAIN_GRID / instance.size.w;
+		var texel = linear_mips(inst, slot, middle + turn * (uv - middle) + shift, turn * dx * wider, turn * dy * wider);
+		if (slot == MAT_NORMAL) {
+			// the relief turns with its picture (its x and y where the map holds them)
+			let packed = (instance.flags.y & TEX_NORMAL_DXT5NM) != 0u;
+			let lean = turn * (vec2<f32>(select(texel.r, texel.a, packed), texel.g) - 1.0 / NORMAL_RANGE) + 1.0 / NORMAL_RANGE;
+			texel = select(vec4<f32>(lean, texel.ba), vec4<f32>(texel.r, lean.y, texel.b, lean.x), packed);
+		}
+		sum += weights[i] * texel;
+	}
+	return sum;
+}
+
 // A material map at `uv` (through the Wang atlas on Wang-tiled materials), or its two Organic layers
 // cross-faded, filtered with the gradients of the unshifted coordinate: the Organic shifts and the
 // Wang cells jump.
@@ -833,6 +882,9 @@ fn short_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 
 // `material_texel`, its levels mixed linearly where `linear` (`linear_mips`).
 fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
+	if (layers.terrain) {
+		return older_texel(inst, slot, uv, layers.dx, layers.dy);
+	}
 	if (SHORT) {
 		return short_texel(inst, slot, uv, layers, wang, linear);
 	}
@@ -1342,6 +1394,23 @@ fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wa
 	return normalize(sum + n * 1e-6);
 }
 
+// A texel of the terrain's textures in a place without the 2022 materials, in the terrain's colour (scene::terrain::old_materials):
+// on its light's square root, the luma times shift.x and the two chromas scaled and turned by shift.yz
+// Studio shows them all with a little more of both chromas than the published maps have, in the default colours too: by 0.7 and 1.1 of
+// 255 on average over the 21 materials. The luma is the maps' own (within 0.1 of 255, median).
+const TERRAIN_LIFT: f32 = 0.9 / 255.0;
+// How the older CrackedLava's glow grows with its map's own light (scene::terrain::old_materials GLOW)
+const TERRAIN_GLOW_POWER: f32 = 0.66;
+fn terrain_shifted(light: vec3<f32>, shift: vec3<f32>) -> vec3<f32> {
+	let texel = sqrt(light);
+	let luma = (texel.r + 2.0 * texel.g + texel.b) * 0.25 * shift.x;
+	let orange = (texel.r - texel.b) * 0.5 + TERRAIN_LIFT;
+	let green = (2.0 * texel.g - texel.r - texel.b) * 0.25 + TERRAIN_LIFT;
+	let turned = vec2<f32>(orange * shift.y - green * shift.z, orange * shift.z + green * shift.y);
+	let shown = saturate(vec3<f32>(luma - turned.y + turned.x, luma + turned.y, luma - turned.y - turned.x));
+	return shown * shown;
+}
+
 // `occluded`: opaque surfaces take the ambient occlusion (render::ao); transparent ones are not in it.
 // The entry point fixes `is_decal`, so ordinary surfaces have no decal discard path and can
 // reject hidden fragments before material sampling and lighting.
@@ -1479,6 +1548,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the colour map as decoded, before the textures' loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
 	var colour_map = texel.rgb / albedo_scale;
+	// what the older CrackedLava's map gives off by itself
+	var own_light = vec3<f32>(0.0);
 	if (has_colour_map && shading != SHADING_FORCEFIELD) {
 		if ((flags & TEX_ALPHA_OVERLAY) != 0u) {
 			// a SurfaceAppearance in AlphaMode Overlay (and a body part's composite): the part colour and
@@ -1509,6 +1580,11 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 				colour_map = srgb_to_linear(stored);
 			}
 			base = colour_map * albedo_scale;
+		} else if (organic.terrain) {
+			base = terrain_shifted(texel.rgb, instance.tint.rgb);
+			// CrackedLava's glow: the texel in the slot's colour, stronger where the map's own is brighter, whatever that colour
+			// (scene::terrain::old_materials GLOW)
+			own_light = base * instance.params.w * pow(max(texel.r + texel.g + texel.b, 1e-6), TERRAIN_GLOW_POWER);
 		} else {
 			// a MeshPart's or SpecialMesh's own texture replaces its colour (a MeshPart's vertex colours tint
 			// it as they tint the colour: fixtures/vertex-colour-maps.luau in a Roblox 0.747 client, quads of
@@ -1581,7 +1657,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// a pre-2022 material's detail normal map, instance.lobe.z studs a tile in the material's face frame from its texture
 	// offset (render::materials::DetailNormal)
 	let detail = instance.lobe.z > 0.0 && !is_decal;
-	if (corners.on && !organic.on && !detail) {
+	if (corners.on && !organic.on && !organic.terrain && !detail) {
 		if ((flags & TEX_NORMAL) != 0u) {
 			let strength = instance.specular.w * select(1.0, high, shading_term(2u) && high < 1.0);
 			n = terrain_normal(input.instance, instance, n, strength, wang);
@@ -1875,7 +1951,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		glass_specular = specular;
 		glass_reflected = glass_share * (1.0 - reflectance) * glass_env;
 	}
-	color += surface.albedo * instance.params.w;
+	color += select(surface.albedo * instance.params.w, own_light, organic.terrain);
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		// an emissive mask glows in the part colour (instance.material, with the strength) times the
 		// colour map (as decoded, before the textures' loss) times the mask as stored

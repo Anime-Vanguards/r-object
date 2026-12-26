@@ -394,6 +394,7 @@ use serde::Serialize;
 use wgpu::util::DeviceExt;
 
 use crate::scene::guis::fnv1a;
+use crate::scene::terrain::old_materials;
 use crate::scene::{Geometry, LightKind, Materials, Part, Scene};
 use crate::render::in_light::lit_ribbons;
 use camera::Camera;
@@ -1239,6 +1240,8 @@ const TEX_EMISSIVE: u32 = 8192;
 pub const TEX_SRGB: u32 = 16384;
 #[doc(hidden)]
 pub const TEX_DECAL_CENTERED: u32 = 65536;
+/// On a terrain, which has no decals (common.wgsl)
+const TEX_TERRAIN_SHIFT: u32 = TEX_DECAL_CENTERED;
 const TEX_NORMAL_RG: u32 = 131072;
 const TEX_WANG: u32 = 262144;
 const TEX_VERTEX_TINT: u32 = 524288;
@@ -6207,6 +6210,17 @@ impl Renderer {
 				key.color = None;
 				flags &= !(TEX_COLOR | TEX_ALPHA_OVERLAY);
 			}
+			// a terrain's older picture that is not here (offline before the maps are in the store, or a download that failed) leaves
+			// the slot's colour, without the glow: the white that stands in for a missing map is no picture to move to that colour (own).
+			// TEX_TERRAIN_SHIFT stays, as while the map is on its way: it lays the other two maps, and does nothing to a colour of no map
+			if flags & TEX_TERRAIN_SHIFT != 0
+				&& let Some(color) = &key.color
+				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
+			{
+				missing.push(format!("{}: {error:#} (drawn in its colour)", part.path));
+				key.color = None;
+				flags &= !(TEX_COLOR | TEX_SRGB);
+			}
 			// Studio's head mesh (not the cylinder drawn while it is unavailable)
 			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. }) && !Arc::ptr_eq(&mesh, &self.primitives[&Primitive::Cylinder]);
 			// decals project onto the box of what is drawn (a SpecialMesh head's mesh, not the part's
@@ -6583,6 +6597,8 @@ impl Renderer {
 				SKY_RADIANCE
 			} else if params.shading == materials::SHADING_NEON {
 				NEON_EMISSION * neon_share
+			} else if flags & TEX_TERRAIN_SHIFT != 0 {
+				old_materials::glow(part.material)
 			} else {
 				params.emissive
 			};
@@ -6622,6 +6638,7 @@ impl Renderer {
 			// colour (a ship model's SA parts: Studio / r-object radiance 0.66-0.68 at Color 0.82 (0.672), 0.49-0.53
 			// at 0.71 (0.504)); a SpecialMesh's VertexColor a character's Head's texture (head_overlay)
 			let tint = match (&part.surface_appearance, &part.geometry) {
+				_ if flags & TEX_TERRAIN_SHIFT != 0 => old_materials::shift(part.material, part.color),
 				(Some(appearance), _) if appearance.alpha_mode == 0 => linear(appearance.color),
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
@@ -10593,7 +10610,8 @@ impl Renderer {
 			let refused = if local || streaming.is_some() || !self.assets.allows_fetches() || !variant_refused_maps() {
 				None
 			} else {
-				variant.and_then(|variant| self.variant_refused(variant, stand_ins))
+				// (a terrain's older picture is the place's own, no pack a client makes of a MaterialVariant's maps: what it has, it shows)
+				variant.filter(|_| old_materials::laid(part.material, &part.material_variant).is_none()).and_then(|variant| self.variant_refused(variant, stand_ins))
 			};
 			let maps = if local || refused.is_some() {
 				// a map that is a local file a client never loads, or an asset id Roblox will not give, and then makes no
@@ -10607,6 +10625,11 @@ impl Renderer {
 				material.studs_per_tile = variant.studs_per_tile.max(1e-3);
 				if variant.pattern == 1 {
 					material.flags |= TEX_ORGANIC;
+				}
+				// (a terrain's picture without the 2022 materials: its colour moves the map's, scene::terrain::old_materials)
+				if let Some(laid) = old_materials::laid(part.material, &part.material_variant) {
+					variant_alpha = TEX_TERRAIN_SHIFT;
+					material.noise_offset = laid;
 				}
 				// the mask glows in the part colour times EmissiveTint (as stored) and EmissiveStrength
 				// (materials::VARIANT_EMISSION)
@@ -10685,9 +10708,8 @@ impl Renderer {
 				material.own_color = materials::own_color(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
-				// tinted all over, and so is a terrain without the 2022 materials, whose tint gives the whole map its colour
-				// (scene::terrain::old_materials).
-				if textures.tint_mask && (materials.use_2022 || part.class != "Terrain") {
+				// tinted all over.
+				if textures.tint_mask {
 					material.flags |= TEX_ALPHA_TINTMASK;
 				}
 				material.normal_strength = textures.normal_strength;

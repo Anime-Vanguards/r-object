@@ -39,8 +39,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   purple, 255, 0, 255 (the shade is our own).
 - Without a MaterialVariant or base material override, both default and custom slots show their base material's maps.
   [SetMaterialSlot](https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialSlot) supplies the tint for
-  a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
-  from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs (measured), laid along
+  a configured slot, even when its variant is missing. Other default slots use MaterialColors. With the 2022 materials the maps are the
+  2022 ones from the Materials guide. They tile every 8 studs (measured), laid along
   world axes at each vertex by the way it faces, one of eighteen: the six sides' and one half way between any two that meet (measured).
   How high its normal points tells which kind (its unit vector's Y, measured): from 0.9 the top's, from 0.4 a slope's, from -0.6 a
   side's, from -0.8 an overhang's, below that the bottom's. A side's is
@@ -59,11 +59,16 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   to either side. In Roblox the hollows of a material (the joints of Pavement, Cobblestone and Brick, the grain of WoodPlanks, the cracks of
   CrackedLava, Asphalt and Basalt, the dips of Snow, Mud, Sand and Sandstone, and those of a MaterialVariant's NormalMap) are lower than the
   rest, so that the neighbour fills them first; r-object takes one height for all of a material.
-- In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
-  its own (the same page, "Pre-2022 Terrain"), which are not drawn yet. r-object draws the 2022 maps' pattern in the mean colour Studio shows
-  (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from
-  the material's default colour by hue, saturation and value, the last two at most doubled. Any grey makes the material grey,
-  and red Grass is pink. A slot with a MaterialVariant is not changed.
+- In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) the terrain shows the maps the
+  Materials guide lists under [Pre-2022 Terrain](https://create.roblox.com/docs/parts/materials#pre-2022-terrain), loaded by
+  asset id (`scene/terrain/old_materials.rs`; measured in Studio 0.751). Their tiles are 5 to 21 studs across. A material with
+  maps of their own for its faces shows the top ones where the surface points up by more than 0.4, the bottom ones where it
+  points down by more than 0.6, and the side ones between. At each corner of the 4-stud grid the maps are shifted, and in some
+  materials turned, and the three nearest corners are blended. The shifts are r-object's own, fixed by the place. A colour does
+  not multiply the maps: it moves them from the material's default colour by hue, saturation and value, the last two at most
+  doubled. Any grey makes the material grey, and red Grass is pink. CrackedLava
+  also glows in the slot's colour, the brighter the map's own texel is the more, and more than in proportion. A colour map that is
+  not there (offline, or a failed download) leaves the slot's colour without a glow (own). A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
   or Bottom, each vertex by the way it faces, Top where that is up and out (as Pavement's own). A default slot whose colour was not set takes its variant untinted (own).

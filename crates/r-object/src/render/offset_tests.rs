@@ -66,6 +66,8 @@
 			let root = dom.root_ref();
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, rbx_dom_weak::types::Variant::BinaryString(voxels.encode().into())));
+			// (without the 2022 materials the terrain has pictures of its own: terrain_docs_tests::an_older_map_runs_on_from_one_chunk_to_the_next)
+			dom.insert(root, InstanceBuilder::new("MaterialService").with_property("Use2022Materials", true));
 			let scene = crate::scene::extract::extract(&crate::scene::load::Document::new(dom));
 			let ground: Vec<&Part> = scene.parts.iter().map(|part| &**part).filter(|part| part.class == "Terrain").collect();
 			assert!(ground.len() > 1, "material {base}: {} parts", ground.len());

@@ -121,6 +121,7 @@ struct Instance {
 	flags: vec4<u32>,
 	// decal / texture tiling: x studs per tile u, y studs per tile v, z offset u, w offset v; on parts xy
 	// the material texture's offset (tiles), zw the Organic pattern's noise offset (noise uv)
+	// (with TEX_TERRAIN_SHIFT how its pictures lie: mesh.wgsl older_texel)
 	tiling: vec4<f32>,
 	// world → the part's box, normalised to -0.5..0.5 on every axis (decal projection)
 	part_inverse: mat4x4<f32>,
@@ -138,7 +139,7 @@ struct Instance {
 	// Unlit pieces: x line thickness, y positive for a sphere outline, negative for a line handle.
 	texture: vec4<f32>,
 	// rgb the colour map's tint where it overlays the part colour (SurfaceAppearance.Color in
-	// AlphaMode Overlay, linear), else 1; a the view depth where the material normal map's falloff ends
+	// AlphaMode Overlay, linear), or how TEX_TERRAIN_SHIFT moves its colours, else 1; a the view depth where the material normal map's falloff ends
 	tint: vec4<f32>,
 	// z a pre-2022 material's detail normal map's studs a tile (0: none) and w its strength (render::materials::DetailNormal); x the
 	// roughness its highlight lit by vertex has (render::materials::vertex_roughness), y 1 where the roughness map's
@@ -382,6 +383,9 @@ const TEX_SRGB: u32 = 16384u;
 const TEX_DECAL_MESH_UV: u32 = 32768u;
 // a Texture tiling from the face's centre instead of its top-left corner (MeshParts)
 const TEX_DECAL_CENTERED: u32 = 65536u;
+// on a terrain (UV_TERRAIN), which has no decals: its textures in a place without the 2022 materials, whose colours its own colour
+// moves (mesh.wgsl terrain_shifted)
+const TEX_TERRAIN_SHIFT: u32 = TEX_DECAL_CENTERED;
 // the normal map holds X and Y in red and green (BC5), Z reconstructed
 const TEX_NORMAL_RG: u32 = 131072u;
 // material textures are a 4 x 4 atlas of Wang cells laid out by the wang index (pre-2022)

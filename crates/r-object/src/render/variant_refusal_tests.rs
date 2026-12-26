@@ -1,5 +1,6 @@
 	use super::*;
 	use crate::render::fixture_state::{FixtureState, cached_file};
+	use crate::scene::terrain::old_materials;
 
 	const ID: &str = "rbxassetid://999999999999999";
 
@@ -64,7 +65,12 @@
 	/// A white Plastic block whose MaterialVariant's ColorMap is `ID`, drawn by `renderer`: its material, what it reported
 	/// missing.
 	fn variant_block(renderer: &Renderer) -> (PartMaterial, Vec<String>) {
-		let part = crate::scene::Part { path: "Block".into(), material_variant: "Bad".into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
+		block_of(renderer, 256, "Bad")
+	}
+
+	/// The same of base material `base` in the variant `name`.
+	fn block_of(renderer: &Renderer, base: u32, name: &str) -> (PartMaterial, Vec<String>) {
+		let part = crate::scene::Part { path: "Block".into(), material: base, material_variant: name.into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
 		let materials = Materials { variants: vec![variant()], ..Materials::default() };
 		let mut missing = Vec::new();
 		let material = renderer.part_material(&part, &materials, &mut missing, None, None);
@@ -85,6 +91,21 @@
 		assert_eq!(material.albedo, materials::VARIANT_UNLOADED_ALBEDO);
 		assert!(material.key == MaterialKey::default(), "no maps");
 		assert!(missing.iter().any(|line| line.contains("999999999999999")), "reported missing: {missing:?}");
+	}
+
+	/// A terrain's older picture is no such variant: it keeps its whole colour and whatever maps there are.
+	#[test]
+	fn an_older_terrain_picture_without_its_maps_keeps_its_colour() {
+		const GRASS: u32 = 1280;
+		let state = FixtureState::new("older-terrain-refused");
+		let picture = old_materials::faces(0)[0].0.clone();
+		let maps = old_materials::variant(GRASS, &picture).expect("the older Grass");
+		for uri in [&maps.color_map, &maps.normal_map, &maps.roughness_map].into_iter().flatten() {
+			remember_not_found(state.path(), uri);
+		}
+		let (material, _) = block_of(&renderer(state.path(), false), GRASS, &picture);
+		assert_eq!(material.albedo, 1.0);
+		assert_eq!(material.key.color, maps.color_map.as_deref().map(texels::material_key));
 	}
 
 	/// One whose map the store has not downloaded yet, asked by a load that may not wait for it (as a live window's), keeps

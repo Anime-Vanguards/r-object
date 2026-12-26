@@ -67,7 +67,7 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 					out.push(Download::Asset(layer.image.clone()));
 				}
 			}
-			// a plain part's MaterialVariant or built-in material: its maps
+			// a plain part's MaterialVariant or built-in material: its maps (a terrain's own without the 2022 materials are variants too)
 			let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && super::in_draw::shows_material(part);
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant).filter(|_| plain) {
 				for map in [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten() {
