@@ -1133,7 +1133,9 @@ impl Analysis {
 			// (client 0.751)
 			let covered = cluster == Cluster::Static && part.referent.is_some_and(|referent| undrawn.highlighted.contains(&referent));
 			let drawn = seen || covered;
-			let forcefield = part.material == FORCEFIELD;
+			// a character's classic Head is no Glass, and a ForceField only where it shows its own Material
+			let head = crate::render::classic_head_material(part);
+			let forcefield = head.unwrap_or(part.material) == FORCEFIELD;
 			// a FastCluster holds 72 bones, a part one and each Bone under it one more; the next part
 			// that overflows it starts another, drawn apart (m11: skinned meshes of 17 Bones four to a
 			// draw, of 8 eight; m12: a Humanoid of 72 blocks one draw, 73 two, 145 three)
@@ -1150,7 +1152,7 @@ impl Analysis {
 				_ => cluster,
 			};
 			if drawn {
-				let twice = forcefield || (part.material == GLASS && part.surface_appearance.is_none() && transparent && glass_draws_twice(technology, quality));
+				let twice = forcefield || (part.material == GLASS && head.is_none() && part.surface_appearance.is_none() && transparent && glass_draws_twice(technology, quality));
 				let suffix = if transparent { " · transparent" } else { "" };
 				let (pass, label, sorted) = match cluster {
 					// a character's transparent parts draw one by one with the transparent geometry
@@ -2819,6 +2821,31 @@ mod tests {
 		}
 		// four depths from this camera: a pair of draws each
 		assert_eq!(opaque(&view(&analyze(model).0)).draws, 8);
+	}
+
+	/// A character's classic Head counts as it is drawn (render::classic_head_material): a see-through one as SmoothPlastic in every
+	/// Material, with no second draw for Glass or ForceField, and an opaque one of Neon or Glass as a plain lit one.
+	#[test]
+	fn a_characters_classic_head_counts_as_it_is_drawn() {
+		let head = |material: u32, transparency: f32| {
+			let mut model = ModelBuilder::new("World");
+			let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Npc"));
+			model.child(character, InstanceBuilder::new("Humanoid"));
+			let part = model.part(&PartSpec { name: "Head".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(3.0), material, transparency, ..Default::default() });
+			model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type::HEAD)));
+			model.dom.transfer_within(part, character);
+			let (analysis, scene) = analyze(model);
+			let part = scene.parts.iter().find(|part| part.path.ends_with("Head")).unwrap();
+			(format!("{:?}", view(&analysis).passes), super::pixels::shading_weight(part))
+		};
+		for transparency in [0.0, 0.5] {
+			let smooth = head(SMOOTH_PLASTIC, transparency);
+			for material in [GLASS, 288, 512] {
+				assert_eq!(head(material, transparency), smooth, "material {material} at {transparency}");
+			}
+		}
+		assert_eq!(head(FORCEFIELD, 0.5), head(SMOOTH_PLASTIC, 0.5));
+		assert_ne!(head(FORCEFIELD, 0.0), head(SMOOTH_PLASTIC, 0.0), "an opaque one shows its own");
 	}
 
 	#[test]

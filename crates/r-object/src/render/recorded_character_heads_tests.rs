@@ -87,16 +87,21 @@ impl Heads {
 
 	/// What its head is drawn with, and its Decals' roughness.
 	fn drawn(&self, rig: Option<u32>, mesh: Mesh, material: u32, transparency: f32) -> (InstanceData, f32) {
-		let scene = self.scene(Some((rig, mesh, material, transparency)), true);
+		let instances = self.instances(&self.scene(Some((rig, mesh, material, transparency)), true));
+		assert_eq!(instances.len(), 3, "a head and its Decals");
+		let (decals, head): (Vec<_>, Vec<_>) = instances.into_iter().partition(|instance| instance.flags[1] & TEX_DECAL != 0);
+		(head[0], decals[0].params[0])
+	}
+
+	/// What the scene's head and its Decals are drawn with.
+	fn instances(&self, scene: &Scene) -> Vec<InstanceData> {
 		let part = scene.parts.iter().find(|part| part.path.ends_with("Head")).unwrap();
 		let context = PartContext { neon_share: 1.0, use_2022: true, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
 		let mut errors = Vec::new();
 		let surface = self.kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
 		let shape = self.kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
 		let (prepared, _) = self.kit.renderer.prepare_part(part, shape, surface, errors, 0, &context);
-		assert_eq!(prepared.instances.len(), 3, "a head and its Decals: {:?}", prepared.missing);
-		let (decals, head): (Vec<_>, Vec<_>) = prepared.instances.into_iter().partition(|instance| instance.flags[1] & TEX_DECAL != 0);
-		(head[0], decals[0].params[0])
+		prepared.instances
 	}
 }
 
@@ -186,5 +191,52 @@ fn a_lone_head_shows_no_forcefield() {
 		assert!(apart(&smooth, &wall) > 10.0, "at {transparency}: a head is drawn");
 		let off = apart(&smooth, &heads.picture(Some((None, Mesh::Head, FORCEFIELD, transparency)), false));
 		assert!(off <= 1.0, "at {transparency}: {off} levels from SmoothPlastic");
+	}
+}
+
+/// A classic Head shows its Reflectance in Wood as in SmoothPlastic, though a Wood block shows none: R15, R6 and lone heads of Wood,
+/// SmoothPlastic and Glass at Reflectance 0.5 mirror the sky at Transparency 0.5, and Wood and SmoothPlastic ones at 0 too
+/// (studio-automation parity-inbox-134 "mirror", Roblox 0.751, two takes that are alike).
+#[test]
+fn a_wooden_head_mirrors_as_a_smooth_one() {
+	let heads = Heads::new("character-heads-mirror");
+	for rig in [None, Some(0), Some(1)] {
+		for material in [WOOD, SMOOTH_PLASTIC, GLASS] {
+			for transparency in [0.0, 0.5] {
+				let mut scene = heads.scene(Some((rig, Mesh::Head, material, transparency)), false);
+				let part = scene.parts.iter_mut().find(|part| part.path.ends_with("Head")).unwrap();
+				Arc::make_mut(part).reflectance = 0.5;
+				let shown = heads.instances(&scene)[0].params[2];
+				assert_eq!(shown, 0.5, "rig {rig:?}, material {material} at {transparency}");
+			}
+		}
+	}
+}
+
+/// A see-through Glass Head, a character's or on a part alone, draws as SmoothPlastic but keeps Glass's place in the order: a see-through sheet two studs behind
+/// it covers it as one before it does, where a SmoothPlastic or Wood head covers the sheet behind it (studio-automation parity-inbox-134
+/// "sheets", Roblox 0.751, R6, R15 and lone heads, with and without a TextureId, two takes that are alike).
+#[test]
+fn a_glass_head_draws_before_what_is_behind_it() {
+	let heads = Heads::new("character-heads-order");
+	let middle = |rig: Option<u32>, mesh: Mesh, material: u32, z: f32| {
+		let mut scene = heads.scene(Some((rig, mesh, material, 0.5)), false);
+		let mut sheet = ModelBuilder::new("Sheet");
+		sheet.part(&PartSpec { name: "Sheet".into(), size: Vec3::new(3.0, 3.0, 0.05), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), color: [255, 0, 0], material: SMOOTH_PLASTIC, transparency: 0.5, cast_shadow: false, ..Default::default() });
+		scene.parts.extend(crate::scene::extract::extract(&sheet.into_document()).parts);
+		let env = &mut scene.environment;
+		(env.brightness, env.ambient, env.outdoor_ambient) = (0.0, Vec3::splat(0.6), Vec3::ZERO);
+		(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (0.0, 0.0, false);
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -6.0], target: [0.0; 3], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		heads.kit.render(&scene, &request)[(32 * 64 + 32) * 3..][..3].to_vec()
+	};
+	for rig in [None, Some(0), Some(1)] {
+		for mesh in [Mesh::Head, Mesh::Textured] {
+			let [glass, smooth, wood] = [GLASS, SMOOTH_PLASTIC, WOOD].map(|material| middle(rig, mesh, material, 2.0));
+			let before = middle(rig, mesh, GLASS, -2.0);
+			let case = format!("rig {rig:?}, {mesh:?}: Glass {glass:?}, before it {before:?}, SmoothPlastic {smooth:?}, Wood {wood:?}");
+			assert!(apart(&glass, &before) <= 1.0, "{case}");
+			assert!(apart(&glass, &smooth) > 10.0 && apart(&wood, &smooth) <= 1.0, "{case}");
+		}
 	}
 }

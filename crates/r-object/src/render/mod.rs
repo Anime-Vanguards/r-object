@@ -1227,19 +1227,24 @@ pub fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
-/// The material a character's classic Head, a Part under a SpecialMesh of MeshType Head or FileMesh, R15 or R6, is drawn as; None for
-/// any other part. Opaque, and at any Transparency under a FileMesh's TextureId, it shines as its own Material does without that
+/// The material a character's classic Head, a Part under a SpecialMesh of MeshType Head or FileMesh, R15 or R6, is drawn as, and a
+/// textured FileMesh of Glass on a part alone, no pane either (studio-automation parity-inbox-134 "sheets": at Transparency 0.5 the
+/// two look alike and a sheet behind covers both); None for any other part. Opaque, and at any Transparency under a FileMesh's TextureId, it shines as its own Material does without that
 /// Material's maps, as a textured FileMesh on a part alone does. Neon is lit there, as Plastic, and Glass neither bends nor tints what is
 /// behind it ([`materials::HEAD_GLASS`]). See-through without a texture it draws as SmoothPlastic in every Material, ForceField too, from
-/// Transparency 0.001 on. Studio 0.751.0.7511605, studio-public-api head-material: 43 materials at 0 on R15 and R6 heads and
+/// Transparency 0.001 on; a Glass one keeps Glass's place in the order there (`DrawItem::with_glass`). Studio 0.751.0.7511605, studio-public-api head-material: 43 materials at 0 on R15 and R6 heads and
 /// nine at 0.5, whole heads with the sun's highlight in view, two Edit sessions and a play test's client.
 /// Its Decals shine by the part's own Material either way ([`materials::decal_shine`]).
-fn classic_head_material(part: &Part) -> Option<u32> {
+#[doc(hidden)]
+pub fn classic_head_material(part: &Part) -> Option<u32> {
 	use crate::scene::extract::mesh_type::{FILE_MESH, HEAD};
 	let Geometry::Special { mesh_type: kind @ (FILE_MESH | HEAD), .. } = part.geometry else {
 		return None;
 	};
-	if part.body_part.is_none() || part.path.rsplit('.').next() != Some("Head") {
+	if part.body_part.is_none() {
+		return (kind == FILE_MESH && part.material == materials::GLASS && part.texture.is_some() && part.surface_appearance.is_none()).then_some(materials::GLASS);
+	}
+	if part.path.rsplit('.').next() != Some("Head") {
 		return None;
 	}
 	let shown = part.transparency <= 0.0 || (kind == FILE_MESH && part.texture.is_some());
@@ -6501,9 +6506,10 @@ impl Renderer {
 			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky), and so does any
 			// SurfaceAppearance, one without maps too (recorded_appearance_reflectance_tests)
 			// most built-in materials show none either (materials::shows_reflectance); one drawn through a MaterialVariant keeps it, not
-			// measured
+			// measured, and a character's classic Head, which has none of its Material's maps, shows it in Wood as in SmoothPlastic
+			// (studio-automation parity-inbox-134 "mirror")
 			let covered = part.texture.is_some() || part.surface_appearance.is_some();
-			let reflectance = if covered || (!varied && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
+			let reflectance = if covered || (!varied && head_material.is_none() && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
 			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && varied {
 				flags |= TEX_CUSTOM_METAL_MASK;
 			}
@@ -6618,7 +6624,7 @@ impl Renderer {
 				cuts_highlight: !forcefield && opacity >= 1.0 && flags & (TEX_ALPHA_TRANSPARENCY | TEX_MATERIAL) == TEX_ALPHA_TRANSPARENCY && !part.shadow_only,
 				// (the terrain's water too: it mixes with what is behind it in linear light, which it reads as Glass does)
 				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && opacity < 1.0 && !part.shadow_only,
-				with_glass: part.material == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
+				with_glass: part.decal_material() == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
 				on_top,

@@ -49,6 +49,10 @@ pub struct ViewPixels {
 
 /// How an opaque part shades a pixel ([`weight`]).
 pub fn shading_weight(part: &Part) -> f64 {
+	// a character's classic Head is lit without its Material's maps, and neither glows nor refracts
+	if let Some(material) = crate::render::classic_head_material(part) {
+		return if part.texture.is_some() || material == super::FORCEFIELD { weight::TEXTURED } else { weight::PLAIN };
+	}
 	match part.material {
 		NEON => weight::NEON,
 		GLASS if part.surface_appearance.is_none() => weight::GLASS,
