@@ -17,6 +17,12 @@ fn noise(x: u32, y: u32) -> f64 {
 	(52.982_918_9 * (0.067_110_56 * (f64::from(x) + 0.5) + 0.005_837_15 * (f64::from(y) + 0.5)).fract()).fract()
 }
 
+/// Whether the noise is too near its wrap from 1 to 0 to say which end the shader's 32-bit floats put it at: over the picture they are up
+/// to 0.00012 off [`noise`]. An Apple M4 Pro draws pixel (274, 21), 0.00007 here, as 0.99999.
+fn at_the_wrap(noise: f64) -> bool {
+	noise.min(1.0 - noise) < 0.0002
+}
+
 /// The exposure that puts the wall's √light at `steps` of the scene target's
 fn exposure(steps: f64) -> f32 {
 	(2.0 * (steps * f64::from(SCENE_STEP) / (f64::from(AMBIENT_SCALE).sqrt() * f64::from(GRAY) / 255.0)).log2()) as f32
@@ -95,15 +101,14 @@ fn a_flat_wall_crosses_a_level_in_the_noises_order() {
 	for at in 0..80 {
 		let steps = 180.0 + f64::from(at) * 0.05;
 		let picture = Bench::draw(&bench.grainy, Square(NEON, 0.0), exposure(steps), 0.2);
-		// (a pixel at the very end of the noise's range may wrap to its other end in the shader's single precision)
-		let levels: Vec<(f64, u8)> = wall_pixels().map(|(x, y)| (noise(x, y), picture[(y * WIDTH + x) as usize])).filter(|(noise, _)| (0.001..0.999).contains(noise)).collect();
+		let levels: Vec<(f64, u8)> = wall_pixels().map(|(x, y)| (noise(x, y), picture[(y * WIDTH + x) as usize])).collect();
 		let low = levels.iter().map(|&(_, level)| level).min().unwrap();
 		let high = levels.iter().map(|&(_, level)| level).max().unwrap();
 		assert!(high - low <= 1, "levels {low} to {high} at {steps:.2} steps");
 		let share = levels.iter().filter(|&&(_, level)| level > low).count() as f64 / levels.len() as f64;
 		if (0.1..0.9).contains(&share) {
 			let turn = 1.0 - share;
-			let out = levels.iter().filter(|&&(noise, level)| (level > low) != (noise > turn)).map(|&(noise, _)| (noise - turn).abs()).fold(0.0, f64::max);
+			let out = levels.iter().filter(|&&(noise, level)| !at_the_wrap(noise) && (level > low) != (noise > turn)).map(|&(noise, _)| (noise - turn).abs()).fold(0.0, f64::max);
 			if out > farthest.0 {
 				farthest = (out, format!("{share:.2} of the pixels at {high} at {steps:.2} steps"));
 			}
