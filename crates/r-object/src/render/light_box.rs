@@ -9,7 +9,9 @@
 //! against it (shadow.wgsl `light_grid_kept`, frame.light_box_low).
 //!
 //! The grid's sun keeps chunks of its own, round the view's focus (shadow.wgsl `light_grid_sun`): a grid carrying it covers
-//! those too where they meet the box, and the sky's light still starts at the box's top.
+//! those too, as far as something drawn reads the shade there, where they meet the box, and the sky's light still starts at the box's top.
+//! It isn't grown for the chunks round the camera, which the shader reads it in too: where the focus is far from the camera, those have
+//! what the box and the focus's chunks give them.
 
 use std::sync::Arc;
 
@@ -380,7 +382,7 @@ mod tests {
 		};
 		time("nearest", &mut || { std::hint::black_box(nearest(&scene.parts, &view, 1.0)); });
 		let sun = lightgrid::grid_sun(&Scene::default());
-		time("place", &mut || { std::hint::black_box(lightgrid::place_in(&scene, Some(at(0.0, 64.0, 0.0)), sun.is_some())); });
+		time("place", &mut || { std::hint::black_box(lightgrid::place_in(&scene, Some(at(0.0, 64.0, 0.0)), sun)); });
 	}
 
 	/// What lies outside the box blocks nothing within it and adds no voxel, wherever it is.
@@ -427,9 +429,41 @@ mod tests {
 		let middle = LightBox::at(Vec3::new(0.0, -64.0, 0.0), Vec3::new(0.0, 64.0, 0.0));
 		assert_eq!(under(middle, sun, high).0, 0);
 		let scene = |min, max| Scene { parts: vec![block(min, max)], ..Default::default() };
-		let lone = lightgrid::place_in(&scene([-96.0, 16.0, -96.0], [96.0, 200.0, 96.0]), Some(below), true).unwrap();
+		let lone = lightgrid::place_in(&scene([-96.0, 16.0, -96.0], [96.0, 200.0, 96.0]), Some(below), sun).unwrap();
 		assert_eq!((lone.sky_layers, lone.sun_apart), (0, false));
-		let apart = lightgrid::place_in(&scene([-2000.0; 3], [2000.0; 3]), Some(LightBox::at(Vec3::ZERO, Vec3::new(1024.0, 0.0, 0.0))), true).unwrap();
+		let apart = lightgrid::place_in(&scene([-2000.0; 3], [2000.0; 3]), Some(LightBox::at(Vec3::ZERO, Vec3::new(1024.0, 0.0, 0.0))), sun).unwrap();
 		assert!(apart.sun_apart && apart.dims == [256, 64, 256], "{apart:?}");
+	}
+
+	/// A grid that carries the sun goes on to what reads it. A plate whose top is 2 studs under the lowest chunk reads 6 studs up, within
+	/// it; a lit GUI reads it on a part that isn't drawn too, and a BillboardGui wherever it stands.
+	#[test]
+	fn the_suns_grid_goes_on_to_plates_just_past_the_chunks_and_to_lit_guis() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2, Vector3};
+		let sun = Some(Vec3::new(0.26, 0.96, 0.0).normalize());
+		let roof = [[-32.0, 100.0, -32.0], [32.0, 104.0, 32.0]];
+		let bottom = |scene: &Scene| lightgrid::place_in(scene, Some(at(0.0, 0.0, 0.0)), sun).unwrap().origin.y;
+		let alone = bottom(&Scene { parts: vec![block(roof[0], roof[1])], ..Default::default() });
+		assert_eq!(alone, 92.0);
+		let mut plate = lightgrid::tests::block(Vec3::new(-8.0, -132.0, -8.0), Vec3::new(8.0, -130.0, 8.0));
+		plate.cast_shadow = false;
+		assert_eq!(bottom(&Scene { parts: vec![block(roof[0], roof[1]), Arc::new(plate)], ..Default::default() }), -128.0);
+
+		let held = |gui: Option<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("Scene");
+			model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(0.0, 102.0, 0.0)), size: Vec3::new(64.0, 4.0, 64.0), ..Default::default() });
+			let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::ZERO), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+			if let Some(gui) = gui {
+				model.child(holder, gui.with_property("LightInfluence", 1.0f32).with_child(InstanceBuilder::new("Frame")));
+			}
+			bottom(&crate::scene::extract::extract(&model.into_document()))
+		};
+		let billboard = || InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(4.0, 0)));
+		assert_eq!(held(None), 92.0);
+		assert_eq!(held(Some(InstanceBuilder::new("SurfaceGui"))), -32.0);
+		assert_eq!(held(Some(billboard())), -32.0);
+		assert_eq!(held(Some(billboard().with_property("StudsOffsetWorldSpace", Vector3::new(0.0, 60.0, 0.0)))), 32.0);
 	}
 }
