@@ -610,6 +610,18 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 	}
 }
 
+/// How many emitters [`read`] has for an instance of `class` at most.
+pub(super) fn count(class: &str) -> usize {
+	match class {
+		"Fire" => fire_systems().len(),
+		"Sparkles" => sparkles_systems().len(),
+		"Smoke" => 1,
+		"ForceField" => forcefield_systems().len(),
+		"Explosion" => explosion_systems().len(),
+		_ => 0,
+	}
+}
+
 /// The ParticleEmitters drawing a Fire, Smoke, Sparkles, Explosion or ForceField instance (none for
 /// one Studio does not draw).
 pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &mut Vec<String>) -> Vec<ParticleEmitter> {

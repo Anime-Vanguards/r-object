@@ -51,6 +51,13 @@ fn map(text: &str, name: &str) -> Option<String> {
 	Some(if value.bytes().all(|byte| byte.is_ascii_digit()) { format!("rbxassetid://{value}") } else { value.to_string() })
 }
 
+impl TexturePack {
+	/// The URIs of the maps the pack names.
+	pub fn maps(&self) -> impl Iterator<Item = &str> {
+		[&self.color, &self.normal, &self.metalness, &self.roughness, &self.emissive].into_iter().filter_map(|map| map.as_deref())
+	}
+}
+
 impl super::resources::Weighed for TexturePack {
 	fn bytes(&self) -> u64 {
 		256
@@ -78,6 +85,13 @@ pub fn parse(bytes: &[u8]) -> Result<TexturePack> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_packs_maps_are_the_ones_it_names() {
+		let pack = parse(b"<texturepack_version>2</texturepack_version><url><color>11</color><roughness>rbxassetid://12</roughness></url>").unwrap();
+		assert_eq!(pack.maps().collect::<Vec<_>>(), ["rbxassetid://11", "rbxassetid://12"]);
+		assert_eq!(TexturePack::default().maps().count(), 0);
+	}
 
 	#[test]
 	fn parses_maps_and_fields() {

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use glam::{Affine3A, Vec3};
 use parking_lot::Mutex;
@@ -1536,7 +1536,7 @@ mod clip_tests {
 mod retry_tests {
 	use crate::render::fixture_state::{FixtureState, file_uri};
 	use std::sync::Arc;
-	use std::time::Instant;
+	use web_time::Instant;
 
 	use glam::{Affine3A, Vec3};
 	use rbx_dom_weak::types::{Content, Vector3};

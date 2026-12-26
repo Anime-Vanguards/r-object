@@ -16,6 +16,12 @@ pub(crate) fn is_rengine_mesh(bytes: &[u8]) -> bool {
 	bytes.starts_with(MAGIC)
 }
 
+/// The vertices and indices `bytes` say they hold.
+pub(crate) fn declared(bytes: &[u8]) -> Option<(u64, u64)> {
+	let word = |at: usize| Some(u64::from(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)));
+	Some((word(12)?, word(16)? * 3))
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(MeshError::Truncated("REngineMesh header"));
 	if !is_rengine_mesh(bytes) {

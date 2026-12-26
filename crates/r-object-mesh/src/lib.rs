@@ -261,6 +261,33 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	Ok(mesh)
 }
 
+/// The bytes a FileMesh's vertices and faces take once decoded, where its file is much smaller than them: a Draco stream's
+/// (`COREMESH` v2), by the counts it declares. Any other's are in the file as they are: `Ok(None)`. A stream that does not
+/// say how much it holds is an error.
+pub fn draco_decoded_bytes(bytes: &[u8]) -> Result<Option<u64>, MeshError> {
+	let Ok(chunks) = file_chunks(bytes) else { return Ok(None) };
+	let Some(core) = chunks.iter().find(|chunk| chunk.name == b"COREMESH" && chunk.version == 2) else { return Ok(None) };
+	let (faces, points) = draco::declared(core.data).ok_or_else(|| MeshError::Draco("a stream that does not say its size".into()))?;
+	// (a position, a normal, a texture coordinate, a tangent and a colour a point)
+	Ok(Some(u64::from(faces) * 12 + u64::from(points) * 52))
+}
+
+/// The bytes the vertices and indices of a union's mesh take as they are drawn, by the counts its data declares: a corner can be
+/// two bytes of it. That of data [`decode_union`] takes, out of its model where it is in one (which this unpacks: a caller looks at
+/// what its chunks declare first). 0 for data that is none, or is cut short before its counts.
+pub fn union_decoded_bytes(bytes: &[u8]) -> u64 {
+	if bytes.starts_with(b"<roblox") {
+		return rbxm::find_mesh_data(bytes).ok().flatten().map_or(0, |data| union::declared(&data).map_or(0, drawn_bytes));
+	}
+	let counts = if rengine::is_rengine_mesh(bytes) { rengine::declared(bytes) } else { union::declared(bytes) };
+	counts.map_or(0, drawn_bytes)
+}
+
+/// (a position, a normal, a texture coordinate, a tangent and a colour a vertex)
+fn drawn_bytes((vertices, indices): (u64, u64)) -> u64 {
+	vertices * 56 + indices * 4
+}
+
 /// Decodes union / CSG graphics mesh data (`PartOperation.MeshData` or its `AssetId` asset).
 ///
 /// Accepts the `CSGMDL` blob itself (versions 2 and 4, XOR-obfuscated, and 5), an unpublished

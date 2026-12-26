@@ -118,7 +118,12 @@ fn identity(path: &Path) -> Option<(FileId, u32)> {
 	Some((FileId { volume: info.dwVolumeSerialNumber as u64, index: (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64 }, info.nNumberOfLinks))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
+fn identity(_path: &Path) -> Option<(FileId, u32)> {
+	None
+}
+
+#[cfg(unix)]
 fn identity(path: &Path) -> Option<(FileId, u32)> {
 	use std::os::unix::fs::MetadataExt;
 	let metadata = std::fs::metadata(path).ok()?;

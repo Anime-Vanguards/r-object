@@ -3216,7 +3216,7 @@ mod simd {
 			mix_chunk_interior_scalar::<MONO>(samples, out, start_frame, params);
 			return;
 		};
-		if simd_frames == 0 || start_frame.checked_add(frames).is_none_or(|e| e > (1usize << 53)) {
+		if simd_frames == 0 || start_frame.checked_add(frames).is_none_or(|e| e as u64 > (1u64 << 53)) {
 			mix_chunk_interior_scalar::<MONO>(samples, out, start_frame, params);
 			return;
 		}
@@ -3462,7 +3462,7 @@ impl<'a> Voice<'a> {
 				&& rate.is_finite()
 				&& play.speed > 0.0
 				&& play.speed.is_finite()
-				&& f0.checked_add(n).is_some_and(|e| e <= (1usize << 53))
+				&& f0.checked_add(n).is_some_and(|e| e as u64 <= (1u64 << 53))
 				&& let Some((min_idx, max_idx)) = cfg.bounds
 			{
 				let t0 = clip.time(f0);

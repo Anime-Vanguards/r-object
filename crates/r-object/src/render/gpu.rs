@@ -17,7 +17,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -41,6 +41,21 @@ pub struct Gpu {
 	pending_uploads: std::sync::atomic::AtomicU64,
 	/// Non-blocking upload batches in flight ([`Gpu::uploaded`], `R_OBJECT_ASYNC_UPLOAD=1`)
 	upload_ring: Mutex<UploadRing>,
+	/// Whether nothing here can wait for the GPU, a browser saying what it has done only between a page's tasks
+	/// ([`Gpu::upload_room`])
+	never_waits: std::sync::atomic::AtomicBool,
+	/// An upload was refused for the ones before it ([`Gpu::upload_room`])
+	held_back: std::sync::atomic::AtomicBool,
+	/// The bytes the GPU holds, counted where nothing waits for it ([`Gpu::count_held`])
+	held_memory: Arc<HeldMemory>,
+	/// Something was refused for what the GPU holds already ([`Gpu::upload_room`])
+	full: std::sync::atomic::AtomicBool,
+	/// The most it may hold instead of [`MAX_HELD_BYTES`]
+	#[cfg(test)]
+	most_held: std::sync::atomic::AtomicU64,
+	/// What the GPU has done is not told, as while a browser's page is in one task
+	#[cfg(test)]
+	untold: std::sync::atomic::AtomicBool,
 	/// Serializes [`Gpu::submit_then`] (writer) against concurrent [`Gpu::write_buffer`] /
 	/// [`Gpu::write_texture`] calls (readers) so queue writes cannot interleave with wgpu-core's
 	/// `Queue::submit` between `initialize_buffer_memory` / tracker barriers and
@@ -58,6 +73,55 @@ pub struct Gpu {
 	pub(super) reuse: Mutex<std::sync::Weak<super::reuse::Reuse>>,
 	/// Capacity of the bindless sampled-texture descriptor array (`0` when unsupported).
 	bindless_texture_capacity: u32,
+}
+
+/// Why [`Gpu::upload_room`] has no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoRoom {
+	/// There will be once the GPU has done some
+	Yet,
+	Ever { bytes: u64, budget: u64 },
+	/// Not while the GPU holds what it does
+	Full { bytes: u64, held: u64, most: u64 },
+}
+
+impl std::fmt::Display for NoRoom {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Yet => write!(f, "waiting for the uploads before it"),
+			Self::Ever { bytes, budget } => write!(f, "{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, budget >> 20),
+			Self::Full { bytes, held, most } => write!(f, "no room for {} KB more: the GPU holds {} MB, of {} at most in a browser", bytes.div_ceil(1 << 10), held >> 20, most >> 20),
+		}
+	}
+}
+
+impl std::error::Error for NoRoom {}
+
+/// What [`Gpu::count_held`] counts.
+#[derive(Default)]
+struct HeldMemory {
+	bytes: std::sync::atomic::AtomicU64,
+	/// Let go of, and the GPU's until [`Gpu::free_let_go`]
+	let_go: Mutex<Vec<(Vec<Owned>, u64)>>,
+}
+
+/// A buffer or texture that is freed with the last who counts it ([`Gpu::count_held`]).
+pub(super) enum Owned {
+	Buffer(wgpu::Buffer),
+	Texture(wgpu::Texture),
+}
+
+/// Bytes the GPU holds: whoever draws with them keeps this beside them.
+pub(super) struct HeldBytes {
+	memory: Arc<HeldMemory>,
+	bytes: u64,
+	owned: Vec<Owned>,
+}
+
+impl Drop for HeldBytes {
+	fn drop(&mut self) {
+		self.memory.let_go.lock().push((std::mem::take(&mut self.owned), self.bytes));
+	}
 }
 
 /// The adapter's own memory in use by every program, as Windows counts it (the "GPU Adapter Memory"
@@ -236,18 +300,23 @@ impl Tracker {
 /// A Vulkan timeline semaphore of r-object's own, signalled with each submission's number by the batch that
 /// carries it (`add_signal_semaphore`, under [`Tracker::submitting`]): the poller waits on it without
 /// any of wgpu's locks.
+#[cfg(not(target_arch = "wasm32"))]
 struct Timeline {
 	device: ash::Device,
 	semaphore: ash::vk::Semaphore,
 }
 
+/// A browser's device has none.
+#[cfg(target_arch = "wasm32")]
+enum Timeline {}
+
 impl Timeline {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	fn new(_adapter: &wgpu::Adapter, _device: &wgpu::Device) -> Option<Self> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn new(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Self> {
 		if std::env::var("R_OBJECT_GPU_TIMELINE").is_ok_and(|value| value == "0") {
 			return None;
@@ -276,6 +345,7 @@ impl Timeline {
 	}
 
 	/// Has the batch carrying submission `number`'s signal by `timeout`?
+	#[cfg(not(target_arch = "wasm32"))]
 	fn wait(&self, number: u64, timeout: Duration) -> Result<bool, ash::vk::Result> {
 		let semaphores = [self.semaphore];
 		let values = [number];
@@ -291,7 +361,8 @@ impl Timeline {
 
 /// The poller: polls the device each time the GPU has done a submission someone made, until the
 /// device goes. Each poll fires the callbacks of what is done (readbacks' mappings, [`Tracker::finished`],
-/// GPU slots going back).
+/// GPU slots going back). A browser fires them itself, between the page's tasks: nothing polls there.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 	let mut early = 0u32;
 	#[cfg(target_vendor = "apple")]
@@ -372,6 +443,7 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 
 /// One poll during rendering or shutdown; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
 /// device's lost callback, [`Tracker::lose`], has run): the poller ends there instead of with that panic.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_quietly(device: &wgpu::Device, tracker: &Tracker, poll_type: wgpu::PollType) -> bool {
 	if tracker.is_lost() {
 		return false;
@@ -405,10 +477,31 @@ const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (768 + 192);
 /// the oldest batch (`R_OBJECT_ASYNC_UPLOAD=1`).
 const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
 
+/// The most meshes and textures the GPU may hold where nothing says how much it has room for, as in a browser: the 1 GB a page
+/// may give a model in assets, and half as much again for what is made of them and of its parts.
+const MAX_HELD_BYTES: u64 = 1536 << 20;
+
 #[derive(Default)]
 struct UploadRing {
 	in_flight: VecDeque<(Submitted, u64)>,
 	in_flight_bytes: u64,
+}
+
+impl UploadRing {
+	fn push(&mut self, submission: Submitted, bytes: u64) {
+		self.in_flight.push_back((submission, bytes));
+		self.in_flight_bytes = self.in_flight_bytes.saturating_add(bytes);
+	}
+
+	/// Lets go of the batches the GPU has done (`done`: the last submission it has).
+	fn retire(&mut self, done: u64) {
+		while let Some(&(submission, freed)) = self.in_flight.front()
+			&& submission.0 <= done
+		{
+			self.in_flight.pop_front();
+			self.in_flight_bytes = self.in_flight_bytes.saturating_sub(freed);
+		}
+	}
 }
 
 /// Pipelined bulk upload submissions (`R_OBJECT_ASYNC_UPLOAD=0` restores synchronous 64 MiB waits).
@@ -792,12 +885,12 @@ pub fn wants_low_priority() -> bool {
 /// A device whose queue has the low global priority ([`wants_low_priority`]), where Vulkan's driver
 /// offers it; `None` to make the device as usual.
 fn low_priority_device(adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	{
 		let _ = (adapter, descriptor);
 		None
 	}
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	{
 		use ash::vk;
 		if !wants_low_priority() {
@@ -885,6 +978,11 @@ impl Gpu {
 	/// [`Gpu::read_pipeline_cache`] during standby warmup) instead of reading the cache file on wake.
 	pub fn on_adapter_with_cache(found: &GpuAdapter, preloaded_cache: Option<&[u8]>) -> Result<Self> {
 		pollster::block_on(Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), preloaded_cache))
+	}
+
+	/// [`Gpu::on_adapter`] without blocking: a page asks its browser for the device and has it in a later task.
+	pub async fn on_adapter_async(found: &GpuAdapter) -> Result<Self> {
+		Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), None).await
 	}
 
 	/// A device whose allocator sizes its memory blocks by `memory_hints` (`MemoryUsage`: small blocks, for a process that renders small images and stays up between them).
@@ -1031,6 +1129,14 @@ impl Gpu {
 			cache_saves: CacheSaves::new(written),
 			pending_uploads: std::sync::atomic::AtomicU64::new(0),
 			upload_ring: Mutex::default(),
+			never_waits: cfg!(target_arch = "wasm32").into(),
+			held_back: false.into(),
+			held_memory: Arc::default(),
+			full: false.into(),
+			#[cfg(test)]
+			most_held: MAX_HELD_BYTES.into(),
+			#[cfg(test)]
+			untold: false.into(),
 			queue_lock: RwLock::new(()),
 			tracker,
 			poller: Mutex::new(None),
@@ -1057,6 +1163,11 @@ impl Gpu {
 		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < UPLOAD_FLUSH_BYTES {
 			return;
 		}
+		if self.never_waits() {
+			// (the submission takes them into the ring; upload_room kept them within the budget)
+			self.submit([]);
+			return;
+		}
 		if !async_upload_enabled() {
 			let pending = self.pending_uploads.swap(0, Ordering::AcqRel);
 			if pending == 0 {
@@ -1080,12 +1191,7 @@ impl Gpu {
 			return;
 		}
 		loop {
-			let done = self.tracker.state.lock().done;
-			while ring.in_flight.front().is_some_and(|(sub, _)| sub.0 <= done) {
-				if let Some((_, freed)) = ring.in_flight.pop_front() {
-					ring.in_flight_bytes = ring.in_flight_bytes.saturating_sub(freed);
-				}
-			}
+			ring.retire(self.told_done());
 			if ring.in_flight_bytes + pending <= MAX_IN_FLIGHT_UPLOAD_BYTES {
 				break;
 			}
@@ -1098,8 +1204,137 @@ impl Gpu {
 			ring = self.upload_ring.lock();
 		}
 		let submission = self.submit([]);
-		ring.in_flight.push_back((submission, pending));
-		ring.in_flight_bytes = ring.in_flight_bytes.saturating_add(pending);
+		ring.push(submission, pending);
+	}
+
+	pub(super) fn never_waits(&self) -> bool {
+		self.never_waits.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// The last submission the GPU is known to have done.
+	fn told_done(&self) -> u64 {
+		#[cfg(test)]
+		if self.untold.load(std::sync::atomic::Ordering::Relaxed) {
+			return 0;
+		}
+		self.tracker.state.lock().done
+	}
+
+	/// The most bytes that may be on their way to the GPU at once where nothing can wait for it to take them, as in a browser;
+	/// `None` elsewhere, where [`Gpu::uploaded`] waits.
+	pub(super) fn upload_budget(&self) -> Option<u64> {
+		self.never_waits().then_some(MAX_IN_FLIGHT_UPLOAD_BYTES)
+	}
+
+	/// Refuses to write `bytes` more where they would take the uploads the GPU has not done yet past
+	/// [`Gpu::upload_budget`]: what is queued goes on its way, and the caller tries again in a later task, once the browser has
+	/// had a turn to say what is done ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good, and so
+	/// is one that would take what the GPU holds past [`MAX_HELD_BYTES`] ([`Gpu::count_held`]).
+	pub(super) fn upload_room(&self, bytes: u64) -> std::result::Result<(), NoRoom> {
+		use std::sync::atomic::Ordering;
+		let Some(budget) = self.upload_budget() else { return Ok(()) };
+		if bytes > budget {
+			return Err(NoRoom::Ever { bytes, budget });
+		}
+		let (held, most) = (self.held_bytes(), self.most_held());
+		if held + bytes > most {
+			self.full.store(true, Ordering::Relaxed);
+			return Err(NoRoom::Full { bytes, held, most });
+		}
+		if self.outstanding_uploads() + bytes <= budget {
+			return Ok(());
+		}
+		if self.pending_uploads.load(Ordering::Relaxed) > 0 {
+			self.submit([]);
+		}
+		self.held_back.store(true, Ordering::Relaxed);
+		Err(NoRoom::Yet)
+	}
+
+	/// [`Gpu::uploaded`] for a write only the budget of [`Gpu::upload_room`] counts: elsewhere it goes with the next submission,
+	/// as ever.
+	pub(super) fn count_upload(&self, bytes: u64) {
+		if self.never_waits() {
+			self.uploaded(bytes);
+		}
+	}
+
+	/// The bytes written that the GPU is not known to have done, where nothing waits for it ([`Gpu::upload_room`]).
+	pub fn outstanding_uploads(&self) -> u64 {
+		let done = self.told_done();
+		let mut ring = self.upload_ring.lock();
+		ring.retire(done);
+		ring.in_flight_bytes + self.pending_uploads.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Counts `bytes` the GPU holds in `owned` until what this gives is dropped, all clones of it. `None` where the system says how
+	/// much memory is in use ([`Gpu::vram`]) and a dropped buffer or texture is freed by itself: a browser does neither.
+	pub(super) fn count_held(&self, bytes: u64, owned: impl IntoIterator<Item = Owned>) -> Option<Arc<HeldBytes>> {
+		self.never_waits().then(|| {
+			self.held_memory.bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+			Arc::new(HeldBytes { memory: self.held_memory.clone(), bytes, owned: owned.into_iter().collect() })
+		})
+	}
+
+	/// The bytes [`Gpu::count_held`] counts now.
+	pub fn held_bytes(&self) -> u64 {
+		self.held_memory.bytes.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Frees what was counted and is let go of. A browser would by itself only when it collects its garbage, which it does by the
+	/// size of its own memory and not the GPU's. Not while a frame is recorded: it may still draw with some of it.
+	pub(super) fn free_let_go(&self) {
+		let let_go = std::mem::take(&mut *self.held_memory.let_go.lock());
+		for (owned, bytes) in let_go {
+			for owned in owned {
+				match owned {
+					Owned::Buffer(buffer) => buffer.destroy(),
+					Owned::Texture(texture) => texture.destroy(),
+				}
+			}
+			self.held_memory.bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+		}
+	}
+
+	/// Whether something was refused for what the GPU holds since this was last asked.
+	pub(super) fn take_full(&self) -> bool {
+		self.full.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	fn most_held(&self) -> u64 {
+		#[cfg(test)]
+		return self.most_held.load(std::sync::atomic::Ordering::Relaxed);
+		#[cfg(not(test))]
+		MAX_HELD_BYTES
+	}
+
+	/// Gives the GPU room for `most` bytes in all.
+	#[cfg(test)]
+	pub(crate) fn hold_at_most_for_tests(&self, most: u64) {
+		self.most_held.store(most, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Whether an upload was refused for the ones before it since this was last asked: what was drawn meanwhile lacks it, and a
+	/// later task has room for it.
+	pub fn take_held_back(&self) -> bool {
+		self.held_back.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Whether [`Gpu::take_held_back`] would say so.
+	pub(super) fn held_back(&self) -> bool {
+		self.held_back.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Makes this device one nothing can wait for, as a browser's is.
+	#[cfg(test)]
+	pub(crate) fn never_wait_for_tests(&self) {
+		self.never_waits.store(true, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Keeps back what the GPU has done, or tells it again.
+	#[cfg(test)]
+	pub(crate) fn untold_for_tests(&self, untold: bool) {
+		self.untold.store(untold, std::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// Submits `buffers` (with the writes queued before them): every submission of r-object's goes through
@@ -1151,7 +1386,7 @@ impl Gpu {
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
 		let number = *last + 1;
-		#[cfg(not(target_vendor = "apple"))]
+		#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 		if let Some(timeline) = tracker.timeline()
 			// SAFETY: the queue's own Vulkan object; the semaphore goes with the next batch, this one
 			// (every submission is made under `submitting`)
@@ -1181,7 +1416,10 @@ impl Gpu {
 		});
 		drop(last);
 		// the writes queued before went with it
-		self.pending_uploads.store(0, Ordering::Relaxed);
+		let carried = self.pending_uploads.swap(0, Ordering::Relaxed);
+		if self.never_waits() && carried > 0 {
+			self.upload_ring.lock().push(Submitted(number), carried);
+		}
 		{
 			let mut state = tracker.state.lock();
 			state.submitted = state.submitted.max(number);
@@ -1191,6 +1429,11 @@ impl Gpu {
 		Submitted(number)
 	}
 
+	/// Nothing polls in a browser ([`poll_loop`]).
+	#[cfg(target_arch = "wasm32")]
+	fn start_poller(&self) {}
+
+	#[cfg(not(target_arch = "wasm32"))]
 	fn start_poller(&self) {
 		let mut poller = self.poller.lock();
 		if poller.is_none() {
@@ -1201,6 +1444,7 @@ impl Gpu {
 
 	/// Waits until the GPU has done `submission` (60 s at most), its callbacks fired: the readbacks it
 	/// carried can be mapped. The poller polls for it; nothing here holds wgpu's locks.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
 		let deadline = Instant::now() + Duration::from_secs(60);
 		let mut state = self.tracker.state.lock();
@@ -1216,6 +1460,13 @@ impl Gpu {
 			}
 		}
 		Ok(())
+	}
+
+	/// Whether the GPU has done `submission`, without waiting: a page's one thread is the one the browser would tell it on, so a
+	/// wait here would never end. What reads pixels back asks between tasks instead ([`Gpu::submit_then`]).
+	#[cfg(target_arch = "wasm32")]
+	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
+		if self.tracker.state.lock().done >= submission.0 { Ok(()) } else { Err(wgpu::PollError::Timeout) }
 	}
 
 	/// Waits for `submission`, then for the mapping of a buffer it wrote (`ready`, the receiver of its
@@ -1267,6 +1518,11 @@ impl Gpu {
 
 	/// Whether this device supports GPU-driven indirect multi-draw and bindless texture arrays.
 	pub(super) fn supports_gpu_driven(&self) -> bool {
+		// (no browser's device does, so neither does one that stands for it)
+		#[cfg(test)]
+		if self.never_waits() {
+			return false;
+		}
 		self.adapter_info.device_type != wgpu::DeviceType::Cpu
 			&& self.features.contains(
 				wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
@@ -1301,12 +1557,12 @@ impl Gpu {
 	/// The GPU's own memory as the system shares it out (Vulkan's VK_EXT_memory_budget): what this
 	/// process uses and the budget the system gives it, which shrinks as other programs (a game) take
 	/// more. `None` on other backends or without the extension.
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram(&self) -> Option<Vram> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram(&self) -> Option<Vram> {
 		let pinned = match pinned_budget() {
 			Some(Pin::Bytes(bytes)) => Some(bytes),
@@ -1317,12 +1573,12 @@ impl Gpu {
 	}
 
 	/// The largest device-local heap: the GPU's own memory, whatever is granted (a replay's default pin)
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram_total(&self) -> Option<u64> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram_total(&self) -> Option<u64> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1334,7 +1590,7 @@ impl Gpu {
 	}
 
 	/// What VK_EXT_memory_budget says now ([`Gpu::vram`])
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn measured_vram(&self) -> Option<Vram> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1417,7 +1673,9 @@ impl Gpu {
 		// The poller can stop with work in flight, including submissions made directly on
 		// the queue. Drain it on every backend before wgpu's short queue-drop timeout
 		// can fire on a slow adapter. A lost device has nothing left to wait for.
+		#[cfg(not(target_arch = "wasm32"))]
 		poll_quietly(&self.device, &self.tracker, wgpu::PollType::wait_indefinitely());
+		#[cfg(not(target_arch = "wasm32"))]
 		if let Some(timeline) = &self.tracker.timeline {
 			// SAFETY: no batch left to signal it (the queue is idle) and no wait on it (the poller ended)
 			unsafe { timeline.device.destroy_semaphore(timeline.semaphore, None) };
@@ -1668,6 +1926,75 @@ mod cache_tests {
 		assert_eq!(written.get(), 16 * 1024);
 	}
 
+	/// In one task of a page, whose callbacks have had no turn, four batches of 64 MB go out and a fifth is held back; it goes
+	/// out once the GPU's word on the first is in. What a frame's own submission carried counts as well.
+	#[test]
+	fn a_browsers_fifth_upload_batch_waits_for_room() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.never_wait_for_tests();
+		gpu.untold_for_tests(true);
+		for batch in 1..=4 {
+			gpu.upload_room(UPLOAD_FLUSH_BYTES).unwrap_or_else(|error| panic!("batch {batch}: {error}"));
+			if batch == 2 {
+				// (not a batch's worth yet when a frame is submitted)
+				gpu.uploaded(UPLOAD_FLUSH_BYTES - 1);
+				gpu.submit([]);
+				gpu.uploaded(1);
+			} else {
+				gpu.uploaded(UPLOAD_FLUSH_BYTES);
+			}
+			assert_eq!(gpu.outstanding_uploads(), batch * UPLOAD_FLUSH_BYTES);
+		}
+		assert!(!gpu.held_back());
+		assert!(gpu.upload_room(UPLOAD_FLUSH_BYTES).is_err() && gpu.upload_room(1).is_err());
+		assert_eq!(gpu.outstanding_uploads(), MAX_IN_FLIGHT_UPLOAD_BYTES, "a refused batch is not counted");
+		assert!(gpu.take_held_back() && !gpu.take_held_back());
+		// the browser's turn: its callbacks say what the GPU has done
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		gpu.upload_room(UPLOAD_FLUSH_BYTES).expect("room once the first are done");
+		assert_eq!(gpu.outstanding_uploads(), 0);
+		// one past the budget by itself never has room, and is no reason to come back
+		assert!(gpu.upload_room(MAX_IN_FLIGHT_UPLOAD_BYTES + 1).is_err() && !gpu.take_held_back());
+	}
+
+	/// What is counted as held is so until the last who counts it lets go, and the GPU's until it is freed: a browser frees a buffer
+	/// or texture nobody has any more when it likes.
+	#[test]
+	fn what_is_let_go_of_is_counted_until_it_is_freed() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+		let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		let texture = gpu.device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+		let count = || gpu.count_held(MAX_HELD_BYTES - 1, [Owned::Buffer(buffer.clone()), Owned::Texture(texture.clone())]);
+		let writes = || {
+			let writes: [&dyn Fn(); 2] = [&|| gpu.queue.write_buffer(&buffer, 0, &[0; 4]), &|| gpu.queue.write_texture(texture.as_image_copy(), &[0; 4], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) }, size)];
+			writes.map(|write| {
+				gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+				write();
+				pollster::block_on(gpu.device.pop_error_scope()).is_none()
+			})
+		};
+		assert!(count().is_none() && gpu.held_bytes() == 0, "counted where the system does");
+		gpu.never_wait_for_tests();
+		let first = count().unwrap();
+		let second = first.clone();
+		gpu.upload_room(1).expect("room for the last byte");
+		let full = gpu.upload_room(2).unwrap_err();
+		assert_eq!(full, NoRoom::Full { bytes: 2, held: MAX_HELD_BYTES - 1, most: MAX_HELD_BYTES });
+		assert_eq!(full.to_string(), "no room for 1 KB more: the GPU holds 1535 MB, of 1536 at most in a browser");
+		assert!(!gpu.take_held_back(), "a later call finds no more room");
+		assert!(gpu.take_full() && !gpu.take_full());
+		drop(first);
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "somebody has it still");
+		drop(second);
+		assert_eq!((gpu.held_bytes(), writes()), (MAX_HELD_BYTES - 1, [true; 2]), "a frame may still draw with it");
+		gpu.free_let_go();
+		assert_eq!((gpu.held_bytes(), writes()), (0, [false; 2]));
+		gpu.upload_room(2).unwrap();
+	}
+
 	/// Pipelined non-blocking `Gpu::uploaded` ring produces identical GPU buffer/texture contents to
 	/// synchronous flushes across multiple 64 MiB-scale upload calls.
 	#[test]
@@ -1829,7 +2156,7 @@ mod cache_tests {
 #[cfg(test)]
 mod lost_tests {
 	use std::sync::Arc;
-	use std::time::{Duration, Instant};
+	use web_time::{Duration, Instant};
 
 	use super::Gpu;
 
@@ -1883,7 +2210,7 @@ mod lost_tests {
 
 #[cfg(all(test, target_vendor = "apple"))]
 mod tests {
-	use std::time::{Duration, Instant};
+	use web_time::{Duration, Instant};
 
 	use super::Gpu;
 

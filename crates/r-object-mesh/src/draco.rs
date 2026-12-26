@@ -20,11 +20,51 @@ use draco_core::{DataType, DecoderBuffer, GeometryAttributeType, MeshDecoder, Po
 use crate::reader::{Reader, le_f32, le_vec3};
 use crate::{Mesh, MeshError, decode_tangent};
 
+/// What one stream may decode to in a browser, whose tab has 4 GB for everything. Elsewhere the decoder's own limits hold.
+#[cfg(target_arch = "wasm32")]
+const MOST_DECODED: u64 = 256 << 20;
+
+/// The faces and points a `COREMESH` v2 stream declares, for bitstream 2.2 without metadata.
+pub(crate) fn declared(data: &[u8]) -> Option<(u32, u32)> {
+	let stream = Reader::new(data).sized("Draco bitstream").ok()?;
+	let [b'D', b'R', b'A', b'C', b'O', 2, minor, 1, method, _, flags, counts @ ..] = stream else { return None };
+	if *minor < 2 || flags & 0x80 != 0 {
+		return None;
+	}
+	let mut counts = counts.iter();
+	let mut varint = || {
+		let mut value = 0u32;
+		for shift in (0..35).step_by(7) {
+			let byte = *counts.next()?;
+			value |= u32::from(byte & 0x7f).checked_shl(shift)?;
+			if byte & 0x80 == 0 {
+				return Some(value);
+			}
+		}
+		None
+	};
+	match method {
+		0 => Some((varint()?, varint()?)),
+		1 => {
+			// (the traversal's kind first, a small number; every corner may be a point of its own)
+			varint()?;
+			let (_, faces) = (varint()?, varint()?);
+			Some((faces, faces.saturating_mul(3)))
+		}
+		_ => None,
+	}
+}
+
 pub(crate) fn decode_core_v2(data: &[u8], mesh: &mut Mesh) -> Result<(), MeshError> {
 	let stream = Reader::new(data).sized("Draco bitstream")?;
 	let mut decoded = draco_core::Mesh::new();
+	let mut buffer = DecoderBuffer::new(stream);
+	#[cfg(target_arch = "wasm32")]
+	{
+		buffer = buffer.with_limits(draco_core::DecodeLimits::default().with_max_faces(MOST_DECODED / 12).with_max_points(MOST_DECODED / 52).with_max_decoded_bytes(MOST_DECODED));
+	}
 	MeshDecoder::new()
-		.decode(&mut DecoderBuffer::new(stream), &mut decoded)
+		.decode(&mut buffer, &mut decoded)
 		.map_err(|error| MeshError::Draco(error.to_string()))?;
 
 	let point_count = decoded.num_points();

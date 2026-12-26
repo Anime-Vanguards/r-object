@@ -232,9 +232,24 @@ pub(super) fn header(bytes: &[u8; HEADER]) -> Option<Header> {
 /// block-compressed formats): block-compressed as it is where the device takes BC and its size is
 /// whole blocks, else expanded to RGBA8.
 pub(super) fn uploadable(image: &r_object_image::Image, bc: bool) -> std::borrow::Cow<'_, r_object_image::Image> {
-	use r_object_image::PixelFormat;
+	if expands(image, bc) { std::borrow::Cow::Owned(r_object_image::to_rgba8(image)) } else { std::borrow::Cow::Borrowed(image) }
+}
+
+fn expands(image: &r_object_image::Image, bc: bool) -> bool {
 	let block_aligned = image.width % 4 == 0 && image.height % 4 == 0;
-	if image.format != PixelFormat::Rgba8 && (!bc || !block_aligned) { std::borrow::Cow::Owned(r_object_image::to_rgba8(image)) } else { std::borrow::Cow::Borrowed(image) }
+	image.format != r_object_image::PixelFormat::Rgba8 && (!bc || !block_aligned)
+}
+
+/// The bytes of [`uploadable`]'s levels, without making them.
+pub(super) fn uploaded_bytes(image: &r_object_image::Image, bc: bool) -> u64 {
+	if !expands(image, bc) {
+		return image.levels.iter().map(|level| level.len() as u64).sum();
+	}
+	let texels = |level: usize| {
+		let (width, height, depth) = image.level_size(level);
+		u64::from(width) * u64::from(height) * u64::from(depth) * u64::from(image.layers.max(1))
+	};
+	(0..image.levels.len()).map(|level| texels(level) * 4).sum()
 }
 
 /// The mip chain of an RGBA8 tangent-space normal map (x in red, y in green, levels 1.. replaced): each texel the

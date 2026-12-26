@@ -15,6 +15,9 @@
 //!   video, linear fades, restraint within a form, frozen clouds, refused images, rigid beams, counts
 //!   per effect)
 
+// (a browser build has the whole crate and calls the renderer alone: the service, Studio and command line go unused)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports, unused_mut, unused_variables))]
+
 /// The asset store a [`render::Renderer`] draws from (a program that embeds r-object makes one: `r_object_assets::Assets::new`).
 pub use r_object_assets;
 
@@ -70,7 +73,20 @@ static THREADS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 /// Starts rayon's global pool with [`worker_threads`] threads (rayon's own default is one a logical
 /// processor): the first thing a program on this library does, before any parallel work.
+///
+/// A browser build has one thread: it is the pool ([`render::inner_pool`]), which every loop then runs on.
 pub fn init_threads() {
+	#[cfg(target_arch = "wasm32")]
+	{
+		render::inner_pool();
+		return;
+	}
+	#[cfg(not(target_arch = "wasm32"))]
+	init_global_pool();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn init_global_pool() {
 	let _ = rayon::ThreadPoolBuilder::new().num_threads(worker_threads()).thread_name(|index| format!("r-object-pool-{index}")).build_global();
 	THREADS_STARTED.store(true, std::sync::atomic::Ordering::Release);
 }
@@ -121,8 +137,8 @@ pub(crate) fn release_thread_memory() {
 /// command's memory goes, step by step).
 /// Milliseconds since the first [`memory_checkpoint`] (a command's "start"), for `R_OBJECT_MEMORY_REPORT`.
 pub fn since_first_checkpoint_ms() -> f64 {
-	static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-	FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+	static FIRST: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+	FIRST.get_or_init(web_time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
 /// Physical memory available for use now, in bytes (`None` where it is not known).
@@ -412,7 +428,7 @@ pub fn gigabytes_text(bytes: u64) -> String {
 /// free, saying so once ([`say`]: what it needs, what is free, the floor and how to lower it), and gives
 /// up [`memory_wait`] after `since` with the same explanation rather than pile on; also when its caller
 /// has gone. `need` is what the job itself is expected to take.
-pub fn wait_for_memory(what: &str, need: u64, since: std::time::Instant) -> anyhow::Result<()> {
+pub fn wait_for_memory(what: &str, need: u64, since: web_time::Instant) -> anyhow::Result<()> {
 	let (Some(total), Some(_)) = (total_memory(), available_memory()) else {
 		return Ok(());
 	};
@@ -421,7 +437,7 @@ pub fn wait_for_memory(what: &str, need: u64, since: std::time::Instant) -> anyh
 		return Ok(());
 	}
 	let limit = memory_wait();
-	let start = std::time::Instant::now();
+	let start = web_time::Instant::now();
 	let mut told = false;
 	loop {
 		let free = available_memory().unwrap_or(u64::MAX);

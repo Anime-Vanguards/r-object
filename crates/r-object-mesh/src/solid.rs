@@ -34,6 +34,17 @@ fn vectors(reader: &mut Reader<'_>, what: &'static str) -> Result<Vec<[f32; 3]>,
 	Ok(reader.array(count, 12, what)?.chunks_exact(12).map(|value| le_vec3(value, 0)).collect())
 }
 
+/// The vertices and indices `bytes` say they hold: a vertex a corner, which is the most they decode to.
+pub(crate) fn declared(bytes: &[u8]) -> Option<(u64, u64)> {
+	let mut reader = Reader::new(bytes.get(HEADER_SIZE + NAME.len() + 4..)?);
+	for what in ["SolidMesh positions", "SolidMesh normals", "SolidMesh third array", "SolidMesh colours"] {
+		let values = count(&mut reader, what).ok()?;
+		reader.array(values, 12, what).ok()?;
+	}
+	let corners = count(&mut reader, "SolidMesh position indices").ok()? as u64;
+	Some((corners, corners))
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	let mut reader = Reader::new(bytes);
 	let version = reader.u8("SolidMesh version")?;

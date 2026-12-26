@@ -33,6 +33,9 @@
 //! kept out of every log, error, cache and child process like the cookie ([`hide_api_key`]). A program that
 //! embeds these assets can give them the key itself ([`Assets::with_api_key`]).
 
+// (a browser build sends nothing: what only a request needs goes unused, http.rs)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
+
 mod apikey;
 mod broker;
 mod cache;
@@ -423,6 +426,9 @@ struct Inner {
 	account: OnceLock<Account>,
 	key: OnceLock<Key>,
 	memory: Mutex<MemoryCache>,
+	/// What [`Assets::provide`] was given, by canonical URI: never evicted, as nothing could fetch it again. `None` but for
+	/// assets made to be given some ([`Assets::with_provided`])
+	provided: Option<Mutex<HashMap<String, Arc<Fetched>>>>,
 	inflight: Mutex<HashMap<String, Arc<Slot>>>,
 	/// CDN content-hash dedup across distinct asset keys in this process (`R_OBJECT_CDN_DEDUP=0` disables)
 	cdn_dedup: Mutex<HashMap<String, Arc<warm::CdnSlot>>>,
@@ -467,6 +473,14 @@ impl Assets {
 		Self::with_endpoints(config, Endpoints::production(), None, key.map(Key::given))
 	}
 
+	/// [`Assets::new`] for a program that gets assets itself and gives them to these ([`Assets::provide`]), such as a page,
+	/// whose build downloads nothing. Any other assets take none, and look for none.
+	pub fn with_provided(config: AssetConfig) -> Self {
+		let mut assets = Self::new(config);
+		Arc::get_mut(&mut assets.inner).expect("assets nobody else has yet").provided = Some(Mutex::default());
+		assets
+	}
+
 	fn with_endpoints(config: AssetConfig, endpoints: Endpoints, account: Option<Account>, key: Option<Key>) -> Self {
 		let offline = config.offline;
 		let client = Client::new(endpoints, config.max_concurrent_downloads, &config.assetdelivery_headers);
@@ -482,6 +496,7 @@ impl Assets {
 			inner: Arc::new(Inner {
 				disk: DiskCache::new(&config.state_dir, &config.shared, config.store.as_deref()),
 				memory: Mutex::new(MemoryCache::new(config.memory_budget)),
+				provided: None,
 				client,
 				studio: OnceLock::new(),
 				account: account_cell,
@@ -595,6 +610,38 @@ impl Assets {
 			ContentId::StudioAsset(p) => self.studio()?.find(&p),
 			_ => None,
 		}
+	}
+
+	/// Gives these assets (and every view of them) the content of `uri`, which every later fetch of it answers with before it
+	/// looks anywhere else, as one of [`Source::LocalFile`]: the program's own. It is kept until [`Assets::forget_provided`], in
+	/// memory alone. Refused by assets not made for it ([`Assets::with_provided`]), and for a local file's path: those are read
+	/// in place.
+	pub fn provide(&self, uri: &str, bytes: Vec<u8>) -> Result<(), AssetError> {
+		let Some(provided) = &self.inner.provided else {
+			return Err(AssetError::Io(format!("{uri}: these assets take none from the program (Assets::with_provided)")));
+		};
+		let id = ContentId::parse(uri)?;
+		if matches!(id, ContentId::File(_)) {
+			return Err(AssetError::InvalidUri(uri.to_string()));
+		}
+		let bytes = gunzip_if_needed(bytes, uri)?;
+		provided.lock().insert(id.canonical(), Arc::new(Fetched { uri: uri.to_string(), bytes, source: Source::LocalFile }));
+		Ok(())
+	}
+
+	/// Whether [`Assets::provide`] was given the content of `uri`.
+	pub fn is_provided(&self, uri: &str) -> bool {
+		self.inner.provided.as_ref().is_some_and(|provided| ContentId::parse(uri).is_ok_and(|id| provided.lock().contains_key(&id.canonical())))
+	}
+
+	/// Bytes of the content [`Assets::provide`] was given and still holds.
+	pub fn provided_bytes(&self) -> usize {
+		self.inner.provided.as_ref().map_or(0, |provided| provided.lock().values().map(|fetched| fetched.bytes.len()).sum())
+	}
+
+	/// Lets go of everything [`Assets::provide`] was given; returns its bytes.
+	pub fn forget_provided(&self) -> usize {
+		self.inner.provided.as_ref().map_or(0, |provided| std::mem::take(&mut *provided.lock()).values().map(|fetched| fetched.bytes.len()).sum())
 	}
 
 	/// Bytes of content held by the in-memory cache.
@@ -849,6 +896,11 @@ impl Assets {
 	/// The memory cache, then one shared load per key (concurrent callers wait for the first).
 	fn fetch_keyed(&self, key: &str, uri: &str, stamp: Option<FileStamp>, load: impl FnOnce() -> Result<Fetched, AssetError>) -> Result<Arc<Fetched>, AssetError> {
 		let key = key.to_string();
+		if let Some(provided) = &self.inner.provided
+			&& let Some(given) = provided.lock().get(&key)
+		{
+			return Ok(respell(given.clone(), uri));
+		}
 		if let Some(hit) = self.inner.memory.lock().get(&key, stamp) {
 			return Ok(respell(hit, uri));
 		}
@@ -1200,6 +1252,28 @@ fn respell(fetched: Arc<Fetched>, uri: &str) -> Arc<Fetched> {
 	}
 }
 
+/// `body` unpacked where it is gzip, as a fetch gives it, or an error where that takes more than `most` bytes: for a program
+/// that is given its assets by somebody else ([`Assets::provide`]).
+pub fn unpacked_within(body: Vec<u8>, uri: &str, most: usize) -> Result<Vec<u8>, AssetError> {
+	use std::io::Read;
+	let refused = |detail: String| AssetError::Network { uri: uri.to_string(), detail };
+	let gzip = |bytes: &[u8]| bytes.starts_with(&[0x1f, 0x8b, 0x08]);
+	let out = if gzip(&body) {
+		let mut out = Vec::new();
+		flate2::read::MultiGzDecoder::new(&body[..]).take(most as u64 + 1).read_to_end(&mut out).map_err(|error| refused(format!("gzip: {error}")))?;
+		out
+	} else {
+		body
+	};
+	if out.len() > most {
+		return Err(refused(format!("more than {} MB", most >> 20)));
+	}
+	if gzip(&out) {
+		return Err(refused("gzip in gzip".into()));
+	}
+	Ok(out)
+}
+
 /// CDN objects are stored gzip-compressed; ureq decodes `Content-Encoding: gzip`, this handles
 /// bodies that arrive compressed without the header.
 fn gunzip_if_needed(body: Vec<u8>, uri: &str) -> Result<Vec<u8>, AssetError> {
@@ -1313,6 +1387,112 @@ fn run_before_local_read_hook(path: &Path) {
 #[cfg(not(test))]
 #[inline]
 fn run_before_local_read_hook(_path: &Path) {}
+
+#[cfg(test)]
+mod provided_tests {
+	use super::*;
+
+	/// A state folder made for one test, that nobody had before it, and removed with it.
+	struct State(PathBuf);
+
+	impl State {
+		fn new() -> Self {
+			static NEXT: AtomicUsize = AtomicUsize::new(0);
+			let mut builder = std::fs::DirBuilder::new();
+			builder.recursive(false);
+			#[cfg(unix)]
+			std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+			loop {
+				let path = std::env::temp_dir().join(format!("r-object-assets-provided-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+				match builder.create(&path) {
+					Ok(()) => return Self(path),
+					Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+					Err(error) => panic!("{}: {error}", path.display()),
+				}
+			}
+		}
+
+		fn config(&self) -> AssetConfig {
+			AssetConfig { offline: true, ..AssetConfig::new(&self.0) }
+		}
+	}
+
+	impl Drop for State {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	/// Whoever matches a [`Source`] by its five variants goes on compiling, and assets not made for it take nothing.
+	#[test]
+	fn assets_take_none_from_the_program_unless_made_for_it() {
+		let state = State::new();
+		let assets = Assets::new(state.config());
+		assert!(matches!(assets.provide("rbxassetid://7", b"given".to_vec()), Err(AssetError::Io(_))));
+		assert!(!assets.is_provided("rbxassetid://7") && assets.fetch("rbxassetid://7").is_err());
+		assert_eq!((assets.provided_bytes(), assets.forget_provided()), (0, 0));
+		assert!(assets.inner.provided.is_none(), "nothing for a fetch to lock");
+		match Source::LocalFile {
+			Source::StudioInstall | Source::StandIn | Source::LocalFile | Source::DiskCache | Source::Network => {}
+		}
+	}
+
+	#[test]
+	fn provided_content_answers_every_spelling_of_its_uri_and_every_view() {
+		let state = State::new();
+		let assets = Assets::with_provided(state.config());
+		let view = assets.clone();
+		assert!(assets.fetch("rbxassetid://123456").is_err());
+		assets.provide("rbxassetid://123456", b"given".to_vec()).unwrap();
+		for uri in ["rbxassetid://123456", "https://www.roblox.com/asset/?id=123456"] {
+			assert!(view.is_provided(uri), "{uri}");
+			let fetched = view.fetch(uri).unwrap();
+			assert_eq!((fetched.bytes.as_slice(), fetched.source), (&b"given"[..], Source::LocalFile), "{uri}");
+		}
+		assert!(!assets.is_provided("rbxassetid://123457"));
+	}
+
+	#[test]
+	fn provided_content_is_unpacked_and_kept_until_forgotten() {
+		use std::io::Write;
+		let state = State::new();
+		let assets = Assets::with_provided(state.config());
+		let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+		packed.write_all(b"unpacked").unwrap();
+		assets.provide("rbxassetid://7", packed.finish().unwrap()).unwrap();
+		assert_eq!(assets.fetch("rbxassetid://7").unwrap().bytes, b"unpacked");
+		assert_eq!(assets.forget_provided(), 8);
+		assert!(assets.fetch("rbxassetid://7").is_err());
+	}
+
+	#[test]
+	fn a_small_file_cannot_unpack_past_the_limit() {
+		use std::io::Write;
+		let pack = |bytes: &[u8]| {
+			let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+			packed.write_all(bytes).unwrap();
+			packed.finish().unwrap()
+		};
+		let zeros = pack(&[0; 4 << 20]);
+		assert!(zeros.len() < 10_000);
+		assert_eq!(unpacked_within(zeros.clone(), "rbxassetid://7", 4 << 20).unwrap().len(), 4 << 20);
+		assert!(unpacked_within(zeros.clone(), "rbxassetid://7", (4 << 20) - 1).is_err());
+		// (cut short, which only unpacking all of it would come to)
+		let error = unpacked_within(zeros[..zeros.len() / 2].to_vec(), "rbxassetid://7", 1 << 20).unwrap_err().to_string();
+		assert!(error.contains("more than 1 MB"), "{error}");
+		assert!(unpacked_within(pack(&zeros), "rbxassetid://7", 8 << 20).is_err(), "gzip in gzip would be unpacked again");
+		assert_eq!(unpacked_within(b"plain".to_vec(), "rbxassetid://7", 5).unwrap(), b"plain");
+		assert!(unpacked_within(b"plain".to_vec(), "rbxassetid://7", 4).is_err());
+	}
+
+	#[test]
+	fn a_local_file_cannot_be_provided() {
+		let state = State::new();
+		let assets = Assets::with_provided(state.config());
+		let path = state.0.join("image.png");
+		assert!(matches!(assets.provide(&path.to_string_lossy(), vec![1]), Err(AssetError::InvalidUri(_))));
+	}
+}
 
 #[cfg(test)]
 mod local_race_tests {

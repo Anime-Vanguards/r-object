@@ -961,7 +961,7 @@ fn stands(document: &Document, referent: Ref, roots: &FastSet<Ref>, trees: &Fast
 
 /// The instances at or under `roots` in the order a walk through them meets them: depth first, each
 /// instance before its children in their order, a GUI's root without what is under it ([`walk_stops`]).
-fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
+pub(super) fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
 	let mut order = Vec::new();
 	let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
 	while let Some(referent) = stack.pop() {
@@ -1318,9 +1318,9 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 			// a MeshPart r-engine's GeometryService made (a MeshPart among its parts: "If the input contained any MeshParts, then
 			// the results will always be MeshParts") holds its mesh in REngineMesh, as a union does, in the part's frame at its
 			// InitialSize; its UVs the main part's mesh's (rengine.rs, version 2)
-			None if props::binary(instance, "REngineMesh").is_some() => Geometry::Union {
+			None if solid_mesh_data(instance, "REngineMesh").is_some() => Geometry::Union {
 				asset: None,
-				mesh_data: props::binary(instance, "REngineMesh").map(Arc::new),
+				mesh_data: solid_mesh_data(instance, "REngineMesh"),
 				initial_size: props::vec3(instance, "InitialSize", size),
 				use_part_color: false,
 				fidelity: props::enum_value(instance, "RenderFidelity", 0),
@@ -2285,6 +2285,17 @@ mod tests {
 		assert!(Arc::ptr_eq(&first, &data("SolidMeshHolder", Variant::NetAssetRef(NetAssetRef::new(b"copies_of_a_solid".to_vec())))));
 		assert_eq!(**data("MeshData2", shared(b"another")), *b"another");
 		assert!(union(vec![("MeshData2", shared(b""))]).is_none());
+		// and so do MeshParts r-engine's GeometryService made
+		let mut model = ModelBuilder::new("Test");
+		let root = model.model;
+		for _ in 0..2 {
+			model.child(root, InstanceBuilder::new("MeshPart").with_property("REngineMesh", shared(b"copies_of_a_mesh")));
+		}
+		let held: Vec<_> = super::extract(&model.into_document()).parts.iter().map(|part| match &part.geometry {
+			Geometry::Union { mesh_data: Some(data), .. } => data.clone(),
+			other => panic!("{other:?}"),
+		}).collect();
+		assert!(held.len() == 2 && Arc::ptr_eq(&held[0], &held[1]));
 	}
 
 	/// A part's composite as a test sees it: its layout, the templates it draws in the shirt's and the

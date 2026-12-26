@@ -1,7 +1,7 @@
 //! Submitted images whose readbacks can finish while the caller prepares the next frame.
 
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use web_time::Instant;
 
 use super::gpu::Submitted;
 

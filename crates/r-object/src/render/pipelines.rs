@@ -53,6 +53,13 @@ pub(crate) fn shader_source(name: &str, embedded: &'static str) -> std::borrow::
 	std::borrow::Cow::Borrowed(embedded)
 }
 
+/// A module's WGSL as this build's compiler takes it. A browser's refuses a derivative under a branch on a value of the
+/// instance's (mesh.wgsl's shading), which its neighbours in the pixel's quad share but which WGSL does not know they do;
+/// naga, which reads the same source on a desktop, does not ask.
+fn for_browser(source: String) -> String {
+	if cfg!(target_arch = "wasm32") { format!("diagnostic(off, derivative_uniformity);\n{source}") } else { source }
+}
+
 /// The ambient occlusion's inputs: the opaque surfaces' depth (ao.wgsl `surface` makes their world positions
 /// from it) and normal.
 pub const AO_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -321,12 +328,12 @@ impl Maker {
 /// says then which it was and what its making took, so a run shows the pipelines it makes and what
 /// each costs (a software adapter's, and DX12's on any GPU, compile their shaders in every process).
 pub(super) fn making<'a>(made: &'a AtomicU64, label: &'a dyn std::fmt::Debug) -> Making<'a> {
-	Making { made, profile: std::env::var_os("R_OBJECT_PROFILE").is_some().then(|| (label, std::time::Instant::now())) }
+	Making { made, profile: std::env::var_os("R_OBJECT_PROFILE").is_some().then(|| (label, web_time::Instant::now())) }
 }
 
 pub(super) struct Making<'a> {
 	made: &'a AtomicU64,
-	profile: Option<(&'a dyn std::fmt::Debug, std::time::Instant)>,
+	profile: Option<(&'a dyn std::fmt::Debug, web_time::Instant)>,
 }
 
 impl Drop for Making<'_> {
@@ -806,6 +813,7 @@ impl Pipelines {
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
 				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),
 			};
+			let source = for_browser(source);
 			self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
 		})
 	}

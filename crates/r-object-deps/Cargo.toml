@@ -20,7 +20,6 @@ x264 = []
 
 [dependencies]
 anyhow = { workspace = true }
-ash = { version = "0.38", default-features = false }
 blake3 = { version = "1.8" }
 bytemuck = { workspace = true }
 clap = { version = "4.5.50", features = ["derive"] }
@@ -31,7 +30,6 @@ flate2 = { version = "1.1" }
 foldhash = { version = "0.2" }
 glam = { workspace = true }
 image = { version = "0.25.8", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga", "webp"] }
-libloading = { version = "0.8" }
 lz4_flex = { version = "0.13.1", default-features = false, features = ["checked-decode", "safe-decode", "safe-encode", "std"] }
 parking_lot = { workspace = true }
 png = { version = "0.18.1" }
@@ -45,9 +43,18 @@ rbx_xml = { version = "3.0.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-ureq = { version = "3.4", default-features = false, features = ["gzip", "rustls"] }
-wgpu = { version = "27.0.1", default-features = false, features = ["counters", "dx12", "parking_lot", "std", "vulkan", "wgsl"] }
+web-time = { workspace = true }
+wgpu = { version = "27.0.1", default-features = false, features = ["counters", "parking_lot", "std", "wgsl"] }
 zstd = { version = "0.13.3", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ash = { version = "0.38", default-features = false }
+libloading = { version = "0.8" }
+ureq = { version = "3.4", default-features = false, features = ["gzip", "rustls"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["fragile-send-sync-non-atomic-wasm", "webgpu"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }

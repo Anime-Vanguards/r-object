@@ -1,0 +1,25 @@
+[package]
+name = "r-object-image-tests"
+description = "r-object-image's own tests, with the zstd decoder the browser build has"
+version = "0.34.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+publish = false
+
+# (its source as it is, built in this workspace, where [patch] has the zstd crate)
+[lib]
+name = "r_object_image"
+path = "../../r-object-image/src/lib.rs"
+doctest = false
+
+[dependencies]
+thiserror = "2"
+image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "webp"] }
+zstd = { version = "0.13.3", default-features = false }
+flate2 = "1.1"
+png = "0.18.1"
+
+[dev-dependencies]
+bcdec_rs = "0.2.0"
+rayon = "1"

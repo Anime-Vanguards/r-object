@@ -27,7 +27,7 @@ use parking_lot::{Condvar, Mutex};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// A load's reservation per byte of input: the measured parse-and-extract peak (~80x) with room.
 pub const LOAD_FACTOR: u64 = 100;

@@ -176,6 +176,9 @@ fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
 	Some(([width, height, depth], out))
 }
 
+/// More than r-object's own two volumes take with their mips (0.6 MB), which are the ones a browser draws.
+pub(super) const VOLUME_BYTES: u64 = 1 << 20;
+
 /// A volume and its mips as an R8 3D texture.
 fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], levels: &[Vec<u8>]) -> wgpu::TextureView {
 	let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -197,6 +200,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 			wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] },
 		);
 	}
+	gpu.count_upload(levels.iter().map(|level| level.len() as u64).sum());
 	texture.create_view(&Default::default())
 }
 
@@ -204,6 +208,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 pub struct Volumes {
 	pub shape: wgpu::TextureView,
 	pub detail: wgpu::TextureView,
+	_counted: Option<std::sync::Arc<super::gpu::HeldBytes>>,
 }
 
 /// The file of a cloud volume: the install's, or without one its stand-in.
@@ -218,7 +223,9 @@ fn load_volume(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets, path: &s
 
 /// The cloud volumes with their mips (the install's, or r-object's own without one), or why not.
 pub fn load(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets) -> Result<Volumes, String> {
-	Ok(Volumes { shape: load_volume(gpu, assets, "sky/clouds.dds")?, detail: load_volume(gpu, assets, "sky/cloudDetail3D.dds")? })
+	let (shape, detail) = (load_volume(gpu, assets, "sky/clouds.dds")?, load_volume(gpu, assets, "sky/cloudDetail3D.dds")?);
+	let owned = [&shape, &detail].map(|view| super::gpu::Owned::Texture(view.texture().clone()));
+	Ok(Volumes { _counted: gpu.count_held(VOLUME_BYTES, owned), shape, detail })
 }
 
 /// A volume's first level on the CPU: its size (x, y, z) and texels, x fastest.

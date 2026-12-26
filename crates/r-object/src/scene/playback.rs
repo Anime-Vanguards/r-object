@@ -5344,7 +5344,7 @@ impl Resolved<'_> {
 	/// [`Resolved::apply_history`], returning particle stepping time and evaluated emission substeps
 	/// for per-frame reporting.
 	pub fn apply_history_timed(&self, document: &Document, scene: &mut Scene) -> HistoryStats {
-		let history_start = std::time::Instant::now();
+		let history_start = web_time::Instant::now();
 		let time = self.time;
 		// the moment drawn
 		scene.time = time;
@@ -5375,7 +5375,7 @@ impl Resolved<'_> {
 			}
 		}
 		// each emitter's particles on every core: what one emits depends on no other
-		let particle_start = std::time::Instant::now();
+		let particle_start = web_time::Instant::now();
 		let before_ms = (particle_start - history_start).as_secs_f64() * 1000.0;
 		let particle_substeps = std::sync::atomic::AtomicU64::new(0);
 		let play = |emitter: &mut super::particles::ParticleEmitter| {
@@ -5402,7 +5402,7 @@ impl Resolved<'_> {
 			}
 		}
 		let particle_ms = particle_start.elapsed().as_secs_f64() * 1000.0;
-		let after_start = std::time::Instant::now();
+		let after_start = web_time::Instant::now();
 		// beams: TextureSpeed scrolls the texture frame by frame, each frame by its step times the speed
 		// set in that frame, from the frame the beam is enabled in; a disabled beam starts again at 0
 		// (beam-scroll: within 0.003 of a repeat in every mode, late, toggle and tween)

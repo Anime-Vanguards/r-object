@@ -30,10 +30,10 @@ serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
+# std::time itself, but in a browser, whose std has no clock (docs/web.md)
+web-time.workspace = true
 
 blake3 = "1.8"
-# NVIDIA's encoder and CUDA libraries, found in the driver when a clip asks for NVENC (src/nvenc.rs)
-libloading = "0.8"
 clap = { version = "4.5.50", features = ["derive"] }
 png = "0.18"
 crc32fast = "1.5"
@@ -45,9 +45,7 @@ rbx_dom_weak = "4.2.0"
 rbx_reflection = "7.0.0"
 rbx_reflection_database = "3.0.1"
 rbx_xml = "3.0.1"
-wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan", "counters"] }
-# Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
-ash = { version = "0.38", default-features = false }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters"] }
 dhat = { version = "0.3", optional = true }
 
 [features]
@@ -57,6 +55,18 @@ default = []
 # GPL-2.0-or-later, like r-object (THIRD_PARTY_NOTICES.md).
 x264 = []
 dhat-heap = ["dhat"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"] }
+# Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
+ash = { version = "0.38", default-features = false }
+# NVIDIA's encoder and CUDA libraries, found in the driver when a clip asks for NVENC (src/nvenc.rs)
+libloading = "0.8"
+
+# A browser draws with its own WebGPU (docs/web.md). Its objects belong to one thread; a build without atomics has
+# one alone, so they may be held where Send and Sync are asked for.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }

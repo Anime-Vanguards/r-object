@@ -365,7 +365,29 @@ mod os {
 	}
 }
 
-#[cfg(not(windows))]
+/// A browser has no files and no other accounts: nothing private can be made there.
+#[cfg(not(any(windows, unix)))]
+mod os {
+	use std::{fs::File, io, path::Path};
+
+	pub fn create_private(_path: &Path) -> io::Result<File> {
+		Err(io::ErrorKind::Unsupported.into())
+	}
+
+	pub fn private_file(_file: &File) -> io::Result<bool> {
+		Ok(false)
+	}
+
+	pub fn private_dir(_dir: &Path) -> io::Result<()> {
+		Err(io::ErrorKind::Unsupported.into())
+	}
+
+	pub fn random(_bytes: &mut [u8]) -> io::Result<()> {
+		Err(io::ErrorKind::Unsupported.into())
+	}
+}
+
+#[cfg(unix)]
 mod os {
 	use std::{
 		fs::{File, OpenOptions},
