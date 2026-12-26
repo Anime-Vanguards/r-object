@@ -37,6 +37,7 @@ use super::{Geometry, Part, Scene, props};
 #[doc(hidden)]
 pub use surface::EDGE;
 use surface::{Field, Shape};
+use crate::render::materials::terrain_look;
 
 mod layers;
 
@@ -643,7 +644,7 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 }
 
 /// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
-/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), its tint: `tint` times
+/// faces up, to the sides and down take (Enum.TerrainFace's order; of the base material's own maps [`terrain_look`]'s names), its tint: `tint` times
 /// `level`, which is above 1 where bytes can't hold it ([`old_materials`]), how far its maps move from vertex to vertex
 /// ([`layers::spread`]; a MaterialVariant's not at all: not measured) and how high it stands where it meets others ([`layers::height`])
 #[doc(hidden)]
@@ -690,7 +691,9 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 			};
 			let name = index.map_or("", |index| DEFAULT_MATERIALS[index]);
 			let (spread, height) = (layers::spread(name), layers::height(name));
-			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint, level, spread, height });
+			// (without the 2022 materials it is the top's all over, in the colour Studio shows there: [`old_materials`])
+			let shown = |face| if materials.use_2022 { terrain_look(base, face) } else { "" };
+			*dress = Some(Dress { base, faces: std::array::from_fn(|face| (shown(face).to_string(), BUILT_IN_TILE)), tint, level, spread, height });
 			continue;
 		};
 		let face = |face: u32| {

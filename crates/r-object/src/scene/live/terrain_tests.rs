@@ -48,6 +48,11 @@ fn terrain_parts(parts: &[Arc<Part>]) -> Vec<Part> {
 	parts.iter().filter(|part| part.class == "Terrain").map(|part| Part { referent: None, ..Part::clone(part) }).collect()
 }
 
+/// How many of the parts are not a built-in material's own look of its sides or its bottom (Grass has both)
+fn whole(parts: &[Part]) -> usize {
+	parts.iter().filter(|part| !part.material_variant.starts_with('\0')).count()
+}
+
 /// What a recording of a Terrain with `voxels` draws at `time`
 fn of_a_file(voxels: &Voxels, wind: f32, time: f32) -> Vec<Part> {
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -153,7 +158,7 @@ fn serialized_terrain_edits_replace_the_previous_snapshot() {
 			let parts = terrain_parts(&drawn.parts);
 			assert_eq!(parts, of_a_file(cells, 0.0, time), "frame {frame}, single {single}");
 			assert_eq!(parts, terrain_parts(&typed.frame().unwrap().parts), "typed frame {frame}, single {single}");
-			assert_eq!(parts.len(), [1, 2, 3, 1, 0, 2][frame]);
+			assert_eq!(whole(&parts), [1, 2, 3, 1, 0, 2][frame]);
 			assert_eq!(parts.iter().any(|part| part.path.ends_with("#grass")), frame == 2);
 			if frame == 0 {
 				original = Some(drawn.parts[0].clone());
@@ -395,7 +400,7 @@ fn recorded_mixture_follows_the_material_service() {
 					assert!(drawn.materials.variant(896, "Stone").is_some());
 					continue;
 				}
-				assert_eq!(parts.len(), 4);
+				assert_eq!(whole(&parts), 4);
 				assert_eq!(parts.iter().filter(|p| p.path.ends_with("#grass")).count(), 1);
 				assert_eq!(parts.iter().filter(|p| p.path.ends_with("#water")).count(), 1);
 				let ground = parts.iter().find(|p| p.material == 896).unwrap();

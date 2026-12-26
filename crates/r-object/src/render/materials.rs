@@ -530,6 +530,48 @@ const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(1568, [Some("7547304577"), Some("7547304785"), None, Some("7547304892")]), // Glass
 ];
 
+/// The maps a terrain's sides show of the materials that have others there than on top, and its bottom's where the guide lists them apart from
+/// both (the same page, "Current Terrain"). [`MAPS_2022`] has the top's, the ones of parts. Grass's and LeafyGrass's side is bare earth whose
+/// alpha is 0 all over: the slot's colour doesn't tint it.
+const MAPS_OF_SIDES: [(u32, Maps, Option<Maps>); 12] = [
+	(800, [Some("9920614158"), Some("9439615040"), None, Some("9439621979")], None), // Slate
+	(820, [Some("9920562675"), Some("9439417923"), None, Some("9439418334")], None), // Limestone
+	(836, [Some("9920580293"), Some("9439527387"), None, Some("9439527572")], None), // Pavement
+	(912, [Some("9920628274"), Some("9439605275"), None, Some("9439605506")], None), // Sandstone
+	(1280, [Some("9932815307"), Some("9438958337"), None, Some("9439010060")], Some([Some("9932815307"), Some("9439011893"), None, Some("9439012136")])), // Grass
+	(1284, [Some("9932815307"), Some("9439151713"), None, Some("9439151929")], None), // LeafyGrass
+	(1296, [Some("9920592270"), Some("9439586304"), None, Some("9439593887")], None), // Sand
+	(1328, [Some("9920620898"), Some("9439639648"), None, Some("9439640077")], None), // Snow
+	(1376, [Some("9930005689"), Some("9429465046"), None, Some("9429466226")], None), // Asphalt
+	(1392, [Some("9920590689"), Some("9439568299"), None, Some("9439575868")], None), // Salt
+	(1536, [Some("9920556722"), Some("9439071195"), None, Some("9439071371")], None), // Ice
+	(1552, [Some("9920520269"), Some("9438853412"), None, Some("9438853585")], Some([Some("9920521000"), Some("9438867267"), None, Some("9438867465")])), // Glacier
+];
+
+/// The names a terrain's part has in place of a MaterialVariant's where it shows a built-in material's own maps of its sides or its bottom
+const SIDE: &str = "\0side";
+const BOTTOM: &str = "\0bottom";
+
+/// The name of what a terrain shows of a built-in material on a face (Enum.TerrainFace: 0 top, 1 side, 2 bottom), empty where that is what a
+/// part shows. A bottom the guide doesn't list shows the side's (own: not measured).
+pub fn terrain_look(material: u32, face: usize) -> &'static str {
+	match MAPS_OF_SIDES.iter().find(|(value, ..)| *value == material) {
+		Some((_, _, bottom)) if face > 0 => if face == 2 && bottom.is_some() { BOTTOM } else { SIDE },
+		_ => "",
+	}
+}
+
+/// The textures a part of `class` shows of its built-in material: a terrain's may be its sides' ([`terrain_look`], as `name`)
+pub fn part_textures(class: &str, material: u32, name: &str, use_2022: bool) -> Option<BuiltInTextures> {
+	let textures = built_in_textures(material, shows_2022(class, use_2022))?;
+	let own = MAPS_OF_SIDES.iter().find(|(value, ..)| *value == material && class == "Terrain").and_then(|&(_, side, bottom)| match name {
+		SIDE => Some(side),
+		BOTTOM => bottom,
+		_ => None,
+	});
+	Some(BuiltInTextures { maps: own.unwrap_or(textures.maps), ..textures })
+}
+
 /// A material's maps in `table`, none where it lists none.
 const fn maps_in(table: &[(u32, Maps)], material: u32) -> Maps {
 	let mut index = 0;
@@ -716,9 +758,9 @@ pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
 }
 
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
-/// terrain always does: the pre-2022 maps the Materials guide lists are those of parts, and the terrain's materials take the
-/// guide's 2022 maps (scene::terrain), whether or not the place uses the 2022 materials on its parts (own choice where it doesn't,
-/// in the colours Studio shows there: scene::terrain::old_materials).
+/// terrain always does: its materials take the Materials guide's 2022 maps (scene::terrain), whether or not the place uses the 2022
+/// materials on its parts (own choice where it doesn't, in the colours Studio shows there: scene::terrain::old_materials. The guide lists
+/// the maps of that set too, as "Pre-2022 Terrain"; they are not drawn yet).
 pub fn shows_2022(class: &str, use_2022: bool) -> bool {
 	use_2022 || class == "Terrain"
 }
@@ -769,6 +811,20 @@ fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A terrain's sides and bottom take the maps the Materials guide lists for them ("Current Terrain"), a bottom it lists none for the
+	/// sides', and parts never do.
+	#[test]
+	fn a_terrains_sides_have_the_maps_the_guide_lists() {
+		let color = |class: &str, material: u32, face: usize| part_textures(class, material, terrain_look(material, face), true).unwrap().maps[0].unwrap();
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 836, face)), ["9920579943", "9920580293", "9920580293"], "Pavement");
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 1552, face)), ["9920518732", "9920520269", "9920521000"], "Glacier");
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 816, face)), ["9920484153"; 3], "Concrete has one set");
+		assert_eq!(color("Part", 836, 1), "9920579943");
+		for (material, side, _) in MAPS_OF_SIDES {
+			assert!(maps_in(&MAPS_2022, material) != side, "{material}");
+		}
+	}
 
 	/// An image on a part shines with the averages of its part's own maps (`decal_shine`'s comment names the recordings), and as the part does where
 	/// there is no such map; over SmoothPlastic and Plastic, which have none, as recorded.

@@ -73,7 +73,7 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 				for map in [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten() {
 					image(map, &mut out);
 				}
-			} else if let Some(textures) = super::materials::built_in_textures(part.material, super::materials::shows_2022(&part.class, scene.materials.use_2022)).filter(|_| plain) {
+			} else if let Some(textures) = super::materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022).filter(|_| plain) {
 				for map in textures.maps.into_iter().flatten() {
 					out.push(Download::Asset(format!("rbxassetid://{map}")));
 				}

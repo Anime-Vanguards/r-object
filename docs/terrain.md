@@ -44,15 +44,18 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   world axes at each vertex by the way it faces: a wall's, the top's or the bottom's, and one along the slope where it faces up and
   out (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
   three it gets, so no tile repeats across a field. How far a vertex may shift them is the material's own (measured for ten of
-  them); which vertex gets which shift is our own choice. Water keeps its own look.
+  them); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others
+  again at the bottom (["Current Terrain"](https://create.roblox.com/docs/parts/materials)): Grass's sides are bare earth, whatever
+  the slot's tint. A vertex that faces up and out shows the top's, one that faces out the side's (measured on Pavement); a bottom
+  the guide lists none for shows the side's (own). Water keeps its own look.
 - In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
-  its own, which Roblox publishes no asset ids for. r-object draws the 2022 maps' pattern in the mean colour Studio shows
+  its own (the same page, "Pre-2022 Terrain"), which are not drawn yet. r-object draws the 2022 maps' pattern in the mean colour Studio shows
   (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from
   the material's default colour by hue, saturation and value, the last two at most doubled. Any grey makes the material grey,
   and red Grass is pink. A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
-  or Bottom, each vertex by the way it faces, Side where that is up and out (own). A default slot whose colour was not set takes its variant untinted (own).
+  or Bottom, each vertex by the way it faces, Top where that is up and out (as Pavement's own). A default slot whose colour was not set takes its variant untinted (own).
 - Every vertex of the surface has the material that leads among the eight cells around it. Where a triangle's vertices differ, the
   materials blend along a narrow, curved border between them (measured).
 

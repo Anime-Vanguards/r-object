@@ -51,9 +51,11 @@ type Shown = Option<(u8, usize)>;
 
 fn shown(corner: &Corner, dresses: &[Option<Dress>]) -> Shown {
 	let dress = dresses.get(usize::from(corner.slot))?.as_ref()?;
-	// (a corner between up and out shows the side's: a guess)
+	// a corner that faces up and out shows the top's: on the scene board's Pavement (studio-automation not-emulated/terrain-Pavement) the bevel's
+	// detail follows Roblox's picture at 0.92 with the top's map and at 0.81 with the side's, and the wall's colour at 0.60 with the side's at
+	// its foot and at 0.03 with the top's (normalised cross-correlation)
 	let face = match corner.face {
-		1 => 0,
+		1 | 6.. => 0,
 		4 => 2,
 		_ => 1,
 	};

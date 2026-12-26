@@ -1,6 +1,6 @@
 //! The terrain's colours in a place without the 2022 materials (MaterialService.Use2022Materials off, the default of a place file
-//! that does not say). Studio shows textures of the terrain's own there, which Roblox publishes no asset ids for, so r-object keeps
-//! the 2022 maps' pattern (super) and gives each material the mean colour Studio shows.
+//! that does not say). Studio shows textures of the terrain's own there, which the Materials guide lists ("Pre-2022 Terrain") and
+//! nothing here draws yet: r-object keeps the 2022 maps' pattern (super) and gives each material the mean colour Studio shows.
 //!
 //! The rule, measured in Studio 0.751 on flat terrain of each default material under white ambient light alone, against plates of
 //! known colour in the same picture (studio-public-api): in the material's default colour its texture shows as it is; another

@@ -455,7 +455,7 @@ impl CpuPrewarm {
 			if let Some(tex) = &part.texture {
 				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}
-			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
+			if let Some(textures) = materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022) {
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), &map));
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));

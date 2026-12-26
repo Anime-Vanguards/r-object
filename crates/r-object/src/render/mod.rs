@@ -10589,7 +10589,7 @@ impl Renderer {
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
 				// MeshPart limbs in the R15 compare); other materials keep theirs ("Left Arm" in Brick)
 				[None, None, None, None, None]
-			} else if let Some(textures) = materials::built_in_textures(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
+			} else if let Some(textures) = materials::part_textures(&part.class, part.material, &part.material_variant, materials.use_2022) {
 				material.studs_per_tile = textures.studs_per_tile;
 				// (a terrain's maps lie by its vertices: scene::terrain::layers)
 				let on_terrain = part.class == "Terrain";

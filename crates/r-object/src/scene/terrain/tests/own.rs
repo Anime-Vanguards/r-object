@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::studio::mcp::base64_encode as base64;
+use crate::render::materials::terrain_look;
 
 /// Triangles are counter-clockwise seen from outside, the renderer's front (r-object-mesh), and their normals point out: a
 /// block's faces away from its middle, a pool's water up into the air.
@@ -150,13 +151,40 @@ fn default_slots_show_their_materials() {
 	let rock: Vec<&&Part> = parts.iter().filter(|part| part.material == 896).collect();
 	assert!(!rock.is_empty() && rock.iter().all(|part| part.material_variant.is_empty()), "the rock is drawn as Rock");
 	let custom: Vec<&&Part> = parts.iter().filter(|part| part.material == 1280).collect();
-	assert!(!custom.is_empty() && custom.iter().all(|part| part.material_variant.is_empty()), "the custom slot is drawn as Grass");
+	let looks: std::collections::BTreeSet<&str> = custom.iter().map(|part| part.material_variant.as_str()).collect();
+	assert_eq!(looks, std::collections::BTreeSet::from([0, 1, 2].map(|face| terrain_look(1280, face))), "the custom slot is drawn as Grass, its top, sides and bottom");
 	assert_eq!(rock.len() + custom.len(), parts.len());
 	for part in &parts {
 		let centre = Vec3::from(part.cframe.translation);
 		assert_eq!(centre.round(), centre);
 	}
 	assert!(solid(&scene).iter().all(|(p, color)| color[..3] == if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] }));
+}
+
+/// A block of Pavement shows its material's own maps of the sides on its walls alone: its top and its bevel, whose corners face up and out,
+/// show the top's (studio-automation not-emulated/terrain-Pavement: moss in the joints of the walls and of nothing else). Concrete, for which
+/// the guide lists one set, and a place without the 2022 materials have one look all over.
+#[test]
+fn walls_show_their_materials_side() {
+	let block = |material: &str, use_2022: bool| {
+		let slot = DEFAULT_MATERIALS.iter().position(|name| *name == material).unwrap() as u8 + 2;
+		let mut voxels = Voxels::default();
+		fill(&mut voxels, IVec3::new(4, 4, 4), IVec3::new(9, 4, 9), full(slot));
+		let mut document = place(&voxels, vec![], Vec3::ZERO);
+		let service = document.material_service.expect("a MaterialService");
+		document.dom.get_by_ref_mut(service).unwrap().properties.insert(rbx_dom_weak::ustr("Use2022Materials"), Variant::Bool(use_2022));
+		extract(&document)
+	};
+	let up = |scene: &Scene, look: &str| -> Vec<f32> { triangles(terrain_parts(scene, "Terrain").filter(|part| part.material_variant == look)).iter().map(|(_, normal)| normal.normalize().y).collect() };
+	let (top, side) = (terrain_look(836, 0), terrain_look(836, 1));
+	let pavement = block("Pavement", true);
+	let walls = up(&pavement, side);
+	assert!(walls.iter().any(|y| y.abs() < 0.1) && walls.iter().all(|y| *y < 0.1), "the sides' maps: {walls:?}");
+	let rest = up(&pavement, top);
+	assert!(rest.iter().any(|y| *y > 0.99) && rest.iter().any(|y| *y > 0.5 && *y < 0.95), "the top's: {rest:?}");
+	for scene in [block("Pavement", false), block("Concrete", true)] {
+		assert!(terrain_parts(&scene, "Terrain").all(|part| part.material_variant.is_empty()));
+	}
 }
 
 /// Each variant brings its own face details. An earlier variant cannot supply a missing face,
