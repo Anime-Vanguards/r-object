@@ -375,19 +375,11 @@ impl Scene {
 
 	/// [`Scene::framing_bounds`] by what each part draws: `drawn[i]` is part i's drawn box in its own
 	/// space, its box where `None`. A mesh can reach far outside its part's box (a SpecialMesh's file
-	/// mesh at its Scale: an accessory's Handle) or fill little of it (a sword's thin blade).
+	/// mesh at its Scale: an accessory's Handle) or fill little of it (a sword's thin blade). One larger than any part can be
+	/// that reaches past the outliers' distance is left out of a part that doesn't ([`framed_box`]).
 	pub fn framing_bounds_drawn(&self, drawn: &[Option<(Vec3, Vec3)>]) -> Option<(Vec3, Vec3)> {
-		let world_box = |index: usize, part: &Part| {
-			let half = part.size * 0.5;
-			let (low, high) = match drawn.get(index) {
-				Some(Some(drawn)) => *drawn,
-				_ => (-half, half),
-			};
-			let center = Vec3::from(part.cframe.transform_point3a(glam::Vec3A::from((low + high) * 0.5)));
-			let extent = Vec3::from(part.cframe.matrix3.abs() * glam::Vec3A::from((high - low) * 0.5));
-			(center - extent, center + extent)
-		};
-		let union = |parts: &mut dyn Iterator<Item = (usize, &Arc<Part>)>| {
+		let drawn = |index: usize| drawn.get(index).copied().flatten();
+		let union = |parts: &mut dyn Iterator<Item = (usize, &Arc<Part>)>, world_box: &dyn Fn(usize, &Part) -> (Vec3, Vec3)| {
 			let mut min = Vec3::splat(f32::INFINITY);
 			let mut max = Vec3::splat(f32::NEG_INFINITY);
 			for (index, part) in parts {
@@ -398,7 +390,7 @@ impl Scene {
 			(min.x <= max.x).then_some((min, max))
 		};
 		if self.parts.len() <= 8 {
-			return union(&mut self.parts.iter().enumerate());
+			return union(&mut self.parts.iter().enumerate(), &|index, part| world_box(part, drawn(index)));
 		}
 		let centers: Vec<Vec3> = self.parts.iter().map(|part| Vec3::from(part.cframe.translation)).collect();
 		let median = |axis: usize| {
@@ -412,8 +404,35 @@ impl Scene {
 		let tenth = distances.len() * 9 / 10;
 		let limit = (*distances.select_nth_unstable_by(tenth, f32::total_cmp).1 * 10.0).max(50.0);
 		let mut kept = self.parts.iter().enumerate().filter(|(index, _)| centers[*index].distance(middle) <= limit);
-		union(&mut kept).or_else(|| union(&mut self.parts.iter().enumerate()))
+		let framed = |index: usize, part: &Part| framed_box(part, drawn(index), middle, limit);
+		union(&mut kept, &framed).or_else(|| union(&mut self.parts.iter().enumerate(), &framed))
 	}
+}
+
+/// The most studs a part's Size can have along an axis.
+const LARGEST_PART: f32 = 2048.0;
+
+/// The box round a part in the world: of what it draws (`drawn`, in its own space), else of its Size.
+fn world_box(part: &Part, drawn: Option<(Vec3, Vec3)>) -> (Vec3, Vec3) {
+	let half = part.size * 0.5;
+	let (low, high) = drawn.unwrap_or((-half, half));
+	let center = Vec3::from(part.cframe.transform_point3a(glam::Vec3A::from((low + high) * 0.5)));
+	let extent = Vec3::from(part.cframe.matrix3.abs() * glam::Vec3A::from((high - low) * 0.5));
+	(center - extent, center + extent)
+}
+
+/// The box a part adds to [`Scene::framing_bounds_drawn`]: what it draws, but its Size's where only its mesh reaches farther
+/// than `limit` from `middle` and is larger than any part can be. A map's light beam is a cylinder mesh at a Scale of a
+/// million, and with it in the frame the map is a dot.
+#[doc(hidden)]
+pub fn framed_box(part: &Part, drawn: Option<(Vec3, Vec3)>, middle: Vec3, limit: f32) -> (Vec3, Vec3) {
+	let shown = world_box(part, drawn);
+	if drawn.is_none_or(|(low, high)| (high - low).max_element() <= LARGEST_PART) {
+		return shown;
+	}
+	let reaches = |(low, high): (Vec3, Vec3)| (low - middle).abs().max((high - middle).abs()).length() > limit;
+	let own = world_box(part, None);
+	if reaches(shown) && !reaches(own) { own } else { shown }
 }
 
 #[derive(Clone, Debug, PartialEq)]
