@@ -560,3 +560,132 @@ fn recorded_basepart_transparency_0_98_on_glass() {
 		([1976, 717], [99.0, 119.0, 151.25]),
 	]);
 }
+
+/// The balls of Foil and Glass in [`REFLECTANCE`], each at Reflectance 0, 0.25, 0.5 and 1 in turn. One picture of Foil is up to 11 of 255 from the mean, so
+/// 96 pictures a take left two takes 2.4 apart: these have 576.
+static STARTED_OFTEN: Balls = Balls::new(576, &[
+	([1173, 822], 59),
+	([1351, 822], 59),
+	([1529, 822], 59),
+	([1707, 822], 59),
+	([1150, 947], 65),
+	([1343, 947], 65),
+	([1537, 947], 64),
+	([1730, 947], 64),
+]);
+
+/// Decides "BasePart.Reflectance 0 on Foil". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of 4 differ: upper left: [132.2, 156.7, 176.1], Studio [139.182, 162.253, 180.099]"]
+fn recorded_basepart_reflectance_0_on_foil() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 0, [
+		[139.182, 162.253, 180.099],
+		[108.173, 138.335, 162.028],
+		[109.515, 144.726, 166.694],
+		[113.327, 145.787, 167.151],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 0.25 on Foil". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of 4 differ: upper left: [132.4, 157.5, 176.5], Studio [140.91, 164.195, 181.434]"]
+fn recorded_basepart_reflectance_0_25_on_foil() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 1, [
+		[140.910, 164.195, 181.434],
+		[108.317, 138.036, 161.890],
+		[109.247, 144.677, 166.788],
+		[113.631, 146.024, 167.203],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 0.5 on Foil". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of 4 differ: upper left: [134.5, 159.7, 178.1], Studio [141.678, 165.32, 182.164]"]
+fn recorded_basepart_reflectance_0_5_on_foil() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 2, [
+		[141.678, 165.320, 182.164],
+		[108.428, 137.569, 161.630],
+		[109.214, 144.796, 166.949],
+		[114.338, 146.511, 167.340],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 1 on Foil". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of 4 differ: upper left: [135.7, 161.1, 179.0], Studio [143.596, 167.277, 183.553]"]
+fn recorded_basepart_reflectance_1_on_foil() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 3, [
+		[143.596, 167.277, 183.553],
+		[108.933, 137.424, 161.601],
+		[109.068, 144.737, 167.012],
+		[114.796, 146.747, 167.326],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 0 on Glass". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn recorded_basepart_reflectance_0_on_glass() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 4, [
+		[171.801, 188.202, 202.870],
+		[140.833, 166.711, 187.236],
+		[125.924, 158.882, 181.329],
+		[114.312, 151.181, 175.900],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 0.25 on Glass". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn recorded_basepart_reflectance_0_25_on_glass() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 5, [
+		[160.330, 182.833, 199.896],
+		[133.152, 164.227, 187.140],
+		[122.154, 161.821, 185.018],
+		[115.311, 156.719, 180.862],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 0.5 on Glass". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn recorded_basepart_reflectance_0_5_on_glass() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 6, [
+		[144.333, 175.284, 195.645],
+		[120.629, 158.573, 185.168],
+		[116.421, 163.363, 187.601],
+		[116.874, 162.226, 185.485],
+	]);
+}
+
+/// Decides "BasePart.Reflectance 1 on Glass". About BasePart.Reflectance. One ball of a grid, six materials by
+/// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky, its mean over 576 pictures with the pattern started
+/// anew. Recording: automation/3d-surface/audit-reflectance/2026-12-26-093203-db1c83 and 2026-12-26-192939-757156
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn recorded_basepart_reflectance_1_on_glass() {
+	REFLECTANCE.shows_over_patterns(&STARTED_OFTEN, 7, [
+		[90.997, 153.692, 183.907],
+		[74.832, 136.733, 175.954],
+		[98.109, 163.823, 190.974],
+		[116.430, 170.118, 192.654],
+	]);
+}
