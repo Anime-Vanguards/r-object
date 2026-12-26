@@ -120,8 +120,12 @@ impl SkyFace {
 		self.filtered(u, v, |x, y| self.texel(x, y))
 	}
 
-	/// The alpha at (u, v), filtered on its own as the colour is.
+	/// The alpha at (u, v), filtered on its own as the colour is; 1 for an image without see-through parts, whose texels can hold
+	/// something else there.
 	fn sample_alpha(&self, u: f32, v: f32) -> Vec3 {
+		if !self.has_alpha {
+			return Vec3::ONE;
+		}
 		let texels = self.texels().unwrap_or_default();
 		self.filtered(u, v, |x, y| Vec3::splat(texels.get(((y * self.width + x) * 4 + 3) as usize).map_or(1.0, |&alpha| alpha as f32 / 255.0)))
 	}

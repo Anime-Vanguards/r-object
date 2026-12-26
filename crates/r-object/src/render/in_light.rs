@@ -143,17 +143,44 @@ pub struct EnvironmentMaps {
 	pub bytes: u64,
 }
 
+/// The texels a face of the size a skybox's images share ([`shared_sky_size`]) has at most, where none of the images has more.
+#[doc(hidden)]
+pub const SKY_SHARED_TEXELS: u64 = 4096 * 4096;
+
+/// The one size a skybox's six images are drawn at, from their own: the widest by the tallest, so that images of one size keep it. Images
+/// of shapes so far apart that this is larger than both [`SKY_SHARED_TEXELS`] and every one of them share it halved along its longer
+/// side until it isn't.
+#[doc(hidden)]
+pub fn shared_sky_size(sizes: &[(u32, u32)]) -> (u32, u32) {
+	let texels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+	let mut shared = sizes.iter().fold((1, 1), |(wide, high), &(width, height)| (width.max(wide), height.max(high)));
+	let most = sizes.iter().map(|&size| texels(size)).fold(SKY_SHARED_TEXELS, u64::max);
+	while texels(shared) > most {
+		if shared.0 >= shared.1 { shared.0 /= 2 } else { shared.1 /= 2 }
+	}
+	shared
+}
+
+/// The skybox's six images as the sky pass draws them where their own blocks can't be: at one size ([`shared_sky_size`]), as the levels
+/// of [`sky_texel_levels`] with the first one's size.
+#[doc(hidden)]
+pub fn sky_texels(faces: &[environment::SkyFace; 6], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)]) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
+	let (width, height) = shared_sky_size(sizes);
+	let stretched: Vec<std::borrow::Cow<'_, [u8]>> = faces.par_iter().map(|face| stretched_texels(face, width, height)).collect();
+	let texels: Vec<&[u8]> = stretched.iter().map(|face| face.as_ref()).collect();
+	sky_texel_levels(&texels, below, sizes, width, height)
+}
+
 /// A skybox image's RGBA8 texels at `width` x `height`: its own when it has that size, else sampled
 /// bilinearly on its stored values at the larger grid's texel centres, its edges clamped, as the GPU
 /// samples it stretched over its face (the sky pass's images share one size).
-#[doc(hidden)]
-pub fn stretched_texels(face: &environment::SkyFace, width: u32, height: u32) -> std::borrow::Cow<'_, [u8]> {
+fn stretched_texels(face: &environment::SkyFace, width: u32, height: u32) -> std::borrow::Cow<'_, [u8]> {
 	let texels = face.texels().unwrap_or_default();
 	if face.width == width && face.height == height {
 		return std::borrow::Cow::Borrowed(texels);
 	}
 	let (from_wide, from_high) = (face.width.max(1), face.height.max(1));
-	let mut out = vec![0u8; (width * height * 4) as usize];
+	let mut out = vec![0u8; width as usize * height as usize * 4];
 	for y in 0..height {
 		let v = ((y as f32 + 0.5) / height as f32 * from_high as f32 - 0.5).clamp(0.0, (from_high - 1) as f32);
 		let (y0, fy) = (v.floor() as u32, v.fract());
@@ -295,8 +322,7 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 /// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:
 /// the images' own smaller levels where all six are square, of one size and have as many (`below`: BC1 images, the levels the
 /// GPU reads of their blocks, so the sky is the same in either form), box-filtered ones otherwise.
-#[doc(hidden)]
-pub fn sky_texel_levels(images: &[&[u8]], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
+fn sky_texel_levels(images: &[&[u8]], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
 	let alike = width == height && sizes.iter().all(|size| *size == (width, height));
 	let own: Option<Vec<Vec<Vec<u8>>>> = below.into_iter().collect();
 	let Some(own) = own.filter(|faces| alike && faces.iter().all(|face| face.len() == faces[0].len())) else {

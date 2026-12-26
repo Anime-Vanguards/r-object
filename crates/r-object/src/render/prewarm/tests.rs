@@ -85,10 +85,22 @@
 	/// ([`environment::CubeImage::mirrored`]), and the one distant surfaces fade into through an Atmosphere.
 	#[test]
 	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
-		let state = FixtureState::new("cpu-prewarm-dusk");
+		assert_prewarmed_sky_draws_as_a_cold_one("cpu-prewarm-dusk", 18.0, |_| 255, Vec3::ZERO);
+	}
+
+	/// So does a sky of see-through images, turned by SkyboxOrientation: distant surfaces fade into the unturned one.
+	#[test]
+	fn a_prewarmed_see_through_sky_draws_as_a_cold_one() {
+		for (name, orientation) in [("cpu-prewarm-alpha", Vec3::ZERO), ("cpu-prewarm-alpha-turned", Vec3::new(10.0, 70.0, 30.0))] {
+			assert_prewarmed_sky_draws_as_a_cold_one(name, 12.0, |texel| (texel * 4) as u8, orientation);
+		}
+	}
+
+	fn assert_prewarmed_sky_draws_as_a_cold_one(name: &str, clock_time: f32, alpha: impl Fn(u32) -> u8, skybox_orientation: Vec3) {
+		let state = FixtureState::new(name);
 		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
-		let texels: Vec<u8> = (0..64u32).flat_map(|texel| [90 + texel as u8, 140, 230 - texel as u8, 255]).collect();
+		let texels: Vec<u8> = (0..64u32).flat_map(|texel| [90 + texel as u8, 140, 230 - texel as u8, alpha(texel)]).collect();
 		crate::output::write_png(&content.join("textures/dusk.png"), 8, 8, &texels, true).unwrap();
 		let mut model = crate::scene::build::ModelBuilder::new("DuskScene");
 		// (SmoothPlastic, which needs no texture; the near one black, so that what it shows is the sky it mirrors)
@@ -96,9 +108,9 @@
 			model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(at.z / 20.0 + 4.0), color, material: 272, ..Default::default() });
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.environment.clock_time = 18.0;
+		scene.environment.clock_time = clock_time;
 		scene.environment.environment_specular_scale = 1.0;
-		scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| "rbxasset://textures/dusk.png".into()), celestial_bodies_shown: false, star_count: 0, ..Default::default() });
+		scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| "rbxasset://textures/dusk.png".into()), skybox_orientation, celestial_bodies_shown: false, star_count: 0, ..Default::default() });
 		scene.environment.atmosphere = Some(crate::scene::environment::Atmosphere { density: 0.4, offset: 0.0, color: Vec3::new(0.8, 0.7, 0.6), decay: Vec3::splat(0.4), glare: 0.0, haze: 1.0 });
 		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 4.0, -14.0], target: [0.0, 3.0, 1.0], fov: 70.0 }, ..Default::default() };
 		let views = std::slice::from_ref(&request);
@@ -108,10 +120,10 @@
 		let (cold_images, stats) = cold.render_kept(&scene, views, &ClipKept::live()).expect("cold render");
 		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
 		let prewarm = CpuPrewarm::build(&scene, views, &make_assets(), gpu.supports_bc());
-		assert!(prewarm.stats().has_environment, "the dusk sky is prewarmed");
+		assert!(prewarm.stats().has_environment, "{name}: the sky is prewarmed");
 		let warm = Renderer::new_with_prewarm(gpu.clone(), make_assets(), Some(prewarm)).expect("warm renderer");
 		let (warm_images, _) = warm.render_kept(&scene, views, &ClipKept::live()).expect("warm render");
-		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "a prewarmed dusk sky must draw as a cold one, pixel for pixel");
+		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "{name}: a prewarmed sky must draw as a cold one, pixel for pixel");
 	}
 
 	#[test]

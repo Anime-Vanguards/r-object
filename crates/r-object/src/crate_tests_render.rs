@@ -186,6 +186,10 @@ pub mod render {
         #[allow(unused_imports)]
         pub(crate) use r_object_test_kit::render::recorded_mesh_sort_tests::in_test_kit::squares;
     }
+    pub mod prewarm {
+        #[cfg(test)]
+        pub use r_object_effects::render::prewarm::*;
+    }
     #[cfg(test)]
     mod recorded_sky_alpha_tests;
     #[cfg(test)]
@@ -334,7 +338,7 @@ pub mod render {
     pub(crate) use anyhow::anyhow;
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::in_light::view_quality;
+    pub(crate) use r_object_light::render::in_light::{SKY_SHARED_TEXELS, shared_sky_size, view_quality};
 }
 pub mod scene {
     #[cfg(test)]

@@ -208,3 +208,47 @@ fn the_black_of_a_bc1_image_without_alpha_is_solid() {
 		assert!(as_blocks.iter().zip(&as_png).all(|(blocks, png)| close(*blocks, *png, 2)), "moon {moon}: blocks {as_blocks:?}, the PNG {as_png:?}");
 	}
 }
+
+/// One see-through image among five solid ones darkens its own side of the sky alone, whichever it is, with the full sky shader and the
+/// lean one.
+/// Not measured (no-recording): an image of 200 at alpha 128 shows as 100, as the recorded gray skies do.
+#[test]
+fn one_see_through_image_darkens_its_own_side_alone() {
+	let sky = SkyAlphaTest::new();
+	let [solid, half] = [("solid", 255), ("half", 128)].map(|(name, alpha)| sky.image(name, 8, |_| [200, 200, 200, alpha]));
+	let look = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov: 40.0 }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
+	let views = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.01, 1.0, 0.0], [0.01, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].map(look);
+	for lean in [false, true] {
+		let renderer = sky.renderer.with_mobile_fast(lean);
+		let mut dark_sides = Vec::new();
+		for face in 0..6 {
+			let mut scene = under(Scene::default(), &solid);
+			scene.environment.sky.as_mut().expect("a sky").skybox[face] = half.clone();
+			let (pictures, _) = renderer.render(&scene, &views).unwrap();
+			let shown: Vec<u8> = pictures.iter().map(|picture| picture.rgba[(8 * 16 + 8) * 4]).collect();
+			let dark: Vec<usize> = (0..6).filter(|&side| shown[side].abs_diff(100) <= 1).collect();
+			assert!(dark.len() == 1 && shown.iter().filter(|shown| shown.abs_diff(200) <= 1).count() == 5, "lean {lean}, image {face}: {shown:?}");
+			dark_sides.extend(dark);
+		}
+		dark_sides.sort_unstable();
+		assert_eq!(dark_sides, [0, 1, 2, 3, 4, 5], "lean {lean}: a side of its own for each");
+	}
+}
+
+/// What a solid image's file holds in the place of an alpha dims no mirror, beside a see-through image either.
+/// Not measured (no-recording): the drawn sky shows such an image solid.
+#[test]
+fn a_solid_images_fourth_channel_dims_no_mirror() {
+	let face = |alpha: u8, has_alpha: bool| environment::SkyFace {
+		width: 2,
+		height: 2,
+		pixels: environment::SkyPixels::Texels { rgba: [200, 200, 200, alpha].repeat(4), radiance: Box::new([1.0; 256]) },
+		has_alpha,
+	};
+	let images = [face(51, true), face(0, false), face(90, false), face(255, false), face(0, false), face(0, false)];
+	let alpha = environment::sky_alpha(&images, 8, Vec3::ZERO).expect("one is see-through");
+	let mut sides: Vec<f32> = alpha.faces.iter().map(|side| side[4 * 8 + 4].x).collect();
+	sides.sort_unstable_by(f32::total_cmp);
+	assert!((sides[0] - 0.2).abs() < 1e-3 && sides[1..].iter().all(|&side| side == 1.0), "{sides:?}");
+	assert!(environment::sky_alpha(&[(); 6].map(|()| face(0, false)), 8, Vec3::ZERO).is_none(), "six solid ones have none");
+}

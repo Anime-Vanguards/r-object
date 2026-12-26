@@ -27,7 +27,7 @@ pub(crate) use in_draw::{
 };
 use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
-use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texel_levels, stretched_texels, sun_reach};
+use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
 
 /// A frame's preparation and what it holds until its views are submitted ([`Renderer::prepare_frame`]).
@@ -4687,7 +4687,7 @@ impl Renderer {
 		// other images stretched over their faces whatever their size, as a Roblox client draws them
 		// (fixtures/sky-images.luau "faces": 256 x 128, 128 x 256, 2 x 7 and 7 x 2 images and six of
 		// six sizes, each bilinear on its stored values across its whole face, within 0.13-0.36 of 255
-		// of the client's scene target), images of other sizes than the largest resampled to it
+		// of the client's scene target), all at one size (in_light::shared_sky_size)
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(width, height)| *width == size && *height == size);
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(|first| first.len());
@@ -4697,11 +4697,7 @@ impl Renderer {
 			let (view, bytes) = self.upload_sky_blocks(&blocks, size);
 			Some((view, bytes, default_images))
 		} else {
-			let width = sizes.iter().map(|(width, _)| *width).max().unwrap_or(1);
-			let height = sizes.iter().map(|(_, height)| *height).max().unwrap_or(1);
-			let resampled: Vec<std::borrow::Cow<'_, [u8]>> = faces.iter().map(|face| stretched_texels(face, width, height)).collect();
-			let texels: Vec<&[u8]> = resampled.iter().map(|face| face.as_ref()).collect();
-			let (width, height, levels) = sky_texel_levels(&texels, below, &sizes, width, height);
+			let (width, height, levels) = sky_texels(&faces, below, &sizes);
 			let (view, bytes) = self.upload_sky_rgba_levels(&levels, width, height);
 			Some((view, bytes, default_images))
 		};
@@ -4714,7 +4710,7 @@ impl Renderer {
 		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, alpha, images, bytes, stable }, keep: stable })
 	}
 
-	/// The skybox's six images as stored, [level][face] ([`sky_texel_levels`]: the first level `width` x `height`), in a 2D
+	/// The skybox's six images as stored, [level][face] ([`sky_texels`]: the first level `width` x `height`), in a 2D
 	/// array for the sky pass; returns the array and its size in bytes.
 	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> (wgpu::TextureView, u64) {
 		let device = &self.gpu.device;

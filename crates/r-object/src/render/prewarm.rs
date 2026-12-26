@@ -891,11 +891,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 				Some(PrewarmedSkyImages::Blocks { blocks, size, seamless })
 			}
 		} else {
-			let width = sizes.iter().map(|(w, _)| *w).max().unwrap_or(1);
-			let height = sizes.iter().map(|(_, h)| *h).max().unwrap_or(1);
-			let resampled: Vec<std::borrow::Cow<'_, [u8]>> = faces.iter().map(|face| super::stretched_texels(face, width, height)).collect();
-			let texels: Vec<&[u8]> = resampled.iter().map(std::borrow::Cow::as_ref).collect();
-			let (out_w, out_h, mips) = super::sky_texel_levels(&texels, below, &sizes, width, height);
+			let (out_w, out_h, mips) = super::sky_texels(&faces, below, &sizes);
 			if compress {
 				let compressed: Vec<Vec<(usize, Vec<u8>)>> = mips
 					.par_iter()

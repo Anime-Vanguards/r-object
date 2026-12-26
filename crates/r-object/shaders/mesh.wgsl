@@ -1877,7 +1877,8 @@ fn glass_left_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
 	}
 	let view = normalize(input.world_position - frame.camera_position.xyz);
 	var sky = textureSampleLevel(environment_map, linear_sampler, view, 0.0).rgb;
-	// (the sky that lights surfaces, not the dimmer one they mirror: the chain distant ones fade into holds it at these hours)
+	// (the sky that lights surfaces, not the dimmer one they mirror: the chain distant ones fade into holds it at these hours. Both
+	// hold a see-through sky's light times its alpha once, where the sky beside this is drawn times its square)
 	if (frame.sky_specular_colour.w > 0.5) {
 		sky = textureSampleLevel(faded_map, linear_sampler, view, 0.0).rgb;
 	}
