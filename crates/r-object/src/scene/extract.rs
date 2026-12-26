@@ -553,8 +553,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		None => (&mut own, false),
 	};
 	let mut characters = Characters::default();
-	// each drawn part's index by its referent, and the Highlights met on the way (the enabled ones,
-	// and all of them)
+	// each drawn part's index by its referent, and the Highlights met on the way, each with whether it is Enabled
 	let mut part_indices: FastMap<Ref, usize> = Default::default();
 	let mut highlights = Vec::new();
 	// invisible Glass parts: a Highlight still covers them (vfx-highlights: an effect's black disc is a
@@ -864,15 +863,14 @@ fn walk_one(
 /// After the walk: invisible Glass a Highlight covers, the Highlights, the effects' lineage.
 fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<(Ref, bool)>, mut invisible_glass: FastMap<Ref, Part>) {
 	scene.camera = super::camera::current(document);
+	let reached = highlighted(document, highlights.iter().map(|(referent, _)| *referent));
 	if !invisible_glass.is_empty() {
-		for &(referent, _) in highlights.iter().take(MAX_HIGHLIGHTS) {
-			for (adorned, _) in adorned_parts(document, referent) {
-				// (not a character's: takes_highlight)
-				if let Some(part) = invisible_glass.remove(&adorned).filter(|part| !part.in_character) {
-					part_indices.insert(adorned, scene.parts.len());
-					scene.kept_glass.push(scene.parts.len());
-					scene.parts.push(Arc::new(part));
-				}
+		for (adorned, _) in &reached {
+			// (not a character's: takes_highlight)
+			if let Some(part) = invisible_glass.remove(adorned).filter(|part| !part.in_character) {
+				part_indices.insert(*adorned, scene.parts.len());
+				scene.kept_glass.push(scene.parts.len());
+				scene.parts.push(Arc::new(part));
 			}
 		}
 	}
@@ -884,7 +882,7 @@ fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap
 	if highlights.len() > MAX_HIGHLIGHTS {
 		scene.warnings.push(highlight_overflow(highlights.len()));
 	}
-	scene.highlights = read_highlights(document, &highlights, &part_indices, &scene.parts);
+	scene.highlights = read_highlights(document, &highlights, &reached, &part_indices, &scene.parts);
 	Lineages::default().fill(document, scene);
 }
 
@@ -970,39 +968,76 @@ fn walk_order(document: &Document, root: Ref, depth: u32) -> impl Iterator<Item 
 	})
 }
 
-/// The instance a Highlight adorns (its Adornee, else its parent) and everything under it.
 fn highlight_overflow(count: usize) -> String {
 	format!("{count} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file, disabled ones counted)")
 }
 
-/// What a Highlight reaches from the instance it adorns (its Adornee, else its parent), each with how far under that instance it is:
-/// a part alone, or a Model and everything under it (a Tool, an Actor and Workspace are Models too; so is a file's root here, whose
-/// instances Studio puts into Workspace). One on anything else, a Folder or an Accessory, reaches nothing, though a Model's reaches
-/// through both (recorded_highlight_owner_tests).
-fn adorned_parts(document: &Document, referent: Ref) -> Vec<(Ref, u32)> {
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return Vec::new();
-	};
+/// What a Highlight is over, enabled or not: its Adornee, else its parent, when that is a part, which it covers alone, or a Model,
+/// which it covers with everything under it, in a Folder or an Accessory too (a Tool, an Actor and Workspace are Models as well; so is
+/// a file's root here, whose instances Studio puts into Workspace). One over anything else, a Folder itself or an Accessory, reaches
+/// nothing (recorded_highlight_owner_tests).
+fn adornee(document: &Document, highlight: Ref) -> Option<(Ref, Over)> {
+	let instance = document.dom.get_by_ref(highlight)?;
 	let adornee = match props::get(instance, "Adornee") {
 		Some(rbx_dom_weak::types::Variant::Ref(adornee)) if adornee.is_some() => *adornee,
 		_ => instance.parent(),
 	};
-	if document.dom.get_by_ref(adornee).is_some_and(|node| props::is_a(node, "BasePart")) {
-		return vec![(adornee, 0)];
+	let node = document.dom.get_by_ref(adornee)?;
+	if props::is_a(node, "BasePart") {
+		Some((adornee, Over::Part))
+	} else {
+		(adornee == document.dom.root_ref() || props::is_a(node, "Model")).then_some((adornee, Over::Model))
 	}
-	if adornee != document.dom.root_ref() && !document.dom.get_by_ref(adornee).is_some_and(|node| props::is_a(node, "Model")) {
-		return Vec::new();
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+	Part,
+	Model,
+}
+
+#[cfg(test)]
+thread_local! {
+	/// The instances [`highlighted`] has looked at
+	static HIGHLIGHTED_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every instance that a Highlight reaches ([`adornee`]), once, with which of the `highlights` (in the document's order) it goes by:
+/// the one over the nearest of it and the Models that hold it, the last where several are over that one. Those past the
+/// [`MAX_HIGHLIGHTS`]th reach nothing. A Model's instances are looked at from it alone, not again from a Model that holds it, so
+/// this takes no more steps than there are instances, however many Highlights are over them.
+fn highlighted(document: &Document, highlights: impl Iterator<Item = Ref>) -> Vec<(Ref, usize)> {
+	let mut over: FastMap<Ref, (usize, Over)> = FastMap::default();
+	let mut order = Vec::new();
+	for (number, highlight) in highlights.take(MAX_HIGHLIGHTS).enumerate() {
+		if let Some((adornee, kind)) = adornee(document, highlight)
+			&& over.insert(adornee, (number, kind)).is_none()
+		{
+			order.push(adornee);
+		}
 	}
-	let mut found = Vec::new();
-	let mut stack = vec![(adornee, 0)];
-	while let Some((current, depth)) = stack.pop() {
-		let Some(node) = document.dom.get_by_ref(current) else {
+	let mut reached = Vec::new();
+	for top in order {
+		let (number, kind) = over[&top];
+		if kind == Over::Part {
+			reached.push((top, number));
 			continue;
-		};
-		found.push((current, depth));
-		stack.extend(node.children().iter().map(|&child| (child, depth + 1)));
+		}
+		let mut stack = vec![top];
+		while let Some(current) = stack.pop() {
+			#[cfg(test)]
+			HIGHLIGHTED_STEPS.set(HIGHLIGHTED_STEPS.get() + 1);
+			match over.get(&current) {
+				Some((_, Over::Model)) if current != top => continue,
+				Some((_, Over::Part)) => {}
+				_ => reached.push((current, number)),
+			}
+			if let Some(node) = document.dom.get_by_ref(current) {
+				stack.extend(node.children());
+			}
+		}
 	}
-	found
+	reached
 }
 
 /// Whether a part takes the Highlight over it (`read_highlights`, and what extract::kept keeps for one). Alone, one that draws
@@ -1023,27 +1058,15 @@ pub fn takes_highlight(part: &Part) -> bool {
 }
 
 /// The Highlights that show, of those in the document's order with whether each is Enabled, over the parts that show them and
-/// [`takes_highlight`]. A part shows one Highlight: of those that reach it ([`adorned_parts`]) the one on the nearest instance up
-/// the tree, the last of them where several adorn that one. One that is disabled, or has neither a fill nor an outline, counts too,
-/// and its parts show none (recorded_highlight_owner_tests; Studio's last is the last put into the place, which a file's order is).
-fn read_highlights(document: &Document, highlights: &[(Ref, bool)], part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Vec<Highlight> {
-	let highlights = &highlights[..highlights.len().min(MAX_HIGHLIGHTS)];
-	// each part's: how far up its Highlight's instance is, and which Highlight
-	let mut owners: FastMap<usize, (u32, usize)> = FastMap::default();
-	let mut parts: Vec<Vec<usize>> = vec![Vec::new(); highlights.len()];
-	for (number, &(referent, _)) in highlights.iter().enumerate() {
-		for (adorned, depth) in adorned_parts(document, referent) {
-			let Some(index) = part_indices.get(&adorned).copied().filter(|&index| takes_highlight(&scene_parts[index])) else {
-				continue;
-			};
-			let owner = owners.entry(index).or_insert((depth, number));
-			if depth <= owner.0 {
-				*owner = (depth, number);
-			}
+/// [`takes_highlight`], of what they have `reached` ([`highlighted`]). A part shows one Highlight. One that is disabled, or has neither
+/// a fill nor an outline, counts too, and its parts show none (recorded_highlight_owner_tests; Studio's last is the last put into the
+/// place, which a file's order is).
+fn read_highlights(document: &Document, highlights: &[(Ref, bool)], reached: &[(Ref, usize)], part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Vec<Highlight> {
+	let mut parts: Vec<Vec<usize>> = vec![Vec::new(); highlights.len().min(MAX_HIGHLIGHTS)];
+	for (adorned, number) in reached {
+		if let Some(index) = part_indices.get(adorned).copied().filter(|&index| takes_highlight(&scene_parts[index])) {
+			parts[*number].push(index);
 		}
-	}
-	for (index, (_, number)) in owners {
-		parts[number].push(index);
 	}
 	let read = |(&(referent, enabled), mut parts): (&(Ref, bool), Vec<usize>)| {
 		let instance = document.dom.get_by_ref(referent).filter(|_| enabled && !parts.is_empty())?;
@@ -1057,6 +1080,8 @@ fn read_highlights(document: &Document, highlights: &[(Ref, bool)], part_indices
 			outline_transparency: props::f32(instance, "OutlineTransparency", 0.0).min(1.0),
 			depth_mode: props::enum_value(instance, "DepthMode", 0),
 		};
+		// one with neither fill nor outline to see hides nothing of a Highlight behind it, as a disabled one; an outline alone does
+		// (studio-automation fl-nights/takeN clearall-*, off-* and clearfill-*, Roblox 0.751)
 		(highlight.fill_transparency < 1.0 || highlight.outline_transparency < 1.0).then_some(highlight)
 	};
 	highlights.iter().zip(parts).filter_map(read).collect()
@@ -1288,13 +1313,8 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 		}
 	}
 	highlights.truncate(MAX_HIGHLIGHTS);
-	let (mut highlighted, mut over) = (std::collections::HashSet::new(), std::collections::HashMap::new());
-	for &highlight in &highlights {
-		if let Some(adornee) = adornee(document, highlight) {
-			highlighted.extend(adorned_parts(document, highlight).into_iter().map(|(referent, _)| referent));
-			over.insert(adornee, highlight);
-		}
-	}
+	let highlighted: std::collections::HashSet<Ref> = highlighted(document, highlights.iter().copied()).into_iter().map(|(referent, _)| referent).collect();
+	let over: std::collections::HashMap<Ref, Ref> = highlights.iter().filter_map(|&highlight| Some((adornee(document, highlight)?.0, highlight))).collect();
 	let mut parts = Vec::new();
 	for (referent, instance) in left_out {
 		let Some(cframe) = props::cframe(instance, "CFrame") else { continue };
@@ -1306,13 +1326,6 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 		parts.push(UndrawnPart { cframe, size: part_size(instance), part: part.map(Arc::new), highlighted });
 	}
 	Undrawn { parts, highlighted, highlights, over }
-}
-
-/// What a Highlight is over, enabled or not, and so covers with all under it: its Adornee, else its parent, when that is a part
-/// or a Model (over a Folder it covers nothing).
-fn adornee(document: &Document, highlight: Ref) -> Option<Ref> {
-	let (adornee, _) = adorned_parts(document, highlight).first().copied()?;
-	document.dom.get_by_ref(adornee).filter(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Model")).map(|_| adornee)
 }
 
 /// The Decals and Textures of a part that have no image nor any other map: the face of each, and whether it is a Texture.
@@ -2276,6 +2289,92 @@ mod tests {
 		assert_eq!(first[0], "P0");
 		assert_eq!(first[254], "P254");
 		assert!(scene.warnings.iter().any(|warning| warning.contains("300 Highlights")), "{:?}", scene.warnings);
+	}
+
+	/// A nearer Highlight with neither fill nor outline to see leaves the one behind it whole, as a disabled one does, and one with a clear fill
+	/// and an outline hides it (studio-automation fl-nights/takeN clearall-ontop, clearall-occluded, off-*, clearfill-*, Roblox 0.751).
+	#[test]
+	fn a_highlight_with_nothing_to_see_is_none() {
+		use crate::scene::build::PartSpec;
+
+		let count = |fill: f32, outline: f32| {
+			let mut model = ModelBuilder::new("Lit");
+			let part = model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Highlight").with_property("FillTransparency", fill).with_property("OutlineTransparency", outline));
+			super::extract(&model.into_document()).highlights.len()
+		};
+		assert_eq!([count(1.0, 1.0), count(1.0, 0.0), count(0.25, 1.0), count(1.5, 2.0)], [0, 1, 1, 0]);
+	}
+
+	fn cube() -> InstanceBuilder {
+		use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+		let place = CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity());
+		InstanceBuilder::new("Part").with_property("CFrame", place).with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+	}
+
+	/// Reading a scene looks at each instance once for all of its Highlights, in a live one's edits too, and those past the 255th
+	/// keep no invisible Glass.
+	#[test]
+	fn many_highlights_are_read_in_one_walk() {
+		use super::super::load::Document;
+		use super::kept::KeptWalk;
+		use rbx_dom_weak::types::Enum;
+		use rbx_dom_weak::{WeakDom, ustr};
+
+		const PARTS: usize = 400;
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let place = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+		let model = dom.insert(place, InstanceBuilder::new("Model"));
+		let inner = dom.insert(model, InstanceBuilder::new("Model"));
+		let glass = || cube().with_property("Material", Enum::from_u32(1568)).with_property("Transparency", 1.0f32);
+		let parts: Vec<_> = (0..PARTS).map(|index| dom.insert(if index % 2 == 0 { model } else { inner }, glass())).collect();
+		let apart = dom.insert(place, glass());
+		let highlights: Vec<_> = (0..PARTS).map(|index| dom.insert(place, InstanceBuilder::new("Highlight").with_property("Adornee", if index % 2 == 0 { model } else { inner }))).collect();
+		let late = dom.insert(place, InstanceBuilder::new("Highlight").with_property("Adornee", apart));
+		let mut document = Document::new(dom);
+
+		let steps = |read: &mut dyn FnMut()| {
+			super::HIGHLIGHTED_STEPS.set(0);
+			read();
+			super::HIGHLIGHTED_STEPS.get()
+		};
+		// (the two Models, the inner one met from the outer one as well, and what they hold)
+		let once = PARTS + 3;
+		let mut still = None;
+		assert_eq!(steps(&mut || still = Some(super::extract(&document))), once);
+		let scene = still.unwrap();
+		assert_eq!((scene.parts.len(), scene.kept_glass.len(), scene.highlights.len()), (PARTS, PARTS, 2), "the part under the last Highlight stays undrawn");
+		assert_eq!(steps(&mut || drop(super::undrawn(&document, &Default::default()))), once);
+
+		let mut kept = None;
+		assert_eq!(steps(&mut || kept = Some(KeptWalk::new(&document, false))), once);
+		let mut kept = kept.unwrap();
+		for (referent, name, value) in [(highlights[254], "Enabled", Variant::Bool(false)), (highlights[0], "Adornee", Variant::Ref(parts[0])), (late, "Enabled", Variant::Bool(false))] {
+			document.dom.get_by_ref_mut(referent).unwrap().properties.insert(ustr(name), value);
+			let mut changes = crate::scene::playback::Changes::default();
+			changes.props.push((referent, ustr(name)));
+			let taken = steps(&mut || kept.update_seen(&document, &changes, None));
+			assert!(taken <= once, "{name}: {taken} steps");
+			assert_eq!(kept.scene(), &super::extract(&document), "{name}");
+		}
+	}
+
+	/// `cost` counts a Highlight at the top of a model file over everything in it, as the picture shows it, and none for a Folder's.
+	#[test]
+	fn a_highlight_at_the_top_of_a_file_covers_all_of_it() {
+		use super::super::load::Document;
+		use rbx_dom_weak::WeakDom;
+
+		for (over_all, count) in [(true, 1), (false, 0)] {
+			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let folder = dom.insert(root, InstanceBuilder::new("Folder"));
+			let part = dom.insert(folder, cube());
+			let highlight = dom.insert(if over_all { root } else { folder }, InstanceBuilder::new("Highlight"));
+			let document = Document::new(dom);
+			assert_eq!(super::extract(&document).highlights.len(), count);
+			assert_eq!(super::undrawn(&document, &Default::default()).highlight_on(&document, part), over_all.then_some(highlight));
+		}
 	}
 
 	#[test]

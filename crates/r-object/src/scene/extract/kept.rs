@@ -45,7 +45,7 @@ use super::super::load::Document;
 use super::super::particles::{NumberKeys, ParticleEmitter};
 use super::super::playback::Changes;
 use super::super::{Light, LivePartEdit, LiveSceneEdits, MaterialVariant, Part, Scene, SceneLiveEdits, Tiling, props};
-use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, adorned_parts, environment, read_highlights, read_material_service, walk_all, walk_one, walk_order, walk_stops, without_material_service};
+use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, environment, highlighted, read_highlights, read_material_service, walk_all, walk_one, walk_order, walk_stops, without_material_service};
 
 fn next_walk_id() -> u64 {
 	static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -2283,32 +2283,26 @@ impl KeptWalk {
 				self.slots.iter().filter_map(|slot| slot.highlight.map(|enabled| (slot.referent, enabled))).collect()
 			};
 			let mut part_indices: FastMap<Ref, usize> = FastMap::default();
-			if !highlights.is_empty() {
-				let mut glass_left: FastSet<Ref> = self.glass.keys().copied().collect();
-				for &(referent, _) in highlights.iter().take(MAX_HIGHLIGHTS) {
-					for (adorned, _) in adorned_parts(document, referent) {
-						if let Some(&id) = self.ids.get(&adorned) {
-							let index = self.at[id as usize] as usize;
-							if self.slots[index].part {
-								part_indices.insert(adorned, (self.bases[PARTS] + self.offsets[index][PARTS]) as usize);
-							}
-						}
-						// (not a character's: takes_highlight)
-						if glass_left.remove(&adorned)
-							&& let Some(part) = self.glass.get(&adorned).filter(|part| !part.in_character)
-						{
-							part_indices.insert(adorned, scene.parts.len());
-							scene.kept_glass.push(scene.parts.len());
-							scene.parts.push(Arc::new(part.clone()));
-							self.part_uids.push(next_part_uid());
-							self.frame_resized = true;
-						}
+			let reached = highlighted(document, highlights.iter().map(|(referent, _)| *referent));
+			for &(adorned, _) in &reached {
+				if let Some(&id) = self.ids.get(&adorned) {
+					let index = self.at[id as usize] as usize;
+					if self.slots[index].part {
+						part_indices.insert(adorned, (self.bases[PARTS] + self.offsets[index][PARTS]) as usize);
 					}
+				}
+				// (not a character's: takes_highlight)
+				if let Some(part) = self.glass.get(&adorned).filter(|part| !part.in_character) {
+					part_indices.insert(adorned, scene.parts.len());
+					scene.kept_glass.push(scene.parts.len());
+					scene.parts.push(Arc::new(part.clone()));
+					self.part_uids.push(next_part_uid());
+					self.frame_resized = true;
 				}
 			}
 			scene.parts.extend(terrain);
 			self.part_uids.extend(terrain_uids);
-			scene.highlights = read_highlights(document, &highlights, &part_indices, &scene.parts);
+			scene.highlights = read_highlights(document, &highlights, &reached, &part_indices, &scene.parts);
 			if highlights.len() > MAX_HIGHLIGHTS {
 				self.highlight_overflow_warning = Some(super::highlight_overflow(highlights.len()));
 			} else {
@@ -2869,7 +2863,8 @@ mod fuzz_tests {
 		let root = dom.root_ref();
 		let ws = dom.insert(root, InstanceBuilder::new("Workspace"));
 		let parked = dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
-		let folder_a = dom.insert(ws, InstanceBuilder::new("Folder").with_name("FolderA"));
+		// (a Model, which the Highlight that comes and goes under it covers)
+		let folder_a = dom.insert(ws, InstanceBuilder::new("Model").with_name("FolderA"));
 		let folder_b = dom.insert(ws, InstanceBuilder::new("Folder").with_name("FolderB"));
 
 		let mut rng = 0x5eed_cafe_beef_1234u64;
@@ -2989,6 +2984,8 @@ mod fuzz_tests {
 		);
 		let attachments = [att_lit, att_plain, bone_nested, grass_bone_root, grass_bone_tip];
 		let mut highlight_ref: Option<Ref> = None;
+		// a Highlight on the part in it that is invisible Glass at times
+		let own_highlight = dom.insert(parts[2], InstanceBuilder::new("Highlight").with_name("Own"));
 
 		let normalize_occluders = |scene: &Scene| -> Scene {
 			let mut out = scene.clone();
@@ -3114,6 +3111,20 @@ mod fuzz_tests {
 					{
 						inst.properties.insert(ustr("Transparency"), Variant::Float32(rand_f32(&mut rng, 0.0, 1.0)));
 						changes.props.push((r, ustr("Transparency")));
+					}
+				}
+				4 => {
+					if let Some(inst) = doc.dom.get_by_ref_mut(own_highlight) {
+						inst.properties.insert(ustr("Enabled"), Variant::Bool((step / 14) % 2 == 1));
+						changes.props.push((own_highlight, ustr("Enabled")));
+					}
+				}
+				6 => {
+					// The part's own Highlight goes to another part, a Model, a Folder and back.
+					let over = [parts[4], prop_model, folder_b, parts[2]][(step / 14) % 4];
+					if let Some(inst) = doc.dom.get_by_ref_mut(own_highlight) {
+						inst.properties.insert(ustr("Adornee"), Variant::Ref(over));
+						changes.props.push((own_highlight, ustr("Adornee")));
 					}
 				}
 				3 => {

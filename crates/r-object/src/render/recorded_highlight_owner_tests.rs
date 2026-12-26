@@ -95,7 +95,8 @@ fn a_part_shows_the_nearest_highlight_up_the_tree() {
 /// Folder or on a part above it.
 #[test]
 fn a_highlight_keeps_the_invisible_glass_it_reaches() {
-	let highlights: [(&str, fn(&str) -> InstanceBuilder); 3] = [("enabled", highlight), ("disabled", off), ("unseen", |color| unseen(color).with_property("OutlineTransparency", 1.0f32))];
+	type Build = fn(&str) -> InstanceBuilder;
+	let highlights: [(&str, Build); 3] = [("enabled", highlight), ("disabled", off), ("unseen", |color| unseen(color).with_property("OutlineTransparency", 1.0f32))];
 	for (name, highlight) in highlights {
 		for (class, kept) in [("itself", true), ("Model", true), ("Folder", false), ("Part", false)] {
 			let mut model = ModelBuilder::new("Glass");
