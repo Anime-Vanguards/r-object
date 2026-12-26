@@ -1597,7 +1597,7 @@ fn shade_water(input: VertexOutput, albedo: vec3<f32>, n: vec3<f32>, reflectance
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	let reach = light_grid_sky(input.world_position, n);
 	let shadow = sun_shade(input.world_position, n) * cloud_sun(input.world_position);
-	let ambient = flat_ambient_light(reach) + light_grid_sky_light(n, sky_light(frame, n), reach.x) * frame.environment.x;
+	let ambient = flat_ambient_light(reach) + light_grid_sky_light(n, sky_light(frame, n), reach) * frame.environment.x;
 	water_body = albedo * (WATER_AMBIENT * ambient + WATER_SUN / PI * frame.sun_color.rgb * shadow);
 	water_share = reflectance * clamp(WATER_GRAZING.x - WATER_GRAZING.y * abs(dot(n, v)), WATER_REFLECTED, 1.0);
 	water_sky = textureSampleLevel(environment_map, linear_sampler, reflect(-v, n), 0.0).rgb;
