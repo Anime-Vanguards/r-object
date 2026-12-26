@@ -92,7 +92,7 @@ impl super::super::Renderer {
 				let z_shift = back * beam.z_offset;
 				let z_zero = beam.z_offset == 0.0;
 				let tex_off = beam.texture_offset;
-				let params = curve.params;
+				let params = [curve.params[0], curve.params[1], curve.params[2], beam.z_offset];
 				let has_lit = params[1] > 0.0;
 				let seg_count = (curve.rows.len() - 1) as u32;
 
@@ -106,6 +106,7 @@ impl super::super::Renderer {
 							v.position[0] += z_shift.x;
 							v.position[1] += z_shift.y;
 							v.position[2] += z_shift.z;
+							v.params = params;
 						}
 					}
 					if tex_off != 0.0 {
@@ -116,16 +117,8 @@ impl super::super::Renderer {
 						}
 					}
 					if has_lit && let Some((lmin, lmax)) = curve.lit_bounds {
-						if z_zero {
-							lit_min = lit_min.min(lmin);
-							lit_max = lit_max.max(lmax);
-						} else {
-							for v in dst.iter() {
-								let p = Vec3::from(v.position);
-								lit_min = lit_min.min(p);
-								lit_max = lit_max.max(p);
-							}
-						}
+						lit_min = lit_min.min(lmin);
+						lit_max = lit_max.max(lmax);
 						any_lit = true;
 					}
 					let z_bits = beam.z_offset.to_bits();
@@ -165,8 +158,8 @@ impl super::super::Renderer {
 						let pos_a = (row.point + half) + z_shift;
 						let pos_b = (row.point - half) + z_shift;
 						if has_lit {
-							lit_min = lit_min.min(pos_a).min(pos_b);
-							lit_max = lit_max.max(pos_a).max(pos_b);
+							lit_min = lit_min.min(row.point + half).min(row.point - half);
+							lit_max = lit_max.max(row.point + half).max(row.point - half);
 							any_lit = true;
 						}
 						if !beh {

@@ -394,6 +394,7 @@ use wgpu::util::DeviceExt;
 
 use crate::scene::guis::fnv1a;
 use crate::scene::{Geometry, LightKind, Materials, Part, Scene};
+use crate::render::in_light::lit_ribbons;
 use camera::Camera;
 use environment::CubeImage;
 use gpu::Gpu;
@@ -7704,6 +7705,7 @@ impl Renderer {
 			frame.inv_view_proj = camera.inverse_view_projection(width as f32 / height as f32).to_cols_array_2d();
 			frame.camera_position = Vec4::from((camera.eye, camera.near)).into();
 			frame.fog[3] = camera.pull;
+			frame.light_cluster_view = Vec4::from((-Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z), 0.0)).into();
 		}
 		frame.counts = [light_count, 0, 0, 0];
 		frame.viewport = [width as f32, height as f32, 1.0 / width as f32, 1.0 / height as f32];
@@ -7957,8 +7959,9 @@ impl Renderer {
 		// the sun's cascades for this camera at the view's graphics quality (notes/render.md "Shadows",
 		// "Graphics quality levels")
 		// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
-		// surface can receive a shadow, including those that do not cast one.
-		let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds);
+		// surface can receive a shadow, including those that do not cast one, and so can a beam or a trail the world lights.
+		let ribbons: Vec<culling::Bounds> = lit_ribbons(scene).map(|bounds| culling::Bounds::new(bounds, Affine3A::IDENTITY)).collect();
+		let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds).chain(ribbons.iter().copied());
 		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality, receivers, self.gpu.device.limits().max_texture_dimension_2d);
 		let shadow_start = Instant::now();
 		let sun_atlas = if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {

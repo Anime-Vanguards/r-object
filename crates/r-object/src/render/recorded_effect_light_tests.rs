@@ -1,0 +1,230 @@
+// parity-page: measured-rules group="Light on particles, beams and trails"
+//! What the sun, the ambient, the sky and lamps give particles, beams and trails of LightInfluence 1, in the open, under a roof and behind
+//! a wall, a beam alone and beams moved by a ZOffset, against an unmodified Studio in Edit mode and a playtest's client, recorded through its
+//! documented scripting API and screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau,
+//! z-shade.luau and z-lamp.luau, Studio 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of
+//! two sessions and a client's in one of them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its
+//! length, and a Smoke went as dark under a roof as a particle.
+
+use glam::{Affine3A, Vec3};
+use rbx_dom_weak::InstanceBuilder;
+use rbx_dom_weak::types::{Color3, ContentId, NumberSequence, NumberSequenceKeypoint, Ref};
+
+use super::camera::CameraSpec;
+use super::documented_tests::{Studio, lit};
+use super::{Background, ViewRequest};
+use crate::scene::Environment;
+use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+
+const SIZE: (u32, u32) = (2734, 1236);
+
+struct Stage {
+	studio: Studio,
+	white: ContentId,
+	model: ModelBuilder,
+	/// The Size of each emitter's one particle, in the order they were placed
+	sizes: Vec<f32>,
+}
+
+impl Stage {
+	fn new(name: &str) -> Self {
+		let studio = Studio::without_an_install(name);
+		let white = ContentId::from(studio.flat("white", [255; 4]).as_str());
+		Self { studio, white, model: ModelBuilder::new("Docs"), sizes: Vec::new() }
+	}
+
+	fn block(&mut self, size: [f32; 3], at: [f32; 3], color: [u8; 3]) {
+		self.model.part(&PartSpec { size: size.into(), cframe: Affine3A::from_translation(at.into()), color, ..Default::default() });
+	}
+
+	fn holder(&mut self, at: Vec3) -> Ref {
+		self.model.part(&PartSpec { size: Vec3::splat(0.05), cframe: Affine3A::from_translation(at), transparency: 1.0, cast_shadow: false, ..Default::default() })
+	}
+
+	/// One still white particle `across` studs wide.
+	fn card(&mut self, at: Vec3, across: f32) {
+		let holder = self.holder(at);
+		self.model.child(holder, InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()));
+		self.sizes.push(across / 2.0);
+	}
+
+	/// A white beam along X, as far to either side of `at` as `half`, drawn `offset` studs nearer.
+	fn ribbon(&mut self, at: Vec3, half: f32, width: f32, offset: f32) {
+		let holder = self.holder(at);
+		let ends = [-half, half].map(|x| self.model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x)))));
+		let opaque = NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] };
+		let beam = InstanceBuilder::new("Beam").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()).with_property("Transparency", opaque);
+		let beam = self.model.child(holder, beam.with_property("Width0", width).with_property("Width1", width).with_property("FaceCamera", true).with_property("ZOffset", offset));
+		self.model.set(beam, "Attachment0", ends[0]);
+		self.model.set(beam, "Attachment1", ends[1]);
+	}
+
+	fn lamp(&mut self, at: Vec3, range: f32, brightness: f32, color: Color3) {
+		let holder = self.holder(at);
+		self.model.child(holder, InstanceBuilder::new("PointLight").with_property("Range", range).with_property("Brightness", brightness).with_property("Color", color).with_property("Shadows", false));
+	}
+
+	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
+	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+		let mut scene = lit(self.model, |environment| {
+			(environment.lighting_style, environment.prioritize_lighting_quality, environment.global_shadows) = (1, true, true);
+			light(environment);
+		});
+		assert_eq!(scene.particles.len(), self.sizes.len());
+		for (emitter, &size) in scene.particles.iter_mut().zip(&self.sizes) {
+			(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, size, 0.0), (1.0, size, 0.0)]);
+		}
+		let request = ViewRequest { width: SIZE.0, height: SIZE.1, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let (images, _) = self.studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let mean = |[x, y]: [usize; 2], channel: usize| (0..16).map(|index| images[0].rgba[((y - 2 + index / 4) * SIZE.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0;
+		let wrong: Vec<String> = recorded
+			.iter()
+			.map(|&(name, at, studio)| (name, at, studio, [0, 1, 2].map(|channel| mean(at, channel))))
+			.filter(|(_, _, studio, shown)| (0..3).any(|channel| (studio[channel] - shown[channel]).abs() > off))
+			.map(|(name, at, studio, shown)| format!("{name} at {at:?}: {shown:?}, Studio {studio:?}"))
+			.collect();
+		assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+	}
+}
+
+/// A roof and an upright wall over a floor, two rows of cards and two ribbons from the open through both of their shadows.
+fn shade(name: &str) -> Stage {
+	let mut stage = Stage::new(name);
+	stage.block([120.0, 1.0, 60.0], [0.0, -0.5, 0.0], [90; 3]);
+	stage.block([32.0, 1.0, 40.0], [-30.0, 20.0, 0.0], [90; 3]);
+	stage.block([2.0, 24.0, 40.0], [14.0, 12.0, 0.0], [90; 3]);
+	for index in 0..20 {
+		let x = -52.0 + index as f32 * 5.5;
+		stage.card(Vec3::new(x, 4.0, 14.0), 4.0);
+		stage.card(Vec3::new(x, 12.0, 0.0), 4.0);
+	}
+	stage.ribbon(Vec3::new(0.0, 8.0, 2.0), 56.0, 2.0, 0.0);
+	stage.ribbon(Vec3::new(0.0, 2.0, 18.0), 56.0, 2.0, 0.0);
+	stage
+}
+
+const SHADE_VIEW: ([f32; 3], [f32; 3], f32) = ([0.0, 14.0, 110.0], [0.0, 10.0, 0.0], 40.0);
+
+/// The sun alone reaches a beam through its shadow maps, sharp where the beam is, and a particle through the light grid, softly and
+/// read 6 studs towards the camera (shade-sun). Without shade every one of them reads 167.
+#[test]
+fn the_suns_shade_falls_on_beams_and_particles() {
+	let sun = |environment: &mut Environment| (environment.clock_time, environment.geographic_latitude, environment.brightness, environment.shadow_softness) = (14.5, 0.0, 0.8, 0.2);
+	let recorded = [
+		("card in the open", [450, 733], 165.875),
+		("card at the roof's shade", [741, 733], 90.0),
+		("card in the roof's shade", [1032, 733], 36.0),
+		("card past the roof's shade", [1323, 733], 110.0),
+		("card behind the wall", [1808, 733], 91.9375),
+		("card further behind the wall", [2099, 733], 157.0),
+		("upper card in the open", [564, 587], 163.9375),
+		("upper card at the roof's shade", [734, 587], 66.0),
+		("upper card in the roof's shade", [904, 587], 13.125),
+		("upper card past the roof's shade", [1328, 587], 135.4375),
+		("upper card behind the wall", [1753, 587], 116.0),
+		("ribbon in the open", [708, 651], 167.0),
+		("ribbon just in the roof's shade", [802, 651], 0.0),
+		("ribbon in the roof's shade", [1084, 651], 0.0),
+		("ribbon past the roof's shade", [1367, 651], 167.0),
+		("ribbon behind the wall", [1681, 651], 0.0),
+		("lower ribbon in the open", [742, 777], 166.0),
+		("lower ribbon in the roof's shade", [999, 777], 0.0),
+	];
+	shade("effect-light-sun").shows(sun, SHADE_VIEW, 3.0, &recorded.map(|(name, at, level)| (name, at, [level; 3])));
+}
+
+/// A roof 150 studs up shades half a beam 100 studs from the camera, in a part of the view no other thing stands in: the beam alone has the sun's shadow maps drawn there (lone).
+#[test]
+fn the_suns_shade_falls_on_a_beam_alone() {
+	let mut stage = Stage::new("effect-light-lone");
+	// along the sun's direction at noon on the equator, (0, 0.91706, -0.39875)
+	stage.block([60.0, 1.0, 60.0], [-30.0, 150.0, -150.0 * 0.39875 / 0.91706], [255; 3]);
+	stage.ribbon(Vec3::ZERO, 14.0, 2.0, 0.0);
+	stage.shows(NOON, ([0.0, 0.0, 100.0], [0.0; 3], 16.0), 3.0, &[("in the shade", [815, 618], [0.0; 3]), ("just in the shade", [1340, 618], [0.0; 3]), ("just out of it", [1410, 618], [166.0; 3]), ("out of it", [1919, 618], [166.0; 3])]);
+}
+
+const NOON: fn(&mut Environment) = |environment| (environment.clock_time, environment.geographic_latitude, environment.brightness, environment.shadow_softness) = (12.0, 0.0, 0.8, 0.2);
+
+/// A beam takes the sun's shade where it stands, not where its ZOffset draws it: in a roof's shade at every ZOffset, where one moved as far
+/// in the world leaves the shade (z-shade).
+#[test]
+fn a_beam_stands_in_the_shade_whatever_its_z_offset() {
+	let mut stage = Stage::new("effect-light-z-shade");
+	stage.block([200.0, 1.0, 60.0], [0.0, 24.0, -30.0], [255; 3]);
+	for (index, offset) in [-8.0, -4.0, 0.0, 4.0, 8.0, 12.0, 16.0].into_iter().enumerate() {
+		let x = index as f32 * 10.0 - 30.0;
+		stage.ribbon(Vec3::new(x, 8.0, -2.0), 3.0, 3.0, offset);
+		stage.ribbon(Vec3::new(x, 2.0, -2.0 + offset), 3.0, 3.0, 0.0);
+	}
+	let recorded = [
+		("ZOffset -8", [623, 370], 0.0),
+		("ZOffset 0", [1098, 349], 0.0),
+		("ZOffset 8", [1662, 323], 0.0),
+		("ZOffset 12", [1987, 308], 0.0),
+		("ZOffset 16", [2345, 292], 0.0),
+		("moved 8", [1662, 500], 0.0),
+		("moved 12", [1987, 469], 166.0),
+		("moved 16", [2345, 488], 166.0),
+	];
+	stage.shows(NOON, ([0.0, -2.0, 90.0], [0.0, -2.0, 0.0], 28.0), 3.0, &recorded.map(|(name, at, level)| (name, at, [level; 3])));
+}
+
+/// And a lamp's light: beams beside a lamp look alike at every ZOffset, one moved as far in the world is darker (z-lamp).
+#[test]
+fn a_beam_takes_a_lamps_light_where_it_stands() {
+	let mut stage = Stage::new("effect-light-z-lamp");
+	for (index, offset) in [0.0, 3.0, 6.0, 9.0, -6.0].into_iter().enumerate() {
+		let x = index as f32 * 36.0 - 72.0;
+		stage.ribbon(Vec3::new(x, 34.0, 0.0), 4.0, 4.0, offset);
+		stage.ribbon(Vec3::new(x, 0.0, offset), 4.0, 4.0, 0.0);
+		for y in [34.0, 0.0] {
+			stage.lamp(Vec3::new(x - 2.0, y, 1.0), 12.0, 1.5, Color3::new(1.0, 160.0 / 255.0, 90.0 / 255.0));
+		}
+	}
+	stage.shows(
+		|_| {},
+		([0.0, 0.0, 200.0], [0.0; 3], 30.0),
+		5.0,
+		&[
+			("ZOffset 0", [571, 226], [231.25, 179.8125, 93.8125]),
+			("ZOffset 9", [1838, 207], [231.375, 180.125, 94.0]),
+			("ZOffset -6", [2207, 237], [231.5, 180.0, 93.875]),
+			("moved 9", [1838, 618], [196.25, 129.25, 57.75]),
+			("moved -6", [2207, 618], [204.75, 138.75, 59.25]),
+		],
+	);
+}
+
+/// OutdoorAmbient gives way to Ambient under a roof, by the light grid where a beam is and 6 studs towards the camera from a particle
+/// (shade-out: OutdoorAmbient 200, Ambient (80, 40, 0)).
+#[test]
+fn outdoor_ambient_gives_way_under_a_roof_on_beams_and_particles() {
+	let ambient = |environment: &mut Environment| (environment.outdoor_ambient, environment.ambient) = (Vec3::splat(200.0 / 255.0), Vec3::new(80.0, 40.0, 0.0) / 255.0);
+	shade("effect-light-ambient").shows(
+		ambient,
+		SHADE_VIEW,
+		3.0,
+		&[
+			("card before the roof", [1032, 733], [194.0; 3]),
+			("card in the open", [564, 587], [194.0; 3]),
+			("card at the roof's edge", [734, 587], [134.75, 119.75, 114.0]),
+			("card under the roof", [819, 587], [79.0, 37.0, 20.0]),
+			("card under the roof's other side", [989, 587], [107.5625, 81.5625, 73.5]),
+			("ribbon in the open", [582, 651], [195.0; 3]),
+			("ribbon at the roof's edge", [708, 651], [177.5, 174.25, 173.25]),
+			("ribbon under the roof", [802, 651], [121.9375, 101.3125, 93.5]),
+			("ribbon under the roof's middle", [896, 651], [78.3125, 37.3125, 20.375]),
+			("ribbon under the roof's other side", [990, 651], [122.4375, 102.125, 94.25]),
+			("ribbon past the roof", [1210, 651], [195.0; 3]),
+			("ribbon before the roof", [999, 777], [193.0, 192.0, 192.0]),
+		],
+	);
+}
+
+/// The sky's light gives way under a roof to the mean of the greys a closed grid leaves surfaces by the way they face: read where the
+/// ribbon is darkest (shade-sky: EnvironmentDiffuseScale 1, nothing else lit), the sky of a run without an install being up to 6 off
+/// Studio's in the open. The one grey of a joint leaves it up to 7 brighter.
+#[test]
+fn the_skys_light_gives_way_to_a_grey_under_a_roof_on_a_beam() {
+	shade("effect-light-sky").shows(|environment| environment.environment_diffuse_scale = 1.0, SHADE_VIEW, 2.0, &[("ribbon under the roof's middle", [896, 651], [38.8125, 44.625, 49.4375])]);
+}

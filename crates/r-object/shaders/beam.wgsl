@@ -26,6 +26,8 @@ struct BeamOutput {
 	@location(1) color: vec4<f32>,
 	@location(2) @interpolate(flat) params: vec4<f32>,
 	@location(3) world_position: vec3<f32>,
+	// where it takes its light: where it stands, before its ZOffset
+	@location(4) lit_at: vec3<f32>,
 }
 
 @vertex
@@ -36,6 +38,7 @@ fn vs_beam(input: BeamInput) -> BeamOutput {
 	output.color = input.color;
 	output.params = input.params;
 	output.world_position = input.position;
+	output.lit_at = input.position + frame.light_cluster_view.xyz * input.params.w;
 	return output;
 }
 
@@ -49,10 +52,13 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	// colours decode with a square, like part colours and decal textures
 	let albedo = input.color.rgb * input.color.rgb * texel.rgb * texel.rgb;
 	let alpha = saturate(input.color.a * texel.a);
-	var lit = even_light(frame);
-	// and the local lights' voxels where the ribbon is (light-particle-field beams)
-	if (input.params.y > 0.0 && camera_distance(frame, input.world_position) < VOXEL_LIGHT_REACH) {
-		lit += voxel_lights(input.world_position) * VOXEL_LIGHT_PARTICLES;
+	var lit = vec3<f32>(0.0);
+	if (input.params.y > 0.0) {
+		lit = even_light(input.lit_at, sun_shade(input.lit_at, vec3<f32>(0.0)));
+		// and the local lights' voxels where the ribbon is (light-particle-field beams)
+		if (camera_distance(frame, input.lit_at) < VOXEL_LIGHT_REACH) {
+			lit += voxel_lights(input.lit_at) * VOXEL_LIGHT_PARTICLES;
+		}
 	}
 	// LightInfluence mixes the emission (Color² · Brightness · 1.935) and the lit colour by its square
 	// root (beam-brightness: LightInfluence 0.25 / 0.5 / 0.75 weigh the lit colour 0.50 / 0.70 / 0.87)

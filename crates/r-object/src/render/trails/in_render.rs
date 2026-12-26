@@ -62,7 +62,7 @@ impl super::super::Renderer {
 			}
 		}
 		let buffer = (!vertices.is_empty()).then(|| lease.buffer("trails", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)));
-		ViewTrails { buffer, draws, lit: super::super::beams::lit_bounds(&vertices) }
+		ViewTrails { buffer, draws, lit: super::super::beams::lit_bounds(&vertices, Vec3::ZERO) }
 	}
 
 	/// Draws one trail of `view` into the main pass (the frame bind group is set).

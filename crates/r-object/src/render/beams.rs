@@ -12,7 +12,8 @@ use crate::scene::Beam;
 
 #[doc(hidden)]
 pub use r_object_draw::render::beams::in_draw;
-pub use in_draw::BeamVertex;
+pub use in_draw::{BeamVertex, extent};
+use in_draw::control;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const BEAM: &str = include_str!("../../shaders/beam.wgsl");
@@ -60,7 +61,7 @@ impl BeamPipelines {
 			mipmap_filter: wgpu::FilterMode::Linear,
 			..Default::default()
 		});
-		let source = format!("{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
+		let source = format!("{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("beam"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("beam"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
 		Self { layout, sampler, module, pipeline_layout, pipelines: Default::default(), strip_ib: std::sync::OnceLock::new(), maker }
@@ -124,10 +125,10 @@ impl BeamPipelines {
 	}
 }
 
-/// The box the vertices with LightInfluence span (beams and trails read the voxels where they are).
+/// The box the vertices with LightInfluence span where they stand, before a ZOffset along `back` (beams and trails read the voxels there).
 #[doc(hidden)]
-pub fn lit_bounds(vertices: &[BeamVertex]) -> Option<(Vec3, Vec3)> {
-	super::voxel_field::bounds(vertices.iter().filter(|vertex| vertex.params[1] > 0.0).map(|vertex| Vec3::from(vertex.position)), 0.0)
+pub fn lit_bounds(vertices: &[BeamVertex], back: Vec3) -> Option<(Vec3, Vec3)> {
+	super::voxel_field::bounds(vertices.iter().filter(|vertex| vertex.params[1] > 0.0).map(|vertex| Vec3::from(vertex.position) - back * vertex.params[3]), 0.0)
 }
 
 /// A view's beam geometry: one vertex buffer, each beam's vertex range and the point it sorts by.
@@ -279,28 +280,6 @@ pub fn bounds(beam: &Beam) -> (Vec3, Vec3) {
 	let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
 	let reach = (beam.width0.abs().max(beam.width1.abs()) + beam.curve_size0.abs().max(beam.curve_size1.abs())) * 0.5;
 	(a.min(b) - Vec3::splat(reach), a.max(b) + Vec3::splat(reach))
-}
-
-/// The box holding every point of a beam where it stands, before its ZOffset: its curve's control points (the curve
-/// stays within them), widened by half its width; for a straight beam its ends and half its width.
-#[doc(hidden)]
-pub fn extent(beam: &Beam) -> (Vec3, Vec3) {
-	let points = control(beam);
-	let reach = Vec3::splat(beam.width0.abs().max(beam.width1.abs()) * 0.5);
-	let (low, high) = points.iter().fold((points[0], points[0]), |(low, high), point| (low.min(*point), high.max(*point)));
-	(low - reach, high + reach)
-}
-
-/// A beam's cubic Bézier: P1 CurveSize0 along Attachment0's X axis, P2 CurveSize1 against Attachment1's (beam-shape:
-/// curve); a straight beam is cut evenly (beam-color: gradient3-s10 keeps a vertex at 0.3).
-fn control(beam: &Beam) -> [Vec3; 4] {
-	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
-	let (start, end) = (Vec3::from(a0.translation), Vec3::from(a1.translation));
-	if beam.curve_size0 == 0.0 && beam.curve_size1 == 0.0 {
-		[start, start.lerp(end, 1.0 / 3.0), start.lerp(end, 2.0 / 3.0), end]
-	} else {
-		[start, start + Vec3::from(a0.matrix3.x_axis).normalize_or_zero() * beam.curve_size0, end - Vec3::from(a1.matrix3.x_axis).normalize_or_zero() * beam.curve_size1, end]
-	}
 }
 
 /// A curved FaceCamera beam has one width direction across the plane of the eye and the two
@@ -474,7 +453,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		return (start + end) * 0.5 + back * beam.z_offset;
 	}
 	let emission = beam.brightness.max(0.0) * BEAM_RADIANCE;
-	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, 0.0];
+	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, beam.z_offset];
 	let texture_length = if beam.texture_length.abs() > 1e-6 { beam.texture_length } else { 1e-6 };
 	// Color and Transparency as Studio samples them: 32 values at k / 31, linear in between
 	// (beam-sequence: keypoints between those times lose their corners)

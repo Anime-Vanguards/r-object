@@ -54,8 +54,6 @@ struct ParticleOutput {
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
-	// the light that is the same over the whole particle (common.wgsl `even_light`)
-	@location(6) @interpolate(flat) lit: vec3<f32>,
 	// what the fog leaves of it at its corner (fog_kept)
 	@location(12) kept: f32,
 }
@@ -69,7 +67,6 @@ struct LayeredOutput {
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
-	@location(6) @interpolate(flat) lit: vec3<f32>,
 	@location(7) layer_uv: vec4<f32>,
 	@location(8) local: vec4<f32>,
 	@location(9) @interpolate(flat) warp_base: vec4<f32>,
@@ -79,7 +76,7 @@ struct LayeredOutput {
 }
 
 fn plain_output(input: LayeredOutput) -> ParticleOutput {
-	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.lit, input.kept);
+	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.kept);
 }
 
 @vertex
@@ -108,8 +105,6 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	output.params = input.params;
 	output.world_position = input.position;
 	output.extra = input.extra;
-	// (per vertex, not per pixel: an aura at 1650 px: its particles 2.67 -> 2.25 ms a view)
-	output.lit = even_light(frame);
 	// Lighting's fog is worked out at the four corners and carried between them, not at each pixel as over a beam:
 	// a square of Size 2 seven studs off in a black fog to 10 keeps 0.178 of its light all the way up its middle and
 	// 0.193 to 0.163 across it, straight, where its pixels' own distances give 0.215 to 0.223 and 0.232 to 0.198
@@ -122,7 +117,7 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 @vertex
 fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutput {
 	let plain = particle_vertex(input);
-	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer, plain.kept);
+	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer, plain.kept);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -210,12 +205,15 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	let soft = saturate(abs(gap) / max(input.soft_depth, 1e-4));
 	let alpha = saturate(input.color.a * particle_coverage(input, texel)) * soft;
 	let opacity = saturate(input.color.a) * soft;
-	// lit like beams (common.wgsl `even_light`), and by the local lights' voxels read 6 studs towards the camera
-	// (light-particle-field)
-	var lit = input.lit;
-	let read_at = input.world_position + normalize(frame.camera_position.xyz - input.world_position) * 6.0;
-	if (input.params.y > 0.0 && camera_distance(frame, read_at) < VOXEL_LIGHT_REACH) {
-		lit += voxel_lights(read_at) * VOXEL_LIGHT_PARTICLES;
+	// lit like beams (shadow.wgsl `even_light`), but by the light grid alone, its voxel sun too, and by the local lights'
+	// voxels, all read 6 studs towards the camera (light-particle-field)
+	var lit = vec3<f32>(0.0);
+	if (input.params.y > 0.0) {
+		let read_at = input.world_position + normalize(frame.camera_position.xyz - input.world_position) * LIGHT_GRID_OFFSET;
+		lit = even_light(read_at, light_grid_sun(read_at, vec3<f32>(0.0)));
+		if (camera_distance(frame, read_at) < VOXEL_LIGHT_REACH) {
+			lit += voxel_lights(read_at) * VOXEL_LIGHT_PARTICLES;
+		}
 	}
 	let weight = sqrt(input.params.y);
 	// capped per channel like transparent Neon once the texture's alpha is in, before Transparency: √x

@@ -1,6 +1,7 @@
 //! What the crate `light` has of `render`, which itself is in `render`
 
 use super::*;
+use crate::scene::Trail;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -49,28 +50,45 @@ pub fn sun_reach(quality: &crate::quality::Quality, environment: &crate::scene::
 	quality.sun_shadows.filter(|_| environment.sun_shadow_maps)
 }
 
+/// The box holding a trail from any side: each of its points' middles, half the distance between its ends all round. `None` when nothing
+/// of it is drawn.
+fn trail_extent(trail: &Trail) -> Option<(Vec3, Vec3)> {
+	if trail.points.len() < 2 || !trail.lifetime.is_finite() {
+		return None;
+	}
+	trail.points.iter().map(|point| ((point.position0 + point.position1) * 0.5, Vec3::splat(point.position0.distance(point.position1) * 0.5))).map(|(middle, half)| (middle - half, middle + half)).reduce(|(low, high), (a, b)| (low.min(a), high.max(b)))
+}
+
+/// The boxes of the beams and trails the world lights, where they stand (before a beam's ZOffset): the sun's shade falls on them as on parts.
+#[doc(hidden)]
+pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+	let beams = scene.beams.iter().filter(|beam| beam.light_influence > 0.0).map(beams::in_draw::extent);
+	beams.chain(scene.trails.iter().filter(|trail| trail.light_influence > 0.0).filter_map(trail_extent))
+}
+
 /// The sun the light grid carries for `views` (lightgrid::grid_sun): only when one of them can see past its sun
-/// shadow maps (a level without them, or a camera farther than their reach from a corner of the scene's `bounds`),
-/// where it shades the sun, or when the scene has GUIs in the world the sun lights, whose sides turned from it take
-/// their back light through it (gui.wgsl `gui_light`). Carrying it doubled the grid's build on 30,000 blocks over
+/// shadow maps (a level without them, or a camera farther than their reach from a corner of the scene's `bounds` or of
+/// a lit beam's or trail's), where it shades the sun, or when the scene has GUIs in the world the sun lights, whose sides turned from it take
+/// their back light through it (gui.wgsl `gui_light`), or particles it lights, which take it through the grid alone
+/// (particle.wgsl `particle_light`). Carrying it doubled the grid's build on 30,000 blocks over
 /// 1,536 x 324 x 1,536 studs, for views that never read it.
 #[doc(hidden)]
 pub fn grid_sun_for(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>) -> Option<Vec3> {
 	let sun = lightgrid::grid_sun(scene)?;
 	let lit_guis = scene.guis.iter().any(|gui| matches!(gui.kind, crate::scene::guis::GuiKind::Surface(_) | crate::scene::guis::GuiKind::Billboard(_)) && gui.light_influence > 0.0);
-	if lit_guis {
+	if lit_guis || scene.particles.iter().any(|emitter| emitter.light_influence > 0.0) {
 		return Some(sun);
 	}
-	let (min, max) = bounds?;
+	bounds?;
 	let environment = &scene.environment;
 	let past = |view: &ViewRequest| match sun_reach(&view_quality(view, environment), environment) {
 		None => true,
 		Some(reach) => {
 			let camera = view.camera.place(bounds, view.width.max(1), view.height.max(1));
-			(0..8).any(|corner| {
+			bounds.into_iter().chain(lit_ribbons(scene)).any(|(min, max)| (0..8).any(|corner| {
 				let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
 				camera.distance(point) > reach.full
-			})
+			}))
 		}
 	};
 	views.iter().any(past).then_some(sun)
