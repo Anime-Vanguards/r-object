@@ -3394,6 +3394,84 @@ mod tests {
 		}
 	}
 
+	/// The particles alive are born where the part was, whichever of the two moved it: with a move arriving a frame late,
+	/// and with the moves before the window forgotten.
+	#[test]
+	fn a_live_part_moved_by_position_bears_its_particles_as_one_moved_by_cframe() {
+		let at = |x: f32, z: f32| CFrame::new(Vector3::new(x, 0.0, z), Matrix3::identity());
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", at(0.0, 2.0))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+					.with_property("Rate", 80.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.1, 0.1))))]);
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter()
+			.map(|birth| (birth.index, birth.born, birth.cframe)).collect::<Vec<_>>();
+		let parents = [String::new()];
+		let run = |property: &str, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			// a quarter turn about Y: the Tip, 2 studs along the part's Z, is 2 studs along X from it
+			let turned = |x: f32| serde_json::json!([x, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0]);
+			let moved = |i: usize, x: f32| {
+				let value = if property == "CFrame" { turned(x) } else { serde_json::json!([x, 0, 0]) };
+				serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {property: value}})
+			};
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=40 {
+				let actions = match i {
+					0 => vec![serde_json::json!({"at": 0, "target": "Arm", "set": {"CFrame": turned(0.0)}})],
+					// the move of the frame before comes late, with one back to where the part is
+					12 => vec![moved(11, 50.0), moved(12, 10.0)],
+					11 => vec![],
+					// a burst ahead of its frame: that frame is resolved anew, from the actions kept
+					29 => vec![moved(29, 29.0), serde_json::json!({"at": 30.0 / 64.0, "target": "Arm.Tip.Dust", "emit": 1})],
+					_ => vec![moved(i, i as f32)],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				seen.push(births(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0).actions;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten, live.remade())
+		};
+		let (whole, ..) = run("CFrame", super::Mode::Anew, true);
+		assert!(whole[12].iter().any(|(_, _, cframe)| cframe.translation.x == 52.0) && whole[40].len() > 4);
+		for property in ["CFrame", "Position"] {
+			assert_eq!(run(property, super::Mode::Anew, true).0, whole, "{property}, anew");
+			for fast in [true, false] {
+				assert_eq!(run(property, super::Mode::Check, fast).0, whole, "{property}, both, fast {fast}");
+				let (seen, forgotten, remade) = run(property, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{property}, kept, fast {fast}, frame {i}");
+				}
+				assert!(forgotten > 25, "{property}: {forgotten} forgotten");
+				assert_eq!(remade, 2, "{property}");
+			}
+		}
+	}
+
+	/// How a Position gets to the CFrame is not a form a live frame can write either.
+	#[test]
+	fn a_live_frame_cannot_write_a_place_into_another_property() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")]);
+		for (property, value) in [("Size", "[1,2,3]"), ("CFrame", "[3,1,0]"), ("Transparency", "0.5")] {
+			for mode in [super::Mode::Kept, super::Mode::Anew] {
+				let mut live = Live::new().without_screen().with_mode(mode);
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				let written = format!(r#"{{"position":{value}}}"#);
+				let playback = format!(r#"{{"frames":[0.02],"actions":[{{"at":0.02,"target":"Arm","set":{{"{property}":{written}}}}}]}}"#);
+				let error = live.push(LiveFrame { playback: playback.as_bytes(), ..Default::default() }).and_then(|_| live.frame().map(|_| ())).unwrap_err();
+				assert!(format!("{error:#}").ends_with(&format!("cannot set {written}")), "{property}: {error:#}");
+			}
+		}
+	}
+
 	/// As scene::playback's an_emitter_brought_into_view_emits_with_what_it_has_then, one frame at a time.
 	#[test]
 	fn a_live_emitter_brought_into_view_emits_with_what_it_has_then() {
