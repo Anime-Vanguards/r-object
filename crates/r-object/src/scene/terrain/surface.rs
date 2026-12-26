@@ -243,12 +243,15 @@ pub(super) struct Corner {
 /// tells top, slope, side, overhang and bottom apart. studio-automation fl-terrain/r4c, a ball and a bumpy field of Pavement: of 793 corners whose map
 /// is clear none on the ball lies another way, and normals as near as 0.8997 and 0.9000, 0.397 and 0.400, -0.597 and -0.605, and -0.799 and -0.812 up
 /// take different ones. A side's lies half way between two axes where the normal goes at least half as far along the one as along the other: 405
-/// corners of that ball and one of Sand, those of 0.4914 along the axis and those of 0.5000 half way.
+/// corners of that ball and one of Sand, those of 0.4914 along the axis and those of 0.5000 half way. A slope that goes as far along X as along Z lies
+/// along Z: 63 of 64 such corners of the ball and the field.
 fn faced(normal: Vec3) -> u8 {
 	let normal = normal.normalize_or(Vec3::Y);
 	let (x, z) = (normal.x.abs(), normal.z.abs());
-	let out = if x >= z { normal.x } else { normal.z };
-	let quarter = u8::from(x < z) + 2 * u8::from(out <= 0.0);
+	// (as far along both goes along Z)
+	let along_x = x > z + 1e-4;
+	let out = if along_x { normal.x } else { normal.z };
+	let quarter = u8::from(!along_x) + 2 * u8::from(out <= 0.0);
 	match normal.y {
 		0.9.. => 1,
 		0.4.. => 6 + quarter,

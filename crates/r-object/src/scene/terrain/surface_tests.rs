@@ -158,6 +158,10 @@ fn a_normal_tells_how_its_corner_lies_as_recorded() {
 	for (up, first) in [(0.6, 6), (-0.7, 10)] {
 		assert_eq!([0.0, 90.0, 180.0, 270.0].map(|degrees| at(up, degrees)), [first, first + 1, first + 2, first + 3]);
 	}
+	// (as far along both: the ball's and the field's own corners)
+	for (normal, face) in [([-0.57, 0.592, 0.57], 7), ([0.485, 0.728, 0.485], 7), ([-0.476, 0.74, -0.476], 9)] {
+		assert_eq!(faced(Vec3::from(normal)), face, "{normal:?}");
+	}
 }
 
 /// The way each corner of a block lays its map. studio-automation, the scene board's blocks of one layer of cells: Pavement's bevel takes

@@ -44,7 +44,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   world axes at each vertex by the way it faces, one of eighteen: the six sides' and one half way between any two that meet (measured).
   How high its normal points tells which kind (its unit vector's Y, measured): from 0.9 the top's, from 0.4 a slope's, from -0.6 a
   side's, from -0.8 an overhang's, below that the bottom's. A side's is
-  half way between two where the normal goes at least half as far along one level axis as along the other. On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
+  half way between two where the normal goes at least half as far along one level axis as along the other; a slope that leans as far
+  along X as along Z lies along Z (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
   three it gets, so no tile repeats across a field. No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
   Cobblestone). How far a vertex may shift them is the maps' own: Brick,
   WoodPlanks, Basalt, Cobblestone and Pavement's top stay in place, every other top but Grass's moves by a measured step, and so do the sides
