@@ -8161,9 +8161,10 @@ impl Renderer {
 			let emitter_count = {
 				for (di, draw) in particle_view.draws.iter().enumerate() {
 					if scene.particles[draw.emitter].z_offset > 0.0
-						&& let Some(bounds) = prepared.particles.summary(draw.emitter).and_then(|s| s.occlusion_box)
+						&& let Some(summary) = prepared.particles.summary(draw.emitter)
 					{
-						combined.push((draw.emitter, bounds));
+						// (where it stands before its ZOffset)
+						combined.push((draw.emitter, (draw.center + summary.reach.0, draw.center + summary.reach.1)));
 						em_draw_indices.push(di);
 					}
 				}

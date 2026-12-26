@@ -31,16 +31,14 @@ pub struct Particle {
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
 pub struct EmitterSummary {
-	/// The box a Roblox client's occlusion culling tests the emitter by, where it stands before its ZOffset (as `r-object cost` boxes it):
-	/// each particle a square of twice its size round its place (`position +/- size.max(0)`).
-	pub occlusion_box: Option<(Vec3, Vec3)>,
 	/// Tight AABB of particle center positions alone (before `follow_offset`).
 	pub pos_bounds: Option<(Vec3, Vec3)>,
 	/// Maximum corner reach `size * (1 + |squash|) * sqrt(2)` across particles.
 	pub corner_reach: f32,
 	/// Maximum particle `size` across particles.
 	pub max_size: f32,
-	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance.
+	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance, and what must lie behind opaque parts
+	/// for one with a ZOffset not to be drawn.
 	pub reach: (Vec3, Vec3),
 	/// Whether any particle is a burst (`!particle.rate`).
 	pub has_non_rate: bool,

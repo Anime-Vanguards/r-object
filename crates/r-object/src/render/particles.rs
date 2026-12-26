@@ -1800,7 +1800,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 		return (
 			Vec::new(),
 			EmitterSummary {
-				occlusion_box: None,
 				pos_bounds: None,
 				corner_reach: 0.0,
 				max_size: 0.0,
@@ -1810,8 +1809,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 			0,
 		);
 	}
-	let mut occ_min = Vec3::splat(f32::INFINITY);
-	let mut occ_max = Vec3::splat(f32::NEG_INFINITY);
 	let mut pos_min = Vec3::splat(f32::INFINITY);
 	let mut pos_max = Vec3::splat(f32::NEG_INFINITY);
 	let mut max_size = 0.0f32;
@@ -1828,9 +1825,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 			drawn_count += 1;
 		}
 		let sz = p.size.max(0.0);
-		let half = Vec3::splat(sz);
-		occ_min = occ_min.min(p.position - half);
-		occ_max = occ_max.max(p.position + half);
 		pos_min = pos_min.min(p.position);
 		pos_max = pos_max.max(p.position);
 		max_size = max_size.max(sz);
@@ -1878,7 +1872,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 	(
 		emitter_pre,
 		EmitterSummary {
-			occlusion_box: Some((occ_min, occ_max)),
 			pos_bounds: Some((pos_min, pos_max)),
 			corner_reach,
 			max_size,
