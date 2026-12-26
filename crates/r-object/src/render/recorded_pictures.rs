@@ -89,14 +89,22 @@ impl Picture {
 	/// The mean of the `side` x `side` pixels round a point, per channel.
 	#[doc(hidden)]
 	pub fn mean(&self, [x, y]: [usize; 2], side: usize) -> [f32; 3] {
-		let mut sums = [0.0f32; 3];
-		for index in 0..side * side {
-			let pixel = self.at(x - side / 2 + index % side, y - side / 2 + index / side);
-			for (sum, level) in sums.iter_mut().zip(pixel) {
-				*sum += level as f32;
+		let (left, top) = (x - side / 2, y - side / 2);
+		self.over([[left, top], [left + side, top + side]])
+	}
+
+	/// The mean of an area's pixels, per channel: its left and top, its right and bottom, these two not in it.
+	#[doc(hidden)]
+	pub fn over(&self, [[left, top], [right, bottom]]: [[usize; 2]; 2]) -> [f32; 3] {
+		let mut sums = [0.0f64; 3];
+		for y in top..bottom {
+			for x in left..right {
+				for (sum, level) in sums.iter_mut().zip(self.at(x, y)) {
+					*sum += f64::from(level);
+				}
 			}
 		}
-		sums.map(|sum| sum / (side * side) as f32)
+		sums.map(|sum| (sum / ((right - left) * (bottom - top)) as f64) as f32)
 	}
 }
 

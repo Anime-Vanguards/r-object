@@ -46,6 +46,9 @@ const LINES: f32 = 0.3;
 const MOMENTS: usize = 24;
 const LONG: usize = 144;
 const APART: f32 = 0.75;
+/// The seconds between the pictures of water read by areas ([`Shot::shows_areas_on_average`]): 37 frames, which meet every part of a wave in
+/// turn, where 45 meet the same eight.
+const CLOSER: f32 = 37.0 / 60.0;
 
 /// How much of a ball's drawn radius a level over patterns takes in ([`Shot::shows_over_patterns`])
 const TAKEN_IN: f64 = 0.85;
@@ -477,43 +480,55 @@ impl Shot {
 	#[track_caller]
 	#[doc(hidden)]
 	pub fn shows_on_average(&self, points: &[([usize; 2], [f32; 3])]) {
-		self.averaged(MOMENTS, points);
+		assert!(points.len() >= 4);
+		self.averaged(MOMENTS, APART, points, |picture, &at| picture.level(at));
 	}
 
 	/// [`Shot::shows_on_average`] for a Terrain's grass, whose sway takes [`LONG`] pictures: two recordings of 24 were up to 2.8 of 255 apart.
 	#[track_caller]
 	#[doc(hidden)]
 	pub fn shows_on_long_average(&self, points: &[([usize; 2], [f32; 3])]) {
-		self.averaged(LONG, points);
+		assert!(points.len() >= 4);
+		self.averaged(LONG, APART, points, |picture, &at| picture.level(at));
 	}
 
+	/// [`Shot::shows_on_average`] for areas of water (left and top, right and bottom, these two not in it): a white glint seldom meets one point and
+	/// then moves it by up to 60 of 255, so two recordings of 24 pictures were up to 14.8 apart at points.
 	#[track_caller]
-	fn averaged(&self, moments: usize, points: &[([usize; 2], [f32; 3])]) {
-		assert!(points.len() >= 4);
+	#[doc(hidden)]
+	pub fn shows_areas_on_average(&self, moments: usize, areas: &[([[usize; 2]; 2], [f32; 3])]) {
+		assert!(areas.len() >= 4);
+		self.averaged(moments, CLOSER, areas, |picture, &area| picture.over(area));
+	}
+
+	/// Holds the mean of what `level` reads over `moments` pictures, `apart` seconds from one to the next, to the recordings'
+	#[track_caller]
+	fn averaged<At: std::fmt::Debug>(&self, moments: usize, apart: f32, places: &[(At, [f32; 3])], level: impl Fn(&Picture, &At) -> [f32; 3]) {
 		self.held(|| {
 			let (mut scene, request) = self.read();
 			// (water and grass repeat: a picture two moments share is drawn once and counts twice)
 			let mut drawn: Vec<([f32; 2], f32, f32)> = Vec::new();
 			for moment in 0..moments {
-				let time = moment as f32 * APART;
+				let time = moment as f32 * apart;
 				let at = crate::scene::terrain::moves_at(&scene, time);
 				match drawn.iter_mut().find(|(other, ..)| *other == at) {
 					Some((.., count)) => *count += 1.0,
 					None => drawn.push((at, time, 1.0)),
 				}
 			}
-			let (mut sums, mut missing) = (vec![[0.0f32; 3]; points.len()], Vec::new());
+			let (mut sums, mut missing) = (vec![[0.0f32; 3]; places.len()], Vec::new());
 			for (index, &(_, time, count)) in drawn.iter().enumerate() {
 				crate::scene::terrain::advance(&mut scene, time);
 				let (rgba, lacking) = self.render(&scene, request.clone(), index + 1 == drawn.len());
 				let picture = Picture::of(&rgba, self.size.0);
-				for (sum, &(at, _)) in sums.iter_mut().zip(points) {
-					*sum = std::array::from_fn(|channel| sum[channel] + count * picture.level(at)[channel]);
+				for (sum, (at, _)) in sums.iter_mut().zip(places) {
+					let read = level(&picture, at);
+					*sum = std::array::from_fn(|channel| sum[channel] + count * read[channel]);
 				}
 				missing = lacking;
 			}
 			let means = sums.iter().map(|sum| sum.map(|channel| channel / moments as f32));
-			(compared(points.iter().zip(means).map(|(&(at, studio), mean)| (format!("{at:?}"), mean, studio))), missing)
+			(compared(places.iter().zip(means).map(|((at, studio), mean)| (format!("{at:?}"), mean, *studio))), missing)
 		});
 	}
 

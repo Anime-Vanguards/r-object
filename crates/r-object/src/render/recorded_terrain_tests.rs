@@ -346,66 +346,82 @@ fn recorded_terrain_material_woodplanks() {
 	]);
 }
 
+/// Decides "Terrain material Water". One slab of terrain of each material, seen from above. The four quarters of the
+/// slab's top: back left; back right; front left; front right. Recording:
+/// automation/3d-draw/audit-terrain-materials/2026-12-26-062616-bac2fa and 2026-12-26-095416-aafc69
+/// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
+#[test]
+#[ignore = "known failing: 4 of 4 differ: [[1545, 981], [1595, 1014]]: [45.6, 123.1, 158.9], Studio [47.596, 122.023, 156.771]; [[1595, 981], [1646, 1014]]: [50.0, 125.3, 160.9], Studio [45.096, 120.183, 156.144]; [[1545, 1014], [1595, 1048]]: [57.6, 129.3, 163.8], Studio [54.096, 122.957, 157.656]; and more"]
+fn recorded_terrain_material_water() {
+	TERRAIN_MATERIALS.shows_areas_on_average(192, &[
+		([[1545, 981], [1595, 1014]], [47.596, 122.023, 156.771]),
+		([[1595, 981], [1646, 1014]], [45.096, 120.183, 156.144]),
+		([[1545, 1014], [1595, 1048]], [54.096, 122.957, 157.656]),
+		([[1595, 1014], [1646, 1048]], [53.811, 124.947, 160.203]),
+	]);
+}
+
 static TERRAIN_TERRAIN_WATERCOLOR_RED: Shot = Shot::installed("audit-terrain-terrain-watercolor-red", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
 
-/// Decides "Terrain.WaterColor red". The pool of water on grass, a pillar standing in it. Points: the water, back left;
-/// the water, back right; the water, front left; the water, front right; the pillar under the water; the pool's front
-/// side. Recording: automation/3d-draw/audit-terrain-terrain-watercolor-red/2026-12-24-091047-8a3263 and
-/// 2026-12-24-181608-eebd4d (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
-/// default sky from an install.
-/// Not measured (recordings-disagree): the two recordings differ by up to 6.6 of 255 at its points.
+/// Decides "Terrain.WaterColor red". The pool of water on grass, a pillar standing in it. Areas of 100 x 100 pixels,
+/// the pillar's of 200 x 160: the water, back left; the water, back right; the water, front left; the water, front
+/// right; the pillar under the water; the pool's front side. Recording:
+/// automation/3d-draw/audit-terrain-terrain-watercolor-red/2026-12-26-061549-3b9f89 and 2026-12-26-101127-ecb83c
+/// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [852, 655]: [152.0, 205.7, 222.1], Studio [208.021, 144.725, 161.134]; [1484, 647]: [130.6, 200.2, 221.2], Studio [211.521, 132.411, 149.757]; [702, 904]: [138.9, 197.9, 220.8], Studio [215.512, 127.414, 143.284]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [[802, 605], [902, 705]]: [210.0, 139.7, 156.0], Studio [206.784, 145.12, 158.446]; [[1434, 597], [1534, 697]]: [211.0, 130.7, 150.0], Studio [205.072, 140.862, 152.47]; [[652, 854], [752, 954]]: [213.5, 121.4, 140.7], Studio [215.242, 125.753, 142.007]; and more"]
 fn recorded_terrain_watercolor_red() {
-	TERRAIN_TERRAIN_WATERCOLOR_RED.shows_on_average(&[
-		([852, 655], [208.021, 144.725, 161.134]),
-		([1484, 647], [211.521, 132.411, 149.757]),
-		([702, 904], [215.512, 127.414, 143.284]),
-		([1434, 908], [214.604, 121.905, 139.359]),
-		([1115, 859], [216.596, 136.94, 98.388]),
-		([952, 1269], [214.999, 108.992, 129.927]),
+	TERRAIN_TERRAIN_WATERCOLOR_RED.shows_areas_on_average(192, &[
+		([[802, 605], [902, 705]], [206.784, 145.120, 158.446]),
+		([[1434, 597], [1534, 697]], [205.072, 140.862, 152.470]),
+		([[652, 854], [752, 954]], [215.242, 125.753, 142.007]),
+		([[1384, 858], [1484, 958]], [214.653, 120.594, 139.040]),
+		([[1015, 779], [1215, 939]], [215.251, 129.721, 114.519]),
+		([[902, 1219], [1002, 1319]], [214.952, 110.637, 131.056]),
 	]);
 }
 
 static TERRAIN_TERRAIN_WATERREFLECTANCE_0: Shot = Shot::installed("audit-terrain-terrain-waterreflectance-0", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
 
-/// Decides "Terrain.WaterReflectance 0". The pool of water on grass, a pillar standing in it. Points: the water, back
-/// left; the water, back right; the water, front left; the water, front right; the pillar under the water; the pool's
-/// front side. Recording: automation/3d-draw/audit-terrain-terrain-waterreflectance-0/2026-12-24-091129-d3b083 and
-/// 2026-12-24-181449-f3420c (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
-/// default sky from an install.
-/// Not measured (recordings-disagree): the two recordings differ by up to 4.0 of 255 at its points.
+/// Decides "Terrain.WaterReflectance 0". The pool of water on grass, a pillar standing in it. Areas of 100 x 100
+/// pixels, the pillar's of 200 x 160: the water, back left; the water, back right; the water, front left; the water,
+/// front right; the pillar under the water; the pool's front side. Recording:
+/// automation/3d-draw/audit-terrain-terrain-waterreflectance-0/2026-12-26-062141-5d80ff and 2026-12-26-100522-d819ed
+/// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [854, 657]: [78.9, 139.4, 147.6], Studio [81.923, 130.096, 134.335]; [1486, 647]: [66.5, 133.2, 142.3], Studio [80.142, 128.807, 133.046]; [704, 900]: [84.6, 139.1, 146.4], Studio [87.902, 133.648, 137.51]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [[804, 607], [904, 707]]: [78.5, 128.1, 133.7], Studio [81.979, 130.114, 134.43]; [[1436, 597], [1536, 697]]: [76.3, 126.6, 132.2], Studio [87.567, 131.886, 133.387]; [[654, 850], [754, 950]]: [79.4, 128.2, 133.4], Studio [85.815, 132.325, 136.222]; and more"]
 fn recorded_terrain_waterreflectance_0() {
-	TERRAIN_TERRAIN_WATERREFLECTANCE_0.shows_on_average(&[
-		([854, 657], [81.923, 130.096, 134.335]),
-		([1486, 647], [80.142, 128.807, 133.046]),
-		([704, 900], [87.902, 133.648, 137.51]),
-		([1430, 902], [78.792, 127.866, 131.897]),
-		([1117, 859], [76.893, 135.608, 122.118]),
-		([954, 1257], [78.435, 128.461, 132.227]),
+	TERRAIN_TERRAIN_WATERREFLECTANCE_0.shows_areas_on_average(192, &[
+		([[804, 607], [904, 707]], [81.979, 130.114, 134.430]),
+		([[1436, 597], [1536, 697]], [87.567, 131.886, 133.387]),
+		([[654, 850], [754, 950]], [85.815, 132.325, 136.222]),
+		([[1380, 852], [1480, 952]], [81.335, 129.367, 133.332]),
+		([[1017, 779], [1217, 939]], [75.964, 132.531, 125.394]),
+		([[904, 1207], [1004, 1307]], [78.715, 128.788, 132.709]),
 	]);
 }
 
 static TERRAIN_TERRAIN_WATERREFLECTANCE_1: Shot = Shot::installed("audit-terrain-terrain-waterreflectance-1", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
 
-/// Decides "Terrain.WaterReflectance 1". The pool of water on grass, a pillar standing in it. Points: the water, back
-/// left; the water, back right; the water, front left; the water, front right; the pillar under the water; the pool's
-/// front side. Recording: automation/3d-draw/audit-terrain-terrain-waterreflectance-1/2026-12-24-091230-08ade3 and
-/// 2026-12-24-181347-3d0a82 (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
-/// default sky from an install.
-/// Not measured (recordings-disagree): the two recordings differ by up to 3.0 of 255 at its points.
+/// Decides "Terrain.WaterReflectance 1". The pool of water on grass, a pillar standing in it. Areas of 100 x 100
+/// pixels, the pillar's of 200 x 160: the water, back left; the water, back right; the water, front left; the water,
+/// front right; the pillar under the water; the pool's front side. Recording:
+/// automation/3d-draw/audit-terrain-terrain-waterreflectance-1/2026-12-26-114922-0f97f2 and 2026-12-26-162138-2b0d48
+/// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [852, 655]: [152.0, 205.7, 222.1], Studio [95.469, 162.251, 179.944]; [1484, 647]: [130.6, 200.2, 221.2], Studio [91.237, 154.257, 173.008]; [702, 904]: [138.9, 197.9, 220.8], Studio [91.835, 151.909, 170.214]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [[802, 605], [902, 705]]: [94.2, 158.7, 176.6], Studio [101.486, 162.369, 177.34]; [[1434, 597], [1534, 697]]: [83.7, 152.8, 173.3], Studio [103.009, 158.663, 171.71]; [[652, 854], [752, 954]]: [83.4, 146.9, 167.9], Studio [90.23, 150.581, 169.121]; and more"]
 fn recorded_terrain_waterreflectance_1() {
-	TERRAIN_TERRAIN_WATERREFLECTANCE_1.shows_on_average(&[
-		([852, 655], [95.469, 162.251, 179.944]),
-		([1484, 647], [91.237, 154.257, 173.008]),
-		([702, 904], [91.835, 151.909, 170.214]),
-		([1434, 908], [85.062, 147.212, 166.954]),
-		([1115, 859], [99.427, 160.122, 140.219]),
-		([952, 1269], [79.355, 139.243, 161.684]),
+	TERRAIN_TERRAIN_WATERREFLECTANCE_1.shows_areas_on_average(192, &[
+		([[802, 605], [902, 705]], [101.486, 162.369, 177.340]),
+		([[1434, 597], [1534, 697]], [103.009, 158.663, 171.710]),
+		([[652, 854], [752, 954]], [90.230, 150.581, 169.121]),
+		([[1384, 858], [1484, 958]], [85.572, 146.883, 167.158]),
+		([[1015, 779], [1215, 939]], [90.932, 153.674, 151.524]),
+		([[902, 1219], [1002, 1319]], [80.690, 140.403, 162.476]),
 	]);
 }
 
@@ -431,22 +447,22 @@ fn recorded_terrain_watertransparency_0() {
 
 static TERRAIN_TERRAIN_WATERTRANSPARENCY_1: Shot = Shot::installed("audit-terrain-terrain-watertransparency-1", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
 
-/// Decides "Terrain.WaterTransparency 1". The pool of water on grass, a pillar standing in it. Points: the water, back
-/// left; the water, back right; the water, front left; the water, front right; the pillar under the water; the pool's
-/// front side. Recording: automation/3d-draw/audit-terrain-terrain-watertransparency-1/2026-12-24-091404-bca471 and
-/// 2026-12-24-181138-f14fdf (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
-/// default sky from an install.
-/// Not measured (recordings-disagree): the two recordings differ by up to 2.4 of 255 at its points.
+/// Decides "Terrain.WaterTransparency 1". The pool of water on grass, a pillar standing in it. Areas of 100 x 100
+/// pixels, the pillar's of 200 x 160: the water, back left; the water, back right; the water, front left; the water,
+/// front right; the pillar under the water; the pool's front side. Recording:
+/// automation/3d-draw/audit-terrain-terrain-watertransparency-1/2026-12-26-115656-471dc8 and 2026-12-26-161742-d2c0c2
+/// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [858, 653]: [167.9, 168.1, 143.4], Studio [152.52, 177.698, 179.803]; [1502, 661]: [165.7, 164.8, 139.2], Studio [150.54, 171.835, 173.077]; [700, 900]: [163.8, 163.2, 137.6], Studio [155.566, 173.034, 172.801]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [[808, 603], [908, 703]]: [150.0, 176.1, 179.3], Studio [152.816, 177.892, 178.707]; [[1452, 611], [1552, 711]]: [145.7, 170.6, 173.6], Studio [150.708, 174.041, 175.682]; [[650, 850], [750, 950]]: [149.5, 169.2, 171.0], Studio [154.537, 172.219, 171.741]; and more"]
 fn recorded_terrain_watertransparency_1() {
-	TERRAIN_TERRAIN_WATERTRANSPARENCY_1.shows_on_average(&[
-		([858, 653], [152.52, 177.698, 179.803]),
-		([1502, 661], [150.54, 171.835, 173.077]),
-		([700, 900], [155.566, 173.034, 172.801]),
-		([1430, 902], [149.867, 168.133, 168.125]),
-		([1117, 859], [152.893, 181.41, 123.655]),
-		([948, 1263], [147.699, 161.464, 161.49]),
+	TERRAIN_TERRAIN_WATERTRANSPARENCY_1.shows_areas_on_average(192, &[
+		([[808, 603], [908, 703]], [152.816, 177.892, 178.707]),
+		([[1452, 611], [1552, 711]], [150.708, 174.041, 175.682]),
+		([[650, 850], [750, 950]], [154.537, 172.219, 171.741]),
+		([[1380, 852], [1480, 952]], [150.506, 167.995, 168.279]),
+		([[1017, 779], [1217, 939]], [146.569, 172.906, 138.312]),
+		([[898, 1213], [998, 1313]], [147.289, 161.474, 161.810]),
 	]);
 }
 
@@ -472,22 +488,22 @@ fn recorded_terrain_waterwavesize_0() {
 
 static TERRAIN_TERRAIN_WATERWAVESIZE_1: Shot = Shot::installed("audit-terrain-terrain-waterwavesize-1", [0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
 
-/// Decides "Terrain.WaterWaveSize 1". The pool of water on grass, a pillar standing in it. Points: the water, back left;
-/// the water, back right; the water, front left; the water, front right; the pillar under the water; the pool's front
-/// side. Recording: automation/3d-draw/audit-terrain-terrain-waterwavesize-1/2026-12-24-091541-fbfd7f and
-/// 2026-12-24-180938-4bbf95 (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
-/// default sky from an install.
-/// Not measured (recordings-disagree): the two recordings differ by up to 9.1 of 255 at its points.
+/// Decides "Terrain.WaterWaveSize 1". The pool of water on grass, a pillar standing in it. Areas of 100 x 100 pixels,
+/// the pillar's of 200 x 160: the water, back left; the water, back right; the water, front left; the water, front
+/// right; the pillar under the water; the pool's front side. Recording:
+/// automation/3d-draw/audit-terrain-terrain-waterwavesize-1/2026-12-26-120925-7c03c1 and 2026-12-26-154803-c2a7c8
+/// (studio-automation), the mean of both, each of 384 pictures 37 frames apart. Needs Roblox's default sky from an
+/// install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [850, 653]: [149.4, 205.8, 222.7], Studio [98.954, 162.785, 179.208]; [1502, 661]: [139.0, 200.8, 221.3], Studio [93.736, 156.107, 173.91]; [700, 898]: [137.9, 197.5, 220.2], Studio [95.556, 152.978, 171.202]; and more"]
+#[ignore = "known failing: 6 of 6 differ: [[800, 603], [900, 703]]: [94.0, 159.0, 177.0], Studio [108.683, 161.912, 171.779]; [[1452, 611], [1552, 711]]: [87.5, 153.1, 172.9], Studio [99.96, 156.174, 169.527]; [[650, 848], [750, 948]]: [84.7, 147.8, 168.0], Studio [90.817, 150.783, 169.161]; and more"]
 fn recorded_terrain_waterwavesize_1() {
-	TERRAIN_TERRAIN_WATERWAVESIZE_1.shows_on_average(&[
-		([850, 653], [98.954, 162.785, 179.208]),
-		([1502, 661], [93.736, 156.107, 173.91]),
-		([700, 898], [95.556, 152.978, 171.202]),
-		([1440, 912], [84.293, 146.053, 166.275]),
-		([1113, 849], [113.585, 170.887, 122.811]),
-		([952, 1269], [83.69, 142.419, 162.818]),
+	TERRAIN_TERRAIN_WATERWAVESIZE_1.shows_areas_on_average(384, &[
+		([[800, 603], [900, 703]], [108.683, 161.912, 171.779]),
+		([[1452, 611], [1552, 711]], [99.960, 156.174, 169.527]),
+		([[650, 848], [750, 948]], [90.817, 150.783, 169.161]),
+		([[1390, 862], [1490, 962]], [85.360, 146.168, 166.696]),
+		([[1013, 769], [1213, 929]], [93.567, 155.081, 149.117]),
+		([[902, 1219], [1002, 1319]], [84.545, 142.340, 162.776]),
 	]);
 }
 

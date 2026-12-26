@@ -76,7 +76,7 @@ test('a scene of many pictures needs an install as the function that makes its s
 });
 
 test('a moving scene, read as an average over time, patterns or places, needs an install like any scene lit by the default sky', () => {
-	for (const reads of ['shows_on_average(&[])', 'shows_over_patterns(&BALLS, 0, [])', 'shows_from_places(&PLACES, &[])']) {
+	for (const reads of ['shows_on_average(&[])', 'shows_areas_on_average(192, &[])', 'shows_over_patterns(&BALLS, 0, [])', 'shows_from_places(&PLACES, &[])']) {
 		const file = (made) => `static CLOUDS: Shot = Shot::${made}("clouds", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);\n\n/// Decides "g". ${NEEDS_SKY}\n#[test]\nfn clouds_g() {\n\tCLOUDS.${reads};\n}\n`;
 		const [clouds] = sourceTests(file('installed'));
 		assert.equal(needsInstall(clouds, file('installed')), true);
