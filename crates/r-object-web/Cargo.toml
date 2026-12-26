@@ -16,8 +16,8 @@ members = ["zstd", "image-tests"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-r-object-render = { path = "../r-object-render" }
-r-object-extract = { path = "../r-object-extract" }
+r-object-render = { path = "../r-object-render", default-features = false }
+r-object-extract = { path = "../r-object-extract", default-features = false }
 r-object-assets = { path = "../r-object-assets" }
 r-object-archive = { path = "../r-object-archive" }
 r-object-image = { path = "../r-object-image" }
