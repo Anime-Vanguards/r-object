@@ -320,7 +320,10 @@ pub fn face_camera_side(beam: &Beam, eye: Vec3, y0: Vec3) -> impl FnMut(Vec3, Ve
 /// The way round is the one `CFrame:Lerp` takes between the attachments' `WorldCFrame`s. It counts when
 /// they are half a turn apart, as the two ends of a flat arch are: one way the arch keeps its width, the
 /// other it is pinched twice, and only the last bits of the rotations' dot decide
-/// (recorded_beam_half_turn_tests).
+/// (recorded_beam_half_turn_tests). So its sum is written out: the order of the sums, here and in
+/// [`rotation`], and 0.99981 are those of r-engine's `CFrame:Lerp` (`lerp_rotation`, measured with its
+/// `cframe_order.luau` by what a script prints), and glam's `Quat::dot`, which adds in another order, sends
+/// 30 of the 476 pairs measured the other way.
 fn twist(rotation0: Quat, rotation1: Quat, f: f32) -> Vec3 {
 	let (a, b) = (rotation0.to_array(), rotation1.to_array());
 	let dot = (a[0] * b[0] + a[1] * b[1]) + (a[2] * b[2] + a[3] * b[3]);
@@ -351,8 +354,10 @@ fn rotation(cframe: &glam::Affine3A) -> Quat {
 		let scale = 0.5 / root;
 		return Quat::from_xyzw((m.y_axis.z - m.z_axis.y) * scale, (m.z_axis.x - m.x_axis.z) * scale, (m.x_axis.y - m.y_axis.x) * scale, root * 0.5);
 	}
-	// around the largest of the diagonal, which comes out negative: for 10 of the 476 pairs measured the dot with a
-	// rotation from above is exactly 0, and only this sign gives Studio's way
+	// around the largest of the diagonal, which comes out negative, where r-engine has it positive: for 10 of the
+	// 476 pairs measured the dot with a rotation from above is exactly 0, and only this sign gives Studio's way. It
+	// is fitted to those pairs, not seen in a number. Which branch a trace of exactly 0 takes isn't settled: the one
+	// pair with one (the test's 11th) goes the same way in both
 	let mut i = if diagonal[1] > diagonal[0] { 1 } else { 0 };
 	if diagonal[2] > diagonal[i] {
 		i = 2;
