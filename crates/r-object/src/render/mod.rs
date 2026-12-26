@@ -2292,10 +2292,10 @@ pub const LIGHT_SCALE: f32 = 1.98;
 #[doc(hidden)]
 pub const AMBIENT_SCALE: f32 = 1.98;
 
-/// How far a light's voxels reach (studs; common.wgsl `voxel_light`): its fade ends at 1.007 · Range,
+/// How far a light's voxels reach (studs; common.wgsl `voxel_light`): its fade ends at Range,
 /// and a voxel's neighbours and the trilinear read take it two voxels further along each axis.
 fn voxel_reach(range: f32) -> f32 {
-	1.007 * range + 8.0 * 3f32.sqrt()
+	range + 8.0 * 3f32.sqrt()
 }
 
 /// Shadow maps of local lights with Shadows: six faces around the light (its position, behind a

@@ -423,9 +423,29 @@ fn soft_lamp_lights_a_blocks_foot_as_recorded() {
 	]);
 }
 
+/// Under LightingStyle Soft the light in each 4-stud voxel is rounded to a whole step after the blur (common.wgsl VOXEL_STEPS), which a
+/// faint lamp shows: a white SmoothPlastic floor 6 studs under a shadowed white PointLight of Range 16 and Brightness 0.33 with no other
+/// light, seen straight down from 291 studs (studio-automation 3d-light/lane-voxel-scales-01, the place's Technology Voxel, Studio
+/// 0.751; means of 4x4 pixels over the voxels' centres, `dx` and `dz` studs from the lamp). The voxels hold 14, 12, 11, 8, 7, 4 and 3
+/// steps. Without the rounding, and with the fade fitted without it, five of the points were 2.9 to 3.9 of 255 brighter.
+#[test]
+fn a_soft_lamps_light_comes_in_steps_as_recorded() {
+	let lamp = Vec3::new(-30.0, 34.0, -94.0);
+	let mut parts = [floor(lamp - Vec3::Y * 7.0, Vec3::new(60.0, 2.0, 60.0))];
+	parts[0].cast_shadow = false;
+	let mut scene = night_with(&parts, &[point(lamp.x, lamp.y, lamp.z, 0.33, 16.0, WHITE, true)], &[]);
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let (eye, target) = (Vec3::new(-126.0, 319.29, 2.01), Vec3::new(-126.0, 32.0, 2.0));
+	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
+	let recorded = [(0.0, 0.0, 154.3125), (8.0, 0.0, 141.9375), (8.0, 4.0, 135.6875), (8.0, 8.0, 112.1875), (12.0, 4.0, 102.375), (12.0, 8.0, 69.0), (16.0, 0.0, 53.9375)];
+	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
+}
+
 /// Under LightingStyle Soft a voxel brighter than 255 steps holds a colour and how many times it, which mix each by itself between two
 /// voxels (common.wgsl VOXEL_FULL): a dark grey floor 6 studs under a shadowed white PointLight of Brightness 32.925, up to 1,373 steps
-/// (studio-automation 3d-light/lane-voxel-scales-01, seen straight down from 291 studs, the place's Technology Voxel; means of 4x4 pixels, `dx` and `dz` studs from the lamp). The
+/// (studio-automation 3d-light/lane-voxel-scales-01, as in the test above; means of 4x4 pixels, `dx` and `dz` studs from the lamp). The
 /// first two points are the middles of voxels, the others lie between them: with the light itself mixed those were 3.4 to 3.6 of 255
 /// brighter.
 #[test]
@@ -449,7 +469,6 @@ fn a_bright_soft_lamps_light_mixes_between_voxels_as_recorded() {
 /// past the border too, and with the neighbour's share past every upper side, the first two were 3.2 to 7.5 of 255 brighter, the
 /// others by 2.4 to 5.2 in their worst channel.
 #[test]
-#[ignore = "known failing: 1 of 6 points differ: [-5.75, 3.2, 2.4]: [180.0, 131.0, 69.5], Studio [179.0, 131.0, 67.25] (the lamps' fade in the voxels is older than the recordings of it)"]
 fn a_soft_lamps_light_spreads_from_its_own_chunk_as_recorded() {
 	let (grey, plaster) = ([163; 3], [217, 209, 199]);
 	let parts = [

@@ -184,20 +184,24 @@ const VOXEL_LIGHT_REACH: f32 = 493.0;
 const LOCAL_LIGHT_FAR_START: f32 = 580.0;
 const LOCAL_LIGHT_FAR_END: f32 = 600.0;
 
-// Studio's voxels of local light (notes/render.md "Local lights"), which light particles, beams,
-// trails and surfaces far from the camera: each light is written into 4-stud voxels (centres at 4i +
-// 2) by a fade of its own, (1 - smoothstep(0.713 R, 1.007 R, d)) / (1 + ((d - 0.713 R) / 4.35)²), d
-// from the voxel's centre to the light (a SurfaceLight's face's nearest point), times its cone t,
-// not t² (a voxel centred on a SpotLight takes none); every voxel is averaged with its 26
-// neighbours and read trilinearly, per axis four voxels weighted (1 - t, 1, 1, t) / 3. light-far's
-// walls 1,000 studs off and light-particle-voxels' particles fitted together: rms 0.0043 of the full
-// light for each (the parts' fade under a [1, 2, 1] blur: 0.015); light-particle-cones' SpotLights
-// and SurfaceLights 0.002-0.003, beams under a SpotLight 0.0016.
-const VOXEL_FADE_START: f32 = 0.713;
-const VOXEL_FADE_END: f32 = 1.007;
-const VOXEL_FADE_LENGTH: f32 = 4.35;
-// A voxel's scale: 41.69 steps for a white light of Brightness 1, whose voxel_color is 1.98 (studio-automation 3d-light/
-// lane-voxel-scales-01). Roblox rounds a voxel's light to a whole step after the blur; this doesn't yet.
+// Roblox's voxels of local light (notes/render.md "Local lights"), which light particles, beams,
+// trails, surfaces far from the camera and, under LightingStyle Soft, every surface: each light is
+// written into 4-stud voxels (centres at 4i + 2) by a fade of its own, (1 - smoothstep(0.71 R, R, d)) /
+// (1 + ((d - 0.71 R) / 4.65)²), d from the voxel's centre to the light (a SurfaceLight's face's nearest
+// point), times its cone t, not t² (a voxel centred on a SpotLight takes none); every voxel is averaged
+// with its 26 neighbours, rounded to a whole step (VOXEL_STEPS) and read trilinearly, per axis four
+// voxels weighted (1 - t, 1, 1, t) / 3.
+// Measured on white and grey floors under single PointLights of ten Ranges from 6 to 60 (studio-automation
+// 3d-light/lane-voxel-fade, -fade-far, -colors, -scales-01): each of 2,072 different voxels holds exactly
+// the step this gives. The recordings leave 0.7095 to 0.7105, 0.9995 to 1.0005, 4.65 to 4.66 and 41.67
+// to 41.71 steps. (With 0.713, 1.007 and 4.35, fitted on light-far's walls and light-particle-voxels' particles
+// without the rounding, a third of them were off by half a step to one and a half. The rms of 0.0043 left there is
+// near the 0.0035 the rounding alone leaves at their Brightness 2.)
+const VOXEL_FADE_START: f32 = 0.71;
+const VOXEL_FADE_END: f32 = 1.0;
+const VOXEL_FADE_LENGTH: f32 = 4.65;
+// The steps a voxel's light is rounded to, after the blur: 41.69 for a white light of Brightness 1, whose
+// voxel_color is 1.98. No limit up to 1,372 of them.
 const VOXEL_STEPS: f32 = 41.69 / 1.98;
 // The most light a voxel holds as a colour, 255 steps (a white light of Brightness 6.1 beside it). A brighter voxel holds this much
 // and how many times it, and between two voxels Roblox mixes the colour and the times each by itself, so the light half way from a
@@ -213,11 +217,10 @@ const VOXEL_FULL: f32 = 255.0 / VOXEL_STEPS;
 const VOXEL_LIGHT_PARTICLES: f32 = 0.966;
 const VOXEL_LIGHT_SURFACES: f32 = VOXEL_LIGHT_SURFACES_SOFT;
 // what of them surfaces take under LightingStyle Soft, near and far: all of it, whatever the environment scales, with no loss to
-// the surface's reflection. White and grey floors under single PointLights of Range 6 to 60 (studio-automation
-// 3d-light/lane-voxel-fade, -fade-far, -scales-01, -scales-10, -scales-11, -colors): 1.000 to 1.003 of the light at
-// EnvironmentDiffuseScale and EnvironmentSpecularScale 0 and 1 alike. (Until then 1.04, fitted together with the loss of 0.04 to
-// the reflection at EnvironmentSpecularScale 1: the same there, 4 % too bright at 0.)
-const VOXEL_LIGHT_SURFACES_SOFT: f32 = 1.0;
+// the surface's reflection. On the floors above one step is 0.04738 of light over the albedo, 0.04737 to 0.04742 at
+// EnvironmentDiffuseScale and EnvironmentSpecularScale 0 and 1 (-scales-01, -scales-10, -scales-11), white, grey or coloured, so a
+// lamp of Brightness 1 gives 1.9753 where voxel_color holds 1.98.
+const VOXEL_LIGHT_SURFACES_SOFT: f32 = 0.9976;
 
 // what one voxel centred at `centre` holds of `light` (its kind passed along)
 fn voxel_inject(light: Light, kind: u32, centre: vec3<f32>) -> f32 {
@@ -270,7 +273,8 @@ fn chunk_behind_face(light: Light, voxel: vec3<i32>) -> bool {
 	return dot(vec3<f32>(nearest << VOXEL_CHUNK) * 4.0 - light.position.xyz, direction) < 0.02;
 }
 
-// The light a local light's voxels give at `position` (scaled by the reader: VOXEL_LIGHT_*); `faces`: the chunks
+// The light a local light's voxels give at `position` (scaled by the reader: VOXEL_LIGHT_*), without the rounding to steps, which is
+// of all the lights' sum in a voxel (the baked field has it, voxel_field.wgsl); `faces`: the chunks
 // behind a SurfaceLight's face hold none of it (LightingStyle Soft, `chunk_behind_face`)
 fn voxel_light(light: Light, position: vec3<f32>, faces: bool) -> vec3<f32> {
 	let kind = u32(light.position.w);
