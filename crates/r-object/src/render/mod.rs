@@ -2237,7 +2237,8 @@ fn write_grid(gpu: &Gpu, texture: &wgpu::Texture, values: &[u8], sun: Option<&[u
 
 /// A local light at full strength gives x = 1.98 · Brightness · Color^2.2 · albedo · n·l (notes/render.md
 /// "Local lights": light-falloff, light-range); `direct_light` divides the albedo by π.
-const LIGHT_SCALE: f32 = 1.98;
+#[doc(hidden)]
+pub const LIGHT_SCALE: f32 = 1.98;
 /// What a white surface reaches under a white Ambient (ambient-cubes).
 #[doc(hidden)]
 pub const AMBIENT_SCALE: f32 = 1.98;
@@ -2512,8 +2513,9 @@ pub fn light_data(light: &crate::scene::Light) -> LightData {
 	let finite = |v: Vec3| Vec3::select(v.is_finite_mask(), v, Vec3::ZERO);
 	let color = finite(light.color.max(Vec3::ZERO).powf(2.2) * (brightness * LIGHT_SCALE * std::f32::consts::PI));
 	// what its voxels give decodes with a square (light-particle-voxels orange: green 0.105-0.115 of
-	// red where Color² gives 0.111, Color^2.2 0.089)
-	let voxel_color = finite(light.color.max(Vec3::ZERO).powf(2.0) * (brightness * LIGHT_SCALE));
+	// red where Color² gives 0.111, Color^2.2 0.089) of the channel's whole 256ths, 255 at most and
+	// taken of 255 (studio-automation 3d-light/lane-voxel-colors: 0.3, 0.5, 0.7 and 0.9 light as 76, 128, 179 and 230 of 255)
+	let voxel_color = finite(light.color.max(Vec3::ZERO).map(|channel| if channel < 1.0 { (channel * 256.0).floor() / 255.0 } else { channel }).powf(2.0) * (brightness * LIGHT_SCALE));
 	LightData {
 		position: [position.x, position.y, position.z, kind],
 		direction: [direction.x, direction.y, direction.z, (light.angle.clamp(0.0, 180.0).to_radians() * 0.5).cos()],

@@ -27,6 +27,17 @@
 		assert!(capped.color.iter().all(|c| c.is_finite()));
 	}
 
+	/// A light's voxels take its Color as whole 256ths of a channel, taken of 255: lamps of 0.3, 0.5 and 0.7 light a floor as 76, 128 and
+	/// 179 of 255 squared, one of 0.9 as 230 (studio-automation 3d-light/lane-voxel-colors, Roblox 0.751).
+	#[test]
+	fn a_lights_voxels_take_its_colour_in_bytes() {
+		let voxels = |color: Vec3| light_data(&crate::scene::Light { path: "PointLight".into(), kind: LightKind::Point, cframe: Affine3A::IDENTITY, part_size: Vec3::ONE, color, brightness: 1.0, range: 14.0, angle: 90.0, face: 0, shadows: false, placed: false }).voxel_color;
+		for (colour, bytes) in [([0.3f32, 0.5, 0.7], [76.0f32, 128.0, 179.0]), ([0.9, 0.0, 1.0], [230.0, 0.0, 255.0]), ([1.0 / 255.0, 120.0 / 255.0, 254.0 / 255.0], [1.0, 120.0, 254.0])] {
+			let (found, expected) = (voxels(Vec3::from(colour)), bytes.map(|byte| LIGHT_SCALE * (byte / 255.0).powi(2)));
+			assert!(found.iter().zip(expected).all(|(found, expected)| (found - expected).abs() < 1e-5), "{colour:?}: {found:?}, not {expected:?}");
+		}
+	}
+
 	#[test]
 	fn a_part_casts_shadows_below_the_cut_in_its_transparency() {
 		for (transparency, casts) in [(-1.0, true), (0.0, true), (0.5, true), (0.747, true), (0.74795, true), (0.748, false), (0.75, false), (0.999, false), (1.0, false)] {
