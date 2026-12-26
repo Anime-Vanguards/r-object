@@ -1,5 +1,16 @@
 	use super::*;
 
+	/// A part that only moves keeps its rotation between two keys to the last bit: exact quarter turns, and those off by the rounding of a
+	/// sine or cosine.
+	#[test]
+	fn a_motion_without_a_turn_keeps_its_rotation_exactly() {
+		for lean in [0.0f32, -4.371139e-8] {
+			let quarter = glam::Mat3A::from_cols_array(&[1.0, 0.0, 0.0, 0.0, lean, 1.0, 0.0, -1.0, lean]);
+			let at = |x: f32| Affine3A { matrix3: quarter, translation: glam::Vec3A::new(x, 0.0, 0.0) };
+			assert_eq!(between(&at(1.0), &at(3.0), 0.5), at(2.0), "{lean}");
+		}
+	}
+
 	#[test]
 	fn easing_matches_tweenservice() {
 		assert_eq!(ease(0.5, None, None), 0.5);

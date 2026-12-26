@@ -107,6 +107,27 @@ fn of_emitters_at_one_place_the_one_that_can_come_nearest_draws_first() {
 	}
 }
 
+/// SpreadAngle widens the box to all sides of the way the particles go, whichever face they leave: the faces' directions lean by a hair
+/// ([`crate::render::particles::NORMALS`]).
+#[test]
+fn a_spread_widens_an_emitters_box_alike_on_every_face() {
+	let boxes: Vec<[f32; 6]> = (0..6)
+		.map(|direction| {
+			let spread = still(0.1).with_property("Speed", NumberRange::new(10.0, 10.0)).with_property("Lifetime", NumberRange::new(1.0, 1.0)).with_property("SpreadAngle", Vector2::new(30.0, 30.0));
+			let (low, high) = on_an_attachment(spread.with_property("EmissionDirection", Enum::from_u32(direction)), 0.0).reach([]);
+			// (how far it goes along the particles' way and back, and to the four sides)
+			let axis = direction as usize % 3;
+			let (ahead, behind) = if direction < 3 { (high[axis], low[axis]) } else { (-low[axis], -high[axis]) };
+			let (one, other) = ((axis + 1) % 3, (axis + 2) % 3);
+			[ahead, behind, high[one], -low[one], high[other], -low[other]]
+		})
+		.collect();
+	assert!(boxes[0][2] > 4.0, "a spread of 30 degrees reaches {} studs to a side after 10", boxes[0][2]);
+	for (direction, sides) in boxes.iter().enumerate() {
+		assert!(sides.iter().zip(&boxes[0]).all(|(side, first)| (side - first).abs() < 1e-3), "EmissionDirection {direction}: {sides:?}, and {:?} for Right", boxes[0]);
+	}
+}
+
 /// The same with properties drawn at random, on parts and Attachments turned every way and seen at a slant: the pairs of the recording's
 /// 96 whose boxes are nearly as near as each other. Studio drew the one with the nearer box under the other in all 96.
 #[test]

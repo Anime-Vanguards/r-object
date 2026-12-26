@@ -14,9 +14,35 @@ pub const PARTICLE_RADIANCE: f32 = 1.935;
 #[doc(hidden)]
 pub const LONGEST_LIFE: f32 = 20.0;
 
-/// The face normals of `Enum.NormalId`.
+/// The directions of `Enum.NormalId` as Studio's emitters send particles along them: the look vector (Front) turned
+/// to the face in single precision, so all but Front lean by what the turn's sine or cosine leaves of zero. Only a
+/// VelocityPerpendicular particle going straight up or down shows it ([`perpendicular_up`]).
 #[doc(hidden)]
-pub const NORMALS: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
+pub const NORMALS: [Vec3; 6] = [
+	Vec3::new(1.0, 0.0, QUARTER_COS),
+	Vec3::new(0.0, 1.0, QUARTER_COS),
+	Vec3::new(-2.0 * QUARTER_COS, 0.0, 1.0),
+	Vec3::new(-1.0, 0.0, QUARTER_COS),
+	Vec3::new(0.0, -1.0, QUARTER_COS),
+	Vec3::NEG_Z,
+];
+/// The size of cos(π/2) in single precision; sin(π) is twice that.
+const QUARTER_COS: f32 = 4.371_139e-8;
+
+/// Which way is up in the image of a VelocityPerpendicular particle moving along `velocity` (unit length): the world's
+/// up less its share along the motion, however little of it is left. One going straight up or down so turns by the
+/// rounding in its emitter's rotation and face ([`NORMALS`]): 931 cards leaving up and down off attachments and parts
+/// turned by quarters, in exact numbers and as CFrame.Angles gives them, some with a negative Speed, LockedToPart, Drag
+/// or falling back (the image turns round with the motion), lie in Studio 0.751 as this puts them, to a degree
+/// (recorded_upright_cards_tests). None, and nothing drawn, where the squares of the motion's lean are too small for a
+/// normal number: Studio draws a lean of 1e-18 and none of 1e-19.
+#[inline]
+#[doc(hidden)]
+pub fn perpendicular_up(velocity: Vec3) -> Option<Vec3> {
+	let squared = |lean: f32| if (lean * lean).is_normal() { lean * lean } else { 0.0 };
+	let lean = squared(velocity.x) + squared(velocity.z);
+	(lean > 0.0).then(|| Vec3::new(-velocity.x * velocity.y, lean, -velocity.z * velocity.y).normalize())
+}
 
 /// The direction of a face (`Enum.NormalId`) in the emitter's space.
 #[doc(hidden)]

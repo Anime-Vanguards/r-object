@@ -136,7 +136,7 @@
 			let (point, direction) = spawn(&ring, &ring.launch(), size, &mut rng);
 			let radius = glam::Vec2::new(point.x, point.z).length();
 			assert!((2.0 - 1e-3..=3.0 + 1e-3).contains(&radius), "{point}");
-			assert_eq!(direction, Vec3::Y);
+			assert!(direction.abs_diff_eq(Vec3::Y, 1e-6), "{direction}");
 		}
 		// Studio's cone crowds its full end as u³: half of its particles within an eighth of its length
 		let near = (0..2000).filter(|_| taper(0.0, false, rng.unit()).0 < 0.125).count();

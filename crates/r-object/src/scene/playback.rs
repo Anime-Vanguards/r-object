@@ -489,9 +489,14 @@ fn rotation(transform: &Affine3A) -> Quat {
 
 /// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped. What a motion draws
 /// between two keys, and a camera track ([`crate::video::track_camera`]) the same way, so a camera that
-/// rides a moving part stays where it is on the part.
+/// rides a moving part stays where it is on the part. One rotation at both keys stays to its last bit, which
+/// a quaternion would round: it turns the image of a flat particle going straight up (render::particles
+/// `perpendicular_up`).
 pub fn between(a: &Affine3A, b: &Affine3A, alpha: f32) -> Affine3A {
 	let position = Vec3::from(a.translation).lerp(Vec3::from(b.translation), alpha);
+	if a.matrix3 == b.matrix3 {
+		return Affine3A { matrix3: a.matrix3, translation: position.into() };
+	}
 	Affine3A::from_rotation_translation(rotation(a).slerp(rotation(b), alpha), position)
 }
 

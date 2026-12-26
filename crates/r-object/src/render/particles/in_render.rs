@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::scene::particles::from_box;
+use crate::render::particles::in_scene::perpendicular_up;
 use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -320,17 +321,6 @@ impl super::super::Renderer {
 				let mut screen_behind = false;
 				let mut quad_count = 0u32;
 
-				let em_m = emitter.cframe.matrix3;
-				let (em_x, em_z, em_dir) = if orient == 3 {
-					(
-						Vec3::from(em_m.x_axis).normalize_or(Vec3::X),
-						Vec3::from(em_m.z_axis).normalize_or(Vec3::Z),
-						glam::Mat3::from(em_m) * NORMALS[emitter.emission_direction.min(5) as usize],
-					)
-				} else {
-					(Vec3::X, Vec3::Z, Vec3::ZERO)
-				};
-
 				for (particle, pre) in list.iter().zip(pre_list) {
 					let rate_val = if particle.rate && need_rate_rng { thinned(rate_share, draw(emitter, RATE_SEED, particle)) } else { 1.0 };
 					let keep_val = if need_keep_rng { thinned(keep, draw(emitter, OVERDRAW_SEED, particle)) } else { 1.0 };
@@ -355,22 +345,7 @@ impl super::super::Renderer {
 							(velocity, if up.length_squared() > 1e-8 { up.normalize() } else { camera_right })
 						}
 						3 => {
-							let residue = Vec3::Y - velocity * velocity.y;
-							let residue = residue - velocity * velocity.dot(residue);
-							let up = if residue.length_squared() > VERTICAL * VERTICAL {
-								residue.normalize()
-							} else {
-								let emitted = em_dir.normalize_or(velocity);
-								let across = |axis: Vec3| axis - velocity * velocity.dot(axis);
-								let tilt = if across(em_z).length_squared() > 1e-6 {
-									across(em_z)
-								} else if emitted.dot(em_z) > 0.0 {
-									across(-em_x)
-								} else {
-									continue;
-								};
-								(tilt * -emitted.y.signum()).normalize()
-							};
+							let Some(up) = perpendicular_up(velocity) else { continue };
 							(velocity.cross(up), up)
 						}
 						_ => (camera_right, camera_up),

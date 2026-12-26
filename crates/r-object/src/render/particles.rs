@@ -14,6 +14,7 @@ use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
 use crate::scene::Scene;
+use crate::render::particles::in_scene::perpendicular_up;
 
 #[doc(hidden)]
 pub use r_object_scene::render::particles::in_scene;
@@ -143,12 +144,6 @@ pub const THIN_MARGIN: f32 = 0.2;
 
 /// How many evenly spaced values Size, Squash, Transparency and Color are sampled into.
 const SEQUENCE_SAMPLES: usize = 32;
-
-/// A VelocityPerpendicular particle moving within this angle (radians) of straight up or down takes
-/// its image's turn from its emitter's frame (`quads`): an effect's portal, 4.4e-8 off, draws nothing in
-/// Studio, a copy turned 1e-6 off draws as one tilted by that (vfx-tilt).
-#[doc(hidden)]
-pub const VERTICAL: f32 = 2.5e-7;
 
 /// A [`ParticleVertex`]'s layers ([`QuadLayers`]), in a buffer of their own that only emitters with layers fill, one for
 /// one with their particle vertices: where the corner reads the detail (xy) and the warp (zw); the corner in its
@@ -2212,41 +2207,9 @@ pub fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Came
 				(velocity, if up.length_squared() > 1e-8 { up.normalize() } else { camera_right })
 			}
 			// facing along the motion, up as near the world's up as it can be (particle-basic:
-			// perpendicular, moving at the camera, shows the image mirrored). Moving straight up or down
-			// (within VERTICAL), as if tilted towards its emitter's Z axis: up against that when emitted
-			// upwards and along it when emitted downwards, by the face it leaves from whatever the sign of
-			// its Speed (vfx-perpendicular-reversed: the thirteen frames at Speed -0.5, every image as its
-			// face puts it; an effect's aura discs, Top at a negative Speed, keep -Z: the black hole's run at
-			// 0.55 s 7.6 of 255 from Studio over the pixels taking the velocity's sign moved, 20.1 with it);
-			// along the motion that axis gives way to -X for an emitter moving along its +Z, and one moving
-			// along its look vector (-Z) draws nothing (vfx-perpendicular-frames:
-			// arrows moving up and down off attachments in thirteen exact frames, every image turned as
-			// this puts it, the two emitting Front missing; vfx-tilt: an effect's portal, on a part turned so
-			// its Front is the world's up, 4.4e-8 off, draws nothing, 1e-6 off it does). Unturned that is
-			// up along -Z either way (vfx-perpendicular-top: seen from above Studio's images point as when
-			// tilted towards +Z going up and towards -Z going down), and the residue left along the motion
-			// where its length rounds off 1 is taken out (an effect's Burn at 0.112 studs a second drew a
-			// quad of no width; 5,984 of one game's emitters move straight up or down)
+			// perpendicular, moving at the camera, shows the image mirrored)
 			3 => {
-				let residue = Vec3::Y - velocity * velocity.y;
-				let residue = residue - velocity * velocity.dot(residue);
-				let up = if residue.length_squared() > VERTICAL * VERTICAL {
-					residue.normalize()
-				} else {
-					// by the face it is emitted from, whichever way its Speed sends it
-					let m = emitter.cframe.matrix3;
-					let (x, z) = (Vec3::from(m.x_axis).normalize_or(Vec3::X), Vec3::from(m.z_axis).normalize_or(Vec3::Z));
-					let emitted = (glam::Mat3::from(m) * NORMALS[emitter.emission_direction.min(5) as usize]).normalize_or(velocity);
-					let across = |axis: Vec3| axis - velocity * velocity.dot(axis);
-					let tilt = if across(z).length_squared() > 1e-6 {
-						across(z)
-					} else if emitted.dot(z) > 0.0 {
-						across(-x)
-					} else {
-						continue;
-					};
-					(tilt * -emitted.y.signum()).normalize()
-				};
+				let Some(up) = perpendicular_up(velocity) else { continue };
 				(velocity.cross(up), up)
 			}
 			_ => (camera_right, camera_up),

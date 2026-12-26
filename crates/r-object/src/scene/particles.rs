@@ -485,7 +485,7 @@ impl ParticleEmitter {
 		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());
 		let ((least_x, side_x), (least_y, side_y)) = (turned(self.spread_angle.x), turned(self.spread_angle.y));
 		let forward = crate::render::particles::NORMALS[self.emission_direction.min(5) as usize];
-		let first = if forward.x != 0.0 { Vec3::Z } else { Vec3::X };
+		let first = if forward.x.abs() > 0.5 { Vec3::Z } else { Vec3::X };
 		let sideways = forward.cross(first).abs() * side_x + first * side_y;
 		let back = forward * least_x.min(least_y).min(least_x * least_y);
 		let (from, to) = (forward.min(back) - sideways, forward.max(back) + sideways);
