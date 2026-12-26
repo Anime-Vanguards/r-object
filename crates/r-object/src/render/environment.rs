@@ -714,10 +714,13 @@ fn viewport_tune() -> [f32; 4] {
 }
 
 /// A ViewportFrame's directional light: towards where its light comes from, and its strength per
-/// channel as a share of a Brightness-1 sun's.
+/// channel as a share of a Brightness-1 sun's. Roblox takes a LightDirection whose length squared is under 1e-5 for
+/// the default (-1, -1, -1) (Studio 0.751, studio-public-api viewport-light-direction/direction.luau).
 pub fn viewport_light(lighting: &crate::scene::environment::ViewportLighting) -> DirectLight {
 	let [light, _, towards, _] = viewport_tune();
-	let travels = lighting.light_direction.try_normalize().unwrap_or(Vec3::NEG_Y);
+	// (one that isn't finite, in a damaged file, too)
+	let set = Some(lighting.light_direction).filter(|direction| direction.length_squared() >= 1e-5).and_then(|direction| (direction / direction.abs().max_element()).try_normalize());
+	let travels = set.unwrap_or(Vec3::NEG_ONE.normalize());
 	DirectLight { direction: -travels * towards.signum(), strength: lighting.light_color * lighting.light_color * light }
 }
 
@@ -1222,9 +1225,13 @@ mod tests {
 		assert!((light.direction + Vec3::new(1.0, 1.0, 0.5).normalize()).length() < 1e-6, "{:?}", light.direction);
 		assert!((light.strength - Vec3::splat((175.0f32 / 255.0).powi(2) * VIEWPORT_LIGHT)).abs().max_element() < 1e-6);
 		assert!((viewport_ambient(&lighting) - Vec3::splat((210.0f32 / 255.0).powi(2) * VIEWPORT_AMBIENT)).abs().max_element() < 1e-6);
-		// a LightDirection of zero length: straight down
-		let down = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::ZERO, ..lighting });
-		assert_eq!(down.direction, Vec3::Y);
+		// a LightDirection of next to no length, or one that isn't finite: the default (-1, -1, -1); from 0.0031623 along Z the one set
+		let default = Vec3::ONE.normalize();
+		// (the square of 1e20 is past the largest f32)
+		for (z, from) in [(0.0, default), (0.0031622, default), (0.0031623, Vec3::NEG_Z), (1e20, Vec3::NEG_Z), (f32::INFINITY, default), (f32::NAN, default)] {
+			let light = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::new(0.0, 0.0, z), sky: None, ..lighting });
+			assert!((light.direction - from).length() < 1e-6, "{z}: {:?}", light.direction);
+		}
 	}
 
 	#[test]
