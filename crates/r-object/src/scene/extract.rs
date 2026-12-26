@@ -132,8 +132,8 @@ struct Piece {
 	warnings: Vec<String>,
 	part_indices: Vec<(Ref, usize)>,
 	invisible_glass: Vec<(Ref, Part)>,
-	highlights: Vec<Ref>,
-	any_highlights: Vec<Ref>,
+	/// each with whether it is Enabled
+	highlights: Vec<(Ref, bool)>,
 	/// Whether the stretch was in a PlayerGui, for one with a world GUI that holds a ViewportFrame: what such a frame draws goes by
 	/// where the GUI is ([`super::guis::in_player_gui`]), and what is above the stretch may have moved since
 	in_player_gui: Option<bool>,
@@ -557,7 +557,6 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	// and all of them)
 	let mut part_indices: FastMap<Ref, usize> = Default::default();
 	let mut highlights = Vec::new();
-	let mut any_highlights = Vec::new();
 	// invisible Glass parts: a Highlight still covers them (vfx-highlights: an effect's black disc is a
 	// Highlight at FillTransparency -5 on a Transparency 1 Glass sphere; on SmoothPlastic, and on
 	// invisible balls of other materials, Studio draws no Highlight; 53 of one game's 64 effect Highlights
@@ -651,7 +650,6 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			kept_indices.extend(piece.part_indices.iter().map(|&(referent, at)| (referent, base + at)));
 			invisible_glass.extend(piece.invisible_glass.iter().cloned());
 			highlights.extend_from_slice(&piece.highlights);
-			any_highlights.extend_from_slice(&piece.any_highlights);
 			scene.parts.extend_from_slice(&piece.parts);
 			scene.lights.extend_from_slice(&piece.lights);
 			scene.beams.extend_from_slice(&piece.beams);
@@ -672,7 +670,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			None => fallback_units[index],
 		};
 		let keep = matches!(unit, Unit::Tree { kept: true, .. });
-		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len(), any_highlights.len());
+		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len());
 		let mut met: Vec<Ref> = Vec::new();
 		let use_leaves = !keep && reuse.as_ref().is_some_and(|r| !r.leaf_parts.is_empty());
 		for &referent in &order[range] {
@@ -726,7 +724,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					let before_part = scene.parts.len();
 					let before_lights = scene.lights.len();
 					let before_warnings = scene.warnings.len();
-					walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+					walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 					let leaf = LeafPiece {
 						part: (scene.parts.len() > before_part).then(|| scene.parts[before_part].clone()),
 						invisible_glass: invisible_glass.get(&referent).cloned(),
@@ -737,7 +735,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					continue;
 				}
 			}
-			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 		}
 		if keep && let Some(reuse) = reuse.as_deref_mut() {
 			let base = before.0;
@@ -754,7 +752,6 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				part_indices: met.iter().filter_map(|referent| part_indices.get(referent).map(|&at| (*referent, at - base))).collect(),
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
-				any_highlights: any_highlights[before.10..].to_vec(),
 				in_player_gui: scene.guis[before.5..].iter().any(|gui| holds_world_viewport(document, gui.referent)).then(|| placed(unit)).flatten(),
 			}));
 		}
@@ -762,7 +759,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	if !highlights.is_empty() {
 		part_indices.extend(kept_indices);
 	}
-	finish_walk(document, &mut scene, part_indices, highlights, any_highlights, invisible_glass);
+	finish_walk(document, &mut scene, part_indices, highlights, invisible_glass);
 	scene
 }
 
@@ -775,8 +772,7 @@ fn walk_one(
 	skeletons: &mut Skeletons,
 	characters: &mut Characters,
 	part_indices: &mut FastMap<Ref, usize>,
-	highlights: &mut Vec<Ref>,
-	any_highlights: &mut Vec<Ref>,
+	highlights: &mut Vec<(Ref, bool)>,
 	invisible_glass: &mut FastMap<Ref, Part>,
 	emitters: &mut FastMap<Ref, (Option<super::particles::ParticleEmitter>, Vec<String>)>,
 ) {
@@ -821,10 +817,7 @@ fn walk_one(
 			attachment_lights(document, referent, world, &mut scene.lights);
 		}
 		if class == "Highlight" {
-			any_highlights.push(referent);
-			if props::bool(instance, "Enabled", true) {
-				highlights.push(referent);
-			}
+			highlights.push((referent, props::bool(instance, "Enabled", true)));
 		}
 		if class == "Beam"
 			&& let Some(beam) = super::beams::read(document, referent, instance, &mut scene.warnings)
@@ -869,12 +862,12 @@ fn walk_one(
 }
 
 /// After the walk: invisible Glass a Highlight covers, the Highlights, the effects' lineage.
-fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<Ref>, any_highlights: Vec<Ref>, mut invisible_glass: FastMap<Ref, Part>) {
+fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<(Ref, bool)>, mut invisible_glass: FastMap<Ref, Part>) {
 	scene.camera = super::camera::current(document);
 	if !invisible_glass.is_empty() {
-		for &referent in any_highlights.iter().take(MAX_HIGHLIGHTS) {
-			for adorned in adorned_parts(document, referent) {
-				// (not a character's: read_highlight)
+		for &(referent, _) in highlights.iter().take(MAX_HIGHLIGHTS) {
+			for (adorned, _) in adorned_parts(document, referent) {
+				// (not a character's: takes_highlight)
 				if let Some(part) = invisible_glass.remove(&adorned).filter(|part| !part.in_character) {
 					part_indices.insert(adorned, scene.parts.len());
 					scene.kept_glass.push(scene.parts.len());
@@ -888,14 +881,10 @@ fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap
 	if document.is_place && document.material_service.is_none() && !scene.parts.is_empty() {
 		scene.warnings.push(NO_MATERIAL_SERVICE.into());
 	}
-	let highlights: Vec<Ref> = if any_highlights.len() > MAX_HIGHLIGHTS {
-		scene.warnings.push(highlight_overflow(any_highlights.len()));
-		let slots: FastSet<Ref> = any_highlights.iter().take(MAX_HIGHLIGHTS).copied().collect();
-		highlights.into_iter().filter(|referent| slots.contains(referent)).collect()
-	} else {
-		highlights
-	};
-	scene.highlights = highlights.into_iter().filter_map(|referent| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
+	if highlights.len() > MAX_HIGHLIGHTS {
+		scene.warnings.push(highlight_overflow(highlights.len()));
+	}
+	scene.highlights = read_highlights(document, &highlights, &part_indices, &scene.parts);
 	Lineages::default().fill(document, scene);
 }
 
@@ -986,7 +975,11 @@ fn highlight_overflow(count: usize) -> String {
 	format!("{count} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file, disabled ones counted)")
 }
 
-fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
+/// What a Highlight reaches from the instance it adorns (its Adornee, else its parent), each with how far under that instance it is:
+/// a part alone, or a Model and everything under it (a Tool, an Actor and Workspace are Models too; so is a file's root here, whose
+/// instances Studio puts into Workspace). One on anything else, a Folder or an Accessory, reaches nothing, though a Model's reaches
+/// through both (recorded_highlight_owner_tests).
+fn adorned_parts(document: &Document, referent: Ref) -> Vec<(Ref, u32)> {
 	let Some(instance) = document.dom.get_by_ref(referent) else {
 		return Vec::new();
 	};
@@ -994,10 +987,25 @@ fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
 		Some(rbx_dom_weak::types::Variant::Ref(adornee)) if adornee.is_some() => *adornee,
 		_ => instance.parent(),
 	};
-	walk_all(document, adornee)
+	if document.dom.get_by_ref(adornee).is_some_and(|node| props::is_a(node, "BasePart")) {
+		return vec![(adornee, 0)];
+	}
+	if adornee != document.dom.root_ref() && !document.dom.get_by_ref(adornee).is_some_and(|node| props::is_a(node, "Model")) {
+		return Vec::new();
+	}
+	let mut found = Vec::new();
+	let mut stack = vec![(adornee, 0)];
+	while let Some((current, depth)) = stack.pop() {
+		let Some(node) = document.dom.get_by_ref(current) else {
+			continue;
+		};
+		found.push((current, depth));
+		stack.extend(node.children().iter().map(|&child| (child, depth + 1)));
+	}
+	found
 }
 
-/// Whether a part takes the Highlight over it (`read_highlight`, and what extract::kept keeps for one). Alone, one that draws
+/// Whether a part takes the Highlight over it (`read_highlights`, and what extract::kept keeps for one). Alone, one that draws
 /// opaque or is Glass: a part of Transparency over [`super::OPAQUE_TRANSPARENCY`] takes none (vfx-highlight-transparent:
 /// gray cubes at 0.015 to 0.99, AlwaysOnTop and Occluded, show neither fill nor outline, Glass ones at any Transparency
 /// both; a Model's cube at 0.5 is left out of its outline; vfx-parity's half-transparent parts showed none), and one of
@@ -1014,28 +1022,44 @@ pub fn takes_highlight(part: &Part) -> bool {
 		&& if part.in_character { part.transparency < 1.0 } else { part.material != FORCEFIELD && (part.transparency <= super::OPAQUE_TRANSPARENCY || part.material == GLASS) }
 }
 
-/// A Highlight over its Adornee, or its parent without one: that instance's parts and every part
-/// under it that [`takes_highlight`].
-fn read_highlight(document: &Document, referent: Ref, part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Option<Highlight> {
-	let instance = document.dom.get_by_ref(referent)?;
-	let mut parts: Vec<usize> = adorned_parts(document, referent)
-		.into_iter()
-		.filter_map(|adorned| part_indices.get(&adorned).copied())
-		.filter(|&index| takes_highlight(&scene_parts[index]))
-		.collect();
-	if parts.is_empty() {
-		return None;
+/// The Highlights that show, of those in the document's order with whether each is Enabled, over the parts that show them and
+/// [`takes_highlight`]. A part shows one Highlight: of those that reach it ([`adorned_parts`]) the one on the nearest instance up
+/// the tree, the last of them where several adorn that one. One that is disabled, or has neither a fill nor an outline, counts too,
+/// and its parts show none (recorded_highlight_owner_tests; Studio's last is the last put into the place, which a file's order is).
+fn read_highlights(document: &Document, highlights: &[(Ref, bool)], part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Vec<Highlight> {
+	let highlights = &highlights[..highlights.len().min(MAX_HIGHLIGHTS)];
+	// each part's: how far up its Highlight's instance is, and which Highlight
+	let mut owners: FastMap<usize, (u32, usize)> = FastMap::default();
+	let mut parts: Vec<Vec<usize>> = vec![Vec::new(); highlights.len()];
+	for (number, &(referent, _)) in highlights.iter().enumerate() {
+		for (adorned, depth) in adorned_parts(document, referent) {
+			let Some(index) = part_indices.get(&adorned).copied().filter(|&index| takes_highlight(&scene_parts[index])) else {
+				continue;
+			};
+			let owner = owners.entry(index).or_insert((depth, number));
+			if depth <= owner.0 {
+				*owner = (depth, number);
+			}
+		}
 	}
-	parts.sort_unstable();
-	// transparencies below 0 extrapolate the blend (vfx-highlights visible-neg2, an effect's -5)
-	Some(Highlight {
-		parts,
-		fill_color: props::color(instance, "FillColor", Vec3::new(1.0, 0.0, 0.0)),
-		fill_transparency: props::f32(instance, "FillTransparency", 0.5).min(1.0),
-		outline_color: props::color(instance, "OutlineColor", Vec3::ONE),
-		outline_transparency: props::f32(instance, "OutlineTransparency", 0.0).min(1.0),
-		depth_mode: props::enum_value(instance, "DepthMode", 0),
-	})
+	for (index, (_, number)) in owners {
+		parts[number].push(index);
+	}
+	let read = |(&(referent, enabled), mut parts): (&(Ref, bool), Vec<usize>)| {
+		let instance = document.dom.get_by_ref(referent).filter(|_| enabled && !parts.is_empty())?;
+		parts.sort_unstable();
+		// transparencies below 0 extrapolate the blend (vfx-highlights visible-neg2, an effect's -5)
+		let highlight = Highlight {
+			parts,
+			fill_color: props::color(instance, "FillColor", Vec3::new(1.0, 0.0, 0.0)),
+			fill_transparency: props::f32(instance, "FillTransparency", 0.5).min(1.0),
+			outline_color: props::color(instance, "OutlineColor", Vec3::ONE),
+			outline_transparency: props::f32(instance, "OutlineTransparency", 0.0).min(1.0),
+			depth_mode: props::enum_value(instance, "DepthMode", 0),
+		};
+		(highlight.fill_transparency < 1.0 || highlight.outline_transparency < 1.0).then_some(highlight)
+	};
+	highlights.iter().zip(parts).filter_map(read).collect()
 }
 
 /// Studio's rounded meshes for an R6 rig's block limbs, and their size.
@@ -1267,7 +1291,7 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 	let (mut highlighted, mut over) = (std::collections::HashSet::new(), std::collections::HashMap::new());
 	for &highlight in &highlights {
 		if let Some(adornee) = adornee(document, highlight) {
-			highlighted.extend(adorned_parts(document, highlight));
+			highlighted.extend(adorned_parts(document, highlight).into_iter().map(|(referent, _)| referent));
 			over.insert(adornee, highlight);
 		}
 	}
@@ -1287,7 +1311,7 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 /// What a Highlight is over, enabled or not, and so covers with all under it: its Adornee, else its parent, when that is a part
 /// or a Model (over a Folder it covers nothing).
 fn adornee(document: &Document, highlight: Ref) -> Option<Ref> {
-	let adornee = adorned_parts(document, highlight).first().copied()?;
+	let (adornee, _) = adorned_parts(document, highlight).first().copied()?;
 	document.dom.get_by_ref(adornee).filter(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Model")).map(|_| adornee)
 }
 

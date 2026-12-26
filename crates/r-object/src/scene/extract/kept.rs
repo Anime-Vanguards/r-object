@@ -45,7 +45,7 @@ use super::super::load::Document;
 use super::super::particles::{NumberKeys, ParticleEmitter};
 use super::super::playback::Changes;
 use super::super::{Light, LivePartEdit, LiveSceneEdits, MaterialVariant, Part, Scene, SceneLiveEdits, Tiling, props};
-use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, adorned_parts, environment, read_highlight, read_material_service, walk_all, walk_one, walk_order, walk_stops, without_material_service};
+use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, adorned_parts, environment, read_highlights, read_material_service, walk_all, walk_one, walk_order, walk_stops, without_material_service};
 
 fn next_walk_id() -> u64 {
 	static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -283,8 +283,7 @@ pub struct KeptWalk {
 	starter_guis: usize,
 	scratch: Scene,
 	scratch_part_indices: FastMap<Ref, usize>,
-	scratch_highlights: Vec<Ref>,
-	scratch_any_highlights: Vec<Ref>,
+	scratch_highlights: Vec<(Ref, bool)>,
 	scratch_invisible_glass: FastMap<Ref, Part>,
 	scratch_emitters: FastMap<Ref, (Option<ParticleEmitter>, Vec<String>)>,
 	scratch_marks: FastMarks,
@@ -348,7 +347,6 @@ impl KeptWalk {
 			scratch: Scene::default(),
 			scratch_part_indices: FastMap::default(),
 			scratch_highlights: Vec::new(),
-			scratch_any_highlights: Vec::new(),
 			scratch_invisible_glass: FastMap::default(),
 			scratch_emitters: FastMap::default(),
 			scratch_marks: FastMarks::default(),
@@ -1538,12 +1536,10 @@ impl KeptWalk {
 		let mut scene = std::mem::take(&mut self.scratch);
 		let mut part_indices = std::mem::take(&mut self.scratch_part_indices);
 		let mut highlights = std::mem::take(&mut self.scratch_highlights);
-		let mut any_highlights = std::mem::take(&mut self.scratch_any_highlights);
 		let mut invisible_glass = std::mem::take(&mut self.scratch_invisible_glass);
 		let mut emitters = std::mem::take(&mut self.scratch_emitters);
 		part_indices.clear();
 		highlights.clear();
-		any_highlights.clear();
 		invisible_glass.clear();
 		emitters.clear();
 		if class == "ParticleEmitter" {
@@ -1557,7 +1553,7 @@ impl KeptWalk {
 		} else {
 			&mut context.plain
 		};
-		walk_one(document, referent, &mut scene, skeletons, &mut context.characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+		walk_one(document, referent, &mut scene, skeletons, &mut context.characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 		let mut entries = Entries {
 			parts: std::mem::take(&mut scene.parts),
 			lights: std::mem::take(&mut scene.lights),
@@ -1569,7 +1565,7 @@ impl KeptWalk {
 			variants: std::mem::take(&mut scene.materials.variants),
 			warnings: std::mem::take(&mut scene.warnings),
 			part: part_indices.contains_key(&referent),
-			highlight: any_highlights.first().map(|_| !highlights.is_empty()),
+			highlight: highlights.first().map(|&(_, enabled)| enabled),
 			glass: invisible_glass.remove(&referent),
 			skinned,
 			..Default::default()
@@ -1577,7 +1573,6 @@ impl KeptWalk {
 		self.scratch = scene;
 		self.scratch_part_indices = part_indices;
 		self.scratch_highlights = highlights;
-		self.scratch_any_highlights = any_highlights;
 		self.scratch_invisible_glass = invisible_glass;
 		self.scratch_emitters = emitters;
 		entries.set_unfitted_apart();
@@ -2291,14 +2286,14 @@ impl KeptWalk {
 			if !highlights.is_empty() {
 				let mut glass_left: FastSet<Ref> = self.glass.keys().copied().collect();
 				for &(referent, _) in highlights.iter().take(MAX_HIGHLIGHTS) {
-					for adorned in adorned_parts(document, referent) {
+					for (adorned, _) in adorned_parts(document, referent) {
 						if let Some(&id) = self.ids.get(&adorned) {
 							let index = self.at[id as usize] as usize;
 							if self.slots[index].part {
 								part_indices.insert(adorned, (self.bases[PARTS] + self.offsets[index][PARTS]) as usize);
 							}
 						}
-						// (not a character's: read_highlight)
+						// (not a character's: takes_highlight)
 						if glass_left.remove(&adorned)
 							&& let Some(part) = self.glass.get(&adorned).filter(|part| !part.in_character)
 						{
@@ -2313,7 +2308,7 @@ impl KeptWalk {
 			}
 			scene.parts.extend(terrain);
 			self.part_uids.extend(terrain_uids);
-			scene.highlights = highlights.iter().take(MAX_HIGHLIGHTS).filter(|(_, enabled)| *enabled).filter_map(|&(referent, _)| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
+			scene.highlights = read_highlights(document, &highlights, &part_indices, &scene.parts);
 			if highlights.len() > MAX_HIGHLIGHTS {
 				self.highlight_overflow_warning = Some(super::highlight_overflow(highlights.len()));
 			} else {
