@@ -52,7 +52,7 @@ var<private> water_share: f32;
 var<private> water_sky: vec3<f32>;
 
 // what of the open sky's specular the grid's share takes from 0 (lg-terms: 0.13 under a roof; Studio's own reading
-// under the roof changed between capture sessions, lg-sky)
+// under the roof changed between capture sessions, lg-sky). Not Glass's reflection, which takes nothing there
 const LIGHT_GRID_SPECULAR_FLOOR: f32 = 0.12;
 
 // What a surface reflects where the grid is closed: a room of its own, whatever the sky, with a bright patch overhead, two at eye
@@ -1790,7 +1790,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	var glass_share = 0.0;
 	if (shading == SHADING_GLASS) {
 		glass_tint = mix(vec3<f32>(GLASS_TINT_FLOOR), vec3<f32>(1.0), surface.albedo);
-		glass_env = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb * sky_reach * glass_tint;
+		// (the sky as far as the grid is open and no more: its undersides near the ground keep nothing of the closed grid's share, which
+		// other surfaces do. notes/materials.md, "Glass where the sky doesn't reach")
+		glass_env = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb * (sky_open * frame.light_grid_scale.w) * glass_tint;
 		let grazing = (1.0 - n_dot_v) * (1.0 - n_dot_v);
 		glass_share = glass_reflection(0.0) * grazing;
 		color = (1.0 - glass_share) * (color - lit) + (1.0 - GLASS_DIRECT_FRESNEL * grazing) * max(lit - direct_spec, vec3<f32>(0.0)) + direct_spec + glass_share * glass_env;

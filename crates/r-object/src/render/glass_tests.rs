@@ -202,6 +202,22 @@ fn glass_mirrors_and_passes_as_recorded() {
 	]);
 }
 
+/// Tilted Glass blocks near a floor, whose undersides the floor keeps part of the sky from: an opaque one's underside, seen at n·v 0.23 (the
+/// first point; before, 36.6, 96.0, 169.0, with 0.12 of the sky it mirrors left where the light grid is closed), the undersides of one at
+/// Transparency 0.8 before the sky and the floor and of one at 0.2, and the opaque one's front. Recording: the scene board's glass/fuzz-11,
+/// 640 x 360, two takes, the first read (studio-automation sim-53d9d2c). Needs Roblox's default sky from an install.
+#[test]
+fn glass_mirrors_no_more_sky_than_reaches_it() {
+	static BLOCKS: Shot = Shot::installed_at("glass-near-the-ground", [0.0, 2.5, 9.0], [0.0, 2.0, 0.0], 50.0, (640, 360), 21);
+	BLOCKS.shows(&[
+		([177, 246], [35.5, 91.5, 164.1875]),
+		([488, 171], [119.6875, 175.0, 187.0]),
+		([473, 203], [147.5625, 178.0, 191.0]),
+		([364, 254], [97.375, 82.6875, 158.375]),
+		([197, 220], [6.0, 98.0, 219.0625]),
+	]);
+}
+
 /// Glass at Reflectance 1 mirrors the sky blurred by its roughness: on a Ball under a sky white above and black all round, the
 /// white face's edge spreads over several pixels. Before, the mirror was sharp and the edge one pixel wide.
 #[test]
