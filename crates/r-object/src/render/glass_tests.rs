@@ -58,10 +58,13 @@ impl Bench {
 		scene
 	}
 
-	/// The scene's image (RGBA, `width` x `height`) from `eye` towards `target`
+	/// The scene's image (RGBA, `width` x `height`) from `eye` towards `target`, black where no part is: its sky lights it and isn't drawn
 	fn image(&self, scene: &Scene, eye: [f32; 3], target: [f32; 3], fov: f32, width: u32, height: u32, quality: Option<u32>) -> Vec<u8> {
-		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, quality, ..Default::default() };
-		let (images, _) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+		self.view(scene, &ViewRequest { width, height, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, quality, ..Default::default() })
+	}
+
+	fn view(&self, scene: &Scene, request: &ViewRequest) -> Vec<u8> {
+		let (images, _) = self.renderer.render(scene, std::slice::from_ref(request)).unwrap();
 		images.into_iter().next().unwrap().rgba
 	}
 }
@@ -177,7 +180,8 @@ fn white_glass_before_what_is_as_bright_as_the_sky_cannot_be_seen() {
 		let mut model = ModelBuilder::new("Ball");
 		model.part(&PartSpec { name: "Ball".into(), size: Vec3::splat(6.0), color: [255; 3], material: GLASS, shape: Some(0), transparency, reflectance, cast_shadow: false, ..Default::default() });
 		let scene = bench.scene(model, true, |_| ());
-		let image = bench.image(&scene, [0.0, 0.0, -30.0], [0.0; 3], 15.0, SIZE, SIZE, None);
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -30.0], target: [0.0; 3], fov: 15.0 };
+		let image = bench.view(&scene, &ViewRequest { width: SIZE, height: SIZE, camera, background: Background::Sky, bloom: false, ..Default::default() });
 		let sky = pixel(&image, SIZE, 5, 5);
 		let apart = |x: u32, y: u32| (0..3).map(|channel| (pixel(&image, SIZE, x, y)[channel] - sky[channel]).abs()).fold(0.0, f32::max);
 		let worst = (0..SIZE).step_by(3).flat_map(|y| (0..SIZE).step_by(3).map(move |x| (x, y))).map(|(x, y)| (apart(x, y), x, y)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
