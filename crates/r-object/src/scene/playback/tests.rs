@@ -663,6 +663,35 @@
 		assert!(found.abs_diff_eq(expected, 1e-3), "{found:?}, not {expected:?}");
 	}
 
+	/// Keys of an Orientation hold the turn and leave the place to the CFrame's and the Position's sets and tweens; keys of a
+	/// Position the other way round.
+	#[test]
+	fn keys_of_a_facet_leave_the_rest_to_sets_and_tweens() {
+		let mut document = turned_block();
+		let turning = serde_json::json!({"target": "Fx.Block", "property": "Orientation", "keys": [{"at": 0, "value": [0, 0, 0]}, {"at": 1, "value": [0, 80, 0], "easing": "Linear"}]});
+		let moving = serde_json::json!({"target": "Fx.Block", "property": "Position", "keys": [{"at": 0, "value": [0, 0, 0]}, {"at": 1, "value": [8, 0, 0], "easing": "Linear"}]});
+		let set = |property: &str, value: serde_json::Value| serde_json::json!([{"at": 0.25, "target": "Fx.Block", "set": {property: value}}]);
+		let turned = [5, 2, 3, 0, 0, 1, 0, 1, 0, -1, 0, 0];
+		let to = |property: &str, to: serde_json::Value| serde_json::json!({"at": 0, "target": "Fx.Block", "property": property, "duration": 1, "easing": "Linear", "to": to});
+		let none = serde_json::json!([]);
+		let angle = |at: f32| degrees(glam::EulerRot::YXZ, 80.0 * at, 0.0, 0.0);
+		let quarter = degrees(glam::EulerRot::YXZ, 90.0, 0.0, 0.0);
+		for (actions, tweens, cases) in [
+			(set("Position", serde_json::json!([5, 2, 3])), vec![turning.clone()], [(0.125, Vec3::new(1.0, 2.0, 3.0), angle(0.125)), (0.5, Vec3::new(5.0, 2.0, 3.0), angle(0.5))]),
+			(set("CFrame", serde_json::json!(turned)), vec![turning.clone()], [(0.125, Vec3::new(1.0, 2.0, 3.0), angle(0.125)), (0.5, Vec3::new(5.0, 2.0, 3.0), angle(0.5))]),
+			(none.clone(), vec![turning.clone(), to("Position", serde_json::json!([7, 2, 3]))], [(0.5, Vec3::new(1.0 + 6.0 * 31.0 / 60.0, 2.0, 3.0), angle(0.5)), (2.0, Vec3::new(7.0, 2.0, 3.0), angle(1.0))]),
+			// the order in the file doesn't matter, and a CFrame's tween moves it as well
+			(none, vec![to("CFrame", serde_json::json!([7, 2, 3, 0, 0, 1, 0, 1, 0, -1, 0, 0])), turning], [(0.5, Vec3::new(1.0 + 6.0 * 31.0 / 60.0, 2.0, 3.0), angle(0.5)), (2.0, Vec3::new(7.0, 2.0, 3.0), angle(1.0))]),
+			(set("CFrame", serde_json::json!(turned)), vec![moving], [(0.5, Vec3::new(4.0, 0.0, 0.0), quarter), (2.0, Vec3::new(8.0, 0.0, 0.0), quarter)]),
+		] {
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": actions, "tweens": tweens})).unwrap();
+			for (at, place, turn) in cases {
+				let (found, expected) = (pose_at(&mut document, &playback, "Fx.Block", at), Affine3A::from_rotation_translation(turn, place));
+				assert!(found.abs_diff_eq(expected, 1e-3), "{actions} {tweens:?} at {at} s: {found:?}, not {expected:?}");
+			}
+		}
+	}
+
 	/// A BrickColor written to a part is its Color, the palette's (Studio 0.751.0.7511593); it can't be tweened there.
 	#[test]
 	fn a_brick_colour_colours_a_part() {

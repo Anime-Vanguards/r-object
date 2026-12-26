@@ -1411,7 +1411,10 @@ impl Channel {
 					(facet, keys)
 				})
 				.collect();
-			return;
+			// (keys of the whole property leave its sets and other tweens nothing; those of a facet, what they don't write)
+			if self.sorted_keyframes.iter().any(|(facet, _)| facet.is_none()) {
+				return;
+			}
 		}
 		// sets and plays in time order, an action's before a tween's at one time; the tweens stepped frame
 		// by frame on the playback's grid as a Roblox client steps them ([`Running`])
@@ -1546,7 +1549,7 @@ impl Channel {
 		if !self.keyframes.is_empty() {
 			// (a key back to a value the file doesn't hold is still `{"initial": true}`: until the next one nothing has changed)
 			let unheld = |value: &serde_json::Value| value.get("initial").is_some();
-			let mut held = None;
+			let mut held = self.event_value(t);
 			for (facet, keys) in &self.sorted_keyframes {
 				let value = match sample_keys(keys, t, None) {
 					None => continue,
@@ -1562,6 +1565,11 @@ impl Channel {
 			}
 			return held;
 		}
+		self.event_value(t)
+	}
+
+	/// What the sets and the tweens without keys leave of it at `t`; None before the first, and under keys of the whole property.
+	fn event_value(&self, t: f32) -> Option<serde_json::Value> {
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
 			return None;
