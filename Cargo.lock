@@ -1754,6 +1754,7 @@ dependencies = [
  "rbx_dom_weak",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
