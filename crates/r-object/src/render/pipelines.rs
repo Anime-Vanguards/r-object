@@ -285,6 +285,14 @@ enum Module {
 	FieldDepth,
 }
 
+/// [`Pipelines::highlight_cutout`]'s, as [`super::ids::IdPipelines`]' `highlight_depth`, `highlight_occluded` and `highlight_on_top`
+/// draw every other part.
+pub struct HighlightCutout {
+	pub depth: super::ids::CullPair,
+	pub occluded: super::ids::CullPair,
+	pub on_top: super::ids::CullPair,
+}
+
 /// What a view is about to draw with, for [`Pipelines::ensure`].
 #[derive(Default)]
 pub struct Wanted {
@@ -437,6 +445,9 @@ pub struct Pipelines {
 	/// The sun's shadow passes for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), made the
 	/// first time one casts: single- and double-sided
 	shadow_cutout: OnceLock<[wgpu::RenderPipeline; 2]>,
+	/// The Highlights' mask on cut-out parts ([`Pipelines::highlight_cutout`]), made the first time one has a Highlight or
+	/// stands in a view with an Occluded one
+	highlight_cutout: OnceLock<HighlightCutout>,
 	/// The shadow passes for a Decal or Texture on a part that casts none of its own, by [`DecalShadowPass`],
 	/// each made the first time one casts in it
 	decal_shadow: [OnceLock<wgpu::RenderPipeline>; 2],
@@ -762,6 +773,7 @@ impl Pipelines {
 			point_shadow_moments: OnceLock::new(),
 			kept_light_depth: OnceLock::new(),
 			shadow_cutout: OnceLock::new(),
+			highlight_cutout: OnceLock::new(),
 			decal_shadow: Default::default(),
 			clouds: OnceLock::new(),
 			residency: Default::default(),
@@ -1326,6 +1338,39 @@ impl Pipelines {
 				})
 			};
 			[pipeline(Some(wgpu::Face::Back)), pipeline(None)]
+		})
+	}
+
+	/// The Highlights' mask ([`super::highlights`]) on parts drawn as cut-outs, whose colour map's alpha cuts it. `ids` is the
+	/// layout of the instances' Highlight numbers ([`super::ids::IdPipelines::ids_layout`]).
+	pub fn highlight_cutout(&self, device: &wgpu::Device, ids: &wgpu::BindGroupLayout) -> &HighlightCutout {
+		self.highlight_cutout.get_or_init(|| {
+			let _making = making(&self.made, &"highlight cutout");
+			let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("highlight cutout"), bind_group_layouts: &[&self.frame_layout, &self.material_layout, ids], push_constant_ranges: &[] });
+			let pipeline = |fragment: &str, depth_only: bool, depth_compare: wgpu::CompareFunction, cull_mode: Option<wgpu::Face>| {
+				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+					label: Some("highlight cutout"),
+					layout: Some(&layout),
+					vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_main"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+					primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
+					depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: depth_only, depth_compare, stencil: Default::default(), bias: Default::default() }),
+					multisample: Default::default(),
+					fragment: Some(wgpu::FragmentState {
+						module: self.module(Module::Mesh),
+						entry_point: Some(fragment),
+						targets: &[Some(wgpu::ColorTargetState { format: super::ids::MASK_FORMAT, blend: None, write_mask: if depth_only { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL } })],
+						compilation_options: Default::default(),
+					}),
+					multiview: None,
+					cache: self.cache.as_ref(),
+				})
+			};
+			let pair = |fragment: &str, depth_only: bool, compare: wgpu::CompareFunction| super::ids::CullPair { single: pipeline(fragment, depth_only, compare, Some(wgpu::Face::Back)), double: pipeline(fragment, depth_only, compare, None) };
+			HighlightCutout {
+				depth: pair("fs_highlight_cutout_depth", true, wgpu::CompareFunction::GreaterEqual),
+				occluded: pair("fs_highlight_cutout", false, wgpu::CompareFunction::GreaterEqual),
+				on_top: pair("fs_highlight_cutout", false, wgpu::CompareFunction::Always),
+			}
 		})
 	}
 
