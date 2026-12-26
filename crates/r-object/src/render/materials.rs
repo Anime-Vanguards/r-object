@@ -735,11 +735,6 @@ fn tune_detail_normal() -> Option<[f32; 1]> {
 	})
 }
 
-/// 2022 Metal's colour against its colour map's times the part's: a floor and a wall of it in 13 scenes of the scene board
-/// (Studio 0.751, two takes each) are 1.010 to 1.017 times as light as r-object drew them, near and far, whatever they mirror;
-/// at 1.015 the 13 come to 0.994 to 1.002. The other 2022 colour maps scatter from 0.98 to 1.04 with no level in common.
-pub const METAL_COLOR_LEVEL: f32 = 1.015;
-
 /// Basalt without the 2022 materials: the 2022 pack's relief under a colour map of its own, which no published asset id names, so its mean
 /// stands for it. A part's colour as stored, c, shows as this + this c (a part of the map keeps its own colour, as the alpha of a 2022
 /// colour map has it). Read from blocks of five colours beside SmoothPlastic ones under ambient light alone, both takes alike
@@ -756,11 +751,10 @@ pub fn own_color(material: u32, use_2022: bool) -> [f32; 2] {
 }
 
 /// The part colour's level: [`SKIPPED_COLOR_LEVEL`] where a material is drawn without its colour map
-/// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), [`METAL_COLOR_LEVEL`] on 2022 Metal, else 1.
+/// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), else 1.
 pub fn color_level(material: u32, use_2022: bool) -> f32 {
 	match (material, use_2022) {
 		(1056, true) => SKIPPED_COLOR_LEVEL,
-		(1088, true) => METAL_COLOR_LEVEL,
 		_ => 1.0,
 	}
 }
@@ -981,13 +975,15 @@ mod tests {
 		assert_eq!(built_in_textures(1056, false).map(|textures| textures.skip_color), Some(false));
 	}
 
-	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker, and 2022 Metal a little lighter
-	/// than its map; every other material keeps its colour map, or the part's colour, at full level.
+	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker; every other material keeps its colour map, or
+	/// the part's colour, at full level. 2022 Metal does too: beside SmoothPlastic of the same colour, in 15 colours on blocks and balls
+	/// under an even light and under the sky's, without a sun, it is 0.996 to 1.002 times as light as a client's. A level of 1.015, read
+	/// off board scenes with a sun and a mirrored sky, made that 1.010 to 1.017.
+	/// Source: studio-automation fleet-1224-ambient/grid-20261225T121626 (Studio 0.751.0.7511587)
 	#[test]
-	fn only_2022_diamondplate_and_metal_change_the_part_colours_level() {
+	fn only_2022_diamondplate_changes_the_part_colours_level() {
 		assert_eq!(color_level(1056, true), SKIPPED_COLOR_LEVEL);
-		assert_eq!(color_level(1088, true), METAL_COLOR_LEVEL);
-		for (material, generation) in [(1056, false), (1088, false), (1072, true), (848, true), (256, true)] {
+		for (material, generation) in [(1056, false), (1088, false), (1088, true), (1072, true), (848, true), (256, true)] {
 			assert_eq!(color_level(material, generation), 1.0, "{material} {generation}");
 		}
 	}

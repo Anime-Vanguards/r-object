@@ -159,7 +159,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		}
 		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, GLASS_ROUGHNESS as f32 / 255.0),
 		// (a material's packed colour map: shaders/common.wgsl MATERIAL_ALBEDO_SCALE)
-		None if plate.material == 1088 => (0.9735 * materials::color_level(1088, true) * (plate.color as f32 / 255.0).powi(2), 1.0, EVEN_METAL[3][0] as f32 / 255.0),
+		None if plate.material == 1088 => (0.9735 * (plate.color as f32 / 255.0).powi(2), 1.0, EVEN_METAL[3][0] as f32 / 255.0),
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
 	// (the maps are black or white alone: their decode does not matter)

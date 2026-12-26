@@ -613,8 +613,8 @@ pub struct PartMaterial {
 	pub normal_strength: f32,
 	#[doc(hidden)]
 	pub normal_falloff: (f32, f32),
-	/// The part colour's level (render::materials::color_level: 2022 DiamondPlate's, drawn without its colour map, and 2022
-	/// Metal's); 1 elsewhere.
+	/// The part colour's level (render::materials::color_level: 2022 DiamondPlate's, drawn without its colour map); 1
+	/// elsewhere.
 	#[doc(hidden)]
 	pub albedo: f32,
 	/// What the material makes of the part's colour as stored, c: the first + the second c (render::materials::own_color)
