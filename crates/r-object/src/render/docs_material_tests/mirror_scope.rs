@@ -2,11 +2,12 @@ use super::*;
 
 // Regression control for the custom-map fix. Keep the existing built-in mask
 // even when the environment specular is off. This is not a Studio measurement.
+// (2022 Metal, not CeramicTiles, which shows no Reflectance: materials::NO_REFLECTANCE.)
 #[test]
 fn the_custom_mirror_rule_leaves_builtin_metal_masks_alone() {
 	let draw = |map, reflectance: f32| {
 		let mut place = Place::new().serving("Use2022MaterialsXml", true);
-		let part = place.block("CeramicTiles", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [255; 3], 0.0);
+		let part = place.block("Metal", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [255; 3], 0.0);
 		place
 			.dom
 			.get_by_ref_mut(part)
