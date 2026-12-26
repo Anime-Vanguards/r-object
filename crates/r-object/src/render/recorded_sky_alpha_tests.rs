@@ -252,3 +252,24 @@ fn a_solid_images_fourth_channel_dims_no_mirror() {
 	assert!((sides[0] - 0.2).abs() < 1e-3 && sides[1..].iter().all(|&side| side == 1.0), "{sides:?}");
 	assert!(environment::sky_alpha(&[(); 6].map(|()| face(0, false)), 8, Vec3::ZERO).is_none(), "six solid ones have none");
 }
+
+/// Under an Atmosphere the haze over the sky takes the alpha squared as the skybox does, and what is far away fades into the sky's light
+/// times the alpha once (studio-automation parity-inbox-135 haze.luau, two takes: an even sky and black walls, here the one 2,500 studs
+/// away, without haze and with Haze 3).
+#[test]
+fn haze_takes_the_alpha_squared_and_distant_surfaces_take_it_once() {
+	let sky = SkyAlphaTest::new();
+	let images = [sky.image("white", 8, |_| [255; 4]), sky.image("gray", 17, |_| [204, 204, 204, 51])];
+	let mut model = ModelBuilder::new("Haze");
+	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(750.0, 500.0, -2500.0)), size: Vec3::new(400.0, 750.0, 1.0), color: [0; 3], material: 272, ..Default::default() });
+	let walls = crate::scene::extract::extract(&model.into_document());
+	for (image, haze, shown) in [(0, 0.0, [223, 223]), (0, 3.0, [200, 200]), (1, 0.0, [21, 82]), (1, 3.0, [14, 58])] {
+		let mut scene = under(walls.clone(), &images[image]);
+		(scene.environment.environment_diffuse_scale, scene.environment.environment_specular_scale) = (0.0, 0.0);
+		scene.environment.atmosphere = Some(Atmosphere { density: 0.4, offset: 0.0, color: Vec3::splat(0.8), decay: Vec3::splat(0.8), glare: 0.0, haze });
+		let camera = CameraSpec::LookAt { eye: [0.0, 500.0, 0.0], target: [0.0, 500.0, -10.0], fov: 60.0 };
+		let picture = sky.draw(&scene, ViewRequest { width: 200, height: 150, camera, background: Background::Sky, ..Default::default() });
+		let drawn = [picture[20 * 200 + 5][1], picture[75 * 200 + 139][1]];
+		assert!(drawn.iter().zip(shown).all(|(drawn, shown): (&u8, u8)| drawn.abs_diff(shown) <= 2), "image {image}, Haze {haze}: sky and wall {drawn:?}, recorded {shown:?}");
+	}
+}
