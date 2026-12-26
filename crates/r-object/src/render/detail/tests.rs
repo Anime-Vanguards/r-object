@@ -87,7 +87,7 @@
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 
 		let mut missing1 = Vec::new();
-		let maps1 = renderer.detail_maps(&mut missing1);
+		let maps1 = renderer.detail_maps(&mut missing1).unwrap();
 		assert_eq!(missing1.len(), materials::DETAIL_MAPS.len() - 1);
 		let (errors_before, uploads_before) = {
 			let mut guard = renderer.detail_maps.lock();
@@ -100,7 +100,7 @@
 		std::fs::remove_file(&plastic_dds).unwrap();
 
 		let mut missing2 = Vec::new();
-		let maps2 = renderer.detail_maps(&mut missing2);
+		let maps2 = renderer.detail_maps(&mut missing2).unwrap();
 		assert!(Arc::ptr_eq(&maps1, &maps2), "retry must reuse the existing array texture");
 		assert_eq!(missing2, missing1, "retry must keep reporting still-missing layers");
 		{

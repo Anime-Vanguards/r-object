@@ -8,7 +8,7 @@
 use super::{materials, texels, Renderer};
 use anyhow::{Context, Result, anyhow, bail};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 #[doc(hidden)]
 pub use r_object_draw::render::detail::in_draw;
@@ -16,12 +16,12 @@ pub use r_object_draw::render::detail::in_draw;
 pub use r_object_effects::render::detail::in_effects;
 pub(crate) use in_draw::DetailMaps;
 pub(crate) use in_effects::DetailCache;
-use in_effects::{LEVELS, RETRY, SIDE, flat_levels};
+use in_effects::{LAYER_BYTES, LEVELS, RETRY, SIDE, flat_levels};
 
 impl Renderer {
 	#[doc(hidden)]
 	pub fn draw_detail_maps(&self, missing: &mut Vec<String>) -> Option<Arc<DetailMaps>> {
-		let Some(stream) = self.surface_stream() else { return Some(self.detail_maps(missing)) };
+		let Some(stream) = self.surface_stream() else { return self.detail_maps(missing) };
 		// The worker owns this lock through all its downloads and uploads.
 		if let Some(held) = self.detail_maps.try_lock()
 			&& let Some(cache) = held.as_ref()
@@ -36,20 +36,23 @@ impl Renderer {
 
 	/// The detail maps, made the first time a scene draws a material that has one (and missing layers
 	/// retried past [`RETRY`] in place without recreating or re-uploading already-loaded layers). Each
-	/// missing layer adds why to `missing`.
+	/// missing layer adds why to `missing`. `None` while the uploads before them leave them no room (`Gpu::upload_room`): they
+	/// are made the next time they are asked for.
 	#[doc(hidden)]
-	pub fn detail_maps(&self, missing: &mut Vec<String>) -> Arc<DetailMaps> {
+	pub fn detail_maps(&self, missing: &mut Vec<String>) -> Option<Arc<DetailMaps>> {
 		let mut held = self.detail_maps.lock();
-		let cache = match held.as_mut() {
-			Some(cache) if cache.missing.is_empty() || cache.made.elapsed() < RETRY => cache,
-			Some(cache) => {
-				self.retry_detail_maps(cache);
-				cache
+		let due = held.as_ref().is_none_or(|cache| !cache.missing.is_empty() && cache.made.elapsed() >= RETRY);
+		if due {
+			match (self.gpu.upload_room(LAYER_BYTES * materials::DETAIL_MAPS.len() as u64), held.as_mut()) {
+				(Ok(()), Some(cache)) => self.retry_detail_maps(cache),
+				(Ok(()), None) => *held = Some(self.make_detail_maps()),
+				(Err(super::gpu::NoRoom::Yet), _) => {}
+				(Err(error), _) => missing.push(format!("detail normal maps: {error}")),
 			}
-			None => held.insert(self.make_detail_maps()),
-		};
+		}
+		let cache = held.as_ref()?;
 		missing.extend(cache.missing.iter().cloned());
-		cache.maps.clone()
+		Some(cache.maps.clone())
 	}
 
 	fn upload_detail_layer(&self, texture: &wgpu::Texture, layer: usize, levels: &[Vec<u8>]) -> u64 {
@@ -97,7 +100,8 @@ impl Renderer {
 		self.gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		let missing = errors.iter().flatten().cloned().collect();
-		DetailCache { maps: Arc::new(DetailMaps { texture, view }), errors, missing, made: Instant::now(), uploads: bytes }
+		let _counted = self.gpu.count_held(LAYER_BYTES * materials::DETAIL_MAPS.len() as u64, [super::gpu::Owned::Texture(texture.clone())]);
+		DetailCache { maps: Arc::new(DetailMaps { texture, view, _counted }), errors, missing, made: Instant::now(), uploads: bytes }
 	}
 
 	/// Retries only layers that have not loaded yet, uploading into the existing array texture so loaded

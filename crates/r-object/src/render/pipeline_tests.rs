@@ -76,6 +76,33 @@
 		assert_eq!(made(), 2 * count, "after the last renderer the next one makes them all again");
 		assert!(picture == again, "the same pixels with the pipelines made again");
 	}
+
+	/// The pipelines made apart are those a live view of plain, Glass and see-through parts then draws with, and making them
+	/// leaves the renderer's own and their count alone.
+	#[test]
+	fn pipelines_made_apart_are_those_a_live_view_draws_with() {
+		let state = FixtureState::new("pipelines-apart");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Parts");
+		for (index, (material, transparency)) in [(materials::PLASTIC, 0.0), (materials::GLASS, 0.5), (materials::PLASTIC, 0.5)].into_iter().enumerate() {
+			model.part(&crate::scene::build::PartSpec { name: format!("Part{index}"), size: glam::Vec3::splat(3.0), cframe: glam::Affine3A::from_translation(glam::Vec3::X * 4.0 * index as f32), material, transparency, ..Default::default() });
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let view = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [12.0, 10.0, -12.0], target: [4.0, 0.0, 0.0], fov: 70.0 }, texture: true, ..Default::default() };
+		// (what the two sets hold, not what they were asked for)
+		let apart: Vec<Key> = [None, Some(&scene)].into_iter().flat_map(|scene| renderer.pipelines_apart(scene, &view).made_keys()).collect();
+		assert_eq!((gpu.pipelines_made.load(std::sync::atomic::Ordering::Acquire), renderer.pipelines.made_keys()), (0, Vec::new()));
+		let samples = view_samples(&view, renderer.two_samples);
+		renderer.render_kept(&scene, &[view], &ClipKept::new()).unwrap();
+		let drawn_with = renderer.pipelines.made_keys();
+		assert!(drawn_with.len() > 10, "a live view's pipelines: {drawn_with:?}");
+		let missed: Vec<Key> = drawn_with.into_iter().filter(|key| !apart.contains(key)).collect();
+		assert!(missed.is_empty(), "drawn with and not made apart: {missed:?}");
+		assert!(apart.contains(&Key::Glass(samples, false)) && apart.contains(&Key::Transparent(samples, false)), "{apart:?}");
+	}
+
 	/// A clip's frames leave the pipelines they made to the clip's end: the driver's cache is asked for once,
 	/// at [`Renderer::save_clip_pipelines`], not after each frame that made one.
 	#[test]

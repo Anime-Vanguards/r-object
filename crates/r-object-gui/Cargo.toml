@@ -25,6 +25,7 @@ r-object-draw = { path = "../r-object-draw", default-features = false }
 r-object-image = { workspace = true }
 r-object-assets = { workspace = true }
 anyhow = { workspace = true }
+web-time = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }

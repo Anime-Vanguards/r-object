@@ -20,7 +20,7 @@
 //! across submissions as they were submitted), so none sees another's: eight clips recording their
 //! frames side by side take one set of 1080p targets (~0.4 GB), not eight.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::Mutex;
 

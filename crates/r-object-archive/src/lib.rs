@@ -195,6 +195,12 @@ pub fn unwrap_with<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Scene<'a>> {
 	Archive::open_with(bytes, limits)?.flatten()
 }
 
+/// The instances the binary place or model `bytes` says it has: the most of what its header and its classes count, since a
+/// parser makes room for as many before it reads any. A count its chunk is too short for is an error.
+pub fn declared_instances(bytes: &[u8], limits: &Limits) -> Result<u64> {
+	scene::declared_instances(bytes, limits.max_chunk_bytes)
+}
+
 /// A validated archive over borrowed bytes. Members are stored uncompressed, so every object is a
 /// slice of the input.
 #[derive(Debug)]

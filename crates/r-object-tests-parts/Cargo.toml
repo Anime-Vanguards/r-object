@@ -23,6 +23,7 @@ r-object-mesh = { workspace = true }
 r-object-image = { workspace = true }
 r-object-assets = { workspace = true }
 anyhow = { workspace = true }
+pollster = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }

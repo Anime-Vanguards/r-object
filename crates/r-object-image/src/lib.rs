@@ -271,6 +271,31 @@ pub fn png_rows(bytes: &[u8]) -> Option<PngRows<'_>> {
 	Origin::File.png_rows(bytes)
 }
 
+/// What an image says it is, read from its header alone ([`declared`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+	pub width: u32,
+	pub height: u32,
+	/// Slices of a volume texture (1 for 2D)
+	pub depth: u32,
+	/// Array layers, a cube map's faces among them (1 for a plain texture)
+	pub layers: u32,
+	/// The most it takes once drawn: every level down to one texel, of every layer and slice, as RGBA8 (blocks become that
+	/// where a device takes none, or not at their size), and what a decoder holds past that (16 bits a channel).
+	pub bytes: u64,
+}
+
+/// What [`decode`] would read `bytes` as, before anything of it is unpacked. `None` where it would read nothing, whatever
+/// the header says. By the widest limit any origin has, so whatever a decoder takes is counted here.
+pub fn declared(bytes: &[u8]) -> Option<Declared> {
+	let limit = Origin::File.limit();
+	match sniff(bytes)? {
+		Container::Dds | Container::RobloxTex => dds::declared(bytes, limit),
+		Container::Ktx2 => ktx2::declared(bytes, limit),
+		container => raster::declared(bytes, container, limit),
+	}
+}
+
 /// [`decode`] with the file extension (without the dot, any case) as a hint: DDS data from a
 /// `.tex` file reports [`Container::RobloxTex`], and `.tga` files are decoded as TGA even when the
 /// header heuristic of [`sniff`] does not recognise them.
@@ -516,6 +541,19 @@ mod tests {
 
 		// Truncated data errors
 		assert!(decode(&png[..png.len() / 2]).is_err());
+	}
+
+	/// Refused of a download and decoded of a file: were it not declared, it would count as its few bytes.
+	#[test]
+	fn an_image_between_the_two_limits_is_declared_by_its_decoded_size() {
+		for format in [image::ImageFormat::Png, image::ImageFormat::Bmp, image::ImageFormat::Tga] {
+			let mut file = Vec::new();
+			image::DynamicImage::new_rgb8(9000, 1).write_to(&mut std::io::Cursor::new(&mut file), format).unwrap();
+			assert!(Origin::Download.decode(&file).is_err(), "{format:?}");
+			assert_eq!(Origin::File.decode(&file).unwrap().levels[0].len(), 9000 * 4, "{format:?}");
+			// (9000, 4500, 2250, 1125, 562 ... 2 and 1 texels)
+			assert_eq!(declared(&file).unwrap().bytes, 17_995 * 4, "{format:?}");
+		}
 	}
 
 	#[test]

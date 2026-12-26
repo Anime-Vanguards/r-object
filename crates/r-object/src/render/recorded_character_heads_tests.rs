@@ -99,7 +99,7 @@ impl Heads {
 		let context = PartContext { neon_share: 1.0, use_2022: true, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None, unfinished: Default::default() };
 		let mut errors = Vec::new();
 		let surface = self.kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
-		let shape = self.kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
+		let shape = self.kit.renderer.part_mesh(part).map(|mesh| (mesh, true, None));
 		let (prepared, _) = self.kit.renderer.prepare_part(part, shape, surface, errors, 0, &context);
 		prepared.instances
 	}

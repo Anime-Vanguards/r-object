@@ -17,7 +17,7 @@
 		let turn = 0.08f32;
 		let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO, Vec3::new(turn.cos(), -turn.sin(), 0.0)];
 		let path = String::new();
-		let mut pieces = super::Pieces { path: &path, class: "RopeConstraint", color: Vec3::ONE, parts: Vec::new() };
+		let mut pieces = super::Pieces { path: Some(&path), class: "RopeConstraint", color: Vec3::ONE, count: 0, parts: Vec::new() };
 		pieces.tube(&points, 0.3);
 		assert_eq!(pieces.parts.len(), 2, "no ball at a turn under BEND_BALL");
 		// the outer edge (+Y, the bend turns down) of the first rod's far face and of the second's near face

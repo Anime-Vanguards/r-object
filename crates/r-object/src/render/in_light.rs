@@ -118,6 +118,9 @@ pub const SKY_IMAGE_TEXELS: u32 = 1024;
 
 /// Lighting derived from a sky, cached per sky.
 pub struct EnvironmentMaps {
+	/// Why the skybox drawn is not the scene's own ([`SkyBase`])
+	#[doc(hidden)]
+	pub instead: Option<Arc<str>>,
 	#[doc(hidden)]
 	pub sky: wgpu::TextureView,
 	/// The skybox's own images, drawn in their detail by the sky pass (else it draws `sky`)
@@ -140,6 +143,9 @@ pub struct EnvironmentMaps {
 	pub haze: Option<[Vec3; 6]>,
 	#[doc(hidden)]
 	pub bytes: u64,
+	/// What counts them ([`gpu::Gpu::count_held`]), its images' apart
+	#[doc(hidden)]
+	pub _counted: Option<Arc<gpu::HeldBytes>>,
 }
 
 /// The texels a face of the size a skybox's images share ([`shared_sky_size`]) has at most, where none of the images has more.
@@ -350,6 +356,20 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 	Ok(SkyFaceImages { radiance: face, light, mirror, blocks, below, width, height, verified })
 }
 
+/// The first of `levels` of an image `size` a side of at most SKY_IMAGE_TEXELS.
+#[doc(hidden)]
+pub fn first_sky_level(levels: usize, size: u32) -> usize {
+	(0..levels).find(|&level| (size >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0)
+}
+
+/// The bytes made on the way from six faces of `sizes` to levels of `width` x `height` ([`stretched_texels`],
+/// [`sky_texel_levels`]): every face not of that size at it, and the levels under all six, a third of them.
+#[doc(hidden)]
+pub fn sky_stretch_bytes(sizes: &[(u32, u32)], width: u32, height: u32) -> u64 {
+	let stretched = sizes.iter().filter(|size| **size != (width, height)).count() as u64;
+	(stretched + 2) * u64::from(width) * u64::from(height) * 4
+}
+
 /// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:
 /// the images' own smaller levels where all six are square, of one size and have as many (`below`: BC1 images, the levels the
 /// GPU reads of their blocks, so the sky is the same in either form), box-filtered ones otherwise.
@@ -475,6 +495,8 @@ pub struct SkyImages {
 	pub view: wgpu::TextureView,
 	#[doc(hidden)]
 	pub bytes: u64,
+	#[doc(hidden)]
+	pub _counted: Option<Arc<gpu::HeldBytes>>,
 	#[doc(hidden)]
 	pub rotation: glam::Mat3,
 	#[doc(hidden)]

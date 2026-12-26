@@ -90,7 +90,9 @@ impl Source {
 			);
 		}
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-		super::super::resources::Held { texture, view, base, bytes: self.span(base).1 }
+		let bytes = self.span(base).1;
+		let _counted = gpu.count_held(bytes, [super::super::gpu::Owned::Texture(texture.clone())]);
+		super::super::resources::Held { texture, view, base, bytes, _counted }
 	}
 
 	/// Its levels from `base` on, read straight into a staging buffer of their own and copied level

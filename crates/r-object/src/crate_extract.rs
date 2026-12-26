@@ -57,6 +57,7 @@ pub mod scene {
     pub mod guis;
     pub mod legacy;
     pub mod live;
+    pub mod made;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
         #[allow(unused_imports)]

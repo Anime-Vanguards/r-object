@@ -7,4 +7,6 @@ pub struct DetailMaps {
 	#[doc(hidden)]
 	pub texture: wgpu::Texture,
 	pub view: wgpu::TextureView,
+	#[doc(hidden)]
+	pub _counted: Option<std::sync::Arc<super::super::gpu::HeldBytes>>,
 }

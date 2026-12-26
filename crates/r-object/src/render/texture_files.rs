@@ -20,7 +20,8 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
+use web_time::{Duration, Instant};
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -317,7 +318,7 @@ impl Staging {
 					// their levels are in (another clip's effects load their textures on it together). And from a
 					// thread of no pool: a worker that waits for another pool takes on its own pool's queued work,
 					// which can ask for a file this very thread holds.
-					std::thread::scope(|scope| scope.spawn(|| super::inner_pool().install(|| jobs.into_par_iter().try_for_each(read))).join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+					crate::par::apart(|| super::inner_pool().install(|| jobs.into_par_iter().try_for_each(read))).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 				}
 			};
 			staging.unmap();

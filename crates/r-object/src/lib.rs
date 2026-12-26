@@ -134,6 +134,7 @@ pub mod scene {
         pub use r_object_extract::scene::legacy::*;
     }
     pub use r_object_extract::scene::live;
+    pub use r_object_extract::scene::made;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
     }

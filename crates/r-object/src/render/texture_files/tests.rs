@@ -302,6 +302,45 @@
 		drop((tex_a, tex_b, tex_a2, healed, renderer));
 	}
 
+	/// What the program supplies for an asset is not the asset's download: it neither draws the texture kept of that nor leaves
+	/// one of its own in its place.
+	#[test]
+	fn a_supplied_texture_and_a_downloaded_one_do_not_share_a_file() {
+		let state = FixtureState::new("supplied-texture");
+		let gpu = std::sync::Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let config = r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) };
+		let renderer = super::super::Renderer::new(gpu.clone(), r_object_assets::Assets::with_provided(config)).expect("a renderer");
+		let folder = directory_for(state.path());
+		std::fs::create_dir_all(&folder).unwrap();
+		let names = || {
+			let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name()).filter(|name| name.to_string_lossy().ends_with(".tex")).collect();
+			names.sort();
+			names
+		};
+		// the texture of asset 7's download, 32 x 32
+		let mut image = r_object_image::Image::from_rgba8(32, 32, [240, 30, 20, 255].repeat(32 * 32));
+		r_object_image::generate_mips(&mut image);
+		let downloaded = folder.join(name("rbxassetid://7", TextureUse::Color, gpu.supports_bc()));
+		assert!(write(&downloaded, &image, TextureUse::Color));
+		let (kept, bytes) = (names(), std::fs::read(&downloaded).unwrap());
+		for uri in ["rbxassetid://7", "rbxassetid://8"] {
+			renderer.assets.provide(uri, crate::output::encode_png(16, 16, &[20, 30, 240, 255].repeat(16 * 16), true).unwrap()).unwrap();
+			let supplied = renderer.make_texture(uri, TextureUse::Color).unwrap();
+			assert_eq!((supplied.width, supplied.held().is_some()), (16, true), "{uri}");
+		}
+		// a roughness map takes in what its normal map has lost, so a supplied one of either is enough
+		let rough = |normal, roughness| super::super::texels::rough_key(Some(normal), None, roughness);
+		let supplied = |key: String| super::super::downloads::is_supplied(&renderer.assets, &key);
+		assert!(supplied(rough("rbxassetid://7", "rbxassetid://9")) && supplied(rough("rbxassetid://9", "rbxassetid://8")));
+		assert!(!supplied(rough("rbxassetid://9", "rbxassetid://10")));
+		// and so is a supplied metalness map, which lies in the same blocks
+		let beside = |metalness| super::super::texels::rough_key(Some("rbxassetid://9"), Some(metalness), "rbxassetid://10");
+		assert!(supplied(beside("rbxassetid://8")) && !supplied(beside("rbxassetid://11")));
+		assert_eq!((names(), std::fs::read(&downloaded).unwrap()), (kept, bytes));
+		renderer.assets.forget_provided();
+		assert_eq!(renderer.make_texture("rbxassetid://7", TextureUse::Color).unwrap().width, 32, "the download's own again");
+	}
+
 	#[test]
 	fn concurrent_writers_of_one_texture_file_succeed_cleanly() {
 		let fixture = FixtureState::new("texture-race");

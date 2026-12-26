@@ -2,6 +2,8 @@
 //! crates below it stand here under the same paths, so `crate::a::b` in a file means what it always meant. A new module inside
 //! one of these goes into its parent's file, a new one beside them goes here and, for other crates, into theirs (lib.rs: the package's).
 #![allow(unexpected_cfgs)]
+// (a browser has no Vulkan to ask and no RenderDoc: what does goes unused there)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 pub use r_object_base::apng;
 pub use r_object_base::budget;

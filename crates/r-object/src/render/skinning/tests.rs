@@ -147,6 +147,25 @@
 		assert!(close(skinned[0].normal, [0.0, 1.0, 0.0]));
 	}
 
+	/// Bones that could not be had are asked for again once the renderer forgets what failed, and those it had are let go of with
+	/// the other assets.
+	#[test]
+	fn a_skin_source_is_forgotten_with_the_other_assets() {
+		let state = FixtureState::new("skin-source-forgotten");
+		let assets = r_object_assets::Assets::with_provided(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = super::Renderer::new(crate::render::test_gpu(), assets).expect("renderer");
+		let uri = "rbxassetid://42";
+		assert!(renderer.load_skin_source(uri).is_err());
+		renderer.assets.provide(uri, crate::render::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
+		assert!(renderer.load_skin_source(uri).is_err(), "that it failed is remembered");
+		renderer.forget_failures();
+		renderer.load_skin_source(uri).unwrap();
+		renderer.assets.forget_provided();
+		renderer.load_skin_source(uri).unwrap();
+		renderer.release_assets();
+		assert!(renderer.load_skin_source(uri).is_err(), "the last model's");
+	}
+
 	/// Guards stamping the local mesh URI in `Renderer::posed_mesh` (`self.skins.sources`): rewriting a
 	/// local skinned `.mesh` file under the same path must reload its `SkinSource` instead of reusing
 	/// the cached bind vertices / bone weights from the earlier version.

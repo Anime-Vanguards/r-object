@@ -51,6 +51,590 @@
 		renderer
 	}
 
+	/// The uploads that may be on their way where nothing can wait for the GPU (gpu::MAX_IN_FLIGHT_UPLOAD_BYTES).
+	const BUDGET: u64 = 256 << 20;
+
+	/// [`renderer_on`] whose assets the test supplies.
+	fn supplied_renderer(gpu: Arc<Gpu>, state: &std::path::Path) -> Renderer {
+		let no_install = state.join("no-roblox-install");
+		std::fs::create_dir_all(&no_install).unwrap();
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(no_install), ..r_object_assets::AssetConfig::new(state) };
+		Renderer::new(gpu, r_object_assets::Assets::with_provided(config)).expect("a renderer")
+	}
+
+	/// A block with a decal, and its image of 1024 x 1024 texels of noise supplied to `renderer`.
+	fn card(renderer: &Renderer) -> Scene {
+		let mut model = ModelBuilder::new("Card");
+		let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::splat(4.0), ..Default::default() });
+		model.child(card, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri("rbxassetid://7")));
+		let texels: Vec<u8> = (0..1024 * 1024 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+		renderer.assets.provide("rbxassetid://7", crate::output::encode_png(1024, 1024, &texels, true).unwrap()).unwrap();
+		crate::scene::extract::extract(&model.into_document())
+	}
+
+	/// A plain part of `size` drawn as `geometry`.
+	fn shaped(size: Vec3, geometry: Geometry) -> Part {
+		let mut model = ModelBuilder::new("Part");
+		model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+		let plain = crate::scene::extract::extract(&model.into_document()).parts.remove(0);
+		Part { size, geometry, ..Arc::unwrap_or_clone(plain) }
+	}
+
+	/// A native caller's prefetch gives nothing back and leaves all it loaded to the caches, which may let go of it at once;
+	/// the viewer's holds it until it is dropped.
+	#[test]
+	fn only_the_prefetch_that_says_so_holds_what_it_loaded() {
+		let state = FixtureState::new("prefetch-holds");
+		let renderer = supplied_renderer(crate::render::test_gpu(), state.path());
+		let scene = card(&renderer);
+		let native: fn(&Renderer, &Scene) = Renderer::prefetch;
+		native(&renderer, &scene);
+		let loaded = renderer.textures.bytes();
+		assert!(loaded >= 1 << 20, "{loaded} bytes of textures");
+		assert_eq!(renderer.textures.idle_bytes(), loaded, "held after the call");
+		let held = renderer.prefetch_held(&scene);
+		assert!(held.whole);
+		assert_eq!((renderer.textures.idle_bytes(), renderer.textures.bytes()), (0, loaded));
+		drop(held);
+		assert_eq!(renderer.textures.idle_bytes(), loaded);
+	}
+
+	/// What a scene has made for it, and not only what it loads, waits for room as well: a truss of a new length, a solid's
+	/// collision shape, the sky's images and its maps, and the detail maps. Nothing of it is written past the budget, and
+	/// nothing is remembered as failed.
+	#[test]
+	fn what_the_renderer_makes_itself_waits_for_room_too() {
+		let state = FixtureState::new("upload-made");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let face = crate::output::encode_png(64, 64, &[90, 120, 200, 255].repeat(64 * 64), true).unwrap();
+		let mut scene = Scene::default();
+		let mut sky = crate::scene::environment::Sky::default();
+		for (index, uri) in sky.skybox.iter_mut().enumerate() {
+			*uri = format!("rbxassetid://{}", 50 + index);
+		}
+		scene.environment.sky = Some(sky);
+		let truss = shaped(Vec3::new(2.0, 14.0, 2.0), Geometry::Truss { style: 0 });
+		let cube = geometry::block();
+		let shape = crate::scene::collision::Triangles { positions: cube.vertices.iter().map(|vertex| vertex.position).collect(), normals: vec![[0.0, 1.0, 0.0]; cube.vertices.len()], colors: Vec::new(), indices: cube.indices.clone(), hulls: 1, ..Default::default() };
+		let collision = shaped(Vec3::ONE, Geometry::Collision { mesh: Arc::new(shape), key: 9, initial_size: Vec3::ONE });
+		for uri in scene.environment.sky.as_ref().unwrap().skybox.iter() {
+			renderer.assets.provide(uri, face.clone()).unwrap();
+		}
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - 64);
+		let full = gpu.outstanding_uploads();
+		let refused = |what: &str| {
+			assert!(gpu.take_held_back(), "{what} was not held back");
+			assert_eq!(gpu.outstanding_uploads(), full, "{what} was written");
+		};
+		for part in [&truss, &collision] {
+			assert!(renderer.part_mesh(part).is_err());
+			refused("a mesh");
+		}
+		let sky_of = |scene: &Scene| {
+			let mut missing = Vec::new();
+			(renderer.environment(scene, &mut missing, &mut 0), missing)
+		};
+		assert!(sky_of(&scene).0.images.is_none(), "the gradient meanwhile");
+		refused("the sky");
+		assert!(renderer.draw_detail_maps(&mut Vec::new()).is_none());
+		refused("the detail maps");
+		// room for the sky's images, 131 KB, and not for its maps, 786 KB
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		assert_eq!(gpu.outstanding_uploads(), 0);
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - (512 << 10));
+		assert!(sky_of(&scene).0.images.is_none());
+		assert!(gpu.take_held_back(), "the sky's maps were not held back");
+		assert!((BUDGET - (512 << 10) + 1..=BUDGET).contains(&gpu.outstanding_uploads()), "its images alone: {}", gpu.outstanding_uploads());
+		// and room for all of it
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		for part in [&truss, &collision] {
+			renderer.part_mesh(part).unwrap();
+		}
+		let (maps, missing) = sky_of(&scene);
+		assert!(maps.images.is_some() && missing.is_empty(), "{missing:?}");
+		assert!(renderer.draw_detail_maps(&mut Vec::new()).is_some());
+		assert!(!gpu.take_held_back());
+	}
+
+	/// A GPU without block compression is given a compressed image's texels, eight times its bytes: they are what has to have
+	/// room, not the blocks.
+	#[test]
+	fn an_image_the_gpu_takes_as_texels_counts_as_them() {
+		let state = FixtureState::new("upload-no-bc");
+		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+		let gpu = Arc::new(gpu);
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let scene = card(&renderer);
+		renderer.assets.forget_provided();
+		// BC1, 1024 x 1024 with its levels: 0.7 MB, and 5.6 MB as RGBA8
+		let mut dds = vec![0u8; 128];
+		for (at, value) in [(0, u32::from_le_bytes(*b"DDS ")), (4, 124), (8, 0x0002_1007), (12, 1024), (16, 1024), (28, 11), (76, 32), (80, 4), (84, u32::from_le_bytes(*b"DXT1")), (108, 0x0040_1008)] {
+			dds[at..at + 4].copy_from_slice(&value.to_le_bytes());
+		}
+		dds.extend((0..11).flat_map(|level| [0x5a, 0xc3, 0x21, 0x08, 0x1b, 0x1b, 0x1b, 0x1b].repeat(((1024usize >> level).div_ceil(4)).pow(2))));
+		renderer.assets.provide("rbxassetid://7", dds).unwrap();
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (2 << 20));
+		assert!(!renderer.prefetch_held(&scene).whole);
+		assert!(gpu.outstanding_uploads() <= BUDGET, "{} bytes outstanding", gpu.outstanding_uploads());
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let held = renderer.prefetch_held(&scene);
+		assert!(held.whole);
+		assert_eq!(held.textures.iter().map(|texture| texture.bytes()).sum::<u64>(), (0..11).map(|level| (1024u64 >> level).pow(2) * 4).sum::<u64>());
+	}
+
+	/// A scene whose images are more than the cache keeps of what nothing draws gets to its first frame all the same, wherever they
+	/// are drawn: those of one turn are held for the next, and the frame has nothing left to load.
+	#[test]
+	fn images_past_the_idle_cache_are_all_there_after_some_turns() {
+		const IMAGES: usize = 8;
+		type Named = Vec<(&'static str, String)>;
+		let state = FixtureState::new("upload-past-the-cache");
+		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+		let gpu = Arc::new(gpu);
+		gpu.never_wait_for_tests();
+		let uri = |index: usize| format!("rbxassetid://{}", 100 + index);
+		let scene_of = |class: &str, properties: &dyn Fn(usize) -> Named, resample: u32| {
+			let mut model = ModelBuilder::new("Images");
+			let part = model.part(&PartSpec { name: "Part".into(), size: Vec3::splat(4.0), ..Default::default() });
+			let ends = [-4.0f32, 4.0].map(|x| model.child(part, rbx_dom_weak::InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(x, 3.0, 0.0))))));
+			for index in 0..IMAGES {
+				let drawn = model.child(part, rbx_dom_weak::InstanceBuilder::new(class).with_name(format!("{index}")));
+				for (name, uri) in properties(index) {
+					model.set(drawn, name, Content::from_uri(uri));
+				}
+				if class == "Decal" {
+					model.set(drawn, "ResampleMode", rbx_dom_weak::types::Enum::from_u32(resample));
+				} else {
+					model.set(drawn, "Attachment0", ends[0]);
+					model.set(drawn, "Attachment1", ends[1]);
+				}
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			// (no sun and moon, whose images only a frame loads and a cache this small lets go of)
+			scene.environment.sky = Some(crate::scene::environment::Sky { celestial_bodies_shown: false, ..Default::default() });
+			scene
+		};
+		let texture = |index: usize| vec![("TextureContent", uri(index))];
+		let maps = |index: usize| ["TextureContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent", "EmissiveMaskContent"].into_iter().enumerate().map(|(map, name)| (name, uri(index + map * IMAGES))).collect::<Named>();
+		let packed = |index: usize| vec![("TexturePackContent", format!("rbxassetid://{}", 10 + index))];
+		let scenes = [
+			("beams", scene_of("Beam", &texture, 0), 1),
+			("trails", scene_of("Trail", &texture, 0), 1),
+			("decals", scene_of("Decal", &maps, 0), 5),
+			("pixelated decals", scene_of("Decal", &maps, 1), 5),
+			("packed decals", scene_of("Decal", &packed, 0), 5),
+		];
+		let noise = |index: usize| {
+			let texels: Vec<u8> = (0..512 * 512 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761).wrapping_add(index as u32) >> 24) as u8).collect();
+			crate::output::encode_png(512, 512, &texels, true).unwrap()
+		};
+		let images: Vec<Vec<u8>> = (0..IMAGES * 5).map(noise).collect();
+		// (on one thread, as in a browser: several would each find the same room)
+		let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+		let done = || {
+			gpu.untold_for_tests(false);
+			gpu.wait_for(gpu.submit([])).unwrap();
+			assert_eq!(gpu.outstanding_uploads(), 0);
+		};
+		let leave = |room: u64| {
+			gpu.untold_for_tests(true);
+			gpu.uploaded(BUDGET - room);
+		};
+		for (what, scene, each) in &scenes {
+			let mut renderer = supplied_renderer(gpu.clone(), state.path());
+			Arc::get_mut(&mut renderer.inner).expect("no other user of it").textures = crate::render::resources::Cache::new(1 << 20);
+			for (index, image) in images.iter().enumerate() {
+				renderer.assets.provide(&uri(index), image.clone()).unwrap();
+			}
+			for index in 0..IMAGES {
+				let map = |name: &str, map: usize| format!("<{name}>{}</{name}>", 100 + index + map * IMAGES);
+				let pack = format!("<texturepack_version>2</texturepack_version>{}{}{}{}{}", map("color", 0), map("normal", 1), map("metalness", 2), map("roughness", 3), map("emissive", 4));
+				renderer.assets.provide(&format!("rbxassetid://{}", 10 + index), pack.into_bytes()).unwrap();
+			}
+			// what any frame has: the sky and its maps, the block and the detail maps
+			let mut bare = scene.clone();
+			(bare.beams, bare.trails) = Default::default();
+			Arc::make_mut(&mut bare.parts[0]).decals.clear();
+			let views = [view([7.0, 6.0, -14.0])];
+			one.install(|| renderer.render_kept(&bare, &views, &ClipKept::new())).unwrap();
+			assert!(!gpu.take_held_back());
+			let (mut held, mut turns) = (Prefetched::default(), 0);
+			while !held.whole {
+				assert!(turns <= IMAGES * each / 2, "{what}: no first frame after {turns} turns, with {} images held", held.textures.len());
+				done();
+				// (room for two of them more than the turn before)
+				leave(3 << 20);
+				held = one.install(|| renderer.prefetch_held(scene));
+				turns += 1;
+			}
+			let loaded: std::collections::HashSet<*const GpuTexture> = held.textures.iter().map(Arc::as_ptr).collect();
+			assert!(turns > 2 && loaded.len() >= IMAGES * each, "{what}: {} images in {turns} turns", loaded.len());
+			done();
+			// (none for another image)
+			leave(64 << 10);
+			let (_, stats) = one.install(|| renderer.render_kept(scene, &views, &ClipKept::new())).unwrap();
+			assert!(!gpu.take_held_back(), "{what}: the frame had more to load");
+			assert!(!stats.missing.iter().any(|reason| reason.contains("rbxassetid://")), "{what}: {:?}", stats.missing);
+			done();
+		}
+	}
+
+	/// A Pixelated decal is drawn with its image and maps, or its pack's, as they are stored; any other with them as textures are.
+	#[test]
+	fn a_pixelated_decal_has_its_maps_as_they_are_stored() {
+		let mut model = ModelBuilder::new("Decals");
+		let part = model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+		let maps = ["TextureContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent", "EmissiveMaskContent"];
+		for resample in [0, 1] {
+			let decal = model.child(part, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("ResampleMode", rbx_dom_weak::types::Enum::from_u32(resample)));
+			for (map, id) in maps.into_iter().zip(1..) {
+				model.set(decal, map, Content::from_uri(format!("rbxassetid://{id}")));
+			}
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let pack = texture_pack::parse(b"<texturepack_version>2</texturepack_version><color>1</color><normal>2</normal><metalness>3</metalness><roughness>4</roughness><emissive>5</emissive>").unwrap();
+		for (decal, stored) in scene.parts[0].decals.iter().zip([false, true]) {
+			for pack in [None, Some(&pack)] {
+				let key = crate::render::decal_key(decal, pack);
+				let keys: Vec<&str> = key.textures().map(|(key, _)| key).collect();
+				assert_eq!(keys.iter().map(|key| downloads::key_source(key)).collect::<Vec<_>>(), [1, 2, 3, 4, 5].map(|id| format!("rbxassetid://{id}")));
+				assert!(keys.iter().all(|key| key.starts_with(texels::RAW_PREFIX) == stored), "{keys:?}");
+			}
+		}
+	}
+
+	/// Trusses of 2, 4 … 512 studs in one turn: a mesh each, all of them within the budget.
+	#[test]
+	fn a_truss_of_every_length_stays_within_the_budget() {
+		let state = FixtureState::new("upload-trusses");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let truss = |segments: u32| shaped(Vec3::new(2.0, segments as f32 * 2.0, 2.0), Geometry::Truss { style: 0 });
+		let scene = Scene { parts: (1..=256).map(|segments| Arc::new(truss(segments))).collect(), ..Default::default() };
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (8 << 20));
+		// (on one thread, as in a browser: several would each find the same room)
+		let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+		let mut held = one.install(|| renderer.prefetch_held(&scene));
+		assert!(!held.whole && held.meshes.len() > 1 && held.meshes.len() < 256, "{} meshes in the first turn", held.meshes.len());
+		assert!(gpu.outstanding_uploads() <= BUDGET);
+		gpu.untold_for_tests(false);
+		for turn in 0.. {
+			assert!(turn < 100, "it never gets to the end");
+			gpu.wait_for(gpu.submit([])).unwrap();
+			held = one.install(|| renderer.prefetch_held(&scene));
+			assert!(gpu.outstanding_uploads() <= BUDGET);
+			if held.whole {
+				break;
+			}
+		}
+		assert_eq!(held.meshes.len(), 256);
+	}
+
+	/// Work done as a browser does it, on one thread: several would each find the same room.
+	fn on_one_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+		rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(work)
+	}
+
+	/// `count` parts of `class`, each made its own by `set`.
+	fn copies(class: &'static str, count: usize, set: impl Fn(&mut ModelBuilder, rbx_dom_weak::types::Ref, usize)) -> Scene {
+		let mut model = ModelBuilder::new("Copies");
+		for copy in 0..count {
+			let part = model.part(&PartSpec { class, name: format!("{copy}"), cframe: Affine3A::from_translation(Vec3::X * copy as f32), size: Vec3::splat(2.0), ..Default::default() });
+			set(&mut model, part, copy);
+		}
+		crate::scene::extract::extract(&model.into_document())
+	}
+
+	/// Trusses of a style and a length of their own, from `first` on.
+	fn unlike_trusses(count: usize, first: usize) -> Scene {
+		copies("TrussPart", count, |model, part, copy| {
+			model.set(part, "Style", rbx_dom_weak::types::Enum::from_u32((first + copy) as u32));
+			model.set(part, "Size", rbx_dom_weak::types::Vector3::new(2.0, (first + copy + 100) as f32 * 2.0, 2.0));
+		})
+	}
+
+	/// Unions of one mesh, a bumpy sheet, each with a SmoothingAngle of its own.
+	fn unlike_unions(count: usize) -> Scene {
+		const SIDE: u32 = 24;
+		let corners = || (0..SIDE * SIDE).map(|corner| (corner % SIDE, corner / SIDE));
+		let floats = |values: [f32; 3]| values.into_iter().flat_map(f32::to_le_bytes);
+		let mut data = b"RENGMESH".to_vec();
+		data.extend([1, SIDE * SIDE, (SIDE - 1) * (SIDE - 1) * 2].into_iter().flat_map(u32::to_le_bytes));
+		data.extend(corners().flat_map(|(x, y)| floats([x as f32 / SIDE as f32, y as f32 / SIDE as f32, (x * y % 3) as f32 * 0.1])));
+		data.extend(corners().flat_map(|_| floats([0.0, 0.0, 1.0])));
+		data.extend([200, 200, 200, 255].repeat((SIDE * SIDE) as usize));
+		data.extend(vec![0; (SIDE * SIDE) as usize]);
+		data.extend(corners().filter(|(x, y)| x + 1 < SIDE && y + 1 < SIDE).flat_map(|(x, y)| [0, 1, SIDE + 1, 0, SIDE + 1, SIDE].map(|step| y * SIDE + x + step)).flat_map(u32::to_le_bytes));
+		copies("UnionOperation", count, |model, part, copy| {
+			model.set(part, "MeshData", rbx_dom_weak::types::BinaryString::from(data.clone()));
+			model.set(part, "InitialSize", rbx_dom_weak::types::Vector3::new(1.0, 1.0, 1.0));
+			model.set(part, "SmoothingAngle", (copy + 1) as f32);
+		})
+	}
+
+	/// MeshParts of the skinned mesh `rbxassetid://42` ([`skinned_quad`]), each with its bone turned by an angle of its own.
+	fn unlike_poses(count: usize) -> Scene {
+		copies("MeshPart", count, |model, part, copy| {
+			model.set(part, "MeshContent", Content::from_uri("rbxassetid://42"));
+			model.set(part, "InitialSize", rbx_dom_weak::types::Vector3::new(2.0, 2.0, 2.0));
+			model.set(part, "HasSkinnedMesh", true);
+			let bone = |name: &str, frame: Affine3A| rbx_dom_weak::InstanceBuilder::new("Bone").with_name(name).with_property("CFrame", crate::scene::build::cframe(frame));
+			let root = model.child(part, bone("Root", Affine3A::IDENTITY));
+			model.child(root, bone("Child", Affine3A::from_translation(Vec3::Y) * Affine3A::from_rotation_z((copy + 1) as f32 * 0.1)));
+		})
+	}
+
+	/// A mesh of a quad with two bones, Root and Child, that follows Child.
+	fn skinned_quad() -> Vec<u8> {
+		let floats = |values: &[f32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let words = |values: &[u32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let shorts = |values: &[u16]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		let names = b"Root\0Child\0";
+		let mut mesh = b"version 4.01\n".to_vec();
+		// the header: its bytes, what made it; vertices, faces; levels, bones; the names' bytes; subsets, and the levels of full detail
+		mesh.extend([shorts(&[24, 3]), words(&[4, 4]), shorts(&[0, 2]), words(&[names.len() as u32]), shorts(&[1]), vec![1, 0]].concat());
+		for corner in [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]] {
+			mesh.extend(floats(&[corner[0], corner[1], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+			mesh.extend([254, 127, 127, 254, 255, 255, 255, 255]);
+		}
+		mesh.extend([0, 0, 0, 0, 255, 0, 0, 0].repeat(4));
+		mesh.extend(words(&[0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]));
+		for (name, parent, up) in [(0, u16::MAX, 0.0), (5, 0, 1.0)] {
+			mesh.extend([words(&[name]), shorts(&[parent, u16::MAX]), floats(&[2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, up, 0.0])].concat());
+		}
+		mesh.extend(names);
+		mesh.extend(words(&[0, 4, 0, 4, 2]));
+		mesh.extend(shorts(&[&[1, 0][..], &[u16::MAX; 24]].concat()));
+		mesh
+	}
+
+	/// A small file can have meshes made for it without end: a truss of every kind, a union smoothed at every angle, a skinned
+	/// mesh in every pose. Those there is no memory for on the GPU are left out of the frame, which says so, and all of it is
+	/// free again for the next scene.
+	#[test]
+	fn meshes_made_without_end_stop_at_what_the_gpu_may_hold() {
+		const COPIES: usize = 12;
+		let state = FixtureState::new("held-meshes");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
+		let views = [view([7.0, 6.0, -14.0])];
+		let frame = |scene: &Scene| on_one_thread(|| renderer.render_kept(scene, &views, &ClipKept::new())).unwrap();
+		let let_go = || {
+			renderer.forget_failures();
+			renderer.release_assets();
+		};
+		// (what every frame has is there before and stays: the sky, its sun and moon, and what all of them are made of)
+		let plain = copies("Part", 1, |_, _, _| {});
+		let _sky = renderer.environment(&plain, &mut Vec::new(), &mut 0);
+		let _bodies = ["sun", "moon"].map(|body| renderer.load_whole(&format!("rbxasset://sky/{body}.jpg"), TextureUse::Color).unwrap());
+		let _plastic = on_one_thread(|| renderer.prefetch_held(&plain));
+		let (_, stats) = frame(&plain);
+		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
+		let_go();
+		let base = gpu.held_bytes();
+		for what in ["trusses", "unions", "poses"] {
+			let unlike = |count: usize| match what {
+				"trusses" => unlike_trusses(count, 0),
+				"unions" => unlike_unions(count),
+				_ => unlike_poses(count),
+			};
+			let scene = unlike(COPIES);
+			let all = on_one_thread(|| renderer.prefetch_held(&scene));
+			let takes = gpu.held_bytes() - base;
+			let sizes: std::collections::HashMap<*const GpuMesh, u64> = all.meshes.iter().map(|mesh| (Arc::as_ptr(mesh), mesh.bytes)).collect();
+			assert!(all.whole && sizes.len() == COPIES, "{what}: {} meshes", sizes.len());
+			assert!(takes >= sizes.values().sum::<u64>(), "{what}: {takes} bytes counted");
+			// (a pose draws with its mesh's indices, which nobody else holds)
+			renderer.release_assets();
+			assert_eq!(gpu.held_bytes() - base, takes, "{what}: freed while they are held");
+			let (whole, stats) = frame(&scene);
+			assert!(stats.missing.is_empty(), "{what}: {:?}", stats.missing);
+			drop(all);
+			let_go();
+			assert_eq!(gpu.held_bytes(), base, "{what}: held by nothing");
+
+			let most = base + takes / 3;
+			gpu.hold_at_most_for_tests(most);
+			let held = on_one_thread(|| renderer.prefetch_held(&scene));
+			assert!(held.whole && gpu.held_bytes() > base && gpu.held_bytes() <= most, "{what}: {} of {most} bytes held", gpu.held_bytes());
+			let tried = || renderer.meshes.misses.load(std::sync::atomic::Ordering::Relaxed);
+			let before = tried();
+			let (some, stats) = frame(&scene);
+			assert!(gpu.held_bytes() <= most, "{what}: the frame took more");
+			assert_eq!(tried(), before, "{what}: made again only to be refused");
+			let left_out = stats.missing.iter().filter(|reason| reason.contains("at most in a browser")).count();
+			assert!((COPIES / 2..COPIES).contains(&left_out) && left_out == stats.missing.len(), "{what}: {:?}", stats.missing);
+			assert!(some[0].rgba.len() == whole[0].rgba.len() && some[0].rgba != whole[0].rgba, "{what}: the same with and without them");
+			drop(held);
+			let_go();
+			assert_eq!(gpu.held_bytes(), base, "{what}: held by nothing");
+			let (again, stats) = frame(&unlike(1));
+			assert!(stats.missing.is_empty() && !again.is_empty(), "after the {what}: {:?}", stats.missing);
+			let_go();
+			gpu.hold_at_most_for_tests(u64::MAX);
+		}
+	}
+
+	/// What the caches keep of a scene no longer drawn makes room for the one that is.
+	#[test]
+	fn what_nothing_draws_with_gives_way_on_a_full_gpu() {
+		let state = FixtureState::new("held-idle");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		drop(on_one_thread(|| renderer.prefetch_held(&unlike_trusses(6, 0))));
+		let most = gpu.held_bytes() + (64 << 10);
+		gpu.hold_at_most_for_tests(most);
+		let other = unlike_trusses(5, 6);
+		let held = on_one_thread(|| renderer.prefetch_held(&other));
+		assert!(held.whole && held.meshes.len() == 5, "{} meshes", held.meshes.len());
+		assert!(gpu.held_bytes() <= most);
+		// and what is drawn does not: it is there still, and not made again
+		let first: Vec<*const GpuMesh> = held.meshes.iter().map(Arc::as_ptr).collect();
+		let more = on_one_thread(|| renderer.prefetch_held(&unlike_trusses(11, 0)));
+		assert!(more.whole && more.meshes.len() < 11 && gpu.held_bytes() <= most);
+		let again = on_one_thread(|| renderer.prefetch_held(&other));
+		assert_eq!(again.meshes.iter().map(Arc::as_ptr).collect::<Vec<_>>(), first);
+	}
+
+	/// All that goes up to the GPU for a scene is counted as held there, and nothing of it once the scene is gone.
+	#[test]
+	fn what_goes_up_to_the_gpu_is_held_there() {
+		let state = FixtureState::new("held-all");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
+		let mut scene = card(&renderer);
+		for other in [unlike_trusses(1, 0), unlike_unions(1), unlike_poses(1)] {
+			scene.parts.extend(other.parts);
+		}
+		scene.parts.push(Arc::new(shaped(Vec3::ONE, Geometry::Collision { mesh: Arc::new(crate::scene::collision::Triangles { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 3], colors: Vec::new(), indices: vec![0, 1, 2], hulls: 1, ..Default::default() }), key: 9, initial_size: Vec3::ONE })));
+		gpu.untold_for_tests(true);
+		let (before, sent) = (gpu.held_bytes(), gpu.outstanding_uploads());
+		let loaded = on_one_thread(|| renderer.prefetch_held(&scene));
+		let maps = renderer.environment(&scene, &mut Vec::new(), &mut 0);
+		let detail = renderer.draw_detail_maps(&mut Vec::new());
+		assert!(loaded.whole && maps.images.is_some() && detail.is_some());
+		assert_eq!(gpu.held_bytes() - before, gpu.outstanding_uploads() - sent);
+		let (held, sent) = (gpu.held_bytes(), gpu.outstanding_uploads());
+		let clouds = clouds::load(&gpu, &renderer.assets).unwrap();
+		assert!(gpu.held_bytes() - held >= gpu.outstanding_uploads() - sent && gpu.held_bytes() > held);
+		drop((loaded, maps, detail, clouds));
+		renderer.assets.forget_provided();
+		renderer.forget_failures();
+		renderer.release_assets();
+		assert!((1 << 20..2 << 20).contains(&(gpu.held_bytes() - before)), "the detail maps alone are kept: {} bytes", gpu.held_bytes() - before);
+		// an image refused is said like any other that is missing
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let scene = card(&renderer);
+		gpu.hold_at_most_for_tests(gpu.held_bytes() + (1 << 20));
+		let (_, stats) = on_one_thread(|| renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new())).unwrap();
+		assert!(stats.missing.iter().any(|reason| reason.contains("rbxassetid://7") && reason.contains("at most in a browser")), "{:?}", stats.missing);
+	}
+
+	/// A GPU with room for nothing more still has a frame drawn, which says what it lacks of what r-object makes itself.
+	#[test]
+	fn a_frame_on_a_full_gpu_says_what_it_lacks() {
+		let state = FixtureState::new("held-full");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let mut scene = copies("Part", 1, |model, part, _| model.set(part, "Material", rbx_dom_weak::types::Enum::from_u32(256)));
+		scene.materials.use_2022 = false;
+		scene.environment.clouds = Some(crate::scene::environment::Clouds { cover: 0.5, density: 0.7, color: Vec3::ONE });
+		let views = [view([7.0, 6.0, -14.0])];
+		let frame = || on_one_thread(|| renderer.render_kept(&scene, &views, &ClipKept::new())).unwrap();
+		gpu.hold_at_most_for_tests(gpu.held_bytes());
+		let (images, stats) = frame();
+		assert_eq!(images.len(), 1);
+		for (start, end) in [("rbxasset://", "at most in a browser"), ("detail normal maps: ", "at most in a browser"), ("Terrain Clouds: ", "at most in a browser"), ("", "at most in a browser (using a gradient sky)")] {
+			assert!(stats.missing.iter().any(|reason| reason.starts_with(start) && reason.ends_with(end)), "{start}: {:?}", stats.missing);
+		}
+		gpu.hold_at_most_for_tests(u64::MAX);
+		renderer.forget_failures();
+		assert_eq!(frame().1.missing, Vec::<String>::new());
+	}
+
+	/// Six small images can be six vast ones once stretched to one size: 8192 x 1 and 1 x 8192 to 4096 x 4096 each. A browser
+	/// draws the default sky then, and every frame says so; elsewhere the sky is the scene's as ever.
+	#[test]
+	fn a_sky_too_large_for_a_browser_gives_way_to_the_default_one() {
+		let sizes = [(8192, 1), (1, 8192), (1, 1), (1, 1), (1, 1), (1, 1)];
+		assert_eq!(crate::render::in_light::shared_sky_size(&sizes), (4096, 4096));
+		assert_eq!(crate::render::in_light::sky_stretch_bytes(&sizes, 4096, 4096), 8 * 4096 * 4096 * 4);
+		assert_eq!(crate::render::in_light::sky_stretch_bytes(&[(4096, 4096); 6], 4096, 4096), 2 * 4096 * 4096 * 4, "images of one size are not stretched");
+		let state = FixtureState::new("sky-vast");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu, state.path());
+		let mut sky = crate::scene::environment::Sky::default();
+		let mut give = |sizes: &[(u32, u32)], from: usize| {
+			for (index, (width, height)) in sizes.iter().enumerate() {
+				sky.skybox[index] = format!("rbxassetid://{}", from + index);
+				let image = crate::output::encode_png(*width, *height, &[250, 20, 20, 255].repeat((width * height) as usize), true).unwrap();
+				renderer.assets.provide(&sky.skybox[index], image).unwrap();
+			}
+			let mut scene = Scene::default();
+			scene.environment.sky = Some(sky.clone());
+			scene
+		};
+		let sky_of = |scene: &Scene| {
+			let mut missing = Vec::new();
+			let maps = renderer.environment(scene, &mut missing, &mut 0);
+			(maps.cube, maps.images.is_some(), missing)
+		};
+		let (default, ..) = sky_of(&Scene::default());
+		let vast = give(&sizes, 60);
+		for frame in 0..2 {
+			let (cube, images, missing) = sky_of(&vast);
+			assert!(images && cube == default, "frame {frame}: not the default sky: {images} {cube:?} {default:?} {missing:?}");
+			assert!(matches!(&missing[..], [reason] if reason.contains("512 MB") && reason.contains("using the default sky")), "frame {frame}: {missing:?}");
+		}
+		let (cube, images, missing) = sky_of(&give(&[(64, 1), (1, 64), (1, 1), (1, 1), (1, 1), (1, 1)], 80));
+		assert!(images && missing.is_empty() && cube != default, "{missing:?}");
+	}
+
+	/// Where nothing can wait for the GPU, as in a browser, a texture that would take the uploads it has yet to do past the
+	/// budget is not written, and is not remembered as one that failed: once the GPU has done some, the same call loads it.
+	#[test]
+	fn a_scene_past_the_upload_budget_is_loaded_in_turns() {
+		let state = FixtureState::new("upload-turns");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let scene = card(&renderer);
+		gpu.untold_for_tests(true);
+		// (all of the budget but 128 KB, which the block's mesh fits in and no 1024 x 1024 texture)
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (128 << 10));
+		for turn in ["first", "second"] {
+			assert!(!renderer.prefetch_held(&scene).whole, "the {turn} turn wrote past what the GPU has yet to do");
+			assert!(gpu.outstanding_uploads() <= BUDGET, "{} bytes outstanding", gpu.outstanding_uploads());
+		}
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let rest = renderer.prefetch_held(&scene);
+		assert!(rest.whole, "the rest goes up once there is room");
+		let (_, stats) = renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new()).unwrap();
+		assert!(!stats.missing.iter().any(|reason| reason.contains("rbxassetid://7")), "{:?}", stats.missing);
+	}
+
 	/// A live view's frame the GPU has no room for (past R_OBJECT_GPU_ROOM_PERCENT of its budget) draws what fits, as a
 	/// Roblox client goes on drawing: the mesh it could not load is left out, said among the frame's missing assets and
 	/// counted, and the frames after it draw too. A render of the same scene, a batch's, still fails (the guard against

@@ -25,9 +25,9 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, keys_apart, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
-use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_IMAGE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, grid_sun_for, linear, sky_texels, sun_reach};
+use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
 
 /// A frame's preparation and what it holds until its views are submitted ([`Renderer::prepare_frame`]).
@@ -379,11 +379,11 @@ pub mod trails {
 }
 #[doc(hidden)]
 pub use r_object_light::render::voxel_field;
-pub use downloads::downloads;
+pub use downloads::{downloads, name_bytes, texture_packs, view_downloads};
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
@@ -402,7 +402,7 @@ use environment::CubeImage;
 use gpu::Gpu;
 use materials::MaterialParams;
 use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT_FORMAT, Pipelines, SHADOW_FORMAT, SUN_MOMENTS_FORMAT};
-use resources::{Cache, GpuMesh, GpuTexture, TextureUse, Weighed};
+use resources::{Cache, GpuMesh, GpuTexture, LoadError, TextureUse, Weighed};
 use texture_pack::TexturePack;
 use scene_scale::SCENE_CAP;
 
@@ -1583,18 +1583,29 @@ pub struct PartsKey(#[doc(hidden)] pub std::sync::OnceLock<Option<Arc<prepared::
 /// Lighting changes (the time of day, the Atmosphere) makes its maps again every frame from these.
 #[doc(hidden)]
 pub struct SkyBase {
+	/// Why it is the default sky's images and not the skybox's own (`Renderer::sky_base`)
+	instead: Option<Arc<str>>,
 	cube: environment::CubeImage,
 	light: environment::CubeImage,
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
 	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
 	alpha: SkyAlpha,
-	/// The sky pass's images and their size in bytes
+	/// The sky pass's images
 	#[doc(hidden)]
-	pub images: Option<(wgpu::TextureView, u64)>,
+	pub images: Option<SkyTexture>,
 	bytes: u64,
 	/// True when every local skybox face was proven to match its snapshot (`false` if any moved).
 	stable: bool,
+}
+
+/// A sky's images on the GPU: their size in bytes, and what counts them ([`gpu::Gpu::count_held`]).
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct SkyTexture {
+	view: wgpu::TextureView,
+	bytes: u64,
+	counted: Option<Arc<gpu::HeldBytes>>,
 }
 
 impl Weighed for SkyBase {
@@ -1784,6 +1795,9 @@ pub struct RendererInner {
 	pub prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
 	room_made: Mutex<Option<Instant>>,
+	/// The gradient sky, held from the start where uploads have a budget: a sky that finds no room is then drawn as it without
+	/// writing anything ([`gpu::Gpu::upload_room`])
+	gradient: std::sync::OnceLock<Arc<EnvironmentMaps>>,
 	/// Every load refused as if the GPU were full ([`Renderer::refuse_room_for_tests`])
 	refuse_room: std::sync::atomic::AtomicBool,
 }
@@ -1831,6 +1845,61 @@ pub fn refused_for_good(error: &r_object_assets::AssetError) -> bool {
 /// Whether `error` is the GPU's refusal of a load it has no room for ([`GPU_FULL`]).
 fn gpu_full(error: &anyhow::Error) -> bool {
 	format!("{error:#}").contains(GPU_FULL)
+}
+
+/// The bytes [`GpuMesh::upload`] writes of a mesh.
+fn mesh_bytes(mesh: &geometry::CpuMesh) -> u64 {
+	(std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
+}
+
+/// `items` without repeats, in the order they first come.
+fn unique<T: Copy + Eq + std::hash::Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+	let mut seen = std::collections::HashSet::new();
+	items.into_iter().filter(|&item| seen.insert(item)).collect()
+}
+
+/// The texture key of `uri`, the image or a map of `decal`.
+fn decal_map_key(decal: &crate::scene::Decal, uri: &str) -> String {
+	if decal.surface.pixelated { texels::raw_key(uri) } else { uri.to_string() }
+}
+
+/// The texture key of `decal`'s own image.
+fn decal_image_key(decal: &crate::scene::Decal) -> String {
+	decal_map_key(decal, &texels::image_key(&decal.texture))
+}
+
+/// The textures `decal` is drawn with: its own, or those of the `pack` it draws ([`crate::scene::Decal::drawn_pack`]).
+#[doc(hidden)]
+pub fn decal_key(decal: &crate::scene::Decal, pack: Option<&TexturePack>) -> MaterialKey {
+	let surface = &decal.surface;
+	let key = |uri: &str| decal_map_key(decal, uri);
+	let (color, [normal, metalness, roughness, emissive]) = match pack {
+		// (a pack's colour is a map as a SurfaceAppearance's, the decal's own image an image)
+		Some(pack) => (pack.color.as_deref().filter(|map| !map.is_empty()).map(key), [&pack.normal, &pack.metalness, &pack.roughness, &pack.emissive]),
+		None => ((!decal.texture.is_empty()).then(|| decal_image_key(decal)), [&surface.normal_map, &surface.metalness_map, &surface.roughness_map, &surface.emissive_mask]),
+	};
+	MaterialKey {
+		color,
+		normal: normal.as_deref().map(key),
+		metalness: metalness.as_deref().map(key),
+		roughness: roughness.as_deref().map(key),
+		emissive: emissive.as_deref().map(|mask| key(&texels::mask_key(mask))),
+		// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
+		// on a ball's face, whose far edges r-object's repeating sampler drew red)
+		clamped: decal.tiling.is_none(),
+	}
+}
+
+/// What [`Renderer::prefetch_held`] loaded, which no cache lets go of while this is held.
+#[derive(Default)]
+pub struct Prefetched {
+	/// Whether it went through all the scene draws with, and did not stop for uploads the GPU has yet to do
+	/// (`Gpu::upload_room`)
+	pub whole: bool,
+	#[doc(hidden)]
+	pub meshes: Vec<Arc<GpuMesh>>,
+	#[doc(hidden)]
+	pub textures: Vec<Arc<GpuTexture>>,
 }
 
 /// What [`Renderer::release_idle`] let go of, in bytes.
@@ -3074,7 +3143,7 @@ impl Renderer {
 		} else {
 			prewarm.textures.get_mut().clear();
 		}
-		Ok(Self {
+		let renderer = Self {
 			sky_blocks: gpu.supports_bc(),
 			gpu,
 			assets,
@@ -3133,9 +3202,34 @@ impl Renderer {
 				indirect_pipelines,
 				prewarm,
 				room_made: Mutex::new(None),
+				gradient: Default::default(),
 				refuse_room: Default::default(),
 			}),
-		})
+		};
+		if renderer.gpu.upload_budget().is_some() {
+			let _ = renderer.gradient.set(renderer.gradient_environment());
+		}
+		Ok(renderer)
+	}
+
+	/// Makes the pipelines a view as `request` draws with, in a set of its own that is dropped again: what any model's view
+	/// needs, or with a `scene` what its parts need beyond that. For a program that can have its driver compile them apart
+	/// from a frame and find them again by what they are (r-object-web, in a browser); this renderer still makes its own,
+	/// the first time a view draws with each.
+	pub fn make_pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) {
+		self.pipelines_apart(scene, request);
+	}
+
+	#[doc(hidden)]
+	pub fn pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) -> Pipelines {
+		let pipelines = Pipelines::new(&self.gpu.device, self.gpu.pipeline_cache.as_ref(), Default::default(), self.gpu.bindless_texture_capacity(), self.gpu.is_software());
+		for key in keys_apart(scene, view_samples(request, self.two_samples)) {
+			pipelines.get(key);
+		}
+		if scene.is_none() {
+			pipelines.ao_history(&self.gpu.device);
+		}
+		pipelines
 	}
 
 	/// Pre-compiles the pipelines a live view draws with on up to eight worker threads in parallel,
@@ -3355,20 +3449,36 @@ impl Renderer {
 		self.meshes.fit();
 		self.megabuffer.prune();
 		self.prune_bindless();
+		self.gpu.free_let_go();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		Released { kept, guis, skins, assets }
 	}
 
-	/// Lets go of the textures, meshes, texture packs and sky maps too, for a service quiet a while
+	/// Lets go of the textures, meshes and their bones, texture packs and sky maps too, for a service quiet a while
 	/// longer: idle after a map's views and clip, 786-791 -> 348-356 MB of commit. The next job
 	/// loads them again from the disk cache (those views 0.47-0.54 s -> 0.58 s). Returns their bytes.
+	/// Also for a program whose assets are other files from now on ([`r_object_assets::Assets::forget_provided`]).
 	pub fn release_assets(&self) -> u64 {
-		let freed = self.textures.shrink_to(0) + self.meshes.shrink_to(0) + self.cost_meshes.shrink_to(0) + self.packs.shrink_to(0) + self.environments.shrink_to(0) + self.skies.shrink_to(0);
+		let freed = self.textures.shrink_to(0) + self.meshes.shrink_to(0) + self.cost_meshes.shrink_to(0) + self.packs.shrink_to(0) + self.environments.shrink_to(0) + self.skies.shrink_to(0) + self.skins.release_sources();
 		self.materials.lock().retain(|_, material| material.strong_count() > 0);
 		self.megabuffer.prune();
 		self.prune_bindless();
+		self.gpu.free_let_go();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		freed
+	}
+
+	/// Forgets what could not be loaded, which is otherwise tried again only [`resources::FAILURE_TTL`] later: for a program
+	/// that has since been given it. The preparations made without it go too ([`Renderer::release_idle`]).
+	pub fn forget_failures(&self) {
+		self.textures.forget_failures();
+		self.meshes.forget_failures();
+		self.cost_meshes.forget_failures();
+		self.packs.forget_failures();
+		self.environments.forget_failures();
+		self.skies.forget_failures();
+		self.skins.sources.forget_failures();
+		self.release_idle();
 	}
 
 	/// Refuses a mesh or texture of `bytes` that would take this process past 90 % of the GPU memory
@@ -3379,6 +3489,7 @@ impl Renderer {
 		if self.refuse_room.load(std::sync::atomic::Ordering::Relaxed) {
 			return Err(anyhow!("{GPU_FULL} (a test's: no room)"));
 		}
+		self.gpu.upload_room(bytes)?;
 		if let Some(vram) = self.gpu.vram()
 			&& vram.budget > 0
 			&& vram.usage + bytes > vram.budget / 100 * gpu_room_percent()
@@ -4319,8 +4430,8 @@ impl Renderer {
 				}
 			};
 			let cpu = variant.geometry(mesh);
-			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
-				return Err(LoadError::Uncached(err));
+			if let Err(err) = self.gpu_room(mesh_bytes(&cpu)) {
+				return Err(LoadError::or_no_room(err, LoadError::Uncached));
 			}
 			let mut uploaded = GpuMesh::upload(&self.gpu, uri, &cpu);
 			uploaded.proof = proof;
@@ -4399,11 +4510,12 @@ impl Renderer {
 					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
+			// (before it is smoothed, which takes the longest and is for nothing without room)
+			if let Err(err) = self.gpu_room((mesh.vertex_count() * std::mem::size_of::<geometry::Vertex>() + mesh.indices.len() * 4) as u64) {
+				return Err(LoadError::or_no_room(err, LoadError::Uncached));
+			}
 			smooth_union(&mut mesh, smoothing, &key);
 			let cpu = geometry::from_mesh(&mesh);
-			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
-				return Err(LoadError::Uncached(err));
-			}
 			let mut uploaded = GpuMesh::upload(&self.gpu, "union", &cpu);
 			uploaded.proof = proof;
 			if self.gpu.supports_gpu_driven() {
@@ -4637,6 +4749,7 @@ impl Renderer {
 		*untrusted += untrusted_sky.len();
 		let (sky_key, key, tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
 		if let Some(maps) = self.environments.get(&key) {
+			missing.extend(maps.instead.as_deref().filter(|_| !optional).map(str::to_string));
 			return maps;
 		}
 		if let Some(stream) = self.sky_stream() {
@@ -4659,28 +4772,30 @@ impl Renderer {
 		// new service hung so, at 0 % CPU). And a sky's work on the main pool could find every worker
 		// waiting for these maps. Here neither the initialiser's thread nor the inner pool's work
 		// waits on a cache.
-		let result = std::thread::scope(|scope| {
-			scope
-				.spawn(|| {
-					let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
-					self.environments.get_or_load_checked(&key, &self.assets, || {
-						let base = match base {
-							Ok(base) => base,
-							Err(error) => {
-								let moved = sky_snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
-								return Err(if moved { resources::LoadError::Uncached(error) } else { resources::LoadError::Cached(error) });
-							}
-						};
-						let stable = base.stable;
-						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, atmosphere, glare_light, glare_tint, lighting.brightness));
-						Ok(resources::LoadOutcome { value: maps, keep: stable })
-					})
-				})
-				.join()
-				.unwrap_or_else(|_| Err(anyhow!("making the sky's maps panicked")))
-		});
+		let result = crate::par::apart(|| {
+			let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
+			self.environments.get_or_load_checked(&key, &self.assets, || {
+				let base = match base {
+					Ok(base) => base,
+					Err(error) => {
+						let moved = sky_snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
+						return Err(if moved { LoadError::Uncached(error) } else { LoadError::or_no_room(error, LoadError::Cached) });
+					}
+				};
+				let stable = base.stable;
+				// (the sky at half floats and up to two chains of its size, each a third more than it)
+				let cube = u64::from(base.cube.size).pow(2) * 6 * 8;
+				self.gpu.upload_room(cube * 4)?;
+				let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, atmosphere, glare_light, glare_tint, lighting.brightness));
+				Ok(resources::LoadOutcome { value: maps, keep: stable })
+			})
+		})
+		.unwrap_or_else(|_| Err(anyhow!("making the sky's maps panicked")));
 		match result {
-			Ok(maps) => maps,
+			Ok(maps) => {
+				missing.extend(maps.instead.as_deref().filter(|_| !optional).map(str::to_string));
+				maps
+			}
 			Err(error) => {
 				if !optional {
 					missing.push(format!("{error:#} (using a gradient sky)"));
@@ -4700,21 +4815,17 @@ impl Renderer {
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
-		let made = std::thread::scope(|scope| {
-			scope
-				.spawn(|| {
-					self.environments.get_or_load(&key, || {
-						Ok(inner_pool().install(|| {
-							let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
-							let mut light = fallback.clone();
-							while light.size > SKY_LIGHT_TEXELS {
-								light = light.downsample();
-							}
-							self.upload_environment(&fallback, &fallback, None, None, &SkyAlpha::default(), SkyLight { cube: light.ambient_cube(), haze: None })
-						}))
-					})
-				})
-				.join()
+		let made = crate::par::apart(|| {
+			self.environments.get_or_load(&key, || {
+				Ok(inner_pool().install(|| {
+					let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
+					let mut light = fallback.clone();
+					while light.size > SKY_LIGHT_TEXELS {
+						light = light.downsample();
+					}
+					self.upload_environment(&fallback, &fallback, None, None, &SkyAlpha::default(), SkyLight { cube: light.ambient_cube(), haze: None })
+				}))
+			})
 		});
 		made.expect("making the gradient sky panicked").expect("gradient sky")
 	}
@@ -4763,7 +4874,7 @@ impl Renderer {
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
-		let images = base.images.clone().map(|(view, _)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, see_through: base.alpha.faces });
+		let images = base.images.clone().map(|SkyTexture { view, counted, .. }| SkyImages { view, bytes: 0, _counted: counted, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, see_through: base.alpha.faces });
 		let reflected = shown.as_ref().unwrap_or(mirrored);
 		// what distant surfaces fade into is the sky that lights them: a chain of its own where the one mirrored differs from it
 		let faded = upright.as_deref().or(tint.map(|_| cube)).map(|drawn| match &hazed {
@@ -4771,10 +4882,12 @@ impl Renderer {
 			None => drawn.clone(),
 		});
 		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
-		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, &base.alpha, SkyLight { cube: ambient, haze })
+		let maps = self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, &base.alpha, SkyLight { cube: ambient, haze });
+		EnvironmentMaps { instead: base.instead.clone(), ..maps }
 	}
 
-	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws.
+	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws. Images too large for a
+	/// browser together, whatever each of them is, give way to the default sky's ([`SkyBase::instead`]).
 	fn sky_base(&self, sky: &crate::scene::environment::Sky, snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> std::result::Result<resources::LoadOutcome<SkyBase>, resources::LoadError> {
 		let faces: Vec<Result<SkyFaceImages>> = sky.skybox.par_iter().enumerate().map(|(index, uri)| decode_sky_face(&self.assets, uri, snaps[index].as_ref())).collect();
 		if !faces.iter().all(|face| face.is_ok()) {
@@ -4812,11 +4925,26 @@ impl Renderer {
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(width, height)| *width == size && *height == size);
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(|first| first.len());
+		let default_images = sky.skybox == crate::scene::environment::Sky::default().skybox;
+		let budget = self.gpu.upload_budget().filter(|_| !default_images).unwrap_or(u64::MAX);
+		let default_sky = |takes: u64| -> Result<resources::LoadOutcome<SkyBase>, LoadError> {
+			let default = crate::scene::environment::Sky { skybox: crate::scene::environment::Sky::default().skybox, ..sky.clone() };
+			let mut base = self.sky_base(&default, &[const { None }; 6])?;
+			base.value.instead = Some(format!("sky: its six images take {} MB together, of {} at most (using the default sky)", takes >> 20, budget >> 20).into());
+			Ok(base)
+		};
 		let images = if square && self.sky_blocks && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
+			self.gpu.upload_room(blocks.iter().flat_map(|face| &face[first_sky_level(face.len(), size)..]).map(|level| level.len() as u64).sum())?;
 			Some(self.upload_sky_blocks(&blocks, size))
 		} else {
+			let (width, height) = shared_sky_size(&sizes);
+			let takes = sky_stretch_bytes(&sizes, width, height);
+			if takes > budget {
+				return default_sky(takes);
+			}
 			let (width, height, levels) = sky_texels(&faces, below, &sizes);
+			self.gpu.upload_room(levels.iter().flatten().map(|face| face.len() as u64).sum())?;
 			Some(self.upload_sky_rgba_levels(&levels, width, height))
 		};
 		let cube = environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
@@ -4824,13 +4952,13 @@ impl Renderer {
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let alpha = SkyAlpha::of(&faces, sky.skybox_orientation);
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light), alpha.turned.as_ref(), alpha.upright.as_ref()];
-		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes)| *bytes);
-		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, alpha, images, bytes, stable }, keep: stable })
+		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |images| images.bytes);
+		Ok(resources::LoadOutcome { value: SkyBase { instead: None, cube, light, upright, alpha, images, bytes, stable }, keep: stable })
 	}
 
 	/// The skybox's six images as stored, [level][face] ([`sky_texels`]: the first level `width` x `height`), in a 2D
 	/// array for the sky pass; returns the array and its size in bytes.
-	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> (wgpu::TextureView, u64) {
+	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> SkyTexture {
 		let device = &self.gpu.device;
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("sky images"),
@@ -4853,17 +4981,23 @@ impl Renderer {
 				);
 			}
 		}
-		let bytes = levels.iter().flatten().map(|face| face.len() as u64).sum();
-		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
+		self.sky_texture(texture, levels.iter().flatten().map(|face| face.len() as u64).sum())
+	}
+
+	/// The sky images just written to `texture`, of `bytes`.
+	fn sky_texture(&self, texture: wgpu::Texture, bytes: u64) -> SkyTexture {
+		self.gpu.count_upload(bytes);
+		let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+		SkyTexture { view, bytes, counted: self.gpu.count_held(bytes, [gpu::Owned::Texture(texture)]) }
 	}
 
 	/// The skybox's six BC1 images (all `size` square, the same number of levels) in a 2D array of
 	/// their own blocks and mips, from the first level of at most SKY_IMAGE_TEXELS a side; returns the
 	/// array and its size in bytes.
-	fn upload_sky_blocks(&self, images: &[Vec<Vec<u8>>], size: u32) -> (wgpu::TextureView, u64) {
+	fn upload_sky_blocks(&self, images: &[Vec<Vec<u8>>], size: u32) -> SkyTexture {
 		let device = &self.gpu.device;
 		let levels = images[0].len();
-		let first = (0..levels).find(|&level| (size >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
+		let first = first_sky_level(levels, size);
 		let side = (size >> first).max(1);
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("sky images"),
@@ -4888,8 +5022,7 @@ impl Renderer {
 				);
 			}
 		}
-		let bytes = images.iter().flat_map(|face| &face[first..]).map(|level| level.len() as u64).sum();
-		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
+		self.sky_texture(texture, images.iter().flat_map(|face| &face[first..]).map(|level| level.len() as u64).sum())
 	}
 
 	/// Uploads the sky shown (the skybox, or the skybox through the Atmosphere) and the specular chain
@@ -4920,14 +5053,14 @@ impl Renderer {
 	fn upload_prewarmed_environment(&self, mut pre: prewarm::PrewarmedEnvironment) -> EnvironmentMaps {
 		pre.decompress_in_place();
 		let images = pre.images.map(|img| {
-			let (view, bytes) = match img {
+			let SkyTexture { view, bytes, counted } = match img {
 				prewarm::PrewarmedSkyImages::Blocks { blocks, size } => self.upload_sky_blocks(&blocks, size),
 				prewarm::PrewarmedSkyImages::Rgba { levels, width, height } => self.upload_sky_rgba_levels(&levels, width, height),
 				prewarm::PrewarmedSkyImages::CompressedBlocks { .. } | prewarm::PrewarmedSkyImages::CompressedRgba { .. } => {
 					unreachable!("decompressed above")
 				}
 			};
-			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, see_through: pre.see_through }
+			SkyImages { view, bytes, _counted: counted, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere, see_through: pre.see_through }
 		});
 		let sky_halves = pre.sky_halves.into_raw();
 		let specular_levels: Vec<SpecularLevel> = pre.specular_levels.into_iter().map(|(s, h)| (s, h.into_raw())).collect();
@@ -4988,7 +5121,12 @@ impl Renderer {
 		let image_bytes = images.as_ref().map_or(0, |images| images.bytes);
 		let chain_bytes = (chain_size * chain_size * 6 * 8 * 4 / 3) as u64 * if faded_texture.is_some() { 2 } else { 1 };
 		let specular = cube_view(&specular_texture);
+		let bytes = (sky_size * sky_size * 6 * 8) as u64 + chain_bytes;
+		self.gpu.count_upload(bytes);
+		let owned = [Some(&sky_texture), Some(&specular_texture), faded_texture.as_ref()].into_iter().flatten().map(|texture| gpu::Owned::Texture(texture.clone()));
 		EnvironmentMaps {
+			_counted: self.gpu.count_held(bytes, owned),
+			instead: None,
 			sky: cube_view(&sky_texture),
 			images,
 			faded: faded_texture.as_ref().map_or_else(|| specular.clone(), cube_view),
@@ -4996,7 +5134,7 @@ impl Renderer {
 			specular_levels: specular_levels.len() as u32,
 			cube: cube_light,
 			haze,
-			bytes: (sky_size * sky_size * 6 * 8) as u64 + chain_bytes + image_bytes,
+			bytes: bytes + image_bytes,
 		}
 	}
 
@@ -5011,8 +5149,9 @@ impl Renderer {
 			Geometry::Truss { style } => {
 				let (drawn, offset, axis, segments) = crate::scene::truss_box(size);
 				let mut fresh_cpu: Option<geometry::CpuMesh> = None;
-				let gpu_mesh = self.meshes.get_or_load(&format!("truss:{style}:{axis}:{segments}"), || {
+				let gpu_mesh = self.meshes.get_or_try(&format!("truss:{style}:{axis}:{segments}"), || {
 					let cpu = geometry::truss(segments, axis, *style);
+					self.gpu.upload_room(mesh_bytes(&cpu))?;
 					let uploaded = GpuMesh::upload(&self.gpu, "truss", &cpu);
 					if self.gpu.supports_gpu_driven() {
 						fresh_cpu = Some(cpu);
@@ -5064,7 +5203,7 @@ impl Renderer {
 			// collision data is centred on the part, in the mesh's unscaled space (scene::collision)
 			Geometry::Collision { mesh, key, initial_size } => {
 				let mut fresh_cpu: Option<geometry::CpuMesh> = None;
-				let gpu_mesh = self.meshes.get_or_load(&format!("collision:{key:016x}"), || {
+				let gpu_mesh = self.meshes.get_or_try(&format!("collision:{key:016x}"), || {
 					let triangles = r_object_mesh::Mesh {
 						positions: mesh.positions.clone(),
 						normals: mesh.normals.clone(),
@@ -5077,6 +5216,7 @@ impl Renderer {
 					for (vertex, (uv, tangent)) in cpu.vertices.iter_mut().zip(&mesh.corners) {
 						(vertex.uv, vertex.tangent) = (*uv, *tangent);
 					}
+					self.gpu.upload_room(mesh_bytes(&cpu))?;
 					let uploaded = GpuMesh::upload(&self.gpu, "collision", &cpu);
 					if self.gpu.supports_gpu_driven() {
 						fresh_cpu = Some(cpu);
@@ -5153,35 +5293,82 @@ impl Renderer {
 	/// textures) without drawing it: for a caller that readies its next scene on another thread while
 	/// this renderer draws the current one. Failures are left for the render to report.
 	pub fn prefetch(&self, scene: &Scene) {
-		let _: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
+		self.load_ahead(scene, None);
+	}
+
+	/// [`Renderer::prefetch`] that gives back what it loaded, so that nothing of it is let go of before a frame draws it. Where
+	/// nothing can wait for the GPU, as in a browser, it may stop short ([`Prefetched::whole`]): called again in a later task,
+	/// with what it loaded still held, it goes on from there. What the GPU then has no memory for ([`gpu::Gpu::count_held`]) stays
+	/// out of the scene's frames, and they say so.
+	pub fn prefetch_held(&self, scene: &Scene) -> Prefetched {
+		self.gpu.take_held_back();
+		let held = Mutex::default();
+		self.load_ahead(scene, Some(&held));
+		if !self.gpu.held_back() && self.gpu.take_full() {
+			// the caches keep what nothing draws with any more: without it there may be room
+			let before = self.gpu.held_bytes();
+			self.release_assets();
+			if self.gpu.held_bytes() < before {
+				self.forget_failures();
+				self.load_ahead(scene, Some(&held));
+			}
+		}
+		Prefetched { whole: !self.gpu.take_held_back(), ..held.into_inner() }
+	}
+
+	/// What `scene` draws with, loaded and let go of to the caches, or put in `held` until an upload finds no room. In one order
+	/// every time: a turn after such an upload comes by all that the turns before it loaded, and holds it, before it loads more.
+	fn load_ahead(&self, scene: &Scene, held: Option<&Mutex<Prefetched>>) {
+		let stopped = || held.is_some() && self.gpu.held_back();
+		let keep = |texture: &Arc<GpuTexture>| {
+			if let Some(held) = held {
+				held.lock().textures.push(texture.clone());
+			}
+		};
+		let load = |uri: &str, usage: TextureUse| {
+			if !stopped()
+				&& let Ok(texture) = self.load_texture(uri, usage)
+			{
+				keep(&texture);
+			}
+		};
+		let meshes: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().filter(|_| !stopped()).map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
+		match held {
+			Some(held) => held.lock().meshes.extend(meshes.into_iter().flatten().map(|(mesh, _, _)| mesh)),
+			None => drop(meshes),
+		}
 		let materials: Vec<PartMaterial> = scene.parts.par_iter().map(|part| self.part_material(part, &scene.materials, &mut Vec::new(), None, None)).collect();
-		let keys: Vec<&MaterialKey> = materials.iter().map(|material| &material.key).collect::<std::collections::HashSet<_>>().into_iter().collect();
+		let decals = scene.parts.par_iter().filter(|part| !part.shadow_only).flat_map_iter(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0));
+		// (one whose pack is not there is not drawn)
+		let decals: Vec<MaterialKey> = decals.filter_map(|decal| Some(decal_key(decal, decal.drawn_pack().map(|pack| self.texture_pack(pack)).transpose().ok()?.as_deref()))).collect();
+		let keys: Vec<&MaterialKey> = unique(materials.iter().map(|material| &material.key).chain(&decals));
 		keys.par_iter().for_each(|key| {
-			for (uri, usage) in key.textures() {
-				let _ = self.load_texture(uri, usage);
+			// (and the roughness map by itself, whose average a frame reads: `map_mean`)
+			let plain = key.roughness.as_deref().and_then(texels::rough_maps).map(|(_, roughness)| (roughness, TextureUse::Scalar));
+			for (uri, usage) in key.textures().chain(plain) {
+				load(uri, usage);
 			}
 		});
-		let images: Vec<String> = scene
-			.parts
-			.iter()
-			.filter(|part| !part.shadow_only)
-			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| texels::image_key(&decal.texture)))
-			.chain(scene.particles.iter().filter_map(|emitter| emitter.texture.clone()))
-			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(str::to_string))
-			.collect::<std::collections::HashSet<_>>()
-			.into_iter()
-			.collect();
-		images.par_iter().for_each(|uri| {
-			let _ = self.load_texture(uri, TextureUse::Color);
-		});
+		let images: Vec<&str> = unique(scene.particles.iter().filter_map(|emitter| emitter.texture.as_deref()).chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0)));
+		images.par_iter().for_each(|uri| load(uri, TextureUse::Color));
 		// the particles' warps, read as data
-		let warps: Vec<String> = scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect::<std::collections::HashSet<_>>().into_iter().collect();
-		warps.par_iter().for_each(|uri| {
-			let _ = self.load_texture(uri, TextureUse::Data);
-		});
+		let warps: Vec<&str> = unique(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1));
+		warps.par_iter().for_each(|uri| load(uri, TextureUse::Data));
+		// the beams' and trails', whole as they are drawn
+		let ribbons: Vec<&String> = unique(scene.beams.iter().filter_map(|beam| beam.texture.as_ref()).chain(scene.trails.iter().filter_map(|trail| trail.texture.as_ref())));
+		let mut loaded = HashMap::new();
+		for uri in ribbons {
+			if stopped() {
+				return;
+			}
+			if let Ok(texture) = self.effect_image(uri, TextureUse::Color) {
+				keep(&texture);
+				loaded.insert(uri.clone(), texture);
+			}
+		}
 		let mut missing = Vec::new();
-		let _ = self.beam_textures_with(scene, &HashMap::new(), &mut missing);
-		let _ = self.trail_textures_with(scene, &HashMap::new(), &mut missing);
+		let _ = self.beam_textures_with(scene, &loaded, &mut missing);
+		let _ = self.trail_textures_with(scene, &loaded, &mut missing);
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
@@ -5792,7 +5979,7 @@ impl Renderer {
 				})
 				.flatten()
 				.filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty())
-				.map(|decal| texels::image_key(&decal.texture))
+				.map(decal_image_key)
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
 				.collect();
@@ -6119,7 +6306,7 @@ impl Renderer {
 			instances: Vec::new(),
 			draws: Vec::new(),
 			main: None,
-			drawn: mesh.as_ref().ok().map(|((mesh, local, _), _)| transformed_bounds(local, mesh.drawn)),
+			drawn: mesh.as_ref().ok().map(|((mesh, local, _), ..)| transformed_bounds(local, mesh.drawn)),
 			organic: material.flags & TEX_ORGANIC != 0,
 			plain: !material.varied && matches!(part.material, materials::PLASTIC | materials::SMOOTH_PLASTIC),
 			material_missing,
@@ -6170,8 +6357,9 @@ impl Renderer {
 				flags &= !TEX_VERTEX_COLOR;
 			}
 			let (mesh, local, is_mesh) = match mesh {
-				Ok((mesh, skin_stable)) => {
+				Ok((mesh, skin_stable, unposed)) => {
 					stable &= skin_stable;
+					missing.extend(unposed.map(|why| format!("{}: {why}", part.path)));
 					if let (Some(local_keys), Some(uri)) = (local_keys, mesh_uri) {
 						stable &= proof_matches(uri, &mesh.0.proof, local_keys);
 					}
@@ -6288,15 +6476,12 @@ impl Renderer {
 				if !mesh_uv && matches!(special_mesh, Some(mesh_type::HEAD | mesh_type::FILE_MESH)) && decal.face != 5 {
 					continue;
 				}
-				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
-				// on a ball's face, whose far edges r-object's repeating sampler drew red)
 				let surface = &decal.surface;
-				let decal_map_key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
 				// a decal whose maps the engine packed, with no image or map of its own, draws the pack's (Decal.TexturePackContent:
 				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
 				// references it here")
-				let packed = match &surface.texture_pack {
-					Some(pack) if decal.texture.is_empty() && !surface.has_maps() => match self.decal_pack(pack) {
+				let packed = match decal.drawn_pack() {
+					Some(pack) => match self.decal_pack(pack) {
 						Ok(pack) => Some(pack),
 						Err(error) if error.is::<streaming::Pending>() => {
 							out.streaming = true;
@@ -6309,23 +6494,15 @@ impl Renderer {
 					},
 					_ => None,
 				};
-				let image = packed.as_ref().map_or_else(|| decal.texture.to_string(), |pack| pack.color.clone().unwrap_or_default());
-				// (a pack's colour is a map as a SurfaceAppearance's, the decal's own image an image)
-				let uri = decal_map_key(if packed.is_some() { image.clone() } else { texels::image_key(&image) });
-				let (normal_map, metalness_map, roughness_map, emissive_mask) = match &packed {
-					Some(pack) => (pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()),
-					None => (surface.normal_map.clone(), surface.metalness_map.clone(), surface.roughness_map.clone(), surface.emissive_mask.clone()),
-				};
+				let decal_key = decal_key(decal, packed.as_deref());
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
-				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (decal_map_key(map.to_string()), usage)));
-				let emissive = emissive_mask.as_deref().map(|mask| decal_map_key(texels::mask_key(mask)));
-				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
+				let maps = decal_key.textures().skip(usize::from(decal_key.color.is_some()));
 				// (each is asked for, also after one that isn't here yet)
-				if waiting.fold(false, |waits, (map, usage)| self.decal_map(map, usage, context.stand_ins).is_err_and(|error| error.is::<streaming::Pending>()) || waits) {
+				if maps.fold(false, |waits, (map, usage)| self.decal_map(map, usage, context.stand_ins).is_err_and(|error| error.is::<streaming::Pending>()) || waits) {
 					out.streaming = true;
 					continue;
 				}
-				let texture = match if image.is_empty() { Ok(None) } else { self.decal_texture(&uri, context.stand_ins).map(Some) } {
+				let texture = match decal_key.color.as_deref().map(|uri| self.decal_texture(uri, context.stand_ins)).transpose() {
 					Ok(texture) => texture,
 					Err(error) if error.is::<streaming::Pending>() => {
 						out.streaming = true;
@@ -6333,12 +6510,10 @@ impl Renderer {
 					}
 					Err(error) => {
 						missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
-						stable &= !names_local_file(&uri);
+						stable &= !decal_key.color.as_deref().is_some_and(names_local_file);
 						continue;
 					}
 				};
-				let [normal, metalness, roughness] = maps.map(|map| map.map(|(map, _)| map));
-				let decal_key = MaterialKey { color: texture.is_some().then_some(uri), normal, metalness, roughness, emissive, clamped: decal.tiling.is_none() };
 				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, texture);
 				// Blend the face into the skin before lighting. In Studio Edit 0.751, avatars R6-face-half
 				// and R15-face-half show the black eye at half skin colour with the full reflection.
@@ -8078,7 +8253,7 @@ impl Renderer {
 		let draw_start = Instant::now();
 		let capture = renderdoc::view();
 		let profile = profile::Profile::new(&self.gpu);
-		let spans = profile::Spans::new();
+		let spans = profile::Spans::default();
 		let device = &self.gpu.device;
 		// the frame's one submission: its shadows, the occlusion, the scene and its effects
 		let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
@@ -8734,13 +8909,13 @@ impl Renderer {
 			}
 		}
 		let volume = match environment.clouds.filter(|_| sky_on > 0.5) {
-			Some(_) => match self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)) {
-				Ok(volume) => Some(volume),
-				Err(error) => {
-					stats.missing.push(format!("Terrain Clouds: {error}"));
-					None
-				}
-			},
+			// (without room for them now, made by a later frame)
+			Some(_) => match self.clouds.get().map_or_else(|| self.gpu.upload_room(clouds::VOLUME_BYTES), |_| Ok(())) {
+				Ok(()) => self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)).as_ref().map_err(String::clone),
+				Err(error) => Err(error.to_string()),
+			}
+			.map_err(|error| stats.missing.push(format!("Terrain Clouds: {error}")))
+			.ok(),
 			None => None,
 		};
 		let (buffer_width, buffer_height) = clouds::buffer_size(render_width, render_height, supersample);
@@ -11059,7 +11234,7 @@ impl UnfinishedMaterials {
 /// A part's mesh as [`Renderer::prepare_part`] takes it: [`Renderer::part_mesh`]'s, through
 /// [`Renderer::skinned_checked`].
 #[doc(hidden)]
-pub type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool)>;
+pub type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool, Option<String>)>;
 
 /// A fresh part's position in the scene and the rest of its inputs to [`Renderer::prepare_part`].
 type PartInput = (usize, PartMesh, PartMaterial, Vec<String>, Option<Part>);

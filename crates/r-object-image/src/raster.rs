@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use image::ImageDecoder;
 
-use crate::{Container, Image, ImageError, PixelFormat, layout, pixel};
+use crate::{Container, Declared, Image, ImageError, PixelFormat, layout, pixel};
 
 fn image_format(container: Container) -> Option<image::ImageFormat> {
 	Some(match container {
@@ -23,9 +23,8 @@ fn image_format(container: Container) -> Option<image::ImageFormat> {
 /// can take less than a bit; the decoder refuses it as it reads the header.
 const JPEG_TEXELS_A_BYTE: u64 = 1024;
 
-/// An image whose header claims a size past the limits, or a JPEG one its file can't hold (its decoder reports no
-/// missing texels), is refused before its texels are allocated.
-pub(crate) fn decode(bytes: &[u8], container: Container, limit: layout::Limit) -> Result<Image, ImageError> {
+/// The decoder at its texels, the header read, and the memory it may take.
+fn open(bytes: &[u8], container: Container, limit: layout::Limit) -> Result<(impl ImageDecoder + '_, image::Limits), ImageError> {
 	let Some(format) = image_format(container) else {
 		return Err(ImageError::Unrecognised);
 	};
@@ -33,10 +32,24 @@ pub(crate) fn decode(bytes: &[u8], container: Container, limit: layout::Limit) -
 	let mut limits = image::Limits::default();
 	limits.max_alloc = Some(limit.bytes());
 	reader.limits(limits.clone());
+	Ok((reader.into_decoder().map_err(|e| map_error(container, e))?, limits))
+}
 
+/// What [`decode`] gives, by the header ([`crate::declared`]).
+pub(crate) fn declared(bytes: &[u8], container: Container, limit: layout::Limit) -> Option<Declared> {
+	let (decoder, _) = open(bytes, container, limit).ok()?;
+	let (width, height) = decoder.dimensions();
+	limit.check(container, width, height, 1, 1).ok()?;
+	let wider = decoder.total_bytes().saturating_sub(u64::from(width) * u64::from(height) * 4);
+	Some(Declared { width, height, depth: 1, layers: 1, bytes: layout::chain_bytes(PixelFormat::Rgba8, width, height, 1, 1).saturating_add(wider) })
+}
+
+/// An image whose header claims a size past the limits, or a JPEG one its file can't hold (its decoder reports no
+/// missing texels), is refused before its texels are allocated.
+pub(crate) fn decode(bytes: &[u8], container: Container, limit: layout::Limit) -> Result<Image, ImageError> {
 	// As ImageReader::decode, with the size checked in between, before the decoder's own limit on memory: a size too large
 	// is then named as one
-	let mut decoder = reader.into_decoder().map_err(|e| map_error(container, e))?;
+	let (mut decoder, mut limits) = open(bytes, container, limit)?;
 	let (width, height) = decoder.dimensions();
 	limit.check(container, width, height, 1, 1)?;
 	limits.reserve(decoder.total_bytes()).and_then(|()| decoder.set_limits(limits)).map_err(|e| map_error(container, e))?;
@@ -195,6 +208,23 @@ pub(crate) fn looks_like_tga(bytes: &[u8]) -> bool {
 mod tests {
 	use super::*;
 	use crate::{Origin, png_rows};
+
+	#[test]
+	fn a_small_file_says_how_much_it_decodes_to() {
+		let said = |image: image::DynamicImage| {
+			let mut file = Vec::new();
+			image.write_to(&mut std::io::Cursor::new(&mut file), image::ImageFormat::Png).unwrap();
+			assert!(file.len() < 100_000, "{} bytes", file.len());
+			crate::declared(&file).unwrap()
+		};
+		// 2048 x 1024 texels down to 2 x 1 and 1 x 1
+		let gray = said(image::DynamicImage::new_luma8(2048, 1024));
+		assert_eq!(gray, Declared { width: 2048, height: 1024, depth: 1, layers: 1, bytes: (2 * (4u64.pow(11) - 1) / 3 + 1) * 4 });
+		// a strip's smaller levels are as much as itself, not a third of it
+		assert_eq!(said(image::DynamicImage::new_luma8(8192, 1)).bytes, 16383 * 4);
+		// 16 bits a channel are read as they are, then narrowed
+		assert_eq!(said(image::DynamicImage::new_rgba16(4, 4)).bytes, (16 + 4 + 1) * 4 + 16 * 4);
+	}
 
 	/// A PNG of `width` x `height` written by the png crate: `color`, 8 or 16 bits, an optional
 	/// palette and transparency chunk.
