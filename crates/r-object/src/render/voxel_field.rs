@@ -203,7 +203,7 @@ pub fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Option<(V
 /// The last voxel along `axis` that a light in voxel `source` starts whole in: the next one up, or its own at the end of its chunk.
 #[doc(hidden)]
 pub fn last_source(source: i32, axis: usize) -> i32 {
-	if (source + 1).rem_euclid(CHUNK[axis]) == 0 { source } else { source + 1 }
+	if source.rem_euclid(CHUNK[axis]) == CHUNK[axis] - 1 { source } else { source + 1 }
 }
 
 /// The face along `axis` at which voxel `at`, above a light in voxel `source`, weighs what it takes from the voxel before it: that
@@ -227,7 +227,7 @@ pub fn propagate(cover: &[Vec<f32>; 3], first: IVec3, [nx, ny, nz]: [usize; 3], 
 	let light = (light * 0.25).to_array();
 	let source = light.map(|at| at.floor() as i32);
 	let lo: [usize; 3] = std::array::from_fn(|axis| (source[axis] - first[axis]).clamp(0, size[axis] as i32) as usize);
-	let hi: [usize; 3] = std::array::from_fn(|axis| (last_source(source[axis], axis) + 1 - first[axis]).clamp(0, size[axis] as i32) as usize);
+	let hi: [usize; 3] = std::array::from_fn(|axis| (last_source(source[axis], axis) - first[axis] + 1).clamp(0, size[axis] as i32) as usize);
 	// Every stepped neighbour must stay inside [0..n): holds whenever the source box (up to 2x2x2) overlaps the grid.
 	assert!((0..3).all(|axis| lo[axis] < hi[axis]), "source {source:?} outside grid {first:?}..+{size:?}");
 	// each axis's voxels outward from the source's: its band, then up, then down, each with the step to its nearer

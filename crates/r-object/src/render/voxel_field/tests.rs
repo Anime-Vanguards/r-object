@@ -473,6 +473,13 @@
 		assert_eq!(Extent::of((Vec3::splat(-2000.0), Vec3::splat(2000.0)), [(Vec3::ZERO, 5000.0)].into_iter()), None);
 	}
 
+	/// A light so far out that its voxel is the last an `i32` holds: the voxels past it aren't counted beyond that.
+	#[test]
+	fn a_light_past_the_last_voxel_number_lights_its_own_voxel() {
+		let open: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0.0]);
+		assert_eq!(propagate(&open, IVec3::splat(i32::MAX), [1; 3], Vec3::splat(1e10)), [255]);
+	}
+
 	/// Outward band-ordered [`propagate`] must match the sorted-order reference byte-for-byte over varied box
 	/// sizes, lights in the box, on a voxel's faces and outside it, and voxels covered in part, in full and not at all.
 	#[test]
