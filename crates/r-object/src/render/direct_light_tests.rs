@@ -25,6 +25,12 @@ pub(super) fn serve_glass_roughness(state: &std::path::Path) {
 	}
 }
 
+/// Puts an even map of this level in the place of a material's own 2022 roughness map.
+pub(super) fn serve_even_roughness(state: &std::path::Path, material: u32, level: u8) {
+	let maps = materials::built_in_textures(material, true).expect("a material with maps").maps;
+	serve_even_map(state, maps[3].expect("a roughness map"), [level; 3]);
+}
+
 /// Puts even maps of these levels in the place of a material's own 2022 maps: colour, normal, metalness and roughness.
 pub(super) fn serve_even_maps(state: &std::path::Path, material: u32, levels: [[u8; 3]; 4]) {
 	let maps = materials::built_in_textures(material, true).expect("a material with maps").maps;

@@ -27,6 +27,11 @@ fn a_decal_on_a_file_mesh_shines_by_its_parts_own_material() {
 	crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
 	let white = file_uri(&white);
 	let (sand, fabric) = (1296, 1312);
+	// a Decal shines with the average of its part's roughness map, and Roblox's own maps are not there offline: the averages recorded of a Decal
+	// (materials::decal_shine), 0.734 on Sand and 0.872 on Fabric
+	for (material, level) in [(sand, 187), (fabric, 222)] {
+		direct_light_tests::serve_even_roughness(kit.state.path(), material, level);
+	}
 	// (its place in the recording's grid, its Material, whether the mesh has a TextureId, the recorded levels)
 	let balls = [
 		([-5.0, 2.5], materials::PLASTIC, false, [105.7, 104.8, 72.7, 104.7, 39.8, 0.0]),
