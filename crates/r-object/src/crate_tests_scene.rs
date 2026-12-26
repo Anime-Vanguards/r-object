@@ -193,6 +193,8 @@ pub mod scene {
     pub mod extract {
         #[cfg(test)]
         pub use r_object_extract::scene::extract::*;
+        #[cfg(test)]
+        mod reuse_tests;
     }
     pub mod guis {
         #[cfg(test)]

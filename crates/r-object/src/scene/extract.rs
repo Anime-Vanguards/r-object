@@ -125,6 +125,9 @@ struct Piece {
 	invisible_glass: Vec<(Ref, Part)>,
 	highlights: Vec<Ref>,
 	any_highlights: Vec<Ref>,
+	/// Whether the stretch was in a PlayerGui, for one with a world GUI that holds a ViewportFrame: what such a frame draws goes by
+	/// where the GUI is ([`super::guis::in_player_gui`]), and what is above the stretch may have moved since
+	in_player_gui: Option<bool>,
 }
 
 /// A stretch of a walk ([`RootReuse`]): one instance alone (a touched root's or container's own step,
@@ -578,6 +581,10 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		});
 		(document.roots.iter().copied().collect(), trees.collect())
 	});
+	let placed = |unit: Unit| match unit {
+		Unit::Tree { root, .. } => document.dom.get_by_ref(root).map(|root| super::guis::in_player_gui(document, root)),
+		Unit::One(_) => None,
+	};
 	for (index, &unit) in units.iter().enumerate() {
 		if let Some((roots, trees)) = &moved
 			&& let Unit::One(referent) | Unit::Tree { root: referent, .. } = unit
@@ -591,7 +598,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			.as_ref()
 			.and_then(|reuse| reuse.pieces.get(index))
 			.and_then(Option::as_ref)
-			.is_some_and(|(signature, _)| signature == signature_of(index));
+			.is_some_and(|(signature, piece)| signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
 		if !kept {
 			let start = order.len();
 			match unit {
@@ -739,6 +746,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
 				any_highlights: any_highlights[before.10..].to_vec(),
+				in_player_gui: met.iter().any(|&referent| holds_world_viewport(document, referent)).then(|| placed(unit)).flatten(),
 			}));
 		}
 	}
@@ -917,6 +925,11 @@ impl Lineages {
 			scene.lineage.entry(path.clone()).or_insert_with(|| self.get(document, referent));
 		}
 	}
+}
+
+/// Whether an instance is a SurfaceGui or BillboardGui that holds a ViewportFrame.
+fn holds_world_viewport(document: &Document, referent: Ref) -> bool {
+	document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "SurfaceGui" | "BillboardGui")) && super::guis::holds_viewport(document, referent)
 }
 
 /// Whether a stretch at `referent` is walked now that the moment moved instances: it stands in the world, under
