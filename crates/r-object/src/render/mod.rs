@@ -316,6 +316,8 @@ mod recorded_tricks_tests;
 #[cfg(test)]
 mod recorded_tricks_faces_tests;
 #[cfg(test)]
+mod recorded_viewport_place_tests;
+#[cfg(test)]
 mod recorded_world_tests;
 #[cfg(test)]
 mod docs_parts_tests;
