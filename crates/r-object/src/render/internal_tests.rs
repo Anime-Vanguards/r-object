@@ -286,9 +286,9 @@ mod sun_shadow_tests {
 			assert!(places.windows(2).all(|pair| pair[1].column == pair[0].column + pair[0].size()[0]), "{places:?}");
 			(cascades.iter().map(|cascade| cascade.texels).collect::<Vec<_>>(), size)
 		};
-		assert_eq!(atlas(4096), (vec![512, 1024, 1280, 1280], (4096, 1280)));
+		assert_eq!(atlas(4096), (vec![512, 1024, 1024, 1024], (3584, 1024)));
 		for limit in [8192, 16384] {
-			assert_eq!(atlas(limit), (SUN_SHADOWS.texels.to_vec(), (5376, 2560)));
+			assert_eq!(atlas(limit), (SUN_SHADOWS.texels.to_vec(), (4608, 2048)));
 		}
 		let (texels, (width, _)) = atlas(2048);
 		assert!(texels.len() == 4 && width <= 2048, "{texels:?} in {width}");
@@ -303,10 +303,10 @@ mod sun_shadow_tests {
 			([14.0, 50.0, 0.2], 0, [20.0, 52.0, -2.0741]),
 			([14.0, 50.0, 1.0], 0, [20.0, 52.0, -1.5682]),
 			([60.0, 50.0, 0.0], 1, [42.8014, 74.8014, 10.7003]),
-			([150.0, 50.0, 0.0], 2, [124.8373, 165.1598, 0.0]),
-			([330.0, 50.0, 0.0], 3, [535.0169, 602.6847, -142.6712]),
+			([150.0, 50.0, 0.0], 2, [133.1598, 165.1598, 0.0]),
+			([330.0, 50.0, 0.0], 3, [570.6847, 602.6847, -142.6712]),
 			([85.0, 70.0, 0.0], 1, [64.2705, 96.2705, 16.0676]),
-			([85.0, 70.0, 0.0], 2, [187.4557, 231.9527, 0.0]),
+			([85.0, 70.0, 0.0], 2, [199.9527, 231.9527, 0.0]),
 		];
 		let sun = environment::sun_direction(16.5, 38.0);
 		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
@@ -338,8 +338,8 @@ mod sun_shadow_tests {
 
 	/// The largest atlas a view can take: what surfaces read of four maps wholly covered by casters is 4352 x 2048 at most, looking along
 	/// the sun's rays near the floor, which the shadow cache's room holds. Across them the reach cuts the last map's rows, by more or less
-	/// as the camera moves within that map's step of 256 texels, 115 studs at this field of view: its middle, 562.5 studs ahead, goes to
-	/// 577 studs ahead of an eye at 0 and to 511 ahead of one at 50.
+	/// as the camera moves within that map's step of 256 texels, 115 studs at this field of view: its middle, 600 studs ahead, goes to
+	/// 657 studs ahead of an eye at 80 and to 546 ahead of one at 85.
 	#[test]
 	fn the_shadow_caches_room_holds_the_largest_sun_atlas() {
 		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
@@ -350,8 +350,8 @@ mod sun_shadow_tests {
 			assert_eq!(cascades.len(), 4);
 			lay_out_sun(&mut cascades.iter().map(|cascade| SunPlace::whole(cascade.texels).within(cascade.read)).collect::<Vec<_>>())
 		};
-		assert_eq!(atlas(0.0, Vec3::NEG_Z, Vec3::Y), (4352, 1024));
-		assert_eq!(atlas(50.0, Vec3::NEG_Z, Vec3::Y), (4352, 1280));
+		assert_eq!(atlas(80.0, Vec3::NEG_Z, Vec3::Y), (4352, 1024));
+		assert_eq!(atlas(85.0, Vec3::NEG_Z, Vec3::Y), (4352, 1152));
 		let sun = environment::sun_direction(16.2, 38.0);
 		let (width, height) = atlas(0.0, -sun, sun);
 		assert_eq!((width, height), (4352, 2048));
