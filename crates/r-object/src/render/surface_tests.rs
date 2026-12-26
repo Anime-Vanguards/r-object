@@ -161,6 +161,59 @@
 		drop((first, second, third, fourth, fifth, renderer));
 	}
 
+	/// Parts whose material misses a texture share one material, so that they still draw together, and each preparation
+	/// asks for the texture again.
+	#[test]
+	fn parts_share_a_material_whose_texture_is_missing() {
+		use crate::render::docs_parts_tests::{FRONT, view};
+		use crate::render::documented_tests::{Studio, daylight, lit};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		const CONCRETE: u32 = 816;
+		let studio = Studio::without_an_install("unfinished-material");
+		let folder = FixtureState::new("unfinished-material-maps");
+		let [color, normal] = ["color.png", "normal.png"].map(|name| folder.path().join(name));
+		let paint = |file: &std::path::Path| crate::output::write_png(file, 4, 4, &[128, 128, 255, 255].repeat(16), true).unwrap();
+		paint(&color);
+		let mut model = ModelBuilder::new("Model");
+		for index in 0..50 {
+			let position = Vec3::new((index % 10) as f32 * 1.2 - 5.4, (index / 10) as f32 * 1.2 - 2.4, 0.0);
+			model.part(&PartSpec { name: format!("Part{index}"), size: Vec3::ONE, cframe: Affine3A::from_translation(position), material: CONCRETE, ..Default::default() });
+		}
+		let mut scene = lit(model, daylight);
+		scene.materials.overrides = vec![(CONCRETE, "Tiles".into())];
+		scene.materials.variants = vec![crate::scene::MaterialVariant {
+			name: "Tiles".into(),
+			base_material: CONCRETE,
+			color_map: Some(file_uri(&color)),
+			normal_map: Some(file_uri(&normal)),
+			metalness_map: None,
+			roughness_map: None,
+			emissive_mask: None,
+			texture_pack: None,
+			studs_per_tile: 4.0,
+			pattern: 0,
+			alpha_mode: 3,
+			emissive_strength: 1.0,
+			emissive_tint: Vec3::ONE,
+		}];
+		// the materials of the draws, and the parts whose normal map is reported missing
+		let prepared = || {
+			let ahead = studio.renderer.prepare_views(&scene, &[view(FRONT, 0.0)], None, None, None).unwrap();
+			let draws: Vec<_> = ahead.prepared.draws.iter().filter(|draw| !draw.decal).map(|draw| draw.material.clone()).collect();
+			assert_eq!(draws.len(), 50);
+			assert!(draws.iter().all(|material| material.maps[0].is_some()));
+			let reported = ahead.prepared.parts.iter().filter(|part| part.missing.iter().any(|reason| reason.contains("normal.png"))).count();
+			let distinct: std::collections::HashSet<_> = draws.iter().map(Arc::as_ptr).collect();
+			(distinct.len(), draws[0].maps[1].is_some(), reported)
+		};
+		assert_eq!(prepared(), (1, false, 50));
+		paint(&normal);
+		// (threads that meet a material that loads may each make it, so how many there are now is not looked at)
+		let (_, normal_drawn, reported) = prepared();
+		assert_eq!((normal_drawn, reported), (true, 0), "the texture is there now");
+	}
+
 	#[test]
 	fn surface_groups_pack_per_face() {
 		let block = |material: u32, geometry: Geometry| crate::scene::Part {

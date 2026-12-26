@@ -5433,7 +5433,7 @@ impl Renderer {
 		let highlighted: std::collections::HashSet<usize> = scene.highlights.iter().flat_map(|highlight| highlight.parts.iter().copied()).collect();
 		let kept_glass: std::collections::HashSet<usize> = scene.kept_glass.iter().copied().collect();
 		let flags: Vec<u8> = (0..scene.parts.len()).map(|position| u8::from(highlighted.contains(&position)) | (u8::from(kept_glass.contains(&position)) << 1)).collect();
-		let context = PartContext { neon_share, use_2022: scene.materials.use_2022, viewport: scene.environment.viewport.is_some(), surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: key.map(|key| &key.local_keys) };
+		let context = PartContext { neon_share, use_2022: scene.materials.use_2022, viewport: scene.environment.viewport.is_some(), surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: key.map(|key| &key.local_keys), unfinished: Default::default() };
 		let table = (key.is_some() || clip.is_some_and(|c| c.live_gpu))
 			.then(|| prepared::part_context(&scene.materials, neon_share, context.viewport, context.surface_maps, context.play));
 		// the parts the last frame of a clip prepared the same (prepared::ClipGeometry), the others looked
@@ -6315,7 +6315,7 @@ impl Renderer {
 			}
 			let (material, face) = match face_layer {
 				Some((binding, decal)) => (binding, Some(decal)),
-				None => (self.bind_material(&key, missing, context.stand_ins, None), None),
+				None => (context.unfinished.bind(&key, missing, |missing| self.bind_material(&key, missing, context.stand_ins, None)), None),
 			};
 			if let Some(local_keys) = local_keys {
 				let uris = [&key.color, &key.normal, &key.metalness, &key.roughness, &key.emissive];
@@ -10578,6 +10578,37 @@ pub struct PartContext<'a> {
 	/// checked against them
 	#[doc(hidden)]
 	pub local_keys: Option<&'a HashMap<String, String>>,
+	#[doc(hidden)]
+	pub unfinished: UnfinishedMaterials,
+}
+
+/// The materials with a texture that did not load, and why, that one preparation's parts share. [`Renderer::bind_material`]
+/// keeps none of them, so that the next preparation asks for the texture again; made anew for every part, each part of a
+/// place whose texture is gone was a draw of its own.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct UnfinishedMaterials(Mutex<HashMap<MaterialKey, UnfinishedMaterial>>);
+
+/// The material and what is missing.
+type UnfinishedMaterial = (Arc<MaterialBinding>, Vec<String>);
+
+impl UnfinishedMaterials {
+	/// `key`'s material as an earlier part got it, else `make`'s, kept if that reports something missing. Every part
+	/// reports it.
+	fn bind(&self, key: &MaterialKey, missing: &mut Vec<String>, make: impl FnOnce(&mut Vec<String>) -> Arc<MaterialBinding>) -> Arc<MaterialBinding> {
+		if let Some((material, reasons)) = self.0.lock().get(key) {
+			missing.extend(reasons.iter().cloned());
+			return material.clone();
+		}
+		// (made without the lock: a texture may load on this thread's pool, whose other parts come here too)
+		let mut reasons = Vec::new();
+		let made = make(&mut reasons);
+		if reasons.is_empty() {
+			return made;
+		}
+		missing.extend(reasons.iter().cloned());
+		self.0.lock().entry(key.clone()).or_insert((made, reasons)).0.clone()
+	}
 }
 
 /// A part's mesh as [`Renderer::prepare_part`] takes it: [`Renderer::part_mesh`]'s, through
