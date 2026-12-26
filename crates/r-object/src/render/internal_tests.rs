@@ -253,21 +253,31 @@ mod sun_shadow_tests {
 	fn the_suns_blur_is_as_wide_along_each_axis_as_measured() {
 		let (first, last) = (5.0 / 48.0, 0.5573);
 		let (weights, taps) = SunCascade::kernel(first, 0.2);
-		let row = [12870.0, 11440.0, 8008.0, 4368.0, 1820.0, 560.0f32];
+		let row = [12870.0, 11440.0, 8008.0, 4368.0, 1820.0, 560.0f64];
 		assert_eq!(taps, 5);
-		for (weights, (reach, outermost)) in weights.iter().zip([(5, 1.0 - 2.0 * 697.0 / 65536.0), (4, 1.0)]) {
-			for (offset, weight) in weights.iter().enumerate() {
-				let share = if offset == reach { outermost } else { 1.0 };
-				let expected = if offset <= reach { share * row[offset] / row[0] } else { 0.0 };
-				assert!((weight / weights[0] - expected).abs() < 1e-5, "{offset} texels out: {weight}, {expected} expected");
-			}
+		for (offset, weight) in weights[0].iter().enumerate() {
+			let share = if offset == 5 { 1.0 - 2.0 * 697.0 / 65536.0 } else { 1.0 };
+			let expected = row.get(offset).map_or(0.0, |own| share * own / row[0]);
+			assert!((f64::from(weight / weights[0][0]) - expected).abs() < 1e-5, "{offset} texels out: {weight}, {expected} expected");
 		}
-		let reach = |softness: f32| SunCascade::kernel(first, softness).0.map(|weights| weights.iter().rposition(|weight| *weight > 0.0).unwrap());
-		assert_eq!((reach(0.0), reach(0.05), reach(1.0)), ([1, 1], [3, 2], [8, 8]));
+		// (along the columns the middle and two pairs of texels, 64,142 together: each sample's weight as the nearest 32-bit number, and the second texel's share)
+		let mut columns = [0.0; 16];
+		columns[..3].copy_from_slice(&[12870.0, 11440.0 + 8008.0, 4368.0 + 1820.0].map(|own: f64| (own / 64142.0) as f32));
+		columns[9..11].copy_from_slice(&[8008.0f64 / 19448.0, 1820.0 / 6188.0].map(|share| share as f32));
+		assert_eq!(weights[1], columns);
+		let reach = |softness: f32| {
+			let [rows, columns] = SunCascade::kernel(first, softness).0;
+			let pairs = columns[1..5].iter().filter(|weight| **weight > 0.0).count();
+			(rows.iter().rposition(|weight| *weight > 0.0).unwrap(), 2 * pairs - usize::from(columns[8 + pairs] == 0.0))
+		};
+		assert_eq!((reach(0.0), reach(0.05), reach(1.0)), ((1, 1), (3, 2), (8, 8)));
+		// (a blur of 7 steps: 3,432, 3,003 + 2,002 and 1,001 + 364 of 16,172, the first one last bit more than the nearest 32-bit number and the last one less)
+		let seven = SunCascade::kernel(0.784 / 7.0, 0.2).0[1];
+		assert_eq!(&seven[..4], &[(3432.0f64 / 16172.0) as f32 + 2.0f32.powi(-26), (5005.0f64 / 16172.0) as f32, (1365.0f64 / 16172.0) as f32 - 2.0f32.powi(-27), 0.0]);
 		// (row 2 with its outermost texels as the others' would make the blur under two steps)
 		let mut narrow = [2.0, 1.0];
 		add_outermost(&mut narrow, 1.0, 1);
-		assert_eq!(narrow[0] / narrow[1], SUN_BLUR_HARD[0] / SUN_BLUR_HARD[1]);
+		assert_eq!(narrow[0] / narrow[1], f64::from(SUN_BLUR_HARD[0] / SUN_BLUR_HARD[1]));
 		assert_eq!(SunCascade::kernel(first, 1.0), SunCascade::kernel(first, 4.0));
 		assert_eq!(SunCascade::kernel(last, 0.2), SunCascade::kernel(last, 0.0));
 	}

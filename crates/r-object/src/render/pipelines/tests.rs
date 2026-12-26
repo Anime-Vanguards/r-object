@@ -43,7 +43,7 @@
 	/// The compute pass and the two fragment passes blur and store a light's moments by the same functions.
 	#[test]
 	fn point_shadow_passes_share_their_blur() {
-		for name in ["point_shadow_reach", "point_shadow_weight", "stored_moments", "column_pair"] {
+		for name in ["point_shadow_reach", "point_shadow_weight", "cut_moments", "stored_moments", "column_pair"] {
 			let body = |source: &str| {
 				let source = source.replace('\r', "");
 				let from = source.find(&format!("fn {name}(")).expect(name);

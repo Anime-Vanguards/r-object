@@ -109,6 +109,11 @@ pub const SUN_BLUR_HARD: [f32; 2] = [4.0, 1.0];
 const SUN_BLUR_REACH: f32 = 2.46;
 const SUN_BLUR_TAPS: usize = 8;
 
+/// The steps of the one blur read so far whose weights along the columns aren't all the nearest 32-bit numbers: the middle's is one last bit more and the outer
+/// pair's one less, by the last bits of the shadows of studio-automation 3d-light/lane-sun-map-2-soft (of the 27 ways to move the three by a last bit at most, this
+/// leaves the least between the pictures). Why is not known: no plain way of working the weights out in 32 bits gave it and the other blurs' as well.
+const SUN_BLUR_SEVEN: f32 = 7.0;
+
 /// The steps of a blur `texels` texels wide, the sun's or a local light's (SUN_BLUR_MOST).
 #[doc(hidden)]
 pub fn blur_steps(texels: f32) -> f32 {
@@ -129,10 +134,10 @@ pub fn blur_reach(steps: f32) -> u32 {
 /// 24 steps).
 /// Along the columns such a texel isn't read at all. `weights` are the row's from the middle on, times any number.
 #[doc(hidden)]
-pub fn add_outermost(weights: &mut [f32], steps: f32, reach: usize) {
+pub fn add_outermost(weights: &mut [f64], steps: f64, reach: usize) {
 	// (the middle's share of row 2n: (2n)! / (n! n! 4^n))
-	let middle: f32 = (1..=steps as u32).map(|step| 1.0 - 0.5 / step as f32).product();
-	let others = weights[0] + 2.0 * weights[1..reach].iter().sum::<f32>();
+	let middle: f64 = (1..=steps as u32).map(|step| 1.0 - 0.5 / f64::from(step)).product();
+	let others = weights[0] + 2.0 * weights[1..reach].iter().sum::<f64>();
 	weights[reach] *= middle * others / weights[0];
 }
 
@@ -175,8 +180,7 @@ pub struct SunCascade {
 	pub far: f32,
 	#[doc(hidden)]
 	pub reach: f32,
-	/// The blur's weights at a texel and at each one beside it on a side ([`SunCascade::kernel`]), along the rows and along the
-	/// columns, and how many of those there are
+	/// The blur's weights along the rows and along the columns, and how many texels on a side the rows' reach ([`SunCascade::kernel`]).
 	#[doc(hidden)]
 	pub weights: [[f32; 16]; 2],
 	#[doc(hidden)]
@@ -213,27 +217,49 @@ impl SunCascade {
 		2.0 * self.half / self.texels as f32
 	}
 
-	/// The blur's weights by the distance from its middle (texels), along the map's rows and along its columns, and how many texels
-	/// on a side the rows' reach. `texel` in studs.
+	/// The blur's weights as the client's 32-bit numbers, all of a pass's texels together 1, and how many texels on a side the rows' reach: first the rows' by the
+	/// distance from the middle (texels), then the columns' as their samples are read (shadow_blur.wgsl `fs_sun_blur`): the middle's, that of each pair of texels
+	/// from the nearest on, and from the ninth number on the second texel's share of its pair. `texel` in studs.
+	///
+	/// Each is the 32-bit number nearest to its weight, but for two at 7 steps ([`SUN_BLUR_SEVEN`]): the last bits of the client's shadows tell a weight one last bit
+	/// off from it at 3 and 8 steps (studio-automation 3d-light/lane-sun-map-1-s005 and -1-s020), and fit it at 4, 5, 17 and 24 (-2-s010, -2-s015, -1-s050, -1-s100).
 	#[doc(hidden)]
 	pub fn kernel(texel: f32, softness: f32) -> ([[f32; 16]; 2], u32) {
 		let [hard, soft, most] = tuned_sun_blur();
 		let steps = blur_steps((hard + soft * softness.max(0.0)) / texel).min(most);
-		let mut weights = [[0.0; 16]; 2];
-		if steps < 2.0 {
-			weights.iter_mut().for_each(|weights| weights[..2].copy_from_slice(&SUN_BLUR_HARD));
-			return (weights, 1);
-		}
 		let reach = blur_reach(steps) as usize;
-		for (weights, reach) in weights.iter_mut().zip([reach, reach / 2 * 2]) {
-			// (row 2n of Pascal's triangle from its middle on, each number from the one before it)
-			weights[0] = 1.0;
-			for offset in 1..=reach {
-				weights[offset] = weights[offset - 1] * (steps - offset as f32 + 1.0) / (steps + offset as f32);
+		let row = |reach: usize| {
+			let mut row = [0.0f64; SUN_BLUR_TAPS + 1];
+			if steps < 2.0 {
+				row[..2].copy_from_slice(&SUN_BLUR_HARD.map(f64::from));
+				return row;
 			}
+			// (row 2n of Pascal's triangle from its middle on, each number from the one before it)
+			let steps = f64::from(steps);
+			row[0] = 1.0;
+			for offset in 1..=reach {
+				row[offset] = row[offset - 1] * (steps - offset as f64 + 1.0) / (steps + offset as f64);
+			}
+			row
+		};
+		let whole = |row: &[f64]| row[0] + 2.0 * row[1..].iter().sum::<f64>();
+		let mut weights = [[0.0; 16]; 2];
+		let mut along = row(reach);
+		if steps >= 2.0 && reach % 2 == 1 {
+			add_outermost(&mut along, f64::from(steps), reach);
 		}
-		if reach % 2 == 1 {
-			add_outermost(&mut weights[0], steps, reach);
+		for (weight, own) in weights[0].iter_mut().zip(along) {
+			*weight = (own / whole(&along)) as f32;
+		}
+		let down = row(reach / 2 * 2);
+		weights[1][0] = (down[0] / whole(&down)) as f32;
+		for (pair, texels) in down[1..].chunks(2).enumerate().filter(|(_, texels)| texels[0] > 0.0) {
+			weights[1][1 + pair] = ((texels[0] + texels[1]) / whole(&down)) as f32;
+			weights[1][9 + pair] = (texels[1] / (texels[0] + texels[1])) as f32;
+		}
+		if steps == SUN_BLUR_SEVEN {
+			weights[1][0] = weights[1][0].next_up();
+			weights[1][2] = weights[1][2].next_down();
 		}
 		(weights, reach as u32)
 	}

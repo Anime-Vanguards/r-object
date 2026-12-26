@@ -1527,8 +1527,8 @@ fn a_soft_shadow_edge_has_the_steps_of_a_depth_cut_to_20_bits_first() {
 	assert!(sorted[14] <= 1.0 && sorted[19] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
-/// What the blur of the sun's shadow map stores is cut to 16-bit floats, and what is added before the cut against 32-bit rounding (shadow_blur.wgsl SUN_MOMENTS_SLACK) must not
-/// lift a number over its next bit. (x, y, level) are 16 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b that hang on one such number, drawn at
+/// What the blur of the sun's shadow map stores is cut to 16-bit floats, and nothing may be added before the cut (shadow_blur.wgsl `cut_moments`) that lifts a number
+/// over its next bit. (x, y, level) are 16 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b that hang on one such number, drawn at
 /// random from those it moves by 2.5 levels and more, none within 24 pixels of another. In a calculation of the map 15 are within 1.5 levels; with 1.5e-6 added one is.
 #[test]
 fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
@@ -1545,6 +1545,41 @@ fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
 	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &pixels);
 	let (half, most) = if software { (4, 8) } else { (7, 11) };
 	assert!(sorted[half] <= 1.0 && sorted[most] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// Where one face fills a whole column of the sun's blur, the 32-bit rounding of its sum decides the last bit of the 16-bit number it stores, so the samples are added
+/// in the client's order and with its weights (shadow_blur.wgsl `fs_sun_blur`, render::SUN_BLUR_SEVEN). (x, y, level) are pixels of two recordings of 2880 x 1620 that
+/// hang on such a bit, drawn at random from those the order and the weights move by 2.5 to 20 levels, 40 or brighter, none within 6 pixels of another: 24 of
+/// studio-automation 3d-light/lane-sun-map-1-s005, whose blur takes 3 steps, and 15 of lane-sun-map-2-soft, whose blur takes 7. In a calculation of the map half are within
+/// 0.3 and 0.4 levels, and 23 and 13 within 1.5; with the middle added first, the nearest weights and 5e-7 before the cut none are, and half are 3.8 and 5 off or more.
+#[test]
+fn the_suns_blur_adds_its_columns_as_the_client_does() {
+	const THREE_STEPS: [(usize, usize, f32); 24] = [
+		(210, 505, 121.0), (345, 515, 106.0), (1745, 515, 97.0), (215, 525, 117.0), (215, 535, 122.0), (345, 535, 117.0), (1760, 540, 55.0), (1760, 550, 64.0),
+		(2830, 600, 119.0), (2825, 610, 98.0), (2835, 615, 122.0), (2830, 635, 92.0), (800, 650, 56.0), (2835, 650, 93.0), (2210, 1315, 82.0), (2205, 1330, 42.0),
+		(2215, 1355, 50.0), (2195, 1420, 48.0), (80, 1425, 119.0), (2200, 1445, 52.0), (2195, 1455, 87.0), (2205, 1460, 50.0), (1480, 1485, 73.0), (2270, 1535, 59.0),
+	];
+	const NEAR_POLES: [([f32; 2], [f32; 2]); 10] = [
+		([-3.076, -10.374], [0.368, 0.564]), ([-3.279, -2.448], [0.392, 0.316]), ([-3.197, 6.088], [0.327, 0.684]), ([-3.203, 8.552], [0.353, 0.783]),
+		([-2.938, 9.784], [0.394, 0.266]), ([3.461, -5.83], [0.279, 0.29]), ([3.648, 0.648], [0.45, 0.866]), ([3.417, 6.55], [0.238, 0.936]),
+		([3.434, 7.589], [0.338, 0.876]), ([3.659, 11.763], [0.249, 0.638]),
+	];
+	const SEVEN_STEPS: [(usize, usize, f32); 15] = [
+		(1954, 202, 44.0), (1316, 204, 136.0), (594, 242, 47.0), (1006, 624, 49.0), (384, 626, 105.0), (1948, 632, 86.0), (386, 634, 93.0), (1508, 654, 54.0),
+		(2202, 658, 44.0), (400, 682, 93.0), (1750, 692, 123.0), (946, 1050, 78.0), (950, 1064, 58.0), (956, 1092, 69.0), (540, 1142, 42.0),
+	];
+	const FAR_POLES: [([f32; 2], [f32; 2]); 14] = [
+		([-22.029, -17.767], [0.762, 0.716]), ([-22.115, 3.568], [0.718, 1.382]), ([-22.093, 5.635], [0.683, 1.031]), ([-21.518, 29.935], [0.329, 0.477]),
+		([-6.597, -25.56], [0.634, 0.875]), ([-6.676, -16.944], [0.702, 0.864]), ([-6.617, -10.929], [0.322, 1.463]), ([-6.951, -8.253], [0.396, 1.171]),
+		([-7.034, -1.618], [0.429, 0.586]), ([-6.789, 13.286], [0.78, 1.004]), ([-7.241, 15.907], [0.434, 1.469]), ([-7.217, 36.985], [0.65, 0.399]),
+		([7.522, 16.787], [0.409, 1.104]), ([7.57, 31.773], [0.546, 0.747]),
+	];
+	let poles = |poles: &[([f32; 2], [f32; 2])], tall: f32| -> Vec<(Vec3, Vec3)> { poles.iter().map(|&([x, z], [deep, wide])| (Vec3::new(x, tall / 2.0, z), Vec3::new(deep, tall, wide))).collect() };
+	let above = |height: f32| CameraSpec::LookAt { eye: [0.01, height, 0.0], target: [0.0; 3], fov: 50.0 };
+	let (off, sorted) = levels_off(&poles(&NEAR_POLES, 2.25), 0.05, above(14.0), &THREE_STEPS);
+	assert!(sorted[11] <= 1.0 && sorted[17] <= 1.5, "3 steps, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	let (off, sorted) = levels_off(&poles(&FAR_POLES, 5.0), 0.2, above(60.0), &SEVEN_STEPS);
+	assert!(sorted[7] <= 1.0 && sorted[11] <= 1.5, "7 steps, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
 /// Where the blur of the sun's shadow map reaches an odd number of texels along the rows, the outermost weighs a little less than its row of Pascal's triangle
