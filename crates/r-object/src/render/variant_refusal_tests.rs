@@ -11,11 +11,40 @@
 		assert!(matches!(assets.local_only().fetch(uri), Err(r_object_assets::AssetError::NotFound(_))), "the store answers with the remembered refusal");
 	}
 
-	/// A white Plastic block whose MaterialVariant's ColorMap is `ID`, drawn by `renderer`: its material, what it reported
-	/// missing.
-	fn variant_block(renderer: &Renderer) -> (PartMaterial, Vec<String>) {
-		let part = crate::scene::Part { path: "Block".into(), material_variant: "Bad".into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
-		let variant = crate::scene::MaterialVariant {
+	/// While a window still downloads the ColorMap of a variant in AlphaMode Overlay, the variant glows in the part's colour, as one
+	/// without a ColorMap does, and as it will once the map is here and lets that colour through.
+	#[test]
+	fn a_variant_glows_in_the_parts_color_while_its_color_map_downloads() {
+		let state = FixtureState::new("variant-glow-downloads");
+		let renderer = renderer(state.path(), true);
+		let part = crate::scene::Part { path: "Block".into(), color: Vec3::new(0.8, 0.2, 0.1), material_variant: "Glowing".into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
+		let maps = waiting_for(&texels::material_key(ID), TextureUse::Color);
+		let glow = |color_map: Option<&str>, alpha_mode: u32| {
+			let variant = crate::scene::MaterialVariant { name: "Glowing".into(), color_map: color_map.map(str::to_owned), alpha_mode, emissive_strength: 0.5, emissive_tint: Vec3::new(1.0, 0.5, 0.25), ..variant() };
+			let materials = Materials { variants: vec![variant], ..Materials::default() };
+			let material = renderer.part_material(&part, &materials, &mut Vec::new(), None, Some((&maps, &Default::default())));
+			assert_eq!(material.streaming, color_map.is_some());
+			assert!(material.key.color.is_none());
+			material.emissive
+		};
+		let plain = glow(None, 0);
+		assert!(plain.x > plain.y && plain.y > plain.z && plain.z > 0.0, "{plain}");
+		for alpha_mode in 0..4 {
+			let shown = glow(Some(ID), alpha_mode);
+			assert!(shown.abs_diff_eq(plain, 1e-5 * plain.x), "AlphaMode {alpha_mode}: {shown}, {plain} without a map");
+		}
+	}
+
+	/// A window's stream during a draw, one image still on its way.
+	fn waiting_for(uri: &str, usage: TextureUse) -> streaming::MapStream {
+		let stream = streaming::MapStream { active: std::sync::atomic::AtomicBool::new(true), loads: std::sync::OnceLock::new() };
+		stream.loads.get_or_init(Default::default).pending.lock().insert(streaming::Key::Image(uri.to_owned(), usage), std::time::Instant::now());
+		stream
+	}
+
+	/// A variant of Plastic whose ColorMap is `ID`.
+	fn variant() -> crate::scene::MaterialVariant {
+		crate::scene::MaterialVariant {
 			name: "Bad".into(),
 			base_material: 256,
 			color_map: Some(ID.into()),
@@ -29,8 +58,14 @@
 			alpha_mode: 3,
 			emissive_strength: 0.0,
 			emissive_tint: Vec3::ONE,
-		};
-		let materials = Materials { variants: vec![variant], ..Materials::default() };
+		}
+	}
+
+	/// A white Plastic block whose MaterialVariant's ColorMap is `ID`, drawn by `renderer`: its material, what it reported
+	/// missing.
+	fn variant_block(renderer: &Renderer) -> (PartMaterial, Vec<String>) {
+		let part = crate::scene::Part { path: "Block".into(), material_variant: "Bad".into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
+		let materials = Materials { variants: vec![variant()], ..Materials::default() };
 		let mut missing = Vec::new();
 		let material = renderer.part_material(&part, &materials, &mut missing, None, None);
 		(material, missing)

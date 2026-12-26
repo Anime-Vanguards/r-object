@@ -766,7 +766,7 @@ fn a_variants_alpha_mode_decides_what_its_colour_maps_alpha_does() {
 
 /// A variant whose ColorMap is not here (offline, and never downloaded) leaves the part's colour in every AlphaMode, as Studio 0.751 does
 /// until it has its answer (studio-public-api variant-missing-map: Opaque, Overlay, Transparency and TintMask alike). Its emissive mask
-/// glows in that colour as well.
+/// glows in that colour as well, as that of a variant without a ColorMap does (no recording has a mask beside a missing map).
 #[test]
 fn a_variant_without_its_color_map_shows_the_parts_color_in_every_alpha_mode() {
 	let bench = Bench::new(&[("7000002".to_owned(), flat([255; 4]))], &[]);

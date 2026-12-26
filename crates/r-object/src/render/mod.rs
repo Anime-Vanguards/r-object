@@ -6041,7 +6041,7 @@ impl Renderer {
 				missing.push(format!("{}: {error:#} (its SurfaceAppearance hides it)", part.path));
 				return (out, stable && !names_local_file(uri));
 			}
-			// a MaterialVariant's map in AlphaMode Overlay that is not here, and not refused for good (Renderer::variant_refused), leaves
+			// a MaterialVariant's map in AlphaMode Overlay that is not here (nor, in a single picture, refused for good: Renderer::variant_refused) leaves
 			// the part's colour, as in the other modes: the white that stands in for a missing map would be laid over it. Studio 0.751
 			// shows the whole colour in every mode until it has its answer (studio-public-api variant-missing-map)
 			if varied
@@ -10380,7 +10380,12 @@ impl Renderer {
 		}
 		material.pack_proofs = pack_proofs;
 		if let Some((maps, held)) = streaming {
+			let overlaid = material.varied && material.flags & TEX_ALPHA_OVERLAY != 0;
 			maps.stream(self, &mut material, held);
+			// (the glow takes the overlaid colour from the shader, and until the map is here there is none)
+			if overlaid && material.key.color.is_none() {
+				material.emissive *= linear(part.color);
+			}
 		}
 		material
 	}
