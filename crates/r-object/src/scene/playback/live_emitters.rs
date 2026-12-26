@@ -115,6 +115,8 @@ pub(super) struct Worked {
 	/// Its last Clear
 	pub(super) cleared: f32,
 	pub(super) longest: f32,
+	/// Its births' velocities are those their parts were said to have ([`Resolved::tell_velocities`])
+	pub(super) told: bool,
 	/// It can go on from here (module docs)
 	pub(super) incremental: bool,
 	/// How many of its births are bursts' (in front of Rate's)
@@ -187,9 +189,9 @@ impl Slot {
 		Self { referent: emitter.referent, system: system_key(emitter), births: Births::default(), kept: Kept::default() }
 	}
 
-	/// Whether its births stand where sets or tweens had its part.
+	/// Whether its births stand where sets or tweens had its part, or go as fast as sets said it went.
 	fn placed_by_sets(&self) -> bool {
-		self.kept.worked.as_ref().is_some_and(|worked| worked.historical) && !self.births.is_empty()
+		self.kept.worked.as_ref().is_some_and(|worked| worked.historical || worked.told) && !self.births.is_empty()
 	}
 
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
@@ -374,7 +376,7 @@ impl Resolved<'_> {
 			// Out of the viewer's view, or at TimeScale 0, a birth doesn't age. Where sets place it, it is kept as drawn from
 			// the longest life on (`Kept::drawn`), so its part's sets needn't be; what the emitter itself was set to then is
 			// read as long as it is out ([`Resolved::born_with`]).
-			let earliest = if worked.historical { made.max(self.time - LONGEST_LIFE) } else { made };
+			let earliest = if worked.historical || worked.told { made.max(self.time - LONGEST_LIFE) } else { made };
 			let oldest = earliest - NEED_MARGIN;
 			if let Some(id) = emitter.referent {
 				let from = needs.own.entry(id).or_insert(made - NEED_MARGIN);
@@ -386,7 +388,8 @@ impl Resolved<'_> {
 			}
 			// A local attachment depends on its supporting part even without Motion.
 			// After a move, the former mount can still supply an earlier birth pose.
-			if worked.historical && let Some(id) = emitter.referent {
+			// A velocity its part was said to have is read at each birth's frame, wherever the part stands.
+			if (worked.historical || worked.told) && let Some(id) = emitter.referent {
 				let mut models = std::collections::HashSet::new();
 				let mut retain = |at: Ref| {
 					if at.is_none() {
@@ -669,6 +672,10 @@ impl Resolved<'_> {
 		} else {
 			(super::rest_cframe(document, worked.parent)?, worked.anchor)
 		};
+		// (a part that came to say how fast it goes: every particle out is asked again)
+		if self.takes_velocity(emitter, referent) && self.tells_velocity(document, Self::lender(document, worked.parent).0) {
+			return None;
+		}
 		// a frame that stands still: where it stood
 		if !historical && let TrailAnchor::Static { cframe } = worked.anchor
 			&& !affine_bits_eq(&cframe, &parent_now)
@@ -780,7 +787,7 @@ impl Resolved<'_> {
 			// after the bursts before it, in front of the Rate births
 			let made = worked.bursts_out.make(pt, count, emitter.emit_count);
 			let (stream, before) = ((1 << 40) + ((ordinal + burst as u64) << 20), worked.bursts_before[burst]);
-			insert_all(births, worked.bursts, (0..made).map(|index| Birth { at, born: pt, spawned, cframe, velocity, stream: stream + index, index: before + index, size, follow: None }));
+			insert_all(births, worked.bursts, (0..made).map(|index| Birth { at, born: pt, spawned, cframe, velocity, spin: Vec3::ZERO, stream: stream + index, index: before + index, size, follow: None }));
 			insert_all(frames, worked.bursts, std::iter::repeat_n(at, made as usize));
 			if let Some(p) = birth_poses {
 				insert_all(poses, worked.bursts, std::iter::repeat_n(p, made as usize));
@@ -833,6 +840,7 @@ impl Resolved<'_> {
 					spawned: birth.cur_s,
 					cframe,
 					velocity,
+					spin: Vec3::ZERO,
 					stream: birth.stream,
 					index: birth.stream - 1 + through(birth.frame),
 					size: size_at(birth.frame),

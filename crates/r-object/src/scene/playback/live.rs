@@ -608,7 +608,7 @@ pub(super) fn places(action: &Action) -> bool {
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1")
+	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
 }
 
 /// A write already resolved beyond the last recorded frame. Indices stay valid

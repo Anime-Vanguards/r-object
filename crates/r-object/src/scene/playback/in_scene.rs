@@ -187,7 +187,10 @@ pub struct Birth {
 	/// [`ParticleEmitter::lived`](super::particles::ParticleEmitter::lived))
 	pub spawned: f32,
 	pub cframe: Affine3A,
+	/// How fast its part went then, at the part's centre
 	pub velocity: Vec3,
+	/// How fast its part turned then, as the recording says ([`Resolved::told_velocity`]): it adds to a particle born away from the centre
+	pub spin: Vec3,
 	pub stream: u64,
 	/// Its place among the emitter's spawns, from 0: Emit's and Rate's alike in time order, a frame's
 	/// bursts before its Rate spawns (a Random flipbook's frames follow it: render::particles::flipbook).

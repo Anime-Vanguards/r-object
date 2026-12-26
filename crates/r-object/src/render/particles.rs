@@ -627,7 +627,7 @@ pub fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, 
 #[allow(clippy::too_many_arguments)]
 pub fn particle(emitter: &ParticleEmitter, frame: &glam::Affine3A, size: Vec3, inherited: Vec3, age: f32, lived: f32, index: u64, rng: &mut Rng) -> Option<Particle> {
 	let sim = EmitterSim::new(emitter, false);
-	particle_with(emitter, &sim, SpawnSample { frame, size, inherited, age, lived, index, with: emitter.born_with(f32::MAX) }, rng)
+	particle_with(emitter, &sim, SpawnSample { frame, size, inherited, spin: Vec3::ZERO, age, lived, index, with: emitter.born_with(f32::MAX) }, rng)
 }
 
 /// A particle's Lifetime: the first draw of its stream ([`particle_with`]; [`particle_layers`] draws it again).
@@ -955,8 +955,22 @@ fn turned(emitter: &ParticleEmitter, rotation: f32, rot_speed: f32, lifetime: f3
 
 /// The velocity a particle takes over from the part it left; one that moves with the part takes none.
 pub(super) fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> Vec3 {
+	share_of(emitter, birth, birth.velocity)
+}
+
+/// The turning a particle takes over from its part: it goes as fast as the part does where it is born ([`taken_over`]).
+pub(super) fn inherited_spin(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> Vec3 {
+	share_of(emitter, birth, birth.spin)
+}
+
+fn share_of(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth, of: Vec3) -> Vec3 {
 	let share = emitter.born_with(birth.at).launch.velocity_inheritance;
-	if emitter.locked_to_part || share == 0.0 { Vec3::ZERO } else { birth.velocity * share }
+	if emitter.locked_to_part || share == 0.0 { Vec3::ZERO } else { of * share }
+}
+
+/// What a particle born `away` from its part's centre takes over.
+fn taken_over(inherited: Vec3, spin: Vec3, away: Vec3) -> Vec3 {
+	if spin == Vec3::ZERO { inherited } else { inherited + spin.cross(away) }
 }
 
 /// Birth-time invariant draws and transforms for one living particle (`Birth`), eliminating
@@ -968,6 +982,7 @@ struct CachedBirth {
 	at: f32,
 	cframe: glam::Affine3A,
 	inherited: Vec3,
+	inherited_spin: Vec3,
 	size: Vec3,
 	lifetime: f32,
 	start: Vec3,
@@ -997,7 +1012,8 @@ impl CachedBirth {
 		let direction = spread(direction, with.launch.spread_angle, &mut rng);
 		let rotation = birth.cframe.matrix3;
 		let start = Vec3::from(birth.cframe.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
-		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited(emitter, birth);
+		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed
+			+ taken_over(inherited(emitter, birth), inherited_spin(emitter, birth), start - Vec3::from(birth.cframe.translation));
 		let acceleration = pull(emitter, &birth.cframe);
 		let terminal = if sim.has_drag { if emitter.locked_to_part { acceleration / sim.k } else { sim.terminal_world } } else { Vec3::ZERO };
 		let rot_base = rng.range(with.rotation);
@@ -1024,6 +1040,7 @@ impl CachedBirth {
 			at: birth.at,
 			cframe: birth.cframe,
 			inherited: inherited(emitter, birth),
+			inherited_spin: inherited_spin(emitter, birth),
 			size: birth.size,
 			lifetime,
 			start,
@@ -1052,6 +1069,7 @@ impl CachedBirth {
 			&& affine_bits_eq_p(self.cframe, birth.cframe)
 			&& vec3_bits_eq_p(self.size, birth.size)
 			&& vec3_bits_eq_p(self.inherited, inherited(emitter, birth))
+			&& vec3_bits_eq_p(self.inherited_spin, inherited_spin(emitter, birth))
 	}
 
 	#[inline]
@@ -1351,6 +1369,7 @@ struct SpawnSample<'a> {
 	frame: &'a glam::Affine3A,
 	size: Vec3,
 	inherited: Vec3,
+	spin: Vec3,
 	age: f32,
 	lived: f32,
 	index: u64,
@@ -1364,7 +1383,7 @@ fn pull(emitter: &ParticleEmitter, frame: &glam::Affine3A) -> Vec3 {
 }
 
 fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSample<'_>, rng: &mut Rng) -> Option<Particle> {
-	let SpawnSample { frame, size, inherited, age, lived, index, with } = sample;
+	let SpawnSample { frame, size, inherited, spin: turning, age, lived, index, with } = sample;
 	let lifetime = rng.range(with.lifetime).min(LONGEST_LIFE);
 	if in_scene::expired(age, lived, lifetime) {
 		return None;
@@ -1374,7 +1393,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	let direction = spread(direction, with.launch.spread_angle, rng);
 	let rotation = frame.matrix3;
 	let start = Vec3::from(frame.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
-	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited;
+	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + taken_over(inherited, turning, start - Vec3::from(frame.translation));
 	let acceleration = pull(emitter, frame);
 	let (position, velocity) = sim.motion(start, velocity, acceleration, emitter.wind, age, emitter.locked_to_part);
 	let (rotation, rot_speed) = (rng.range(with.rotation), rng.range(with.rot_speed));
@@ -1431,7 +1450,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			let Some(mut particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.at) },
+				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), spin: inherited_spin(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.at) },
 				&mut rng,
 			) else {
 				continue;
@@ -1472,7 +1491,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			if let Some(particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index: first_index[burst] + index as u64, with: emitter.born_with(f32::MAX) },
+				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, spin: Vec3::ZERO, age, lived: age, index: first_index[burst] + index as u64, with: emitter.born_with(f32::MAX) },
 				&mut rng,
 			) {
 				particles.push(Particle { stream, ..particle });
@@ -1493,7 +1512,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			if let Some(particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index, with: emitter.born_with(f32::MAX) },
+				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, spin: Vec3::ZERO, age, lived: age, index, with: emitter.born_with(f32::MAX) },
 				&mut rng,
 			) {
 				particles.push(Particle { rate: true, stream: index + 1, ..particle });

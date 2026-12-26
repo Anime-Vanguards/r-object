@@ -132,7 +132,7 @@ fn an_emitter_behind_a_wall_is_hidden_with_its_flights_and_its_squares_middles()
 		model.child(parent, emitter);
 		// (one square, just born: still where it came out)
 		let size = if cell.part.is_some() { Vec3::splat(0.01) } else { Vec3::ZERO };
-		births.push(Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: placed(behind + Vec3::X * cell.square), velocity: Vec3::ZERO, stream: 1 << 40, index: 0, size, follow: None });
+		births.push(Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: placed(behind + Vec3::X * cell.square), velocity: Vec3::ZERO, spin: Vec3::ZERO, stream: 1 << 40, index: 0, size, follow: None });
 	}
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	assert_eq!((scene.particles.len(), scene.beams.len()), (births.len(), cells.len() - births.len()));

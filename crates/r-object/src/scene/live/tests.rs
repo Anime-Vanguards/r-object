@@ -2570,6 +2570,140 @@
 		}
 	}
 
+	/// A particle takes over the velocity the recording says its part had at its birth: the same whether the frame is drawn alone, in a
+	/// clip or live, and where the first velocity comes after particles that took none.
+	#[test]
+	fn a_live_particle_takes_over_the_velocity_its_part_is_said_to_have() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 80.0f32)
+				.with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.2, 0.2)))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Hand").with_child(InstanceBuilder::new("ParticleEmitter").with_name("Spark")
+				.with_property("Rate", 80.0f32)
+				.with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.2, 0.2))))]);
+		let births = |scene: &Scene| {
+			assert_eq!(scene.particles.len(), 2);
+			scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter())
+				.map(|birth| (birth.index, birth.born, birth.cframe, birth.velocity, birth.spin)).collect::<Vec<_>>()
+		};
+		let actions = |i: usize| match i {
+			0 => ["Arm.Dust", "Arm.Hand.Spark"].map(|target| serde_json::json!({"at": 0, "target": target, "enabled": true})).to_vec(),
+			10..=20 | 30 => vec![serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {"Velocity": [i, 0, 0], "RotVelocity": [0, 0, i as f32 / 4.0]}})],
+			_ => vec![],
+		};
+		let parents = [String::new()];
+		let live = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let mut forgotten = 0;
+			let seen: Vec<_> = (0..=40).map(|i| {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions(i)})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let seen = births(live.frame().unwrap());
+				let forgot = live.forget_before_all(i as f32 / 64.0);
+				forgotten += forgot.states + forgot.actions;
+				seen
+			}).collect();
+			assert_eq!(live.differed(), 0);
+			// (the velocities no particle is left from go all the same)
+			assert_eq!(forgotten > 10, mode == super::Mode::Kept, "fast {fast}: {forgotten} forgotten");
+			seen
+		};
+		let written = serde_json::json!({"frames": (0..=40).map(|i| i as f32 / 64.0).collect::<Vec<_>>(), "actions": (0..=40).flat_map(actions).collect::<Vec<_>>()});
+		let playback: Playback = serde_json::from_value(written).unwrap();
+		let mut document = load::read_bytes(&bytes).unwrap();
+		let drawn = |document: &mut load::Document, resolved: &crate::scene::playback::Resolved<'_>| {
+			let undo = resolved.apply_state(document).unwrap();
+			let mut scene = crate::scene::extract::extract(document);
+			resolved.apply_history(document, &mut scene);
+			undo.restore(document);
+			births(&scene)
+		};
+		let alone: Vec<_> = (0..=40).map(|i| {
+			let resolved = playback.resolve_at(&document, i as f32 / 64.0).unwrap();
+			drawn(&mut document, &resolved)
+		}).collect();
+		let mut clip = playback.resolve_at(&document, 0.0).unwrap();
+		for (i, alone) in alone.iter().enumerate() {
+			let time = i as f32 / 64.0;
+			if !clip.at(time) {
+				clip = playback.resolve_at(&document, time).unwrap();
+			}
+			assert_eq!(&drawn(&mut document, &clip), alone, "in a clip, frame {i}");
+		}
+		// (those of the frames before the first took none; after it each has its own frame's)
+		let velocities: Vec<f32> = alone[14].iter().map(|birth| birth.3.x).collect();
+		assert!(velocities.contains(&0.0) && velocities.contains(&14.0) && velocities.contains(&11.0), "{velocities:?}");
+		let late: Vec<_> = alone[40].iter().filter(|birth| birth.1 >= 30.0 / 64.0).collect();
+		assert!(late.iter().all(|birth| birth.3.x == 30.0));
+		// (the part's turning counts for its own emitter, not for the Attachment's)
+		assert!([7.5, 0.0].iter().all(|spin| late.iter().any(|birth| birth.4.z == *spin)));
+		for mode in [super::Mode::Anew, super::Mode::Check, super::Mode::Kept] {
+			for fast in [true, false] {
+				for (i, (seen, alone)) in live(mode, fast).iter().zip(&alone).enumerate() {
+					assert_eq!(seen, alone, "live, fast {fast}, frame {i}");
+				}
+			}
+		}
+	}
+
+	/// Particles of an emitter whose clock stands still keep the velocity their part was said to have at their birth, with the sets
+	/// that said it long forgotten and the scene resolved anew in between: of a part that stands still and of one that sets move.
+	#[test]
+	fn a_particle_that_does_not_age_keeps_its_velocity_without_its_parts_sets() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 8.0f32).with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0)))]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool, moves: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=400 {
+				let time = |i: i32| i as f32 / 8.0;
+				let set = |frame: i32, speed: i32| {
+					let mut set = serde_json::json!({"Velocity": [speed, 0, 0], "RotVelocity": [0, 0, speed]});
+					if moves {
+						set["CFrame"] = serde_json::json!([frame % 5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+					}
+					serde_json::json!({"at": time(frame), "target": "Arm", "set": set})
+				};
+				let mut actions = vec![set(i, 1 + i % 7)];
+				// (a set that comes a frame late: the scene is resolved anew from the actions kept)
+				if i == 300 {
+					actions.insert(0, set(i - 1, 9));
+				}
+				// the clock stands still from 2 s to 45 s
+				if i == 16 || i == 360 {
+					actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": if i == 16 { 0.0 } else { 1.0 }}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.cframe, birth.velocity, birth.spin)).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		for moves in [false, true] {
+			let (whole, _) = run(super::Mode::Anew, true, moves);
+			let speeds: std::collections::HashSet<_> = whole[359].iter().map(|birth| birth.3.x.to_bits()).collect();
+			assert!(speeds.len() > 3 && whole[359].iter().all(|birth| birth.0 <= 2.0 && birth.3.x > 0.0 && birth.4.z == birth.3.x), "{:?}", whole[359]);
+			for fast in [true, false] {
+				let (seen, held) = run(super::Mode::Kept, fast, moves);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "moves {moves}, fast {fast}, frame {i}");
+				}
+				assert!(!fast || held.iter().all(|&held| held < 180), "moves {moves}: {held:?}");
+			}
+		}
+	}
+
 	/// A part turned by its Orientation or Rotation a frame at a time bears the particles of its attachment where one turned
 	/// by its CFrame does, a turn that comes a frame late too; a BrickColor is its Color.
 	#[test]

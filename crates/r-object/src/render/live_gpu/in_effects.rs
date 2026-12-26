@@ -1062,7 +1062,9 @@ pub fn emitter_strictly_outside_frustums(emitter: &crate::scene::particles::Part
 		if age > max_age {
 			max_age = age;
 		}
-		max_inherited = max_inherited.max(super::super::particles::inherited(emitter, birth).length());
+		// (what its part's turning adds at the edge of the part's shape, at most)
+		let turning = super::super::particles::inherited_spin(emitter, birth).length() * birth.size.length();
+		max_inherited = max_inherited.max(super::super::particles::inherited(emitter, birth).length() + turning);
 		let bm = birth.cframe.matrix3;
 		if !last_bm.is_some_and(|prev| mat3a_bits_eq(prev, bm)) {
 			if !bm.is_finite() || !mat3a_near_orthonormal(bm) {

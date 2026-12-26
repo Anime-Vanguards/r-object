@@ -5476,12 +5476,14 @@ impl Resolved<'_> {
 		};
 		// one made longer ago than the longest life, and still out where the emitter's clock stood still, stays where a live
 		// scene drew it: the sets that placed it then may be forgotten ([`Resolved::live_particles`])
+		let takes = self.takes_velocity(emitter, referent);
+		let told = takes && self.tells_velocity(document, Self::lender(document, parent).0);
 		let drawn = kept.as_deref_mut().map(|kept| std::mem::take(&mut kept.drawn)).unwrap_or_default();
 		let settled: std::collections::HashMap<u64, &Birth> =
-			drawn.iter().filter(|birth| historical && birth.at < time - LONGEST_LIFE).map(|birth| (birth.stream, birth)).collect();
+			drawn.iter().filter(|birth| (historical || told) && birth.at < time - LONGEST_LIFE).map(|birth| (birth.stream, birth)).collect();
 		let settle = |mut birth: Birth| {
 			if let Some(was) = settled.get(&birth.stream).filter(|was| was.at == birth.at) {
-				(birth.cframe, birth.velocity, birth.size) = (was.cframe, was.velocity, was.size);
+				(birth.cframe, birth.velocity, birth.spin, birth.size) = (was.cframe, was.velocity, was.spin, was.size);
 			}
 			birth
 		};
@@ -5509,7 +5511,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..made[burst] {
 				burst_births.push((births.len(), burst));
-				births.push(settle(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) }));
+				births.push(settle(Birth { at, born: pt, spawned, cframe, velocity, spin: Vec3::ZERO, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) }));
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {
@@ -5591,6 +5593,7 @@ impl Resolved<'_> {
 						spawned: cur_s,
 						cframe: frame_at(frame),
 						velocity: velocity_at(frame),
+						spin: Vec3::ZERO,
 						stream,
 						index: stream - 1 + through(frame),
 						size: size_at(frame),
@@ -5611,6 +5614,7 @@ impl Resolved<'_> {
 						spawned: birth.cur_s,
 						cframe,
 						velocity,
+						spin: Vec3::ZERO,
 						stream: birth.stream,
 						index: birth.stream - 1 + through(birth.frame),
 						size: size_at(birth.frame),
@@ -5641,6 +5645,7 @@ impl Resolved<'_> {
 			substeps_taken = substeps;
 			scanned = Some((monotonic, capped));
 		}
+		let told = takes && self.tell_velocities(document, referent, parent, &mut births, |birth| settled.get(&birth.stream).is_some_and(|was| was.at == birth.at)) || told;
 		emitter.cframe = parent_now;
 		emitter.clocks = (now, spawn_now);
 		if let Some(kept) = kept {
@@ -5649,6 +5654,7 @@ impl Resolved<'_> {
 			let incremental = self.fast
 				&& emitter.mount.is_none()
 				&& physics.is_none()
+				&& !told
 				&& scanned.is_none_or(|(monotonic, capped)| monotonic && !capped)
 				&& timeline.time_curve.valid_for(start)
 				&& timeline.time_curve.monotonic;
@@ -5664,6 +5670,7 @@ impl Resolved<'_> {
 				version: self.live.as_deref().map_or(0, |live| live.version(referent)),
 				cleared,
 				longest,
+				told,
 				incremental,
 				bursts: burst_count,
 				gone,
@@ -5677,6 +5684,61 @@ impl Resolved<'_> {
 		}
 		emitter.births = Some(std::sync::Arc::new(births.into()));
 		substeps_taken
+	}
+
+	/// Whether any of the emitter's particles may take over a velocity (VelocityInheritance).
+	fn takes_velocity(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> bool {
+		emitter.mount.is_none() && !emitter.locked_to_part && (emitter.velocity_inheritance != 0.0 || self.channel(referent, "VelocityInheritance").is_some())
+	}
+
+	/// Whether the recording or the file says how fast `part` goes: its Velocity (at its own centre) and RotVelocity. A part the physics
+	/// moves that has none but the file's goes by its motion, as before recordings held them.
+	fn tells_velocity(&self, document: &Document, part: Ref) -> bool {
+		["Velocity", "RotVelocity"].into_iter().any(|name| {
+			self.channel(part, name).is_some()
+				|| self.track_of(document, part).is_none_or(|track| self.tracks[track].physics_from.is_none())
+					&& document.dom.get_by_ref(part).is_some_and(|part| props::is_a(part, "BasePart") && props::vec3(part, name, Vec3::ZERO) != Vec3::ZERO)
+		})
+	}
+
+	/// The part whose velocity the particles of an emitter in `holder` take over, and whether the emitter lies in the part itself, not in an
+	/// Attachment of it.
+	fn lender(document: &Document, mut holder: Ref) -> (Ref, bool) {
+		let mut itself = true;
+		while let Some(attachment) = document.dom.get_by_ref(holder).filter(|held| props::is_a(held, "Attachment")) {
+			(holder, itself) = (attachment.parent(), false);
+		}
+		(holder, itself)
+	}
+
+	/// How fast the part an emitter in `holder` lies in went at `time` and how it turned, as [`Resolved::tells_velocity`] has it. In an
+	/// Attachment only the part's centre counts, wherever the Attachment is: no turning (Roblox 0.751, pictures of two takes).
+	fn told_velocity(&self, document: &Document, holder: Ref, time: f32) -> Option<(Vec3, Vec3)> {
+		let (part, itself) = Self::lender(document, holder);
+		if !self.tells_velocity(document, part) {
+			return None;
+		}
+		let of = |name: &str| {
+			let told = self.channel(part, name).and_then(|channel| channel.part_size_at(time));
+			told.or_else(|| Some(props::vec3(document.dom.get_by_ref(part)?, name, Vec3::ZERO))).filter(|told| told.is_finite()).unwrap_or(Vec3::ZERO)
+		};
+		Some((of("Velocity"), if itself { of("RotVelocity") } else { Vec3::ZERO }))
+	}
+
+	/// Gives each birth the velocity its part is said to have had then, whatever moved the part: a Roblox client's particle takes over the
+	/// velocity set on an anchored part too, and one of a part moved by its CFrame only what was set (Roblox 0.751, pictures of two takes). Those `settled`
+	/// keep the one they were drawn with: the sets from then may be forgotten. Whether any was given one.
+	fn tell_velocities(&self, document: &Document, referent: Ref, parent: Ref, births: &mut [Birth], settled: impl Fn(&Birth) -> bool) -> bool {
+		let moved = self.parent_by_ref.contains_key(&referent);
+		let mut any = false;
+		for birth in births.iter_mut().filter(|birth| !settled(birth)) {
+			let parent = if moved { self.birth_parent(document, referent, birth.at) } else { parent };
+			if let Some((velocity, spin)) = self.told_velocity(document, parent, birth.at) {
+				(birth.velocity, birth.spin) = (velocity, spin);
+				any = true;
+			}
+		}
+		any
 	}
 
 	/// Whether the physics moves what `track` carries at `t`: a part moved by its CFrame has no velocity of its own.

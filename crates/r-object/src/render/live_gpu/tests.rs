@@ -50,7 +50,7 @@
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		let emitter = &mut scene.particles[0];
 		let (cframe, size) = (emitter.cframe, emitter.size);
-		let birth = |velocity: Vec3| crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe, velocity, stream: 0, index: 0, size, follow: None };
+		let birth = |velocity: Vec3| crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe, velocity, spin: Vec3::ZERO, stream: 0, index: 0, size, follow: None };
 		let (still, thrown) = (birth(Vec3::ZERO), birth(Vec3::X * 60.0));
 		emitter.clocks = (1.0, 1.0);
 		for (birth, outside) in [(still, true), (thrown, false)] {
@@ -621,6 +621,7 @@
 					spawned: 0.0,
 					cframe: Affine3A::from_translation(pos),
 					velocity: Vec3::ZERO,
+					spin: Vec3::ZERO,
 					size: Vec3::splat(2.0),
 					follow: None,
 					stream: 1,

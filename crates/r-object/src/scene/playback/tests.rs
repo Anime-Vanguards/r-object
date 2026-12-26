@@ -2333,6 +2333,96 @@
 		}
 	}
 
+	/// What VelocityInheritance takes over is the velocity its part has as the particle is born, as a script or the physics set it: the
+	/// assembly's linear velocity, and its turning about its centre of mass at the point the particle is born at. An anchored part's
+	/// counts as a loose one's, one moved by its CFrame lends none of that motion, and a LockedToPart emitter takes none. Recorded in a
+	/// Roblox client (0.751, two takes): offsets over a control's of 2 studs a second, for a velocity of 2 along X unless said.
+	#[test]
+	fn particles_take_over_the_velocity_their_part_was_given_as_recorded() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{NumberRange, Vector3};
+		// the velocity of a particle born at 0.5 s from a part of 0.2 studs, and where it was born
+		let born = |share: f32, locked: bool, stored: [f32; 3], sets: &[(f32, &str, [f32; 3])], motion: Vec<Motion>| {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), size: Vec3::splat(0.2), ..PartSpec::default() });
+			let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(4.0, 4.0));
+			model.child(arm, jet.with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("VelocityInheritance", share).with_property("LockedToPart", locked));
+			let mut document = model.into_document();
+			document.dom.get_by_ref_mut(arm).unwrap().properties.insert("Velocity".into(), Vector3::new(stored[0], stored[1], stored[2]).into());
+			let mut actions: Vec<Action> = sets.iter().map(|&(at, name, value)| Action { at, target: "Fx.Arm".into(), set: [(name.to_string(), serde_json::json!(value))].into(), ..Default::default() }).collect();
+			actions.push(Action { at: 0.5, target: "Fx.Arm.Jet".into(), emit: Some(Emit::Count(1)), ..Default::default() });
+			let playback = Playback { time: 1.5, actions, motion, ..Default::default() };
+			let resolved = playback.resolve(&document).unwrap();
+			let scene = drawn_scene(&resolved, &mut document);
+			let out = crate::render::particles::simulate(&scene.particles[0]);
+			assert_eq!(out.len(), 1);
+			(out[0].velocity, out[0].position - out[0].velocity * out[0].age)
+		};
+		let along = |x: f32| [(0.25, "Velocity", [x, 0.0, 0.0])];
+		let sliding = |physics: Option<f32>| {
+			let key = |at: f32| MotionKey { at, cframe: vec![2.0 * at, 0.0, 0.0], easing: Some("Linear".into()), direction: None };
+			vec![Motion { target: "Fx.Arm".into(), keys: vec![key(0.0), key(2.0)], physics_from: physics, ..Default::default() }]
+		};
+		let x = Vec3::X * 2.0;
+		for (name, (velocity, _), recorded) in [
+			("anchored", born(1.0, false, [0.0; 3], &along(2.0), vec![]), x),
+			("half", born(0.5, false, [0.0; 3], &along(2.0), vec![]), x * 0.5),
+			("negative", born(-1.0, false, [0.0; 3], &along(2.0), vec![]), -x),
+			("none", born(0.0, false, [0.0; 3], &along(2.0), vec![]), Vec3::ZERO),
+			("stopped after the birth", born(1.0, false, [0.0; 3], &[(0.25, "Velocity", [2.0, 0.0, 0.0]), (0.6, "Velocity", [0.0; 3])], vec![]), x),
+			("LockedToPart", born(1.0, true, [0.0; 3], &along(2.0), vec![]), Vec3::ZERO),
+			("moved by its CFrame, set to go up", born(1.0, false, [0.0; 3], &[(0.25, "Velocity", [0.0, 2.0, 0.0])], sliding(None)), Vec3::Y * 2.0),
+			("moved by the physics and said to", born(1.0, false, [0.0; 3], &along(2.0), sliding(Some(0.0))), x),
+			// a recording from before these were in it, and a file's own velocity
+			("moved by the physics", born(1.0, false, [0.0; 3], &[], sliding(Some(0.0))), x),
+			("as the file has it", born(1.0, false, [2.0, 0.0, 0.0], &[], vec![]), x),
+			("as the file has it, moved by the physics", born(1.0, false, [0.0, 9.0, 0.0], &[], sliding(Some(0.0))), x),
+		] {
+			assert!((velocity - recorded).length() < 1e-3, "{name}: {velocity}, recorded {recorded}");
+		}
+		// turning 0.5 radians a second about Z: what the part does at the point the particle is born at
+		let spin = Vec3::Z * 0.5;
+		let (velocity, at) = born(1.0, false, [0.0; 3], &[(0.25, "RotVelocity", spin.to_array())], vec![]);
+		assert!(at.length() > 0.01 && (velocity - spin.cross(at)).length() < 1e-5, "born at {at}: {velocity}");
+		// and with its centre going -1 along X, as 2 studs above its assembly's centre of mass (recorded: -1.03 and -1.04)
+		let (velocity, at) = born(1.0, false, [0.0; 3], &[(0.25, "RotVelocity", spin.to_array()), (0.25, "Velocity", [-1.0, 0.0, 0.0])], vec![]);
+		assert!((velocity - spin.cross(at + Vec3::Y * 2.0)).length() < 1e-5, "born at {at}: {velocity}");
+	}
+
+	/// An emitter in an Attachment takes over the velocity of its part's centre, wherever the Attachment is and however the part turns.
+	/// Recorded as the parts' above: 1 for a velocity of 2 along X, with the Attachment at the centre and 4 studs up, turning too, and for
+	/// a part the physics moves; -0.5 for one welded 4 studs above a root that turns, whose centre goes at -1; 0 for one that turns alone.
+	#[test]
+	fn particles_of_an_attachment_take_over_the_velocity_of_its_parts_centre_as_recorded() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{CFrame, Matrix3, NumberRange, Vector3};
+		let (along, turning) = (("Velocity", [2.0f32, 0.0, 0.0]), ("RotVelocity", [0.0f32, 0.0, 0.5]));
+		for (up, sets, recorded) in [
+			(0.0, vec![along], 2.0),
+			(4.0, vec![along], 2.0),
+			(4.0, vec![along, turning], 2.0),
+			(0.0, vec![("Velocity", [-1.0, 0.0, 0.0]), turning], -1.0),
+			(4.0, vec![turning], 0.0),
+		] {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), size: Vec3::splat(0.2), ..PartSpec::default() });
+			let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(4.0, 4.0));
+			let jet = jet.with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("VelocityInheritance", 1.0f32);
+			model.child(arm, InstanceBuilder::new("Attachment").with_name("Hand").with_property("CFrame", CFrame::new(Vector3::new(0.0, up, 0.0), Matrix3::identity())).with_child(jet));
+			let mut document = model.into_document();
+			let mut actions: Vec<Action> = sets.iter().map(|&(name, value)| Action { at: 0.25, target: "Fx.Arm".into(), set: [(name.to_string(), serde_json::json!(value))].into(), ..Default::default() }).collect();
+			actions.push(Action { at: 0.5, target: "Fx.Arm.Hand.Jet".into(), emit: Some(Emit::Count(1)), ..Default::default() });
+			let playback = Playback { time: 1.5, actions, ..Default::default() };
+			let resolved = playback.resolve(&document).unwrap();
+			let scene = drawn_scene(&resolved, &mut document);
+			let out = crate::render::particles::simulate(&scene.particles[0]);
+			assert_eq!(out.len(), 1);
+			assert!((out[0].velocity - Vec3::X * recorded).length() < 1e-3, "{up} up, {sets:?}: {}, recorded {recorded}", out[0].velocity);
+		}
+	}
+
 	/// ParticleEmitter.Speed: "changing Speed does not affect active particles and they retain whatever speed they already have", also
 	/// where the emitter's clock stands still in between: TimeScale 0 from the frame it emitted in, a new Speed, then TimeScale 1.
 	#[test]
