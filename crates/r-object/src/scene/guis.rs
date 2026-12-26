@@ -1297,15 +1297,21 @@ fn gradient(document: &Document, frame: &Instance) -> Option<Gradient> {
 type FrameCamera = ([f32; 12], f32, Option<super::camera::CameraInstance>);
 
 /// A ViewportFrame's own camera: its CurrentCamera's CFrame and FieldOfView when the file keeps the
-/// reference, else CameraCFrame and CameraFieldOfView, as Roblox files keep the CurrentCamera's (a
-/// recording's follow it as the camera moves). `None` without either: Roblox draws a ViewportFrame's
-/// world only through a camera.
+/// reference, else the view the frame keeps itself, CameraCFrame and CameraFieldOfView, which follow the
+/// CurrentCamera and stay without one. A frame that keeps none, or a CameraFieldOfView of 0
+/// (`nonfinite::viewport_field_of_view`), draws through a new one's: from the origin along -Z, 70 degrees.
 fn frame_camera(document: &Document, frame: &Instance) -> Option<FrameCamera> {
 	let camera = props::reference(frame, "CurrentCamera").and_then(|camera| document.dom.get_by_ref(camera)).filter(|camera| camera.class == "Camera");
 	let instance = camera.and_then(super::camera::CameraInstance::read).filter(|camera| !camera.is_plain());
 	let (cframe, fov) = match camera {
 		Some(camera) => (props::cframe(camera, "CFrame")?, props::f32(camera, "FieldOfView", 70.0)),
-		None => (props::cframe(frame, "CameraCFrame")?, props::f32(frame, "CameraFieldOfView", 70.0)),
+		None => {
+			// (a file without a CameraFieldOfView: 70 degrees)
+			match super::nonfinite::viewport_field_of_view(props::f32(frame, "CameraFieldOfView", 70.0)) {
+				Some(fov) => (props::cframe(frame, "CameraCFrame").unwrap_or_default(), fov),
+				None => (Affine3A::IDENTITY, 70.0),
+			}
+		}
 	};
 	let fov = super::nonfinite::instance_field_of_view(fov);
 	let m = cframe.matrix3;
@@ -1326,9 +1332,10 @@ fn is_window(document: &Document, frame: Ref) -> bool {
 }
 
 /// Whether a ViewportFrame's camera has a skewed CFrame (axes off unit length or square): its
-/// CameraCFrame, as files keep the CurrentCamera's (the reference itself is not saved).
+/// CameraCFrame, as files keep the CurrentCamera's (the reference itself is not saved). One of a frame without a
+/// view ([`frame_camera`]) says nothing.
 fn skewed_camera(document: &Document, frame: Ref) -> bool {
-	document.dom.get_by_ref(frame).and_then(|frame| props::cframe(frame, "CameraCFrame")).is_some_and(|cframe| super::playback::skewed(&cframe))
+	document.dom.get_by_ref(frame).filter(|frame| super::nonfinite::viewport_field_of_view(props::f32(frame, "CameraFieldOfView", 70.0)).is_some()).and_then(|frame| props::cframe(frame, "CameraCFrame")).is_some_and(|cframe| super::playback::skewed(&cframe))
 }
 
 /// Whether an instance is in a PlayerGui, or, while nothing plays, in the StarterGui a client copies into it.
@@ -1357,7 +1364,7 @@ fn leaves_viewports_empty(document: &Document, gui: Ref) -> bool {
 /// lit as the frame lights it (Roblox's defaults: Ambient 200, LightColor 140, LightDirection (-1, -1,
 /// -1)): windows (a SurfaceGui's alone, `windows`; another GUI's window is left to r-interface), then the
 /// framed ones in the order the GUI draws them, each with what the GUI draws over it. A framed one
-/// drawing nothing (no camera, no parts, its image transparent) is left to r-interface, which draws its
+/// drawing nothing (no parts, its image transparent) is left to r-interface, which draws its
 /// background.
 fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeletons: &mut Skeletons, warnings: &mut Vec<String>) -> (Vec<Viewport>, Frames) {
 	let mut frames = Frames::default();
@@ -3035,6 +3042,17 @@ mod tests {
 		}
 	}
 
+	/// A stretched CameraCFrame makes a frame a window's, but not one left over in a frame without a view.
+	#[test]
+	fn a_viewport_frame_without_a_view_is_no_window() {
+		let stretched = cframe(Affine3A::from_scale_rotation_translation(Vec3::new(1.5, 1.0, 1.0), glam::Quat::IDENTITY, Vec3::Z * 8.0));
+		for (fov, window) in [(0.7, true), (0.0, false)] {
+			let mut model = ModelBuilder::new("Scene");
+			let frame = model.child(model.model, InstanceBuilder::new("ViewportFrame").with_property("CameraCFrame", stretched).with_property("CameraFieldOfView", fov));
+			assert_eq!(super::is_window(&model.into_document(), frame), window, "{fov}");
+		}
+	}
+
 	#[test]
 	fn viewport_field_of_view_is_limited_with_or_without_a_current_camera() {
 		use rbx_dom_weak::types::Variant;
@@ -3051,8 +3069,8 @@ mod tests {
 				super::frame_camera(&document, document.dom.get_by_ref(frame).unwrap()).unwrap()
 			};
 			assert_eq!(read(130.0), read(120.0));
-			assert_eq!(read(0.5), read(1.0));
-			assert_eq!(read(70.0).1, 70.0);
+			assert_eq!(read(if current { 0.5 } else { 0.01 }), read(if current { 1.0 } else { 1.0f32.to_radians() }));
+			assert!((read(70.0).1 - 70.0).abs() < 1e-4);
 		}
 	}
 

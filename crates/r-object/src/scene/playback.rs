@@ -935,9 +935,10 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 		None => props::get(instance, property)?,
 	};
 	if nonfinite::is_field_of_view(property) {
+		let field_of_view = |fov: f32| nonfinite::written_field_of_view(property, if nonfinite::in_radians(property) { nonfinite::viewport_radians(fov) } else { fov });
 		match value {
-			Variant::Float32(fov) => return Some(number(nonfinite::instance_field_of_view(*fov))),
-			Variant::Float64(fov) => return Some(number(nonfinite::instance_field_of_view(*fov as f32))),
+			Variant::Float32(fov) => return Some(number(field_of_view(*fov))),
+			Variant::Float64(fov) => return Some(number(field_of_view(*fov as f32))),
 			_ => {}
 		}
 	}
@@ -1025,7 +1026,7 @@ fn check_place(value: &serde_json::Value) -> Result<()> {
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
 fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(to, channel.moved_by(tween), Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
+	let to = tween.to.as_ref().and_then(|to| resolved_value(&channel.entered(to), channel.moved_by(tween), Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
@@ -1175,13 +1176,19 @@ impl Channel {
 		if nonfinite::is_field_of_view(self.property)
 			&& let Some(fov) = nonfinite::number(&value)
 		{
-			return nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64);
+			return nonfinite::json(nonfinite::written_field_of_view(self.property, fov as f32) as f64);
 		}
 		// (Lighting's alone has the name.) A time outside the day becomes 0 in Studio (0.751), on a tween's way too
 		if self.property == "ClockTime" && value.as_f64().is_some_and(|hours| !(0.0..24.0).contains(&(hours as f32))) {
 			return serde_json::json!(0);
 		}
 		value
+	}
+
+	/// A tween's or a key's value as the channel keeps it: a ViewportFrame's field of view in radians (an action's comes so from
+	/// [`nonfinite::taken`]).
+	fn entered<'a>(&self, value: &'a serde_json::Value) -> std::borrow::Cow<'a, serde_json::Value> {
+		if nonfinite::in_radians(self.property) { std::borrow::Cow::Owned(nonfinite::viewport_value(value)) } else { std::borrow::Cow::Borrowed(value) }
 	}
 
 	/// Whether a tween of this channel is one of the Position ([`is_place`]): it keeps the name the playback gave it.
@@ -1244,6 +1251,11 @@ impl Channel {
 		if self.integer_id {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
+		// a frame without a view (0) gets one, or loses it, at once
+		let none = |value: &serde_json::Value| nonfinite::number(value) == Some(0.0);
+		if nonfinite::in_radians(self.property) && (none(from) || none(to)) {
+			return if alpha < 1.0 { from.clone() } else { to.clone() };
+		}
 		self.written(lerp_value(from, to, alpha))
 	}
 
@@ -1284,9 +1296,12 @@ impl Channel {
 			self.sorted_keyframes = keys
 				.into_iter()
 				.map(|key| {
-					let value = resolved_value(&key.value, self.moved_by(tween), initial, initial).unwrap_or_else(|| key.value.clone());
+					let entered = self.entered(&key.value);
+					let value = resolved_value(&entered, self.moved_by(tween), initial, initial).unwrap_or_else(|| entered.into_owned());
 					(key.at, value, key.easing.clone(), key.direction.clone())
 				})
+				// (a ViewportFrame ignores a NaN here as in a set)
+				.filter(|(_, value, ..)| !nonfinite::in_radians(self.property) || nonfinite::number(value).is_none_or(|fov| !fov.is_nan()))
 				.collect();
 			return;
 		}
@@ -1365,7 +1380,7 @@ impl Channel {
 					match run.from.clone() {
 						// nothing to go from (a value r-object cannot read): the end at once
 						None => {
-							value = tween.to.as_ref().and_then(|to| resolved_value(to, self.moved_by(&tween), None, initial)).map(|v| self.written(v));
+							value = tween.to.as_ref().and_then(|to| resolved_value(&self.entered(to), self.moved_by(&tween), None, initial)).map(|v| self.written(v));
 							running = None;
 						}
 						Some(from) => {

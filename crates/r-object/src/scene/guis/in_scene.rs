@@ -322,7 +322,7 @@ impl Pictured {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Framed {
 	/// Its camera: the CurrentCamera's CFrame (files keep it as CameraCFrame) as components, x y z
-	/// R00 R01 R02 ... R22, and its vertical field of view (CameraFieldOfView), degrees.
+	/// R00 R01 R02 ... R22, and its vertical field of view, degrees.
 	pub camera: [f32; 12],
 	pub fov: f32,
 	/// Its Camera itself, when more than its CFrame and vertical field of view make its view.

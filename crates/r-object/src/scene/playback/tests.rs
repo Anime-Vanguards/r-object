@@ -356,24 +356,23 @@
 	fn playback_limits_instance_field_of_view() {
 		use crate::scene::build::ModelBuilder;
 		use rbx_dom_weak::InstanceBuilder;
-		for (class, property) in [("Camera", "FieldOfView"), ("ViewportFrame", "CameraFieldOfView")] {
-			let mut model = ModelBuilder::new("Scene");
-			model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 40.0f32));
-			let mut document = model.into_document();
-			let values = serde_json::json!([130, {"add": -1}, 0.5, 70, "nan", "inf", "-inf"]);
-			let actions = values.as_array().unwrap().iter().enumerate().map(|(i, value)| Action {
-				at: i as f32,
-				target: "Scene.View".into(),
-				set: [(property.into(), value.clone())].into(),
-				..Default::default()
-			}).collect();
-			let playback = Playback { actions, ..Default::default() };
-			for (i, expected) in [120.0, 119.0, 1.0, 70.0, 70.0, 120.0, 1.0].into_iter().enumerate() {
-				let time = i as f32;
-				let undo = state_at(&playback, &mut document, time);
-				assert_eq!(number(&document, "Scene.View", property), expected);
-				undo.restore(&mut document);
-			}
+		let (class, property) = ("Camera", "FieldOfView");
+		let mut model = ModelBuilder::new("Scene");
+		model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 40.0f32));
+		let mut document = model.into_document();
+		let values = serde_json::json!([130, {"add": -1}, 0.5, 70, "nan", "inf", "-inf"]);
+		let actions = values.as_array().unwrap().iter().enumerate().map(|(i, value)| Action {
+			at: i as f32,
+			target: "Scene.View".into(),
+			set: [(property.into(), value.clone())].into(),
+			..Default::default()
+		}).collect();
+		let playback = Playback { actions, ..Default::default() };
+		for (i, expected) in [120.0, 119.0, 1.0, 70.0, 70.0, 120.0, 1.0].into_iter().enumerate() {
+			let time = i as f32;
+			let undo = state_at(&playback, &mut document, time);
+			assert_eq!(number(&document, "Scene.View", property), expected);
+			undo.restore(&mut document);
 		}
 	}
 
@@ -382,38 +381,73 @@
 		use crate::scene::build::ModelBuilder;
 		use rbx_dom_weak::InstanceBuilder;
 
-		for (class, property) in [("Camera", "FieldOfView"), ("ViewportFrame", "CameraFieldOfView")] {
-			let mut model = ModelBuilder::new("Scene");
-			model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 130.0f32));
-			let mut document = model.into_document();
-			let mut playback: Playback = serde_json::from_value(serde_json::json!({
-				"actions": [
-					{"target":"Scene.View", "set":{(property):{"add":-20}}},
-					{"target":"Scene.View", "at":2, "set":{(property):{"add":-1}}},
-					{"target":"Scene.View", "at":4, "set":{(property):{"add":1}}}
-				],
-				"tweens": [
-					{"target":"Scene.View", "property":property, "at":1, "to":130, "easing":"Linear", "duration":0.5},
-					{"target":"Scene.View", "property":property, "at":3, "to":-10, "duration":0.5}
-				]
-			})).unwrap();
-			for (time, expected) in [(0.0, 100.0), (1.0 + 14.0 / 60.0, 115.0), (1.4, 120.0), (2.0, 119.0), (3.5, 1.0), (4.0, 2.0)] {
-				let undo = state_at(&playback, &mut document, time);
-				assert!((number(&document, "Scene.View", property) - expected).abs() < 1e-3, "{property} at {time}");
-				undo.restore(&mut document);
-			}
-			playback.actions.clear();
-			playback.tweens = vec![Tween {
-				target: "Scene.View".into(), property: property.into(),
-				keys: vec![TweenKey { at: 0.0, value: 130.into(), ..Default::default() }, TweenKey { at: 1.0, value: (-10).into(), ..Default::default() }],
-				..Default::default()
-			}];
-			for (time, expected) in [(0.0, 120.0), (0.5, 60.0), (1.0, 1.0)] {
-				let undo = state_at(&playback, &mut document, time);
-				assert_eq!(number(&document, "Scene.View", property), expected);
-				undo.restore(&mut document);
-			}
+		let (class, property) = ("Camera", "FieldOfView");
+		let mut model = ModelBuilder::new("Scene");
+		model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 130.0f32));
+		let mut document = model.into_document();
+		let mut playback: Playback = serde_json::from_value(serde_json::json!({
+			"actions": [
+				{"target":"Scene.View", "set":{(property):{"add":-20}}},
+				{"target":"Scene.View", "at":2, "set":{(property):{"add":-1}}},
+				{"target":"Scene.View", "at":4, "set":{(property):{"add":1}}}
+			],
+			"tweens": [
+				{"target":"Scene.View", "property":property, "at":1, "to":130, "easing":"Linear", "duration":0.5},
+				{"target":"Scene.View", "property":property, "at":3, "to":-10, "duration":0.5}
+			]
+		})).unwrap();
+		for (time, expected) in [(0.0, 100.0), (1.0 + 14.0 / 60.0, 115.0), (1.4, 120.0), (2.0, 119.0), (3.5, 1.0), (4.0, 2.0)] {
+			let undo = state_at(&playback, &mut document, time);
+			assert!((number(&document, "Scene.View", property) - expected).abs() < 1e-3, "{property} at {time}");
+			undo.restore(&mut document);
 		}
+		playback.actions.clear();
+		playback.tweens = vec![Tween {
+			target: "Scene.View".into(), property: property.into(),
+			keys: vec![TweenKey { at: 0.0, value: 130.into(), ..Default::default() }, TweenKey { at: 1.0, value: (-10).into(), ..Default::default() }],
+			..Default::default()
+		}];
+		for (time, expected) in [(0.0, 120.0), (0.5, 60.0), (1.0, 1.0)] {
+			let undo = state_at(&playback, &mut document, time);
+			assert_eq!(number(&document, "Scene.View", property), expected);
+			undo.restore(&mut document);
+		}
+	}
+
+	/// A ViewportFrame's CameraFieldOfView plays in radians, whatever a value is written in: r-engine 0.37.0 writes degrees, and 0 up to the
+	/// frame that has its first CurrentCamera.
+	#[test]
+	fn a_viewport_frames_field_of_view_plays_in_radians() {
+		use crate::scene::build::ModelBuilder;
+		use rbx_dom_weak::InstanceBuilder;
+
+		let shows = |name: &str, authored: f32, playback: serde_json::Value, degrees: &[(f32, f32)]| {
+			let mut model = ModelBuilder::new("Scene");
+			model.child(model.model, InstanceBuilder::new("ViewportFrame").with_name("View").with_property("CameraFieldOfView", authored));
+			let (mut document, playback) = (model.into_document(), serde_json::from_value::<Playback>(playback).unwrap());
+			for &(time, expected) in degrees {
+				let undo = state_at(&playback, &mut document, time);
+				let drawn = number(&document, "Scene.View", "CameraFieldOfView").to_degrees();
+				assert!((drawn - expected).abs() < 1e-3, "{name}, {time} s: {drawn}, not {expected}");
+				undo.restore(&mut document);
+			}
+		};
+		let (target, property) = ("Scene.View", "CameraFieldOfView");
+		let sets = serde_json::json!([130, {"add": -20}, 0.5, 70, "nan", "inf", "-inf", 0.6981317]);
+		let actions: Vec<_> = sets.as_array().unwrap().iter().enumerate().map(|(at, set)| serde_json::json!({"target": target, "at": at, "set": {(property): set}})).collect();
+		shows("sets", 40.0, serde_json::json!({"actions": actions}), &[(0.0, 120.0), (1.0, 100.0), (2.0, 0.5f32.to_degrees()), (3.0, 70.0), (4.0, 70.0), (5.0, 120.0), (6.0, 0.0), (7.0, 40.0)]);
+		// (at its highest the curve is a tenth past its end)
+		let tween = |to: f32| serde_json::json!({"tweens": [{"target": target, "property": property, "to": to, "easing": "Back", "direction": "Out", "duration": 1}]});
+		for (name, from, to) in [("past the widest, radians", 0.6981317, 2.0943952), ("past the widest, degrees", 40.0, 120.0), ("past the widest, to degrees", 0.6981317, 120.0)] {
+			shows(name, from, tween(to), &[(0.6, 120.0), (0.7, 120.0), (2.0, 120.0)]);
+		}
+		let keys = |keys: serde_json::Value| {
+			let keys: Vec<_> = keys.as_array().unwrap().iter().enumerate().map(|(at, value)| serde_json::json!({"at": at, "value": value})).collect();
+			serde_json::json!({"tweens": [{"target": target, "property": property, "keys": keys}]})
+		};
+		shows("degrees to radians", 70.0, keys(serde_json::json!([40, 0.6981317, 60])), &[(0.0, 40.0), (0.5, 40.0), (1.0, 40.0), (1.5, 50.0), (2.0, 60.0)]);
+		shows("a first camera", 0.0, keys(serde_json::json!([0, 40, 41, 0])), &[(0.0, 0.0), (0.5, 0.0), (0.9, 0.0), (1.0, 40.0), (1.5, 40.5), (2.5, 41.0), (3.0, 0.0)]);
+		shows("a NaN between", 0.0, keys(serde_json::json!([40, "nan", 60])), &[(0.5, 45.0), (1.0, 50.0), (2.0, 60.0)]);
 	}
 
 	#[test]
