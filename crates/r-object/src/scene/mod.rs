@@ -548,11 +548,12 @@ impl Default for Materials {
 
 impl Materials {
 	/// The variant a part with `material` and `MaterialVariant = name` uses: the named one, else the
-	/// base material's override; `None` for the built-in material.
+	/// base material's override; `None` for the built-in material. (A terrain's textures without the 2022 materials are
+	/// variants too: [`terrain::old_materials`].)
 	pub fn variant(&self, material: u32, name: &str) -> Option<&MaterialVariant> {
 		let find = |name: &str| self.variants.iter().find(|variant| variant.base_material == material && variant.name == name);
 		if !name.is_empty()
-			&& let Some(variant) = find(name)
+			&& let Some(variant) = find(name).or_else(|| terrain::old_materials::variant(material, name))
 		{
 			return Some(variant);
 		}

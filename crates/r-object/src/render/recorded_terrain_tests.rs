@@ -12,7 +12,7 @@ static RED_GRASS: Shot = Shot::installed("audit-terrain-terrain-setmaterialcolor
 /// automation/3d-draw/audit-terrain-terrain-setmaterialcolor-grass-red/2026-12-24-091035-37970e and 2026-12-24-181704-c96563
 /// (studio-automation), the first read; the second is the same at all five. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 5 of 5 differ, by 7, 22, 5, 9 and 57 of 255: Studio shows a grass texture of the terrain's own without the 2022 materials, r-object the 2022 map in its colour: [1924, 651]: [230.3, 103.8, 199.2], Studio [227.375, 110.6875, 200.125]; [2220, 668]: [230.9, 107.1, 201.8], Studio [236.25, 129.0625, 206.0625]; [2146, 867]: [216.1, 91.5, 178.8], Studio [221.0, 94.375, 175.6875]; [2515, 904]: [226.7, 99.1, 196.0], Studio [222.5, 90.0625, 187.875]; [2713, 1342]: [172.8, 54.7, 128.7], Studio [221.8125, 92.9375, 186.0]"]
+#[ignore = "known failing: 5 of 5 differ, by 4, 12, 35, 20 and 38 of 255: the grass has Studio's texture and colour there, but Studio shifts and turns it at each corner of the grid by a draw of its own, so single pixels differ: [1924, 651]: [231.5, 114.4, 201.9], Studio [228.875, 113.25, 197.9375]; [2220, 668]: [232.0, 140.0, 217.6], Studio [236.75, 128.1875, 206.5]; [2146, 867]: [233.1, 114.6, 215.6], Studio [226.125, 80.0625, 185.6875]; [2515, 904]: [231.1, 110.1, 206.5], Studio [222.125, 90.0, 186.9375]; [2713, 1342]: [191.2, 54.4, 151.9], Studio [221.3125, 92.5, 187.1875]"]
 fn grass_with_a_red_material_color_beside_water() {
 	RED_GRASS.shows(&[
 		([1924, 651], [228.875, 113.25, 197.9375]),
@@ -494,8 +494,8 @@ fn recorded_terrain_waterwavesize_1() {
 static OLDER_MATERIALS: Shot = Shot::installed_at("board/terrain-tints.rbxl", [0.0, 110.0, -0.001], [0.0, 0.0, 0.0], 40.0, (2234, 1238), 21);
 
 /// In a place without the 2022 materials, Terrain:SetMaterialColor moves a material's texture from its default colour to the new one
-/// (scene/terrain/old_materials.rs): twelve materials, three in their default colour. Studio's textures there have no published asset
-/// ids and the pattern stays that of the 2022 maps, so each material is held by the mean of 160 x 160 pixels, within 8 of 255.
+/// (scene/terrain/old_materials.rs): twelve materials, three in their default colour. Studio shifts the textures at each corner of
+/// the grid by a draw of its own, so each material is held by the mean of 160 x 160 pixels, within 8 of 255.
 /// tools/board/places/terrain-tints.rbxl holds r-object's voxels; in Studio 0.751.0.7511593 (Edit mode, macOS, an unpublished place) a
 /// script filled the same blocks. Two takes, filled in opposite orders, have the same means (studio-public-api terrain-tints, recorded).
 /// Needs Roblox's default sky from an install.

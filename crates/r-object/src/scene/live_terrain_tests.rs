@@ -383,7 +383,7 @@ fn recorded_mixture_follows_the_material_service() {
 	let model = super::tests::model(vec![root_terrain(0.0).with_property(VOXELS, Variant::BinaryString(bytes.clone().into()))]);
 	let archive = r_object_archive::Builder::model(model.clone()).build().unwrap();
 	let variant = InstanceBuilder::new("MaterialVariant").with_name("Stone").with_property("BaseMaterial", Enum::from_u32(896));
-	let service = super::tests::model(vec![InstanceBuilder::new("MaterialService").with_name("MaterialService").with_child(variant)]);
+	let service = super::tests::model(vec![InstanceBuilder::new("MaterialService").with_name("MaterialService").with_property("Use2022Materials", true).with_child(variant)]);
 	let parents = [String::new()];
 	for file in [&model, &archive] {
 		for mode in [Mode::Check, Mode::Anew] {
