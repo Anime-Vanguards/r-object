@@ -872,7 +872,7 @@ fn walk_one(
 fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<Ref>, any_highlights: Vec<Ref>, mut invisible_glass: FastMap<Ref, Part>) {
 	scene.camera = super::camera::current(document);
 	if !invisible_glass.is_empty() {
-		for &referent in &any_highlights {
+		for &referent in any_highlights.iter().take(MAX_HIGHLIGHTS) {
 			for adorned in adorned_parts(document, referent) {
 				// (not a character's: read_highlight)
 				if let Some(part) = invisible_glass.remove(&adorned).filter(|part| !part.in_character) {

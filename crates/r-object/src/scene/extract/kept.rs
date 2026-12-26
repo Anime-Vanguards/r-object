@@ -2290,7 +2290,7 @@ impl KeptWalk {
 			let mut part_indices: FastMap<Ref, usize> = FastMap::default();
 			if !highlights.is_empty() {
 				let mut glass_left: FastSet<Ref> = self.glass.keys().copied().collect();
-				for &(referent, _) in &highlights {
+				for &(referent, _) in highlights.iter().take(MAX_HIGHLIGHTS) {
 					for adorned in adorned_parts(document, referent) {
 						if let Some(&id) = self.ids.get(&adorned) {
 							let index = self.at[id as usize] as usize;
