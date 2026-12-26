@@ -161,10 +161,12 @@ fn default_slots_show_their_materials() {
 	assert!(solid(&scene).iter().all(|(p, color)| color[..3] == if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] }));
 }
 
-/// A block of Pavement shows its material's own maps of the sides on its walls alone: its top and its bevel, whose corners face up and out,
-/// show the top's (studio-automation not-emulated/terrain-Pavement: moss in the joints of the walls and of nothing else), and so does its
-/// bottom (fl-terrain/r4c, a ball of it from below). Concrete, for which the guide lists one set, and a place without the 2022 materials
-/// have one look all over.
+/// A block of Pavement shows its material's own maps of the sides at the corners that face out (studio-automation
+/// not-emulated/terrain-Pavement: moss in the joints of the walls), and its top's at those that face up by 0.4 or down by 0.6 and more
+/// (fl-terrain/r4c, a ball of it from above and below). A triangle mixes its three corners, so those that hang over have both where they
+/// meet the walls, and so has one that slopes up: a corner's way is that of the triangles around it, and one of the block's four upper ones,
+/// where both triangles of either wall meet and one of its top, faces up by only 0.2. Concrete, for which the guide lists one set, and a place
+/// without the 2022 materials have one look all over.
 #[test]
 fn walls_show_their_materials_side() {
 	let block = |material: &str, use_2022: bool| {
@@ -179,8 +181,20 @@ fn walls_show_their_materials_side() {
 	let up = |scene: &Scene, look: &str| -> Vec<f32> { triangles(terrain_parts(scene, "Terrain").filter(|part| part.material_variant == look)).iter().map(|(_, normal)| normal.normalize().y).collect() };
 	let (top, side) = (terrain_look(836, 0), terrain_look(836, 1));
 	let pavement = block("Pavement", true);
+	// (which of the vertices whose material a layer draws face out: mesh.wgsl TERRAIN_KIND, scene::terrain::surface `faced`)
+	let outward = |look: &str| -> Vec<bool> {
+		let mut out = Vec::new();
+		for part in terrain_parts(&pavement, "Terrain").filter(|part| part.material_variant == look) {
+			let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("a terrain mesh") };
+			let ways = mesh.corners.iter().map(|(_, codes)| codes[..3].iter().sum::<f32>() as u32 / 256);
+			out.extend(ways.filter(|way| !matches!(way / 18, 1 | 2)).map(|way| matches!(way % 18, 0 | 2 | 3 | 5 | 14..=17)));
+		}
+		out
+	};
+	let (tops, sides) = (outward(top), outward(side));
+	assert!(sides.len() > 40 && sides.iter().all(|out| *out) && tops.len() > 40 && !tops.contains(&true), "{} corners of the sides' maps, {} of the top's", sides.len(), tops.len());
 	let walls = up(&pavement, side);
-	assert!(walls.iter().any(|y| y.abs() < 0.1) && walls.iter().all(|y| *y < 0.1), "the sides' maps: {walls:?}");
+	assert!(walls.iter().any(|y| y.abs() < 0.1) && walls.iter().filter(|y| **y > 0.1).count() == 1 && walls.iter().all(|y| *y < 0.85), "the sides' maps: {walls:?}");
 	let rest = up(&pavement, top);
 	assert!(rest.iter().any(|y| *y > 0.99) && rest.iter().any(|y| *y > 0.5 && *y < 0.95) && rest.iter().any(|y| *y < -0.99), "the top's: {rest:?}");
 	for scene in [block("Pavement", false), block("Concrete", true)] {
