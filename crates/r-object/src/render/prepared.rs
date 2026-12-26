@@ -127,7 +127,7 @@ pub struct PreparedGeometry {
 	/// The light grid's view, minimum corner, size and the sun its second channel carries ([`PreparedGrid`])
 	pub light_grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>,
 	pub light_grid_texture: Option<wgpu::Texture>,
-	/// The view's box the grid was made for, the sun it was to carry and the lit GUIs that read it, none without GlobalShadows
+	/// The view's box the grid was made for, the sun it was to carry and where what is lit reads it, none without GlobalShadows
 	pub grid_for: Option<super::lightgrid::MadeFor>,
 	/// Where the grid lies (`lightgrid::place_in`)
 	pub grid_place: Option<super::lightgrid::Place>,
@@ -204,11 +204,6 @@ impl PreparedGeometry {
 	/// Where the light grid of its `scene` lies in a view's box, one that carries the `sun` or none.
 	pub fn placed_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: Option<Vec3>) -> Option<super::lightgrid::Place> {
 		if self.grid_for? == super::lightgrid::MadeFor::new(scene, light_box, sun) { self.grid_place } else { super::lightgrid::place_in(scene, light_box, sun) }
-	}
-
-	/// Whether its own grid lies there.
-	pub fn grid_lies_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: Option<Vec3>) -> bool {
-		light_box.is_none() || self.grid_place == self.placed_in(scene, light_box, sun)
 	}
 }
 

@@ -30,6 +30,7 @@ use super::light_box::LightBox;
 use crate::scene::collision::{Cells, Solid};
 use crate::scene::extract::mesh_type;
 use crate::scene::guis::GuiKind;
+use crate::scene::particles::ParticleEmitter;
 use crate::scene::{Geometry, Part, Scene};
 
 #[doc(hidden)]
@@ -54,7 +55,7 @@ pub const CELLS: usize = 4;
 pub const SHEET: f32 = 0.70;
 
 /// How far past its outermost parts the grid goes on sideways (studs), at least and at most: by as much as the parts reach
-/// from the lowest to the highest in between ([`place`]). The sky's light past its sides counts as open, while a wall also
+/// from the lowest to the highest in between ([`Casters::place`]). The sky's light past its sides counts as open, while a wall also
 /// takes light from the air voxels before it, and the darkness it leaves there comes a voxel further out with each layer
 /// down until the light's whole steps round it away ([`mean_of_eight`]), eight to ten voxels out.
 /// With two voxels of them a wall 40 studs high at the edge of a place stood 0.02 to 0.05 more open at its foot than the
@@ -1794,6 +1795,9 @@ pub struct GridState {
 	pub change: Change,
 	#[doc(hidden)]
 	pub fillers: usize,
+	/// Where its fillers put it in the view's box it was built in
+	#[doc(hidden)]
+	pub casters: Option<Casters>,
 	#[doc(hidden)]
 	pub detail: Option<Detail>,
 }
@@ -1826,6 +1830,10 @@ impl GridState {
 
 	pub fn fillers(&self) -> usize {
 		self.fillers
+	}
+
+	pub fn casters(&self) -> Option<Casters> {
+		self.casters
 	}
 
 	pub fn kept(&self) -> bool {
@@ -1888,7 +1896,12 @@ fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Optio
 			fillers.push(Filler::new(part, fill));
 		}
 	}
-	let Place { origin: min, dims, sky_layers, sun_apart } = place(fillers.iter().filter(|filler| !matches!(filler.fill, Fill::Hulls) || !filler.hulls.is_empty()).map(|filler| (filler.center, filler.extent)), light_box, sun, |low, high| read_within(scene, low, high))?;
+	let boxes = fillers.iter().filter(|filler| !matches!(filler.fill, Fill::Hulls) || !filler.hulls.is_empty()).map(|filler| (filler.center, filler.extent));
+	let casters = light_box.map(|light_box| Casters::around(boxes.clone(), light_box, sun));
+	let Place { origin: min, dims, sky_layers, sun_apart } = match &casters {
+		Some(casters) => casters.place(|low, high| read_within(scene, low, high)),
+		None => place_unboxed(boxes),
+	}?;
 	// (a kept grid of the same size moved elsewhere: what it propagated is this one's where its transmissions are)
 	let mut same_size = None;
 	if let Some(GridState { origin, dims: kept_dims, sky_layers: kept_layers, values, sun: kept_sun, detail: Some(detail), .. }) = previous
@@ -1897,13 +1910,13 @@ fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Optio
 	{
 		if origin == min && (patches.is_some() || detail.ranges.len() == ranges.len()) {
 			if let Some(state) = update(&fillers, (&keys, &ranges), (min, dims, sky_layers), (values, kept_sun), detail, keep, sun, patches) {
-				return Some(GridState { sun_apart, ..state });
+				return Some(GridState { sun_apart, casters, ..state });
 			}
 		} else if patches.is_none() {
 			same_size = Some(Propagated { values, sun: kept_sun, detail, floors: chunk_floors(origin, kept_dims, sky_layers) });
 		}
 	}
-	Some(GridState { sun_apart, ..full(&fillers, (keys, ranges), (min, dims, sky_layers), keep, sun, same_size) })
+	Some(GridState { sun_apart, casters, ..full(&fillers, (keys, ranges), (min, dims, sky_layers), keep, sun, same_size) })
 }
 
 /// How far a grid of `dims` voxels reaches, in studs.
@@ -1911,18 +1924,25 @@ pub fn size(dims: [usize; 3]) -> Vec3 {
 	Vec3::from(dims.map(|voxels| voxels as f32)) * VOXEL
 }
 
-/// Where the scene's grid lies ([`place`]).
+/// Where the scene's grid lies: in a view's box if given ([`Casters::place`]), else round all that fills it.
 pub fn place_in(scene: &Scene, light_box: Option<LightBox>, sun: Option<Vec3>) -> Option<Place> {
-	// (gathered once: they are gone over for the box and for the sun's chunks; a mesh too small to fill a voxel is no caster)
+	match light_box {
+		Some(light_box) => Casters::of(scene, light_box, sun).place(|low, high| read_within(scene, low, high)),
+		None => place_unboxed(filled_boxes(scene).into_iter()),
+	}
+}
+
+/// The boxes of the parts that fill the grid, their centres and half extents (a mesh too small to fill a voxel is no caster).
+fn filled_boxes(scene: &Scene) -> Vec<(Vec3A, Vec3A)> {
 	let filled = |part: &Arc<Part>| {
 		let fill = fill(part)?;
 		let hulls = if matches!(fill, Fill::Hulls) { hulls(part) } else { Vec::new() };
 		(!matches!(fill, Fill::Hulls) || !hulls.is_empty()).then(|| filled_bounds(part, fill, &hulls))
 	};
-	place(scene.parts.iter().filter_map(filled).collect::<Vec<_>>().into_iter(), light_box, sun, |low, high| read_within(scene, low, high))
+	scene.parts.iter().filter_map(filled).collect()
 }
 
-/// Where a grid lies ([`place`]).
+/// Where a grid lies ([`place_in`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Place {
 	/// Its minimum corner.
@@ -1943,14 +1963,20 @@ const READ_STEP: f32 = 32.0;
 /// chunks, about a voxel, too little to see.
 const LEAST_ALONG: f32 = 0.01;
 
-/// The boxes of the lit GUIs in the world, as low and high corners: a SurfaceGui's face, a BillboardGui wherever it turns (its size in
-/// pixels left out). They take the sun through the grid whether or not what holds them is drawn.
-fn lit_guis(scene: &Scene) -> impl Iterator<Item = [Vec3; 2]> {
-	scene.guis.iter().filter_map(|gui| match &gui.kind {
-		_ if gui.light_influence <= 0.0 => None,
+/// Two corners of a box, the low one first.
+type Corners = (Vec3, Vec3);
+
+pub fn join(a: Corners, b: Corners) -> Corners {
+	(a.0.min(b.0), a.1.max(b.1))
+}
+
+/// The boxes of the lit GUIs in the world: a SurfaceGui's face, a BillboardGui wherever it turns (its size in pixels left out). They
+/// take the sun through the grid whether or not what holds them is drawn.
+fn lit_guis(scene: &Scene) -> impl Iterator<Item = Corners> {
+	scene.guis.iter().filter(|gui| gui.light_influence > 0.0).filter_map(|gui| match &gui.kind {
 		GuiKind::Surface(surface) => {
 			let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| surface.point(u, v));
-			Some([corners.into_iter().fold(Vec3::INFINITY, Vec3::min), corners.into_iter().fold(Vec3::NEG_INFINITY, Vec3::max)])
+			Some((corners.into_iter().fold(Vec3::INFINITY, Vec3::min), corners.into_iter().fold(Vec3::NEG_INFINITY, Vec3::max)))
 		}
 		GuiKind::Billboard(billboard) => {
 			let [width, _, height, _] = billboard.size;
@@ -1958,7 +1984,7 @@ fn lit_guis(scene: &Scene) -> impl Iterator<Item = [Vec3; 2]> {
 			let holder: f32 = billboard.half_axes.iter().map(|half| half.length()).sum();
 			let reach = Vec3::splat(size.length() + billboard.camera_offset.length() + billboard.extents_offset.length() * holder);
 			let middle = billboard.anchor + billboard.world_offset;
-			Some([middle - reach, middle + reach])
+			Some((middle - reach, middle + reach))
 		}
 		_ => None,
 	})
@@ -1969,75 +1995,170 @@ pub fn any_lit_gui(scene: &Scene) -> bool {
 	lit_guis(scene).next().is_some()
 }
 
-/// What a grid was made for: a view's box, the sun it carries, and where the lit GUIs are that read it there.
+/// Where a lit emitter's particles may stand, its idle time too, so that one that emits now and then doesn't move the grid: the box of
+/// their flights from where it is, and from where it sent out those alive. Wind and VelocityInheritance are left out.
+fn emitter_box(emitter: &ParticleEmitter) -> Corners {
+	let largest = emitter.size_keys.iter().map(|key| key.1 + key.2.abs()).fold(0.0, f32::max);
+	let (low, high) = emitter.flown(largest);
+	let from = Vec3::from(emitter.cframe.translation);
+	let births = emitter.births.as_deref().filter(|_| !emitter.locked_to_part).into_iter().flatten();
+	let sent = births.map(|birth| Vec3::from(birth.cframe.translation)).fold((from, from), |sent, at| join(sent, (at, at)));
+	(sent.0 + low, sent.1 + high)
+}
+
+/// The box of the lit GUIs, emitters, beams and trails that read the grid between two corners, as [`within`] says, out to whole voxels:
+/// [`Casters::place`] compares it with corners on them, so it finds the same place by it, and one that bobs keeps the box.
+fn lit_within(scene: &Scene, corners: Corners) -> Option<Corners> {
+	let emitters = scene.particles.iter().filter(|emitter| emitter.light_influence > 0.0).map(emitter_box);
+	let lit = lit_guis(scene).chain(emitters).chain(super::in_light::lit_ribbons(scene));
+	let (low, high) = lit.filter_map(|lit| within(lit, corners)).reduce(join)?;
+	Some(((low / VOXEL).floor() * VOXEL, (high / VOXEL).ceil() * VOXEL))
+}
+
+/// What a grid was made for: a view's box, the sun it carries, and where what else than the parts reads that sun ([`lit_within`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MadeFor {
 	light_box: Option<LightBox>,
 	sun: Option<Vec3>,
-	guis: u64,
+	pub lit: Option<Corners>,
 }
 
 impl MadeFor {
 	pub fn new(scene: &Scene, light_box: Option<LightBox>, sun: Option<Vec3>) -> MadeFor {
-		let boxes: Vec<[[f32; 3]; 2]> = sun.map_or_else(Vec::new, |_| lit_guis(scene).map(|corners| corners.map(|corner| corner.to_array())).collect());
-		MadeFor { light_box, sun, guis: crate::scene::guis::in_scene::fnv1a(bytemuck::cast_slice(&boxes)) }
+		MadeFor { light_box, sun, lit: light_box.filter(|_| sun.is_some()).and_then(|light_box| lit_within(scene, light_box.sun_corners())) }
 	}
 }
 
-/// The box of what shows between two corners and reads the grid there, as far as it lies between them: the parts, and the lit GUIs in
-/// the world. A surface just past a corner counts too, for the point it reads may lie within.
-fn read_within(scene: &Scene, low: Vec3, high: Vec3) -> Option<(Vec3, Vec3)> {
-	let within = |from: Vec3, to: Vec3| {
-		let (from, to) = (from - READ_WITHIN, to + READ_WITHIN);
-		(from.cmplt(high).all() && to.cmpgt(low).all()).then_some((from.max(low), to.min(high)))
-	};
-	let both = |a: (Vec3, Vec3), b: (Vec3, Vec3)| (a.0.min(b.0), a.1.max(b.1));
-	let boxes = scene.parts.par_iter().with_min_len(1024).filter(|part| !part.shadow_only && (part.transparency < 1.0 || !part.decals.is_empty())).filter_map(|part| {
-		let (size, center) = filled_box(part);
-		let extent = part.cframe.matrix3.abs() * Vec3A::from(size * 0.5);
-		within((center - extent).into(), (center + extent).into())
-	});
-	let parts = boxes.reduce_with(both);
-	parts.into_iter().chain(lit_guis(scene).filter_map(|[from, to]| within(from, to))).reduce(both)
+/// As much of a box as reads the grid between two corners. A surface just past a corner counts too, for the point it reads may lie within.
+fn within((from, to): Corners, (low, high): Corners) -> Option<Corners> {
+	let (from, to) = (from - READ_WITHIN, to + READ_WITHIN);
+	(from.cmplt(high).all() && to.cmpgt(low).all()).then_some((from.max(low), to.min(high)))
 }
 
-/// Where the grid of fillers with these boxes (their centres and half extents) lies: around those that reach into the view's
-/// box, as far as it goes, and for a grid that carries the `sun` around those in the chunks the sun is kept in too, where
-/// those meet the box; none when none does. A caster's shade in the grid goes on away from the sun, growing lighter, to where
-/// the chunks end (a Roblox 0.751 client's a hundred studs under a roof and beside it), and past the grid's sides a surface
-/// reads their last voxels: so that way the grid goes on as far as anything `reads` it in the chunks.
-fn place(fillers: impl Iterator<Item = (Vec3A, Vec3A)> + Clone, light_box: Option<LightBox>, sun: Option<Vec3>, reads: impl FnOnce(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Option<Place> {
-	let around = |low: Vec3, high: Vec3| {
-		let corners = fillers.clone().map(|(center, extent)| (Vec3::from(center - extent), Vec3::from(center + extent)));
-		let (lo, hi) = corners.filter(|(lo, hi)| lo.cmplt(high).all() && hi.cmpgt(low).all()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-		// open voxels around ([`AROUND`]), two below and one above (the light entering it is the open sky's)
-		let beside = (hi.y - lo.y).clamp(AROUND[0], AROUND[1]);
-		let min = ((lo - Vec3::new(beside, 8.0, beside)) / VOXEL).floor() * VOXEL;
-		let max = ((hi + Vec3::new(beside, 4.0, beside)) / VOXEL).ceil() * VOXEL;
-		Some((min.max(low), max.min(high)))
-	};
-	if let Some(light_box) = light_box {
-		let (low, high) = light_box.corners();
-		let top = high.y;
-		let sky = around(low, high);
-		let (low, high) = light_box.sun_corners();
-		let lit = sun.and_then(|sun| {
-			let (mut from, mut to) = around(low, high)?;
-			if let Some((lowest, highest)) = reads(low, high) {
-				for axis in 0..3 {
-					// (one that reaches far enough already stays as it is)
-					if sun[axis] > LEAST_ALONG && lowest[axis] < from[axis] {
-						from[axis] = (lowest[axis] / READ_STEP).floor() * READ_STEP;
-					} else if sun[axis] < -LEAST_ALONG && highest[axis] > to[axis] {
-						to[axis] = (highest[axis] / READ_STEP).ceil() * READ_STEP;
-					}
-				}
+/// A part's box where it shows; one that doesn't holds nothing.
+fn shown_box(part: &Part) -> Corners {
+	if part.shadow_only || (part.transparency >= 1.0 && part.decals.is_empty()) {
+		return (Vec3::INFINITY, Vec3::NEG_INFINITY);
+	}
+	let (size, center) = filled_box(part);
+	let extent = part.cframe.matrix3.abs() * Vec3A::from(size * 0.5);
+	((center - extent).into(), (center + extent).into())
+}
+
+/// The box of what shows between two corners and reads the grid there, as far as it lies between them: the parts, and what is lit there
+/// besides ([`lit_within`]).
+fn read_within(scene: &Scene, low: Vec3, high: Vec3) -> Option<Corners> {
+	let parts = scene.parts.par_iter().with_min_len(1024).filter_map(|part| within(shown_box(part), (low, high))).reduce_with(join);
+	parts.into_iter().chain(lit_within(scene, (low, high))).reduce(join)
+}
+
+/// A live view's parts that read the grid, kept from frame to frame, so that one that moves is all that is looked at.
+pub struct Readers {
+	/// Each part's [`shown_box`]
+	boxes: Vec<Corners>,
+	/// The corners last asked for and the box of the parts [`within`] them; none once a part no longer holds its edge
+	found: Option<(Corners, Option<Corners>)>,
+}
+
+impl Readers {
+	pub fn new(scene: &Scene) -> Readers {
+		Readers { boxes: scene.parts.par_iter().with_min_len(1024).map(|part| shown_box(part)).collect(), found: None }
+	}
+
+	/// The parts at these places in the scene changed.
+	pub fn changed(&mut self, scene: &Scene, places: impl Iterator<Item = usize>) {
+		for place in places {
+			let now = shown_box(&scene.parts[place]);
+			let before = std::mem::replace(&mut self.boxes[place], now);
+			let Some((corners, found)) = &mut self.found else {
+				continue;
+			};
+			let (before, now) = (within(before, *corners), within(now, *corners));
+			// (one that held an edge and no longer reaches it: only then may the box have shrunk)
+			let left = before.zip(*found).is_some_and(|(before, found)| {
+				let (low, high) = now.unwrap_or((Vec3::INFINITY, Vec3::NEG_INFINITY));
+				((before.0.cmpeq(found.0) & low.cmpgt(found.0)) | (before.1.cmpeq(found.1) & high.cmplt(found.1))).any()
+			});
+			if left {
+				self.found = None;
+			} else {
+				*found = found.iter().copied().chain(now).reduce(join);
 			}
-			Some((from.max(low), to.min(high)))
+		}
+	}
+
+	/// The box of the parts that read the grid between two corners.
+	pub fn within(&mut self, low: Vec3, high: Vec3) -> Option<Corners> {
+		let corners = (low, high);
+		if let Some((asked, found)) = self.found
+			&& asked == corners
+		{
+			return found;
+		}
+		let found = self.boxes.iter().filter_map(|&part| within(part, corners)).reduce(join);
+		self.found = Some((corners, found));
+		found
+	}
+}
+
+/// The box of the fillers (their centres and half extents) that reach between two corners, with the open voxels round them, as far as
+/// it lies between those: none when none does.
+fn around(fillers: impl Iterator<Item = (Vec3A, Vec3A)>, (low, high): Corners) -> Option<Corners> {
+	let corners = fillers.map(|(center, extent)| (Vec3::from(center - extent), Vec3::from(center + extent)));
+	let (lo, hi) = corners.filter(|(lo, hi)| lo.cmplt(high).all() && hi.cmpgt(low).all()).reduce(join)?;
+	// open voxels around ([`AROUND`]), two below and one above (the light entering it is the open sky's)
+	let beside = (hi.y - lo.y).clamp(AROUND[0], AROUND[1]);
+	let min = ((lo - Vec3::new(beside, 8.0, beside)) / VOXEL).floor() * VOXEL;
+	let max = ((hi + Vec3::new(beside, 4.0, beside)) / VOXEL).ceil() * VOXEL;
+	Some((min.max(low), max.min(high)))
+}
+
+/// Where what fills a grid stands in a view's box, and for a grid that carries the sun in the chunks the sun is kept in ([`around`]).
+/// Nothing but a filler changes it, so a live view keeps it while others move.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Casters {
+	light_box: LightBox,
+	sun: Option<Vec3>,
+	sky: Option<Corners>,
+	lit: Option<Corners>,
+}
+
+impl Casters {
+	pub fn of(scene: &Scene, light_box: LightBox, sun: Option<Vec3>) -> Casters {
+		// (gathered once: they are gone over for the box and for the sun's chunks)
+		Casters::around(filled_boxes(scene).into_iter(), light_box, sun)
+	}
+
+	fn around(fillers: impl Iterator<Item = (Vec3A, Vec3A)> + Clone, light_box: LightBox, sun: Option<Vec3>) -> Casters {
+		Casters { light_box, sun, sky: around(fillers.clone(), light_box.corners()), lit: sun.and_then(|_| around(fillers, light_box.sun_corners())) }
+	}
+
+	pub fn made_for(&self, light_box: LightBox, sun: Option<Vec3>) -> bool {
+		self.light_box == light_box && self.sun == sun
+	}
+
+	/// Where their grid lies: around those that reach into the view's box, as far as it goes, and for a grid that carries the sun
+	/// around those in the chunks the sun is kept in too, where those meet the box; none when none does. A caster's shade in the grid
+	/// goes on away from the sun, growing lighter, to where the chunks end (a Roblox 0.751 client's a hundred studs under a roof and
+	/// beside it), and past the grid's sides a surface reads their last voxels: so that way the grid goes on as far as anything `reads`
+	/// it in the chunks.
+	pub fn place(&self, reads: impl FnOnce(Vec3, Vec3) -> Option<Corners>) -> Option<Place> {
+		let (low, high) = self.light_box.sun_corners();
+		let lit = self.sun.zip(self.lit).map(|(sun, (mut from, mut to))| {
+			let (down, up) = (sun.cmpgt(Vec3::splat(LEAST_ALONG)) & from.cmpgt(low), sun.cmplt(Vec3::splat(-LEAST_ALONG)) & to.cmplt(high));
+			if (down | up).any()
+				&& let Some((lowest, highest)) = reads(low, high)
+			{
+				// (one that reaches far enough already stays as it is)
+				from = Vec3::select(down & lowest.cmplt(from), (lowest / READ_STEP).floor() * READ_STEP, from);
+				to = Vec3::select(up & highest.cmpgt(to), (highest / READ_STEP).ceil() * READ_STEP, to);
+			}
+			(from.max(low), to.min(high))
 		});
-		let (mut low, mut high) = sky.or(lit)?;
+		let top = self.light_box.corners().1.y;
+		let (mut low, mut high) = self.sky.or(lit)?;
 		let mut sun_apart = false;
-		if let (Some(_), Some((from, to))) = (sky, lit) {
+		if let (Some(_), Some((from, to))) = (self.sky, lit) {
 			if from.cmple(high).all() && to.cmpge(low).all() {
 				(low, high) = (low.min(from), high.max(to));
 			} else {
@@ -2046,9 +2167,13 @@ fn place(fillers: impl Iterator<Item = (Vec3A, Vec3A)> + Clone, light_box: Optio
 		}
 		let layers = |from: f32, to: f32| ((to - from) / VOXEL) as usize;
 		let dims = [layers(low.x, high.x), layers(low.y, high.y), layers(low.z, high.z)];
-		return Some(Place { origin: low, dims, sky_layers: layers(low.y, top.max(low.y)).min(dims[1]), sun_apart });
+		Some(Place { origin: low, dims, sky_layers: layers(low.y, top.max(low.y)).min(dims[1]), sun_apart })
 	}
-	let (mut min, mut max) = around(Vec3::splat(f32::NEG_INFINITY), Vec3::splat(f32::INFINITY))?;
+}
+
+/// Where the grid of all these fillers lies, at most [`MAX_XZ`] and [`MAX_Y`] voxels along each axis.
+fn place_unboxed(fillers: impl Iterator<Item = (Vec3A, Vec3A)>) -> Option<Place> {
+	let (mut min, mut max) = around(fillers, (Vec3::NEG_INFINITY, Vec3::INFINITY))?;
 	let limits = Vec3::new(MAX_XZ as f32, MAX_Y as f32, MAX_XZ as f32) * VOXEL;
 	for axis in 0..3 {
 		if max[axis] - min[axis] > limits[axis] {
@@ -2529,7 +2654,7 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 		let filled: Vec<Vec<(u32, f32)>> = builds.into_iter().map(|b| b.sky).collect();
 		let sun_detail = detail.sun.zip(cover).map(|(kept, cover)| SunDetail { cover, ..kept });
 		let detail = Detail { keys, ranges, filled, transmission, entering: detail.entering, sun_from: sun, sun: sun_detail };
-		return GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: kept_sun, change: Change::NONE, fillers: fillers.len(), detail: Some(detail) };
+		return GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: kept_sun, change: Change::NONE, fillers: fillers.len(), casters: None, detail: Some(detail) };
 	}
 	let mut entering = keep.then(|| vec![0u8; nx * ny * nz]);
 	let values = propagate(&transmission, dims, &chunk_floors(min, dims, sky_layers), entering.as_deref_mut());
@@ -2539,7 +2664,7 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 	});
 	let filled = keep.then(|| builds.into_iter().map(|build| build.sky).collect());
 	let detail = filled.zip(entering).map(|(filled, entering)| Detail { keys, ranges, filled, transmission, entering, sun_from: sun, sun: sun_detail });
-	GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: Change::Anew, fillers: fillers.len(), detail }
+	GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: Change::Anew, fillers: fillers.len(), casters: None, detail }
 }
 
 #[inline]
@@ -3166,7 +3291,7 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 	};
 	detail.sun_from = sun;
 	detail.sun = sun_detail;
-	Some(GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: change.overall, fillers: fillers.len(), detail: keep.then_some(detail) })
+	Some(GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: change.overall, fillers: fillers.len(), casters: None, detail: keep.then_some(detail) })
 }
 
 /// The height of a Roblox client's grid chunks (studs): their floors are the world heights that are a multiple of it

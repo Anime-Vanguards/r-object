@@ -760,6 +760,10 @@ pub struct LiveGpuCache {
 	pub maps_ready: bool,
 	#[doc(hidden)]
 	pub grid: Option<Box<super::super::LiveGrid>>,
+	/// Where the grid's casters stood in the view's box last asked for, none once one changed
+	pub grid_casters: Option<super::super::lightgrid::Casters>,
+	/// The parts that read the grid, none until one of them changes and once their number does
+	pub grid_readers: Option<super::super::lightgrid::Readers>,
 	pub last_grid_sun: Option<Vec3>,
 	pub last_global_shadows: bool,
 	pub any_organic: bool,
@@ -854,6 +858,8 @@ impl LiveGpuCache {
 			bounds_cache,
 			maps_ready,
 			grid: None,
+			grid_casters: None,
+			grid_readers: None,
 			last_grid_sun,
 			last_global_shadows: scene.environment.global_shadows,
 			any_organic,

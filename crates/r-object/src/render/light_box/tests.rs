@@ -224,3 +224,88 @@
 		assert_eq!(held(Some(billboard())), -32.0);
 		assert_eq!(held(Some(billboard().with_property("StudsOffsetWorldSpace", Vector3::new(0.0, 60.0, 0.0)))), 32.0);
 	}
+
+	/// The grid grows away from the sun along every axis, in steps of 32 studs, and not towards it: a plate 150 studs to each side of the
+	/// roof and 40 under it.
+	#[test]
+	fn the_suns_grid_grows_away_from_the_sun_along_every_axis() {
+		let bounds = |sun: Vec3, side: Vec3| {
+			let mut plate = lightgrid::tests::block(side * 150.0 + Vec3::new(-2.0, 58.0, -2.0), side * 150.0 + Vec3::new(2.0, 62.0, 2.0));
+			plate.cast_shadow = false;
+			let scene = Scene { parts: vec![block([-32.0, 100.0, -32.0], [32.0, 104.0, 32.0]), Arc::new(plate)], ..Default::default() };
+			let place = lightgrid::place_in(&scene, Some(at(0.0, 0.0, 0.0)), Some(sun.normalize())).unwrap();
+			(place.origin, place.origin + Vec3::from(place.dims.map(|voxels| voxels as f32)) * lightgrid::VOXEL)
+		};
+		for (x, z) in [(1.0f32, 1.0f32), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+			let sun = Vec3::new(0.5 * x, 0.6, 0.6 * z);
+			let away = Vec3::new(-x, 0.0, -z);
+			// (towards the sun it keeps the roof's edge and the open voxels beside it)
+			assert_eq!(bounds(sun, -away), (Vec3::new(-48.0, 32.0, -48.0), Vec3::new(48.0, 108.0, 48.0)), "the plate on the side of the sun {sun}");
+			let reach = |away: f32| if away > 0.0 { (-48.0, 160.0) } else { (-160.0, 48.0) };
+			let ((low_x, high_x), (low_z, high_z)) = (reach(away.x), reach(away.z));
+			assert_eq!(bounds(sun, away), (Vec3::new(low_x, 32.0, low_z), Vec3::new(high_x, 108.0, high_z)), "the plate away from the sun {sun}");
+		}
+	}
+
+	/// Emitters, beams and trails the world lights take the sun's shade through the grid as GUIs do, so it goes on to them; ones it doesn't
+	/// light, and a LightInfluence that is no number, leave it where it is.
+	#[test]
+	fn the_suns_grid_goes_on_to_lit_emitters_beams_and_trails() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::trails::TrailPoint;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let sun = Some(Vec3::new(0.26, 0.96, 0.0).normalize());
+		let scene = |class: &str, light: f32| {
+			let mut model = ModelBuilder::new("Scene");
+			model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(0.0, 102.0, 0.0)), size: Vec3::new(64.0, 4.0, 64.0), ..Default::default() });
+			let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(0.0, 14.5, 0.0)), size: Vec3::splat(2.0), transparency: 1.0, ..Default::default() });
+			let ends = [(); 2].map(|()| model.child(holder, InstanceBuilder::new("Attachment")));
+			let effect = InstanceBuilder::new(class).with_property("LightInfluence", light);
+			let effect = if class == "ParticleEmitter" { effect.with_property("Speed", NumberRange::new(0.0, 0.0)) } else { effect };
+			let effect = model.child(holder, if class == "SurfaceGui" { effect.with_child(InstanceBuilder::new("Frame")) } else { effect });
+			if class == "Beam" || class == "Trail" {
+				model.set(effect, "Attachment0", ends[0]);
+				model.set(effect, "Attachment1", ends[1]);
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			for trail in &mut scene.trails {
+				let point = |time: f32, y: f32| TrailPoint { time, position0: Vec3::new(0.0, y, 0.0), position1: Vec3::new(0.0, y + 2.0, 0.0), starts_strip: false };
+				trail.points = vec![point(0.0, 14.0), point(0.1, 12.0)];
+			}
+			scene
+		};
+		let bottom = |scene: &Scene| lightgrid::place_in(scene, Some(at(0.0, 0.0, 0.0)), sun).unwrap().origin.y;
+		for class in ["ParticleEmitter", "Beam", "Trail"] {
+			let lit = scene(class, 1.0);
+			assert_eq!(lit.particles.len() + lit.beams.len() + lit.trails.len(), 1, "{class}");
+			assert_eq!(bottom(&lit), 0.0, "a lit {class}");
+			assert_eq!(bottom(&scene(class, 0.0)), 92.0, "an unlit {class}");
+		}
+
+		// a particle counts where it was sent out from, not only where its emitter is now
+		let mut moved = scene("ParticleEmitter", 1.0);
+		let emitter = &mut moved.particles[0];
+		let birth = crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: emitter.cframe, velocity: Vec3::ZERO, stream: 0, index: 0, size: emitter.size, follow: None };
+		emitter.births = Some(Arc::new([birth].into()));
+		emitter.cframe.translation.y = 90.0;
+		assert_eq!(bottom(&moved), 0.0);
+		moved.particles[0].births = None;
+		assert_eq!(bottom(&moved), 64.0);
+
+		let mut gui = scene("SurfaceGui", 1.0);
+		assert_eq!(bottom(&gui), 0.0);
+		assert!(lightgrid::any_lit_gui(&gui));
+		gui.guis[0].light_influence = f32::NAN;
+		assert_eq!(bottom(&gui), 92.0);
+		assert!(!lightgrid::any_lit_gui(&gui));
+
+		// one that bobs within a voxel asks for the same grid, one that goes on for another
+		let mut bobs = scene("ParticleEmitter", 1.0);
+		let made_for = |scene: &Scene| lightgrid::MadeFor::new(scene, Some(at(0.0, 0.0, 0.0)), sun);
+		let before = made_for(&bobs);
+		bobs.particles[0].cframe.translation += glam::Vec3A::splat(0.05);
+		assert_eq!(made_for(&bobs), before);
+		bobs.particles[0].cframe.translation.y += 40.0;
+		assert_ne!(made_for(&bobs), before);
+	}

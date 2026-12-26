@@ -295,12 +295,13 @@ impl Renderer {
 
 			// Zero-dirty super fast path!
 			stats.any_missing |= cache.any_missing;
-			let sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, &cache.geometry.framing)).flatten();
+			let lit = scene.environment.global_shadows && light_grid_enabled();
+			let sun = lit.then(|| grid_sun_for(scene, views, &cache.geometry.framing)).flatten();
 			if dirty_parts.is_empty()
 				&& !cache.any_skin_deferred
 				&& cache.last_global_shadows == scene.environment.global_shadows
 				&& cache.last_grid_sun == sun
-				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.framing.camera, Some(&clip.light_boxes)), sun)
+				&& cache.geometry.grid_for == lit.then(|| lightgrid::MadeFor::new(scene, light_box::first(scene, views, cache.geometry.framing.camera, Some(&clip.light_boxes)), sun))
 				&& (defer_maps || cache.maps_ready)
 			{
 				if let Some(edits) = live_edits {
@@ -1146,9 +1147,25 @@ impl Renderer {
 		let light_box = light_box::first(scene, views, framing.camera, Some(&clip.light_boxes));
 		let lit = scene.environment.global_shadows && light_grid_enabled();
 		let wanted = lit.then(|| lightgrid::MadeFor::new(scene, light_box, grid_sun));
-		let place = || lit.then(|| lightgrid::place_in(scene, light_box, grid_sun)).flatten();
+		if filler_touched {
+			cache.grid_casters = None;
+		}
+		if !same_len {
+			cache.grid_readers = None;
+		} else if let Some(readers) = &mut cache.grid_readers {
+			readers.changed(scene, dirty_parts.iter().map(|(pos, _, _)| *pos));
+		}
+		let mut place = || {
+			let (wanted, light_box) = (wanted?, light_box?);
+			let casters = cache.grid_casters.filter(|casters| casters.made_for(light_box, grid_sun)).unwrap_or_else(|| lightgrid::Casters::of(scene, light_box, grid_sun));
+			cache.grid_casters = Some(casters);
+			casters.place(|low, high| {
+				let parts = cache.grid_readers.get_or_insert_with(|| lightgrid::Readers::new(scene)).within(low, high);
+				parts.into_iter().chain(wanted.lit).reduce(lightgrid::join)
+			})
+		};
 		// (one that carries the sun goes on to what is drawn, which any part moves, and one that is gone)
-		let read_moved = grid_sun.is_some() && !(same_len && dirty_parts.is_empty() && full_reprepare.is_empty());
+		let read_moved = grid_sun.is_some() && !(same_len && dirty_parts.is_empty());
 		let moved = light_box.is_some() && !filler_touched && (grid_for != wanted || read_moved) && place() != grid_place;
 		let need_grid = scene.environment.global_shadows != cache.last_global_shadows || grid_sun != cache.last_grid_sun || filler_touched || moved;
 		if need_grid {
@@ -1159,9 +1176,10 @@ impl Renderer {
 			} else if super::resident_grid_enabled() {
 				cache.grid = super::resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, grid_sun, light_box, cache.grid.take());
 				grid_place = cache.grid.as_ref().map(|grid| grid.state.place());
+				cache.grid_casters = cache.grid.as_ref().and_then(|grid| grid.state.casters());
 				cache.grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
-				grid_place = place();
+				grid_place = lightgrid::place_in(scene, light_box, grid_sun);
 				self.light_grid(scene, lease, grid_sun, light_box, true)
 			};
 			light_grid = grid.as_ref().map(|g| (g.view.clone(), g.origin, g.size, g.sun));

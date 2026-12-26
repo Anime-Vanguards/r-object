@@ -485,10 +485,7 @@ impl ParticleEmitter {
 	/// axes and turned with it. And it holds the places of the particles `alive`, whatever their Size. Shape, TimeScale, LockedToPart
 	/// and Squash leave it as it is; WindAffectsDrag and VelocityInheritance were not measured.
 	pub fn reach(&self, alive: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
-		let (low, high) = self.reckoned.unwrap_or_else(|| self.flights());
-		let axes = Mat3::from(self.cframe.matrix3);
-		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
-		let turned = sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)));
+		let turned = self.turned(self.reckoned.unwrap_or_else(|| self.flights()));
 		if self.reckoned.is_some() {
 			return turned;
 		}
@@ -496,13 +493,30 @@ impl ParticleEmitter {
 		alive.into_iter().fold(turned, |(min, max), place| (min.min(place - from), max.max(place - from)))
 	}
 
+	/// The box along the world's axes round one along the emitter's own, both from where it emits, which it holds.
+	fn turned(&self, (low, high): (Vec3, Vec3)) -> (Vec3, Vec3) {
+		let axes = Mat3::from(self.cframe.matrix3);
+		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
+		sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)))
+	}
+
 	/// The flights' part of [`reach`](Self::reach), along the emitter's own axes from where it emits.
 	pub fn flights(&self) -> (Vec3, Vec3) {
+		self.flights_of(self.largest_size())
+	}
+
+	/// The box along the world's axes, from where it emits, that holds the flights of particles of a largest Size of `largest`.
+	#[doc(hidden)]
+	pub fn flown(&self, largest: f32) -> (Vec3, Vec3) {
+		self.turned(self.flights_of(largest))
+	}
+
+	fn flights_of(&self, largest: f32) -> (Vec3, Vec3) {
 		const STEPS: usize = 5;
 		// (a negative Drag speeds a flight up past what an f32 holds)
 		const FAR: f32 = 1e15;
 		let half = self.size * 0.5;
-		let grown = half + self.largest_size();
+		let grown = half + largest;
 		let (mut low, mut high) = (-half.max(Vec3::splat(LEAST)), half.max(Vec3::splat(LEAST)));
 		// the directions' box: each angle's least cosine and largest sine
 		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());

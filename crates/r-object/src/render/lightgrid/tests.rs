@@ -1207,7 +1207,7 @@ pub(crate) use in_test_kit::block;
 				let anew = propagate_sun(&transmission, dims, sun, Some(&mut fresh));
 				assert!(values == anew, "sun {round} step {step}: {} values differ", values.iter().zip(&anew).filter(|(a, b)| a != b).count());
 				assert!(light.iter().map(|value| value.to_bits()).eq(fresh.iter().map(|value| value.to_bits())), "sun {round} step {step}: the kept light differs");
-				let state = GridState { origin: Vec3::ZERO, dims, sky_layers: dims[1], sun_apart: false, values: values.clone(), sun: None, change, fillers: 0, detail: None };
+				let state = GridState { origin: Vec3::ZERO, dims, sky_layers: dims[1], sun_apart: false, values: values.clone(), sun: None, change, fillers: 0, casters: None, detail: None };
 				within(&state, &before, None, step);
 				assert_eq!(change.none(), before == values, "sun {round} step {step}");
 			}

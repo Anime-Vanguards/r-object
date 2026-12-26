@@ -1,6 +1,7 @@
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
 	use crate::render::lightgrid::tests::block;
+	use crate::render::{light_box, lightgrid};
 	use crate::scene::{Framing, Part, Scene};
 
 	/// A particle keeps the Speed it was emitted with, so a live view draws one sent into it from outside also once a script has set its
@@ -835,4 +836,60 @@
 			most = most.max(kept.indirect.cache_lens().0);
 		}
 		assert!(most <= (movers + 1) * 4, "the cache holds the scene's draws, not every frame's ({most} records)");
+	}
+
+	/// A live view keeps where its grid's casters stand and what reads it, and looks only at what changed: after every move, removal and
+	/// change of what shows, its grid lies where one placed anew would.
+	#[test]
+	fn a_live_views_grid_lies_where_one_placed_anew_does() {
+		use super::super::{Background, CameraSpec, ClipKept, Renderer, ViewRequest};
+		use crate::render::lightgrid::tests::random_shares;
+		let state = FixtureState::new("live-gpu-grid-place");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Lit");
+		let holder = model.part(&crate::scene::build::PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 80.0, 0.0)), size: Vec3::ONE, transparency: 1.0, cast_shadow: false, ..Default::default() });
+		model.child(holder, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Rate", 0.0f32));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		assert_eq!(scene.particles.len(), 1);
+		(scene.live, scene.play, scene.environment.global_shadows) = (true, true, true);
+		let mut random = random_shares(4711);
+		let place = |random: &mut dyn FnMut() -> f32| Vec3::new(random() * 300.0 - 150.0, random() * 170.0 - 70.0, random() * 300.0 - 150.0);
+		for index in 0..16 {
+			let (at, casts) = (place(&mut random), index % 4 == 0);
+			let half = if casts { Vec3::new(12.0, 2.0, 12.0) } else { Vec3::splat(1.0) };
+			let at = if casts { at.with_y(100.0 + at.y * 0.1) } else { at };
+			scene.parts.push(Arc::new(Part { path: format!("P{index}"), cast_shadow: casts, ..block(at - half, at + half) }));
+		}
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 90.0, 60.0], target: [0.0, 90.0, 0.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, quality: Some(1), ..Default::default() }];
+		let kept = ClipKept::live();
+		let mut places = Vec::new();
+		for step in 0..60 {
+			let any = 1 + (random() * (scene.parts.len() - 2) as f32) as usize;
+			match step % 10 {
+				// (nothing but the emitter)
+				4 => scene.particles[0].cframe.translation = place(&mut random).into(),
+				7 => drop(scene.parts.remove(any)),
+				8 => {
+					let part = Arc::make_mut(&mut scene.parts[any]);
+					part.transparency = 1.0 - part.transparency;
+				}
+				9 => {}
+				_ => {
+					let part = Arc::make_mut(&mut scene.parts[any]);
+					let to = place(&mut random);
+					part.cframe.translation = if part.cast_shadow { to.with_y(100.0 + to.y * 0.1) } else { to }.into();
+				}
+			}
+			renderer.render_kept(&scene, &views, &kept).expect("a frame");
+			let cache = kept.live_cache.lock();
+			let geometry = &cache.as_ref().expect("the live cache stays seeded").geometry;
+			let light_box = light_box::first(&scene, &views, geometry.framing.camera, Some(&kept.light_boxes));
+			let anew = lightgrid::place_in(&scene, light_box, lightgrid::grid_sun(&scene));
+			assert_eq!(geometry.grid_place, anew, "step {step}");
+			if places.last() != Some(&anew) {
+				places.push(anew);
+			}
+		}
+		assert!(places.len() > 8, "the grid moved {} times", places.len());
 	}
