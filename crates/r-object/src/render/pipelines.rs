@@ -60,6 +60,20 @@ const FIELD_DEPTH: &str = include_str!("../../shaders/field_depth.wgsl");
 /// A window's world's opaque share (`ViewImage::opaque_share`)
 pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
+/// The surface shader's WGSL with the textures bound one by one: all surfaces of an adapter without arrays of them (Windows' software renderer
+/// among them), Decals and see-through ones of any. `software`: the short shader that renderer needs (mesh.wgsl `SHORT`)
+pub(super) fn surface_source(software: bool) -> String {
+	format!(
+		"const SHORT: bool = {software};\n{}\n{}\n{}\n{}\n{}\n{}",
+		shader_source("common.wgsl", COMMON),
+		shader_source("shadow.wgsl", SHADOW),
+		shader_source("lights.wgsl", LIGHTS),
+		shader_source("mesh_bound.wgsl", MESH_BOUND),
+		shader_source("mesh.wgsl", MESH),
+		shader_source("voxel_read.wgsl", VOXEL_READ)
+	)
+}
+
 /// Load a WGSL shader from `$R_OBJECT_SHADER_DIR/<name>` when set, falling back to `embedded`.
 /// Lets WGSL edits take effect without rebuilding the binary; the folder is checked against the build's shaders before
 /// a device starts (render::shader_dir).
@@ -439,6 +453,8 @@ pub struct Pipelines {
 	shadow_pipeline_layout: wgpu::PipelineLayout,
 	/// The frame's and a material's bind groups
 	mesh_pipeline_layout: wgpu::PipelineLayout,
+	/// Whether a processor draws, not a graphics card (mesh.wgsl `SHORT`)
+	software: bool,
 	/// Bindless material layout & pipeline layout for GPU-driven indirect draws (`None` when unsupported).
 	bindless_material_layout: Option<wgpu::BindGroupLayout>,
 	bindless_mesh_pipeline_layout: Option<wgpu::PipelineLayout>,
@@ -521,8 +537,8 @@ fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLay
 impl Pipelines {
 	/// The layouts the passes bind by: no pipeline yet and no shader module ([`Pipelines::get`]). `made`
 	/// counts the pipelines made on the device. `bindless_capacity` is the bindless sampled-texture
-	/// array size (`0` when bindless GPU-driven rendering is unavailable on this adapter).
-	pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, made: Arc<AtomicU64>, bindless_capacity: u32) -> Self {
+	/// array size (`0` when bindless GPU-driven rendering is unavailable on this adapter); `software`, whether the adapter is the processor.
+	pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, made: Arc<AtomicU64>, bindless_capacity: u32, software: bool) -> Self {
 		let float = wgpu::TextureSampleType::Float { filterable: true };
 		let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("frame"),
@@ -783,6 +799,7 @@ impl Pipelines {
 			field_depth_layout,
 			shadow_pipeline_layout: shadow_layout,
 			mesh_pipeline_layout: mesh_layout,
+			software,
 			bindless_material_layout,
 			bindless_mesh_pipeline_layout,
 			sky_pipeline_layout,
@@ -817,22 +834,11 @@ impl Pipelines {
 			let common = || shader_source("common.wgsl", COMMON);
 			let fullscreen = || shader_source("fullscreen.wgsl", FULLSCREEN);
 			let (label, source) = match module {
-				Module::Mesh => (
-					"mesh",
-					format!(
-						"{}\n{}\n{}\n{}\n{}\n{}",
-						common(),
-						shader_source("shadow.wgsl", SHADOW),
-						shader_source("lights.wgsl", LIGHTS),
-						shader_source("mesh_bound.wgsl", MESH_BOUND),
-						shader_source("mesh.wgsl", MESH),
-						shader_source("voxel_read.wgsl", VOXEL_READ)
-					),
-				),
+				Module::Mesh => ("mesh", surface_source(self.software)),
 				Module::MeshBindless => (
 					"mesh bindless",
 					format!(
-						"{}\n{}\n{}\n{}\n{}\n{}",
+						"const SHORT: bool = false;\n{}\n{}\n{}\n{}\n{}\n{}",
 						common(),
 						shader_source("shadow.wgsl", SHADOW),
 						shader_source("lights.wgsl", LIGHTS),

@@ -244,14 +244,20 @@ fn light_grid_sun(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // levels")
 fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	let from_camera = camera_distance(frame, position);
-	if (from_camera <= frame.shadow.x) {
-		return shadow_factor(position, normal);
+	let near = from_camera <= frame.shadow.x;
+	// (called in one place: each call is a copy of it in the compiled shader)
+	var maps = 1.0;
+	if (near || from_camera < frame.shadow.z) {
+		maps = shadow_factor(position, normal);
+	}
+	if (near) {
+		return maps;
 	}
 	let voxels = light_grid_sun(position, normal);
 	if (from_camera >= frame.shadow.z) {
 		return voxels;
 	}
-	return mix(shadow_factor(position, normal), voxels, (from_camera - frame.shadow.x) / (frame.shadow.z - frame.shadow.x));
+	return mix(maps, voxels, (from_camera - frame.shadow.x) / (frame.shadow.z - frame.shadow.x));
 }
 
 // What lights a particle, a beam or a trail at `position` by its LightInfluence, before the local lights: the sun at full strength whichever

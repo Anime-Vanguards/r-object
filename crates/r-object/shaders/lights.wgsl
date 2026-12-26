@@ -46,21 +46,24 @@ const SURFACE_LIGHT_INSET: f32 = 0.01;
 // from the light. A SurfaceLight's is drawn and read from light.shadow.z behind its face.
 fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 	let from_light = world_position - (light.position.xyz - light.direction.xyz * light.shadow.z);
+	// (one call for both kinds: each call is a copy in the compiled shader)
+	var planar = dot(from_light, light.direction.xyz);
+	var face = 0u;
 	if (light.extra.z > 0.0) {
-		let ahead = dot(from_light, light.direction.xyz);
-		if (ahead <= 1e-3) {
+		if (planar <= 1e-3) {
 			return 1.0;
 		}
-		return point_light_shadow(light, world_position, ahead, 0u);
+	} else {
+		let a = abs(from_light);
+		planar = max(a.x, max(a.y, a.z));
+		face = 4u + select(1u, 0u, from_light.z > 0.0);
+		if (a.x >= a.y && a.x >= a.z) {
+			face = select(1u, 0u, from_light.x > 0.0);
+		} else if (a.y >= a.z) {
+			face = 2u + select(1u, 0u, from_light.y > 0.0);
+		}
 	}
-	let a = abs(from_light);
-	var face = 4u + select(1u, 0u, from_light.z > 0.0);
-	if (a.x >= a.y && a.x >= a.z) {
-		face = select(1u, 0u, from_light.x > 0.0);
-	} else if (a.y >= a.z) {
-		face = 2u + select(1u, 0u, from_light.y > 0.0);
-	}
-	return point_light_shadow(light, world_position, max(a.x, max(a.y, a.z)), face);
+	return point_light_shadow(light, world_position, planar, face);
 }
 
 // A light's shadow (a Roblox client, 0.748, quality 21, fixtures/local-lights.luau "extent" and
@@ -178,23 +181,18 @@ struct LightShare {
 fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>) -> LightShare {
 	var share = LightShare(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0), false);
 	let light = lights[index];
-	if (lights_from_voxels()) {
-		// LightingStyle Soft, a level lighting none per pixel: the voxels alone, near and far; a light
-		// placed with a playback lights the near surfaces only, as it lights particles near the camera at
-		// once (light-latency)
+	// LightingStyle Soft, a level lighting none per pixel: the voxels alone, near and far; a light
+	// placed with a playback lights the near surfaces only, as it lights particles near the camera at
+	// once (light-latency)
+	let voxels_alone = lights_from_voxels();
+	// past a lower level's per-pixel reach a placed light's voxels light what is short of 580-600
+	// studs (the client's `lightline` at levels 13-18: a script's lamps lit along the whole rail)
+	let voxels_far = far > 0.0 && (light.extra.x > 0.0 || (frame.local_light_far.y > 0.0 && distant < 1.0));
+	if (voxels_alone || voxels_far) {
+		// (one call for both: each call is a copy in the compiled shader)
 		share.voxels = voxel_light(light, read_at, soft_style()) * select(1.0 - distant, 1.0, light.extra.x > 0.0);
-		return share;
 	}
-	if (far > 0.0) {
-		if (light.extra.x > 0.0) {
-			share.voxels = voxel_light(light, read_at, soft_style());
-		} else if (frame.local_light_far.y > 0.0 && distant < 1.0) {
-			// past a lower level's per-pixel reach a placed light's voxels light what is short of 580-600
-			// studs (the client's `lightline` at levels 13-18: a script's lamps lit along the whole rail)
-			share.voxels = voxel_light(light, read_at, soft_style()) * (1.0 - distant);
-		}
-	}
-	if (far >= 1.0) {
+	if (voxels_alone || far >= 1.0) {
 		return share;
 	}
 	let kind = u32(light.position.w);

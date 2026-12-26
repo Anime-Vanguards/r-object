@@ -104,7 +104,10 @@ fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
 }
 
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`
-// (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws).
+// (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws), and before them
+// `const SHORT: bool`: whether every material map is read in one place of the shader (short_texel). Only for Windows' software renderer,
+// which stops drawing right past about 4,800 instructions; a graphics card draws Terrain and Decals faster with the reads written out. The
+// picture is the same.
 
 const MAT_COLOR: u32 = 0u;
 const MAT_NORMAL: u32 = 1u;
@@ -463,6 +466,14 @@ struct TerrainCorners {
 // Set by `material_coordinates` on a terrain, read by whatever reads the maps after it
 var<private> corners: TerrainCorners;
 
+// Whether the pixel's maps run on smoothly from pixel to pixel, so that the card takes their footprint itself, and where they are read then:
+// at the part's own uv, or at a terrain's first corner's (material_coordinates)
+struct SmoothMaps {
+	on: bool,
+	uv: vec2<f32>,
+}
+var<private> smooth_maps: SmoothMaps;
+
 // A corner's place in its map moves by this many whole steps down for each of its random byte's across (studio-automation, the
 // scene board's terrain/*: at least 2.6651 and under 2.6667 on 16 vertices)
 const TERRAIN_STEPS_DOWN: f32 = 2.666;
@@ -524,20 +535,24 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	let mixed = (first >> 12u) != 0u && !out.one;
 	let spread = input.world_tangent.w;
 	let tile = max(instance.size.w, 1e-3);
-	if (out.one) {
+	if (out.one && !SHORT) {
 		place_corner(&out, 0, first, input.world_position, spread, tile, across, down);
 		out.share = vec3<f32>(1.0, 0.0, 0.0);
 		out.cover = 1.0;
 		return out;
 	}
+	// (one that is one map is its first corner alone, all of it)
 	var before = 0.0;
 	for (var i = 0; i < 3; i++) {
-		let weight = near[i];
+		let weight = select(near[i], select(0.0, 1.0, i == 0), out.one);
 		// (too thin a share to read the code from, and to see)
 		if (weight < 0.004) {
 			continue;
 		}
-		let code = u32(round(input.world_tangent[i] / weight));
+		var code = first;
+		if (!out.one) {
+			code = u32(round(input.world_tangent[i] / weight));
+		}
 		var share = weight;
 		if (mixed) {
 			let left = max(1.0 + (high[i] - highest) / TERRAIN_BORDER, 0.0);
@@ -566,10 +581,16 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	return out;
 }
 
-// A corner's map at a pixel. In one place it runs on smoothly over the triangle, so the card takes the footprint itself; between
-// corners a pixel beside this one may leave one out, so there the footprint is told.
+// Whether a terrain's map lies in one place over the whole triangle, its first corner's: it runs on smoothly there, so the card takes
+// the footprint itself (`smooth_mips`). Never read it so inside a loop: such a read makes the compiler (FXC) write the loop out turn
+// by turn, which made this shader too long for Windows' software renderer.
+fn terrain_smooth(wang: bool) -> bool {
+	return corners.one && !wang;
+}
+
+// A corner's map at a pixel, where a pixel beside this one may leave the corner out: the footprint is told.
 fn corner_texel(inst: u32, slot: u32, i: i32, wang: bool) -> vec4<f32> {
-	if (corners.one && !wang) {
+	if (!SHORT && terrain_smooth(wang)) {
 		return smooth_mips(inst, slot, corners.uv[i]);
 	}
 	var at = corners.uv[i];
@@ -696,6 +717,22 @@ fn linear_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>
 	return mix(lower, upper, lod - level);
 }
 
+// `linear_mips`, or without `linear` `studio_mips`, with the reads they share in one place (SHORT)
+fn told_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linear: bool) -> vec4<f32> {
+	let lod = sampled_lod(mat_size(inst, slot), dx, dy, false);
+	let level = floor(lod);
+	var scale = exp2(-clamp(lod, 0.0, -LEVEL_BIAS));
+	if (linear) {
+		scale = select(1.0, exp2(level - lod), lod > 0.0);
+	}
+	let lower = mat_sample_grad(inst, slot, uv, dx * scale, dy * scale);
+	if (!linear || lod <= 0.0) {
+		return lower;
+	}
+	let upper = mat_sample_grad(inst, slot, uv, dx * scale * 2.0, dy * scale * 2.0);
+	return mix(lower, upper, lod - level);
+}
+
 // A MeshPart's or SpecialMesh's own texture (TEX_ISOTROPIC) at `uv`: the sampler's own trilinear read, without
 // anisotropy (fixtures/oblique-textures.luau as SpecialMeshes: 91.6 % of a client's pixels within 2 of 255 so,
 // 69 % with the levels and weights material maps took then). Its colour map alone, so the other maps' reads carry none of it.
@@ -754,8 +791,51 @@ fn mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linea
 	return studio_mips(inst, slot, uv, dx, dy);
 }
 
+// `mixed_texel` with every map read in one place of the shader
+fn short_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
+	let terrain = corners.on && !layers.on;
+	if (smooth_maps.on && (terrain || !linear)) {
+		return smooth_mips(inst, slot, smooth_maps.uv);
+	}
+	// Every other read is told its footprint: a terrain's corners by their shares, two Organic layers, or one read. One loop for all of
+	// them keeps the read in the compiled shader once per map (see `terrain_smooth`).
+	let reads = select(select(1, 2, layers.on), 3, terrain);
+	var sum = vec4<f32>(0.0);
+	for (var i = 0; i < reads; i++) {
+		var at = uv;
+		var dx = layers.dx;
+		var dy = layers.dy;
+		if (terrain) {
+			if (corners.share[i] <= 0.0) {
+				continue;
+			}
+			at = corners.uv[i];
+			dx = corners.dx[i];
+			dy = corners.dy[i];
+		} else if (layers.on) {
+			at = select(layers.b, layers.a, i == 0);
+		}
+		// the Wang index is read only for a Wang-tiled material
+		if (wang && !layers.on) {
+			at = wang_uv(at);
+		}
+		let texel = told_mips(inst, slot, at, dx, dy, linear && !terrain);
+		if (terrain) {
+			sum += corners.share[i] * texel;
+		} else if (i == 0) {
+			sum = texel;
+		} else {
+			sum = mix(sum, texel, layers.fade);
+		}
+	}
+	return sum;
+}
+
 // `material_texel`, its levels mixed linearly where `linear` (`linear_mips`).
 fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
+	if (SHORT) {
+		return short_texel(inst, slot, uv, layers, wang, linear);
+	}
 	if (corners.on && !layers.on) {
 		return terrain_texel(inst, slot, wang);
 	}
@@ -1113,6 +1193,8 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	}
 	coordinates.organic = organic;
 	coordinates.wang = wang;
+	smooth_maps.on = !organic.on && !wang && select((flags & TEX_PIXELATED) == 0u, corners.one, corners.on);
+	smooth_maps.uv = select(uv, corners.uv[0], corners.on);
 	coordinates.face = face;
 	coordinates.bind_pose = bind_pose;
 	coordinates.mesh_uv_decal = mesh_uv_decal;
@@ -1213,9 +1295,17 @@ fn stored_relief(stored: vec4<f32>, flags: u32) -> vec3<f32> {
 // A terrain's normal with its normal map's relief: each corner's laid along its own face, then mixed as the other maps are
 fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wang: bool) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
+	let smooth_read = SHORT && terrain_smooth(wang);
+	var stored = vec4<f32>(0.0);
+	if (smooth_read) {
+		stored = smooth_mips(inst, MAT_NORMAL, corners.uv[0]);
+	}
 	for (var i = 0; i < 3; i++) {
 		if (corners.share[i] > 0.0) {
-			let relief = stored_relief(corner_texel(inst, MAT_NORMAL, i, wang), instance.flags.y);
+			if (!smooth_read) {
+				stored = corner_texel(inst, MAT_NORMAL, i, wang);
+			}
+			let relief = stored_relief(stored, instance.flags.y);
 			let u_axis = terrain_u(corners.face[i]);
 			let up_axis = -terrain_v(corners.face[i]);
 			let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));

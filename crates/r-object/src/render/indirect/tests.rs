@@ -521,7 +521,7 @@
 		if !gpu.supports_gpu_driven() {
 			return;
 		}
-		let pipelines = super::super::pipelines::Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity());
+		let pipelines = super::super::pipelines::Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity(), gpu.is_software());
 		assert!(pipelines.bindless_material_layout().is_some());
 		let _ = pipelines.opaque_bindless(1, false);
 		let _ = pipelines.coverage_bindless(4, true);

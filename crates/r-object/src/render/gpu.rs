@@ -1254,10 +1254,16 @@ impl Gpu {
 		self.features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
 	}
 
+	/// Whether the processor draws, not a graphics card.
+	#[doc(hidden)]
+	pub fn is_software(&self) -> bool {
+		self.adapter_info.device_type == wgpu::DeviceType::Cpu
+	}
+
 	/// Whether this device supports GPU-driven indirect multi-draw and bindless texture arrays.
 	#[doc(hidden)]
 	pub fn supports_gpu_driven(&self) -> bool {
-		self.adapter_info.device_type != wgpu::DeviceType::Cpu
+		!self.is_software()
 			&& self.features.contains(
 				wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
 					| wgpu::Features::INDIRECT_FIRST_INSTANCE

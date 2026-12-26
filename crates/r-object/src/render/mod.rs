@@ -2687,7 +2687,7 @@ impl DevicePipelines {
 		{
 			return (pipelines, post, beams, particles, guis, indirect);
 		}
-		let pipelines = Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity());
+		let pipelines = Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity(), gpu.is_software());
 		// each kind of effect's, the first time a view draws one, over the frame's layout
 		let maker = pipelines::Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
 		let frame_layout = pipelines.frame_layout.clone();
