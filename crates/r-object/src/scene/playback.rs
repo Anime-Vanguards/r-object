@@ -2130,6 +2130,18 @@ type OutOfWorld = std::collections::HashMap<Ref, (Timeline, Vec<(f32, bool)>)>;
 /// A reference property's keys: the instance, the property and each key's moment and referent
 type RefKeys = (Ref, &'static str, Vec<(f32, Ref)>);
 
+/// The most of one burst's particles that are made. This is r-object's own limit and says nothing of Roblox's: a burst's
+/// particles have 20 bits of the random stream's number, so with more they would share their streams with the next burst's,
+/// and each takes memory as long as its emitter's history is kept.
+const MOST_OF_A_BURST: u64 = 1 << 20;
+
+/// How many particles are made of a burst of `count`, each giving `emit_count` of them (a legacy effect's; else one). What
+/// comes after the burst still counts all of it.
+#[doc(hidden)]
+pub fn made_of_burst(count: u32, emit_count: Option<u32>) -> u64 {
+	(u64::from(count) * u64::from(emit_count.unwrap_or(1))).min(MOST_OF_A_BURST)
+}
+
 /// Where an action's effect events go: each effect's timeline, or, for an effect the playback takes out of the world
 /// and back, the timeline before that (`raw`, a live scene's: [`Resolved::out_of_world`]); each one given events is
 /// noted in `touched` with its lists' lengths before ([`Timeline::lens`]).
@@ -4735,9 +4747,9 @@ impl Resolved<'_> {
 			// ([`Action::cframe`])
 			let (cframe, velocity, poses) = sample_birth(at);
 			let size = size_at(at);
-			for index in 0..count * emitter.emit_count.unwrap_or(1) {
+			for index in 0..made_of_burst(count, emitter.emit_count) {
 				burst_births.push((births.len(), burst));
-				births.push(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
+				births.push(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) });
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {
