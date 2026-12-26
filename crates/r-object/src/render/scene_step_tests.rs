@@ -62,6 +62,8 @@ impl Bench {
 			global_shadows: false,
 			fog_end: 1e9,
 			exposure_compensation: exposure,
+			// (contact shade looks 19 pixels far whatever the size, so in so small a picture the square darkens the wall it is read beside)
+			ambient_occlusion_intensity: 0.0,
 			..Environment::default()
 		};
 		let view = ViewRequest {
