@@ -70,6 +70,47 @@ pub fn instance_field_of_view(fov: f32) -> f32 {
 	fov.clamp(1.0, 120.0)
 }
 
+/// The most a ViewportFrame's CameraFieldOfView holds: a camera's 120 degrees.
+const WIDEST: f32 = 120.0 * std::f32::consts::PI / 180.0;
+
+/// What a playback writes of a field of view (`property`, [`is_field_of_view`]): a Camera's as the client limits it, a ViewportFrame's
+/// CameraFieldOfView in radians ([`viewport_radians`]) down to 0.
+#[doc(hidden)]
+pub fn written_field_of_view(property: &str, fov: f32) -> f32 {
+	if in_radians(property) { fov.clamp(0.0, WIDEST) } else { instance_field_of_view(fov) }
+}
+
+/// A ViewportFrame's CameraFieldOfView in radians, as Roblox keeps it, in files too (Studio saves 0.6981317 for a camera of 40 degrees). The
+/// recordings of an r-engine that doesn't yet write radians (0.37.0 and older) hold degrees: a camera has at most 120 degrees, 2.0944
+/// radians, so a larger value is from one of those. Their views of 1 to 2.0944 degrees can't be told apart and are read as radians.
+#[doc(hidden)]
+pub fn viewport_radians(value: f32) -> f32 {
+	if value.abs() > 2.0944 { value.to_radians() } else { value }
+}
+
+/// [`viewport_radians`] of a playback's value or of what it adds; the words and the rest stay.
+#[doc(hidden)]
+pub fn viewport_value(value: &Value) -> Value {
+	match value {
+		Value::Number(number) => json(viewport_radians(number.as_f64().unwrap_or_default() as f32) as f64),
+		Value::Object(map) if map.contains_key("add") => Value::Object(map.iter().map(|(name, value)| (name.clone(), viewport_value(value))).collect()),
+		other => other.clone(),
+	}
+}
+
+/// The view a ViewportFrame keeps in its CameraFieldOfView, in degrees; `None` for what is none (a NaN, 0 and less): the recordings of
+/// r-engine 0.37.0 and older hold 0 for a frame that never had a CurrentCamera.
+#[doc(hidden)]
+pub fn viewport_field_of_view(value: f32) -> Option<f32> {
+	(value > 0.0).then(|| instance_field_of_view(viewport_radians(value).to_degrees()))
+}
+
+/// The field of view that is in radians ([`viewport_radians`]).
+#[doc(hidden)]
+pub fn in_radians(property: &str) -> bool {
+	property == "CameraFieldOfView"
+}
+
 #[doc(hidden)]
 pub fn is_field_of_view(property: &str) -> bool {
 	matches!(property, "FieldOfView" | "CameraFieldOfView")
@@ -81,6 +122,8 @@ pub fn is_field_of_view(property: &str) -> bool {
 /// had. Text that reads "nan" stays text.
 #[doc(hidden)]
 pub fn taken(instance: Option<&Instance>, property: &str, value: &Value) -> Option<Value> {
+	let radians = in_radians(property).then(|| viewport_value(value));
+	let value = radians.as_ref().unwrap_or(value);
 	if !(spelled(value) || value.is_number() && is_field_of_view(property)) {
 		return Some(value.clone());
 	}
@@ -93,7 +136,7 @@ pub fn taken(instance: Option<&Instance>, property: &str, value: &Value) -> Opti
 		_ => {}
 	}
 	if is_field_of_view(property) {
-		return number(value).filter(|fov| !fov.is_nan()).map(|fov| json(instance_field_of_view(fov as f32) as f64));
+		return number(value).filter(|fov| !fov.is_nan()).map(|fov| json(written_field_of_view(property, fov as f32) as f64));
 	}
 	let class = instance.class.as_str();
 	(props::class_is_a(class, "GuiObject") || props::class_is_a(class, "UIBase")).then(|| value.clone())
@@ -429,5 +472,19 @@ fn sanitize_object(dom: &WeakDom, referent: Ref, instance: &Instance, parent: Re
 			("CanvasSize", _) if class == "ScrollingFrame" => edits.set(referent, "CanvasSize", nothing),
 			_ => {}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	/// 120 degrees, a camera's most, is the largest value read as radians.
+	#[test]
+	fn a_viewport_field_of_view_above_120_degrees_in_radians_is_degrees() {
+		use super::viewport_field_of_view as degrees;
+
+		let near = |value: Option<f32>, expected: f32| value.is_some_and(|value| (value - expected).abs() < 1e-3);
+		assert!(near(degrees(120.0f32.to_radians()), 120.0) && near(degrees(2.0944), 120.0), "{:?}", degrees(2.0944));
+		assert!(near(degrees(2.0945), 2.0945) && near(degrees(70.0), 70.0) && near(degrees(130.0), 120.0), "{:?}", degrees(2.0945));
+		assert_eq!([0.0, -1.0, f32::NAN].map(degrees), [None; 3]);
 	}
 }

@@ -298,6 +298,8 @@ pub mod render {
         pub(crate) use r_object_test_kit::render::vfx_docs_tests::in_test_kit::{constant, numbers};
     }
     #[cfg(test)]
+    mod recorded_viewport_camera_tests;
+    #[cfg(test)]
     mod recorded_viewport_place_tests;
     #[cfg(test)]
     mod viewport_place_model_tests;
