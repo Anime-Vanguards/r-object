@@ -4370,6 +4370,42 @@
 		assert_eq!(left_out(&resolved.resolve_at(&document, 0.5).unwrap()), ["playback: Hit.UICorner.CornerRadius: 5 is not one of its values, so it changes nothing"]);
 	}
 
+	/// Nor one of an instance made in memory that still has the property under its old name: a value refused doesn't get there
+	/// either, one that is taken does.
+	#[test]
+	fn a_value_refused_does_not_reach_the_old_name_either() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{BrickColor, Enum, UDim};
+		use serde_json::json;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, 3)));
+		model.child(model.model, InstanceBuilder::new("TextLabel").with_property("Font", Enum::from_u32(3)));
+		model.child(model.model, InstanceBuilder::new("ScreenGui").with_property("IgnoreGuiInset", false));
+		model.child(model.model, InstanceBuilder::new("Part").with_property("BrickColor", BrickColor::BrightRed));
+		let mut document = model.into_document();
+		let forms = [json!(5), json!(-1), json!(2.5), json!("inf"), json!("Bold"), json!(true), json!([]), json!([0]), json!([0, "x"]), json!([0, 1, 0]), json!([[0, 1]]), json!({}), json!({"add": 1}), json!({"add": "x"}), json!({"initial": true}), json!({"initial": false})];
+		for (path, name, good) in [("Hit.UICorner", "CornerRadius", json!([0, 8])), ("Hit.TextLabel", "Font", json!(4)), ("Hit.ScreenGui", "IgnoreGuiInset", json!(true)), ("Hit.Part", "BrickColor", json!(23))] {
+			let held = |document: &Document| document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap().properties[&rbx_dom_weak::ustr(name)].clone();
+			let before = held(&document);
+			for value in forms.iter().chain([&good]) {
+				for playback in [
+					json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]}),
+					json!({"tweens": [{"target": path, "property": name, "to": value, "at": 0, "duration": 0.25}]}),
+					json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}, {"at": 1, "value": value}]}]}),
+				] {
+					let given: Playback = serde_json::from_value(playback.clone()).unwrap();
+					let resolved = given.resolve_at(&document, 0.5).unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let warned = left_out(&resolved).len();
+					let undo = resolved.apply_state(&mut document).unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let after = held(&document);
+					undo.restore(&mut document);
+					assert!(warned <= 1 && (warned == 0 || after == before), "{playback}: {warned} warnings, {after:?}");
+					assert!(value != &good || (warned == 0 && after != before), "{playback}: {after:?}");
+				}
+			}
+		}
+	}
+
 	/// A playback of many such values names the first hundred, a long one cut short, and counts the rest.
 	#[test]
 	fn many_values_left_out_are_counted() {

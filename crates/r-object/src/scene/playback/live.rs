@@ -2034,9 +2034,9 @@ impl LiveState {
 			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key, unread } = state;
 			(r.channels, r.channel_by_key, r.parents, r.parent_by_ref, r.refs) = (channels, known, parents, parent_by_ref, refs);
 			(r.ref_by_key, r.unread) = (ref_by_key, unread);
-			r.unread.settle();
 			result?;
 		}
+		self.resolved.unread.settle();
 		if self.resolved.parents.len() != old_parents || touched.parents.iter().any(|&index| index < old_parents) || self.resolved.refs.len() != old_refs || touched.refs.iter().any(|&index| index < old_refs) {
 			// (an earlier action parenting a class's instances, or setting their references: not taken up later)
 			grown.anew = Some("a new instance an earlier action parents");

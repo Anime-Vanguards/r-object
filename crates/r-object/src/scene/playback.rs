@@ -1088,7 +1088,7 @@ fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_
 			}
 		}
 	};
-	let own = instance.properties.contains_key(&rbx_dom_weak::ustr(name)).then(|| (interned(name), value.clone()));
+	let own = (moved.is_some() && instance.properties.contains_key(&rbx_dom_weak::ustr(name))).then(|| (interned(name), value.clone()));
 	Some(moved.iter().flat_map(|moved| replaced.new_names().iter().map(|&new| (new, moved.clone()))).chain(own).collect())
 }
 
