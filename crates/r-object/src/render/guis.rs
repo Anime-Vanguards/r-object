@@ -964,9 +964,10 @@ pub struct GuiDraw {
 	/// `None`: the GUI's own.
 	#[doc(hidden)]
 	pub tag: Option<(usize, crate::scene::guis::TagPart)>,
-	/// A fading name's opacity and what r-interface draws of it then (scene::guis::NameTag::fading)
+	/// A name over a head alone, whose image holds its letters: their opacity, and the colour and opacity of the edge the shader
+	/// draws round them (scene::guis `name_look`)
 	#[doc(hidden)]
-	pub fading: Option<(f32, Arc<Vec<u8>>)>,
+	pub name: Option<(f32, [f32; 4])>,
 	/// The number each of the GUI's viewports, and each object that cuts them, has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by its index in Gui::numbered;
 	/// `None`: its index, the image drawn for this reading of the GUI. An older picture kept in view numbers the frames of
 	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
@@ -1520,7 +1521,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					screen: None,
 					framed,
 					tag: None,
-					fading: None,
+					name: None,
 					numbers: None,
 				});
 			}
@@ -1609,7 +1610,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					screen: None,
 					framed,
 					tag: None,
-					fading: None,
+					name: None,
 					numbers: None,
 				});
 			}
@@ -1664,7 +1665,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					screen: Some(screen.display_order),
 					framed,
 					tag: None,
-					fading: None,
+					name: None,
 					numbers: None,
 				});
 			}
@@ -1696,7 +1697,10 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				let share = whole_gui_rows(height, request.gui_scale);
 				let stretched = share < 1.0;
 				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers. Stretched, the
-				// name's letters are read between their texels and the bar's edges stay hard, so they are apart there too
+				// name's letters and each copy of them in its edge are read between their texels, which an image of both can't give
+				// (scene board name-tags fog and head-ball, laid over our pictures without their names: 319 and 351 letter pixels more
+				// than 1 of 255 from the client's, where an image of both leaves 548 and 935), and the bar's edges stay hard: apart
+				// there too
 				let parts: Vec<(TagPart, f32)> = if name >= 1.0 && bar >= 1.0 && !stretched {
 					vec![(TagPart::NameAndBar, 1.0)]
 				} else if bar >= 1.0 {
@@ -1713,11 +1717,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				let y = (-relative.dot(up) / depth * focal + image_height * 0.5).round();
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - image_width * 0.5) * depth / focal) + up * ((image_height * 0.5 - py) * depth / focal);
 				for (part, opacity) in parts {
-					// (a fading name's text and edge fade apart, in its own content, in steps of 1/64 so that a moving
-					// camera makes few of them; a fading bar's two layers each at the fade's opacity)
-					let step = ((opacity * 64.0).round() / 64.0).max(1.0 / 64.0);
-					let fading = if part == TagPart::Name && step < 1.0 { tag.fading(size, step).map(|content| (step, content)) } else { None };
-					let Some(base_hash) = fading.as_ref().map(|(_, (_, hash))| *hash).or_else(|| tag.content(size, part).map(|(_, hash)| *hash)) else {
+					let Some(&(_, base_hash)) = tag.content(size, part) else {
 						continue;
 					};
 					let key = GuiKey::new(base_hash, tag.canvases[size], gui_scale, true);
@@ -1729,15 +1729,15 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 						local_snaps: Arc::from([]),
 						corners: [corner(left, top), corner(left + canvas_width, top), corner(left, top + canvas_height), corner(left + canvas_width, top + canvas_height)],
 						normal: back,
-						// (z: its transparency, a bar's fade; w: letters on nothing, filtered)
-						params: [0.0, 1.0, if part == TagPart::Name { 0.0 } else { 1.0 - opacity }, if stretched && part == TagPart::Name { 2.0 } else { 0.0 }],
+						// (z: its transparency, a bar's fade; a name's letters and edge fade apart)
+						params: [0.0, 1.0, if part == TagPart::Name { 0.0 } else { 1.0 - opacity }, 0.0],
 						center: anchor,
 						sort_offset: 0.0,
 						overlay: true,
 						screen: None,
 						framed: Vec::new(),
 						tag: Some((size, part)),
-						fading: fading.map(|(opacity, (content, _))| (opacity, content)),
+						name: (part == TagPart::Name).then(|| crate::scene::guis::in_scene::name_look(tag.color, opacity)),
 						numbers: None,
 					});
 				}
@@ -1766,7 +1766,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					screen: Some(i32::MAX),
 					framed: Vec::new(),
 					tag: None,
-					fading: None,
+					name: None,
 					numbers: None,
 				});
 			}
@@ -1786,7 +1786,7 @@ pub fn plan(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<GuiDra
 /// their stand-in for r-interface (plain_frames.rs) does not draw.
 #[doc(hidden)]
 pub fn name_tags(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
-	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, draw.fading.as_ref().map_or(1.0 - draw.params[2], |(opacity, _)| *opacity)))).collect()
+	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, draw.name.map_or(1.0 - draw.params[2], |(opacity, _)| opacity)))).collect()
 }
 
 /// The GUI draws of a view, uploaded: each one's texture and vertex range.
@@ -1885,7 +1885,6 @@ pub fn wanted<'a>(scene: &'a Scene, draws: &[&'a GuiDraw]) -> Members<'a> {
 			continue;
 		};
 		let content = match (&gui.kind, draw.tag) {
-			(GuiKind::NameTag(_), Some(_)) if draw.fading.is_some() => draw.fading.as_ref().map_or(&gui.content, |(_, content)| content),
 			(GuiKind::NameTag(tag), Some((size, part))) => tag.content(size, part).map_or(&gui.content, |(content, _)| content),
 			_ => &gui.content,
 		};

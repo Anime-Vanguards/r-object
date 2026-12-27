@@ -14,9 +14,9 @@ use super::bones::Skeletons;
 #[doc(hidden)]
 pub use r_object_scene::scene::guis::in_scene;
 pub(crate) use in_scene::{fnv1a, local_file_from_uri};
-use in_scene::{face_size, fnv1a_extend, holders, model_box, name_canvas, name_content, own_gui};
+use in_scene::{eight_bits, face_size, fnv1a_extend, holders, model_box, name_canvas, name_content, own_gui};
 #[cfg(test)]
-use in_scene::{NAME_EDGE_LIGHT, NAME_STROKE_GREY, name_edge};
+use in_scene::{NAME_EDGE_LIGHT, NAME_STROKE_GREY, name_edge, name_look};
 pub use in_scene::{
     BillboardGui, Clip, FACE_DOWN, FACE_NORMAL, FACE_RIGHT, Framed, GRADIENT_KEYS, Gradient, Gui, GuiDom, GuiKind,
     GuiReport, ImageFit, ImagePlace, Laid, NAME_RISE, NAME_SIZES, NameTag, Occluder, Occlusion, Pictured,
@@ -75,7 +75,7 @@ fn tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<Vec<(
 	let mut contents = Vec::new();
 	for size in NAME_SIZES {
 		for &part in TagPart::of(share.is_some()) {
-			let bytes = name_content(name, size, part, share.unwrap_or(0.0), color, 1.0)?;
+			let bytes = name_content(name, size, part, share.unwrap_or(0.0), color)?;
 			let hash = fnv1a(&bytes);
 			contents.push((Arc::new(bytes), hash));
 		}
@@ -1091,12 +1091,6 @@ fn text_strokes_out(dom: &mut WeakDom, gui: Ref) {
 		}
 		stack.extend_from_slice(instance.children());
 	}
-}
-
-/// A colour channel or an opacity of an object as a client draws it: 8 bits, `floor(256 x)` of them (r-interface's geometry.rs
-/// `quantize`, measured on ScreenGuis; scene board world-text brightness-5: a panel of 0.08, 0.1, 0.16 is 20, 25, 40 of 255).
-fn eight_bits(x: f32) -> f32 {
-	(x * 256.0).floor().clamp(0.0, 255.0) / 255.0
 }
 
 /// Whether `stroke` is a UIStroke round its parent's background, not round a TextLabel's letters.
@@ -2773,7 +2767,7 @@ mod tests {
 		assert!(side(false, 37).enemies(side(false, 9)) && !side(false, 37).enemies(side(false, 37)));
 	}
 
-	/// The name's edge as r-interface gets it, composited one and two copies deep over a wall in display values, within a level:
+	/// The name's edge as r-interface gets it with a bar, and as the shader does for the name alone, composited one and two copies deep over a wall in display values, within a level:
 	/// the dark edge over white 152 and 100 (grey 49 at half opacity, as the scene board's name-tags show it by day and by night in a
 	/// 0.751 client: 48.2 to 49.4 under two copies), the light one over black 114 and 171 (not recorded again yet).
 	#[test]
@@ -2781,21 +2775,28 @@ mod tests {
 		use rbx_dom_weak::types::Variant;
 		for (color, wall, one, two) in [([1.0f32; 3], 255.0f32, 152.0f32, 100.0f32), ([13.0 / 255.0, 105.0 / 255.0, 172.0 / 255.0], 0.0, 114.0, 171.0)] {
 			for size in super::NAME_SIZES {
-				let bytes = super::name_content("Alpha", size, super::TagPart::Name, 0.0, color, 1.0).unwrap();
-				let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
-				let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
-				let transparency = match label.properties.get(&rbx_dom_weak::ustr("TextStrokeTransparency")) {
+				let label = |part: super::TagPart| {
+					let bytes = super::name_content("Alpha", size, part, 0.0, color).unwrap();
+					let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
+					let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
+					label.properties.clone()
+				};
+				let transparency = |part: super::TagPart| match label(part).get(&rbx_dom_weak::ustr("TextStrokeTransparency")) {
 					Some(Variant::Float32(value)) => *value,
 					other => panic!("{other:?}"),
 				};
-				let edge = match label.properties.get(&rbx_dom_weak::ustr("TextStrokeColor3")) {
+				assert_eq!(transparency(super::TagPart::Name), 1.0, "the name alone is its letters");
+				let edge = match label(super::TagPart::NameAndBar).get(&rbx_dom_weak::ustr("TextStrokeColor3")) {
 					Some(Variant::Color3(value)) => value.r * 255.0,
 					other => panic!("{other:?}"),
 				};
-				let alpha = 1.0 - transparency;
-				let over = |coverage: f32| wall + coverage * (edge - wall);
-				let (read_one, read_two) = (over(alpha), over(1.0 - (1.0 - alpha) * (1.0 - alpha)));
-				assert!((read_one - one).abs() <= 1.0 && (read_two - two).abs() <= 1.0, "{size} px over {wall}: {read_one}, {read_two} against {one}, {two}");
+				let (letters, [grey, .., strength]) = super::name_look(color, 1.0);
+				assert_eq!(letters, 1.0);
+				for (edge, alpha) in [(edge, 1.0 - transparency(super::TagPart::NameAndBar)), (grey * 255.0, strength)] {
+					let over = |coverage: f32| wall + coverage * (edge - wall);
+					let (read_one, read_two) = (over(alpha), over(1.0 - (1.0 - alpha) * (1.0 - alpha)));
+					assert!((read_one - one).abs() <= 1.0 && (read_two - two).abs() <= 1.0, "{size} px over {wall}: {read_one}, {read_two} against {one}, {two}");
+				}
 			}
 		}
 	}

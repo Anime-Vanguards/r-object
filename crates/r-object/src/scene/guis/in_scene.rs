@@ -867,15 +867,6 @@ impl NameTag {
 		((limit - distance) / (0.1 * limit)).clamp(0.0, 1.0)
 	}
 
-	/// The name alone at text size `size` while it fades: its text at `opacity` and its edge at `opacity` twice over, as a
-	/// TextLabel's is whose TextTransparency and TextStrokeTransparency both fade (the board's name-tags: the edge at 0.92,
-	/// 0.68, 0.40, 0.18 and 0.04 of itself where the fill is at 0.95, 0.8, 0.6, 0.4 and 0.2).
-	pub fn fading(&self, size: usize, opacity: f32) -> Option<(Arc<Vec<u8>>, u64)> {
-		let bytes = name_content(&self.text, NAME_SIZES[size], TagPart::Name, 0.0, self.color, opacity).ok()?;
-		let hash = fnv1a(&bytes);
-		Some((Arc::new(bytes), hash))
-	}
-
 	/// What r-interface draws of `part` at text size `size`; none of a bar it does not have.
 	pub fn content(&self, size: usize, part: TagPart) -> Option<&(Arc<Vec<u8>>, u64)> {
 		let parts = TagPart::of(self.health.is_some());
@@ -996,6 +987,25 @@ pub fn name_canvas(name: &str, size: f32) -> [f32; 2] {
 /// in five TeamColors, before black, white and grey walls (54 cases, two sessions alike to the byte): every pixel of
 /// the name within 2 of 255 (0.45, fitted on 18-pixel names before, left up to 12 where the edge meets a wall unlike it).
 const NAME_STROKE_TRANSPARENCY: f32 = 0.5;
+
+/// How a name in `color` is drawn at `opacity` when its image holds the letters alone: the letters' opacity, and its edge's colour
+/// and opacity. The edge fades twice over, as a TextLabel's does whose TextTransparency and TextStrokeTransparency both fade (the
+/// board's name-tags: at 0.92, 0.68, 0.40, 0.18 and 0.04 of itself where the letters are at 0.95, 0.8, 0.6, 0.4 and 0.2). It is
+/// four copies of the letters a pixel off along both axes, each read from their texture on its own (gui.wgsl `gui_letters`).
+#[doc(hidden)]
+pub fn name_look(color: [f32; 3], opacity: f32) -> (f32, [f32; 4]) {
+	let grey = name_edge(color);
+	// (never quite none, by which the shader knows that the letters have an edge of their own)
+	(eight_bits(opacity), [grey, grey, grey, eight_bits((1.0 - NAME_STROKE_TRANSPARENCY) * opacity * opacity).max(1e-6)])
+}
+
+/// A colour channel or an opacity of an object as a client draws it: 8 bits, `floor(256 x)` of them (r-interface's geometry.rs
+/// `quantize`, measured on ScreenGuis; scene board world-text brightness-5: a panel of 0.08, 0.1, 0.16 is 20, 25, 40 of 255).
+#[doc(hidden)]
+pub fn eight_bits(x: f32) -> f32 {
+	(x * 256.0).floor().clamp(0.0, 255.0) / 255.0
+}
+
 #[doc(hidden)]
 pub const NAME_STROKE_GREY: f32 = 49.0 / 255.0;
 
@@ -1020,10 +1030,10 @@ const NAME_LINE_GAP: i32 = 2;
 /// health-coloured rim with rounded ends, inside it grey 100 half see-through with opaque ends, the health's share of it
 /// filled two pixels tall; the board's name-tags, the same at every size but its width, 4 x size + 6: the middle half of
 /// the picture under it plus 50 by day, at night, in fog and under a ColorCorrectionEffect);
-/// `part` says which of these, each on the same canvas; `share` is the health's share. The name is drawn at `opacity`
-/// ([`NameTag::fading`]).
+/// `part` says which of these, each on the same canvas; `share` is the health's share. The name alone is its letters without
+/// their edge ([`name_look`]).
 #[doc(hidden)]
-pub fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f32; 3], opacity: f32) -> Result<Vec<u8>, rbx_binary::EncodeError> {
+pub fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f32; 3]) -> Result<Vec<u8>, rbx_binary::EncodeError> {
 	use rbx_dom_weak::types::{Color3, Enum, Font, FontStyle, FontWeight, UDim, UDim2, Vector2};
 	let canvas = name_canvas(name, size);
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -1048,8 +1058,7 @@ pub fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f3
 				.with_property("TextSize", size)
 				.with_property("TextColor3", Color3::new(color[0], color[1], color[2]))
 				.with_property("TextStrokeColor3", Color3::new(edge, edge, edge))
-				.with_property("TextTransparency", 1.0 - opacity)
-				.with_property("TextStrokeTransparency", 1.0 - (1.0 - NAME_STROKE_TRANSPARENCY) * opacity)
+				.with_property("TextStrokeTransparency", if part == TagPart::Name { 1.0 } else { NAME_STROKE_TRANSPARENCY })
 				// Enum.TextYAlignment.Bottom
 				.with_property("TextYAlignment", Enum::from_u32(2)),
 		);

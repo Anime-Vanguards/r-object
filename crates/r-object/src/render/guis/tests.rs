@@ -1020,39 +1020,32 @@ use crate::render::gui_letters::Look;
 			assert!((1.0 - draw.params[2] - opacity).abs() < 0.01, "at {distance}: opacity {}", 1.0 - draw.params[2]);
 			assert_eq!(draw.key.canvas(), tag.canvases[size]);
 		}
-		// fading: the name in a content of its own, its text at 0.6 (in 64ths) and its edge at 0.6 twice over, the bar in two layers
+		// fading: the name apart, its letters at 0.6 and its edge at 0.6 twice over, the bar in two layers
 		let (draws, skipped) = plan_at(&open, 94.0);
 		let parts: Vec<_> = draws.iter().map(|draw| draw.tag.expect("a tag")).collect();
 		assert_eq!(parts, [TagPart::Name, TagPart::BarFrame, TagPart::BarStrip].map(|part| (2, part)), "{skipped:?}");
 		let [name, frame, strip] = draws.as_slice() else {
 			panic!("at 94: {skipped:?}");
 		};
-		let (opacity, content) = name.fading.as_ref().expect("a fading name");
-		assert!((opacity - 0.6).abs() < 0.01 && name.params[2] == 0.0, "{opacity}");
+		let (opacity, edge) = name.name.expect("a name alone");
+		assert!((opacity - 0.6).abs() < 0.005 && (edge[3] - 0.18).abs() < 0.005 && name.params[2] == 0.0, "{opacity}, {edge:?}");
 		// (the bar in its two layers, each at the fade's opacity, on the name's canvas)
 		for layer in [frame, strip] {
-			assert!(layer.fading.is_none() && (layer.params[2] - 0.4).abs() < 0.01 && layer.key.canvas() == tag.canvases[2], "{:?}", layer.params);
+			assert!(layer.name.is_none() && (layer.params[2] - 0.4).abs() < 0.01 && layer.key.canvas() == tag.canvases[2], "{:?}", layer.params);
 		}
-		let dom = rbx_binary::from_reader(content.as_slice()).unwrap();
-		let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("its TextLabel");
-		let transparency = |name: &str| match label.properties.get(&name.into()) {
-			Some(rbx_dom_weak::types::Variant::Float32(value)) => *value,
-			other => panic!("{name}: {other:?}"),
-		};
-		assert!((transparency("TextTransparency") - (1.0 - opacity)).abs() < 1e-5 && (transparency("TextStrokeTransparency") - (1.0 - 0.5 * opacity)).abs() < 1e-5);
 		// the size goes by the point over the head: from above, 20.6 studs from the head and 19.1 from the point, the larger
 		let above = ViewRequest { width: 400, height: 300, camera: CameraSpec::LookAt { eye: [0.01, 20.5, -2.0], target: [0.0; 3], fov: 45.0 }, gui_scale: Some(1.0), ..Default::default() };
 		let (draws, _) = plan_with_skips(&open, &above.camera.place(None, 400, 300), &above);
 		assert_eq!(draws.first().and_then(|draw| draw.tag).map(|(size, _)| size), Some(0), "seen from above");
 		// 404 rows at 1.5 pixels a GUI pixel hold 269 whole ones: name and bar are drawn 404 / 403.5 times as large, as two names
-		// of the scene board are (1.0012334 and 1.0012262, each within 0.000004), the name filtered, the bar with hard edges
+		// of the scene board are (1.0012334 and 1.0012262, each within 0.000004), the name with an edge the shader draws, the bar as it is
 		let stretched = ViewRequest { width: 718, height: 404, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 60.0], target: [0.0; 3], fov: 70.0 }, gui_scale: Some(1.5), ..Default::default() };
 		let (draws, skipped) = plan_with_skips(&open, &stretched.camera.place(None, 718, 404), &stretched);
 		let [name, bar] = draws.as_slice() else {
 			panic!("stretched: {skipped:?}");
 		};
 		assert_eq!([name.tag, bar.tag], [TagPart::Name, TagPart::Bar].map(|part| Some((2, part))));
-		assert_eq!([name.params[3], bar.params[3]], [2.0, 0.0]);
+		assert_eq!((name.name, bar.name), (Some((1.0, [49.0 / 255.0, 49.0 / 255.0, 49.0 / 255.0, 128.0 / 255.0])), None));
 		for draw in [name, bar] {
 			let pixels = (draw.corners[1].x - draw.corners[0].x) / 60.0 * 202.0 / 35f32.to_radians().tan();
 			let times = pixels / (draw.key.canvas()[0] * draw.key.scale());
@@ -1116,7 +1109,7 @@ use crate::render::gui_letters::Look;
 			let camera = request.camera.place(None, request.width, request.height);
 			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
 			let seen = scene.guis.iter().position(|gui| gui.path.ends_with("Seen.Humanoid")).expect("Seen's tag");
-			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, draw.fading.as_ref().map_or(1.0 - draw.params[2], |(opacity, _)| *opacity))).collect();
+			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, draw.name.map_or(1.0 - draw.params[2], |(opacity, _)| opacity))).collect();
 			(parts, skipped.into_iter().filter(|skip| skip.path.ends_with("Seen.Humanoid")).collect())
 		};
 		let near = |a: f32, b: f32| (a - b).abs() < 0.01;
@@ -1211,7 +1204,7 @@ use crate::render::gui_letters::Look;
 				screen: None,
 				framed: Vec::new(),
 				tag: None,
-				fading: None,
+				name: None,
 				numbers: None,
 			};
 			assert_eq!(draw.corners_for(&key.fit_reaching([0.0; 4])), draw.corners, "a GUI that fits: the quad as planned");

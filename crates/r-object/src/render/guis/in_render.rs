@@ -1384,7 +1384,9 @@ impl Renderer {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter: [0.0; 4] };
+				// (a name over a head: its letters' opacity, gui.wgsl `gui_letters`)
+				let letter = draw.name.map_or([0.0; 4], |(opacity, _)| [0.0, 0.0, 0.0, opacity]);
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
@@ -1419,7 +1421,7 @@ impl Renderer {
 				})
 			};
 			let shown = worlds.get(&index);
-			let text_stroke = scene.guis.get(draw.gui).and_then(|gui| gui.text_stroke);
+			let text_stroke = draw.name.map(|(_, edge)| edge).or_else(|| scene.guis.get(draw.gui).and_then(|gui| gui.text_stroke));
 			let window = shown.and_then(|worlds| worlds.window.as_ref()).map(|window| {
 				let uniform = WindowUniform { rect: place.rect(window.rect), tint: window.tint, corner: place.corner(window.corner), ..Default::default() };
 				world_group("gui window", &uniform, &window.view, window.share_view.as_ref(), &self.guis.window_sampler)

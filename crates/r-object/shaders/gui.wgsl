@@ -49,7 +49,7 @@ struct GuiInput {
 	@location(2) normal: vec3<f32>,
 	// x LightInfluence, y Brightness, z overlay transparency, w how its letters are read (gui_letters)
 	@location(3) params: vec4<f32>,
-	// the colour and opacity of a letter drawn from its distance field
+	// the colour and opacity of a letter drawn from its distance field; the opacity in w of a name's letters over a head
 	@location(4) letter: vec4<f32>,
 }
 
@@ -445,7 +445,8 @@ fn field_share(value: f32, change: f32) -> f32 {
 // Their TextStroke is four more copies of them, a texel off along both axes and in its own colour, each filtered on its own and laid
 // over the ones before, the letters on top (0.751 client, scene board world-text textstroke-red-on-dark: 2.4 of 255 rms off in red,
 // where the copies laid over each other before the filter were 4.0 off). Each of them is as dark as `darkest` at most, as a frame is:
-// a letter's soft edge over a black stroke mixes with the light that black has.
+// a letter's soft edge over a black stroke mixes with the light that black has. A name over a head has its edge so too, and fades
+// here: its letters to letter.w, its edge to text_stroke.w.
 // A billboard's letters of 34 device pixels and more hold the distance from their outline (params.w from 3): read once at the
 // pixel's centre too, a smoothstep over 1.3 of what it changes across the view's block of 2 x 2 pixels. A UIStroke's outline lies
 // params.w - 3 further out, and the letter's own share is left out of it (r-interface's `field_letter`, measured on billboards of
@@ -462,13 +463,14 @@ fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 	if (gui_window.text_stroke.w > 0.0) {
 		let step = 1.0 / vec2<f32>(textureDimensions(gui_texture, 0));
 		let copies = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0));
-		var clear = 1.0 - centre.a;
+		let shown = centre * select(1.0, input.letter.w, input.letter.w > 0.0);
+		var clear = 1.0 - shown.a;
 		for (var i = 0u; i < 4u; i++) {
 			clear *= 1.0 - gui_window.text_stroke.w * textureSampleLevel(gui_texture, gui_sampler, input.uv + copies[i] * step, 0.0).a;
 		}
-		let stroke = 1.0 - centre.a - clear;
-		let letter = max(centre.rgb, vec3<f32>(darkest * centre.a));
-		return vec4<f32>(letter + max(gui_window.text_stroke.rgb, vec3<f32>(darkest)) * stroke, centre.a + stroke);
+		let stroke = 1.0 - shown.a - clear;
+		let letter = max(shown.rgb, vec3<f32>(darkest * shown.a));
+		return vec4<f32>(letter + max(gui_window.text_stroke.rgb, vec3<f32>(darkest)) * stroke, shown.a + stroke);
 	}
 	return select(texel, centre, input.params.w > 1.5 || (input.params.w > 0.5 && whole && centre.a == 1.0));
 }
