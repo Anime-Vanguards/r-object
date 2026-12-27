@@ -1505,10 +1505,7 @@ impl KeptWalk {
 			return Entries::default();
 		}
 		let class = instance.class.as_str();
-		if self.without_screen
-			&& class == "ScreenGui"
-			&& document.dom.get_by_ref(instance.parent()).is_some_and(|p| matches!(p.class.as_str(), "PlayerGui" | "StarterGui"))
-		{
+		if self.without_screen && class == "ScreenGui" && guis::screen_host(document, instance).is_some() {
 			return Entries::default();
 		}
 		let direct = self.without_screen && matches!(class, "SurfaceGui" | "BillboardGui");
@@ -2689,6 +2686,32 @@ mod fuzz_tests {
 
 	fn make_cframe(x: f32, y: f32, z: f32) -> Variant {
 		Variant::CFrame(CFrame::new(Vector3::new(x, y, z), Matrix3::identity()))
+	}
+
+	#[test]
+	fn a_screen_follows_its_folder_out_of_player_gui_and_back() {
+		let mut model = crate::scene::build::ModelBuilder::new("World");
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let parked = model.child(model.model, InstanceBuilder::new("Folder"));
+		let outer = model.child(player, InstanceBuilder::new("Folder"));
+		let inner = model.child(outer, InstanceBuilder::new("Model"));
+		let screen = model.child(inner, InstanceBuilder::new("ScreenGui"));
+		model.child(screen, InstanceBuilder::new("Frame"));
+		let mut doc = model.into_document();
+		let mut kept = KeptWalk::new(&doc, false);
+		let mut no_screen = KeptWalk::new(&doc, true);
+		assert_eq!(kept.scene().guis.len(), 1);
+		assert!(no_screen.scene().guis.is_empty());
+		for (was, now, shown) in [(player, parked, 0), (parked, player, 1)] {
+			doc.dom.transfer_within(outer, now);
+			let mut changes = Changes::default();
+			changes.parents.push((outer, was));
+			kept.update_seen(&doc, &changes, None);
+			no_screen.update_seen(&doc, &changes, None);
+			assert_eq!(kept.scene().guis.len(), shown);
+			assert_eq!(kept.scene().guis, super::super::extract(&doc).guis);
+			assert!(no_screen.scene().guis.is_empty());
+		}
 	}
 
 	#[test]

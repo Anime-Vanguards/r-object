@@ -1989,6 +1989,19 @@ pub(super) fn world_gui_kind(document: &Document, instance: &Instance) -> Result
 	}
 }
 
+/// A ScreenGui reaches its PlayerGui through folders and models. A place supplies only its StarterGui's
+/// direct children, and only the ones copied at spawn (checked in [`Document::starter_guis`]).
+pub(super) fn screen_host<'a>(document: &'a Document, screen: &Instance) -> Option<&'a Instance> {
+	let mut parent = document.dom.get_by_ref(screen.parent())?;
+	if parent.class == "StarterGui" {
+		return Some(parent);
+	}
+	while matches!(parent.class.as_str(), "Folder" | "Model") {
+		parent = document.dom.get_by_ref(parent.parent())?;
+	}
+	(parent.class == "PlayerGui").then_some(parent)
+}
+
 /// A SurfaceGui, BillboardGui or ScreenGui as drawn, or `None` when Studio draws nothing for it
 /// (recording why in `skipped`).
 pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &mut Vec<String>, skipped: &mut Vec<SkippedGui>) -> Option<Gui> {
@@ -2031,10 +2044,9 @@ pub(crate) fn read_inner(
 		return None;
 	}
 	let kind = match instance.class.as_str() {
-		// only a PlayerGui's (a place's StarterGui's are its copies there): a ScreenGui anywhere else (the
-		// Workspace, a model) draws nothing
+		// A place's StarterGui supplies the copies for the PlayerGui at spawn.
 		"ScreenGui" => {
-			if !document.dom.get_by_ref(instance.parent()).is_some_and(|parent| parent.class == "PlayerGui" || (parent.class == "StarterGui" && document.starter_guis().contains(&referent))) {
+			if !screen_host(document, instance).is_some_and(|host| host.class == "PlayerGui" || document.starter_guis().contains(&referent)) {
 				skipped.push(SkippedGui { path, reason: "ScreenGui outside PlayerGui".into() });
 				return None;
 			}

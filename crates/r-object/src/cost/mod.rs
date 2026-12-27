@@ -3148,6 +3148,41 @@ mod tests {
 		assert_eq!(shown.total, view(&analyze(ModelBuilder::new("World")).0).total);
 	}
 
+	/// Moving the same screens among containers under PlayerGui keeps the shared draw.
+	#[test]
+	fn screen_guis_draw_through_player_gui_folders() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let screen = || {
+			InstanceBuilder::new("ScreenGui").with_children((0..11).map(|_| {
+				InstanceBuilder::new("Frame")
+					.with_property("BorderSizePixel", 0i32)
+					.with_property("Size", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 12)))
+			}))
+		};
+		let mut model = ModelBuilder::new("World");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let folder = model.child(player_gui, InstanceBuilder::new("Folder"));
+		let nested = model.child(folder, InstanceBuilder::new("Folder"));
+		let group = model.child(player_gui, InstanceBuilder::new("Model"));
+		for i in 0..100 {
+			let parent = match i {
+				0 => nested,
+				1 => group,
+				_ => folder,
+			};
+			model.child(parent, screen());
+		}
+		model.child(folder, screen().with_name("Off").with_property("Enabled", false));
+		let elsewhere = model.child(model.model, InstanceBuilder::new("Folder"));
+		model.child(elsewhere, screen().with_name("Stray"));
+		let (analysis, scene) = analyze(model);
+		assert_eq!(scene.guis.len(), 100);
+		assert!(scene.skipped_guis.iter().any(|entry| entry.path.ends_with(".Off") && entry.reason == "disabled"));
+		assert!(scene.skipped_guis.iter().any(|entry| entry.path.ends_with(".Stray") && entry.reason == "ScreenGui outside PlayerGui"));
+		assert_eq!(view(&analysis).passes.get(&Pass::Ui2d).copied(), Some(Count { draws: 1, triangles: 2200 }));
+	}
+
 	/// Studio 0.751, one case at a time: screen GUIs join runs across ScreenGuis in DisplayOrder, end them round a
 	/// gradient's object and a clipping frame's content, and draw a text's contextual stroke once with its text.
 	#[test]
