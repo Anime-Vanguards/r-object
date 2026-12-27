@@ -23,9 +23,16 @@ const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 pub const BEAM_RADIANCE: f32 = 1.935;
 
 /// A segment's two triangles, for beams and trails: corners 0 and 1 are one row's sides, 2 and 3 the next row's. They meet along
-/// the line from the first row's second side to the next row's first, which shows wherever a segment is no parallelogram: its
-/// image is bent there (recorded_segment_split_tests).
+/// the line from the first row's second side to the next row's first, which shows wherever a segment's two ends aren't
+/// parallel: its image is bent there (recorded_segment_split_tests).
 pub(super) const SEGMENT: [usize; 6] = [0, 1, 2, 1, 3, 2];
+
+/// The triangles of `segments` segments, as indices into a strip of rows of two vertices each: [`SEGMENT`]'s corners from vertex `2s` on,
+/// as [`triangles`] has them.
+#[doc(hidden)]
+pub fn strip_indices(segments: u32) -> Vec<u32> {
+	(0..segments).flat_map(|s| SEGMENT.map(|corner| s * 2 + corner as u32)).collect()
+}
 
 /// The beam pipelines (per MSAA sample count, each made the first time a beam or a trail draws with
 /// it), their texture bind group layout and sampler.
@@ -73,13 +80,9 @@ impl BeamPipelines {
 	}
 
 	/// Shared static quad-strip `u32` index buffer covering up to 1024 beam segments (`6,144` indices = 24 KB).
-	/// Exact triangle vertex order per segment `s`: [`SEGMENT`]'s corners from vertex `2s` on, as [`triangles`] has them.
 	pub fn strip_ib(&self) -> &wgpu::Buffer {
 		self.strip_ib.get_or_init(|| {
-			let mut indices = Vec::with_capacity(1024 * 6);
-			for s in 0..1024u32 {
-				indices.extend(SEGMENT.map(|corner| s * 2 + corner as u32));
-			}
+			let indices = strip_indices(1024);
 			self.maker.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
 				label: Some("beam strip ib"),
 				contents: bytemuck::cast_slice(&indices),

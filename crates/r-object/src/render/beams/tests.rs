@@ -49,6 +49,28 @@
 		}
 	}
 
+	/// What is drawn, the cached rows read through the index buffer, are the triangles that [`triangles`] makes.
+	#[test]
+	fn a_beam_is_drawn_through_the_index_buffer_as_its_triangles_are() {
+		let turned = glam::Affine3A::from_rotation_x(1.2);
+		for (attachment1, curve_size1) in [(curved_beam().attachment1, -3.0), (curved_beam().attachment1 * turned, 5.0)] {
+			let beam = Beam { attachment1, curve_size1, face_camera: false, width1: 2.0, ..curved_beam() };
+			let mut made = Vec::new();
+			triangles(&beam, Vec3::Z * 40.0, Vec3::Z, &mut made);
+			let rows = build_cached_beam_curve(&beam, beam.segments as usize).base_verts;
+			let indices = strip_indices(beam.segments);
+			// the first curve folds, and one of its 21 rows lies nearer than ROW_GAP to the row before it; a draw reads as many
+			// indices as its rows need
+			let kept = rows.len() / 2;
+			assert_eq!((made.len(), rows.len()), ((kept - 1) * 6, if curve_size1 < 0.0 { 40 } else { 42 }));
+			assert!(made.len() <= indices.len());
+			for (corner, (made, index)) in made.iter().zip(indices).enumerate() {
+				let drawn = rows[index as usize];
+				assert!(Vec3::from(made.position).distance(drawn.position.into()) < 1e-5 && Vec3::from(made.uvq).distance(drawn.uvq.into()) < 1e-5, "corner {corner}: {:?} and {:?}", made.position, drawn.position);
+			}
+		}
+	}
+
 	#[test]
 	fn an_end_on_face_camera_curve_uses_the_local_side_even_after_cancellation() {
 		let mut beam = curved_beam();
