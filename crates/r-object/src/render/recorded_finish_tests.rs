@@ -58,7 +58,6 @@ fn recorded_basepart_reflectance_0_5_on_plastic() {
 /// automation/3d-surface/audit-reflectance/2026-12-24-090959-2eca62 and 2026-12-24-181804-f4c782 (studio-automation), the
 /// first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [1632, 539]: [96.6, 196.2, 226.9], Studio [93.9375, 195.0625, 227.0]"]
 fn recorded_basepart_reflectance_1_on_plastic() {
 	REFLECTANCE.shows(&[
 		([1656, 535], [63.5, 145.6875, 206.5]),

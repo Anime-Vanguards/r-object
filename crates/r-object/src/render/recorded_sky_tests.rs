@@ -206,7 +206,6 @@ fn recorded_atmosphere_density_0_3() {
 /// automation/3d-light/audit-atmosphere-atmosphere-density-0-6/2026-12-24-061947-ab0179 and 2026-12-24-070446-d4d0c3
 /// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 9 differ: [1557, 839]: [118.6, 187.0, 203.0], Studio [122.0, 187.9375, 203.0]"]
 fn recorded_atmosphere_density_0_6() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_6.shows(&[
 		([976, 971], [127.75, 147.25, 158.5]),
@@ -227,7 +226,6 @@ fn recorded_atmosphere_density_0_6() {
 /// automation/3d-light/audit-atmosphere-atmosphere-density-1/2026-12-24-061939-41b385 and 2026-12-24-070459-8edc5f
 /// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of 9 differ: [1175, 839]: [130.6, 191.0, 205.5], Studio [124.5, 191.0, 206.0]; [1366, 839]: [120.6, 191.0, 207.0], Studio [117.0, 192.0, 207.0]; [1557, 839]: [114.5, 190.6, 206.0], Studio [121.4375, 191.0, 207.0]"]
 fn recorded_atmosphere_density_1() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_1.shows(&[
 		([976, 971], [147.8125, 192.0, 201.3125]),

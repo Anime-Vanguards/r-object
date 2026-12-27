@@ -98,7 +98,6 @@ static MOON_GRID_FAR: Shot = Shot::installed("doc-moon-grid-far", [0.0, 50.0, 0.
 /// automation/3d-light/doc-moon-grid-far/2026-12-24-091014-5c6c13 and 2026-12-24-095108-90687f (studio-automation), the
 /// first of each read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of 10 differ: [1147, 515]: [180.2, 181.0, 181.0], Studio [182.75, 183.5, 183.5]; [1755, 515]: [163.0, 163.2, 163.8], Studio [160.1875, 160.75, 160.75]; [1160, 1110]: [160.8, 160.8, 161.4], Studio [162.5, 163.25, 163.25]"]
 fn the_sun_and_moon_filter_their_images_at_the_projected_size() {
 	let sky = SkyTest::new();
 	let black = sky.solid_at("textures/black.png", 8, 8, 0);
