@@ -1857,6 +1857,28 @@ fn a_new_smoke_covers_as_much_as_in_studio() {
 	assert!((second / (5.90 / 1.04) - 1.0).abs() < 0.1 && (third / (16.24 / 5.90) - 1.0).abs() < 0.1, "{second} and {third} times as much a second later, recorded 5.67 and 2.75");
 }
 
+/// A Smoke's puffs drift along the world's +Z as they age, not across it or up, whichever way their part is turned, and a Fire's flames don't: 87 puffs
+/// (RiseVelocity 0 and 1, Size 1, no wind) seen from the side lay 0.58, 0.80 and 1.98 studs that way at 1.79, 2.39 and 3.32 s, with standard errors of 0.11,
+/// 0.22 and 0.11 (simulator recordings, Roblox Studio 0.751). Within two of them here.
+#[test]
+fn a_smokes_puffs_drift_along_the_worlds_z() {
+	let mean = |class: &str, turn: f32, age: f32| {
+		let builder = InstanceBuilder::new(class);
+		let builder = if class == "Smoke" { builder.with_property("RiseVelocity", 0.0f32) } else { builder };
+		let emitters = extract(&held(Affine3A::from_rotation_y(turn.to_radians()), Some(Vec3::ONE), builder).into_document()).particles;
+		let puffs = burst(emitters.into_iter().next().expect("an emitter"), age, 4000);
+		puffs.iter().map(|puff| puff.position).sum::<Vec3>() / puffs.len() as f32
+	};
+	for turn in [0.0, 90.0, 200.0] {
+		for (age, way, error) in [(1.79, 0.58, 0.11), (2.39, 0.80, 0.22), (3.32, 1.98, 0.11)] {
+			let at = mean("Smoke", turn, age);
+			assert!((at.z - way).abs() < 2.0 * error && at.x.abs() < 0.05 && at.y.abs() < 0.05, "{at} at {age} s, the part turned {turn} degrees");
+		}
+	}
+	let flames = mean("Fire", 90.0, 0.9);
+	assert!(flames.x.abs() < 0.05 && flames.z.abs() < 0.05, "{flames}");
+}
+
 /// The most opaque a smoke's puffs get at an Opacity.
 fn puff_opacity(opacity: f32) -> f32 {
 	all(&effect(InstanceBuilder::new("Smoke").with_property("Opacity", opacity))).iter().map(|particle| particle.opacity).fold(0.0, f32::max)

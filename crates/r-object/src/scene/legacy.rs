@@ -40,6 +40,8 @@ pub struct System {
 	/// Studs per second² along the emitter's up axis, and Drag.
 	pub rise: f32,
 	pub drag: f32,
+	/// Studs per second² in the world, whichever way the emitter faces.
+	pub drift: Vec3,
 	/// Half the quad's side (ParticleEmitter Size) over the particle's life: (time 0..1, size), and its
 	/// Squash (negative: wider than tall).
 	pub size: Vec<(f32, f32)>,
@@ -94,6 +96,7 @@ impl System {
 			offset: 0.0,
 			rise: 0.0,
 			drag: 0.0,
+			drift: Vec3::ZERO,
 			size: vec![(0.0, 1.0), (1.0, 1.0)],
 			squash: 0.0,
 			size_seconds: None,
@@ -118,7 +121,7 @@ impl System {
 
 /// `R_OBJECT_TUNE_LEGACY="fire.flame.rate=50,..."` overrides a system's numbers (keys `<class>.<system>.
 /// <field>`: rate, count, lifetime (both ends), lifetime0, lifetime1, speed, speed0, speed1, spread,
-/// radius, spawnx, spawny, spawnz, offset, rise, drag, brightness, emission, influence, size (scales
+/// radius, spawnx, spawny, spawnz, offset, rise, drag, drift (along Z), brightness, emission, influence, size (scales
 /// every key), start and grow (a two-key size's first value and growth), squash, opacity (scales
 /// every key's opacity), spin, white, threshold, width, linear); the calibration fits read
 /// through it.
@@ -150,6 +153,7 @@ fn tune(class: &str, mut system: System) -> System {
 			"radius" => system.radius = value,
 			"rise" => system.rise = value,
 			"drag" => system.drag = value,
+			"drift" => system.drift.z = value,
 			"brightness" => system.brightness = value,
 			"emission" => system.light_emission = value,
 			"influence" => system.light_influence = value,
@@ -306,6 +310,9 @@ fn sparkles_systems() -> Vec<System> {
 ///   one and from an Attachment alike.
 /// - It leaves at 0.836 to 0.997 of RiseVelocity, up to 27.8 degrees off either way, and slows by a Drag of 0.1: that gives the mean and the scatter
 ///   of the puffs at nine velocities and ages (27 numbers, misfit 13.7 in standard errors squared; without the Drag 54.7, with 0.2 44.3).
+/// - It is pulled along the world's +Z by 0.38 studs a second², with no wind and whichever way its part is turned: seen from the side 87 puffs
+///   lay 0.58, 0.80 and 1.98 studs that way at 1.8, 2.4 and 3.3 s (0.38 ± 0.02), and before and behind panels 540 from the front and from
+///   behind showed as much as 0.38 gives, at Sizes 0.1 to 5 and at every age alike. A Fire isn't.
 /// - It starts 2 Size studs across and grows 4 studs a second (a straight line to the end, at Sizes 0.1 to 5).
 /// - Its cover is Opacity times the texel's alpha times 0.2, 0.42, 0.79, 0.84 and 0.97 at 0.01, 0.16, 0.36, 0.46 and 0.86 s, 1 from 1.5 to 3.3 s,
 ///   then 0.84, 0.73, 0.51 and 0.24 at 3.66, 3.86, 4.26 and 4.76 s, and none is left at 5.06 s.
@@ -318,6 +325,7 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 		speed: (0.836, 0.997),
 		spread: 27.8,
 		drag: 0.1,
+		drift: Vec3::new(0.0, 0.0, 0.38),
 		radius: 1.0,
 		size: vec![(0.0, size), (1.0, smoke_most(size))],
 		transparency: vec![(0.0, fade(0.17)), (0.08, fade(0.82)), (0.2, fade(0.97)), (0.3, fade(1.0)), (0.674, fade(1.0)), (1.0, fade(0.115))],
@@ -573,7 +581,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		lifetime: system.lifetime,
 		speed: (system.speed.0 * speed, system.speed.1 * speed),
 		spread_angle: Vec2::splat(system.spread),
-		acceleration: up * system.rise * rise,
+		acceleration: up * system.rise * rise + system.drift,
 		drag,
 		velocity_inheritance: 0.0,
 		locked_to_part: false,
@@ -638,7 +646,8 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 ///   under it; from above one of 6.6 over it and one of 8 under it. So it is narrow and tall: 0.125 Size either way, 0.36 Size at its foot and
 ///   1.3 times its sparks' flight.
 /// - Sparkles: a square of Size 7 lies over them, one of 7.5 under them, where the stars' flights reach 8.45.
-/// - Smoke: at Size 5 squares up to 21 lie over it, at Size 1 up to about 15 (r-object PR 97): its puffs' flights and Size studs more.
+/// - Smoke: at Size 5 squares up to 21 lie over it, at Size 1 up to about 15 (r-object PR 97): its puffs' flights without their drift
+///   (`System::drift`) and Size studs more.
 /// - Explosion: its layers go one by one. The flash, the ring and the fireball lie under squares of 2 to 45, the sparks and the smoke over them. (Of
 ///   the fire only the bright part of the first half second does; a dimmer one after it lies over the squares, which one fireball can't show.)
 /// - ForceField: not recorded beside others; its systems go together by the box round all their flights.
@@ -653,7 +662,10 @@ fn reckon(class: &str, size: f32, mut systems: Vec<ParticleEmitter>) -> Vec<Part
 			vec![(Vec3::new(-across, (1.3 * low.y).min(-foot), -across), Vec3::new(across, (1.3 * high.y).max(foot), across)); systems.len()]
 		}
 		"sparkles" => vec![(flights[0].0 * 0.888, flights[0].1 * 0.888); systems.len()],
-		"smoke" => vec![(flights[0].0 - size, flights[0].1 + size)],
+		"smoke" => {
+			let (low, high) = ParticleEmitter { acceleration: Vec3::ZERO, ..systems[0].clone() }.flights();
+			vec![(low - size, high + size)]
+		}
 		"explosion" => vec![UNDER, UNDER, OVER, UNDER, OVER],
 		_ => vec![flights.iter().fold((Vec3::ZERO, Vec3::ZERO), |all, one| (all.0.min(one.0), all.1.max(one.1))); systems.len()],
 	};
