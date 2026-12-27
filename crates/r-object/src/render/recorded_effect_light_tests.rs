@@ -1,10 +1,11 @@
 // parity-page: measured-rules group="Light on particles, beams and trails"
 //! What the sun, the ambient, the sky and lamps give particles, beams and trails of LightInfluence 1, in the open, under a roof and behind
-//! a wall, a beam alone and beams moved by a ZOffset, against an unmodified Studio in Edit mode and a playtest's client, recorded through its
-//! documented scripting API and screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau,
-//! z-shade.luau and z-lamp.luau, Studio 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of
-//! two sessions and a client's in one of them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its
-//! length, and a Smoke went as dark under a roof as a particle.
+//! a wall, a beam alone and beams moved by a ZOffset, and what lamps of Colors out of 0 to 1 give a floor, against an unmodified Studio in
+//! Edit mode and a playtest's client, recorded through its documented scripting API and screen captures (studio-public-api soft-lights:
+//! shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau, z-shade.luau, z-lamp.luau, lamp-colors.luau and lamp-edge.luau, Studio
+//! 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of two sessions and a client's in one of
+//! them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its length, and a Smoke
+//! went as dark under a roof as a particle.
 
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::InstanceBuilder;
@@ -62,6 +63,12 @@ impl Stage {
 	fn lamp(&mut self, at: Vec3, range: f32, brightness: f32, color: Color3) {
 		let holder = self.holder(at);
 		self.model.child(holder, InstanceBuilder::new("PointLight").with_property("Range", range).with_property("Brightness", brightness).with_property("Color", color).with_property("Shadows", false));
+	}
+
+	/// A grey floor under a dim lamp of `color`.
+	fn lit_floor(&mut self, at: Vec3, color: Color3) {
+		self.block([30.0, 1.0, 30.0], [at.x, -0.5, at.z], [163, 162, 165]);
+		self.lamp(at + Vec3::Y * 3.0, 10.0, 0.3, color);
 	}
 
 	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
@@ -228,3 +235,40 @@ fn outdoor_ambient_gives_way_under_a_roof_on_beams_and_particles() {
 fn the_skys_light_gives_way_to_a_grey_under_a_roof_on_a_beam() {
 	shade("effect-light-sky").shows(|environment| environment.environment_diffuse_scale = 1.0, SHADE_VIEW, 2.0, &[("ribbon under the roof's middle", [896, 651], [38.8125, 44.625, 49.4375])]);
 }
+
+/// A lamp's voxels take each channel of its Color no higher than 1, and one from 2^23 on as 0 (`render::voxel_channel`), on a
+/// surface under LightingStyle Soft (lamp-colors: PointLights of Range 10, Brightness 0.3 over grey floors).
+#[test]
+fn a_lamps_voxels_take_no_colour_past_one() {
+	let mut stage = Stage::new("effect-light-colors");
+	let colors = [[1.0, 0.5, 0.0], [3.0, 0.5, 0.0], [100.0, 0.5, 0.0], [1e10, 0.5, 0.0], [1e25, 0.5, 0.0], [f32::INFINITY, 0.5, 0.0], [0.5; 3], [-1.0, 0.5, 0.5], [-1e25, 0.5, 0.5], [f32::NAN, 0.5, 0.5], [1.0; 3], [2.0; 3]];
+	for (index, [r, g, b]) in colors.into_iter().enumerate() {
+		let at = Vec3::new((index % 6) as f32 * 34.0 - 85.0, 0.0, (index / 6) as f32 * 34.0 - 17.0);
+		stage.lit_floor(at, Color3::new(r, g, b));
+	}
+	stage.shows(|_| {}, ([0.0, 130.0, 0.1], [0.0; 3], 38.0), 3.0, &LAMP_COLORS);
+}
+
+/// The last red that lights is the last below 2^23 (lamp-edge, where 8,000,000 and 8,388,607.5 light too, 8,388,609 and 8,400,000 don't).
+#[test]
+fn a_lamps_voxels_take_nothing_of_a_colour_from_2_to_the_23_on() {
+	let mut stage = Stage::new("effect-light-edge");
+	stage.lit_floor(Vec3::new(17.0, 0.0, -17.0), Color3::new(8_388_607.0, 0.5, 0.0));
+	stage.lit_floor(Vec3::new(-51.0, 0.0, 17.0), Color3::new(8_388_608.0, 0.5, 0.0));
+	stage.shows(|_| {}, ([0.0, 130.0, 0.1], [0.0; 3], 38.0), 3.0, &[("8,388,607", [1602, 383], [66.0, 21.0, 1.0]), ("8,388,608", [663, 853], [1.0, 21.0, 1.0])]);
+}
+
+const LAMP_COLORS: [(&str, [usize; 2], [f32; 3]); 12] = [
+	("(1, 0.5, 0)", [194, 383], [66.0, 21.0, 1.0]),
+	("(3, 0.5, 0)", [663, 383], [66.0, 21.0, 1.0]),
+	("(100, 0.5, 0)", [1132, 383], [66.0, 21.0, 1.0]),
+	("(1e10, 0.5, 0)", [1602, 383], [1.0, 21.0, 1.0]),
+	("(1e25, 0.5, 0)", [2071, 383], [1.0, 21.0, 1.0]),
+	("(inf, 0.5, 0)", [2540, 383], [1.0, 21.0, 1.0]),
+	("(0.5, 0.5, 0.5)", [193, 853], [21.0, 21.0, 21.3125]),
+	("(-1, 0.5, 0.5)", [663, 853], [1.0, 21.0, 21.4375]),
+	("(-1e25, 0.5, 0.5)", [1132, 853], [1.0, 21.0, 21.375]),
+	("(nan, 0.5, 0.5)", [1602, 853], [1.0, 21.0, 21.375]),
+	("(1, 1, 1)", [2071, 853], [66.0, 65.5, 67.375]),
+	("(2, 2, 2)", [2541, 853], [66.0, 65.3125, 67.3125]),
+];
