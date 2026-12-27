@@ -3664,6 +3664,21 @@ impl Playback {
 		Ok(Some(resolved))
 	}
 
+	/// A file's document as a job draws it: `select` alone where one is given, read as a recording's where `playback` is one, and in
+	/// the state the playback has at its moment. Without a playback it is as the file holds it.
+	pub fn document_at(bytes: &[u8], select: Option<&str>, playback: Option<&Playback>) -> Result<Document> {
+		let mut document = super::load::read_bytes_as(bytes, playback.is_some_and(|playback| playback.play))?;
+		if let Some(select) = select {
+			document.select(select)?;
+		}
+		if let Some(playback) = playback {
+			document.play = playback.play;
+			document.salt = playback.salt.clone();
+			playback.resolve(&document)?.apply_state(&mut document)?;
+		}
+		Ok(document)
+	}
+
 	/// No motion, tweens, property sets, switching or parenting at any moment: only emits (and
 	/// Clear, TimeScale), which the extracted scene's history carries ([`Resolved::apply_history`]).
 	pub fn changes_nothing(&self) -> bool {

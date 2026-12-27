@@ -11,6 +11,28 @@
 		}
 	}
 
+	/// The document that `cost` places its views by and hands to Studio is the one it counts: a part stands where the playback has put it
+	/// at its moment, and a recording's SpecialMesh keeps its MeshType.
+	#[test]
+	fn a_document_at_a_playbacks_moment_is_what_is_drawn() {
+		use crate::scene::Geometry;
+		use crate::scene::extract::{extract, mesh_type};
+		let xml = br#"<roblox version="4"><Item class="Model" referent="M"><Properties><string name="Name">Rig</string></Properties><Item class="Part" referent="P"><Properties><string name="Name">P</string><CoordinateFrame name="CFrame"><X>0</X><Y>0</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame></Properties><Item class="SpecialMesh" referent="S"><Properties><token name="MeshType">3</token><Content name="TextureId"><url>rbxassetid://1</url></Content></Properties></Item></Item><Item class="Part" referent="Q"><Properties><string name="Name">Q</string></Properties></Item></Item></roblox>"#;
+		let read = |playback: Option<&Playback>, select: Option<&str>| {
+			let scene = extract(&Playback::document_at(xml, select, playback).unwrap());
+			let Geometry::Special { mesh_type, .. } = scene.parts[0].geometry else { panic!("P has a SpecialMesh") };
+			(scene.parts.len(), scene.parts[0].cframe.translation.x, mesh_type)
+		};
+		assert_eq!(read(None, None), (2, 0.0, mesh_type::FILE_MESH));
+		assert_eq!(read(None, Some("Rig.P")), (1, 0.0, mesh_type::FILE_MESH));
+		for (time, x) in [(0.5, 0.0), (2.0, 30.0)] {
+			for (play, kind) in [(false, mesh_type::FILE_MESH), (true, mesh_type::SPHERE)] {
+				let playback: Playback = serde_json::from_value(serde_json::json!({"play": play, "time": time, "actions": [{"at": 1, "target": "Rig.P", "set": {"Position": [30, 0, 0]}}]})).unwrap();
+				assert_eq!(read(Some(&playback), None), (2, x, kind), "play {play} at {time}");
+			}
+		}
+	}
+
 	#[test]
 	fn easing_matches_tweenservice() {
 		assert_eq!(ease(0.5, None, None), 0.5);

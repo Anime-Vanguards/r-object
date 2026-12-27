@@ -1951,18 +1951,19 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	let fov = args.fov.unwrap_or(70.0);
 	let input_path = std::path::Path::new(&args.input).to_path_buf();
+	let playback_given = || playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &[], disable: &[], changes: None });
+	// where the views stand, and what --check loads into Studio: the scene that is counted, with the playback's changes in it
 	let read_document = || -> Result<r_object::scene::load::Document> {
-		let mut document = if input_path.is_file() {
-			r_object::scene::load::read_file(&input_path)?
+		use r_object::scene::Playback;
+		let bytes = if input_path.is_file() {
+			std::fs::read(&input_path).with_context(|| format!("reading {}", input_path.display()))?
 		} else {
 			let uri = if args.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", args.input) } else { args.input.clone() };
-			let fetched = assets(args.offline)?.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?;
-			r_object::scene::load::read_bytes(&fetched.bytes)?
+			assets(args.offline)?.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?.bytes.clone()
 		};
-		if let Some(select) = &args.select {
-			document.select(select)?;
-		}
-		Ok(document)
+		let given = playback_given()?;
+		let playback = Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?;
+		Playback::document_at(&bytes, args.select.as_deref(), playback.as_ref()).with_context(|| format!("parsing {}", args.input))
 	};
 	let named = |name: String, camera: CameraSpec| job::NamedView { name, view: r_object::render::ViewRequest { width, height, camera, background: Background::Sky, ..Default::default() } };
 	// a grid run's area, for its report
@@ -2086,7 +2087,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		None
 	};
 	let is_timeline = timeline.is_some();
-	let playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &[], disable: &[], changes: None })?;
+	let playback = playback_given()?;
 	let out = match args.out.clone() {
 		Some(out) => out,
 		None => output::state_dir().join("out").join(format!("{}-cost", job::input_name(&args.input))),
