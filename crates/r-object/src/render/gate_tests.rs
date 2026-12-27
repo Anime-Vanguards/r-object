@@ -33,6 +33,19 @@
 		assert!(gated.iter().zip(&plain).all(|(gated, plain)| gated.rgba == plain.rgba), "the same pixels through the gate");
 	}
 
+	/// A view over a colour draws one colour target more than over black, whichever of two views of one size has it.
+	#[test]
+	fn a_coloured_background_counts_a_target_more() {
+		let (_state, renderer, _) = plate("coloured");
+		let view = |background| ViewRequest { width: 640, height: 360, background, ..Default::default() };
+		let (black, colour) = (view(Background::Color([0.0; 3])), view(Background::Color([0.2; 3])));
+		let bytes = |views: &[ViewRequest]| renderer.target_sets(views).iter().map(|set| set.bytes).collect::<Vec<_>>();
+		let plain = bytes(std::slice::from_ref(&black));
+		let more = [plain[0] + 640 * 360 * 8];
+		assert_eq!(bytes(std::slice::from_ref(&colour)), more);
+		assert_eq!(bytes(&[black, colour]), more);
+	}
+
 	/// Where the gate takes only so many draws at once, a still's draw keeps its place until its views
 	/// are read back; a gate held by memory, read or unseen, gives it back once they are submitted. One
 	/// admission either way, the same pixels, and a draw whose views fail to read back leaves its place.

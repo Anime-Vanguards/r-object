@@ -17,6 +17,8 @@ struct BloomParams {
 	footprint: vec4<f32>,
 	// x, y texels of the input per texel drawn (fs_down, fs_up); fs_up: z this level's weight, w the coarser one's
 	chain: vec4<f32>,
+	// fs_extract, fs_extract_fast: a flat background's colour as the scene target holds it (√x), 0 without one
+	background: vec4<f32>,
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
@@ -58,7 +60,13 @@ fn fs_extract(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	// the scene target holds premultiplied √x, light that covers nothing included: squared, what shows
 	// over black (an opaque background's alpha is 1), so over a transparent background what glows is
 	// what glows over black (notes/render.md "Transparent backgrounds")
-	return vec4<f32>(exposed(mean.rgb), 1.0);
+	return vec4<f32>(exposed(own_light(mean)), 1.0);
+}
+
+// What glows of a pixel over a flat background, which shows as its own colour and glows itself nowhere: the scene's light without the
+// background's where the scene leaves it bare, so the glow is the one over black there too
+fn own_light(scene: vec4<f32>) -> vec3<f32> {
+	return max(scene.rgb - (1.0 - saturate(scene.a)) * bloom.background.rgb, vec3<f32>(0.0));
 }
 
 // √x as the scene target holds it once exposed, clamped at the cap
@@ -71,7 +79,7 @@ fn exposed(root: vec3<f32>) -> vec3<f32> {
 fn fs_extract_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let size = vec2<i32>(textureDimensions(input));
 	let at = clamp(vec2<i32>(input_position.clip.xy), vec2<i32>(0), size - 1);
-	return vec4<f32>(exposed(textureLoad(input, at, 0).rgb), 1.0);
+	return vec4<f32>(exposed(own_light(textureLoad(input, at, 0))), 1.0);
 }
 
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);

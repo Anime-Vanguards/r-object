@@ -142,6 +142,16 @@ impl ViewRequest {
 		self.layers && self.layers_only && !self.ids && !self.texture
 	}
 
+	/// The colour the background shows as wherever the scene covers nothing ([`Background::Color`]). None for black, which is black
+	/// through any exposure and curve, and for a linear picture, which is of the light itself.
+	#[doc(hidden)]
+	pub fn flat_background(&self) -> Option<[f32; 3]> {
+		match self.background {
+			Background::Color(color) if color != [0.0; 3] && self.linear_scale.is_none() => Some(color),
+			_ => None,
+		}
+	}
+
 	#[doc(hidden)]
 	pub fn key(&self) -> ViewKey {
 		// every field is named: a new one does not compile until it has its place in the key

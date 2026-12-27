@@ -832,6 +832,9 @@ pub struct BloomUniform {
 	pub footprint: [f32; 4],
 	#[doc(hidden)]
 	pub chain: [f32; 4],
+	/// A flat background's colour, which glows nowhere itself
+	#[doc(hidden)]
+	pub background: [f32; 4],
 }
 
 /// Roblox holds Lighting.FogEnd to 100000: a client draws FogEnd 200000, 500000, 10⁶, 10⁷ and 10⁸ as
@@ -3452,11 +3455,14 @@ impl Renderer {
 			let samples = view_samples(view, self.two_samples);
 			let (width, height) = (view.width.max(1), view.height.max(1));
 			let key = (width * supersample, height * supersample, samples);
-			if sets.iter().any(|set| set.key == key) {
+			let (drawn, shown) = (key.0 as u64 * key.1 as u64, width as u64 * height as u64);
+			// (what the scene hides of a flat background is a colour target more)
+			let share = if view.flat_background().is_some() { hdr } else { 0 };
+			let bytes = (384u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth + share) + shown * 24;
+			if let Some(set) = sets.iter_mut().find(|set| set.key == key) {
+				set.bytes = set.bytes.max(bytes);
 				continue;
 			}
-			let (drawn, shown) = (key.0 as u64 * key.1 as u64, width as u64 * height as u64);
-			let bytes = (384u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth) + shown * 24;
 			let kept = self.reuse.holds_scratch(key.0, key.1, pipelines::HDR_FORMAT, samples);
 			sets.push(crate::budget::TargetSet { key, bytes, kept });
 		}
@@ -8470,11 +8476,7 @@ impl Renderer {
 		let depth_group = scene_depth.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, ..self.plain_frame_views() }));
 
 		spans.mark("frame groups");
-		// (black shows as black through any exposure and curve, and a linear picture is of the light itself)
-		let flat = match request.background {
-			Background::Color(color) if color != [0.0; 3] && request.linear_scale.is_none() => Some(color),
-			_ => None,
-		};
+		let flat = request.flat_background();
 		let (sky_on, background) = match request.background {
 			Background::Sky => (1.0, [0.0, 0.0, 0.0, 1.0]),
 			Background::Transparent => (0.0, [0.0, 0.0, 0.0, 0.0]),
@@ -8655,6 +8657,9 @@ impl Renderer {
 					if bloom_count > 1 {
 						wanted.push(Key::BloomUp);
 					}
+				}
+				if flat.is_some() {
+					wanted.push(Key::BackgroundShare);
 				}
 				if let Some(targets) = &ao_targets {
 					targets.wanted(&mut wanted, families.occluding, families.covered);
@@ -8980,6 +8985,7 @@ impl Renderer {
 				source: [frame.environment[2], bloom.threshold, bloom.cap, if threshold { 1.0 + bloom.luminance[1] } else { 0.0 }],
 				footprint: [footprint, footprint, bloom.luminance[0], bloom.weighting[if threshold { 0 } else { 1 }]],
 				chain,
+				background: resolve_uniform.background,
 			};
 			// texels of `from` per texel of `to`
 			let scale = |from: (u32, u32), to: (u32, u32)| [from.0 as f32 / to.0 as f32, from.1 as f32 / to.1 as f32];
@@ -9023,7 +9029,7 @@ impl Renderer {
 		// neither. Over a transparent background, which Roblox has not, light can lie where nothing covers and the blur of a
 		// premultiplied picture would drop it: there the scene alone is blurred, and the resolve adds both.
 		let resolve_layout = &self.pipelines.resolve_layout;
-		// over a flat background: what each pixel hides of it, from here on in the scene's alpha
+		// over a flat background: what each pixel and the glow on it hide of it, from here on in the scene's alpha
 		let share = flat.map(|_| {
 			let shared = lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some("background share"),
@@ -9042,7 +9048,7 @@ impl Renderer {
 				entries: &[
 					wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
 					wgpu::BindGroupEntry { binding: 1, resource: params.as_entire_binding() },
-					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.defaults.no_bloom) },
+					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_views.get(bloom_output).unwrap_or(&self.defaults.no_bloom)) },
 					wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
 					wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.defaults.no_bloom) },
 				],

@@ -121,12 +121,12 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	}
 	// A flat colour (Background::Color) lies behind the scene as light, which Glass and what blends take up, and the target's alpha
 	// is what hides it (fs_background_share): where nothing does it shows as the colour asked for, not as the exposure, the tone
-	// curve and the colour correction show such light, and no glow falls on it.
+	// curve and the colour correction show such light. The glow lies on it as light that covers nothing.
 	if (resolve.params.w > 2.5) {
 		let hidden = saturate(premultiplied.a);
 		let asked = resolve.background.rgb;
 		let light = select(premultiplied.rgb, asked, hidden == 0.0 && is_background(premultiplied.rgb));
-		let shown = display(light * light * resolve.params.x + glow * hidden);
+		let shown = display(light * light * resolve.params.x + glow);
 		return vec4<f32>(saturate(shown + (1.0 - hidden) * (asked - display(asked * asked * resolve.params.x))), 1.0);
 	}
 	// A ViewportFrame's target (Background::Frame): its clear colour and what covers it averaged as they
@@ -156,16 +156,20 @@ fn is_background(root: vec3<f32>) -> bool {
 }
 
 // How much of a flat background a pixel hides, as the alpha of the picture: the share the scene covers, and at least the brightest
-// channel of the light the scene shows there, as in `transparent`: light that covers nothing hides it by its brightness.
+// channel of the light the scene and its glow show there, as in `transparent`: light that covers nothing hides it by its brightness.
 @fragment
 fn fs_background_share(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let scene = textureLoad(hdr, vec2<i32>(input.clip.xy), 0);
 	let covered = saturate(scene.a);
-	if (covered == 0.0 && is_background(scene.rgb)) {
+	var glow = vec3<f32>(0.0);
+	if (resolve.bloom.z > 0.5) {
+		glow = textureSampleLevel(bloom_texture, bloom_sampler, input.clip.xy / resolve.params.z * resolve.bloom.yw, 0.0).rgb * resolve.bloom.x;
+	}
+	if (covered == 0.0 && is_background(scene.rgb) && all(glow == vec3<f32>(0.0))) {
 		return vec4<f32>(scene.rgb, 0.0);
 	}
 	let own = max(scene.rgb - (1.0 - covered) * resolve.background.rgb, vec3<f32>(0.0));
-	let light = sqrt(tonemap(own * own * resolve.params.x, resolve.params.y));
+	let light = sqrt(tonemap(own * own * resolve.params.x + glow, resolve.params.y));
 	return vec4<f32>(scene.rgb, saturate(max(covered, max(light.r, max(light.g, light.b)))));
 }
 

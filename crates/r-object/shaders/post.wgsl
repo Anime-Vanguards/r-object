@@ -4,7 +4,9 @@
 
 struct PostParams {
 	// x Gaussian sigma in input texels, y direction (0 horizontal, 1 vertical), z the taps to either side;
-	// fs_post_blur_out: x the blurred level's share; fs_post_lit, fs_post_blur_down: x the bloom's weight, y the exposure, z the rays' share (0 or 1)
+	// fs_post_blur_out: x the blurred level's share; fs_post_lit, fs_post_blur_down: x the bloom's weight, y the exposure, z the rays' share (0 or 1);
+	// every pass: w 1 where the picture holds the light of a flat background under it (Background::Color): its rgb is all the light of a
+	// pixel, its alpha what the scene hides of it
 	blur: vec4<f32>,
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
@@ -53,17 +55,12 @@ fn light_on_scene(uv: vec2<f32>) -> vec3<f32> {
 	return glow + textureSampleLevel(level_near, post_sampler, uv, 0.0).rgb * post.blur.z;
 }
 
-// How much of that light a pixel takes that hides so much of the background: over a flat background, which shows as its own colour, the hidden share
-fn takes_light(covered: f32) -> f32 {
-	return select(1.0, saturate(covered), post.blur.w > 0.5);
-}
-
 // The sharp picture a BlurEffect under Size 12 mixes in: the scene with that light on it, as premultiplied √x
 @fragment
 fn fs_post_lit(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let scene = textureLoad(source, vec2<i32>(input.clip.xy), 0);
 	let uv = input.clip.xy / vec2<f32>(textureDimensions(source));
-	return half_stored(vec4<f32>(sqrt(scene.rgb * scene.rgb + light_on_scene(uv) * takes_light(scene.a)), scene.a));
+	return half_stored(vec4<f32>(sqrt(scene.rgb * scene.rgb + light_on_scene(uv)), scene.a));
 }
 
 // BlurEffect's level: each texel the mean √x of the texels.x by texels.y render pixels it covers, read bilinearly where those are
@@ -85,7 +82,7 @@ fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 	}
 	let scene = sum / f32(taps.x * taps.y);
-	let lit = sqrt(scene.rgb * scene.rgb + light_on_scene(input.clip.xy * covered / size) * takes_light(scene.a));
+	let lit = sqrt(scene.rgb * scene.rgb + light_on_scene(input.clip.xy * covered / size));
 	return half_stored(vec4<f32>(min(lit, vec3<f32>(post.texels.z)), scene.a));
 }
 

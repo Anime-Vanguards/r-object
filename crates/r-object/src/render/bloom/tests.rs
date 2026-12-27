@@ -80,7 +80,7 @@
 		let pipelines = DevicePipelines::take(&gpu).0;
 		let device = &gpu.device;
 		let bloom = bloom_of(vec![PostEffect::Bloom { intensity: 0.4, size: 24.0, threshold: 1.0 }]);
-		let params = BloomUniform { source: [1.0, bloom.threshold, bloom.cap, 0.0], footprint: [1.0, 1.0, 0.0, bloom.weighting[1]], chain: [1.0, 1.0, 0.0, 0.0] };
+		let params = BloomUniform { source: [1.0, bloom.threshold, bloom.cap, 0.0], footprint: [1.0, 1.0, 0.0, bloom.weighting[1]], chain: [1.0, 1.0, 0.0, 0.0], background: [0.0; 4] };
 		let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&params), usage: wgpu::BufferUsages::UNIFORM });
 		let texture = |usage| wgpu::TextureDescriptor {
 			label: None,

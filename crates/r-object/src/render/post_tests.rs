@@ -295,7 +295,6 @@ fn a_flat_background_shows_the_colour_asked_for() {
 		(vec![], 1.5),
 		(vec![], -2.0),
 		(vec![correction.clone()], 0.7),
-		(vec![PostEffect::Bloom { intensity: 4.0, size: 56.0, threshold: 0.0 }], 1.0),
 		(vec![PostEffect::Blur { size: 24.0 }], 1.0),
 		(vec![PostEffect::Blur { size: 6.0 }, correction.clone()], 0.0),
 		(vec![field(0.0, 0.0)], 0.0),
@@ -332,6 +331,71 @@ fn a_flat_background_shows_the_colour_asked_for() {
 	for effects in [&[][..], &correction] {
 		assert!(draw(effects, 0.7, Background::Color([0.0; 3]), 1, 4) == draw(effects, 0.7, Background::Light([0.0; 3]), 1, 4));
 	}
+}
+
+/// A flat background glows nowhere itself, and the glow of what stands before it lies on it as light: white Neon in the middle, the
+/// background's own light under the Threshold.
+#[test]
+fn a_glow_stays_on_a_flat_background() {
+	const ACROSS: usize = 320;
+	const SCALE: f32 = 1.0098;
+	const A: f32 = 2.86323;
+	const C: f32 = 1.98625;
+	const D: f32 = 2.29460;
+	const E: f32 = -0.12587;
+	const SHOULDER_X: f32 = 2.1313;
+	let post = Post::new();
+	let draw = |neon: bool, effects: &[PostEffect], background: Background, supersample: u32| {
+		let mut model = ModelBuilder::new("Halo");
+		// (without the Neon a part behind the camera, so that nothing is in view)
+		let at = if neon { Vec3::ZERO } else { Vec3::Z * -100.0 };
+		model.part(&PartSpec { name: "Neon".into(), cframe: Affine3A::from_translation(at), size: Vec3::new(3.0, 3.0, 1.0), color: [255; 3], material: 288, ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment = Environment { effects: effects.to_vec(), ..flat(1.0) };
+		let view = ViewRequest { width: ACROSS as u32, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -24.0], target: [0.0; 3], fov: 40.0 }, background, supersample, ..Default::default() };
+		post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba
+	};
+	// the row through the middle, from past the Neon's edge (16.5 px from the middle) to the view's
+	let row = |image: &[u8]| (ACROSS / 2 + 20..ACROSS).map(|x| image[(96 * ACROSS + x) * 4 + 1] as f32).collect::<Vec<_>>();
+	let grey = |level: f32| [level / 255.0; 3];
+	// with nothing in view the colour is exact, however strong the bloom
+	let all = PostEffect::Bloom { intensity: 4.0, size: 56.0, threshold: 0.0 };
+	for color in [[255u8; 3], [128; 3], [51, 102, 204], [2, 0, 1]] {
+		for supersample in [1, 2] {
+			let image = draw(false, std::slice::from_ref(&all), Background::Color(color.map(|channel| channel as f32 / 255.0)), supersample);
+			assert!(image.chunks_exact(4).all(|pixel| pixel == [color[0], color[1], color[2], 255]), "{color:?}, x{supersample}");
+		}
+	}
+	// the default tone curve under its shoulder (resolve.wgsl `tonemap`) as a level of 255, and the light that shows as one
+	let display = |light: f32| {
+		let x = light * SCALE;
+		255.0 * (x * x * (A + E * x) / (x * (C * x + D) + 1.0)).sqrt()
+	};
+	let lit = |level: f32| {
+		let (mut low, mut high) = (0.0f32, SHOULDER_X);
+		for _ in 0..30 {
+			let middle = (low + high) / 2.0;
+			if display(middle) < level { low = middle } else { high = middle }
+		}
+		low
+	};
+	let bloom = PostEffect::Bloom { intensity: 1.0, size: 56.0, threshold: 0.5 };
+	for supersample in [1, 2] {
+		let over = |background| row(&draw(true, std::slice::from_ref(&bloom), background, supersample));
+		let (black, shown) = (over(Background::Color([0.0; 3])), over(Background::Color(grey(51.0))));
+		assert!(black[0] > 60.0, "the Neon glows beside itself: {black:?}");
+		// the same glow on the colour's light, and the rest of the colour by the share the glow leaves of it
+		let light = 0.2 * 0.2;
+		for (x, (glow, shown)) in black.iter().zip(&shown).enumerate() {
+			let expected = display(light + lit(*glow)) + (1.0 - glow / 255.0) * (51.0 - display(light));
+			assert!((shown - expected).abs() <= 2.0, "x{supersample}, {x} px on: {shown} against {expected}, the glow {glow} over black");
+		}
+		assert!(shown[0] >= 81.0, "the halo shows on the colour: {shown:?}");
+		assert!(shown.windows(2).all(|pair| pair[1] <= pair[0] + 1.0), "it only falls off: {shown:?}");
+	}
+	// a BlurEffect takes the glow with it and leaves no dark ring
+	let blurred = row(&draw(true, &[bloom, PostEffect::Blur { size: 12.0 }], Background::Color(grey(51.0)), 1));
+	assert!(blurred[0] >= 81.0 && blurred.iter().all(|&level| level >= 50.0), "{blurred:?}");
 }
 
 /// Light that covers nothing hides a flat background by its brightness, as over a transparent one: a white beam of LightEmission 1,
