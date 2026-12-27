@@ -1531,7 +1531,9 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 					},
 				};
 				let mesh = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["MeshContent", "MeshId"]) } else { None };
-				texture = props::content(child, &["TextureContent", "TextureId"]);
+				// a TextureId shows on a FileMesh alone, on a character's Head and on a part alone (studio-automation parity-inbox-155 "types2":
+				// under an opaque image and a clear one, every other MeshType draws what it does without)
+				texture = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["TextureContent", "TextureId"]) } else { None };
 				// each channel counts squared (render's `linear`), above 1 and below 0 too, on a ForceField as on any material. The
 				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38. One that is no finite number
 				// counts 0 (render::recorded_vertex_color_tests). A character's Head holds each in a byte instead ([`head_vertex_color`], below)
@@ -2004,6 +2006,30 @@ mod tests {
 		let warnings = scene(&[("Jacket", true)]);
 		assert_eq!(warnings, ["Avatar.Jacket: layered clothing not fitted to the body as Roblox fits it: r-object draws it as made, so it may hide inside the body or stand off it"]);
 		assert!(scene(&[("Off", false)]).is_empty());
+	}
+
+	/// A SpecialMesh shows its texture as a FileMesh alone: under any other MeshType, one that Enum.MeshType doesn't have included, it
+	/// has none (studio-automation parity-inbox-155 "types2", two takes that are alike: TextureId on every MeshType, R15, R6 and alone).
+	#[test]
+	fn a_specialmesh_shows_its_texture_as_a_file_mesh_alone() {
+		use crate::scene::build::PartSpec;
+		use rbx_dom_weak::types::{Content, ContentId, Enum};
+
+		for mesh_type in 0..=13 {
+			for name in ["Head", "Hat"] {
+				for by_content in [false, true] {
+					let mut model = ModelBuilder::new("Rig");
+					let root = model.model;
+					model.child(root, InstanceBuilder::new("Humanoid"));
+					let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+					let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type));
+					let image = "rbxasset://textures/face.png";
+					model.child(part, if by_content { mesh.with_property("TextureContent", Content::from_uri(image)) } else { mesh.with_property("TextureId", ContentId::from(image)) });
+					let scene = super::extract(&model.into_document());
+					assert_eq!(scene.parts[0].texture.is_some(), mesh_type == super::mesh_type::FILE_MESH, "MeshType {mesh_type} on a {name}");
+				}
+			}
+		}
 	}
 
 	/// A Head's VertexColor wraps as a byte does however far below 0 it is; on another part it stops at -1e4 and 1e4.
