@@ -3166,6 +3166,39 @@
 		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!("Fx.Holder.C"))], ..Default::default() }.resolve(&document).is_err());
 	}
 
+	/// TweenService on a boolean: true at every step but one that stands at false.
+	#[test]
+	fn a_boolean_is_true_until_a_tween_stands_at_false() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		for (name, on) in [("On", true), ("Off", false)] {
+			model.child(arm, rbx_dom_weak::InstanceBuilder::new("PointLight").with_name(name).with_property("Enabled", on));
+		}
+		let mut document = model.into_document();
+		for (text, changes) in [
+			("Fx.Arm.On.Enabled=false@0+1:Linear", vec![59]),
+			("Fx.Arm.Off.Enabled=true@0+1:Linear", vec![0]),
+			("Fx.Arm.On.Enabled=false@0+1:Back:Out", vec![59]),
+			("Fx.Arm.Off.Enabled=true@0+0.5:Linear:reverses", vec![0, 59]),
+		] {
+			let playback = Playback { tweens: vec![spec::tween(text).unwrap()], ..Default::default() };
+			let path = &text[..text.find(".Enabled").unwrap()];
+			let mut on = path.ends_with(".On");
+			let mut found = Vec::new();
+			for i in 0..=70 {
+				let undo = state_at(&playback, &mut document, i as f32 / 60.0);
+				let now = props::bool(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), "Enabled", true);
+				undo.restore(&mut document);
+				if now != on {
+					found.push(i);
+					on = now;
+				}
+			}
+			assert_eq!(found, changes, "{text}");
+		}
+	}
+
 	/// Trail.Attachment0 and Attachment1 (create.roblox.com/docs/reference/engine/classes/Trail):
 	/// changing either removes the segments already drawn, even if the next view sees the original pair.
 	#[test]

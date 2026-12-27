@@ -1139,7 +1139,13 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
 	let progress = if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration };
-	channel.interpolate(from, &to, ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out"))))
+	let alpha = ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out")));
+	// a boolean is true but where the tween stands at false: one to true is from its first step on, one to false until its
+	// end (TweenService on Enabled in a playtest, Studio 0.751: also past the end with Back, and back again)
+	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+		return serde_json::Value::Bool(if from { to || alpha != 1.0 } else { to && alpha != 0.0 });
+	}
+	channel.interpolate(from, &to, alpha)
 }
 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
