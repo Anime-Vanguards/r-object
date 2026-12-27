@@ -6,10 +6,10 @@
 //! Roblox's own textures are not here: small flat images stand in for them under the asset ids the documentation lists, so a
 //! part that shows a stand-in's colour, lean, gloss or metal draws the asset the documentation names for it.
 //!
-//! Nor is any file of a Roblox install, and no test reads one: each renderer is given a folder of its own as the install, and
-//! looks nowhere else. Where r-object reads a file of an install, that folder holds a gray or striped image made here. The flat
-//! images show the same whatever that file holds; a case that would turn on the file itself is a known failure, here and on a
-//! machine without an install alike.
+//! Nor is any file of a Roblox install, and only the tests held to a recording read one: every other renderer is given a folder of
+//! its own as the install, and looks nowhere else. Where r-object reads a file of an install, that folder holds a gray or striped
+//! image made here. The flat images show the same whatever that file holds; a case that would turn on the file itself is a known
+//! failure, here and on a machine without an install alike.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -22,6 +22,7 @@ use super::docs_light_tests::Views;
 use super::documented_tests::dds;
 use super::fixture_state::{FixtureState, cached_file};
 use super::camera::CameraSpec;
+use super::recorded_scenes::Shot;
 use super::{Background, Renderer, ViewRequest};
 use crate::scene::build::cframe;
 use crate::scene::environment::{Environment, Sky};
@@ -1363,22 +1364,58 @@ fn a_pre_2022_smooth_plastic_part_has_no_texture() {
 	assert!(texture_of("SmoothPlastic", false) <= 4, "{}", texture_of("SmoothPlastic", false));
 }
 
-/// Plastic shows a texture and SmoothPlastic none, and the texture is light: it stays within a quarter of the range. (How light it
-/// is waits for a Studio recording.)
-#[track_caller]
-fn plastic_has_a_light_texture(use_2022: bool) {
-	let (texture, none) = (texture_of("Plastic", use_2022), texture_of("SmoothPlastic", use_2022));
-	assert!(texture > none + 3, "Plastic {texture}, SmoothPlastic {none}");
-	assert!(texture < 64, "Plastic {texture}");
-}
+/// A gray slab 40 studs wide, 3 studs before the camera, lit by a low sun alone: the light in which the grain shows best.
+static GRAIN: Shot = Shot::installed("doc-grain-plastic", [0.0, 0.0, -3.5], [0.0, 0.0, 0.0], 40.0);
+/// The same slab in SmoothPlastic.
+static NO_GRAIN: Shot = Shot::installed("doc-grain-smoothplastic", [0.0, 0.0, -3.5], [0.0, 0.0, 0.0], 40.0);
 
 /// Material.Plastic (pre-2022 materials), BasePart.Material: "The default Plastic material has a very light texture, while the SmoothPlastic
-/// material has no texture at all." No Roblox install stands behind this test, so the texture drawn is
-/// r-object's own (render::plastic_grain), and nothing measured backs how strong that is.
+/// material has no texture at all." The texture is as strong as Roblox's: neighbouring pixels differ by 2.2 to 2.5 levels on Plastic and
+/// by 0.2 on SmoothPlastic, so neither picture can pass for the other. The second recording's grain is the first's moved, so a level at
+/// one point says nothing: Plastic is held to four squares, and only SmoothPlastic to points too.
+/// Recordings: automation/3d-surface/doc-grain-plastic/2026-12-27-212358-62385e and 2026-12-27-220141-9adebf,
+/// automation/3d-surface/doc-grain-smoothplastic/2026-12-27-212416-a6f1b0 and 2026-12-27-220114-eeaa00
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "pending Studio recording plastic-grain-x0 (PARITY-3 SURFACES 2): no accepted source says how strong Plastic's texture is; r-object's own grain is too light to show in this view"]
 fn a_pre_2022_plastic_part_has_a_very_light_texture() {
-	plastic_has_a_light_texture(false);
+	GRAIN.shows_lines(&[
+		([720, 405], 200, [164.121, 2.249]),
+		([2160, 405], 200, [171.445, 2.303]),
+		([720, 1215], 200, [163.216, 2.220]),
+		([2160, 1215], 200, [167.814, 2.545]),
+	]);
+	NO_GRAIN.shows_lines(&[
+		([720, 405], 200, [162.563, 0.242]),
+		([2160, 405], 200, [190.026, 0.157]),
+		([720, 1215], 200, [161.598, 0.183]),
+		([2160, 1215], 200, [169.543, 0.209]),
+	]);
+	NO_GRAIN.shows(&[
+		([480, 330], [161.125, 160.25, 163.0]),
+		([864, 330], [163.0, 162.0, 165.0]),
+		([1248, 330], [166.0, 165.1875, 168.0]),
+		([1632, 330], [174.0, 173.875, 175.9375]),
+		([2016, 330], [187.0, 186.4375, 188.125]),
+		([2400, 330], [197.0, 196.0, 198.0]),
+		([480, 650], [161.0, 160.0, 163.0]),
+		([864, 650], [162.8125, 162.0, 164.4375]),
+		([1248, 650], [165.4375, 165.0, 167.0]),
+		([1632, 650], [172.0, 171.0, 173.875]),
+		([2016, 650], [181.0625, 181.0, 183.0]),
+		([2400, 650], [188.0, 187.0, 189.0]),
+		([480, 970], [161.0, 160.0, 163.0]),
+		([864, 970], [162.0, 161.0, 164.0]),
+		([1248, 970], [164.3125, 163.5625, 166.0]),
+		([1632, 970], [168.0, 167.0, 170.0]),
+		([2016, 970], [173.0, 172.25, 174.4375]),
+		([2400, 970], [176.1875, 175.4375, 177.625]),
+		([480, 1290], [161.0, 160.0, 162.6875]),
+		([864, 1290], [161.4375, 160.625, 163.1875]),
+		([1248, 1290], [163.0, 162.0, 165.0]),
+		([1632, 1290], [165.0, 164.0, 166.25]),
+		([2016, 1290], [167.0, 166.0, 169.0]),
+		([2400, 1290], [168.75, 168.0, 170.3125]),
+	]);
 }
 
 /// Material.Plastic (2022 materials), BasePart.Material: "The default Plastic material has a very light texture, while the SmoothPlastic
@@ -1386,7 +1423,9 @@ fn a_pre_2022_plastic_part_has_a_very_light_texture() {
 #[test]
 #[ignore = "known failing: r-object draws 2022 Plastic smooth, its light texture not being a listed asset; waiting for PARITY-3 SURFACES 2 (plastic-grain-x0-2022)"]
 fn a_2022_plastic_part_has_a_very_light_texture() {
-	plastic_has_a_light_texture(true);
+	let (texture, none) = (texture_of("Plastic", true), texture_of("SmoothPlastic", true));
+	assert!(texture > none + 3, "Plastic {texture}, SmoothPlastic {none}");
+	assert!(texture < 64, "Plastic {texture}: a light texture stays within a quarter of the range");
 }
 
 /// MaterialService.AsphaltName: "Specify MaterialVariant name to override built-in Asphalt. The Specified MaterialVariant must have
