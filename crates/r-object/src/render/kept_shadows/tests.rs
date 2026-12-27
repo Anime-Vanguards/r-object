@@ -260,7 +260,8 @@
 			corner.y += 3.0;
 		}
 		let mesh = studio.file("panel.mesh", &mesh_file(&[vec![face]], true));
-		let clip = ClipKept { kept_shadows: true, shadows: KeptShadows::new(true), ..ClipKept::live() };
+		// (the fresh render's contact shade takes a still picture's 24 frames)
+		let clip = ClipKept { one_frame_shade: false, kept_shadows: true, shadows: KeptShadows::new(true), ..ClipKept::live() };
 		// The panel's bind pose misses the lamp. The posed panel is its only caster.
 		// Keep all positions in one draw cell so the face updates incrementally.
 		for (frame, x) in [40.0, 1.0, 40.0, 41.0].into_iter().enumerate() {

@@ -81,6 +81,31 @@
 		assert!(unkept.ao.kept.lock().is_none(), "an occlusion was kept");
 	}
 
+	/// A play window's views (a clip whose geometry lives on the card, `ClipKept::live`) take one frame's samples as those of a live scene do,
+	/// a twelfth of a still picture's; any other clip takes the still picture's.
+	#[test]
+	fn a_live_clip_s_occlusion_is_one_frame_s() {
+		let (_state, renderer) = offline_renderer("ao-live-clip");
+		let mut model = crate::scene::build::ModelBuilder::new("Crease");
+		let part = |name: &str, at: Vec3, size: Vec3| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, smooth: true, ..Default::default() };
+		model.part(&part("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0)));
+		model.part(&part("Wall", Vec3::new(0.0, 5.0, 4.5), Vec3::new(40.0, 10.0, 1.0)));
+		model.part(&part("Block", Vec3::new(0.0, 1.0, 2.0), Vec3::new(2.0, 2.0, 2.0)));
+		let document = model.into_document();
+		let request = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [0.0, 6.0, -14.0], target: [0.0, 1.0, 2.0], fov: 70.0 }, ..Default::default() };
+		let drawn = |live: bool, kept: Option<&crate::render::ClipKept>| {
+			let mut scene = crate::scene::extract::extract(&document);
+			scene.live = live;
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, kept.map(|clip| (clip, true))).unwrap();
+			views.pop().unwrap().finish(&mut stats).unwrap().rgba
+		};
+		let (still, one_frame) = (drawn(false, None), drawn(true, None));
+		assert!(still != one_frame, "a still picture stands for more than one frame");
+		assert!(drawn(false, Some(&crate::render::ClipKept::live())) == one_frame, "a live clip's occlusion is one frame's");
+		assert!(drawn(false, Some(&crate::render::ClipKept::new())) == still, "any other clip's is the still picture's");
+	}
+
 	/// A wall well behind a part still darkens a little beside the part's edge, less the farther it is: between the part's depth and
 	/// the wall's lie the points the samples on the edge itself give. Roblox's own (the plates of this module's head, 12 studs from
 	/// the camera): 219 of 224 beside the edge 4 studs before the wall, 222 at 9. At 160 next to none of those points lie within the
@@ -227,7 +252,7 @@
 			// Identity deliberately leaves the flat case's local normal facing +Z.
 			let mut instance = InstanceData { model: transform.to_cols_array_2d(), normal_matrix: Mat4::IDENTITY.to_cols_array_2d(), color: [1.0; 4], ..InstanceData::zeroed() };
 			for mobile in [false, true] {
-				let targets = super::AoTargets::new(&lease, view.width, view.height, None, false, mobile);
+				let targets = super::AoTargets::new(&lease, view.width, view.height, None, false, mobile, false);
 				let normals = targets.textures.iter().find(|t| t.format() == super::AO_NORMAL_FORMAT && t.sample_count() == 1 && t.width() == view.width).unwrap();
 				for (coverage, masked) in [(false, false), (true, false), (true, true)] {
 					instance.flags[1] = if masked { TEX_COLOR } else { 0 };

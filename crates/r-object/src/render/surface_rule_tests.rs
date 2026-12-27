@@ -235,7 +235,9 @@ fn of_equally_far_pixels_in_the_upper_row_the_right_one_gives_the_direction() {
 /// The other half of the rule above: where a ball hangs over the floor the upper row shows the ball, the floor's two pixels are the lower
 /// row, and the left one counts. The parts of the scene board's camera/far-x-1000 at the origin, in one grey under white Ambient alone. The
 /// nine pixels at the ball's foot that this decides by 3.5 % of their shade or more: Roblox's pictures of that scene, far-xz-1000 and
-/// far-y-1000 show them with 0.531 to 0.540 of the light, a level of 113.4 here (160 on the open floor); round the right one it was 120.0.
+/// far-y-1000 leave them 0.474, 0.506 and 0.511 of the flat and the sky's light (from the scenes drawn with this shade and with none, each
+/// channel by itself). Here that is a level of 104.7, 109.4 and 110.1, 108.1 on average (160 on the open floor); round the right one it was
+/// 120.0 with the shade of 2026-12-26.
 #[test]
 fn of_equally_far_pixels_in_the_lower_row_the_left_one_gives_the_direction() {
 	let rules = Rules::new("equally-far-foot");
@@ -257,7 +259,7 @@ fn of_equally_far_pixels_in_the_lower_row_the_left_one_gives_the_direction() {
 	// (row, column)
 	let pixels: [(usize, usize); 9] = [(246, 325), (247, 325), (247, 326), (248, 325), (248, 326), (248, 327), (248, 328), (249, 326), (249, 327)];
 	let mean = pixels.iter().map(|&(row, column)| picture[row * 640 + column] as f32).sum::<f32>() / 9.0;
-	assert!((mean - 113.4).abs() <= 2.5, "the mean of the nine pixels: {mean}, Roblox 113.4");
+	assert!((mean - 108.1).abs() <= 2.5, "the mean of the nine pixels: {mean}, Roblox 108.1");
 }
 
 /// No dark spots along the foot of a face that runs steeply through the picture: both steps of a surface's direction stay on the

@@ -175,6 +175,8 @@
 			});
 		}
 		let mut live_scene = crate::scene::extract::extract(&model.into_document());
+		// (no contact shade: a live view's is one frame's, a still picture's 24 frames')
+		live_scene.environment.ambient_occlusion_intensity = 0.0;
 		live_scene.live = true;
 		assert!(live_serial(&live_scene, FRAME1_PARALLEL_MIN - 1), "steady-state < 16 stays serial");
 		assert!(!live_serial(&live_scene, FRAME1_PARALLEL_MIN), ">= 16 goes parallel");

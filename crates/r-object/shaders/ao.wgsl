@@ -14,14 +14,16 @@ struct AoParams {
 	// xyz what a unit of ndc y adds, w the strength
 	up: vec4<f32>,
 	// x how much lower a sample counts than it is over the pixel's plane (studs a stud of view depth), y the reach (studs),
-	// z the cosine up to which one counts nothing, w the quarter turns each place is seen in
+	// z the cosine up to which one counts nothing, w the ways each place is seen: 4 quarter turns, 2 opposite ones or 1
 	params: vec4<f32>,
-	// y the difference in depth that counts as none, z the fade's view depth and w its width (studs); x unused
+	// x the power on a sample's cosine over the one up to which it counts nothing; y the difference in depth that counts as none, z the fade's
+	// view depth and w its width (studs)
 	extra: vec4<f32>,
 	// x the weight no occlusion has in the last pass (1 / stud); y and z how alike two steps in 1 / depth are over which the blur goes
 	// on (`runs_on`), y in 1 / stud^2; w unused
 	across: vec4<f32>,
-	// x the camera's near plane over its far one, 0 without one; yzw unused
+	// x the camera's near plane over its far one, 0 without one; y the frames of a Roblox client a result stands for, 1 or 24; z the power
+	// of a sample's place along the spiral in its distance; w unused
 	planes: vec4<f32>,
 }
 
@@ -139,13 +141,28 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 fn nearest_step(a: f32) -> f32 {
 	return floor(a * 255.0 + 0.5) / 255.0;
 }
-// What a pixel shows is cut and not rounded.
-fn cut(a: f32) -> f32 {
-	return floor(a * 255.0 + 0.001) / 255.0;
+// Whether a result stands for a client's settled frames: then every pass rounds to the nearest (on a floor, rows between two half-resolution
+// ones show it). One frame's results are cut instead, which makes up for some of what the settling darkens.
+fn is_settled() -> bool {
+	return ao.planes.y > 1.0;
 }
-// The same for an average: one of equal results below 1 comes out a step lower too (grey walls behind bars and plates).
+fn cut(a: f32) -> f32 {
+	return select(floor(a * 255.0 + 0.001) / 255.0, nearest_step(a), is_settled());
+}
+// The same for an average of results: one frame's, of equal results below 1, comes out a step lower too (grey walls behind bars and plates).
 fn cut_average(a: f32) -> f32 {
-	return select(floor(a * 255.0 - 0.002) / 255.0, 1.0, a > 0.99999);
+	return select(select(floor(a * 255.0 - 0.002) / 255.0, 1.0, a > 0.99999), nearest_step(a), is_settled());
+}
+// The disk's result as the blur takes it: a settled one as the 16-bit floats hold it
+fn unblurred(a: f32) -> f32 {
+	return select(nearest_step(a), a, is_settled());
+}
+// a^power, a at least 0 (1: a itself, not a rounding off it)
+fn raised(a: f32, power: f32) -> f32 {
+	if (power == 1.0 || a <= 0.0) {
+		return a;
+	}
+	return pow(a, power);
 }
 
 const SAMPLES: i32 = 16;
@@ -156,16 +173,84 @@ const ORDER: array<f32, 16> = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.
 // the angle from one place of the spiral to the next: half a turn less the golden angle, pi (3 - sqrt 5)
 const TURN: f32 = 0.7416294;
 // the angle of the spiral's start
-const START: f32 = -0.865;
+const START: f32 = 0.7058;
 
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n:
-// A = max(0, 1 - strength mean(max(0, c - bias) max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
-// evenly spaced places along a spiral, each seen in 4 quarter turns, the places shifted per pixel; a sample's depth is read between
+// A = max(0, 1 - strength mean(max(0, c - bias)^bend max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
+// places along a spiral, as far out as the share of the 16 to a power near 1, each seen in `turns` ways, the places shifted per pixel; a
+// sample's depth is read between
 // the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One past the right
 // or bottom edge lies at the last place inside, which is two half-resolution pixels before the picture ends (measured to a quarter of a
 // pixel on the right; why isn't known). One past the left or top edge stays where it is, at the depth of the outermost pixel beside it: a
 // surface that runs away towards that edge darkens along it.
+// `turns`: 4 quarter turns, 2 opposite ways, or 1.
+fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32, start: f32) -> f32 {
+	let turns = i32(ao.params.w);
+	let reach = 1.0 / (ao.params.y * ao.params.y);
+	var sum = 0.0;
+	for (var i = 0; i < SAMPLES; i++) {
+		let place = f32(i) + phase;
+		let radius = raised(max(place, 0.0) / f32(SAMPLES), ao.planes.z) * ao.right.w + CLOSEST;
+		let angle = TURN * place + start;
+		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
+		for (var turn = 0; turn < turns; turn++) {
+			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
+			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
+			// the corner the four pixels round it share
+			let corner = floor(read - 0.5) + 1.0;
+			let part = read + 0.5 - corner;
+			let four = textureGather(0, half_depths, nearest, corner / extent);
+			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
+			let v = point(at, extent, there) - origin;
+			let d2 = max(dot(v, v), 1e-12);
+			sum += raised(max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z), ao.extra.x) * max(0.0, 1.0 - d2 * reach);
+			offset = select(vec2<f32>(-offset.y, offset.x), -offset, turns == 2);
+		}
+	}
+	return max(0.0, 1.0 - ao.up.w * sum / f32(turns * SAMPLES));
+}
+
+// A Roblox client's shade repeats every 24 frames (recorded frame by frame): here two turns of the samples, 90 degrees apart, by twelve even
+// shifts of their places, each place seen two opposite ways in a frame. The halo of a part far before a wall shows four copies of the part, a quarter
+// turn apart. Two other ways to share out 24 frames draw the recordings as well (notes/render.md), without those four copies; the order of the
+// frames in the cycle isn't known and changes nothing here. (`phase` holds the shifts' mean already.) A client keeps the results as 16-bit
+// floats, moves them 1/32 of the way to each new frame's and cuts what is past the last bit: 1/2048 from a half up, 1/4096 below. So a kept
+// result rises no more once a frame's is less than KEPT over it, and any frame's under it takes it down. It settles where the frames' whole KEPTs
+// over and under it even out: where one frame in many is darker, up to KEPT below the others.
+const KEPT: f32 = 32.0 / 2048.0;
+const FRAMES: i32 = 24;
+fn settled(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32) -> f32 {
+	var frames: array<f32, FRAMES>;
+	var least = 1.0;
+	var most = 0.0;
+	for (var i = 0; i < FRAMES; i++) {
+		let a = one_frame(middle, extent, origin, n, phase + (f32(i / 2) + 0.5) / 12.0 - 0.5, START + f32(i % 2) * 1.5707963);
+		frames[i] = a;
+		least = min(least, a);
+		most = max(most, a);
+	}
+	if (least >= 1.0) {
+		return 1.0;
+	}
+	var low = least - KEPT;
+	var high = most;
+	for (var turn = 0; turn < 10; turn++) {
+		let half = 0.5 * (low + high);
+		let step = select(KEPT, 0.5 * KEPT, half < 0.5);
+		var over = 0.0;
+		for (var i = 0; i < FRAMES; i++) {
+			over += floor((frames[i] - half) / step);
+		}
+		if (over >= 0.0) {
+			low = half;
+		} else {
+			high = half;
+		}
+	}
+	return 0.5 * (low + high);
+}
+
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -185,30 +270,14 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// interleaved gradient noise (Jimenez 2014), over the picture instead of its pixels
 	let noise = fract(52.9829189 * fract(dot(0.5 * middle / extent, vec2<f32>(0.06711056, 0.00583715))));
 	let phase = (ORDER[(pixel.y & 3) * 4 + (pixel.x & 3)] + 0.5) / 16.0 - 0.5 + noise;
-	let turns = i32(ao.params.w);
-	let reach = 1.0 / (ao.params.y * ao.params.y);
-	var sum = 0.0;
-	for (var i = 0; i < SAMPLES; i++) {
-		let place = f32(i) + phase;
-		let radius = max(place, 0.0) / f32(SAMPLES) * ao.right.w + CLOSEST;
-		let angle = TURN * place + START;
-		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
-		for (var turn = 0; turn < turns; turn++) {
-			offset = vec2<f32>(-offset.y, offset.x);
-			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
-			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
-			// the corner the four pixels round it share
-			let corner = floor(read - 0.5) + 1.0;
-			let part = read + 0.5 - corner;
-			let four = textureGather(0, half_depths, nearest, corner / extent);
-			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
-			let v = point(at, extent, there) - origin;
-			let d2 = max(dot(v, v), 1e-12);
-			sum += max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z) * max(0.0, 1.0 - d2 * reach);
-		}
+	var a = 1.0;
+	if (ao.planes.y > 1.0) {
+		a = settled(middle, extent, origin, n, phase);
+	} else {
+		a = one_frame(middle, extent, origin, n, phase, START);
 	}
-	let a = max(0.0, 1.0 - ao.up.w * sum / f32(turns * SAMPLES));
-	return vec4<f32>(nearest_step(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
+	// (faded once settled; whether a client fades each frame instead isn't measured, and only from about 550 to 590 studs could it show)
+	return vec4<f32>(unblurred(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
 }
 
 // Whether a surface runs on over two steps in 1 / depth that follow each other, `one` and `two` (1 / stud): where both are small, or
@@ -247,7 +316,7 @@ fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		var along: array<f32, 5>;
 		for (var x = 0; x < 5; x++) {
 			let q = clamp(pixel + vec2<i32>(x, y) - 2, vec2<i32>(0), last);
-			row[x] = textureLoad(occlusion, q, 0).x;
+			row[x] = unblurred(textureLoad(occlusion, q, 0).x);
 			let inverse = textureLoad(half_depths, q, 0).x;
 			along[x] = select(0.0, 1.0 / stored(1.0 / max(inverse, 1e-9)), inverse > 0.0);
 		}

@@ -11,29 +11,50 @@ use parking_lot::Mutex;
 use wgpu::util::DeviceExt;
 
 use super::camera::Camera;
-use super::pipelines::{AO_FORMAT, AO_NORMAL_FORMAT, AO_SURFACE_FORMAT, AO_SAMPLES, DEPTH_FORMAT, Key, Pipelines};
+use super::pipelines::{AO_FORMAT, AO_KEPT_FORMAT, AO_NORMAL_FORMAT, AO_SURFACE_FORMAT, AO_SAMPLES, DEPTH_FORMAT, Key, Pipelines};
 use super::reuse::Lease;
 
-/// The disk's radius in pixels of the render, the same at every distance, field of view and picture height.
-const RADIUS: f32 = 36.5;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
 /// The same on the mobile path (render::mobile_fast_from_env): a quarter of the pixels of a 720p view, its contact
 /// shading still soft (a Galaxy A30's 1280 x 720 turntable, SSIM 0.999 against the full path's)
 pub const MOBILE_HEIGHT: f32 = 360.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, c - BIAS) max(0, 1 - (|v| / REACH)^2))): v = P - n t - C from the pixel's point C to a
+/// A = max(0, 1 - strength mean(max(0, c - bias)^bend max(0, 1 - (|v| / reach)^2))): v = P - n t - C from the pixel's point C to a
 /// sample's P held t lower along the normal n, c the cosine of v with n. The light kept is A^2.
 ///
-/// Solved from the plates with each sample's place known: the light Roblox leaves is linear in what a sample counts, and the
-/// free weights by distance (least squares on knots from 0 to 13 studs) follow this curve and are nothing past 4 studs.
-const STRENGTH: f32 = 1.266;
-const REACH: f32 = 4.04;
-/// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane.
-const BIAS: f32 = 0.035;
-/// How much lower a sample counts than it is over the pixel's plane, in heights of a half-resolution pixel at its depth: a
-/// crease's occlusion goes with distance and comes back in a narrow field of view.
-const LIFT: f32 = 2.0;
+/// The weight of a picture that stands for a client's settled frames ([`FRAMES`]), solved through all 24, the blur and the last pass on our own
+/// recordings (studio-automation): the rows of a floor and a wall in 4 views, 8 x 8 pixels at a time on a slope, a corner, a box and stairs, and
+/// white walls 0.5 to 9 studs behind a plate. It is 0.31 of 255 off there (rms), and 0.34 on another 19 views left out; with `bend` and `spacing`
+/// at 1 and the rest solved again 0.56 and 0.54.
+const SETTLED: Weight = Weight { radius: 36.66, strength: 1.333, reach: 3.982, bias: 0.0695, lift: 2.3, none: 2.175, bend: 0.843, spacing: 1.087, turns: 2.0 };
+/// The same of a view that stands for one frame, solved through one with 4 turns (a client's one frame has 2: ours is the calmer picture). There
+/// the faint shade of the samples about 4 studs away is lost in the mean; settled, a few such frames in 24 take up to 4 of 255 off.
+const ONE_FRAME: Weight = Weight { radius: 36.5, strength: 1.266, reach: 4.04, bias: 0.035, lift: 2.0, none: 2.2, bend: 1.0, spacing: 1.0, turns: 4.0 };
+
+/// What a view's samples count.
+#[derive(Clone, Copy)]
+struct Weight {
+	/// The disk's radius in pixels of the render, the same at every distance, field of view and picture height.
+	radius: f32,
+	strength: f32,
+	/// (studs)
+	reach: f32,
+	/// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane for one frame, 4 for settled ones.
+	bias: f32,
+	/// How much lower a sample counts than it is over the pixel's plane, in heights of a half-resolution pixel at its depth: a
+	/// crease's occlusion goes with distance and comes back in a narrow field of view.
+	lift: f32,
+	/// No occlusion counts beside the four results round a pixel with this weight (1 / stud), their distances adding up to 1.
+	none: f32,
+	/// The power on how far a sample's cosine is over `bias`: under 1, one just over it counts more than evenly.
+	bend: f32,
+	/// The power of a sample's place along the spiral, as a share of the 16, in its distance: over 1, they lie closer together near the pixel.
+	spacing: f32,
+	/// The ways each of the 16 places along the spiral is seen in one frame: 4 quarter turns, 2 opposite ones, or 1 (the mobile path).
+	turns: f32,
+}
+
 /// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)): a Roblox client keeps it whole at 538 studs (the
 /// scene board's camera/fov-1) and has none at 600 (coplanar/gap-0.0005-d600, gap-0.003-d600). Nothing measured lies between: 570 is the middle.
 const FADE_DEPTH: f32 = 570.0;
@@ -48,10 +69,12 @@ const ALIKE: f32 = 0.64;
 /// A pixel takes the four results round it by their distance over the difference in depth, OWN studs more: that only keeps the weights
 /// finite (0.00003 to 0.001 draws the recorded views as well).
 const OWN: f32 = 1e-4;
-/// No occlusion counts beside the four with this weight (1 / stud), their distances adding up to 1.
-const NONE: f32 = 2.2;
-/// The quarter turns each of the 16 places along the spiral is seen in; one on the mobile path.
-const TURNS: f32 = 4.0;
+/// The frames of a Roblox client a picture's occlusion stands for (ao.wgsl `settled`): it repeats every 24 and settles on them, up to 4 of
+/// 255 darker than their mean where one in many is dark. A recording of a part that appears shows it frame by frame: after 4 frames
+/// the shade stands, then sinks 2 of 255 over a hundred more, and once settled it goes through the same 24. A view drawn anew all the time
+/// (`Scene::live`, or a clip of a play window) and the mobile path stand for one frame, a twelfth of
+/// the samples: beside a far outline a level or two lighter.
+const FRAMES: f32 = 24.0;
 /// How far the last pass and the blur reach: a result round the pixel's and two more round that.
 const GATHER: f32 = 3.0;
 /// The tiles a clip's kept occlusion is compared and made again in (ao.wgsl `HISTORY_TILE`)
@@ -60,19 +83,23 @@ const HISTORY_TILE: u32 = 16;
 const DISK_LIST: u64 = 64;
 
 /// The model's parameters: `R_OBJECT_TUNE_AO="radius=36,strength=1.26,..."` (keys radius, bias, strength, reach, lift,
-/// small, alike, own, none, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// small, alike, own, none, bend, spacing, turns, frames, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
-	radius: f32,
-	bias: f32,
-	strength: f32,
-	reach: f32,
-	lift: f32,
+	radius: Option<f32>,
+	bias: Option<f32>,
+	strength: Option<f32>,
+	reach: Option<f32>,
+	lift: Option<f32>,
 	small: f32,
 	alike: f32,
 	own: f32,
-	none: f32,
+	none: Option<f32>,
+	bend: Option<f32>,
+	spacing: Option<f32>,
 	turns: Option<f32>,
+	/// 1 or [`FRAMES`]
+	frames: Option<f32>,
 	fade_depth: f32,
 	fade_width: f32,
 	/// the prepass's samples per pixel, AO_SAMPLES resolved to the farthest or 1, when tuned ([`multisampled`])
@@ -90,20 +117,43 @@ fn working_height(mobile: bool) -> f32 {
 	std::env::var("R_OBJECT_AO_HEIGHT").ok().and_then(|value| value.parse::<f32>().ok()).unwrap_or(default)
 }
 
+impl Tune {
+	/// The frames a view stands for and its samples' weight. `mobile`: the mobile path's; `live`: of a view drawn anew all the time.
+	fn weight(&self, mobile: bool, live: bool) -> (f32, Weight) {
+		let frames = self.frames.unwrap_or(if mobile || live { 1.0 } else { FRAMES });
+		let weight = if frames > 1.0 { SETTLED } else { ONE_FRAME };
+		let weight = Weight {
+			radius: self.radius.unwrap_or(weight.radius),
+			strength: self.strength.unwrap_or(weight.strength),
+			reach: self.reach.unwrap_or(weight.reach),
+			bias: self.bias.unwrap_or(weight.bias),
+			lift: self.lift.unwrap_or(weight.lift),
+			none: self.none.unwrap_or(weight.none),
+			bend: self.bend.unwrap_or(weight.bend),
+			spacing: self.spacing.unwrap_or(weight.spacing),
+			turns: self.turns.unwrap_or(if mobile { 1.0 } else { weight.turns }),
+		};
+		(frames, weight)
+	}
+}
+
 fn tune() -> Tune {
 	static TUNE: std::sync::OnceLock<Tune> = std::sync::OnceLock::new();
 	*TUNE.get_or_init(|| {
 		let mut tune = Tune {
-			radius: RADIUS,
-			bias: BIAS,
-			strength: STRENGTH,
-			reach: REACH,
-			lift: LIFT,
+			radius: None,
+			bias: None,
+			strength: None,
+			reach: None,
+			lift: None,
 			small: SMALL,
 			alike: ALIKE,
 			own: OWN,
-			none: NONE,
+			none: None,
+			bend: None,
+			spacing: None,
 			turns: None,
+			frames: None,
 			fade_depth: FADE_DEPTH,
 			fade_width: FADE_WIDTH,
 			samples: None,
@@ -116,16 +166,19 @@ fn tune() -> Tune {
 				continue;
 			};
 			match key.trim() {
-				"radius" => tune.radius = value,
-				"bias" => tune.bias = value,
-				"strength" => tune.strength = value,
-				"reach" => tune.reach = value,
-				"lift" => tune.lift = value,
+				"radius" => tune.radius = Some(value),
+				"bias" => tune.bias = Some(value),
+				"strength" => tune.strength = Some(value),
+				"reach" => tune.reach = Some(value),
+				"lift" => tune.lift = Some(value),
 				"small" => tune.small = value,
 				"alike" => tune.alike = value,
 				"own" => tune.own = value,
-				"none" => tune.none = value,
+				"none" => tune.none = Some(value),
+				"bend" => tune.bend = Some(value),
+				"spacing" => tune.spacing = Some(value),
 				"turns" => tune.turns = Some(value.max(1.0)),
+				"frames" => tune.frames = Some(if value > 1.0 { FRAMES } else { 1.0 }),
 				"fade" => tune.fade_depth = value,
 				"fade_width" => tune.fade_width = value,
 				"samples" => tune.samples = Some(value),
@@ -150,28 +203,29 @@ pub struct AoUniform {
 	params: [f32; 4],
 	/// y the difference in depth that counts as none, z the fade's depth, w its width (studs); x unused
 	extra: [f32; 4],
-	/// x NONE, y SMALL, z ALIKE; w unused
+	/// x [`Weight::none`], y SMALL, z ALIKE; w unused
 	across: [f32; 4],
-	/// x the camera's near plane over its far one ([`Camera::far_share`])
+	/// x the camera's near plane over its far one ([`Camera::far_share`]), y the frames a result stands for ([`FRAMES`])
 	planes: [f32; 4],
 }
 
 impl AoUniform {
 	/// The parameters for a view of `camera` at `aspect` whose disk is `radius` half-resolution pixels wide and that is `height` of
-	/// them tall; `mobile`: the mobile path's.
-	fn new(camera: &Camera, aspect: f32, radius: f32, height: u32, mobile: bool) -> Self {
+	/// them tall; `mobile`: the mobile path's; `live`: of a view drawn anew all the time.
+	fn new(camera: &Camera, aspect: f32, radius: f32, height: u32, mobile: bool, live: bool) -> Self {
 		let tune = tune();
 		let matrix = camera.world.matrix3;
 		let tan = (camera.fov.to_radians() * 0.5).tan();
 		let axis = |axis: glam::Vec3A, w: f32| [axis.x, axis.y, axis.z, w];
+		let (frames, weight) = tune.weight(mobile, live);
 		Self {
 			forward: axis(-matrix.z_axis, camera.near),
 			right: axis(matrix.x_axis * (tan * aspect), radius),
-			up: axis(matrix.y_axis * tan, tune.strength),
-			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.bias, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
-			extra: [0.0, tune.own, tune.fade_depth, tune.fade_width],
-			across: [tune.none, tune.small, tune.alike, 0.0],
-			planes: [camera.far_share(), 0.0, 0.0, 0.0],
+			up: axis(matrix.y_axis * tan, weight.strength),
+			params: [weight.lift * 2.0 * tan / height as f32, weight.reach, weight.bias, weight.turns],
+			extra: [weight.bend, tune.own, tune.fade_depth, tune.fade_width],
+			across: [weight.none, tune.small, tune.alike, 0.0],
+			planes: [camera.far_share(), frames, weight.spacing, 0.0],
 		}
 	}
 }
@@ -269,6 +323,8 @@ pub struct AoTargets<'a> {
 	history: Option<HistoryUse<'a>>,
 	/// Sized and sampled for the mobile path ([`AoTargets::size`])
 	mobile: bool,
+	/// Of a view drawn anew all the time ([`FRAMES`])
+	live: bool,
 }
 
 /// The prepass's pipeline for the opaque parts of a side, into one sample per pixel or several.
@@ -357,8 +413,8 @@ impl<'a> AoTargets<'a> {
 	}
 
 	/// `keeps`: whether the renderer's adapter keeps a clip's occlusion ([`keeps`]).
-	/// `mobile`: the mobile path's size and samples ([`AoTargets::size`]).
-	pub fn new(lease: &Lease, render_width: u32, render_height: u32, history: Option<HistoryUse<'a>>, keeps: bool, mobile: bool) -> Self {
+	/// `mobile`: the mobile path's size and samples ([`AoTargets::size`]). `live`: whether the view is drawn anew all the time ([`FRAMES`]).
+	pub fn new(lease: &Lease, render_width: u32, render_height: u32, history: Option<HistoryUse<'a>>, keeps: bool, mobile: bool, live: bool) -> Self {
 		let factor = (render_height as f32 / working_height(mobile)).round().max(1.0);
 		let ((width, height), prepass_samples) = Self::size(render_width, render_height, mobile);
 		let tune = tune();
@@ -371,16 +427,16 @@ impl<'a> AoTargets<'a> {
 		let (half_width, half_height) = half((width, height));
 		let half_depths = target(lease, &mut textures, "ao half depths", half_width, half_height, AO_SURFACE_FORMAT, 1);
 		let half_normals = target(lease, &mut textures, "ao half normals", half_width, half_height, AO_NORMAL_FORMAT, 1);
-		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_FORMAT, 1);
+		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_KEPT_FORMAT, 1);
 		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_FORMAT, 1);
-		let radius = tune.radius * 0.5 / factor;
+		let radius = tune.weight(mobile, live).1.radius * 0.5 / factor;
 		// read by the main pass: not released; a clip's kept one when it keeps its occlusion
 		let history = history.filter(|_| keeps && AoHistory::enabled());
 		let occlusion = match history {
 			Some(HistoryUse { history, .. }) => history.occlusion(lease.device(), (width, height), radius),
 			None => target(lease, &mut Vec::new(), "ao", width, height, AO_FORMAT, 1),
 		};
-		Self { surfaces, normals, depth, half_depths, half_normals, settled, blurred, occlusion, samples, samples_depth, textures, radius, half_height, aspect: render_width as f32 / render_height as f32, history, mobile }
+		Self { surfaces, normals, depth, half_depths, half_normals, settled, blurred, occlusion, samples, samples_depth, textures, radius, half_height, aspect: render_width as f32 / render_height as f32, history, mobile, live }
 	}
 
 	/// The multisampled prepass's depth once [`AoTargets::encode`] drew it: each sample's frontmost
@@ -442,7 +498,7 @@ impl<'a> AoTargets<'a> {
 		profile: &super::profile::Profile,
 	) {
 		let device = lease.device();
-		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile);
+		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile, self.live);
 		let buffer = lease.buffer("ao params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 		let resolve_group = self.samples.as_ref().map(|(normals, depth)| {
 			device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -510,7 +566,7 @@ impl<'a> AoTargets<'a> {
 		profile: &super::profile::Profile,
 	) {
 		let device = lease.device();
-		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile);
+		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile, self.live);
 		let buffer = lease.buffer("ao params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 		let resolve_group = self.samples.as_ref().map(|(normals, depth)| {
 			device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -864,4 +920,3 @@ pub fn white(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachment
 		ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
 	})
 }
-

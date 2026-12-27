@@ -359,7 +359,8 @@ fn opaque_water_leaves_the_parts_around_it_as_they_are_in_a_kept_view() {
 	};
 	for quality in [10, 17, 21] {
 		let view = [above(70.0, Some(quality))];
-		let kept = ClipKept::live();
+		// (the fresh still's contact shade takes 24 frames)
+		let kept = ClipKept { one_frame_shade: false, ..ClipKept::live() };
 		let mut before = Vec::new();
 		for (step, transparency) in [(4u32, 0.0f32), (5, 0.0), (8, 0.0), (9, 0.5), (10, 0.5), (11, 0.0), (40, 0.0)] {
 			let scene = scene_at(step, transparency);

@@ -8,6 +8,11 @@ const SIZE: (usize, usize) = (644, 404);
 
 /// A grey block as a place file holds it, turned `yaw` degrees about its upright axis.
 fn block(name: &str, at: [f32; 3], size: [f32; 3], yaw: f32) -> String {
+	coloured(name, at, size, yaw, 0xff99_9999)
+}
+
+/// The same in another colour (ARGB).
+fn coloured(name: &str, at: [f32; 3], size: [f32; 3], yaw: f32, colour: u32) -> String {
 	let vector = |[x, y, z]: [f32; 3]| format!("<X>{x}</X><Y>{y}</Y><Z>{z}</Z>");
 	let (sin, cos) = yaw.to_radians().sin_cos();
 	format!(
@@ -16,7 +21,7 @@ fn block(name: &str, at: [f32; 3], size: [f32; 3], yaw: f32) -> String {
 		<Color3uint8 name=\"Color3uint8\">{}</Color3uint8><token name=\"Material\">272</token><Vector3 name=\"size\">{}</Vector3></Properties></Item>",
 		vector(at),
 		-sin,
-		0xff99_9999u32,
+		colour,
 		vector(size)
 	)
 }
@@ -101,6 +106,40 @@ fn the_blur_s_last_pass_compares_the_depths_it_stores() {
 	}
 }
 
+/// The rows of the picture below in the faint outer edge of the shade, on the wall over its foot and on the floor before it, and their mean in Roblox
+const FAINT_EDGE: [(RangeInclusive<usize>, f64); 2] = [(253..=256, 157.33), (296..=301, 155.68)];
+
+/// How far off Roblox's the means of [`FAINT_EDGE`] are, the wall's and the floor's.
+fn faint_edge_off(name: &str) -> [f64; 2] {
+	let green = drawn(name, &floor_and_wall(), 4.0, 10.0, 40.0);
+	FAINT_EDGE.map(|(rows, roblox)| mean(&green, rows, 100..=543) - roblox)
+}
+
+/// The faint outer edge of the shade on the same wall and floor, 3 to 9 of 255 deep. Roblox sees each place of the samples' spiral two opposite
+/// ways in a frame and settles over 24 of them. A recording of 2026-12-24.
+///
+/// On this floor the edge is about a quarter of a level too dark. Under the eight lights recorded, from 255 down to the weakest, those rows are 0.30, 0.43, 0.20,
+/// 0.28, 0.22, 0.25, 0.27 and 0.26 darker than Roblox's. Over all recorded views the faint part of the shade is right to 0.05 on average (notes/render.md).
+#[test]
+#[ignore = "known failing: 1 of 2 differ: the floor's rows 296 to 301 are 155.38 of 255, in Roblox 155.68, 0.302 off for the 0.3 allowed; waiting for a weight of the samples that fits this floor and the other recorded views alike"]
+fn the_faint_edge_of_the_shade_settles_on_two_samples_a_place() {
+	for (off, (rows, roblox)) in faint_edge_off("edge").into_iter().zip(FAINT_EDGE) {
+		assert!(off.abs() < 0.3, "rows {rows:?}: {:.2} of 255, in Roblox {roblox}", roblox + off);
+	}
+}
+
+/// Holds the test above where it is while it is known to fail: the floor's rows may get no further off, and once they are within its 0.3 its mark has to go,
+/// and this test with it. The software renderer has them 0.294 off, so only a graphics card says that.
+#[test]
+fn the_faint_edge_of_the_shade_gets_no_further_off() {
+	let [wall, floor] = faint_edge_off("edge-held");
+	assert!(wall.abs() < 0.3, "the wall's rows are {wall:.3} of 255 off Roblox's");
+	assert!(floor.abs() < 0.32, "the floor's rows are {floor:.3} of 255 off Roblox's, further than the 0.302 known");
+	if !r_object::render::gpu::Gpu::new().unwrap().is_software() {
+		assert!(floor.abs() >= 0.3, "the floor's rows are {floor:.3} of 255 off Roblox's, within the 0.3 allowed: take \"known failing\" off the test above and remove this one");
+	}
+}
+
 /// A bar 1.5 studs before a wall leaves the same shade beside it 12 and 400 studs away, where a pixel shows as much of the wall. The
 /// half-resolution depths are cut in steps of 0.38 studs there (which leaves these 1.5 apart), and compared with whole ones that takes a
 /// fifth of the shade. In Roblox a face 400 studs away has it whole (the scene board's coplanar/fov-1-d400). 400 is one of the distances
@@ -136,4 +175,28 @@ fn the_blur_repeats_the_last_pixel_before_an_edge() {
 	let patches = [(94..=97, 40..=53), (93..=95, 105..=117), (89..=91, 245..=254), (85..=87, 384..=397), (91..=93, 175..=183), (83..=85, 454..=462), (87..=89, 314..=322)];
 	let ours = patches.into_iter().map(|(rows, columns)| mean(&green, rows, columns)).sum::<f64>() / 7.0;
 	assert!((ours - 114.52).abs() < 2.0, "the corners: {ours:.2} of 255, in Roblox 114.52");
+}
+
+/// A wall 9, 5 and 3.5 studs behind a small plate, 12 studs from the camera. At 9 and 5 studs only one sample in many meets the plate, and
+/// Roblox's shade settles over its frames on one flat step: a white wall reads 222.17 and 222.00 of 255 beside the plate and 224 in the open,
+/// which through the noise and the whole steps of its scene target is a shade of 251 of 255. That lies on the border of two levels of a white
+/// wall here, so these two walls are grey under a light of 253: 251 is 156.0 there, 250 and 252 are 155.4 and 156.6. At 3.5 studs, near the
+/// end of the shade's reach, the three pixels beside the plate read 210.82 of a white wall. Recordings of 2026-12-24.
+#[test]
+fn a_wall_far_behind_a_plate_settles_on_the_darker_frames() {
+	const WHITE: (u32, u8, f64) = (0xffff_ffff, 255, 224.0);
+	const GREY: (u32, u8, f64) = (0xff99_9999, 253, 158.4);
+	let fov = 2.0 * (20f32.to_radians().tan() * 404.0 / 360.0).atan().to_degrees();
+	for (gap, (colour, light, whole), columns, roblox) in [(9.0, GREY, 4..=11, 156.0), (5.0, GREY, 12..=19, 156.0), (3.5, WHITE, 1..=3, 210.82)] {
+		let away: f32 = 12.0 - gap;
+		// (the plate covers the same 202 columns at either distance)
+		let side = 1.213_233_3 * away / 3.0;
+		let blocks = [coloured("Wall", [0.0, 2.0, -12.5], [48.0, 36.0, 1.0], 0.0, colour), coloured("Plate", [0.0, 2.0, -away], [side, side, 0.05], 0.0, colour)];
+		let green = drawn_under(light, &format!("far-plate-{gap}"), &blocks, 2.0, 0.0, fov);
+		let open = mean(&green, 150..=254, 480..=600);
+		assert!((open - whole).abs() < 0.6, "the open wall: {open:.2} of 255, in Roblox {whole}");
+		let edge = 322 + (202.0 / (fov.to_radians() / 2.0).tan() * (side / 2.0) / (away - 0.025) - 0.5).ceil() as usize;
+		let ours = mean(&green, 150..=254, edge + columns.start()..=edge + columns.end());
+		assert!((ours - roblox).abs() < 0.6, "{gap} studs behind the plate, {columns:?} columns beside it: {ours:.2} of 255, in Roblox {roblox}");
+	}
 }

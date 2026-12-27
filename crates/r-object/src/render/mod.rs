@@ -94,6 +94,9 @@ pub struct ClipKept {
 	/// Uses the persistent live-frame `GpuScene` fast path ([`ClipKept::live`])
 	#[doc(hidden)]
 	pub live_gpu: bool,
+	/// Its views' contact shade takes one frame's samples as a live scene's does, not a still picture's 24 ([`ClipKept::live`], ao.rs `FRAMES`)
+	#[doc(hidden)]
+	pub one_frame_shade: bool,
 	/// Offline stand-in textures decoded during this clip, keyed by `(cache_key, usage)`
 	#[doc(hidden)]
 	pub stand_ins: ClipStandIns,
@@ -172,6 +175,7 @@ impl ClipKept {
 			room_degrades: !switch("R_OBJECT_LIVE_GPU_ROOM", "fail"),
 			shadows: kept_shadows::KeptShadows::new(!switch("R_OBJECT_STATIC_SHADOW_SPLIT", "0")),
 			live_gpu: true,
+			one_frame_shade: true,
 			..Self::new()
 		}
 	}
@@ -8979,7 +8983,7 @@ impl Renderer {
 				view_formats: &[],
 			}))
 		});
-		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast));
+		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast, scene.live || clip.is_some_and(|clip| clip.one_frame_shade)));
 		let occlusion = ao_targets.as_ref().map(|targets| &targets.occlusion).unwrap_or(&self.defaults.white.view);
 		// Glass shows the opaque scene through it, bent (mesh.wgsl `fs_glass`): a copy of it, taken before
 		// the transparent parts

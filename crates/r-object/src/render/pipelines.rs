@@ -103,6 +103,8 @@ pub const AO_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float
 pub const AO_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The occlusion, its results at half resolution included (their depth is an AO_SURFACE_FORMAT)
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The occlusion before its blur: a Roblox client keeps the one it settles in 16-bit floats and rounds it only as it blurs it (ao.wgsl `settled`)
+pub const AO_KEPT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
 
@@ -952,7 +954,7 @@ impl Pipelines {
 			Key::SunBlur => self.sun_pass("sun blur", &self.sun_blur_layout, "fs_sun_blur"),
 			Key::AoResolve => self.ao_resolve_pipeline(),
 			Key::AoHalf => self.ao_pipeline("fs_ao_half", &[ao_target(AO_SURFACE_FORMAT), ao_target(AO_NORMAL_FORMAT)]),
-			Key::Ao => self.ao_pipeline("fs_ao", &[ao_target(AO_FORMAT)]),
+			Key::Ao => self.ao_pipeline("fs_ao", &[ao_target(AO_KEPT_FORMAT)]),
 			Key::AoBlur => self.ao_pipeline("fs_ao_blur", &[ao_target(AO_FORMAT)]),
 			Key::AoUp => self.ao_pipeline("fs_ao_up", &[ao_target(AO_FORMAT)]),
 			Key::BloomExtract => self.bloom_pipeline("fs_extract", &self.bloom_pipeline_layout),
@@ -1833,7 +1835,7 @@ impl AoHistoryPipelines {
 			changed: compute_pipeline("cs_ao_changed", &changed_layout),
 			keep: compute_pipeline("cs_ao_keep", &keep_layout),
 			tiles: compute_pipeline("cs_ao_tiles", &tiles_layout),
-			disk: tile_pipeline("vs_ao_tile_half", "fs_ao", &[target(AO_FORMAT)]),
+			disk: tile_pipeline("vs_ao_tile_half", "fs_ao", &[target(AO_KEPT_FORMAT)]),
 			blur: tile_pipeline("vs_ao_tile_half", "fs_ao_blur", &[target(AO_FORMAT)]),
 			up: tile_pipeline("vs_ao_tile", "fs_ao_up", &[target(AO_FORMAT)]),
 			changed_layout,

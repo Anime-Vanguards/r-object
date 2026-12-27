@@ -687,7 +687,8 @@
 				z_offset: 0.0,
 			});
 
-			let kept = ClipKept::live();
+			// (the plain clip's contact shade takes a still picture's 24 frames)
+			let kept = ClipKept { one_frame_shade: false, ..ClipKept::live() };
 			let views = [ViewRequest {
 				width: 160,
 				height: 90,
