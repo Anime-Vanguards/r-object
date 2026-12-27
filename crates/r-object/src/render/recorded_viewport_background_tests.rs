@@ -26,9 +26,15 @@ struct Look {
 	rotation: Option<f32>,
 	/// The vertex alpha of its parts, as flat white MeshParts
 	sheet: Option<u8>,
+	/// The Transparency of a Decal of (40, 80, 220) on each of its parts
+	decal: Option<f32>,
+	/// A UICorner's radius in pixels
+	corner: Option<i32>,
+	/// A UIGradient, white throughout
+	gradient: bool,
 }
 
-const LOOK: Look = Look { background: [60, 70, 90], clear: 0.0, tint: [255; 3], fade: 0.0, turned: false, cut: false, rotation: None, sheet: None };
+const LOOK: Look = Look { background: [60, 70, 90], clear: 0.0, tint: [255; 3], fade: 0.0, turned: false, cut: false, rotation: None, sheet: None, decal: None, corner: None, gradient: false };
 
 struct Frames {
 	state: FixtureState,
@@ -92,11 +98,27 @@ impl Frames {
 			std::fs::write(&path, super::vertex_colour_tests::quad_mesh([255, 255, 255, alpha])).unwrap();
 			file_uri(&path)
 		});
+		if let Some(radius) = look.corner {
+			model.child(frame, InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, radius)));
+		}
+		if look.gradient {
+			model.child(frame, InstanceBuilder::new("UIGradient"));
+		}
+		let flat = look.decal.map(|transparency| {
+			let path = self.state.path().join("flat.png");
+			std::fs::write(&path, crate::output::encode_png(8, 8, &[255; 8 * 8 * 4], true).unwrap()).unwrap();
+			(file_uri(&path), transparency)
+		});
 		let parts: Vec<Ref> = parts.iter().map(|part| model.part(part)).collect();
 		for part in parts {
 			if let Some(sheet) = &sheet {
 				model.set(part, "MeshContent", Content::from_uri(sheet.as_str()));
 				model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
+			}
+			if let Some((flat, transparency)) = &flat {
+				// (the sheet's normals face -Z, away from the camera, on both its sides)
+				let decal = InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri(flat.as_str())).with_property("Face", Enum::from_u32(5));
+				model.child(part, decal.with_property("Color3", rgb([40, 80, 220])).with_property("Transparency", *transparency));
 			}
 			model.dom.transfer_within(part, frame);
 		}
@@ -192,6 +214,31 @@ fn a_meshs_vertex_alpha_lets_through_what_is_under_the_frame() {
 	}
 }
 
+/// A see-through Decal before a mesh mixes with the mesh's own colour in the picture, and covers what is under the frame by its opacity
+/// where the mesh's vertex alpha leaves that open: at opacity a over a mesh of vertex alpha 0, a·(a·Decal + (1 − a)·mesh) + (1 − a)·under,
+/// whatever the background (Studio 0.751.0.7511605, two takes from separate sessions, recorded with our own automation; the middle of
+/// each frame).
+#[test]
+fn a_decal_on_a_see_through_mesh_mixes_with_the_meshs_colour() {
+	let frames = Frames::new("viewport-background-decals");
+	let draw = |look: Look, color: [u8; 3]| {
+		let sheet = [PartSpec { class: "MeshPart", size: Vec3::new(6.0, 6.0, 0.1), color, material: 272, ..Default::default() }];
+		frames.draw(&Look { background: [200, 100, 50], ..look }, [0, 170, 0], ([0.0, 0.0, 100.0], 5.0), [255, 0], &sheet, &[[120, 120]])
+	};
+	let white = [255; 3];
+	for clear in [0.0, 1.0] {
+		for (decal, studio) in [(0.0, [40, 80, 220]), (0.5, [74, 169, 119]), (0.8, [43, 180, 50])] {
+			shows(&format!("a Decal of {decal}, BackgroundTransparency {clear}"), &draw(Look { clear, sheet: Some(0), decal: Some(decal), ..LOOK }, white), &[studio]);
+		}
+	}
+	for (alpha, decal, studio) in [(128, 0.0, [40, 80, 220]), (128, 0.5, [111, 168, 179]), (128, 0.8, [128, 201, 150]), (255, 0.5, [148, 168, 238]), (255, 0.8, [214, 222, 250])] {
+		shows(&format!("a Decal of {decal} at vertex alpha {alpha}"), &draw(Look { sheet: Some(alpha), decal: Some(decal), ..LOOK }, white), &[studio]);
+	}
+	shows("half faded", &draw(Look { fade: 0.5, sheet: Some(0), decal: Some(0.5), ..LOOK }, white), &[[37, 169, 60]]);
+	shows("before a half clear background", &draw(Look { clear: 0.5, sheet: Some(0), decal: Some(0.5), ..LOOK }, white), &[[74, 169, 119]]);
+	shows("on a darker mesh", &draw(Look { sheet: Some(0), decal: Some(0.5), ..LOOK }, [120, 60, 200]), &[[40, 121, 106]]);
+}
+
 /// The picture of a turned frame fades out past its sides over one device pixel, its background and its world alike, and the one of a
 /// frame turned a quarter ends on its side (turned-edges.luau, cells 1, 5, 11, 15 and 29).
 #[test]
@@ -202,9 +249,11 @@ fn a_turned_viewport_frame_fades_out_over_a_pixel() {
 	let wall = [PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -4.0)), size: Vec3::new(60.0, 60.0, 1.0), color: top, material: 272, ..Default::default() }];
 	let speck = [PartSpec { size: Vec3::splat(0.1), color: top, material: 272, ..Default::default() }];
 	let at: Vec<[usize; 2]> = (0..240).flat_map(|y| (0..240).map(move |x| [x, y])).collect();
-	for (rotation, strip) in [(20.0f32, true), (7.0, true), (90.0, false)] {
+	// (a UICorner of radius 0 and a UIGradient leave the frame a hard edge: Studio 0.751, recorded with our own automation)
+	let edges = [(20.0f32, None, false, true), (7.0, None, false, true), (90.0, None, false, false), (20.0, Some(0), false, false), (7.0, Some(0), false, false), (20.0, None, true, false), (7.0, None, true, false), (20.0, Some(0), true, false)];
+	for (rotation, corner, gradient, strip) in edges {
 		for (name, parts, clear, opacity) in [("the world", &wall, 1.0, 1.0), ("the background", &speck, 0.0, 1.0), ("half a background", &speck, 0.5, 0.5)] {
-			let drawn = frames.draw(&Look { background: top, clear, rotation: Some(rotation), ..LOOK }, under, ([0.0, 0.0, 14.0], 40.0), [255, 0], parts, &at);
+			let drawn = frames.draw(&Look { background: top, clear, rotation: Some(rotation), corner, gradient, ..LOOK }, under, ([0.0, 0.0, 14.0], 40.0), [255, 0], parts, &at);
 			let (sin, cos) = rotation.to_radians().sin_cos();
 			let (mut soft, mut worst) = (0, (0, [0; 2], [0; 3], [0; 3]));
 			for (&[x, y], drawn) in at.iter().zip(&drawn) {
@@ -222,7 +271,7 @@ fn a_turned_viewport_frame_fades_out_over_a_pixel() {
 					worst = (off, [x, y], *drawn, expected);
 				}
 			}
-			assert!(worst.0 <= 6 && (soft > 100) == strip, "{name} turned {rotation}: {soft} soft pixels, the furthest off {worst:?}");
+			assert!(worst.0 <= 6 && (soft > 100) == strip, "{name} turned {rotation}, UICorner {corner:?}, UIGradient {gradient}: {soft} soft pixels, the furthest off {worst:?}");
 		}
 	}
 }

@@ -1120,11 +1120,12 @@ impl FramedDraw {
 
 	/// How far a turned frame's world is drawn, in the fractions of its `rect` ([`FramedPlace::rect`]): without round corners a device pixel
 	/// (`grid` a GUI pixel) past its four sides, the strip across which it fades out. A quarter turn has none (studio-public-api
-	/// viewport-background/turned-edges.luau). An unturned one's quad is its rect.
+	/// viewport-background/turned-edges.luau), nor has a frame with a UICorner, whose own edge is soft unless its radius is 0, or with a
+	/// UIGradient (Studio 0.751, recorded with our own automation). An unturned one's quad is its rect.
 	#[doc(hidden)]
-	pub fn reach(draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, &FramedPlace { rect, corner, .. }: &FramedPlace, grid: f32) -> [f32; 4] {
+	pub fn reach(draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, &FramedPlace { rect, .. }: &FramedPlace, grid: f32) -> [f32; 4] {
 		let canvas = draw.key.canvas();
-		let hard = viewport.rotation % 90.0 == 0.0 || corner[1] > 0.0;
+		let hard = viewport.rotation % 90.0 == 0.0 || viewport.corner_radius.is_some() || viewport.gradient().is_some();
 		let [across, down] = [0, 1].map(|axis| if hard { 0.0 } else { fading_strip(grid * canvas[axis] * (rect[axis + 2] - rect[axis])) });
 		[-across, -down, 1.0 + across, 1.0 + down]
 	}
