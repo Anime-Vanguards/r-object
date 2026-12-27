@@ -136,7 +136,7 @@ pub fn set_stand_ins(stand_ins: StandIns) {
 }
 
 impl AssetConfig {
-	/// Defaults with the given state dir: Studio auto-detected, online, 64 MiB memory cache,
+	/// Defaults with the given state dir: Studio auto-detected, online, 16 MiB memory cache (`R_OBJECT_FILE_CACHE_MB`),
 	/// 16 concurrent downloads, no shared state dirs, no content store.
 	pub fn new(state_dir: impl Into<PathBuf>) -> AssetConfig {
 		AssetConfig {
@@ -145,8 +145,9 @@ impl AssetConfig {
 			offline: false,
 			refresh: false,
 			repo_dir: None,
-			// the disk cache reads back in milliseconds what the GPU already holds anyway
-			memory_budget: 64 << 20,
+			// the disk cache reads back in milliseconds what the GPU already holds anyway: at 64 MiB a service that drew 60 scenes
+			// kept 66 MB of files whose textures and skies it had made already
+			memory_budget: std::env::var("R_OBJECT_FILE_CACHE_MB").ok().and_then(|value| value.trim().parse::<usize>().ok()).unwrap_or(16) << 20,
 			max_concurrent_downloads: 16,
 			assetdelivery_headers: Vec::new(),
 			shared: Vec::new(),

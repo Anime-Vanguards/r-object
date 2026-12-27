@@ -27,7 +27,7 @@ pub(crate) use in_draw::{
 };
 use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, keys_apart, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
-use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_sky_face, environment_cache_key, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach};
+use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
 
 /// A frame's preparation and what it holds until its views are submitted ([`Renderer::prepare_frame`]).
@@ -1584,6 +1584,7 @@ pub struct PartsKey(#[doc(hidden)] pub std::sync::OnceLock<Option<Arc<prepared::
 /// the sky's resolution and at the sky light's, and its own images for the sky pass. A clip whose
 /// Lighting changes (the time of day, the Atmosphere) makes its maps again every frame from these.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct SkyBase {
 	/// Why it is the default sky's images and not the skybox's own (`Renderer::sky_base`)
 	instead: Option<Arc<str>>,
@@ -2883,6 +2884,8 @@ pub fn test_gpu() -> Arc<Gpu> {
 			// (in small blocks: a block of the allocator's stays whole while one small thing of a test's lies in it)
 			let blocks = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) };
 			let gpu = Arc::new(Gpu::with_memory_hints(blocks).expect("a GPU (or the software adapter)"));
+			gpu.hold_uploads_to(gpu::SMALL_UPLOAD_BYTES);
+			gpu.shared_by_tests.store(true, std::sync::atomic::Ordering::Relaxed);
 			let (pipelines, reuse) = (DevicePipelines::take(&gpu), reuse::Reuse::of_tests(&gpu));
 			(gpu, pipelines, reuse)
 		})
@@ -4776,7 +4779,7 @@ impl Renderer {
 		// waiting for these maps. Here neither the initialiser's thread nor the inner pool's work
 		// waits on a cache.
 		let result = crate::par::apart(|| {
-			let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
+			let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || self.sky_base_or_kept(&sky, &sky_snaps));
 			self.environments.get_or_load_checked(&key, &self.assets, || {
 				let base = match base {
 					Ok(base) => base,
@@ -4889,10 +4892,58 @@ impl Renderer {
 		EnvironmentMaps { instead: base.instead.clone(), ..maps }
 	}
 
+	/// [`Renderer::sky_base`], for the renderers on the tests' device the one another of them made of the same six files: most of
+	/// them draw the same few skies, and eight tests side by side held 40 MB of decoded images each. Every test still reads
+	/// its files, and every sky is decoded by the code a program runs, once while it is kept.
+	fn sky_base_or_kept(&self, sky: &crate::scene::environment::Sky, snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> std::result::Result<resources::LoadOutcome<SkyBase>, resources::LoadError> {
+		/// The last ones asked for, the last of them last: 1 MB each and their images on the GPU
+		static KEPT: Mutex<Vec<(blake3::Hash, SkyBase)>> = Mutex::new(Vec::new());
+		const MOST: usize = 2;
+		if !self.gpu.shared_by_tests.load(std::sync::atomic::Ordering::Relaxed) {
+			return inner_pool().install(|| self.sky_base(sky, snaps, sky.skybox.par_iter().enumerate().map(|(index, uri)| decode_sky_face(&self.assets, uri, snaps[index].as_ref())).collect()));
+		}
+		let files: Vec<Result<(Arc<r_object_assets::Fetched>, bool)>> = inner_pool().install(|| sky.skybox.par_iter().enumerate().map(|(index, uri)| fetch_sky_face(&self.assets, uri, snaps[index].as_ref())).collect());
+		let mut hash = blake3::Hasher::new();
+		// (what the images may take, past which the default sky stands in for them, all but its own)
+		let budget = self.gpu.upload_budget().filter(|_| sky.skybox != crate::scene::environment::Sky::default().skybox);
+		hash.update(&budget.unwrap_or(u64::MAX).to_le_bytes());
+		hash.update(&[u8::from(self.sky_blocks)]);
+		hash.update(bytemuck::bytes_of(&sky.skybox_orientation));
+		let mut stable = true;
+		for (fetched, verified) in files.iter().flatten() {
+			stable &= *verified;
+			hash.update(&[u8::from(fetched.downloaded())]);
+			hash.update(bytemuck::bytes_of(&own_sky::light_scale(fetched)));
+			hash.update(&(fetched.bytes.len() as u64).to_le_bytes());
+			hash.update(&fetched.bytes);
+		}
+		let whole = files.iter().all(Result::is_ok);
+		let key = hash.finalize();
+		// (held while one is made, so one set of images is decoded at a time: by the thread the maps are made on, never by a
+		// worker of the inner pool, which could take on another sky meanwhile)
+		let mut kept = KEPT.lock();
+		if whole && let Some(index) = kept.iter().position(|(from, _)| *from == key) {
+			let found = kept.remove(index);
+			let base = SkyBase { stable, ..found.1.clone() };
+			kept.push(found);
+			return Ok(resources::LoadOutcome { value: base, keep: stable });
+		}
+		let made = inner_pool().install(|| self.sky_base(sky, snaps, sky.skybox.par_iter().zip(files).map(|(uri, file)| decode_fetched_sky_face(uri, file?)).collect()))?;
+		if kept.len() >= MOST {
+			kept.remove(0);
+		}
+		kept.push((key, made.value.clone()));
+		Ok(made)
+	}
+
 	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws. Images too large for a
 	/// browser together, whatever each of them is, give way to the default sky's ([`SkyBase::instead`]).
-	fn sky_base(&self, sky: &crate::scene::environment::Sky, snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> std::result::Result<resources::LoadOutcome<SkyBase>, resources::LoadError> {
-		let faces: Vec<Result<SkyFaceImages>> = sky.skybox.par_iter().enumerate().map(|(index, uri)| decode_sky_face(&self.assets, uri, snaps[index].as_ref())).collect();
+	fn sky_base(
+		&self,
+		sky: &crate::scene::environment::Sky,
+		snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6],
+		faces: Vec<Result<SkyFaceImages>>,
+	) -> std::result::Result<resources::LoadOutcome<SkyBase>, resources::LoadError> {
 		if !faces.iter().all(|face| face.is_ok()) {
 			let reasons: Vec<String> = faces.into_iter().filter_map(|face| face.err()).map(|error| format!("{error:#}")).collect();
 			let moved = snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
@@ -4932,7 +4983,8 @@ impl Renderer {
 		let budget = self.gpu.upload_budget().filter(|_| !default_images).unwrap_or(u64::MAX);
 		let default_sky = |takes: u64| -> Result<resources::LoadOutcome<SkyBase>, LoadError> {
 			let default = crate::scene::environment::Sky { skybox: crate::scene::environment::Sky::default().skybox, ..sky.clone() };
-			let mut base = self.sky_base(&default, &[const { None }; 6])?;
+			let faces = default.skybox.par_iter().map(|uri| decode_sky_face(&self.assets, uri, None)).collect();
+			let mut base = self.sky_base(&default, &[const { None }; 6], faces)?;
 			base.value.instead = Some(format!("sky: its six images take {} MB together, of {} at most (using the default sky)", takes >> 20, budget >> 20).into());
 			Ok(base)
 		};

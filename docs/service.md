@@ -37,6 +37,8 @@ Idle assets remain resident on the GPU up to per-cache budgets (LRU eviction whe
 | Shadow maps | 144 MB | `R_OBJECT_SHADOW_CACHE_MB` |
 | Skyboxes | 64 MB | `R_OBJECT_SKY_CACHE_MB` |
 | Lighting environments | 64 MB | `R_OBJECT_ENVIRONMENT_CACHE_MB` |
+| Files as downloaded or read, in RAM | 16 MB | `R_OBJECT_FILE_CACHE_MB` |
+| Staging memory a still's GUI images are uploaded through | 16 MB at a time | `R_OBJECT_GUI_STAGING_MB` (0: all at once) |
 
 Between renders the service also keeps the render targets it drew into for the next render, up to 256 MiB (48 MiB on a software adapter, where a texture is the process's own memory).
 

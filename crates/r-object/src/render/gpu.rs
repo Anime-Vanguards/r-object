@@ -56,6 +56,12 @@ pub struct Gpu {
 	most_held: std::sync::atomic::AtomicU64,
 	/// What the GPU has done is not told, as while a browser's page is in one task
 	untold: std::sync::atomic::AtomicBool,
+	/// How many queued bytes are submitted, and how many may be in flight ([`Gpu::uploaded`]): UPLOAD_FLUSH_BYTES and
+	/// MAX_IN_FLIGHT_UPLOAD_BYTES, unless [`Gpu::hold_uploads_to`] set less
+	upload_limits: [std::sync::atomic::AtomicU64; 2],
+	/// The device tests share (`render::test_gpu`): what one test's renderer made of the same files, another's may use
+	#[doc(hidden)]
+	pub shared_by_tests: std::sync::atomic::AtomicBool,
 	/// Serializes [`Gpu::submit_then`] (writer) against concurrent [`Gpu::write_buffer`] /
 	/// [`Gpu::write_texture`] calls (readers) so queue writes cannot interleave with wgpu-core's
 	/// `Queue::submit` between `initialize_buffer_memory` / tracker barriers and
@@ -486,6 +492,11 @@ pub const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
 #[doc(hidden)]
 pub const MAX_HELD_BYTES: u64 = 1536 << 20;
 
+/// The same two for the tests' shared device ([`Gpu::hold_uploads_to`]) and for `R_OBJECT_MEMORY_HINTS=small`: a test program's
+/// uploads were up to 760 MB of its memory.
+#[doc(hidden)]
+pub const SMALL_UPLOAD_BYTES: [u64; 2] = [8 << 20, 16 << 20];
+
 #[derive(Default)]
 #[doc(hidden)]
 pub struct UploadRing {
@@ -778,10 +789,18 @@ impl GpuAdapter {
 	}
 }
 
+/// Whether `R_OBJECT_MEMORY_HINTS` asks for small blocks and little staging
+fn small_memory() -> bool {
+	std::env::var("R_OBJECT_MEMORY_HINTS").is_ok_and(|value| value == "small")
+}
+
 /// The allocator's block sizes devices are made with (`R_OBJECT_MEMORY_HINTS`).
 fn memory_hints() -> wgpu::MemoryHints {
 	match std::env::var("R_OBJECT_MEMORY_HINTS").ok().as_deref() {
 		Some("performance") => wgpu::MemoryHints::Performance,
+		// (for a service that draws small scenes for long, tools/board/loop.py's: the first block of staging memory alone is 16 MiB
+		// of the process's own)
+		Some("small") => wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) },
 		// The allocator's shared blocks from 16 MiB doubling up to 128 MiB (Performance: 128 to 512):
 		// each memory type's first block is committed as soon as anything small lands in it (a
 		// 200-byte staging buffer at device creation, a uniform, a 64 x 64 image's textures), and a
@@ -1140,6 +1159,8 @@ impl Gpu {
 			full: false.into(),
 			most_held: MAX_HELD_BYTES.into(),
 			untold: false.into(),
+			upload_limits: if small_memory() { SMALL_UPLOAD_BYTES } else { [UPLOAD_FLUSH_BYTES, MAX_IN_FLIGHT_UPLOAD_BYTES] }.map(std::sync::atomic::AtomicU64::new),
+			shared_by_tests: std::sync::atomic::AtomicBool::new(false),
 			queue_lock: RwLock::new(()),
 			tracker,
 			poller: Mutex::new(None),
@@ -1161,7 +1182,22 @@ impl Gpu {
 	/// three minutes on a busy PC): behind four batches a picture can wait longer than the 60 s [`Gpu::wait_for`] gives it.
 	#[doc(hidden)]
 	pub fn upload_cap(&self) -> u64 {
-		if self.is_software() { UPLOAD_FLUSH_BYTES } else { MAX_IN_FLIGHT_UPLOAD_BYTES }
+		self.upload_limits[if self.is_software() { 0 } else { 1 }].load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Submits queued uploads past `flush` bytes and keeps at most `in_flight` of them on their way from now on: their staging
+	/// copies are this process's memory until the GPU has taken them.
+	#[doc(hidden)]
+	pub fn hold_uploads_to(&self, [flush, in_flight]: [u64; 2]) {
+		self.upload_limits[0].store(flush, std::sync::atomic::Ordering::Relaxed);
+		self.upload_limits[1].store(in_flight, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// The most staging memory one batch of uploads may take here: `most`, or less on a device whose uploads are held to little
+	/// ([`Gpu::hold_uploads_to`])
+	#[doc(hidden)]
+	pub fn staging_within(&self, most: u64) -> u64 {
+		most.min(self.upload_limits[0].load(std::sync::atomic::Ordering::Relaxed))
 	}
 
 	/// Counts `bytes` written through the queue (`write_texture`, `write_buffer`) or into a buffer made
@@ -1171,7 +1207,8 @@ impl Gpu {
 	/// texture calls it: what is not counted all goes with the next submission, whosever that is.
 	pub fn uploaded(&self, bytes: u64) {
 		use std::sync::atomic::Ordering;
-		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < UPLOAD_FLUSH_BYTES {
+		let flush = self.upload_limits[0].load(Ordering::Relaxed);
+		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < flush {
 			return;
 		}
 		if self.never_waits() {
@@ -1184,7 +1221,7 @@ impl Gpu {
 		if pending == 0 {
 			return;
 		}
-		if pending < UPLOAD_FLUSH_BYTES {
+		if pending < flush {
 			self.pending_uploads.fetch_add(pending, Ordering::Relaxed);
 			return;
 		}

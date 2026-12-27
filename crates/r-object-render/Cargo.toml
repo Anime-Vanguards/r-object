@@ -30,6 +30,7 @@ r-object-image = { workspace = true }
 r-object-assets = { workspace = true }
 anyhow = { workspace = true }
 web-time = { workspace = true }
+blake3 = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }

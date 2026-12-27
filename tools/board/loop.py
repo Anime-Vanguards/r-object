@@ -378,8 +378,11 @@ def turn(wait=3600):
 # set aside passes 85 % of its cap, every new scene has it drop all caches and parsed scenes. With four at once under 1.5 GB that is nearly
 # always so: 240 scenes took 58 to 67 processor seconds, with two 13. A process that still holds NEAR MB after a group of scenes is ended, and
 # the next group gets a new one.
+# The last three: over 120 scenes the process held 137 to 159 MB on average and 180 at most, against 218 to 257 and 303 without them, in the same
+# processor time and with the same pictures.
 SMALL = {"R_OBJECT_MAX_MEMORY_GB": "1.5", "RAYON_NUM_THREADS": "4", "R_OBJECT_SERVICE_JOBS": "2", "R_OBJECT_TEXTURE_CACHE_MB": "96", "R_OBJECT_MESH_CACHE_MB": "48",
-	"R_OBJECT_PREPARED_CACHE_MB": "48", "R_OBJECT_SHADOW_CACHE_MB": "48", "R_OBJECT_SKY_CACHE_MB": "32", "R_OBJECT_ENVIRONMENT_CACHE_MB": "32"}
+	"R_OBJECT_PREPARED_CACHE_MB": "48", "R_OBJECT_SHADOW_CACHE_MB": "48", "R_OBJECT_SKY_CACHE_MB": "32", "R_OBJECT_ENVIRONMENT_CACHE_MB": "32",
+	"R_OBJECT_FILE_CACHE_MB": "8", "R_OBJECT_MEMORY_HINTS": "small", "MIMALLOC_PURGE_DELAY": "0"}
 NEAR = 1200
 MOST, STARTED = [0], [0]  # (the most memory an r-object process of this run has held, in MB, and how many there were)
 

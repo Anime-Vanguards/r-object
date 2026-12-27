@@ -179,38 +179,34 @@ pub fn shared_sky_size(sizes: &[(u32, u32)]) -> (u32, u32) {
 #[doc(hidden)]
 pub fn sky_texels(faces: &[environment::SkyFace; 6], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)]) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
 	let (width, height) = shared_sky_size(sizes);
-	let stretched: Vec<std::borrow::Cow<'_, [u8]>> = faces.par_iter().map(|face| stretched_texels(face, width, height)).collect();
-	let texels: Vec<&[u8]> = stretched.iter().map(|face| face.as_ref()).collect();
-	sky_texel_levels(&texels, below, sizes, width, height)
+	sky_texel_levels(faces, below, sizes, width, height)
 }
 
-/// A skybox image's RGBA8 texels at `width` x `height`: its own when it has that size, else sampled
+/// Row `y` of a skybox image's RGBA8 texels at `width` x `height`: its own when it has that size, else sampled
 /// bilinearly on its stored values at the larger grid's texel centres, its edges clamped, as the GPU
 /// samples it stretched over its face (the sky pass's images share one size).
-fn stretched_texels(face: &environment::SkyFace, width: u32, height: u32) -> std::borrow::Cow<'_, [u8]> {
+fn stretched_row(face: &environment::SkyFace, width: u32, height: u32, y: u32, out: &mut [u8]) {
 	let texels = face.texels().unwrap_or_default();
 	if face.width == width && face.height == height {
-		return std::borrow::Cow::Borrowed(texels);
+		let row = width as usize * 4;
+		out.copy_from_slice(&texels[y as usize * row..][..row]);
+		return;
 	}
 	let (from_wide, from_high) = (face.width.max(1), face.height.max(1));
-	let mut out = vec![0u8; width as usize * height as usize * 4];
-	for y in 0..height {
-		let v = ((y as f32 + 0.5) / height as f32 * from_high as f32 - 0.5).clamp(0.0, (from_high - 1) as f32);
-		let (y0, fy) = (v.floor() as u32, v.fract());
-		let y1 = (y0 + 1).min(from_high - 1);
-		for x in 0..width {
-			let u = ((x as f32 + 0.5) / width as f32 * from_wide as f32 - 0.5).clamp(0.0, (from_wide - 1) as f32);
-			let (x0, fx) = (u.floor() as u32, u.fract());
-			let x1 = (x0 + 1).min(from_wide - 1);
-			for channel in 0..4 {
-				let at = |x: u32, y: u32| texels.get(((y * from_wide + x) * 4 + channel) as usize).copied().unwrap_or(0) as f32;
-				let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
-				let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
-				out[((y * width + x) * 4 + channel) as usize] = (top + (bottom - top) * fy).round() as u8;
-			}
+	let v = ((y as f32 + 0.5) / height as f32 * from_high as f32 - 0.5).clamp(0.0, (from_high - 1) as f32);
+	let (y0, fy) = (v.floor() as u32, v.fract());
+	let y1 = (y0 + 1).min(from_high - 1);
+	for x in 0..width {
+		let u = ((x as f32 + 0.5) / width as f32 * from_wide as f32 - 0.5).clamp(0.0, (from_wide - 1) as f32);
+		let (x0, fx) = (u.floor() as u32, u.fract());
+		let x1 = (x0 + 1).min(from_wide - 1);
+		for channel in 0..4 {
+			let at = |x: u32, y: u32| texels.get(((y * from_wide + x) * 4 + channel) as usize).copied().unwrap_or(0) as f32;
+			let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+			let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+			out[(x * 4 + channel) as usize] = (top + (bottom - top) * fy).round() as u8;
 		}
 	}
-	std::borrow::Cow::Owned(out)
 }
 
 /// One skybox image: its texels as stored (RGBA8) read as radiance, the same at the sky light's
@@ -293,16 +289,27 @@ pub fn mirrored_level(image: &r_object_image::Image) -> (u32, u32, Vec<u8>) {
 	level(image)
 }
 
-/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
+/// One skybox image's file, and whether it is proven to match its snapshot ([`SkyFaceImages::verified`]).
 #[doc(hidden)]
-pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>) -> Result<SkyFaceImages> {
-	let (fetched, verified) = match snap {
+pub fn fetch_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>) -> Result<(Arc<r_object_assets::Fetched>, bool)> {
+	Ok(match snap {
 		Some((path, snap)) => {
 			run_test_read_hook(path);
 			assets.fetch_local_with_snapshot(uri, path, *snap).map_err(|error| anyhow!("{error}"))?
 		}
 		None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
-	};
+	})
+}
+
+/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
+#[doc(hidden)]
+pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>) -> Result<SkyFaceImages> {
+	decode_fetched_sky_face(uri, fetch_sky_face(assets, uri, snap)?)
+}
+
+/// [`decode_sky_face`] of a file fetched before ([`fetch_sky_face`]).
+#[doc(hidden)]
+pub fn decode_fetched_sky_face(uri: &str, (fetched, verified): (Arc<r_object_assets::Fetched>, bool)) -> Result<SkyFaceImages> {
 	let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
 	let blocks = (image.format == r_object_image::PixelFormat::Bc1 && image.layers <= 1 && image.depth <= 1 && image.width % 4 == 0 && image.height % 4 == 0).then(|| image.levels.clone());
 	let mut image = r_object_image::to_rgba8(&image);
@@ -381,62 +388,76 @@ pub fn sky_stretch_bytes(sizes: &[(u32, u32)], width: u32, height: u32) -> u64 {
 /// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:
 /// the images' own smaller levels where all six are square, of one size and have as many (`below`: BC1 images, the levels the
 /// GPU reads of their blocks, so the sky is the same in either form), box-filtered ones otherwise.
-fn sky_texel_levels(images: &[&[u8]], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
+fn sky_texel_levels(faces: &[environment::SkyFace; 6], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
 	let alike = width == height && sizes.iter().all(|size| *size == (width, height));
 	let own: Option<Vec<Vec<Vec<u8>>>> = below.into_iter().collect();
-	let Some(own) = own.filter(|faces| alike && faces.iter().all(|face| face.len() == faces[0].len())) else {
-		return build_sky_rgba_mips(images, width, height);
+	let Some(own) = own.filter(|own| alike && own.iter().all(|face| face.len() == own[0].len())) else {
+		return build_sky_rgba_mips(faces, width, height);
 	};
 	let count = own[0].len() + 1;
 	let first = (0..count).find(|&level| (width >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
 	let levels = (first..count)
 		.map(|level| match level {
-			0 => images.iter().map(|face| face.to_vec()).collect(),
+			0 => faces.iter().map(|face| face.texels().unwrap_or_default().to_vec()).collect(),
 			_ => own.iter().map(|face| face[level - 1].clone()).collect(),
 		})
 		.collect();
 	((width >> first).max(1), (height >> first).max(1), levels)
 }
 
-/// Box-filters six skybox RGBA8 faces down to mip levels starting at `<= SKY_IMAGE_TEXELS`.
-fn build_sky_rgba_mips(images: &[&[u8]], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
-	let mut below: Vec<Vec<Vec<u8>>> = Vec::new();
-	fn level_faces<'a>(images: &[&'a [u8]], below: &'a [Vec<Vec<u8>>], level: usize) -> Vec<&'a [u8]> {
-		if level == 0 { images.to_vec() } else { below[level - 1].iter().map(Vec::as_slice).collect() }
+/// Box-filters six skybox images, stretched to `width` x `height`, down to mip levels starting at `<= SKY_IMAGE_TEXELS`.
+/// The levels above that one are only passed through, two rows of each at a time: six faces of 4096 x 4096 take
+/// 32 MiB, the levels given back, instead of 512.
+fn build_sky_rgba_mips(faces: &[environment::SkyFace; 6], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
+	let mut sizes = vec![(width, height)];
+	while let Some(&(wide, high)) = sizes.last()
+		&& (wide > 1 || high > 1)
+	{
+		sizes.push(((wide / 2).max(1), (high / 2).max(1)));
 	}
-	let mut level_size = (width, height);
-	while level_size.0 > 1 || level_size.1 > 1 {
-		let (wide, high) = level_size;
-		let next = ((wide / 2).max(1), (high / 2).max(1));
-		let previous = level_faces(images, &below, below.len());
-		let halved: Vec<Vec<u8>> = previous
-			.par_iter()
-			.map(|face| {
-				let mut out = vec![0u8; (next.0 * next.1 * 4) as usize];
-				for y in 0..next.1 {
-					for x in 0..next.0 {
-						for channel in 0..4 {
-							let at = |dx: u32, dy: u32| face[((((y * 2 + dy).min(high - 1)) * wide + (x * 2 + dx).min(wide - 1)) * 4 + channel) as usize] as u32;
-							out[((y * next.0 + x) * 4 + channel) as usize] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
-						}
-					}
+	let first = (0..sizes.len()).find(|&level| (width.max(height) >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
+	let mut chains: Vec<std::vec::IntoIter<Vec<u8>>> = faces.par_iter().map(|face| sky_face_levels(face, &sizes, first).into_iter()).collect();
+	let levels = (first..sizes.len()).map(|_| chains.iter_mut().map(|chain| chain.next().unwrap_or_default()).collect()).collect();
+	((width >> first).max(1), (height >> first).max(1), levels)
+}
+
+/// One face's levels from `first` on, of the chain of `sizes`, box-filtered row by row.
+fn sky_face_levels(face: &environment::SkyFace, sizes: &[(u32, u32)], first: usize) -> Vec<Vec<u8>> {
+	/// Takes the next row of level `at`: kept if the level is, and halved into the next level with the row it pairs with.
+	fn take(row: &[u8], at: usize, sizes: &[(u32, u32)], first: usize, waiting: &mut [Option<Vec<u8>>], taken: &mut [u32], kept: &mut [Vec<u8>]) {
+		if at >= first {
+			kept[at - first].extend_from_slice(row);
+		}
+		let (Some(&next), (wide, high)) = (sizes.get(at + 1), sizes[at]) else { return };
+		let y = taken[at];
+		taken[at] += 1;
+		if y.is_multiple_of(2) && high > 1 {
+			let waiting = waiting[at].get_or_insert_default();
+			waiting.clear();
+			waiting.extend_from_slice(row);
+			return;
+		}
+		let mut out = vec![0u8; next.0 as usize * 4];
+		{
+			let above = if high > 1 { waiting[at].as_deref().unwrap_or(row) } else { row };
+			for x in 0..next.0 {
+				for channel in 0..4 {
+					let at = |row: &[u8], dx: u32| row[((x * 2 + dx).min(wide - 1) * 4 + channel) as usize] as u32;
+					out[(x * 4 + channel) as usize] = ((at(above, 0) + at(above, 1) + at(row, 0) + at(row, 1) + 2) / 4) as u8;
 				}
-				out
-			})
-			.collect();
-		below.push(halved);
-		level_size = next;
+			}
+		}
+		take(&out, at + 1, sizes, first, waiting, taken, kept);
 	}
-	let count = below.len() + 1;
-	let first = (0..count).find(|&level| (width.max(height) >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
-	let mut owned: Vec<Vec<Vec<u8>>> = Vec::with_capacity(count - first);
-	if first == 0 {
-		owned.push(images.iter().map(|face| face.to_vec()).collect());
-		owned.extend(below);
-	} else {
-		owned.extend(below.into_iter().skip(first - 1));
+	let (width, height) = sizes[0];
+	let mut kept: Vec<Vec<u8>> = sizes[first..].iter().map(|size| Vec::with_capacity(size.0 as usize * size.1 as usize * 4)).collect();
+	let (mut waiting, mut taken) = (vec![None; sizes.len()], vec![0; sizes.len()]);
+	let mut row = vec![0u8; width as usize * 4];
+	for y in 0..height {
+		stretched_row(face, width, height, y, &mut row);
+		take(&row, 0, sizes, first, &mut waiting, &mut taken, &mut kept);
 	}
-	(((width >> first).max(1)), ((height >> first).max(1)), owned)
+	kept
 }
 
 /// Converts a cubemap (with optional haze alpha cube) to packed `Rgba16Float` half-precision words.
@@ -745,6 +766,87 @@ impl NextGrid {
 	pub fn wait(&mut self) {
 		if self.ready.is_none() {
 			self.ready = Some(self.made.recv().ok());
+		}
+	}
+}
+
+#[cfg(test)]
+mod sky_level_tests {
+	use super::*;
+
+	/// The levels of six images made row by row are, byte for byte, the ones of whole stretched images halved one after another,
+	/// whatever the images' sizes and the size they are stretched to.
+	#[test]
+	fn levels_made_row_by_row_are_those_of_whole_images() {
+		let mut seed = 0x9e37_79b9u32;
+		let mut random = move || {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			seed >> 7
+		};
+		let sizes = [(1, 1), (1, 8), (8, 1), (2, 7), (7, 2), (5, 3), (16, 16), (64, 32), (2048, 2), (3, 2050), (2049, 5), (4096, 3)];
+		for (width, height) in sizes {
+			for own in [true, false] {
+				let faces: [environment::SkyFace; 6] = std::array::from_fn(|_| {
+					let (wide, high) = if own { (width, height) } else { (1 + random() % 9, 1 + random() % 9) };
+					let rgba = (0..wide * high * 4).map(|_| random() as u8).collect();
+					environment::SkyFace { width: wide, height: high, pixels: environment::SkyPixels::Texels { rgba, radiance: Box::new([0.0; 256]) }, has_alpha: true }
+				});
+				let mut sides = (width, height);
+				let mut whole: Vec<Vec<u8>> = faces
+					.iter()
+					.map(|face| {
+						let texels = face.texels().unwrap();
+						if own {
+							return texels.to_vec();
+						}
+						let mut out = Vec::new();
+						for y in 0..height {
+							let v = ((y as f32 + 0.5) / height as f32 * face.height as f32 - 0.5).clamp(0.0, (face.height - 1) as f32);
+							for x in 0..width {
+								let u = ((x as f32 + 0.5) / width as f32 * face.width as f32 - 0.5).clamp(0.0, (face.width - 1) as f32);
+								for channel in 0..4 {
+									let at = |x: u32, y: u32| texels[((y.min(face.height - 1) * face.width + x.min(face.width - 1)) * 4 + channel) as usize] as f32;
+									let row = |y: u32| at(u as u32, y) + (at(u as u32 + 1, y) - at(u as u32, y)) * u.fract();
+									out.push((row(v as u32) + (row(v as u32 + 1) - row(v as u32)) * v.fract()).round() as u8);
+								}
+							}
+						}
+						out
+					})
+					.collect();
+				let (first_width, first_height, levels) = build_sky_rgba_mips(&faces, width, height);
+				let mut given = levels.into_iter();
+				let mut shown = false;
+				loop {
+					if sides.0.max(sides.1) <= SKY_IMAGE_TEXELS {
+						if !shown {
+							assert_eq!((first_width, first_height), sides, "{width} x {height}");
+							shown = true;
+						}
+						assert!(given.next().expect("a level") == whole, "{width} x {height}: its level of {sides:?}");
+					}
+					if sides == (1, 1) {
+						break;
+					}
+					let next = ((sides.0 / 2).max(1), (sides.1 / 2).max(1));
+					for face in &mut whole {
+						let mut out = Vec::new();
+						for y in 0..next.1 {
+							for x in 0..next.0 {
+								for channel in 0..4 {
+									let at = |x: u32, y: u32| u32::from(face[((y.min(sides.1 - 1) * sides.0 + x.min(sides.0 - 1)) * 4 + channel) as usize]);
+									out.push(((at(x * 2, y * 2) + at(x * 2 + 1, y * 2) + at(x * 2, y * 2 + 1) + at(x * 2 + 1, y * 2 + 1) + 2) / 4) as u8);
+								}
+							}
+						}
+						*face = out;
+					}
+					sides = next;
+				}
+				assert!(given.next().is_none(), "{width} x {height}: levels past the last");
+			}
 		}
 	}
 }

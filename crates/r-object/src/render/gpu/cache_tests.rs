@@ -104,10 +104,13 @@
 	#[test]
 	fn uploads_past_the_cap_wait_for_the_oldest_batch() {
 		let gpu = crate::render::test_gpu();
+		gpu.hold_uploads_to([UPLOAD_FLUSH_BYTES, MAX_IN_FLIGHT_UPLOAD_BYTES]);
 		for _ in 0..6 {
 			gpu.uploaded(UPLOAD_FLUSH_BYTES);
 		}
-		assert!(gpu.upload_ring.lock().in_flight_bytes <= gpu.upload_cap());
+		let (in_flight, cap) = (gpu.upload_ring.lock().in_flight_bytes, gpu.upload_cap());
+		gpu.hold_uploads_to(SMALL_UPLOAD_BYTES);
+		assert!(in_flight <= cap);
 	}
 
 	/// A run with `R_OBJECT_SHADER_DIR` keeps its pipelines in a file of its own, named by what the folder holds: the

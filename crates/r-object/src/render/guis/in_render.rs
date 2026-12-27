@@ -261,6 +261,35 @@ pub struct FrameGuis {
 	pub warnings: Vec<String>,
 }
 
+/// The staging memory a still's GUI images are uploaded through at a time (`R_OBJECT_GUI_STAGING_MB`, 16; 0 for all of
+/// them at once): it is this process's own memory, and one buffer for a recorded place's GUIs was 128 MB.
+fn gui_staging_bytes() -> Option<u64> {
+	static BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+	*BYTES.get_or_init(|| {
+		let set = std::env::var("R_OBJECT_GUI_STAGING_MB").ok().and_then(|value| value.trim().parse::<u64>().ok());
+		Some(set.unwrap_or(16) << 20).filter(|bytes| *bytes > 0)
+	})
+}
+
+/// How many of the images of `sizes`, in order, go into each upload: as many as fit in `most` bytes together, an image
+/// larger than that alone; all of them in one without a `most`.
+#[doc(hidden)]
+pub fn upload_groups(sizes: &[u64], most: Option<u64>) -> Vec<usize> {
+	let Some(most) = most else { return vec![sizes.len()] };
+	let mut groups = Vec::new();
+	let (mut count, mut bytes) = (0, 0u64);
+	for size in sizes.iter().map(|size| size.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)) {
+		if count > 0 && bytes + size > most {
+			groups.push(std::mem::take(&mut count));
+			bytes = 0;
+		}
+		count += 1;
+		bytes += size;
+	}
+	groups.push(count);
+	groups
+}
+
 impl Renderer {
 	/// A GUI's texture, its levels copied by `encoder` from `staged` (its decompressed bytes at `base`):
 	/// one a frame gave back when `recycle` (a frame's own image's, given back in turn).
@@ -926,6 +955,17 @@ impl Renderer {
 				None => wanted.push((key, image, cached)),
 			}
 		}
+		// (a frame's own images, never cached, stay in one upload: a second would wait for the last frame's copies)
+		let sizes: Vec<u64> = wanted.iter().map(|(_, image, _)| image.size()).collect();
+		let split = gui_staging_bytes().map(|most| self.gpu.staging_within(most)).filter(|most| sizes.iter().sum::<u64>() > 2 * most && wanted.iter().all(|(_, _, cached)| *cached));
+		let mut rest = wanted.into_iter();
+		for count in upload_groups(&sizes, split) {
+			self.upload_gui_group(rest.by_ref().take(count).collect(), textures, warnings, skipped);
+		}
+	}
+
+	/// Uploads some of [`Renderer::upload_guis`]' images through one staging buffer.
+	fn upload_gui_group(&self, wanted: Vec<(GuiKey, Arc<GuiImage>, bool)>, textures: &mut GuiTextures, warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) {
 		if wanted.is_empty() {
 			return;
 		}
@@ -1729,6 +1769,29 @@ impl Renderer {
 			pass.set_pipeline(self.guis.composite());
 			pass.set_bind_group(0, &group, &[]);
 			pass.draw(0..3, 0..1);
+		}
+	}
+}
+
+#[cfg(test)]
+mod upload_group_tests {
+	use super::upload_groups;
+
+	/// Every image is in one group, in order, and no group of more than one image holds more than the limit
+	#[test]
+	fn gui_uploads_are_grouped_in_order_within_the_limit() {
+		assert_eq!(upload_groups(&[5, 9, 2], None), [3]);
+		assert_eq!(upload_groups(&[8, 8, 8, 8], Some(16)), [2, 2]);
+		assert_eq!(upload_groups(&[4, 40, 4, 12, 4], Some(16)), [1, 1, 2, 1]);
+		// (each image starts at a multiple of 4 bytes)
+		assert_eq!(upload_groups(&[5, 5, 5], Some(16)), [2, 1]);
+		let sizes: Vec<u64> = (0..500u64).map(|index| index * index * 7919 % 9000).collect();
+		let groups = upload_groups(&sizes, Some(10_000));
+		assert_eq!(groups.iter().sum::<usize>(), sizes.len());
+		let mut at = 0;
+		for count in groups {
+			assert!(count > 0 && (count == 1 || sizes[at..at + count].iter().sum::<u64>() <= 10_000));
+			at += count;
 		}
 	}
 }

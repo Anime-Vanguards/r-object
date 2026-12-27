@@ -242,19 +242,20 @@ impl Staging {
 	#[doc(hidden)]
 	pub fn read(&self, gpu: &Gpu, wanted: &[(&std::sync::Arc<GpuTexture>, u32)], room: &dyn Fn(u64) -> Result<()>) -> Result<()> {
 		use rayon::prelude::*;
+		let most = gpu.staging_within(STAGING_BYTES);
 		let align = |bytes: u64| bytes.next_multiple_of(256);
 		let mut small = Vec::new();
 		for &(texture, base) in wanted {
 			let Some(source) = texture.source() else { continue };
 			let base = base.min(source.max_base);
-			if align(source.span(base).0) > STAGING_BYTES {
+			if align(source.span(base).0) > most {
 				texture.levels_from(gpu, base, room)?;
 			} else {
 				small.push((texture, source, base));
 			}
 		}
 		// as large as the batches need: a still of a few small textures takes a few MB of staging, not 32
-		let size = small.iter().map(|(_, source, base)| align(source.span(*base).0)).sum::<u64>().clamp(4, STAGING_BYTES);
+		let size = small.iter().map(|(_, source, base)| align(source.span(*base).0)).sum::<u64>().clamp(4, most);
 		let mut buffers = self.buffers.lock();
 		let mut turn = 0;
 		let mut rest = &small[..];
@@ -262,7 +263,7 @@ impl Staging {
 			// a batch: as many as fit, their files held until their levels are in (Source::file)
 			let mut count = 0;
 			let mut end = 0;
-			while count < rest.len() && end + align(rest[count].1.span(rest[count].2).0) <= STAGING_BYTES {
+			while count < rest.len() && end + align(rest[count].1.span(rest[count].2).0) <= most {
 				end += align(rest[count].1.span(rest[count].2).0);
 				count += 1;
 			}

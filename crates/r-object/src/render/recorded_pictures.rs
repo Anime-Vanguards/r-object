@@ -1,6 +1,6 @@
 //! The pictures the recorded tests read. Several tests read one picture, so it is drawn once and kept; a picture is 2880 x 1620
 //! pixels (18.7 MB) and there are over a hundred, which kept whole for the run's end took 2 GB. Each is packed in bands of rows,
-//! a reader unpacks the bands it looks at, and only the last ones read stay ([`MOST`]): the tests of one picture run close
+//! a reader unpacks the bands it looks at, and only the last ones read stay ([`most`]): the tests of one picture run close
 //! together, and one asked for after it has gone is drawn again.
 
 use std::cell::OnceCell;
@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The rows packed together: a point's 4 x 4 pixels take one band or two.
 const BAND: usize = 16;
-/// The most bytes of packed pictures kept: about 25 of them, more than any module has.
-const MOST: usize = 64 << 20;
+/// The most bytes of packed pictures kept, about 25 of them, more than any module has (`R_OBJECT_TEST_PICTURES_MB` sets it).
+fn most() -> usize {
+	std::env::var("R_OBJECT_TEST_PICTURES_MB").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(64) << 20
+}
 
 /// Held while a picture of the recordings' size is drawn, or a test draws clips that keep their shadows: the GPU draws them one
 /// after another whoever asks, and each takes 0.3 GB and more of its own beside the targets renderers share.
@@ -117,7 +119,7 @@ struct Shelf {
 }
 
 impl Shelf {
-	const fn new(most: usize) -> Self {
+	fn new(most: usize) -> Self {
 		Self { pictures: Mutex::new(Vec::new()), most }
 	}
 
@@ -156,7 +158,7 @@ impl Place {
 	/// The picture kept here, or drawn now by `draw` (its RGBA pixels, their width and what was missing).
 	#[doc(hidden)]
 	pub fn picture(&'static self, draw: impl FnOnce() -> (Vec<u8>, u32, Vec<String>)) -> Picture {
-		static KEPT: Shelf = Shelf::new(MOST);
+		static KEPT: std::sync::LazyLock<Shelf> = std::sync::LazyLock::new(|| Shelf::new(most()));
 		self.picture_on(&KEPT, draw)
 	}
 

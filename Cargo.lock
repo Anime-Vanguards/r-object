@@ -1600,6 +1600,7 @@ name = "r-object-render"
 version = "0.35.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "bytemuck",
  "foldhash 0.2.0",
  "glam",
