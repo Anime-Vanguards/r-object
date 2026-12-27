@@ -3379,8 +3379,15 @@ pub struct TrailScan {
 	pub cut_for: f32,
 }
 
+/// What a Beam's look is set by, but for its switch and its attachments ([`Resolved::beam_changes`]).
+const BEAM_PROPERTIES: [&str; 16] = [
+	"Brightness", "Color", "CurveSize0", "CurveSize1", "FaceCamera", "LightEmission", "LightInfluence", "Segments", "TextureContent", "TextureLength", "TextureMode",
+	"TextureSpeed", "Transparency", "Width0", "Width1", "ZOffset",
+];
+
 /// A beam's accumulated `TextureSpeed` scroll through `self.frames[..index]` (excluding the
-/// fractional trailing step to `self.time`).
+/// fractional trailing step to `self.time`); while it is off (`previous` none), the offset that waits for it to be
+/// switched on.
 #[derive(Clone, Copy)]
 struct BeamScan {
 	time: f32,
@@ -3388,6 +3395,13 @@ struct BeamScan {
 	speed: f32,
 	offset: f64,
 	previous: Option<f32>,
+}
+
+impl BeamScan {
+	/// Whether an offset waits for the beam to be switched on.
+	fn waits(&self) -> bool {
+		self.previous.is_none() && self.offset != 0.0
+	}
 }
 
 fn affine_bits_eq(a: &Affine3A, b: &Affine3A) -> bool {
@@ -5896,9 +5910,20 @@ impl Resolved<'_> {
 		let prefix = self.beam_prefixes.get(&referent).copied().filter(valid);
 		let scan = kept.filter(valid).filter(|scan| prefix.is_none_or(|old| scan.index >= old.index)).or(prefix);
 		let (mut offset, mut previous, mut first) = scan.map_or((0.0f64, None, 0usize), |scan| (scan.offset, scan.previous, scan.index));
-		// nothing before the frame the scroll last starts again in counts, an offset set there neither
-		if let Some(restart) = self.beam_restart(referent, &timeline.clears, frames, first) {
-			(offset, previous, first) = (0.0, None, restart);
+		// whether it was on in the frame before (the scan's last one, whose switches may be forgotten)
+		let on_before = |index: usize| match scan {
+			Some(scan) if scan.index == index => scan.previous.is_some(),
+			_ => index > 0 && timeline.enabled_at(frames[index - 1]),
+		};
+		// nothing before the frame the scroll last starts again in counts, an offset set there neither: while it is off
+		// nothing scrolls, and in the frame it is switched on in the scroll starts anyway, from an offset that waits
+		let mut until = frames.len();
+		while let Some(restart) = self.beam_restart(referent, &timeline.clears, &frames[..until], first) {
+			if on_before(restart) && timeline.enabled_at(frames[restart]) {
+				(offset, previous, first) = (0.0, None, restart);
+				break;
+			}
+			until = restart;
 		}
 		// SetTextureOffset does nothing without a texture at the call's frame. Both texture names share one channel.
 		let textured_at = |frame| {
@@ -5909,17 +5934,27 @@ impl Resolved<'_> {
 			value.as_ref().or(channel.initial.as_ref()).and_then(|value| value.as_str()).is_some_and(|uri| !uri.trim().is_empty())
 		};
 		let mut next = if first == 0 { 0 } else { timeline.offsets.partition_point(|(at, _)| *at <= frames[first - 1] + 1e-6) };
-		for &frame in &frames[first..] {
+		for (index, &frame) in frames.iter().enumerate().skip(first) {
 			let from = next;
 			while next < timeline.offsets.len() && timeline.offsets[next].0 <= frame + 1e-6 {
 				next += 1;
 			}
-			let put = timeline.offsets[from..next].last().filter(|_| textured_at(frame));
+			let put = timeline.offsets[from..next].last();
 			if !timeline.enabled_at(frame) {
-				offset = 0.0;
-				previous = None;
+				// Its scroll ends. An offset set while it is off, or out of the world, waits for the frame it is on in, but a
+				// frame in the world that changes anything else of it, its switch too, takes the offset with it.
+				if previous.take().is_some() {
+					offset = 0.0;
+				}
+				if let Some(&(_, put)) = put {
+					offset = -(put as f64);
+				}
+				if offset != 0.0 && self.beam_changes(referent, index.checked_sub(1).map_or(frame, |before| frames[before]), frame) {
+					offset = 0.0;
+				}
 				continue;
 			}
+			let put = put.filter(|_| textured_at(frame));
 			if let Some(prev) = previous
 				&& frame > prev
 			{
@@ -5941,6 +5976,46 @@ impl Resolved<'_> {
 			final_offset += (speed_at(time) * (time - prev)) as f64;
 		}
 		(scan, final_offset.rem_euclid(1.0) as f32)
+	}
+
+	/// Whether a beam in the world at `frame` changes after the frame before it, at `from`: its switch, a property, which
+	/// attachments it has, what holds it, or it is back in the world or cleared. Set to what it is already nothing
+	/// changes, and neither does a beam whose attachments move.
+	fn beam_changes(&self, referent: Ref, from: f32, frame: f32) -> bool {
+		// (the steps after `from` by `frame`, each against the one before it; the first of all against `file`)
+		fn turns<T: Copy + PartialEq>(steps: &[(f32, T)], file: Option<T>, from: f32, frame: f32) -> bool {
+			let through = |t: f32| steps.partition_point(|&(at, _)| at <= t + 1e-6);
+			(through(from)..through(frame)).any(|index| index.checked_sub(1).map(|before| steps[before].1).or(file).is_some_and(|before| before != steps[index].1))
+		}
+		let (own, spans) = match self.out_of_world.get(&referent) {
+			Some((raw, spans)) => (Some(raw), spans.as_slice()),
+			None => (self.timelines.get(&referent), &[][..]),
+		};
+		let inside = |t: f32| spans[..spans.partition_point(|&(at, _)| at <= t + 1e-6)].last().is_none_or(|&(_, inside)| inside);
+		// (1 and 1.0 are one number)
+		let number = |value: &Option<serde_json::Value>| value.as_ref().and_then(|value| value.as_f64());
+		let same = |a: &Option<serde_json::Value>, b: &Option<serde_json::Value>| a == b || number(a).is_some_and(|a| number(b) == Some(a));
+		if !inside(frame) {
+			return false;
+		}
+		!inside(from)
+			|| own.is_some_and(|own| turns(&own.enabled, None, from, frame) || own.clears.iter().any(|&at| at > from + 1e-6 && at <= frame + 1e-6))
+			|| ["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(referent, name)).any(|(file, steps)| turns(steps, Some(file), from, frame))
+			|| self.parent_by_ref.get(&referent).is_some_and(|&index| turns(&self.parents[index].1, Some(self.homes[index]), from, frame))
+			|| BEAM_PROPERTIES.into_iter().filter_map(|name| self.channel(referent, name)).any(|channel| {
+				let at = |t: f32| channel.at(t).or_else(|| channel.initial.clone());
+				let through = |t: f32| channel.states.partition_point(|&(at, _)| at <= t + 1e-6);
+				let mut before = at(from);
+				channel.states[through(from)..through(frame)].iter().any(|(_, state)| match state {
+					ChannelState::Value { json, .. } => {
+						let now = json.clone().or_else(|| channel.initial.clone());
+						let turned = !same(&before, &now);
+						before = now;
+						turned
+					}
+					_ => true,
+				}) || ((channel.tweens || !channel.keyframes.is_empty()) && !same(&at(from), &at(frame)))
+			})
 	}
 
 	/// The last frame, from the `first` on, in which a beam's scroll starts again at 0: its Attachment0 or Attachment1 is

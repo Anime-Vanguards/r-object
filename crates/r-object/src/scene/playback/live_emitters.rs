@@ -561,6 +561,8 @@ impl Resolved<'_> {
 				&& scan.time <= time
 				&& scan.index <= self.frames.len()
 				&& scan.speed.to_bits() == beam.texture_speed.to_bits()
+				// (what takes a waiting offset with it is for the scan to find)
+				&& (steady.enabled || !scan.waits())
 			{
 				let frames = &self.frames[scan.index..];
 				let steady_at = |t: f32| steady.enabled_from <= t + 1e-6 && steady.speed_from <= t + 1e-6;

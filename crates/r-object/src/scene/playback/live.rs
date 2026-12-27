@@ -1244,6 +1244,8 @@ impl LiveState {
 				}
 			}
 		}
+		// (any change of a beam in the frames forgotten can take a waiting offset with it)
+		beams.extend(self.resolved.beam_prefixes.iter().filter(|(_, scan)| scan.waits()).map(|(&referent, _)| referent));
 		for referent in beams {
 			self.checkpoint_beam(document, referent, cut);
 		}
@@ -1307,7 +1309,8 @@ impl LiveState {
 		};
 		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
 		let Some((forgotten, through)) = channel_cut(channel, floor, eager) else { return 0 };
-		if matches!(channel.property, "TextureSpeed" | "TextureContent") {
+		let waits = || self.resolved.timelines.get(&channel.referent).is_some_and(|timeline| !timeline.offsets.is_empty()) || self.resolved.beam_prefixes.get(&channel.referent).is_some_and(super::BeamScan::waits);
+		if matches!(channel.property, "TextureSpeed" | "TextureContent") || (super::BEAM_PROPERTIES.contains(&channel.property) && waits()) {
 			self.checkpoint_beam(document, channel.referent, floor);
 		} else if channel.property == "Rate" {
 			self.checkpoint_rate(document, channel.referent, floor);
@@ -1766,7 +1769,7 @@ impl LiveState {
 			if let Some(alias) = channel.alias {
 				self.alias_of.insert((channel.referent, alias), index);
 			}
-			if matches!(channel.property, "TextureSpeed" | "TextureContent") {
+			if super::BEAM_PROPERTIES.contains(&channel.property) {
 				for &(at, _) in &channel.events[channel.done..] {
 					revise(channel.referent, at);
 				}

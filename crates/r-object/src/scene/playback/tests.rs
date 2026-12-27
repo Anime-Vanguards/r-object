@@ -4392,7 +4392,10 @@
 	/// again or none within a frame, moved to another part or out of the world for a while. A Roblox client 0.751, 54
 	/// beams at 1.2 cycles a second, a change at step 20 of 40 (r-object#152, two to five takes): 0.37 to 0.40
 	/// of a cycle where it starts again, 0.77 to 0.78 where it does not; a SetTextureOffset in the frame of the change
-	/// holds, one before it or while an attachment is none is lost.
+	/// holds, one before it or while an attachment is none is lost. An offset set while the beam is switched off waits
+	/// for it to be switched on (the same client, 90 beams, two takes at each of two frame lengths, an offset at step 15 between switches at
+	/// steps 10 and 20), unless anything else of the beam changes in the world before or in the offset's own frame; one
+	/// set while it is out of the world waits for it to be back.
 	#[test]
 	fn a_beams_scroll_starts_again_with_another_attachment() {
 		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
@@ -4416,6 +4419,10 @@
 		let parent = |at: f32, target: &str, to: &str| json!({"at": at, "target": target, "parent": to});
 		let offset = |at: f32| json!({"at": at, "target": RAY, "textureOffset": 0.125});
 		let clear = |at: f32, target: &str| json!({"at": at, "target": target, "clear": true});
+		let on = |at: f32| json!({"at": at, "target": RAY, "enabled": true});
+		let off = |at: f32| json!({"at": at, "target": RAY, "enabled": false});
+		let texture = |at: f32, to: &str| json!({"at": at, "target": RAY, "set": {"Texture": to}});
+		const IMAGE: &str = "rbxassetid://1";
 		// (what happens, its actions, the scroll at frame 8, half a cycle where nothing starts it again)
 		let cases = [
 			("nothing", vec![], 0.5),
@@ -4443,6 +4450,42 @@
 			("an offset with a clear", vec![offset(0.5), clear(0.5, RAY)], 0.125),
 			("an offset while an end is none", vec![end0(0.25, json!(null)), offset(0.375), end0(0.5, a.clone())], 0.25),
 			("another end as it is switched off, and on later", vec![json!({"at": 0.5, "target": RAY, "enabled": false}), end1(0.5, c.clone()), json!({"at": 0.625, "target": RAY, "enabled": true})], 0.1875),
+			("off and on", vec![off(0.25), on(0.5)], 0.25),
+			("an offset while off", vec![off(0.25), offset(0.375), on(0.5)], 0.125),
+			("an offset in the frame before it is on", vec![off(0.125), offset(0.375), on(0.5)], 0.125),
+			("two offsets while off", vec![off(0.25), json!({"at": 0.375, "target": RAY, "textureOffset": 0.75}), offset(0.5), on(0.625)], 0.0625),
+			("off and an offset, on later", vec![off(0.25), offset(0.25), on(0.5)], 0.25),
+			("an offset and off, on later", vec![offset(0.25), off(0.25), on(0.5)], 0.25),
+			("an offset, then off and on", vec![offset(0.125), off(0.25), on(0.5)], 0.25),
+			("off, then an offset and on", vec![off(0.25), offset(0.5), on(0.5)], 0.125),
+			("off, then on and an offset", vec![off(0.25), on(0.5), offset(0.5)], 0.125),
+			("an offset, off from the start", vec![off(0.0), offset(0.375), on(0.5)], 0.125),
+			("an offset while off, then another end", vec![off(0.25), offset(0.375), end1(0.5, c.clone()), on(0.625)], 0.1875),
+			("another end while off, then an offset", vec![off(0.25), end1(0.375, c.clone()), offset(0.5), on(0.625)], 0.0625),
+			("an offset while off, then a clear", vec![off(0.25), offset(0.375), clear(0.5, RAY), on(0.625)], 0.1875),
+			("an offset while off, on with another end", vec![off(0.25), offset(0.375), on(0.5), end1(0.5, c.clone())], 0.125),
+			("an offset while off, on with a clear", vec![off(0.25), offset(0.375), on(0.5), clear(0.5, RAY)], 0.125),
+			("an offset while off, on and off and on again", vec![off(0.125), offset(0.25), on(0.375), off(0.5), on(0.625)], 0.1875),
+			("an offset, later off and on in a frame", vec![offset(0.25), off(0.5), on(0.5)], 0.25),
+			("an offset, off and on in a frame", vec![offset(0.5), off(0.5), on(0.5)], 0.125),
+			("an offset while off, then no texture for a while", vec![off(0.25), offset(0.375), texture(0.5, ""), texture(0.625, IMAGE), on(0.75)], 0.125),
+			("an offset while off without a texture", vec![off(0.125), texture(0.25, ""), offset(0.375), texture(0.5, IMAGE), on(0.625)], 0.1875),
+			("an offset while off, then out of the world for a while", vec![off(0.25), offset(0.375), parent(0.5, RAY, ""), parent(0.625, RAY, "Fx.Part"), on(0.75)], 0.125),
+			("an offset while off with an end none", vec![off(0.125), end0(0.25, json!(null)), offset(0.375), end0(0.5, a.clone()), on(0.625)], 0.1875),
+			("off, no texture and an offset, then both", vec![off(0.125), texture(0.25, ""), offset(0.375), texture(0.5, IMAGE), on(0.5)], 0.125),
+			("off, an end none and an offset, then both", vec![off(0.125), end0(0.25, json!(null)), offset(0.375), end0(0.5, a.clone()), on(0.5)], 0.125),
+			("an offset while off, then another width", vec![off(0.25), offset(0.375), json!({"at": 0.5, "target": RAY, "set": {"Width0": 2}}), on(0.625)], 0.1875),
+			("an offset while off, then the width and the end it has", vec![off(0.25), offset(0.375), json!({"at": 0.5, "target": RAY, "set": {"Width0": 1}}), end1(0.5, b.clone()), on(0.625)], 0.0625),
+			("another width with an offset while off", vec![off(0.25), offset(0.375), json!({"at": 0.375, "target": RAY, "set": {"Width0": 2}}), on(0.5)], 0.25),
+			("an offset while off, then its attachment moved", vec![off(0.25), offset(0.375), parent(0.5, "Fx.Other.B", "Fx.Part"), on(0.625)], 0.0625),
+			("another width while off, then an offset", vec![off(0.25), json!({"at": 0.375, "target": RAY, "set": {"Width0": 2}}), offset(0.5), on(0.625)], 0.0625),
+			("an offset out of the world", vec![parent(0.25, RAY, ""), offset(0.375), parent(0.5, RAY, "Fx.Part")], 0.125),
+			("an offset as it leaves the world", vec![parent(0.25, RAY, ""), offset(0.25), parent(0.5, RAY, "Fx.Part")], 0.125),
+			("an offset with its part out of the world", vec![parent(0.25, "Fx.Part", ""), offset(0.375), parent(0.5, "Fx.Part", "Fx")], 0.125),
+			("off, out and an offset, then in and on", vec![off(0.125), parent(0.25, RAY, ""), offset(0.375), parent(0.5, RAY, "Fx.Part"), on(0.5)], 0.125),
+			("off, an offset and out, then in and on", vec![off(0.125), offset(0.25), parent(0.375, RAY, ""), parent(0.5, RAY, "Fx.Part"), on(0.5)], 0.125),
+			("off, out and an offset, in and on later", vec![off(0.125), parent(0.25, RAY, ""), offset(0.375), parent(0.5, RAY, "Fx.Part"), on(0.625)], 0.1875),
+			("an offset while off, then an end none for a while", vec![off(0.25), offset(0.375), end0(0.5, json!(null)), end0(0.625, a.clone()), on(0.75)], 0.125),
 		];
 		for (what, actions, want) in cases {
 			let playback: Playback = serde_json::from_value(json!({"frames": (0..=8).map(|i| i as f32 / 8.0).collect::<Vec<_>>(), "actions": actions})).unwrap();

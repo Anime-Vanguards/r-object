@@ -3556,8 +3556,33 @@
 			(0.625, vec![back(0.625)], 0.0),
 			(0.75, vec![], 0.125),
 		];
+		// switched off, and an offset set meanwhile: it waits, unless the scroll starts again before the beam is on
+		let switch = |at: f32, on: bool| serde_json::json!({"at": at, "target": "World.Ray", "enabled": on});
+		let put = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "textureOffset": 0.25});
+		let off = vec![
+			(0.25, vec![switch(0.25, false)], f32::NAN),
+			(0.375, vec![put(0.375)], f32::NAN),
+			(0.5, vec![], f32::NAN),
+			(0.625, vec![switch(0.625, true)], 0.75),
+			(0.75, vec![], 0.875),
+			(0.875, vec![switch(0.875, false), put(0.875)], f32::NAN),
+			(1.0, vec![switch(1.0, true)], 0.0),
+			(1.125, vec![switch(1.125, false)], f32::NAN),
+			(1.25, vec![put(1.25)], f32::NAN),
+			(1.375, vec![swapped(1.375)], f32::NAN),
+			(1.5, vec![switch(1.5, true)], 0.0),
+			(1.625, vec![switch(1.625, false)], f32::NAN),
+			(1.75, vec![put(1.75)], f32::NAN),
+			(1.875, vec![switch(1.875, true), clear(1.875)], 0.75),
+			(2.0, vec![switch(2.0, false)], f32::NAN),
+			(2.125, vec![put(2.125)], f32::NAN),
+			(2.25, vec![serde_json::json!({"at": 2.25, "target": "World.Ray", "set": {"Width0": 2}})], f32::NAN),
+			(2.375, vec![], f32::NAN),
+			(2.5, vec![switch(2.5, true)], 0.0),
+			(2.625, vec![], 0.125),
+		];
 		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
-			for takes in [&ends, &clears, &speeds, &none] {
+			for takes in [&ends, &clears, &speeds, &none, &off] {
 				// after which take all before its frame is forgotten, and whether the next is resolved anew
 				for (cut, anew) in (0..=takes.len()).flat_map(|cut| [(cut, false), (cut, true)]) {
 					let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
