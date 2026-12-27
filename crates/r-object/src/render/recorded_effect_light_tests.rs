@@ -1,8 +1,9 @@
 // parity-page: measured-rules group="Light on particles, beams and trails"
 //! What the sun, the ambient, the sky and lamps give particles, beams and trails of LightInfluence 1, in the open, under a roof and behind
-//! a wall, a beam alone and beams moved by a ZOffset, and what lamps of Colors out of 0 to 1 give a floor, against an unmodified Studio in
-//! Edit mode and a playtest's client, recorded through its documented scripting API and screen captures (studio-public-api soft-lights:
-//! shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau, z-shade.luau, z-lamp.luau, lamp-colors.luau and lamp-edge.luau, Studio
+//! a wall, a beam alone and beams moved by a ZOffset, what lamps of Colors out of 0 to 1 give a floor, and what fog leaves of particles and
+//! beams with a ZOffset, against an unmodified Studio in Edit mode and a playtest's client, recorded through its documented scripting API and
+//! screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau, z-shade.luau, z-lamp.luau,
+//! lamp-colors.luau, lamp-edge.luau, z-fog.luau and z-haze.luau, Studio
 //! 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of two sessions and a client's in one of
 //! them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its length, and a Smoke
 //! went as dark under a roof as a particle.
@@ -14,8 +15,9 @@ use rbx_dom_weak::types::{Color3, ContentId, NumberSequence, NumberSequenceKeypo
 use super::camera::CameraSpec;
 use super::documented_tests::{Studio, lit};
 use super::{Background, ViewRequest};
-use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+use crate::scene::environment::{Atmosphere, Sky};
+use crate::scene::{Environment, Scene};
 
 const SIZE: (u32, u32) = (2734, 1236);
 
@@ -25,13 +27,15 @@ struct Stage {
 	model: ModelBuilder,
 	/// The Size of each emitter's one particle, in the order they were placed
 	sizes: Vec<f32>,
+	/// The Brightness of particles and beams that glow, where the world lights the others
+	glow: Option<f32>,
 }
 
 impl Stage {
 	fn new(name: &str) -> Self {
 		let studio = Studio::without_an_install(name);
 		let white = ContentId::from(studio.flat("white", [255; 4]).as_str());
-		Self { studio, white, model: ModelBuilder::new("Docs"), sizes: Vec::new() }
+		Self { studio, white, model: ModelBuilder::new("Docs"), sizes: Vec::new(), glow: None }
 	}
 
 	fn block(&mut self, size: [f32; 3], at: [f32; 3], color: [u8; 3]) {
@@ -42,11 +46,17 @@ impl Stage {
 		self.model.part(&PartSpec { size: Vec3::splat(0.05), cframe: Affine3A::from_translation(at), transparency: 1.0, cast_shadow: false, ..Default::default() })
 	}
 
+	/// A white particle emitter or beam that the world lights, or that glows.
+	fn effect(&self, class: &str) -> InstanceBuilder {
+		let (influence, brightness) = self.glow.map_or((1.0f32, 1.0f32), |brightness| (0.0, brightness));
+		InstanceBuilder::new(class).with_property("LightInfluence", influence).with_property("Brightness", brightness).with_property("Texture", self.white.clone())
+	}
+
 	/// One still white particle `across` studs wide.
-	fn card(&mut self, at: Vec3, across: f32) {
-		let holder = self.holder(at);
-		self.model.child(holder, InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()));
+	fn card(&mut self, at: Vec3, across: f32, offset: f32) {
 		self.sizes.push(across / 2.0);
+		let holder = self.holder(at);
+		self.model.child(holder, self.effect("ParticleEmitter").with_property("ZOffset", offset));
 	}
 
 	/// A white beam along X, as far to either side of `at` as `half`, drawn `offset` studs nearer.
@@ -54,7 +64,7 @@ impl Stage {
 		let holder = self.holder(at);
 		let ends = [-half, half].map(|x| self.model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x)))));
 		let opaque = NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] };
-		let beam = InstanceBuilder::new("Beam").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()).with_property("Transparency", opaque);
+		let beam = self.effect("Beam").with_property("Transparency", opaque);
 		let beam = self.model.child(holder, beam.with_property("Width0", width).with_property("Width1", width).with_property("FaceCamera", true).with_property("ZOffset", offset));
 		self.model.set(beam, "Attachment0", ends[0]);
 		self.model.set(beam, "Attachment1", ends[1]);
@@ -71,8 +81,8 @@ impl Stage {
 		self.lamp(at + Vec3::Y * 3.0, 10.0, 0.3, color);
 	}
 
-	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
-	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+	/// The scene under `light`, each emitter's one particle out.
+	fn scene(self, light: impl FnOnce(&mut Environment)) -> (Studio, Scene) {
 		let mut scene = lit(self.model, |environment| {
 			(environment.lighting_style, environment.prioritize_lighting_quality, environment.global_shadows) = (1, true, true);
 			light(environment);
@@ -81,8 +91,14 @@ impl Stage {
 		for (emitter, &size) in scene.particles.iter_mut().zip(&self.sizes) {
 			(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, size, 0.0), (1.0, size, 0.0)]);
 		}
+		(self.studio, scene)
+	}
+
+	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
+	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+		let (studio, scene) = self.scene(light);
 		let request = ViewRequest { width: SIZE.0, height: SIZE.1, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-		let (images, _) = self.studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let (images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		let mean = |[x, y]: [usize; 2], channel: usize| (0..16).map(|index| images[0].rgba[((y - 2 + index / 4) * SIZE.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0;
 		let wrong: Vec<String> = recorded
 			.iter()
@@ -102,8 +118,8 @@ fn shade(name: &str) -> Stage {
 	stage.block([2.0, 24.0, 40.0], [14.0, 12.0, 0.0], [90; 3]);
 	for index in 0..20 {
 		let x = -52.0 + index as f32 * 5.5;
-		stage.card(Vec3::new(x, 4.0, 14.0), 4.0);
-		stage.card(Vec3::new(x, 12.0, 0.0), 4.0);
+		stage.card(Vec3::new(x, 4.0, 14.0), 4.0, 0.0);
+		stage.card(Vec3::new(x, 12.0, 0.0), 4.0, 0.0);
 	}
 	stage.ribbon(Vec3::new(0.0, 8.0, 2.0), 56.0, 2.0, 0.0);
 	stage.ribbon(Vec3::new(0.0, 2.0, 18.0), 56.0, 2.0, 0.0);
@@ -200,6 +216,74 @@ fn a_beam_takes_a_lamps_light_where_it_stands() {
 			("moved -6", [2207, 618], [204.75, 138.75, 59.25]),
 		],
 	);
+}
+
+/// Fog takes a beam where it stands, whatever its ZOffset, and a particle at the depth its ZOffset gives it, as much as one moved there
+/// in the world, the camera 90 studs off: a black fog from 20 to 160 studs (z-fog) and an Atmosphere of Density 0.6 under a black sky (z-haze).
+#[test]
+fn fog_takes_a_beam_where_it_stands_and_a_particle_where_its_z_offset_puts_it() {
+	let stage = |name| {
+		let mut stage = Stage::new(name);
+		// Brightness 0.4 of the recording's Color 200
+		stage.glow = Some(0.4 * (200.0f32 / 255.0).powi(2));
+		for (index, offset) in [-40.0, -20.0, 0.0, 20.0, 40.0].into_iter().enumerate() {
+			let x = index as f32 * 9.0 - 18.0;
+			stage.ribbon(Vec3::new(x, 8.0, 0.0), 3.0, 3.0, offset);
+			stage.ribbon(Vec3::new(x, 2.0, offset), 3.0, 3.0, 0.0);
+			stage.card(Vec3::new(x, -4.0, 0.0), 3.0, offset);
+			stage.card(Vec3::new(x, -8.0, offset), 3.0, 0.0);
+		}
+		stage
+	};
+	let view = ([0.0, 0.0, 90.0], [0.0; 3], 32.0);
+	let recorded = [
+		("beam of ZOffset -40", [1069, 485], 30.0, 18.0),
+		("beam of ZOffset -20", [1191, 461], 32.0, 19.0),
+		("beam", [1367, 426], 32.0, 19.0),
+		("beam of ZOffset 20", [1644, 372], 32.0, 19.0),
+		("beam of ZOffset 40", [2143, 273], 30.0, 18.0),
+		("beam moved -40", [1069, 585], 5.0, 7.0),
+		("beam moved 20", [1644, 556], 54.0, 31.0),
+		("beam moved 40", [2143, 532], 78.0, 45.0),
+		("particle of ZOffset -40", [936, 714], 5.0, 7.0),
+		("particle of ZOffset -20", [1151, 714], 15.0, 12.0),
+		("particle", [1367, 714], 32.0, 19.0),
+		("particle of ZOffset 20", [1583, 714], 54.0, 30.0),
+		("particle of ZOffset 40", [1798, 714], 78.0, 45.0),
+		("particle moved 40", [2143, 963], 78.0, 45.0),
+	];
+	let fog = |environment: &mut Environment| (environment.fog_color, environment.fog_start, environment.fog_end) = (Vec3::ZERO, 20.0, 160.0);
+	stage("effect-light-z-fog").shows(fog, view, 3.0, &recorded.map(|(name, at, level, _)| (name, at, [level; 3])));
+	let stage = stage("effect-light-z-haze");
+	let black = stage.studio.flat("black", [0, 0, 0, 255]);
+	let haze = |environment: &mut Environment| {
+		environment.sky = Some(Sky { skybox: std::array::from_fn(|_| black.as_str().to_owned()), celestial_bodies_shown: false, star_count: 0, ..Sky::default() });
+		environment.atmosphere = Some(Atmosphere { density: 0.6, offset: 0.0, color: Vec3::ZERO, decay: Vec3::ZERO, glare: 0.0, haze: 0.0 });
+	};
+	stage.shows(haze, view, 3.0, &recorded.map(|(name, at, _, level)| (name, at, [level; 3])));
+}
+
+/// A ZOffset of infinity, or one no number holds the square of, leaves nothing of a particle in fog, before a camera without a far plane too,
+/// which nothing clips it by, and one along the world's axes, whose zeros times infinity are no number.
+#[test]
+fn fog_leaves_nothing_of_a_particle_an_endless_z_offset_away() {
+	let shown = |offsets: &[f32]| {
+		let mut stage = Stage::new("effect-light-z-endless");
+		stage.glow = Some(1.0);
+		stage.block([40.0, 1.0, 40.0], [0.0, -8.0, 0.0], [90; 3]);
+		for &offset in offsets {
+			stage.card(Vec3::ZERO, 12.0, offset);
+		}
+		let (studio, scene) = stage.scene(|environment| (environment.fog_color, environment.fog_start, environment.fog_end) = (Vec3::ZERO, 20.0, 160.0));
+		let camera = CameraSpec::Orbit { yaw: 0.0, pitch: 0.0, distance: Some(60.0), padding: 0.1, target: Some([0.0; 3]), fov: 40.0 };
+		let request = ViewRequest { width: 320, height: 240, camera, background: Background::Color([0.4; 3]), bloom: false, ..Default::default() };
+		studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap().0.remove(0).rgba
+	};
+	let bare = shown(&[]);
+	assert!(shown(&[0.0]) != bare, "a particle where it stands shows");
+	for offset in [f32::NEG_INFINITY, f32::MIN, f32::INFINITY] {
+		assert!(shown(&[offset]) == bare, "ZOffset {offset}");
+	}
 }
 
 /// OutdoorAmbient gives way to Ambient under a roof, by the light grid where a beam is and 6 studs towards the camera from a particle

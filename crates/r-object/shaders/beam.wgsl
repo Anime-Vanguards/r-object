@@ -25,9 +25,8 @@ struct BeamOutput {
 	@location(0) uvq: vec3<f32>,
 	@location(1) color: vec4<f32>,
 	@location(2) @interpolate(flat) params: vec4<f32>,
-	@location(3) world_position: vec3<f32>,
-	// where it takes its light: where it stands, before its ZOffset
-	@location(4) lit_at: vec3<f32>,
+	// where it takes its light and its fog: where it stands, before its ZOffset
+	@location(3) lit_at: vec3<f32>,
 }
 
 @vertex
@@ -37,7 +36,6 @@ fn vs_beam(input: BeamInput) -> BeamOutput {
 	output.uvq = input.uvq;
 	output.color = input.color;
 	output.params = input.params;
-	output.world_position = input.position;
 	output.lit_at = input.position + frame.light_cluster_view.xyz * input.params.w;
 	return output;
 }
@@ -69,7 +67,7 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	// anti-aliased edges over the threshold, and within 1-2 % of Studio's Neon tiles capped)
 	radiance = min(radiance, vec3<f32>(EXPOSED_CAP / frame.environment.z));
 	// fog fades what a beam or trail shows and covers alike (common.wgsl fog_kept)
-	let shown = alpha * fog_kept(frame, input.world_position);
+	let shown = alpha * fog_kept(frame, input.lit_at);
 	// the background keeps 1 - min(1, opacity · (1 - LightEmission)), as particles show
 	return vec4<f32>(target_steps(frame, sqrt(max(radiance, vec3<f32>(0.0))) * shown), saturate(shown * (1.0 - input.params.z)));
 }

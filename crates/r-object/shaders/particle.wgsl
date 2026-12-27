@@ -110,7 +110,9 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	// a square of Size 2 seven studs off in a black fog to 10 keeps 0.178 of its light all the way up its middle and
 	// 0.193 to 0.163 across it, straight, where its pixels' own distances give 0.215 to 0.223 and 0.232 to 0.198
 	// (its quad reaches one Size to each side, so its corners are further off than any of what shows)
-	output.kept = fog_kept(frame, input.position);
+	// and at the depth its ZOffset gives them, where a beam's fog, and the light of both, stay where they stand (z-fog)
+	// (no farther than a number squares: past that a file's ZOffset would leave no number of it)
+	output.kept = fog_kept(frame, input.position - frame.light_cluster_view.xyz * clamp(input.z_offset, -1e9, 1e9));
 	return output;
 }
 
