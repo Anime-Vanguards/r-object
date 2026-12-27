@@ -4246,6 +4246,9 @@
 		check("Hit.TextLabel", "FontFace", back("Hit.TextLabel", "FontFace", &font("rbxasset://fonts/families/Jura.json", 700)), font(arial, 400));
 		for (on, insets) in [(true, 1), (false, 2)] {
 			check("Hit.ScreenGui", "ScreenInsets", set("Hit.ScreenGui", "IgnoreGuiInset", &on.into()), insets.into());
+			check("Hit.ScreenGui", "ScreenInsets", keys("Hit.ScreenGui", "IgnoreGuiInset", &on.into()), insets.into());
+			let tween = serde_json::json!({"tweens": [{"target": "Hit.ScreenGui", "property": "IgnoreGuiInset", "to": on, "at": 0, "duration": 0.2}]});
+			check("Hit.ScreenGui", "ScreenInsets", tween, insets.into());
 		}
 		// (Bright red is 21: 196, 40, 28)
 		let red = serde_json::json!([196, 40, 28].map(|channel: u8| channel as f32 / 255.0));
@@ -4298,7 +4301,7 @@
 	}
 
 	/// A BrickColor goes back to the file's; between two and a sum away there is none, so a tween is at its goal at once and
-	/// something to add changes nothing.
+	/// something to add changes nothing. A key's holds until the next key.
 	#[test]
 	fn a_brick_color_has_no_values_in_between() {
 		use rbx_dom_weak::InstanceBuilder;
@@ -4314,6 +4317,77 @@
 		check(serde_json::json!({"actions": [set(0.0, add.clone())]}), BrickColor::BrightRed as u16);
 		check(serde_json::json!({"actions": [set(0.0, 1.into()), set(0.2, add)]}), 1);
 		check(serde_json::json!({"tweens": [{"target": path, "property": "TeamColor", "to": 1, "at": 0, "duration": 1, "easing": "Linear"}]}), 1);
+		// (halfway from 21 to 5 is 13, which is no BrickColor)
+		let keys = |from: serde_json::Value, end: f32, to: serde_json::Value| serde_json::json!({"tweens": [{"target": path, "property": "TeamColor", "keys": [{"at": 0, "value": from}, {"at": end, "value": to}]}]});
+		let initial = serde_json::json!({"initial": true});
+		check(keys(initial.clone(), 1.0, 5.into()), BrickColor::BrightRed as u16);
+		check(keys(1.into(), 1.0, 21.into()), 1);
+		check(keys(initial, 0.5, 5.into()), 5);
+		check(keys(serde_json::json!({"add": 4}), 1.0, 5.into()), BrickColor::BrightRed as u16);
+	}
+
+	/// What a scene drawn from it says of values that change nothing.
+	fn left_out(resolved: &Resolved) -> Vec<String> {
+		let mut scene = Scene::default();
+		resolved.warn_of_unread(&mut scene);
+		scene.warnings
+	}
+
+	/// A value of any form that an old name doesn't take, set, tweened to or a key, changes nothing and doesn't end the render, as
+	/// before the old names counted.
+	#[test]
+	fn no_value_of_an_old_name_ends_the_render() {
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		for class in ["UICorner", "TextLabel", "ScreenGui", "Part"] {
+			model.child(model.model, InstanceBuilder::new(class));
+		}
+		model.child(model.model, InstanceBuilder::new("TrussPart").with_property("style", rbx_dom_weak::types::Enum::from_u32(1)));
+		let mut document = model.into_document();
+		let forms = [json!(null), json!(true), json!(5), json!(-1), json!(2.5), json!("inf"), json!("Bold"), json!([]), json!([0]), json!([0, "x"]), json!([0, 8]), json!([0, 8, 1]), json!([[0, 1]]), json!({}), json!({"add": 1}), json!({"add": "x"}), json!({"add": [0, 1]}), json!({"add": [0, 1, 2]}), json!({"initial": false}), json!({"position": [0, 0, 0]})];
+		for (path, name, new) in [("Hit.UICorner", "CornerRadius", "TopLeftRadius"), ("Hit.TextLabel", "Font", "FontFace"), ("Hit.ScreenGui", "IgnoreGuiInset", "ScreenInsets"), ("Hit.Part", "BrickColor", "Color"), ("Hit.TrussPart", "Style", "style")] {
+			let before = authored(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), new);
+			for value in &forms {
+				for playback in [
+					json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]}),
+					json!({"tweens": [{"target": path, "property": name, "to": value, "at": 0, "duration": 1}]}),
+					json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}, {"at": 1, "value": value}]}]}),
+				] {
+					// (a tween to null is one without a goal)
+					if playback["tweens"][0].get("to").is_some_and(|to| to.is_null()) {
+						continue;
+					}
+					let resolved = serde_json::from_value::<Playback>(playback.clone()).unwrap().resolve_at(&document, 0.5).map(|resolved| left_out(&resolved).len());
+					let warned = resolved.unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let drawn = at_half(&mut document, path, new, playback.clone());
+					assert!(warned <= 1 && (warned == 0 || drawn == before), "{playback}: {warned} warnings, {drawn:?}");
+				}
+			}
+		}
+		let five = json!({"actions": [{"at": 0, "target": "Hit.UICorner", "set": {"CornerRadius": 5}}]});
+		let resolved = serde_json::from_value::<Playback>(five).unwrap();
+		assert_eq!(left_out(&resolved.resolve_at(&document, 0.5).unwrap()), ["playback: Hit.UICorner.CornerRadius: 5 is not one of its values, so it changes nothing"]);
+	}
+
+	/// A playback of many such values names the first hundred, a long one cut short, and counts the rest.
+	#[test]
+	fn many_values_left_out_are_counted() {
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("TextLabel"));
+		let document = model.into_document();
+		let warnings = |values: Vec<serde_json::Value>| {
+			let actions: Vec<_> = values.iter().map(|value| serde_json::json!({"at": 0, "target": "Hit.TextLabel", "set": {"Font": value}})).collect();
+			left_out(&serde_json::from_value::<Playback>(serde_json::json!({ "actions": actions })).unwrap().resolve_at(&document, 0.5).unwrap())
+		};
+		let hundred: Vec<serde_json::Value> = (100..200).map(Into::into).collect();
+		assert_eq!(warnings(hundred.clone()).len(), 100);
+		let more = warnings((100..203).chain(100..203).map(Into::into).collect());
+		assert_eq!((more.len(), more[..100] == warnings(hundred)[..]), (101, true));
+		assert_eq!(more[100], "playback: 3 more values like these change nothing");
+		assert_eq!(warnings((100..201).map(Into::into).collect())[100], "playback: 1 more value like these changes nothing");
+		assert_eq!(warnings(vec!["é".repeat(5000).into()]), [format!("playback: Hit.TextLabel.Font: \"{}... is not one of its values, so it changes nothing", "é".repeat(79))]);
 	}
 
 	/// A value that is none of an old name's changes nothing and is named in a warning, once; the other changes count.

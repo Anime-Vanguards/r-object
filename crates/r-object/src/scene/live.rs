@@ -728,6 +728,7 @@ impl Live {
 			walk.warn_terrain(warning);
 		}
 		walk.set_terrain(self.terrain.parts(applied, &walk.scene().materials, time));
+		walk.before_history();
 		let history = state.resolved().apply_history_timed(applied, walk.scene_mut());
 		let history_at = started.elapsed();
 		self.emitters_drawn += walk.scene().particles.len() as u64;

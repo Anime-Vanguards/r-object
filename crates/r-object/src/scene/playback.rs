@@ -1050,31 +1050,40 @@ fn tween_cycle(tween: &Tween) -> f32 {
 /// Where a class now keeps a property the engine replaced ([`super::load::Replaced`]), as the readers move a file's value there:
 /// the names it is written under, with the value they take. An instance made in memory can still hold the old property, which is
 /// then written too. None for any other property. A value that is none of the old property's changes nothing, and `unread` says so.
+/// A TrussPart's Style keeps its name here ([`StateEvents::channel`] knows both), but a value that is none of its is left out too.
 /// An IgnoreGuiInset of true stays one: what it does depends on the ScreenInsets it meets ([`Channel::given`]).
-fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut Vec<String>) -> Option<Vec<(&'static str, serde_json::Value)>> {
+fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut unread::Unread) -> Option<Vec<(&'static str, serde_json::Value)>> {
 	use rbx_dom_weak::types::{BrickColor, Enum};
 	let instance = document.dom.get_by_ref(referent)?;
-	let replaced = super::load::replaced(instance.class.as_str(), name)?;
 	let initial = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true);
+	let property = || format!("{}.{name}", path_of(document, referent));
+	if instance.class == "TrussPart" && matches!(name, "Style" | "style") {
+		let taken = initial || value.get("add").map_or_else(|| variant(value, Some(&Enum::from_u32(0).into())).is_ok(), |add| add.is_number());
+		if !taken {
+			unread.add(&property(), &shown(value));
+		}
+		return Some(taken.then(|| (interned(name), value.clone())).into_iter().collect());
+	}
+	let replaced = super::load::replaced(instance.class.as_str(), name)?;
 	let existing: Variant = match replaced.old {
 		VariantType::Bool => false.into(),
 		VariantType::BrickColor => BrickColor::MediumStoneGrey.into(),
 		_ => Enum::from_u32(0).into(),
 	};
 	// (a UDim stays one: something to add to it and a NaN in it are what they are for the new names)
-	let moved = if initial || replaced.old == VariantType::UDim {
+	let pair = |value: &serde_json::Value, number: fn(&serde_json::Value) -> bool| value.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(number));
+	let udim = || value.get("add").map_or_else(|| pair(value, |value| nonfinite::number(value).is_some()), |add| add.is_number() || pair(add, serde_json::Value::is_number));
+	let moved = if initial || (replaced.old == VariantType::UDim && udim()) {
 		Some(value.clone())
 	} else {
-		match variant(value, Some(&existing)).ok().and_then(|old| replaced.moved(&old)) {
+		let old = if replaced.old == VariantType::UDim { None } else { variant(value, Some(&existing)).ok() };
+		match old.and_then(|old| replaced.moved(&old)) {
 			Some(Variant::Enum(_)) if value.as_bool() == Some(true) => Some(value.clone()),
 			Some(Variant::Enum(item)) => Some(serde_json::json!(item.to_u32())),
 			Some(Variant::Font(font)) => Some(font_json(&font)),
 			Some(Variant::Color3uint8(color)) => Some(serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0))),
 			_ => {
-				let warning = format!("playback: {}.{name}: {} is not one of its values, so it changes nothing", path_of(document, referent), shown(value));
-				if !unread.contains(&warning) {
-					unread.push(warning);
-				}
+				unread.add(&property(), &shown(value));
 				None
 			}
 		}
@@ -1085,7 +1094,7 @@ fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_
 
 /// What an action sets on one instance, under the names it keeps the properties by ([`moved_property`]); a name set itself
 /// wins over the one it replaced.
-fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections::BTreeMap<String, serde_json::Value>, unread: &mut Vec<String>) -> std::borrow::Cow<'s, std::collections::BTreeMap<String, serde_json::Value>> {
+fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections::BTreeMap<String, serde_json::Value>, unread: &mut unread::Unread) -> std::borrow::Cow<'s, std::collections::BTreeMap<String, serde_json::Value>> {
 	let mut sets = std::borrow::Cow::Borrowed(set);
 	for (name, value) in set {
 		let Some(moved) = moved_property(document, referent, name, value, unread) else {
@@ -1104,7 +1113,7 @@ fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections:
 
 /// A tween under the names `referent` keeps its property by ([`moved_property`]); just itself for any other property. One to a
 /// value that is none of the property's is left out, as a key with one is.
-fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut Vec<String>) -> Vec<std::sync::Arc<Tween>> {
+fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut unread::Unread) -> Vec<std::sync::Arc<Tween>> {
 	let mut moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value, unread);
 	// (which names it has doesn't depend on the value)
 	let Some(names) = moved(&serde_json::json!({"initial": true})) else {
@@ -1330,6 +1339,10 @@ impl Channel {
 			return Ok(());
 		};
 		for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+			// (an IgnoreGuiInset's: [`Channel::given`])
+			if self.property == "ScreenInsets" && value.as_bool() == Some(true) {
+				continue;
+			}
 			let value = match value.as_object() {
 				Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => continue,
 				Some(map) if map.contains_key("add") => {
@@ -1349,8 +1362,9 @@ impl Channel {
 	}
 
 	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
-		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys.
-		if self.integer_id {
+		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys. The numbers between two
+		// BrickColors are other ones or none.
+		if self.integer_id || self.brick_color {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
 		self.written(lerp_value(from, to, alpha))
@@ -1393,7 +1407,8 @@ impl Channel {
 			self.sorted_keyframes = keys
 				.into_iter()
 				.map(|key| {
-					let value = self.given(&key.value, self.moved_by(tween), initial).unwrap_or_else(|| key.value.clone());
+					let given = self.given(&key.value, self.moved_by(tween), initial);
+					let value = given.or_else(|| initial.filter(|_| self.brick_color).cloned()).unwrap_or_else(|| key.value.clone());
 					(key.at, value, key.easing.clone(), key.direction.clone())
 				})
 				.collect();
@@ -2184,6 +2199,7 @@ impl Undo {
 #[doc(hidden)]
 pub mod live;
 mod live_emitters;
+mod unread;
 pub(crate) use live::Changes;
 
 /// A property's name for as long as the process runs: a resolution keys its channels by it without
@@ -2386,7 +2402,7 @@ pub struct StateEvents {
 	refs: Vec<RefKeys>,
 	ref_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
 	/// A warning for each value left out ([`moved_property`])
-	unread: Vec<String>,
+	unread: unread::Unread,
 }
 
 /// What [`StateEvents::add`] gave events (a live scene's take: [`live`]), each once or more.
@@ -2663,7 +2679,7 @@ pub struct Resolved<'a> {
 	/// (made from the playback; it reads nothing of it after: [`Settings`])
 	_playback: std::marker::PhantomData<&'a Playback>,
 	/// What it says of values it left out ([`StateEvents`])
-	unread: Vec<String>,
+	unread: unread::Unread,
 }
 
 /// The local player and its stats.
@@ -3667,9 +3683,11 @@ impl Playback {
 		// every property set, switched or tweened, and every instance parented elsewhere, their events
 		// in time order (an action's before a tween's at the same time)
 		let mut state = StateEvents::default();
-		for action in &self.actions {
+		for (index, action) in self.actions.iter().enumerate() {
+			state.unread.reading(Some(index));
 			state.add(action, document, paths, &grid, None, None)?;
 		}
+		state.unread.reading(None);
 		let tweens: Vec<std::sync::Arc<Tween>> = self.tweens.iter().cloned().map(std::sync::Arc::new).collect();
 		for tween in &tweens {
 			if tween.keys.is_empty() && tween.to.is_none() {
@@ -3714,7 +3732,8 @@ impl Playback {
 				}
 			}
 		}
-		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key, unread } = state;
+		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key, mut unread } = state;
+		unread.settle();
 		for channel in &mut channels {
 			channel.finalize(&grid);
 		}
@@ -4357,7 +4376,7 @@ impl Resolved<'_> {
 	/// Says which values of the playback's it left out ([`moved_property`]).
 	#[doc(hidden)]
 	pub fn warn_of_unread(&self, scene: &mut Scene) {
-		scene.warnings.extend(self.unread.iter().cloned());
+		scene.warnings.extend_from_slice(self.unread.lines());
 	}
 
 	/// The share of its opacity a ForceField shows at `time` when it was shown after the playback's start

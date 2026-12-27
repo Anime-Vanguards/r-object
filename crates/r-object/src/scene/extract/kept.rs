@@ -281,6 +281,8 @@ pub struct KeptWalk {
 	without_screen: bool,
 	/// The StarterGui's GUIs after the walk's ([`super::noted`])
 	starter_guis: usize,
+	/// The warnings the walk left, where history then added the playback's ([`KeptWalk::before_history`])
+	walk_warnings: Option<usize>,
 	scratch: Scene,
 	scratch_part_indices: FastMap<Ref, usize>,
 	scratch_highlights: Vec<Ref>,
@@ -345,6 +347,7 @@ impl KeptWalk {
 			lineage_stale: true,
 			without_screen,
 			starter_guis: 0,
+			walk_warnings: None,
 			scratch: Scene::default(),
 			scratch_part_indices: FastMap::default(),
 			scratch_highlights: Vec::new(),
@@ -464,6 +467,11 @@ impl KeptWalk {
 		&mut self.scene
 	}
 
+	/// The playback's history is applied to the scene next: what it adds goes before the frame after ([`KeptWalk::update_seen`]).
+	pub(crate) fn before_history(&mut self) {
+		self.walk_warnings = Some(self.scene.warnings.len());
+	}
+
 	/// A still frame keeps its warnings. Only a walk that rebuilt the list needs this one again.
 	pub(crate) fn warn_terrain(&mut self, warning: &str) {
 		if let Some(at) = self.terrain_warning_at.take() {
@@ -524,7 +532,10 @@ impl KeptWalk {
 		self.frame_resized = false;
 		self.frame_removed_filler = false;
 		self.frame_removed_local_filler = false;
-		// the Roblox GUI history adds over the GUIs, and the ForceFields' fades
+		// the warnings history adds, the Roblox GUI it adds over the GUIs, and the ForceFields' fades
+		if let Some(own) = self.walk_warnings.take() {
+			self.scene.warnings.truncate(own);
+		}
 		self.scene.guis.truncate((self.bases[GUIS] + self.totals[GUIS]) as usize + self.starter_guis);
 		self.unfade();
 		// (the GUIs come into view whose worlds changed while out of it)

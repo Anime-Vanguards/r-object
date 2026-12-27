@@ -2178,6 +2178,47 @@
 		}
 	}
 
+	/// The warning of a bad value stays one while frames bring only a new time, and in a scene that forgets it goes with the last
+	/// action that gives it.
+	#[test]
+	fn a_live_scenes_playback_warnings_stay_those_of_its_recording() {
+		let bytes = model(vec![InstanceBuilder::new("TextLabel").with_name("Text").with_property("TextSize", 14.0f32), InstanceBuilder::new("UICorner").with_name("Corner")]);
+		let push = |live: &mut Live, i: usize, actions: &str| {
+			let parents = [String::new(), String::new()];
+			let playback = format!(r#"{{"frames":[{}],"actions":[{actions}]}}"#, i as f32 * 0.02);
+			live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+			live.frame().unwrap().warnings.clone()
+		};
+		let warned = |warnings: &[String]| warnings.iter().filter(|warning| warning.starts_with("playback: ")).count();
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			assert_eq!(warned(&push(&mut live, 0, "")), 0);
+			assert_eq!(warned(&push(&mut live, 1, r#"{"at":0.02,"target":"Text","set":{"Font":999}}"#)), 1);
+			for i in 2..6 {
+				assert_eq!(warned(&push(&mut live, i, "")), 1, "frame {i}");
+			}
+			assert_eq!(warned(&push(&mut live, 6, r#"{"at":0.12,"target":"Corner","set":{"CornerRadius":5}}"#)), 2);
+			assert_eq!(warned(&push(&mut live, 7, "")), 2);
+			assert_eq!(live.differed(), 0);
+		}
+		// a different one each frame, every fourth in an action that also holds something else
+		let mut live = Live::new().without_screen().with_mode(super::Mode::Kept);
+		push(&mut live, 0, "");
+		let mut most = 0;
+		for i in 1..60 {
+			let other = if i % 4 == 0 { format!(r#","TextSize":{i}"#) } else { String::new() };
+			let warnings = push(&mut live, i, &format!(r#"{{"at":{},"target":"Text","set":{{"Font":{}{other}}}}}"#, i as f32 * 0.02, 900 + i));
+			let (document, playback) = live.recording();
+			let mut anew = Scene::default();
+			playback.resolve_at(document, i as f32 * 0.02).unwrap().apply_history(document, &mut anew);
+			let kept: Vec<_> = warnings.into_iter().filter(|warning| warning.starts_with("playback: ")).collect();
+			assert_eq!(kept, anew.warnings, "frame {i}");
+			most = most.max(kept.len());
+			live.forget_before_all(i as f32 * 0.02 - 0.1);
+		}
+		assert!((2..12).contains(&most), "{most} warnings");
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {
