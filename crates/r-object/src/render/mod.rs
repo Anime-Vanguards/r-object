@@ -10576,6 +10576,7 @@ impl Renderer {
 				// (direct_light_tests `a_surface_appearance_s_flat_byte_leans_by_half_a_step`)
 				if material.key.normal.is_some() {
 					material.flags |= TEX_PACK_NORMAL;
+					material.normal_strength = materials::SURFACE_APPEARANCE_RELIEF;
 				}
 				if material.key.color.is_some() {
 					// sRGB like the material maps (close-up comparisons: within 8 of 255 on 78 % of

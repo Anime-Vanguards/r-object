@@ -166,7 +166,10 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = plate.normal.map_or(Vec2::ZERO, |(nx, ny)| Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0);
-	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
+	// (an EditableImage's blue, 255 here, is its normal's z as it is)
+	let up = if plate.normal.is_some() && !plate.editable { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
+	// (a plate with maps of its own wears a SurfaceAppearance)
+	let slope = if plate.maps.is_some() { slope * super::materials::SURFACE_APPEARANCE_RELIEF } else { slope };
 	let n = toward_sun(view, (x * slope.x + y * slope.y + normal * up).normalize(), plate.leans);
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
@@ -513,6 +516,25 @@ fn a_surface_appearance_s_flat_byte_leans_by_half_a_step() {
 		for (what, normal, editable) in [("an uploaded flat map", (127, 127), false), ("a flat EditableImage", (127, 127), true), ("an EditableImage of (125, 129)", (125, 129), true)] {
 			kit.check(what, Plate { normal: Some(normal), editable, ..maps(0, 0, 45) }, place, 0.0, 0.05);
 		}
+	}
+}
+
+/// A client draws the relief of a SurfaceAppearance's normal map a little flatter than the map has it: ten level squares under the sun with
+/// EditableImages of (127, 127, 255) and (125, 129, 255), each turned four ways, lean by 0.9635 +- 0.0009 of the map's slopes. An uploaded map with
+/// relief, 2022 Slate's on three squares turned four ways, fits best at 0.967. Why it isn't 1 is unknown, and a MaterialVariant's map wasn't
+/// measured this closely, so it keeps 1.
+/// Source: studio-automation uploaded-20261227T004525, appearance-20261227T095000 and appearance2-20261227T124133 (Studio 0.751.0.7511587),
+/// two takes each
+#[test]
+fn a_surface_appearance_s_relief_is_a_little_flatter_than_its_map_s() {
+	// a client's lean over r-object's with the map's own slopes, on ten plates 37 to 45 studs off: five of (127, 127), five of (125, 129)
+	const RECORDED: [f32; 10] = [0.9617, 0.9662, 0.9634, 0.9657, 0.9635, 0.9651, 0.9590, 0.9592, 0.9646, 0.9652];
+	let relief = super::materials::SURFACE_APPEARANCE_RELIEF;
+	assert!((RECORDED.iter().sum::<f32>() / 10.0 - relief).abs() < 0.001 && RECORDED.iter().all(|share| (share - relief).abs() < 0.005), "{relief}");
+	let kit = Kit::new("appearance-relief");
+	for about in [0.0, 90.0, 180.0, 270.0] {
+		let place = Place { view: 40.0, turn: 3.0, about };
+		kit.check("a steeper EditableImage", Plate { normal: Some((120, 135)), editable: true, ..maps(0, 0, 45) }, place, 0.0, 0.05);
 	}
 }
 

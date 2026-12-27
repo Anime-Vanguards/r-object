@@ -1699,8 +1699,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		if (shading_term(2u) && high < 1.0) {
 			sample = vec3<f32>(sample.xy * high, sample.z);
 		}
-		if ((flags & TEX_MATERIAL) != 0u) {
-			// a built-in pack's strength from the view depth instance.tint.w on; nearer, Foil's grows as (depth / that
+		if ((flags & (TEX_MATERIAL | TEX_PACK_NORMAL)) != 0u) {
+			// a SurfaceAppearance's strength, or a built-in pack's from the view depth instance.tint.w on; nearer, Foil's grows as (depth / that
 			// depth) to the power instance.texture.w (render::materials::BuiltInTextures::normal_falloff)
 			var strength = instance.specular.w;
 			if (instance.texture.w != 0.0) {
@@ -2173,7 +2173,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 				let xy = select(ns.rg, vec2<f32>(ns.a, ns.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * normal_range(flags) - 1.0;
 				nv = vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 			}
-			if ((flags & TEX_MATERIAL) != 0u) {
+			if ((flags & (TEX_MATERIAL | TEX_PACK_NORMAL)) != 0u) {
 				nv = vec3<f32>(nv.xy * instance.specular.w, nv.z);
 			}
 			var t = normalize(input.world_tangent.xyz - n * dot(n, input.world_tangent.xyz));

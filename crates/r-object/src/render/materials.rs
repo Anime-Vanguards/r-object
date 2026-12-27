@@ -414,6 +414,10 @@ pub fn noise_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f3
 /// 1.10 at 0.1, 1.01 at 0.05 and 0.93 without (its colour map's own contrast); within 2 of 255 22 /
 /// 82 / 87 / 89 % (material-swatches; surfaces' Glass block from 40 studs alike, 23 / 82 / 86 / 89 %).
 const GLASS_NORMAL_STRENGTH: f32 = 0.05;
+/// How steep a SurfaceAppearance's relief is for its normal map's slopes, along u and along up alike, for an uploaded map and an EditableImage
+/// (direct_light_tests `a_surface_appearance_s_relief_is_a_little_flatter_than_its_map_s` names the recordings). MaterialVariants keep 1.
+#[doc(hidden)]
+pub const SURFACE_APPEARANCE_RELIEF: f32 = 0.9635;
 
 /// Pre-2022 Glass (4 studs per tile) shows a tenth of its normal map's relief, as 2022
 /// Glass shows little of its own: the sun-lit swatch's contrast 7.5 x Studio's at 1, 1.10 / 1.00 / 0.91 at 0.12
