@@ -411,6 +411,8 @@ pub struct Framing {
 	pub all: Option<(Vec3, Vec3)>,
 	/// Without a large ground under much smaller things ([`ground_in_frame`])
 	pub camera: Option<(Vec3, Vec3)>,
+	/// Whether the camera's is of large grounds alone, nothing else showing
+	pub bare: bool,
 }
 
 impl Framing {
@@ -445,7 +447,8 @@ impl Framing {
 			})
 		});
 		// (a scene of grounds alone frames them, one with an invisible spawn on them too)
-		Self { all, camera: camera.filter(|_| camera == all || shown()).or(all) }
+		let camera = camera.filter(|_| camera == all || shown());
+		Self { all, camera: camera.or(all), bare: camera.is_none() && all.is_some() }
 	}
 }
 

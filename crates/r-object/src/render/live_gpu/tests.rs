@@ -218,6 +218,34 @@
 		assert_eq!(renderer.framing_bounds(&scene(0, 2_048.0)), Some((Vec3::new(-1_024.0, -16.0, -1_024.0), Vec3::new(1_024.0, 0.0, 1_024.0))));
 	}
 
+	/// A clip's moment in which only the ground shows, before a thing comes or once it is gone or faded out, doesn't widen the
+	/// box of the moments that show it; in a clip that never shows more the ground is framed whole, as in a still.
+	#[test]
+	fn a_moment_of_the_ground_alone_leaves_a_clips_frame() {
+		let state = FixtureState::new("clip-ground-alone");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let part = |at: Vec3, size: Vec3| Arc::new(Part { path: "P".into(), cframe: Affine3A::from_translation(at), size, seed: 1, ..block(Vec3::ZERO, Vec3::ONE) });
+		let scene = |parts: Vec<Arc<Part>>| Scene { parts, ..Default::default() };
+		let ground = part(Vec3::Y * -8.0, Vec3::new(2_048.0, 16.0, 2_048.0));
+		let house = part(Vec3::Y * 10.0, Vec3::splat(20.0));
+		let mut faded = house.clone();
+		Arc::make_mut(&mut faded).transparency = 1.0;
+		let with = scene(vec![ground.clone(), house.clone()]);
+		let without = [scene(vec![ground.clone()]), scene(vec![ground.clone(), faded])];
+		let framed = |scenes: &[&Scene]| clip_box(scenes.iter().map(|scene| drawn(&renderer, scene)).collect());
+		let house = Some((Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 20.0, 10.0)));
+		assert_eq!(framed(&[&with]), house);
+		for bare in &without {
+			assert_eq!(framed(&[bare, &with, bare]), house);
+			assert_eq!(framed(&[bare, bare]), renderer.framing_bounds(bare));
+			assert_eq!(subject_box(&renderer, bare), renderer.framing_bounds(bare));
+			assert!(framed(&[bare]).unwrap().1.x > 1_000.0);
+		}
+		// (a moment without any part adds nothing either way)
+		assert_eq!(framed(&[&scene(Vec::new()), &with]), house);
+	}
+
 	/// Which grounds the camera leaves out: every large, flat and level one under what stands on them; not one they lie under, nor
 	/// a tilted one. Things that spread out over their ground widen the frame bit by bit until all of it is framed.
 	#[test]

@@ -328,7 +328,7 @@ pub mod render {
         pub(crate) use r_object_light::render::in_light::grid_sun_for;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_render::video::in_render::subject_box;
+        pub(crate) use r_object_render::video::in_render::{clip_box, drawn, subject_box};
         #[cfg(test)]
         #[allow(unused_imports)]
         pub(crate) use r_object_render::render::{ClipKept, Renderer};

@@ -1690,7 +1690,7 @@ fn cameras<'s>(renderer: &Renderer, builder: &'s Builder, times: &[f32], job: &V
 				.map(|&index| {
 					let scene = builder.scene_with(times[index], Some(held))?;
 					Ok(match focus {
-						Some(focus) => Drawn { solid: scene.bounds_at(focus), particles: Vec::new() },
+						Some(focus) => Drawn { solid: scene.bounds_at(focus), bare: None, parts: true, particles: Vec::new() },
 						None => drawn(renderer, scene.framing_subject().as_ref().unwrap_or(&scene)),
 					})
 				})
