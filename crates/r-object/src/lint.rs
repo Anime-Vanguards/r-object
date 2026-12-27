@@ -524,7 +524,9 @@ impl Effects {
 				seen.width |= linear_sequence(&trail.width_scale);
 			}
 		}
-		for part in &scene.parts {
+		// (what a ViewportFrame shows only for its images: its world's parts are no effects)
+		let shown = scene.guis.iter().flat_map(|gui| &gui.viewports).filter(|viewport| viewport.has_world()).flat_map(|viewport| &viewport.scene.parts);
+		for part in scene.parts.iter().chain(shown) {
 			let appearance = part.surface_appearance.iter().flat_map(|appearance| [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask]);
 			for uri in part.texture.iter().chain(appearance.flatten()).chain(part.decals.iter().map(|decal| &decal.texture).filter(|texture| !texture.is_empty())) {
 				note(&mut self.images, uri, &part.path);
@@ -1288,6 +1290,32 @@ mod tests {
 		for (reason, label) in [(RefusalReason::Moderated, "moderated"), (RefusalReason::Archived, "archived"), (RefusalReason::Unreviewed, "unreviewed")] {
 			assert_eq!(serde_json::to_value(&reason).unwrap(), label);
 		}
+	}
+
+	/// A part in a ViewportFrame is named with the refused images it draws, as one of the Workspace is
+	#[test]
+	fn refused_images_in_a_viewport_frame() {
+		use r_object_assets::{AssetError, RefusalReason};
+		let mut model = ModelBuilder::new("Effect");
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player, InstanceBuilder::new("ScreenGui"));
+		let whole = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+		let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("Size", whole).with_property("CameraCFrame", crate::scene::build::cframe(glam::Affine3A::from_translation(glam::Vec3::Z * 12.0))));
+		let mut card = |name: &str| {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", content("rbxassetid://22")));
+			part
+		};
+		let (_, shown) = (card("Standing"), card("Shown"));
+		model.dom.transfer_within(shown, frame);
+		let mut effects = Effects::default();
+		effects.add(&drawn(model, None));
+		let error = AssetError::Http { uri: "rbxassetid://22".into(), status: 403, reason: Some(RefusalReason::Archived) };
+		let lint = effects.lint(&[], &[format!("Shown: {error} (its decal is not drawn)")]);
+		assert_eq!(lint.refused.len(), 1);
+		let names: Vec<&str> = lint.refused[0].paths.iter().filter_map(|path| path.rsplit('.').next()).collect();
+		assert_eq!(names.len(), 2, "{:?}", lint.refused[0].paths);
+		assert!(names.contains(&"Standing") && names.contains(&"Shown"), "{:?}", lint.refused[0].paths);
 	}
 
 	/// Each child of the loaded root is an effect, and so is each child of a sim's World; emitters
