@@ -3637,6 +3637,24 @@
 		}
 	}
 
+	/// A clear in the newest frame starts the scroll there, also once a cut later than that frame has forgotten what it can.
+	#[test]
+	fn a_beams_clear_in_the_newest_frame_survives_a_later_cut() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let clear = br#"{"frames":[0.25,0.375],"actions":[{"at":0.375,"target":"World.Ray","clear":true}]}"#;
+			assert_eq!(ray_phase(&mut live, clear), Some(0.0));
+			assert_eq!(live.forget_before_all(1.0).actions, 0);
+			live.anew = true;
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.5]}"#), Some(0.125), "fast {fast}");
+			assert_eq!(live.remade(), 1);
+			// once there is a newer one, its checkpoint has it
+			assert_eq!(live.forget_before_all(0.45).actions, 1);
+			live.anew = true;
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.25), "fast {fast}");
+		}
+	}
+
 	#[test]
 	fn a_beam_texture_correction_can_cancel_a_scanned_offset() {
 		for fast in [true, false] {

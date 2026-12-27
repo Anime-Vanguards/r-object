@@ -1176,7 +1176,7 @@ impl LiveState {
 		quantize(&self.resolved.grid, at)
 	}
 
-	/// An offset between frames belongs to the next grid frame. A raw timestamp before
+	/// An offset or a clear between frames belongs to the next grid frame. A raw timestamp before
 	/// the cut can still be waiting for a frame outside the checkpoint.
 	#[doc(hidden)]
 	pub fn offset_before_cut(&self, at: f32, cut: f32) -> bool {

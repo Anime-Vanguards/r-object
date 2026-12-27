@@ -979,7 +979,8 @@ impl Live {
 			if action.parent.is_some() {
 				holds |= latest.insert((3, target, class, ""));
 			}
-			if !holds && action.texture_offset.is_none_or(|_| state.offset_before_cut(action.at, cut)) {
+			// (what a beam's checkpoint leaves out stays: it ends before the newest frame, also where the cut is later)
+			if !holds && ((action.texture_offset.is_none() && !action.clear) || state.offset_before_cut(action.at, cut)) {
 				kept[index] = false;
 				forgotten += 1;
 			}
