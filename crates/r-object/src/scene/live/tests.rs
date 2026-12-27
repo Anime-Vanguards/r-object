@@ -2024,6 +2024,170 @@
 		}
 	}
 
+	/// Rate set every few frames, to 0 now and then, once a frame late, with what is behind the window forgotten: a live
+	/// scene has the births a playback of the whole recording has, and those of a Rate that never changed until it does.
+	#[test]
+	fn a_live_rate_counts_from_its_frame_on() {
+		let dust = |rate: f32| InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", rate)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(dust(50.0))]);
+		let births = |scene: &Scene| scene.particles[0].births.as_deref().map_or(vec![], |births| births.iter().map(|b| (b.index, b.stream, b.at, b.born)).collect::<Vec<_>>());
+		let parents = [String::new()];
+		let rate = |i: usize, rate: f64| serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "set": {"Rate": rate}});
+		let writes = [(20, 0.0), (31, 90.0), (32, 13.0), (50, 0.0), (90, 0.0), (95, 70.0), (110, 25.0)];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=130usize).map(|i| {
+				// (what frame 110 sets arrives with frame 111)
+				let actions: Vec<_> = writes.iter().filter(|(at, _)| if *at == 110 { i == 111 } else { *at == i }).map(|&(at, value)| rate(at, value)).collect();
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let seen = births(live.frame().unwrap());
+				live.forget_before_all(i as f32 / 64.0);
+				assert_eq!(live.differed(), 0);
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let mut document = load::read_bytes(&bytes).unwrap();
+		let playback = Playback {
+			frames: Some((0..=130).map(|i| i as f32 / 64.0).collect()),
+			actions: writes.iter().map(|&(at, value)| serde_json::from_value(rate(at, value)).unwrap()).collect(),
+			..Default::default()
+		};
+		let whole: Vec<_> = (0..=130).map(|i| births(&crate::scene::playback::drawn_scene(&playback.resolve_at(&document, i as f32 / 64.0).unwrap(), &mut document))).collect();
+		assert!(!whole[20].is_empty() && !whole[30].is_empty() && whole[89].is_empty() && !whole[130].is_empty());
+		for (name, mode, fast) in [("anew", super::Mode::Anew, true), ("both", super::Mode::Check, true), ("kept", super::Mode::Kept, true), ("kept", super::Mode::Kept, false)] {
+			for (i, (seen, whole)) in run(mode, fast).iter().zip(&whole).enumerate() {
+				// (the frame the late write is not there yet in goes by the Rate before it, which gives it the same births)
+				assert_eq!(seen, whole, "{name}, fast {fast}, frame {i}");
+			}
+		}
+	}
+
+	/// A live emitter of Rate 60, and `others` beside it, `takes` their actions by the frame they come with and `camera` the
+	/// viewer's keys, each frame's births held to those of the same recording resolved with nothing kept; after each, what is
+	/// behind `cut` is forgotten.
+	fn rate_as_resolved_anew(mode: super::Mode, fast: bool, count: usize, others: Vec<InstanceBuilder>, takes: impl Fn(usize) -> Vec<serde_json::Value>, camera: impl Fn(usize) -> Vec<serde_json::Value>, cut: impl Fn(usize) -> Option<f32>) -> Live {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))
+			.with_children(others)]);
+		let births = |scene: &Scene| scene.particles.iter().map(|emitter| emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|b| (b.index, b.stream, b.at, b.born)).collect::<Vec<_>>())).collect::<Vec<_>>();
+		let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+		let mut whole = Live::new().without_screen().with_mode(super::Mode::Anew);
+		let parents = [String::new()];
+		for i in 0..count {
+			let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": takes(i)})).unwrap();
+			let camera = serde_json::to_vec(&camera(i)).unwrap();
+			let frame = LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() };
+			whole.push(frame).unwrap();
+			live.push(frame).unwrap();
+			whole.scans = None;
+			assert_eq!(births(live.frame().unwrap()), births(whole.frame().unwrap()), "{mode:?}, fast {fast}, frame {i}");
+			if let Some(cut) = cut(i) {
+				live.forget_before_all(cut);
+			}
+		}
+		assert_eq!(live.differed(), 0);
+		live
+	}
+
+	fn dust(i: usize, name: &str, value: impl Into<serde_json::Value>) -> serde_json::Value {
+		serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "set": {name: value.into()}})
+	}
+
+	const RATE_MODES: [(super::Mode, bool); 4] = [(super::Mode::Kept, true), (super::Mode::Kept, false), (super::Mode::Anew, true), (super::Mode::Check, true)];
+
+	/// A Rate that comes late for a frame already counted is counted there, also when the last one is as it was: where the kept
+	/// resolution takes it up, and where it is resolved anew (an action after it came before it).
+	#[test]
+	fn a_late_live_rate_counts_where_it_belongs() {
+		for (mode, fast) in RATE_MODES {
+			for after in [false, true] {
+				let takes = |i| match i {
+					8 if after => vec![dust(8, "Speed", 3)],
+					11 => vec![dust(5, "Rate", 0), dust(10, "Rate", 60)],
+					// (for the last frame drawn, whose Rate the next step counts)
+					21 => vec![dust(20, "Rate", 200)],
+					31 => vec![dust(25, "Rate", 0), dust(28, "Rate", 13), dust(30, "Rate", 200)],
+					_ => vec![],
+				};
+				let live = rate_as_resolved_anew(mode, fast, 60, vec![], takes, |_| vec![], |_| None);
+				if mode == super::Mode::Kept {
+					assert_eq!(live.remade(), u64::from(after));
+				}
+			}
+		}
+	}
+
+	/// Behind the window the emitter's scan stands for its Rates and switches: resolved anew once they are gone and with a scan
+	/// to count again after that, it has the births of the whole recording, also where a camera looked away for a while.
+	#[test]
+	fn a_forgotten_live_rate_stays_counted() {
+		let look = |i: usize, z: f64| vec![serde_json::json!({"at": i as f64 / 64.0, "cframe": [0, 0, z, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})];
+		for fast in [true, false] {
+			for watched in [false, true] {
+				let takes = |i: usize| match i {
+					// a burst ahead of its frame: that one is resolved anew, from the actions kept
+					90 => vec![serde_json::json!({"at": 91.0 / 64.0, "target": "Arm.Dust", "emit": 2})],
+					100 => vec![dust(97, "Rate", 10), dust(99, "Rate", 50)],
+					40 | 44 => vec![serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "enabled": i == 44})],
+					_ if i % 7 == 3 && i < 80 => vec![dust(i, "Rate", (i * 37 % 200) as u64)],
+					_ => vec![],
+				};
+				let camera = |i: usize| match i {
+					0 | 50 if watched => look(i, 30.0),
+					30 if watched => look(i, -30.0),
+					_ => vec![],
+				};
+				let live = rate_as_resolved_anew(super::Mode::Kept, fast, 140, vec![], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+				assert!(live.remade() > 0);
+				assert!(live.recording().1.actions.len() < 8, "{} actions kept", live.recording().1.actions.len());
+			}
+		}
+	}
+
+	/// An emitter saved with a TimeScale of NaN, whose Rate gives no births, and a Rate written on it: what is behind the window
+	/// is forgotten all the same.
+	#[test]
+	fn a_live_rate_without_a_clock_is_forgotten() {
+		for fast in [true, false] {
+			for watched in [false, true] {
+				let still = InstanceBuilder::new("ParticleEmitter").with_name("Still").with_property("TimeScale", f32::NAN);
+				let takes = |i: usize| {
+					let still = (i == 3).then(|| serde_json::json!({"at": 3.0 / 64.0, "target": "Arm.Still", "set": {"Rate": 90}}));
+					still.into_iter().chain([dust(i, "Rate", (40 + i % 50) as u64)]).collect()
+				};
+				let camera = |i: usize| if watched && i == 0 { vec![serde_json::json!({"at": 0, "cframe": [0, 0, 30, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})] } else { vec![] };
+				let mut live = rate_as_resolved_anew(super::Mode::Kept, fast, 140, vec![still], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+				let still = live.frame().unwrap().particles.iter().find(|emitter| emitter.path.ends_with("Still")).unwrap();
+				assert!(still.births.as_deref().is_none_or(|births| births.is_empty()));
+				assert!(live.recording().1.actions.len() < 60, "{} actions kept", live.recording().1.actions.len());
+			}
+		}
+	}
+
+	/// A script that sets another Rate in every frame, each a frame late: a step a frame, and what is kept stays bounded.
+	#[test]
+	fn a_live_rate_set_in_every_frame_stays_cheap() {
+		let takes = |i: usize| if i == 0 { vec![] } else { vec![dust(i - 1, "Rate", (40 + i % 50) as u64)] };
+		for fast in [true, false] {
+			for sweep in [false, true] {
+				let live = rate_as_resolved_anew(super::Mode::Kept, fast, 500, vec![], takes, |_| vec![], |i| (sweep && i > 40).then(|| (i - 40) as f32 / 64.0));
+				assert_eq!(live.remade(), 0);
+				assert!(live.emission_steps <= 1000, "{} steps", live.emission_steps);
+				if sweep {
+					let [_, states, events] = live.kept.as_ref().unwrap().0.held();
+					assert!(states < 60 && events < 60 && live.recording().1.actions.len() < 60, "{states} states, {events} events");
+				}
+			}
+		}
+	}
+
 	/// The particles alive are born where the part was, whichever of the two moved it: with a move arriving a frame late,
 	/// and with the moves before the window forgotten.
 	#[test]

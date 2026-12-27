@@ -34,6 +34,8 @@ pub(super) const NEED_MARGIN: f32 = 1.0 / 120.0;
 #[derive(Default)]
 pub(super) struct LiveEmitters {
 	slots: Vec<Slot>,
+	/// Each emitter's first slot, found when one is asked for ([`LiveEmitters::mask`]) and again once the slots changed
+	slot_of: std::cell::OnceCell<HashMap<Ref, usize>>,
 	beams: Vec<BeamSlot>,
 	trails: Vec<TrailSlot>,
 }
@@ -191,6 +193,7 @@ impl LiveEmitters {
 		if self.slots.len() == particles.len() && self.slots.iter().zip(particles).all(|(slot, emitter)| slot.is(emitter)) {
 			return;
 		}
+		self.slot_of.take();
 		let mut old: HashMap<(Option<Ref>, u64), Slot> = self.slots.drain(..).map(|slot| ((slot.referent, slot.system), slot)).collect();
 		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| Slot::new(emitter))).collect();
 		for ((referent, system), slot) in old {
@@ -217,6 +220,31 @@ impl LiveEmitters {
 				slot.steady = None;
 			}
 		}
+	}
+
+	/// Drops the scans that counted a Rate that came late: `late`, the earliest one of each emitter.
+	pub(super) fn revise_rates(&mut self, late: &HashMap<Ref, f32>) {
+		for slot in &mut self.slots {
+			if let Some(&at) = slot.referent.and_then(|referent| late.get(&referent))
+				&& slot.kept.rate.as_ref().is_some_and(|scan| scan.counted(at))
+			{
+				slot.kept.rate = None;
+			}
+		}
+	}
+
+	/// The view an emitter is drawn with.
+	pub(super) fn mask(&self, referent: Ref) -> Option<Arc<super::Timeline>> {
+		let slot_of = self.slot_of.get_or_init(|| {
+			let mut slot_of = HashMap::with_capacity(self.slots.len());
+			for (index, slot) in self.slots.iter().enumerate() {
+				if let Some(referent) = slot.referent {
+					slot_of.entry(referent).or_insert(index);
+				}
+			}
+			slot_of
+		});
+		self.slots[*slot_of.get(&referent)?].kept.view.as_ref()?.mask()
 	}
 
 	/// Its emitters' Rate scans and its trails' scans, for a resolution made anew ([`super::Scans`]).
@@ -569,12 +597,13 @@ impl Resolved<'_> {
 		let longest = worked.longest;
 		let mut substeps = 0;
 		let mut scan = None;
-		if emitter.rate > 0.0 {
+		let rates = self.rates(emitter, referent);
+		if rates.any() {
 			let rate = slot.kept.rate.as_mut()?;
-			if rate.capped || rate.time > time || rate.rate.to_bits() != emitter.rate.to_bits() || rate.longest.to_bits() != longest.to_bits() || rate.index > self.frames.len() {
+			if rate.capped || rate.time > time || rate.rate.to_bits() != rates.file.to_bits() || rate.longest.to_bits() != longest.to_bits() || rate.index > self.frames.len() {
 				return None;
 			}
-			substeps = rate.step(&self.frames, timeline, start, now, cleared, longest, f64::from(emitter.rate), true, |_, _, _, _| {});
+			substeps = rate.step(&self.frames, timeline, start, now, cleared, longest, rates, true, |_, _, _, _| {});
 			if rate.capped {
 				return None;
 			}

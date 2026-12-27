@@ -3207,6 +3207,93 @@
 		}
 	}
 
+	/// Each emitter's births after `actions` on one with this Rate, switched on in frame 0: (frame, stream), at the frames
+	/// drawn, each worked out alone and again by one resolution that goes from frame to frame, as a clip does.
+	fn births_with_rate(rate: f32, actions: Vec<Action>, tweens: Vec<Tween>, drawn: std::ops::Range<u32>) -> Vec<Vec<(u32, u64)>> {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
+		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", rate).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
+		let mut document = model.into_document();
+		let playback = Playback { actions, tweens, ..Default::default() };
+		let births = |resolved: &Resolved<'_>, document: &mut Document| drawn_scene(resolved, document).particles[0].births.as_deref().cloned().unwrap_or_default();
+		let mut clip: Option<Resolved<'_>> = None;
+		drawn
+			.map(|frame| {
+				let time = frame as f32 / 60.0;
+				let alone = births(&playback.resolve_at(&document, time).unwrap(), &mut document);
+				match clip.as_mut() {
+					Some(resolved) => assert!(resolved.at(time)),
+					None => clip = Some(playback.resolve_at(&document, time).unwrap()),
+				}
+				assert_eq!(births(clip.as_ref().unwrap(), &mut document), alone, "frame {frame}: in a clip and alone");
+				alone.iter().map(|birth| ((birth.at * 60.0).round() as u32, birth.stream)).collect()
+			})
+			.collect()
+	}
+
+	/// Studio 0.751.0.7511605 (flight rows 1 and 2, quality level 21, two takes): a changed Rate counts from the step after
+	/// its frame on, as Enabled does. The particles out stay, with their random numbers, and so does the part of a particle
+	/// built up, through a Rate of 0, a Clear and an Emit.
+	#[test]
+	fn a_changed_rate_counts_from_its_frame_on() {
+		let act = |frame: u32| Action { at: frame as f32 / 60.0, target: "Fx.Part.Dust".into(), ..Default::default() };
+		let rate = |frame: u32, rate: f32| Action { set: [("Rate".into(), serde_json::json!(rate))].into(), ..act(frame) };
+		let enabled = |frame: u32, on: bool| Action { enabled: Some(on), ..act(frame) };
+		let run = |first: f32, actions: Vec<Action>| births_with_rate(first, actions, vec![], 25..60);
+		let last = |first: f32, actions: Vec<Action>| run(first, actions).pop().unwrap().into_iter().map(|(frame, _)| frame).collect::<Vec<_>>();
+
+		// to 0 as switched off, from 0 as switched on; the births before keep their streams
+		assert_eq!(run(60.0, vec![rate(30, 0.0)]), run(60.0, vec![enabled(30, false)]));
+		assert_eq!(last(60.0, vec![rate(30, 0.0)]), (2..=30).collect::<Vec<_>>());
+		assert_eq!(run(0.0, vec![rate(30, 60.0)]), run(60.0, vec![enabled(0, false), enabled(30, true)]));
+		assert_eq!(last(0.0, vec![rate(30, 60.0)]), (32..=59).collect::<Vec<_>>());
+		let (kept, raised) = (run(30.0, vec![]).pop().unwrap(), run(30.0, vec![rate(30, 60.0)]).pop().unwrap());
+		assert_eq!(kept[..14], raised[..14]);
+
+		// Rate 30 emits in every odd frame from the third and has half a particle built up after each: 60 gives the next one
+		// in the first step it counts in, also when Rate was 0 for a while
+		let odd = |to: u32| (3..=to).step_by(2);
+		assert_eq!(last(30.0, vec![rate(31, 60.0)]), odd(31).chain(32..=59).collect::<Vec<_>>());
+		assert_eq!(last(30.0, vec![rate(31, 0.0), rate(40, 60.0)]), odd(31).chain(41..=59).collect::<Vec<_>>());
+		// switched on again, an emitter starts from nothing
+		assert_eq!(last(30.0, vec![rate(31, 0.0), enabled(35, false), enabled(36, true), rate(40, 60.0)]), odd(31).chain(42..=59).collect::<Vec<_>>());
+
+		// a Clear in the frame of the change leaves that frame's, one later takes what was out; an Emit adds its own
+		let clear = |frame: u32| Action { clear: true, ..act(frame) };
+		assert_eq!(last(60.0, vec![rate(30, 0.0), clear(30)]), [30]);
+		assert_eq!(last(30.0, vec![rate(31, 60.0), clear(40)]), (40..=59).collect::<Vec<_>>());
+		assert_eq!(last(30.0, vec![rate(31, 60.0), Action { emit: Some(Emit::Count(1)), ..act(31) }]), [31].into_iter().chain(odd(31)).chain(32..=59).collect::<Vec<_>>());
+		// at half the time each step counts half, from the same one on
+		assert_eq!(last(60.0, vec![Action { time_scale: Some(0.5), ..rate(30, 27.0) }]), (2..=30).chain([31, 35, 39, 44, 48, 53, 57]).collect::<Vec<_>>());
+		// (no more than Studio's most)
+		assert_eq!(run(60.0, vec![rate(30, 1000.0)]), run(60.0, vec![rate(30, 400.0)]));
+		// a file's Rate that is no finite number is drawn as this one until the change as well
+		for (file, drawn) in [(f32::INFINITY, 400.0), (f32::NEG_INFINITY, 0.0), (f32::NAN, 400.0)] {
+			assert_eq!(run(file, vec![]), run(drawn, vec![]), "{file}");
+			assert_eq!(run(file, vec![rate(30, 60.0)]), run(drawn, vec![rate(30, 60.0)]), "{file}, then 60");
+		}
+	}
+
+	/// A tweened Rate counts each step with what it was in the frame before.
+	#[test]
+	fn a_tweened_rate_counts_each_step_with_its_own() {
+		let tween = Tween { target: "Fx.Part.Dust".into(), property: "Rate".into(), keys: [(0.0, 7.3), (0.5, 97.9)].map(|(at, value)| TweenKey { at, value: serde_json::json!(value), easing: None, direction: None }).into(), ..Default::default() };
+		let drawn = births_with_rate(7.3, vec![], vec![tween], 0..60);
+		let (mut built, mut want) = (0.0f64, Vec::new());
+		for frame in 1..60u32 {
+			built += (7.3 + 90.6 * (f64::from(frame - 1) / 30.0).min(1.0)) / 60.0;
+			while built > 1.0 + 1e-6 {
+				built -= 1.0;
+				want.push((frame, want.len() as u64 + 1));
+			}
+			assert_eq!(drawn[frame as usize], want, "frame {frame}");
+		}
+		assert!(want.len() > 50);
+	}
+
 	/// What a Roblox client runs of emitters parented out of the world and back (fixtures/playback-timing.luau
 	/// "parentout", on its exact 60-frames-a-second clock, two sessions): Rate 10 emitters switched on at a
 	/// frame and frozen 33 frames later draw these ages in frames. Parented out 9 frames in and back 12
