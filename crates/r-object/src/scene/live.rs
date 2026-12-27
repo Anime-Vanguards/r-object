@@ -706,7 +706,7 @@ impl Live {
 					(state, KeptDoc::Dual(applied))
 				};
 				if let Some(scans) = scans {
-					state.resume(scans, &self.document);
+					state.resume(scans, &self.document, &self.playback);
 				}
 				applied_at = started.elapsed();
 				let applied = match &kept_doc {
@@ -776,7 +776,7 @@ impl Live {
 		resolved.for_live(*history_fast);
 		let resolved_at = started.elapsed();
 		if let Some(kept) = scans.take() {
-			resolved.resume(kept);
+			resolved.resume(kept, playback);
 		}
 		// (made on the file's state, before the moment's: video.rs Builder::scene_checked)
 		let touched = resolved.touched();
@@ -804,7 +804,7 @@ impl Live {
 		resolved.apply_history(document, &mut scene);
 		let history_at = started.elapsed();
 		undo.restore(document);
-		*scans = Some(resolved.into_scans());
+		*scans = Some(resolved.into_scans(playback.actions.len()));
 		if profile {
 			let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
 			eprintln!(

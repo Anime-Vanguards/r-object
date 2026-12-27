@@ -2220,6 +2220,63 @@
 		}
 	}
 
+	/// A trail and the legacy effects on a part and an attachment set frame by frame: kept as resolved anew, with a move
+	/// arriving a frame late and the moves before the window forgotten.
+	#[test]
+	fn a_live_trail_and_fire_follow_what_is_set() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let world = |effects: bool| {
+			let (a, b) = (end("A", 1.0), end("B", -1.0));
+			let b = if effects { b.with_child(InstanceBuilder::new("Smoke")) } else { b };
+			let trail = InstanceBuilder::new("Trail").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+				.with_property("Lifetime", 0.2f32).with_property("Enabled", true);
+			let arm = InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail]);
+			model(vec![if effects { arm.with_children([InstanceBuilder::new("Fire"), InstanceBuilder::new("Sparkles")]) } else { arm }])
+		};
+		let read = |scene: &Scene| {
+			let points = scene.trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>();
+			let births = scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born, birth.cframe))).collect::<Vec<_>>();
+			(points, births)
+		};
+		let parents = [String::new()];
+		let run = |target: &str, effects: bool, mode: super::Mode, fast: bool| {
+			let bytes = world(effects);
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let moved = |i: usize, x: f32| serde_json::json!({"at": i as f32 / 64.0, "target": target, "set": {"Position": [x, 0, 0]}});
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=60 {
+				let actions = match i {
+					22 | 45 => vec![],
+					23 | 46 => vec![moved(i - 1, 90.0), moved(i, i as f32)],
+					_ => vec![moved(i, i as f32)],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(read(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0 - 0.1).states;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten)
+		};
+		for (target, effects) in [("Arm", false), ("Arm.B", false), ("Arm", true), ("Arm.B", true)] {
+			let (whole, _) = run(target, effects, super::Mode::Anew, true);
+			let (points, births) = whole.last().unwrap();
+			assert!(points.len() > 10 && points[0].2.x + 8.0 < points[points.len() - 1].2.x, "{target}: {points:?}");
+			assert_eq!(births.iter().any(|(_, _, cframe)| cframe.translation.x < 40.0), effects, "{target}");
+			assert!([23, 46].iter().all(|&i| whole[i].0.iter().any(|point| point.2.x == 90.0)), "{target}: the late moves");
+			for fast in [true, false] {
+				assert!(run(target, effects, super::Mode::Check, fast).0 == whole, "{target}, both, fast {fast}");
+				let (seen, forgotten) = run(target, effects, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{target}, kept, fast {fast}, frame {i}");
+				}
+				// (the particles live longer than this, and read where they were born)
+				assert!(effects || forgotten > 25, "{target}: {forgotten} forgotten");
+			}
+		}
+	}
+
 	/// A live effect's switch and TimeScale put back to the file's value, or added to, count for its particles as the plain values do.
 	#[test]
 	fn a_live_effect_s_switch_and_time_scale_are_put_back() {
@@ -2288,6 +2345,48 @@
 			assert_ne!(expected, run(None, super::Mode::Anew), "{property}");
 			for mode in [super::Mode::Anew, super::Mode::Kept, super::Mode::Check] {
 				assert!(run(Some(&then), mode) == expected, "{property} {then}");
+			}
+		}
+	}
+
+	/// A trail whose oldest point stays (switched off, or standing still) reads its part back to the longest Lifetime and no
+	/// further: the actions kept stay few however long the part is set, and it draws on as resolved anew.
+	#[test]
+	fn a_live_trail_that_makes_no_new_points_keeps_few_sets() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		let trail = InstanceBuilder::new("Trail").with_name("Slash").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+			.with_property("Lifetime", 1.0f32).with_property("Enabled", true);
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail])]);
+		let parents = [String::new()];
+		// 8 frames a second for 64 seconds: the trail stops after 2, and goes on for the last 4
+		let run = |off: bool, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=512 {
+				let time = i as f32 / 8.0;
+				let x = if !off && (16..480).contains(&i) { 16 } else { i };
+				let mut actions = vec![serde_json::json!({"at": time, "target": "Arm", "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				if off && (i == 16 || i == 480) {
+					actions.push(serde_json::json!({"at": time, "target": "Arm.Slash", "enabled": i == 480}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>());
+				live.forget_before_all(time - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		for off in [true, false] {
+			let (whole, _) = run(off, super::Mode::Anew, true);
+			assert!(whole[8].len() > 4 && whole[40].is_empty() && whole[500].len() > 4, "off {off}");
+			for fast in [true, false] {
+				let (seen, held) = run(off, super::Mode::Kept, fast);
+				assert!(seen == whole, "off {off}, fast {fast}");
+				// (20 seconds of sets, and those before the window)
+				assert!(held.iter().all(|&held| held < 180) && held[479] <= held[240], "off {off}, fast {fast}: {held:?}");
 			}
 		}
 	}

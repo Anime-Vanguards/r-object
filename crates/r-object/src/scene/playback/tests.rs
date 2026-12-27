@@ -3141,7 +3141,7 @@
 			playback.frames.as_mut().unwrap().push(0.04);
 			playback.actions.extend([write(0.03, 1000.0), write(0.04, 0.0)]);
 			let mut remade = playback.resolve_at(&document, 0.04).unwrap();
-			remade.resume(scans);
+			remade.resume(scans, &playback);
 			let undo = remade.apply_state(&mut document).unwrap();
 			assert_eq!(read(&remade, &document).len(), 3);
 			undo.restore(&mut document);
@@ -3513,6 +3513,78 @@
 				}
 			}
 			assert_eq!(found, changes, "{text}");
+		}
+	}
+
+	/// A part or an attachment moved by sets or tweens of its CFrame or Position leaves its trail and the particles of its
+	/// Fire, Smoke, Sparkles and ForceField where it was, as one that a motion takes the same way.
+	#[test]
+	fn trails_and_legacy_effects_follow_sets_and_tweens_as_a_motion() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let shift = |x: f32, y: f32| Affine3A::from_translation(Vec3::new(x, y, 0.0));
+		// (a ForceField is about the Torso of the model it is in)
+		let mut model = ModelBuilder::new("Fx");
+		let torso = model.part(&PartSpec { name: "Torso".into(), cframe: shift(-6.0, 1.0), ..Default::default() });
+		model.child(model.model, InstanceBuilder::new("ForceField").with_name("Shield"));
+		let still = model.child(torso, InstanceBuilder::new("Attachment").with_name("Still").with_property("CFrame", cframe(shift(0.0, 2.0))));
+		let moved = model.child(torso, InstanceBuilder::new("Attachment").with_name("Moved").with_property("CFrame", cframe(shift(0.0, -1.0))));
+		let tip = model.child(moved, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(shift(1.0, 0.0))));
+		for (name, end) in [("Ribbon", moved), ("TipRibbon", tip)] {
+			model.child(torso, InstanceBuilder::new("Trail").with_name(name).with_property("Attachment0", Variant::Ref(still)).with_property("Attachment1", Variant::Ref(end)).with_property("Lifetime", 0.5f32));
+		}
+		model.child(torso, InstanceBuilder::new("Fire").with_name("Fire"));
+		model.child(moved, InstanceBuilder::new("Smoke").with_name("Smoke"));
+		model.child(tip, InstanceBuilder::new("Sparkles").with_name("Sparkles"));
+		let mut document = model.into_document();
+		type Drawn = (Vec<(f32, Vec3, Vec3)>, Vec<(String, f32, Affine3A)>);
+		let read = |scene: &Scene| -> Drawn {
+			let points = scene.trails.iter().flat_map(|trail| trail.points.iter().map(|point| (point.time, point.position0, point.position1))).collect();
+			let births = scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (emitter.path.clone(), birth.born, birth.cframe))).collect();
+			(points, births)
+		};
+		// the part's own path, and one of an attachment in a part that stands still
+		for (target, from, in_world) in [("Fx.Torso", shift(-6.0, 1.0), Affine3A::IDENTITY), ("Fx.Torso.Moved", shift(0.0, -1.0), shift(-6.0, 1.0))] {
+			let place = |t: f32| from * shift(11.0 * t, 2.0 * t);
+			let steps: Vec<f32> = (0..=20).map(|i| i as f32 / 20.0).collect();
+			let turned = |t: f32| place(t) * Affine3A::from_rotation_z(t);
+			let tween = |property: &str, value: &dyn Fn(f32) -> serde_json::Value| Playback {
+				tweens: vec![Tween { target: target.into(), property: property.into(), keys: steps.iter().map(|&at| TweenKey { at, value: value(at), easing: Some("Linear".into()), ..Default::default() }).collect(), ..Default::default() }],
+				..Default::default()
+			};
+			let motion = |place: &dyn Fn(f32) -> Affine3A| Playback {
+				motion: vec![Motion { target: target.into(), keys: steps.iter().map(|&at| MotionKey { at, cframe: transform_cframe(&(in_world * place(at))).to_vec(), easing: Some("Linear".into()), ..Default::default() }).collect(), ..Default::default() }],
+				..Default::default()
+			};
+			let sets = Playback {
+				actions: (0..=60).map(|i| i as f32 / 60.0).map(|at| Action { at, target: target.into(), set: [("CFrame".to_string(), cframe_json(turned(at)))].into(), ..Default::default() }).collect(),
+				..Default::default()
+			};
+			let position = |t: f32| serde_json::json!(place(t).translation.to_array());
+			for (name, playback, expected) in [
+				("Position keys", tween("Position", &position), motion(&place)),
+				("CFrame keys", tween("CFrame", &|t| cframe_json(turned(t))), motion(&turned)),
+				("sets", sets, motion(&turned)),
+			] {
+				let mut resolved = playback.resolve_at(&document, 0.2).unwrap();
+				for time in [0.2, 0.4, 0.8] {
+					assert!(resolved.at(time));
+					let found = read(&drawn_scene(&resolved, &mut document));
+					let expected = read(&drawn_scene(&expected.resolve_at(&document, time).unwrap(), &mut document));
+					assert!(expected.0.len() > 10 && expected.1.len() > 10, "{target}: {} points, {} births", expected.0.len(), expected.1.len());
+					assert_eq!((found.0.len(), found.1.len()), (expected.0.len(), expected.1.len()), "{target}, {name}, {time} s");
+					for (a, b) in found.0.iter().zip(&expected.0) {
+						assert!((a.0 - b.0).abs() < 1e-5 && a.1.distance(b.1) < 2e-3 && a.2.distance(b.2) < 2e-3, "{target}, {name}, {time} s: a trail's point {a:?}, not {b:?}");
+					}
+					for (a, b) in found.1.iter().zip(&expected.1) {
+						assert!(a.0 == b.0 && (a.1 - b.1).abs() < 1e-5 && a.2.abs_diff_eq(b.2, 2e-3), "{target}, {name}, {time} s: born at {a:?}, not {b:?}");
+					}
+					// a clip's moments, one after the other, are what each is alone
+					let alone = read(&drawn_scene(&playback.resolve_at(&document, time).unwrap(), &mut document));
+					assert!(found == alone, "{target}, {name}, {time} s: alone and after another moment");
+				}
+			}
 		}
 	}
 

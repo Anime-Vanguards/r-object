@@ -3085,6 +3085,8 @@ struct EmitterPlace {
 	anchor: TrailAnchor,
 	/// Its parent or a local CFrame can differ between births.
 	historical: bool,
+	/// A legacy system's own frame on its mount
+	offset: Option<Affine3A>,
 	/// It stays where it is whatever moves (`parent_now` is its own frame): a legacy system with no mount, an emitter
 	/// outside a part or an attachment
 	fixed: bool,
@@ -3095,12 +3097,15 @@ struct EmitterPlace {
 struct EmitterFrames<'a> {
 	anchor: &'a TrailAnchor,
 	source: Option<(&'a Document, Ref)>,
+	/// What a legacy system follows (its instance's parent, or a ForceField's torso), and its own frame on it
+	/// ([`EmitterPlace::offset`])
+	mount: Option<(Ref, Affine3A)>,
 }
 
 impl EmitterFrames<'_> {
 	/// The bounds at the particle step belong to the same parent as its frame.
 	fn size_at(self, r: &Resolved<'_>, emitter: &super::particles::ParticleEmitter, size_channel: Option<&Channel>, time: f32) -> Vec3 {
-		if let Some((document, id)) = self.source && r.parent_by_ref.contains_key(&id) {
+		if let Some((document, id)) = self.source && self.mount.is_none() && r.parent_by_ref.contains_key(&id) {
 			let parent = r.birth_parent(document, id, time);
 			let Some(part) = document.dom.get_by_ref(parent).filter(|instance| props::is_a(instance, "BasePart")) else {
 				return Vec3::ZERO;
@@ -3126,7 +3131,7 @@ impl EmitterFrames<'_> {
 		if r.parent_by_ref.contains_key(&emitter) {
 			return from.min(live.motion_from);
 		}
-		for at in r.birth_chain(document, emitter, r.time) {
+		for at in r.birth_chain(document, r.birth_mount(document, emitter, self.mount.map(|(mount, _)| mount), r.time), r.time) {
 			if r.changing_mount(at) || document.dom.get_by_ref(at).is_some_and(|instance| {
 				props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot") && r.birth_primary(document, at, r.time).is_none()
 					&& (r.channel(at, "WorldPivotData").is_some() || props::cframe(instance, "WorldPivotData").is_none())
@@ -3142,8 +3147,10 @@ impl EmitterFrames<'_> {
 	}
 
 	fn sample(self, r: &Resolved<'_>, time: f32) -> Affine3A {
-		if let Some((document, emitter)) = self.source && let Some(frame) = r.birth_frame(document, emitter, time) {
-			return frame;
+		if let Some((document, emitter)) = self.source
+			&& let Some(frame) = r.birth_frame(document, r.birth_mount(document, emitter, self.mount.map(|(mount, _)| mount), time), time)
+		{
+			return self.mount.map_or(frame, |(_, offset)| frame * offset);
 		}
 		self.anchor.sample(&r.tracks, time)
 	}
@@ -3190,9 +3197,39 @@ impl TrailAnchor {
 	}
 }
 
+/// Where one end of a Trail is over time.
+#[derive(Clone, Copy)]
+enum TrailEnd {
+	Anchored(TrailAnchor),
+	/// What carries its attachment is set or tweened, or changes its parent ([`Resolved::birth_frame`])
+	Written,
+}
+
+impl TrailScan {
+	fn written(&self) -> bool {
+		matches!((self.end0, self.end1), (TrailEnd::Written, _) | (_, TrailEnd::Written))
+	}
+
+	/// Not where a live scene's take wrote a place at a frame it was scanned through already (from `placed_from` on): its
+	/// points there stand elsewhere now.
+	fn goes_on(&self, placed_from: f32) -> bool {
+		!self.written() || placed_from > self.previous + 1e-6
+	}
+}
+
+impl TrailEnd {
+	fn same(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Anchored(a), Self::Anchored(b)) => a.bits_eq(b),
+			(Self::Written, Self::Written) => true,
+			_ => false,
+		}
+	}
+}
+
 /// A trail's grid-frame ribbon history through `self.frames[..index]`, before appending any
 /// between-frame head or trimming expired / over-length tail points. Reused only when every
-/// [`TrailAnchor`] bit matches identically so `MinLength` decisions never drift with frame order,
+/// [`TrailEnd`] bit matches identically so `MinLength` decisions never drift with frame order,
 /// density, or thread scheduling while hitting the cache on every moving-part frame.
 ///
 /// Of the points that expired it keeps the last one the moment drawn dropped, and the length of the
@@ -3207,8 +3244,8 @@ pub struct TrailScan {
 	index: usize,
 	attachment0: Ref,
 	attachment1: Ref,
-	anchor0: TrailAnchor,
-	anchor1: TrailAnchor,
+	end0: TrailEnd,
+	end1: TrailEnd,
 	min_length: f32,
 	previous: f32,
 	fresh: bool,
@@ -4083,19 +4120,21 @@ pub struct Scans {
 	grid: Vec<f32>,
 	scans: std::collections::HashMap<(Ref, u64), RateScan>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
+	/// How many of the playback's actions they were made with
+	actions: usize,
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 }
 
 impl Resolved<'_> {
-	/// What this moment's history keeps for a later one ([`Scans`]).
+	/// What this moment's history keeps for a later one ([`Scans`]), of a playback with so many `actions`.
 	#[doc(hidden)]
-	pub fn into_scans(self) -> Scans {
+	pub fn into_scans(self, actions: usize) -> Scans {
 		let mut scans = self.scans.into_inner();
 		let mut trails = self.trails.into_inner();
 		if let Some(live) = self.live {
 			live.emitters.into_inner().into_scans(&mut scans, &mut trails);
 		}
-		Scans { grid: self.frames, scans, trails, beam_prefixes: self.beam_prefixes }
+		Scans { grid: self.frames, scans, trails, actions, beam_prefixes: self.beam_prefixes }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -4108,7 +4147,7 @@ impl Resolved<'_> {
 	/// Takes up what an earlier moment's history kept, when this one's frames begin with the frames it covered (as
 	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows).
 	#[doc(hidden)]
-	pub fn resume(&mut self, kept: Scans) {
+	pub fn resume(&mut self, kept: Scans, playback: &Playback) {
 		// Matching frame times alone cannot validate a beam's speed, switches or offsets. Only the
 		// forgotten prefix is immutable, even when a failed grow already appended more frames.
 		let common = kept.grid.iter().zip(&self.frames).take_while(|(a, b)| a.to_bits() == b.to_bits()).count();
@@ -4119,6 +4158,10 @@ impl Resolved<'_> {
 		}
 		*self.scans.get_mut() = kept.scans;
 		*self.trails.get_mut() = kept.trails;
+		// (a place written since, late for a frame scanned already)
+		let placed_from = playback.actions[kept.actions.min(playback.actions.len())..].iter()
+			.filter(|action| live::places(action)).map(|action| quantize(&self.grid, action.at)).fold(f32::INFINITY, f32::min);
+		self.trails.get_mut().retain(|_, scan| scan.goes_on(placed_from));
 	}
 }
 
@@ -4730,6 +4773,15 @@ impl Resolved<'_> {
 		Ok(())
 	}
 
+	/// What the emitter `referent` is on at `time`: its parent then, or the torso a ForceField is about (its `mount`,
+	/// which isn't its parent).
+	fn birth_mount(&self, document: &Document, referent: Ref, mount: Option<Ref>, time: f32) -> Ref {
+		match mount {
+			Some(torso) if document.dom.get_by_ref(referent).is_some_and(|instance| instance.parent() != torso) => torso,
+			_ => self.birth_parent(document, referent, time),
+		}
+	}
+
 	fn changing_mount(&self, at: Ref) -> bool {
 		self.parent_by_ref.contains_key(&at) || self.ref_by_key.contains_key(&(at, "PrimaryPart"))
 	}
@@ -4854,11 +4906,11 @@ impl Resolved<'_> {
 		Affine3A::from_translation(bounds.center())
 	}
 
-	/// Follow the spatial ancestry through non-spatial containers as beams::parent_frame does. Bound the walk
-	/// even for a cyclic parent assignment at a frame the caller skipped.
-	fn birth_chain<'a>(&'a self, document: &'a Document, emitter: Ref, time: f32) -> impl Iterator<Item = Ref> + 'a {
-		let parent = self.birth_parent(document, emitter, time);
-		std::iter::successors(Some(parent), move |&current| {
+	/// Follow the spatial ancestry of what an emitter is on at `time` ([`Resolved::birth_mount`]), or of a trail's
+	/// attachment, through non-spatial containers as beams::parent_frame does. Bound the walk even for a cyclic parent
+	/// assignment at a frame the caller skipped.
+	fn birth_chain<'a>(&'a self, document: &'a Document, mount: Ref, time: f32) -> impl Iterator<Item = Ref> + 'a {
+		std::iter::successors(Some(mount), move |&current| {
 			let instance = document.dom.get_by_ref(current)?;
 			if props::is_a(instance, "BasePart") || props::is_a(instance, "WorldRoot") {
 				return None;
@@ -4873,12 +4925,12 @@ impl Resolved<'_> {
 
 	/// A property channel overrides Motion only once it has a value. A part's CFrame is
 	/// absolute, an attachment's is local, and an attachment's Motion is already in world space.
-	fn birth_frame(&self, document: &Document, emitter: Ref, time: f32) -> Option<Affine3A> {
+	fn birth_frame(&self, document: &Document, mount: Ref, time: f32) -> Option<Affine3A> {
 		// Match beams::parent_frame: settle each parent's world pose before applying its
 		// child. Combining a small tip with a large local offset first can erase the tip.
 		let mut inner = [None, None];
 		let mut above = Vec::new();
-		let mut chain = self.birth_chain(document, emitter, time).peekable();
+		let mut chain = self.birth_chain(document, mount, time).peekable();
 		let base = loop {
 			let current = chain.next()?;
 			let instance = document.dom.get_by_ref(current)?;
@@ -4920,18 +4972,18 @@ impl Resolved<'_> {
 		// (vfx-model-emitter)
 		let orphan = emitter.mount.is_none() && document.dom.get_by_ref(parent).is_none_or(|instance| !props::is_a(instance, "BasePart") && !props::is_a(instance, "Attachment"));
 		let fixed = emitter.mount.is_some_and(|mount| mount.is_none()) || orphan;
-		let parent_now = if fixed {
-			emitter.cframe
+		let (parent_now, offset) = if fixed {
+			(emitter.cframe, None)
 		} else {
 			let frame = rest_cframe(document, parent)?;
 			// a legacy effect's system keeps its own frame on the mount (its offset along the effect's up
 			// axis, the turn a system emitting outwards takes): scene::legacy made it from the same rest
-			if emitter.mount.is_some() { emitter.cframe } else { frame }
+			if emitter.mount.is_some() { (emitter.cframe, Some(frame.inverse() * emitter.cframe)) } else { (frame, None) }
 		};
 		let track = if fixed { None } else { self.track_of(document, parent) };
-		let mut historical = emitter.mount.is_none() && !fixed
+		let mut historical = !fixed
 			&& (self.parent_by_ref.contains_key(&referent)
-				|| self.birth_chain(document, referent, self.time).any(|at| {
+				|| self.birth_chain(document, parent, self.time).any(|at| {
 					self.channel(at, "CFrame").is_some() || self.changing_mount(at)
 						|| self.channel(at, "WorldPivotData").is_some()
 						|| document.dom.get_by_ref(at).is_some_and(|instance| {
@@ -4964,7 +5016,7 @@ impl Resolved<'_> {
 				self.emitter_anchor(track, parent_now, self.time)
 			}
 		};
-		Some(EmitterPlace { parent, parent_now, track, anchor, historical, fixed })
+		Some(EmitterPlace { parent, parent_now, track, anchor, historical, offset, fixed })
 	}
 
 	/// One emitter's particles at the moment drawn ([`Resolved::apply_history_timed`]), and the substeps its Rate's
@@ -4987,10 +5039,10 @@ impl Resolved<'_> {
 			}
 		}
 		let base_timeline = self.timelines.get(&referent).unwrap_or(&empty_timeline);
-		let Some(EmitterPlace { parent, parent_now, track, anchor, historical, fixed }) = self.emitter_place(document, emitter, referent) else {
+		let Some(EmitterPlace { parent, parent_now, track, anchor, historical, offset, fixed }) = self.emitter_place(document, emitter, referent) else {
 			return 0;
 		};
-		let mount = EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)) };
+		let mount = EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)), mount: offset.map(|offset| (parent, offset)) };
 		let frame_at = |t: f32| mount.sample(self, t);
 		// LockedToPart particles stay behind once physics moves the part (Motion::physics_from)
 		let physics = track.and_then(|index| self.tracks[index].physics_from).filter(|&from| emitter.locked_to_part && time > from);
@@ -5334,26 +5386,65 @@ impl Resolved<'_> {
 		(changes.len() > 1).then(|| changes.into())
 	}
 
-	/// Where a trail's two attachments are over time ([`Resolved::trail_anchor`]).
-	fn trail_anchors(&self, document: &Document, trail: &super::trails::Trail) -> (TrailAnchor, TrailAnchor) {
-		let track0 = self.track_of(document, trail.attachment0);
-		let track1 = self.track_of(document, trail.attachment1);
-		(self.trail_anchor(document, trail.attachment0, trail.cframe0, track0, self.time), self.trail_anchor(document, trail.attachment1, trail.cframe1, track1, self.time))
+	/// Where a trail's two attachments are over time.
+	fn trail_ends(&self, document: &Document, trail: &super::trails::Trail) -> (TrailEnd, TrailEnd) {
+		let end = |attachment: Ref, cframe: Affine3A| {
+			if self.end_written(document, attachment) {
+				return TrailEnd::Written;
+			}
+			TrailEnd::Anchored(self.trail_anchor(document, attachment, cframe, self.track_of(document, attachment), self.time))
+		};
+		(end(trail.attachment0, trail.cframe0), end(trail.attachment1, trail.cframe1))
 	}
 
-	/// A trail's points at the moment drawn ([`Resolved::apply_history_timed`]), its attachments anchored so: its scan
+	/// Whether a set, a tween or a new parent moves a trail's attachment: its past places are then those of its chain at
+	/// each frame, not of a track.
+	fn end_written(&self, document: &Document, attachment: Ref) -> bool {
+		if self.channels.is_empty() && self.parents.is_empty() && self.refs.is_empty() {
+			return false;
+		}
+		self.birth_chain(document, attachment, self.time).any(|at| {
+			let Some(instance) = document.dom.get_by_ref(at) else { return false };
+			if self.channel(at, "CFrame").is_some() {
+				return true;
+			}
+			// (a part's place is its own, whatever its parent)
+			if props::is_a(instance, "BasePart") {
+				return false;
+			}
+			// (one made without a parent and given its only one has been nowhere else)
+			let moves = self.parent_by_ref.get(&at).is_some_and(|&index| self.homes[index].is_some() || self.parents[index].1.len() > 1);
+			if moves || self.ref_by_key.contains_key(&(at, "PrimaryPart")) || self.channel(at, "WorldPivotData").is_some() {
+				return true;
+			}
+			props::is_a(instance, "Model")
+				&& !props::is_a(instance, "WorldRoot")
+				&& match self.birth_primary(document, at, self.time) {
+					Some(part) => self.channel(part, "PivotOffset").is_some(),
+					None => {
+						props::cframe(instance, "WorldPivotData").is_none()
+							&& self.birth_bounds(document, at).parts.iter().any(|&(part, moved)| moved || self.channel(part, "CFrame").is_some() || self.channel(part, "Size").is_some())
+					}
+				}
+		})
+	}
+
+	/// A trail's points at the moment drawn ([`Resolved::apply_history_timed`]), its attachments moving so: its scan
 	/// (`kept`, where it holds) taken on through the frames not scanned yet, and what the next moment goes on from.
-	fn trail_history(&self, trail: &mut super::trails::Trail, anchor0: TrailAnchor, anchor1: TrailAnchor, kept: Option<TrailScan>, next_frame: Option<f32>) -> TrailScan {
+	fn trail_history(&self, document: &Document, trail: &mut super::trails::Trail, end0: TrailEnd, end1: TrailEnd, kept: Option<TrailScan>, next_frame: Option<f32>) -> TrailScan {
 		let time = self.time;
 		let empty_timeline = Timeline::default();
 		let timeline = self.timelines.get(&trail.referent).unwrap_or(&empty_timeline);
+		let (attachment0, attachment1, now0, now1) = (trail.attachment0, trail.attachment1, trail.cframe0, trail.cframe1);
+		let place = |end: TrailEnd, attachment: Ref, now: Affine3A, t: f32| match end {
+			TrailEnd::Anchored(anchor) => anchor.sample(&self.tracks, t),
+			TrailEnd::Written => self.birth_frame(document, attachment, t).unwrap_or(now),
+		};
 		let sample = |t: f32| -> TrailPoint {
-			let cframe0 = anchor0.sample(&self.tracks, t);
-			let cframe1 = anchor1.sample(&self.tracks, t);
 			TrailPoint {
 				time: t,
-				position0: Vec3::from(cframe0.translation),
-				position1: Vec3::from(cframe1.translation),
+				position0: Vec3::from(place(end0, attachment0, now0, t).translation),
+				position1: Vec3::from(place(end1, attachment1, now1, t).translation),
 				starts_strip: false,
 			}
 		};
@@ -5401,8 +5492,8 @@ impl Resolved<'_> {
 					&& scan.attachment0 == trail.attachment0
 					&& scan.attachment1 == trail.attachment1
 					&& (min_channel.is_some() || scan.min_length.to_bits() == trail.min_length.to_bits())
-					&& scan.anchor0.bits_eq(&anchor0)
-					&& scan.anchor1.bits_eq(&anchor1)
+					&& scan.end0.same(&end0)
+					&& scan.end1.same(&end1)
 					// (the points it let go of are expired under this Lifetime too)
 					&& lifetime <= scan.cut_for =>
 			{
@@ -5527,8 +5618,8 @@ impl Resolved<'_> {
 			index: self.frames.len(),
 			attachment0: trail.attachment0,
 			attachment1: trail.attachment1,
-			anchor0,
-			anchor1,
+			end0,
+			end1,
 			min_length: trail.min_length,
 			previous,
 			fresh,
@@ -5649,14 +5740,17 @@ impl Resolved<'_> {
 			light.placed = true;
 		}
 		let next_frame = self.grid.get(self.grid.partition_point(|&frame| frame <= time + 1e-6)).copied();
+		if let Some(live) = self.live.as_deref() {
+			self.trails.lock().retain(|_, scan| scan.goes_on(live.placed_from));
+		}
 		match self.live.as_deref() {
 			// a live scene's trails go on from the frame before ([`live_emitters`])
 			Some(live) if self.fast => self.live_trails(live, document, &mut scene.trails, next_frame),
 			_ => {
 				for trail in &mut scene.trails {
-					let (anchor0, anchor1) = self.trail_anchors(document, trail);
+					let (end0, end1) = self.trail_ends(document, trail);
 					let kept = self.trails.lock().get(&trail.referent).cloned();
-					let scan = self.trail_history(trail, anchor0, anchor1, kept, next_frame);
+					let scan = self.trail_history(document, trail, end0, end1, kept, next_frame);
 					self.trails.lock().insert(trail.referent, scan);
 				}
 			}

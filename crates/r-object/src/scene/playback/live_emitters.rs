@@ -46,11 +46,11 @@ struct TrailSlot {
 
 /// An anchor kept from the frame before for an attachment now at `cframe`: one on a track while nothing its place on the
 /// track is worked out from changed ([`live::Extra::places`]), a still one while it stands where it stood.
-fn anchor_holds(anchor: &TrailAnchor, cframe: &glam::Affine3A) -> bool {
-	match anchor {
-		TrailAnchor::Tracked { .. } => true,
-		TrailAnchor::Static { cframe: was } => affine_bits_eq(was, cframe),
-		TrailAnchor::Dynamic { .. } => false,
+fn end_holds(end: &super::TrailEnd, cframe: &glam::Affine3A) -> bool {
+	match end {
+		super::TrailEnd::Anchored(TrailAnchor::Tracked { .. }) => true,
+		super::TrailEnd::Anchored(TrailAnchor::Static { cframe: was }) => affine_bits_eq(was, cframe),
+		super::TrailEnd::Anchored(TrailAnchor::Dynamic { .. }) | super::TrailEnd::Written => false,
 	}
 }
 
@@ -339,7 +339,7 @@ impl Resolved<'_> {
 						continue;
 					}
 					previous = Some(frame);
-					for at in self.birth_chain(document, id, frame) {
+					for at in self.birth_chain(document, self.birth_mount(document, id, emitter.mount, frame), frame) {
 						moved |= changes_after_birth(at);
 						retain(at);
 						let Some(instance) = document.dom.get_by_ref(at) else { continue };
@@ -373,32 +373,58 @@ impl Resolved<'_> {
 				*at = at.min(oldest);
 			}
 		}
+		// (trails are drawn before: their scans are this frame's)
+		for scan in emitters.trails.iter().filter_map(|slot| slot.scan.as_ref()) {
+			self.trail_needs(document, scan, &mut needs);
+		}
 		*live.needs.lock() = needs;
 		(substeps, kept)
 	}
 
+	/// How far back a trail whose attachments are set or tweened reads: a write that comes late has it scanned again. Its
+	/// oldest point can be from long ago (a trail that is off or stands still makes no new ones), but none older than the
+	/// longest Lifetime is drawn, whatever Lifetime the playback gives it later.
+	pub(super) fn trail_needs(&self, document: &Document, scan: &TrailScan, needs: &mut live::Needs) {
+		let Some(first) = scan.points.first() else { return };
+		let first = first.time.max(self.time - crate::scene::trails::LONGEST_LIFE);
+		let oldest = first - NEED_MARGIN;
+		for (end, attachment) in [(scan.end0, scan.attachment0), (scan.end1, scan.attachment1)] {
+			if !matches!(end, super::TrailEnd::Written) {
+				continue;
+			}
+			for at in [scan.time.max(first), first].into_iter().flat_map(|frame| self.birth_chain(document, attachment, frame)) {
+				let from = needs.refs.entry(at).or_insert(oldest);
+				*from = from.min(oldest);
+				if let Some(track) = self.birth_track(at) {
+					let from = needs.tracks.entry(track).or_insert(oldest);
+					*from = from.min(oldest);
+				}
+			}
+		}
+	}
+
 	/// [`Resolved::apply_history_timed`]'s trails for a live scene's resolution: each scan goes on from its slot, its
-	/// attachments' anchors kept where they hold ([`anchor_holds`]).
+	/// attachments' anchors kept where they hold ([`end_holds`]).
 	pub(super) fn live_trails(&self, live: &live::Extra, document: &Document, trails: &mut [Trail], next_frame: Option<f32>) {
 		let mut emitters = live.emitters.lock();
 		emitters.align_trails(trails, self);
 		for (slot, trail) in emitters.trails.iter_mut().zip(trails.iter_mut()) {
-			let (anchor0, anchor1) = match &slot.scan {
+			let (end0, end1) = match &slot.scan {
 				Some(scan)
 					if scan.attachment0 == trail.attachment0
 						&& scan.attachment1 == trail.attachment1
 						&& !live.places
 						&& live.place_refs.is_empty()
-						&& anchor_holds(&scan.anchor0, &trail.cframe0)
-						&& anchor_holds(&scan.anchor1, &trail.cframe1) =>
+						&& end_holds(&scan.end0, &trail.cframe0)
+						&& end_holds(&scan.end1, &trail.cframe1) =>
 				{
-					(scan.anchor0, scan.anchor1)
+					(scan.end0, scan.end1)
 				}
-				_ => self.trail_anchors(document, trail),
+				_ => self.trail_ends(document, trail),
 			};
 			// (or the one a resolution made anew took up: [`Resolved::resume`])
-			let kept = slot.scan.take().or_else(|| self.trails.lock().remove(&trail.referent));
-			slot.scan = Some(self.trail_history(trail, anchor0, anchor1, kept, next_frame));
+			let kept = slot.scan.take().or_else(|| self.trails.lock().remove(&trail.referent)).filter(|scan| scan.goes_on(live.placed_from));
+			slot.scan = Some(self.trail_history(document, trail, end0, end1, kept, next_frame));
 		}
 	}
 
@@ -503,7 +529,7 @@ impl Resolved<'_> {
 		let check_place = historical || live.places || (live.new_channels && live.written_from.is_finite())
 			|| (!live.place_refs.is_empty() && worked.chain.iter().any(|referent| live.place_refs.contains(referent)));
 		let (parent_now, anchor) = if check_place {
-			let EmitterPlace { parent, parent_now, track, anchor, historical: now_historical, fixed } = self.emitter_place(document, emitter, referent)?;
+			let EmitterPlace { parent, parent_now, track, anchor, historical: now_historical, fixed, .. } = self.emitter_place(document, emitter, referent)?;
 			let size_index = self.channel_by_key.get(&(parent, "Size")).copied();
 			if historical != now_historical || (historical && live.structure) {
 				return None;
@@ -543,7 +569,7 @@ impl Resolved<'_> {
 		}
 		let empty = Timeline::default();
 		let size_channel = worked.size_index.map(|index| &self.channels[index]);
-		let mount = super::EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)) };
+		let mount = super::EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)), mount: None };
 		let timeline: &Timeline = if self.playback.viewer.is_empty() {
 			self.timelines.get(&referent).unwrap_or(&empty)
 		} else {
