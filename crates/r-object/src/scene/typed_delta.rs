@@ -194,6 +194,9 @@ fn preserve_property(name: &str) -> bool {
 			| "LightingStyle"
 			| "PrioritizeLightingQuality"
 			| "Source"
+			// a Humanoid that holds none is at its MaxHealth, not at the class's 100
+			| "Health"
+			| "Health_XML"
 	) || name.ends_with("Content")
 		|| name.ends_with("AssetId")
 }

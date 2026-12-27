@@ -1347,6 +1347,54 @@
 		}
 	}
 
+	/// A Humanoid's Health of 100 is the class's default, but at a MaxHealth of 200 its name tag shows half a bar. (A live scene keeps
+	/// its Humanoids' Health where it keeps a StarterGui: see `chrome::keeps_live_health`.)
+	#[test]
+	fn a_health_of_100_survives_live_default_stripping() {
+		use crate::scene::guis::GuiKind;
+		use crate::scene::typed_delta::{TypedDeltaFrame, TypedDeltaInstance};
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{Ustr, ustr};
+
+		type Properties = Vec<(Ustr, Variant)>;
+		let health = |scene: &Scene| scene.guis.iter().find_map(|gui| if let GuiKind::NameTag(tag) = &gui.kind { Some(tag.health) } else { None });
+		for (max, share) in [(200.0f32, Some(0.5)), (100.0, None)] {
+			let rig: [(&str, &str, Properties); 3] = [
+				("Model", "Rig", Vec::new()),
+				("Part", "Head", vec![(ustr("Size"), Vector3::new(2.0, 1.0, 1.0).into()), (ustr("CFrame"), CFrame::new(Vector3::new(0.0, 4.5, 0.0), Matrix3::identity()).into())]),
+				("Humanoid", "Humanoid", vec![(ustr("MaxHealth"), max.into()), (ustr("Health_XML"), 100.0f32.into())]),
+			];
+			let mut root = InstanceBuilder::new("Model").with_name("Rig");
+			let mut instances = Vec::new();
+			for (record_id, (class, name, properties)) in (0u32..).zip(rig) {
+				if record_id != 0 {
+					root.add_child(InstanceBuilder::new(class).with_name(name).with_properties(properties.clone()));
+				}
+				instances.push(TypedDeltaInstance {
+					record_id,
+					parent_record: (record_id != 0).then_some(0),
+					parent_folder: None,
+					create_folder: None,
+					class_name: class.into(),
+					name: name.into(),
+					path: if record_id == 0 { name.into() } else { format!("Rig.{name}") },
+					properties,
+					inline_refs: Vec::new(),
+				});
+			}
+			let starter_gui = || InstanceBuilder::new("StarterGui").with_name("~StarterGui");
+			let bytes = model(vec![root, starter_gui()]);
+			let offline = crate::scene::extract::extract(&load::read_bytes(&bytes).unwrap());
+			let mut binary = Live::new();
+			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+			let mut typed = Live::new();
+			typed.push_typed(TypedDeltaFrame { instances, file_roots: vec![starter_gui()], frames: vec![0.0], ..Default::default() }).unwrap();
+			for (source, scene) in [("offline", offline), ("binary", binary.scene().unwrap()), ("typed", typed.scene().unwrap())] {
+				assert_eq!(health(&scene), Some(share), "{source}, 100 of {max}");
+			}
+		}
+	}
+
 	/// Differential proof: identical multi-frame streams fed through `Live::push` (.rbxm + JSON)
 	/// and `Live::push_typed` (`TypedDeltaFrame`) must yield identical scenes, histories, and cameras
 	/// on every single frame (including multi-root folders, ContentId folding, inline/cross-take refs,
