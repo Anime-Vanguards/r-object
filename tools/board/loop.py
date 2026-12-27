@@ -170,6 +170,14 @@ def command(c, r_object, out):
 	raise SystemExit(f"loop: {c['group']}/{c['name']}: {why or 'board.py ran nothing'}")
 
 
+def set_value(text):
+	"""What `--set <path>.<Property>=<text>` gives the property: a number, true, false or an array, else the text itself, as r-object reads it."""
+	try:
+		return json.loads(text)
+	except ValueError:
+		return text
+
+
 def job_of(cmd, record):
 	"""The render job r-object's command line makes of `cmd` (main.rs render), its script's recording in `record`. Returns (the
 	job, the recording's seconds and mode, or None for a place file)."""
@@ -200,7 +208,7 @@ def job_of(cmd, record):
 			for text in sets:
 				path, value = text.split("=", 1)
 				target, name = path.rsplit(".", 1)
-				actions.append({"at": 0.0, "target": target, "set": {name: json.loads(value)}})
+				actions.append({"at": 0.0, "target": target, "set": {name: set_value(value)}})
 			job["playbackOverlay"] = {"actions": actions}
 	elif sets or "time" in o:
 		raise SystemExit("loop: a place file with a playback, which loop.py's job_of does not know")

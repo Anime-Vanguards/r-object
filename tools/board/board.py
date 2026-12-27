@@ -274,6 +274,13 @@ def lighting_sets(c):
 		"--set", f"Lighting.PrioritizeLightingQuality={'true' if prioritize else 'false'}"]
 
 
+def map_sets(c):
+	"""The uploaded maps of a case's plates (scenes/appearance.luau). A script may not write a SurfaceAppearance's maps, only a saved place
+	holds them, so r-object takes them as playback sets."""
+	return [text for n, plate in enumerate(c["context"].get("plates") or [], 1) for name, uri in plate["maps"].items() if isinstance(uri, str)
+		for text in ("--set", f"Plate{n}.SurfaceAppearance.{name}Content={uri}")]
+
+
 def r_object_script(c, ctx=None):
 	"""The .luau input r-object renders for a case: the prelude, the case's Context (r-object's side of it) and its builder."""
 	ctx = r_object_side(c)[0] if ctx is None else ctx
@@ -548,7 +555,7 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 		time = (c["settle"] + 30 * (c["frames"] - 1)) / 60
 	if time is not None:
 		args += ["--time", repr(time)]
-	args += lighting_sets(c)
+	args += lighting_sets(c) + map_sets(c)
 	# (a case that writes SmoothingAngle: Studio's Edit mode, where its takes were recorded, allows the write; a play run refuses it and
 	# the script stops. r-object before 0ee386387 refuses the option.)
 	if any(name == "SmoothingAngle" for op in ctx.get("csg") or [] for name, _ in op.get("props") or []):

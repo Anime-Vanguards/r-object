@@ -161,6 +161,17 @@ class LightingSets(unittest.TestCase):
 	def test_a_case_naming_none_of_the_three_gets_no_sets(self):
 		self.assertEqual(self.sets(ClockTime=14.5), [])
 
+	def test_the_loop_reads_a_set_as_r_object_does(self):
+		import loop
+		read = [loop.set_value(text) for text in ("4", "true", "[1, 0.5]", "rbxassetid://9873295432")]
+		self.assertEqual(read, [4, True, [1, 0.5], "rbxassetid://9873295432"])
+
+	def test_an_uploaded_map_reaches_r_object_as_a_set(self):
+		plates = [{"maps": {"ColorMap": [0, 0, 0]}}, {"maps": {"ColorMap": [0, 0, 0], "NormalMap": "rbxassetid://9873295432"}}]
+		self.assertEqual(board.map_sets({"context": {"plates": plates}}),
+			["--set", 'Plate2.SurfaceAppearance.NormalMapContent=rbxassetid://9873295432'])
+		self.assertEqual(board.map_sets({"context": {}}), [])
+
 
 class Places(unittest.TestCase):
 	def test_a_place_case_is_keyed_by_its_file_and_drawn_from_it(self):

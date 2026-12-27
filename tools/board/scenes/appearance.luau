@@ -1,5 +1,6 @@
--- Plates with a SurfaceAppearance whose maps hold one colour each (tools/board/README.md): Context.plates become copies of a level square
--- made as an EditableMesh, its u towards -X and an image's up towards +Z, and each map an EditableImage. Nothing is downloaded.
+-- Plates with a SurfaceAppearance (tools/board/README.md): Context.plates become copies of a level square made as an EditableMesh, its u
+-- towards -X and an image's up towards +Z. Each map is a colour, which becomes an EditableImage, or an uploaded image's URI, which no script
+-- may write: board.py's map_sets gives it to Plate<n>.
 local AssetService = game:GetService("AssetService")
 
 local function image(rgb)
@@ -30,16 +31,22 @@ end
 return function(Context)
 	board.world(Context)
 	local plate = square()
-	for _, spec in Context.plates do
+	for n, spec in Context.plates do
 		local part, maps = plate:Clone(), {}
-		part.Anchored = true
+		part.Name, part.Anchored = `Plate{n}`, true
 		for _, pair in spec.props do
 			(part :: any)[pair[1]] = board.value(pair[2])
 		end
-		for name, rgb in spec.maps do
-			maps[name] = image(rgb)
+		for name, map in spec.maps do
+			if type(map) ~= "string" then
+				maps[name] = image(map)
+			end
 		end
-		AssetService:CreateSurfaceAppearanceAsync(maps).Parent = part
+		local appearance = if next(maps) then AssetService:CreateSurfaceAppearanceAsync(maps) else Instance.new("SurfaceAppearance")
+		if spec.tint then
+			appearance.Color = Color3.new(spec.tint[1], spec.tint[2], spec.tint[3])
+		end
+		appearance.Parent = part
 		part.Parent = workspace
 	end
 end

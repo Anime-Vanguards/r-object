@@ -2,6 +2,20 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-27: 60 more scenes of SurfaceAppearances, 40 of them with uploaded maps
+
+The board grows by 60 scenes with its next score, from 4,003 to 4,063. Of the 60, 20 match and 40 differ; before
+SurfaceAppearances' relief was drawn a little flatter (`SURFACE_APPEARANCE_RELIEF`) it was 8 and 52. The scenes it had keep their results; the eight
+of the entry below get new keys, since the builder they share now takes uploaded maps too, and still match.
+
+- **What they are:** the same level square under the sun alone, turned by 0, 90, 180 and 270 degrees. Five squares have a normal map of one colour,
+  (125, 129, 255). Ten have the four maps Roblox's materials page lists for Metal, uploaded images with relief.
+- **How they were recorded:** as the eight below, two sessions with these squares at the same places among other plates. The two sessions are the same in
+  every pixel of the 60 frames, so nothing these scenes miss is Roblox's own noise.
+- **What fails:** the one-colour scenes all match; at the map's own slopes 12 of the 20 were off by 2 or 3 levels, the brightness of the whole square.
+  All 40 with uploaded maps are off in the fine grain of the shine: 12 to 35 % of a frame past the limit, by 4 to 19 levels at most.
+- **How r-object gets uploaded maps:** a script may not write them to a SurfaceAppearance, only a saved place holds them, so the board gives them as `--set`.
+
 ## 2026-12-27: eight scenes of a SurfaceAppearance's normal map, cut from an earlier recording
 
 The board grows by eight scenes with its next score, from 3,995 to 4,003. The scenes it had keep their keys, takes and results.
