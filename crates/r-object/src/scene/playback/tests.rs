@@ -3348,6 +3348,106 @@
 		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!("Fx.Holder.C"))], ..Default::default() }.resolve(&document).is_err());
 	}
 
+	/// The Enabled and TimeScale of an effect count for what it emits however a playback writes them: a tween, a set back to
+	/// the file's value and an `add` as the plain sets that hold the same values.
+	#[test]
+	fn an_effect_s_switch_and_time_scale_are_tweened_and_put_back() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let world = |class: &str, on: bool| {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+			let a = model.child(arm, InstanceBuilder::new("Attachment").with_name("A"));
+			let b = model.child(arm, InstanceBuilder::new("Attachment").with_name("B"));
+			let mut effect = InstanceBuilder::new(class).with_name("E").with_property("Enabled", on);
+			if matches!(class, "Beam" | "Trail") {
+				effect = effect.with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b));
+			}
+			model.child(arm, effect);
+			model.into_document()
+		};
+		let tween = |text: &str| Playback { tweens: vec![spec::tween(text).unwrap()], ..Default::default() };
+		let sets = |texts: &[String]| Playback { actions: texts.iter().map(|text| spec::set(text).unwrap()).collect(), ..Default::default() };
+		let plain = |texts: &[&str]| sets(&texts.iter().map(|text| text.to_string()).collect::<Vec<_>>());
+		let keys = |property: &str, keys: serde_json::Value| -> Playback {
+			serde_json::from_value(serde_json::json!({"tweens": [{"target": "Fx.Arm.E", "property": property, "keys": keys}]})).unwrap()
+		};
+		let same = |class: &str, on: bool, playback: &Playback, expected: &Playback, what: &str| {
+			let document = world(class, on);
+			let effect = resolve(&document, "Fx.Arm.E").unwrap()[0];
+			let read = |playback: &Playback| {
+				let resolved = playback.resolve_at(&document, 1.5).unwrap();
+				let timeline = &resolved.timelines[&effect];
+				(0..=90).map(|i| i as f32 / 60.0).map(|t| (timeline.enabled_at(t), timeline.particle_time(0.0, t), timeline.spawn_time(0.0, t))).collect::<Vec<_>>()
+			};
+			let (found, expected) = (read(playback), read(expected));
+			for (i, (found, expected)) in found.iter().zip(&expected).enumerate() {
+				assert!(found.0 == expected.0 && (found.1 - expected.1).abs() < 1e-4 && (found.2 - expected.2).abs() < 1e-4, "{class}, {what}, frame {i}: {found:?}, not {expected:?}");
+			}
+			assert!(what.contains("back") || expected.iter().any(|frame| *frame != expected[0]), "{class}, {what}: nothing happens");
+		};
+		for class in ["ParticleEmitter", "Trail", "Beam", "Fire", "Smoke", "Sparkles"] {
+			// a tween to false is on until its end (30 steps from the frame before 0.5 s), one to true from its first step
+			same(class, true, &tween("Fx.Arm.E.Enabled=false@0.5+0.5:Linear"), &plain(&["Fx.Arm.E.Enabled=false@0.98333"]), "tweened off");
+			same(class, false, &tween("Fx.Arm.E.Enabled=true@0.5+0.5:Linear"), &plain(&["Fx.Arm.E.Enabled=true@0.5"]), "tweened on");
+			same(class, true, &keys("Enabled", serde_json::json!([{"at": 0, "value": true}, {"at": 0.5, "value": false}])), &plain(&["Fx.Arm.E.Enabled=false@0.5"]), "off by keys");
+			same(class, true, &plain(&["Fx.Arm.E.Enabled=false@0.2", "Fx.Arm.E.Enabled=initial@0.6"]), &plain(&["Fx.Arm.E.Enabled=false@0.2", "Fx.Arm.E.Enabled=true@0.6"]), "put back");
+			if matches!(class, "Trail" | "Beam") {
+				continue;
+			}
+			let steps: Vec<String> = (30..=59).map(|i| format!("Fx.Arm.E.TimeScale={}@{}", 1.0 - (i - 29) as f32 / 30.0, i as f32 / 60.0)).collect();
+			same(class, true, &tween("Fx.Arm.E.TimeScale=0@0.5+0.5:Linear"), &sets(&steps), "slowed by a tween");
+			same(class, true, &plain(&["Fx.Arm.E.TimeScale=0.25@0.2", "Fx.Arm.E.TimeScale=initial@0.6"]), &plain(&["Fx.Arm.E.TimeScale=0.25@0.2", "Fx.Arm.E.TimeScale=1@0.6"]), "TimeScale put back");
+			same(class, true, &plain(&["Fx.Arm.E.TimeScale=0.25@0.2", "Fx.Arm.E.TimeScale+=0.5@0.6"]), &plain(&["Fx.Arm.E.TimeScale=0.25@0.2", "Fx.Arm.E.TimeScale=0.75@0.6"]), "added to");
+			// one emitter's timeScale action among a tween's steps stands until the next one
+			let mut with = tween("Fx.Arm.E.TimeScale=0@0.5+0.5:Linear");
+			with.actions.push(Action { at: 1.2, target: "Fx.Arm.E".into(), time_scale: Some(1.0), ..Default::default() });
+			let mut expected = sets(&steps);
+			expected.actions.push(Action { at: 1.2, target: "Fx.Arm.E".into(), time_scale: Some(1.0), ..Default::default() });
+			same(class, true, &with, &expected, "a timeScale after a tween");
+		}
+		// what is forced on the command line still wins
+		let mut forced = tween("Fx.Arm.E.Enabled=true@0.5+0.5:Linear");
+		forced.actions.push(Action { at: 0.8, target: "Fx.Arm.E".into(), enabled: Some(false), force: true, ..Default::default() });
+		same("ParticleEmitter", false, &forced, &plain(&["Fx.Arm.E.Enabled=true@0.5", "Fx.Arm.E.Enabled=false@0.8"]), "forced off");
+		// and the cost report's reading: an emitter tweened off ends
+		let document = world("ParticleEmitter", true);
+		assert!(tween("Fx.Arm.E.Enabled=false@0.5+0.5:Linear").natural_end_info(&document).looping_emitters.is_empty());
+	}
+
+	/// TweenService on a boolean: true at every step but one that stands at false.
+	#[test]
+	fn a_boolean_is_true_until_a_tween_stands_at_false() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		for (name, on) in [("On", true), ("Off", false)] {
+			model.child(arm, rbx_dom_weak::InstanceBuilder::new("PointLight").with_name(name).with_property("Enabled", on));
+		}
+		let mut document = model.into_document();
+		for (text, changes) in [
+			("Fx.Arm.On.Enabled=false@0+1:Linear", vec![59]),
+			("Fx.Arm.Off.Enabled=true@0+1:Linear", vec![0]),
+			("Fx.Arm.On.Enabled=false@0+1:Back:Out", vec![59]),
+			("Fx.Arm.Off.Enabled=true@0+0.5:Linear:reverses", vec![0, 59]),
+		] {
+			let playback = Playback { tweens: vec![spec::tween(text).unwrap()], ..Default::default() };
+			let path = &text[..text.find(".Enabled").unwrap()];
+			let mut on = path.ends_with(".On");
+			let mut found = Vec::new();
+			for i in 0..=70 {
+				let undo = state_at(&playback, &mut document, i as f32 / 60.0);
+				let now = props::bool(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), "Enabled", true);
+				undo.restore(&mut document);
+				if now != on {
+					found.push(i);
+					on = now;
+				}
+			}
+			assert_eq!(found, changes, "{text}");
+		}
+	}
+
 	/// Trail.Attachment0 and Attachment1 (create.roblox.com/docs/reference/engine/classes/Trail):
 	/// changing either removes the segments already drawn, even if the next view sees the original pair.
 	#[test]

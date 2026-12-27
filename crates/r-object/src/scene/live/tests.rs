@@ -2220,6 +2220,36 @@
 		}
 	}
 
+	/// A live effect's switch and TimeScale put back to the file's value, or added to, count for its particles as the plain values do.
+	#[test]
+	fn a_live_effect_s_switch_and_time_scale_are_put_back() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(InstanceBuilder::new("Fire").with_name("E").with_property("Enabled", true))]);
+		let parents = [String::new()];
+		let run = |sets: &[(usize, &str, serde_json::Value)], mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			let seen = (0..=60).map(|i| {
+				let actions: Vec<_> = sets.iter().filter(|(at, ..)| *at == i).map(|(_, name, value)| serde_json::json!({"at": i as f32 / 64.0, "target": "Arm.E", "set": {*name: value}})).collect();
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				live.frame().unwrap().particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born))).collect::<Vec<_>>()
+			}).collect::<Vec<_>>();
+			assert_eq!(live.differed(), 0);
+			seen
+		};
+		let back = || serde_json::json!({"initial": true});
+		for (relative, plain) in [
+			([(10, "Enabled", false.into()), (30, "Enabled", back())], [(10, "Enabled", false.into()), (30, "Enabled", true.into())]),
+			([(10, "TimeScale", 0.25.into()), (30, "TimeScale", back())], [(10, "TimeScale", 0.25.into()), (30, "TimeScale", 1.into())]),
+			([(10, "TimeScale", 0.25.into()), (30, "TimeScale", serde_json::json!({"add": 0.5}))], [(10, "TimeScale", 0.25.into()), (30, "TimeScale", 0.75.into())]),
+		] {
+			let expected = run(&plain, super::Mode::Anew);
+			assert_ne!(expected, run(&plain[..1], super::Mode::Anew), "{plain:?}");
+			for mode in [super::Mode::Anew, super::Mode::Kept, super::Mode::Check] {
+				assert!(run(&relative, mode) == expected, "{relative:?}");
+			}
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {

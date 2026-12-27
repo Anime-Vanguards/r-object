@@ -1147,7 +1147,13 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
 	let progress = if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration };
-	channel.interpolate(from, &to, ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out"))))
+	let alpha = ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out")));
+	// a boolean is true but where the tween stands at false: one to true is from its first step on, one to false until its
+	// end (TweenService on Enabled in a playtest, Studio 0.751: also past the end with Back, and back again)
+	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+		return serde_json::Value::Bool(if from { to || alpha != 1.0 } else { to && alpha != 0.0 });
+	}
+	channel.interpolate(from, &to, alpha)
 }
 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
@@ -1565,6 +1571,39 @@ impl Channel {
 		self.tweens = self.events.iter().any(|(_, event)| matches!(event, Event::Tween(_)));
 	}
 
+	/// Whether this is an Enabled or a TimeScale with more than plain values set: a tween, or a set that reads the value
+	/// before it (`add`) or the file's (`initial`).
+	fn works_out_switch(&self) -> bool {
+		matches!(self.property, "Enabled" | "TimeScale") && (!self.keyframes.is_empty() || self.events.iter().any(|(_, event)| !matches!(event, Event::Set(value, _) if plain_switch(value))))
+	}
+
+	/// An effect's switches or TimeScales as this channel ([`Channel::works_out_switch`]) has them at each frame: each
+	/// change, and each value set.
+	fn switch_events(&self, class: &str, grid: &[f32], timeline: &mut Timeline) {
+		let (enabled, scale) = (self.property == "Enabled" && switchable(class), self.property == "TimeScale" && timed(class));
+		if !enabled && !scale {
+			return;
+		}
+		let mut before = None;
+		let mut next = 0;
+		for &frame in grid {
+			let first = next;
+			next += self.events[first..].partition_point(|(at, _)| *at <= frame + 1e-6);
+			let Some(value) = self.at(frame).or_else(|| (next > 0).then(|| self.initial.clone()).flatten()) else { continue };
+			if next == first && before.as_ref() == Some(&value) {
+				continue;
+			}
+			if enabled {
+				timeline.enabled.extend(value.as_bool().map(|on| (frame, on)));
+			} else if let Some(scale) = value.as_f64() {
+				let scale = (scale as f32).clamp(0.0, 1.0);
+				timeline.time_scale.push((quantize_step(grid, frame), scale));
+				timeline.spawn_scale.push((frame, scale));
+			}
+			before = Some(value);
+		}
+	}
+
 	/// The property at `t`; None while nothing has changed it.
 	#[doc(hidden)]
 	pub fn at(&self, t: f32) -> Option<serde_json::Value> {
@@ -1687,6 +1726,11 @@ fn switchable(class: &str) -> bool {
 fn switches(action: &Action, instance: &Instance, referent: Ref, targets: &[Ref]) -> bool {
 	let class = instance.class.as_str();
 	switchable(class) && action.class.as_deref().is_none_or(|named| props::is_a(instance, named)) && (!environment_class(class) || action.class.is_some() || targets.contains(&referent))
+}
+
+/// An Enabled or a TimeScale [`effect_events`] reads as it is, not `{"initial": true}` or an `add`.
+fn plain_switch(value: &serde_json::Value) -> bool {
+	value.is_boolean() || value.is_number()
 }
 
 /// The classes with a TimeScale (`timeScale` sets it).
@@ -2080,7 +2124,8 @@ impl Timeline {
 
 	/// The spawning clock at `t`: as particle time, but a TimeScale set in a frame counts from the
 	/// frame's next step.
-	fn spawn_time(&self, start: f32, t: f32) -> f32 {
+	#[doc(hidden)]
+	pub fn spawn_time(&self, start: f32, t: f32) -> f32 {
 		if self.spawn_curve.valid_for(start) {
 			self.spawn_curve.at(t)
 		} else {
@@ -2316,9 +2361,15 @@ struct TimelineSink<'m> {
 	timelines: &'m mut std::collections::HashMap<Ref, Timeline>,
 	raw: Option<&'m mut OutOfWorld>,
 	touched: Option<&'m mut std::collections::HashMap<Ref, [usize; 6]>>,
+	/// The effects' Enabled and TimeScale that [`Channel::switch_events`] gives, not the actions one by one
+	worked: Option<&'m std::collections::HashSet<(Ref, &'static str)>>,
 }
 
 impl TimelineSink<'_> {
+	fn takes(&self, referent: Ref, property: &'static str) -> bool {
+		self.worked.is_none_or(|worked| !worked.contains(&(referent, property)))
+	}
+
 	fn get(&mut self, referent: Ref) -> Option<&mut Timeline> {
 		let raw = self.raw.as_deref().is_some_and(|raw| raw.contains_key(&referent));
 		let timeline = if raw { self.raw.as_deref_mut().and_then(|map| map.get_mut(&referent)).map(|(timeline, _)| timeline) } else { self.timelines.get_mut(&referent) }?;
@@ -2382,7 +2433,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				continue;
 			};
 			let class = instance.class.as_str();
-			let (enabled, scale) = (set_enabled.filter(|_| switchable(class)), set_scale.filter(|_| timed(class)));
+			let (enabled, scale) = (set_enabled.filter(|_| switchable(class) && sink.takes(referent, "Enabled")), set_scale.filter(|_| timed(class) && sink.takes(referent, "TimeScale")));
 			if enabled.is_none() && scale.is_none() {
 				continue;
 			}
@@ -2409,7 +2460,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				continue;
 			}
 			let class = instance.class.as_str();
-			let does_enabled = action.enabled.is_some() && switchable(class);
+			let does_enabled = action.enabled.is_some() && switchable(class) && sink.takes(referent, "Enabled");
 			let does_scale = action.time_scale.is_some() && timed(class);
 			let does_emit = (class == "Explosion" && action.emit.is_some())
 				|| (class == "ParticleEmitter" && (matches!(action.emit, Some(Emit::Count(_))) || by_attributes.is_some()));
@@ -3617,21 +3668,21 @@ impl Playback {
 			}
 		}
 
-		// Finite tweens on Rate / TimeScale can turn a looping emitter off.
+		// Finite tweens on Rate / TimeScale / Enabled can turn a looping emitter off.
 		for tween in &self.tweens {
 			if tween.repeat_count < 0 || tween.reverses {
 				continue;
 			}
 			let prop = tween.property.as_str();
-			if prop != "Rate" && prop != "TimeScale" {
+			if !matches!(prop, "Rate" | "TimeScale" | "Enabled") {
 				continue;
 			}
 			let Ok(targets) = resolve(document, &tween.target) else {
 				continue;
 			};
 			let final_val = if let Some(last) = tween.keys.last() {
-				last.value.as_f64().map(|v| (last.at, v as f32))
-			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64()) {
+				last.value.as_f64().or(last.value.as_bool().map(f64::from)).map(|v| (last.at, v as f32))
+			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64().or(v.as_bool().map(f64::from))) {
 				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
 				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
 				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
@@ -3649,6 +3700,8 @@ impl Playback {
 						state.rate_events.push((end_at, end_val.max(0.0)));
 					} else if prop == "TimeScale" {
 						state.time_scale_events.push((end_at, end_val.clamp(0.0, 1.0)));
+					} else if prop == "Enabled" {
+						state.enabled.push((end_at, end_val != 0.0));
 					}
 				}
 			}
@@ -3761,37 +3814,6 @@ impl Playback {
 			}
 			motion_tracks.push(first..tracks.len());
 		}
-		// every emitter, trail and legacy effect's events, from the file's state and the actions
-		let mut timelines: std::collections::HashMap<Ref, Timeline> = std::collections::HashMap::new();
-		for instance in document.dom.descendants() {
-			if let Some(timeline) = file_timeline(instance, self.prewarm) {
-				timelines.insert(instance.referent(), timeline);
-			}
-		}
-		{
-			let mut sink = TimelineSink { timelines: &mut timelines, raw: None, touched: None };
-			for action in &self.actions {
-				effect_events(action, document, paths, &grid, &mut sink, None)?;
-			}
-		}
-		// an Explosion nothing emits goes off when the effect is placed in the world, at 0
-		for instance in document.dom.descendants() {
-			if instance.class == "Explosion"
-				&& let Some(timeline) = timelines.get_mut(&instance.referent())
-				&& timeline.emits.is_empty()
-			{
-				timeline.emits.push(Burst::at(quantize(&grid, 0.0), 1));
-			}
-		}
-		// forced switches win over the playback's own
-		let forced = self.forced_switches(document, paths, &grid)?;
-		for (referent, switches) in &forced {
-			if let Some(timeline) = timelines.get_mut(referent) {
-				timeline.force(switches);
-			}
-		}
-		let start = -self.prewarm;
-		let mut timelines: std::collections::HashMap<Ref, Timeline> = timelines.into_iter().map(|(referent, timeline)| (referent, timeline.sorted(start))).collect();
 		// every property set, switched or tweened, and every instance parented elsewhere, their events
 		// in time order (an action's before a tween's at the same time)
 		let mut state = StateEvents::default();
@@ -3847,6 +3869,44 @@ impl Playback {
 		for channel in &mut channels {
 			channel.finalize(&grid);
 		}
+		// every emitter, trail and legacy effect's events, from the file's state and the actions
+		let mut timelines: std::collections::HashMap<Ref, Timeline> = std::collections::HashMap::new();
+		for instance in document.dom.descendants() {
+			if let Some(timeline) = file_timeline(instance, self.prewarm) {
+				timelines.insert(instance.referent(), timeline);
+			}
+		}
+		{
+			// switches and TimeScales whose values their channel works out: tweens, and sets back to the file's value or of an `add`
+			let worked: std::collections::HashSet<(Ref, &'static str)> = channels.iter().filter(|channel| channel.works_out_switch()).map(|channel| (channel.referent, channel.property)).collect();
+			let mut sink = TimelineSink { timelines: &mut timelines, raw: None, touched: None, worked: Some(&worked) };
+			for action in &self.actions {
+				effect_events(action, document, paths, &grid, &mut sink, None)?;
+			}
+			for channel in channels.iter().filter(|channel| worked.contains(&(channel.referent, channel.property))) {
+				if let (Some(instance), Some(timeline)) = (document.dom.get_by_ref(channel.referent), timelines.get_mut(&channel.referent)) {
+					channel.switch_events(instance.class.as_str(), &grid, timeline);
+				}
+			}
+		}
+		// an Explosion nothing emits goes off when the effect is placed in the world, at 0
+		for instance in document.dom.descendants() {
+			if instance.class == "Explosion"
+				&& let Some(timeline) = timelines.get_mut(&instance.referent())
+				&& timeline.emits.is_empty()
+			{
+				timeline.emits.push(Burst::at(quantize(&grid, 0.0), 1));
+			}
+		}
+		// forced switches win over the playback's own
+		let forced = self.forced_switches(document, paths, &grid)?;
+		for (referent, switches) in &forced {
+			if let Some(timeline) = timelines.get_mut(referent) {
+				timeline.force(switches);
+			}
+		}
+		let start = -self.prewarm;
+		let mut timelines: std::collections::HashMap<Ref, Timeline> = timelines.into_iter().map(|(referent, timeline)| (referent, timeline.sorted(start))).collect();
 		for (_, events) in &mut parents {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}

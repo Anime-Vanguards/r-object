@@ -1481,6 +1481,11 @@ impl LiveState {
 				grown.anew = Some("an action ahead of its frame");
 				return Ok(grown);
 			}
+			// (a resolution works out what that comes to)
+			if ["Enabled", "TimeScale"].iter().any(|name| action.set.get(*name).is_some_and(|value| !super::plain_switch(value))) {
+				grown.anew = Some("a switch or a TimeScale set by the value before");
+				return Ok(grown);
+			}
 			let at = quantize(&self.resolved.grid, action.at);
 			if action.parent.is_some() || action.set.keys().any(|name| changes_place(name)) {
 				written_from = written_from.min(at);
@@ -1597,7 +1602,7 @@ impl LiveState {
 		let mut lens: HashMap<Ref, [usize; 6]> = HashMap::new();
 		{
 			let r = &mut self.resolved;
-			let mut sink = TimelineSink { timelines: &mut r.timelines, raw: Some(&mut r.out_of_world), touched: Some(&mut lens) };
+			let mut sink = TimelineSink { timelines: &mut r.timelines, raw: Some(&mut r.out_of_world), touched: Some(&mut lens), worked: None };
 			for action in new_actions {
 				effect_events(action, file, paths, &r.grid, &mut sink, None)?;
 			}
@@ -2013,7 +2018,7 @@ impl LiveState {
 				return Ok(());
 			}
 			let r = &mut self.resolved;
-			let mut sink = TimelineSink { timelines: &mut r.timelines, raw: None, touched: None };
+			let mut sink = TimelineSink { timelines: &mut r.timelines, raw: None, touched: None, worked: None };
 			effect_events(action, file, paths, &r.grid, &mut sink, Some(reach))?;
 			let mut state = StateEvents {
 				channels: std::mem::take(&mut r.channels),
