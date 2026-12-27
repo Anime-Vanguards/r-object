@@ -117,6 +117,10 @@ pub(super) struct Worked {
 	pub(super) incremental: bool,
 	/// How many of its births are bursts' (in front of Rate's)
 	pub(super) bursts: usize,
+	/// How many more its bursts made that are as old as any particle gets, and not among its births any more
+	pub(super) gone: usize,
+	/// What its next burst has room for ([`super::BurstsOut`])
+	pub(super) bursts_out: super::BurstsOut,
 	/// The first of its timeline's emits not drawn yet
 	pub(super) burst_next: usize,
 	/// Each birth's frame
@@ -355,8 +359,8 @@ impl Resolved<'_> {
 				needs.all = Some(f32::NEG_INFINITY);
 				continue;
 			};
-			// Both runs are in frame order: bursts first, then Rate births. A burst's births stay when they are gone, and
-			// nothing draws them: only those still out read back. (Only where the clock never runs back and there is no
+			// Both runs are in frame order: bursts first, then Rate births. A burst's births may still be there when they are
+			// gone, and nothing draws them: only those still out read back. (Only where the clock never runs back and there is no
 			// mount: `into_live_scans` keeps the calls of ParticleEmitters alone.)
 			let gone = if worked.incremental {
 				slot.births.iter().take(worked.bursts).take_while(|birth| emitter.lived(birth) > LONGEST_LIFE).count()
@@ -741,8 +745,7 @@ impl Resolved<'_> {
 		let poses = &mut worked.poses;
 		debug_assert_eq!(births.len(), frames.len());
 		debug_assert!(!is_dynamic || poses.len() == frames.len());
-		// the bursts come since (those gone stay, as working its history out again keeps them: they take room under the
-		// cap on births)
+		// the bursts come since
 		let emits = &timeline.emits;
 		let ordinal = live.prior.get(&referent).map_or(0, |&(ordinal, _)| ordinal);
 		// (a frame grown but not drawn brings bursts its history has not counted)
@@ -764,7 +767,7 @@ impl Resolved<'_> {
 			let (cframe, velocity, birth_poses) = sample_birth(at);
 			let size = size_at(at);
 			// after the bursts before it, in front of the Rate births
-			let made = super::made_of_burst(count, emitter.emit_count);
+			let made = worked.bursts_out.make(pt, count, emitter.emit_count);
 			let (stream, before) = ((1 << 40) + ((ordinal + burst as u64) << 20), worked.bursts_before[burst]);
 			insert_all(births, worked.bursts, (0..made).map(|index| Birth { at, born: pt, spawned, cframe, velocity, stream: stream + index, index: before + index, size, follow: None }));
 			insert_all(frames, worked.bursts, std::iter::repeat_n(at, made as usize));
@@ -773,6 +776,18 @@ impl Resolved<'_> {
 			}
 			worked.bursts += made as usize;
 			new_bursts = true;
+		}
+		// those as old as any particle gets go, as working its history out again leaves them out: they only take room under
+		// the cap on births
+		let over = births.iter().take(worked.bursts).take_while(|birth| now - birth.born > LONGEST_LIFE).count();
+		if over > 0 {
+			births.drain(..over);
+			frames.drain(..over);
+			if is_dynamic {
+				poses.drain(..over);
+			}
+			worked.bursts -= over;
+			worked.gone += over;
 		}
 		if let Some(scan) = scan {
 			let ring = worked.bursts;
@@ -789,7 +804,7 @@ impl Resolved<'_> {
 					poses.drain(ring..ring + dead);
 				}
 			}
-			let want = if ring < 4096 { scan.live.len().min(4096 - ring) } else { 0 };
+			let want = scan.live.len().min(4096usize.saturating_sub(worked.gone + ring));
 			let have = births.len() - ring;
 			if have > want {
 				births.truncate(ring + want);

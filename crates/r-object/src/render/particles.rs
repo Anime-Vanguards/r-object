@@ -37,6 +37,27 @@ const LEGACY: &str = include_str!("../../shaders/legacy.wgsl");
 #[doc(hidden)]
 pub const MAX_PARTICLES: usize = 4096;
 
+/// A Roblox client draws none of an emitter with more particles out than this, and all of what is left once enough of them are gone:
+/// 16,000 show and 16,001 don't, from one Emit or several (studio-automation inbox-emit, 2026-12-27, two takes). There the whole
+/// scene shares the 16,000; here each emitter has its own.
+#[doc(hidden)]
+pub const MOST_OUT: usize = 16_000;
+
+/// Whether more of the `births` than are drawn at all are out.
+fn too_many_out(emitter: &ParticleEmitter, births: &VecDeque<crate::scene::playback::Birth>) -> bool {
+	births.len() > MOST_OUT
+		&& births
+			.iter()
+			.filter(|birth| {
+				let (age, lived, with) = (emitter.age(birth), emitter.lived(birth), emitter.born_with(birth.at));
+				// (a particle's lifetime is the first number its random stream gives: [`particle_with`])
+				!in_scene::expired(age, lived, with.lifetime.0.max(with.lifetime.1).min(LONGEST_LIFE))
+					&& !in_scene::expired(age, lived, Rng::new(emitter.seed, birth.stream).range(with.lifetime).min(LONGEST_LIFE))
+			})
+			.nth(MOST_OUT)
+			.is_some()
+}
+
 /// A VelocityParallel or VelocityPerpendicular particle moving at most this many studs a second draws
 /// nothing (particle-slow-orient: at Speed 0 Studio shows nothing, at 0.0635 they turn as faster ones;
 /// particle-slow-speeds: arrows at 0.0005 draw; `fixtures/particle-probes.luau` "slow" in a Roblox
@@ -1171,7 +1192,7 @@ impl CachedEmitterSlot {
 		let Some(births) = &emitter.births else {
 			return simulate(emitter);
 		};
-		if births.is_empty() {
+		if births.is_empty() || too_many_out(emitter, births) {
 			self.bursts.clear();
 			self.rate.clear();
 			return Vec::new();
@@ -1398,7 +1419,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 	let mut particles = Vec::new();
 	if let Some(births) = &emitter.births {
-		if births.is_empty() {
+		if births.is_empty() || too_many_out(emitter, births) {
 			return particles;
 		}
 		let sim = EmitterSim::new(emitter, births.len() >= 4);

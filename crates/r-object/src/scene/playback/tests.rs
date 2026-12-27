@@ -1927,9 +1927,9 @@
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::NumberRange;
 
-		assert_eq!([0, 1, 1 << 20, (1 << 20) + 1, u32::MAX].map(|count| made_of_burst(count, None)), [0, 1, 1 << 20, 1 << 20, 1 << 20]);
-		assert_eq!([0, 1, 1 << 19, (1 << 19) + 1, u32::MAX].map(|count| made_of_burst(count, Some(2))), [0, 2, 1 << 20, 1 << 20, 1 << 20]);
-		assert_eq!((made_of_burst(3, Some(0)), made_of_burst(1 << 31, Some(2)), made_of_burst(u32::MAX, Some(u32::MAX))), (0, 1 << 20, 1 << 20));
+		assert_eq!([0, 1, 1 << 16, (1 << 16) + 1, u32::MAX].map(|count| made_of_burst(count, None)), [0, 1, 1 << 16, 1 << 16, 1 << 16]);
+		assert_eq!([0, 1, 1 << 15, (1 << 15) + 1, u32::MAX].map(|count| made_of_burst(count, Some(2))), [0, 2, 1 << 16, 1 << 16, 1 << 16]);
+		assert_eq!((made_of_burst(3, Some(0)), made_of_burst(1 << 31, Some(2)), made_of_burst(u32::MAX, Some(u32::MAX))), (0, 1 << 16, 1 << 16));
 
 		const EMITTED: u32 = 5_000_000;
 		let mut model = ModelBuilder::new("Fx");
@@ -1961,8 +1961,7 @@
 			bursts
 		};
 		let still = bursts(&drawn_scene(&playback(7).resolve(&document).unwrap(), &mut document));
-		assert_eq!(still.iter().map(|burst| burst.0).collect::<Vec<_>>(), [1, 1 << 20, 1]);
-		assert!(still[2].1 >= still[1].1 + u64::from(EMITTED), "{still:?}");
+		assert_eq!(still.iter().map(|burst| burst.0).collect::<Vec<_>>(), [1, (1 << 16) - 1]);
 
 		let start = playback(3);
 		let (mut live, mut overlay) = LiveState::new_in_place(&start, &mut document, start.time, true, true).unwrap();
@@ -1979,7 +1978,69 @@
 			}
 			let mut scene = crate::scene::extract::extract(&document);
 			let kept = live.resolved().apply_history_timed(&document, &mut scene).emitters_kept;
-			assert_eq!((kept, bursts(&scene).as_slice()), if last == 5 { (1, &still[..2]) } else { (u64::from(last == 7), &still[..]) }, "frame {last}");
+			assert_eq!((kept, bursts(&scene).as_slice()), (u64::from(last != 6), &still[..]), "frame {last}");
+		}
+	}
+
+	/// Bursts that are out together share the most that is made of an emitter's, the first of them first; once their lives are
+	/// over there is room again and they are let go of. Each keeps its place among all that were emitted, in a still and in a live
+	/// scene alike.
+	#[test]
+	fn bursts_share_the_most_that_is_made() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let mut model = ModelBuilder::new("Fx");
+		let core = model.part(&PartSpec { name: "Core".into(), ..PartSpec::default() });
+		model.child(core, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(20.0, 20.0)));
+		let mut document = model.into_document();
+		// (two in one frame, and one after all of those are gone)
+		let emitted = [(1, 40_000), (1, 20_000), (4, u32::MAX), (5, 7), (28, 50_000), (29, 50_000)];
+		let playback = |last: usize| {
+			let frame = |index: usize| index as f32;
+			let burst = |(index, count)| Action { at: frame(index), target: "Fx.Core.Dust".into(), emit: Some(Emit::Count(count)), ..Default::default() };
+			Playback {
+				time: frame(last),
+				frames: Some((0..=last).map(frame).collect()),
+				actions: emitted.into_iter().filter(|&(index, _)| index <= last).map(burst).collect(),
+				..Default::default()
+			}
+		};
+		// each burst's number, how many of it are among the births and the first one's place among all that were emitted
+		let bursts = |scene: &Scene| {
+			let mut bursts: Vec<(u64, u64, u64)> = Vec::new();
+			for birth in scene.particles[0].births.as_ref().unwrap().iter() {
+				let (burst, index) = ((birth.stream - (1 << 40)) >> 20, birth.stream & ((1 << 20) - 1));
+				if index == 0 {
+					bursts.push((burst, 0, birth.index));
+				}
+				let of = bursts.last_mut().unwrap();
+				assert_eq!((burst, index, birth.index), (of.0, of.1, of.2 + index));
+				of.1 += 1;
+			}
+			bursts
+		};
+		let before = 60_000 + u64::from(u32::MAX) + 7;
+		let expected = [(0, 40_000, 0), (1, 20_000, 40_000), (2, 5_536, 60_000), (4, 50_000, before), (5, 15_536, before + 50_000)];
+		// (those out for more than 20 s, the longest a particle lives, are not among them any more)
+		let among = |last: usize| expected.into_iter().filter(|&(burst, ..)| (last.saturating_sub(20)..=last).contains(&emitted[burst as usize].0)).collect::<Vec<_>>();
+		for last in [5, 21, 22, 30] {
+			assert_eq!(bursts(&drawn_scene(&playback(last).resolve(&document).unwrap(), &mut document)), among(last), "frame {last}");
+		}
+
+		let start = playback(0);
+		let (mut live, mut overlay) = LiveState::new_in_place(&start, &mut document, start.time, true, true).unwrap();
+		live.resolved().apply_history(&document, &mut crate::scene::extract::extract(&document));
+		for last in 1..=30 {
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback(last), &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			live.resolved().apply_history(&document, &mut scene);
+			assert_eq!(bursts(&scene), among(last), "frame {last}");
 		}
 	}
 

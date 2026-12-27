@@ -1011,6 +1011,39 @@
 		assert!(shaded_area(&view, square(-60.0, 0.0, 1.0).into_iter()) < 1e-6);
 	}
 
+	/// 16,000 particles out are drawn, as many as an emitter draws; of 16,001 none are, until one of them is gone.
+	#[test]
+	fn an_emitter_with_too_many_out_draws_none() {
+		let birth = |stream: u64| crate::scene::playback::Birth {
+			at: 0.0,
+			born: 0.0,
+			spawned: 0.0,
+			cframe: glam::Affine3A::IDENTITY,
+			velocity: Vec3::ZERO,
+			stream: (1 << 40) + stream,
+			index: stream,
+			size: Vec3::ONE,
+			follow: None,
+		};
+		let of = |count: usize, lifetime: (f32, f32), age: f32| ParticleEmitter {
+			lifetime,
+			births: Some(std::sync::Arc::new((0..count as u64).map(birth).collect())),
+			clocks: (age, age),
+			..emitter()
+		};
+		let drawn = |emitter: &ParticleEmitter| {
+			let particles = simulate(emitter);
+			assert_eq!(CachedEmitterSlot::new(emitter).simulate_live(emitter).len(), particles.len());
+			particles.len()
+		};
+		assert_eq!(drawn(&of(MOST_OUT, (5.0, 5.0), 1.0)), MAX_PARTICLES);
+		assert_eq!(drawn(&of(MOST_OUT + 1, (5.0, 5.0), 1.0)), 0);
+		// (of 24,000 with lifetimes from 1 to 20 s about 15,200 are out at 8 s, and 17,700 at 6 s)
+		assert_eq!(drawn(&of(24_000, (1.0, 20.0), 6.0)), 0);
+		assert_eq!(drawn(&of(24_000, (1.0, 20.0), 8.0)), MAX_PARTICLES);
+		assert_eq!(drawn(&of(24_000, (1.0, 20.0), 20.0)), 0);
+	}
+
 	#[test]
 	fn overdraw_is_capped() {
 		// 20000 particles each filling the view: thinned to about MAX_OVERDRAW of them

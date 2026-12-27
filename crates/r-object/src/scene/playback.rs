@@ -1639,7 +1639,7 @@ impl Channel {
 			if enabled {
 				timeline.enabled.extend(value.as_bool().map(|on| (frame, on)));
 			} else if let Some(scale) = value.as_f64() {
-				let scale = (scale as f32).clamp(0.0, 1.0);
+				let scale = props::time_scale_of(scale as f32);
 				timeline.time_scale.push((quantize_step(grid, frame), scale));
 				timeline.spawn_scale.push((frame, scale));
 			}
@@ -2396,16 +2396,43 @@ type OutOfWorld = std::collections::HashMap<Ref, (Timeline, Vec<(f32, bool)>)>;
 /// A reference property's keys: the instance, the property and each key's moment and referent
 type RefKeys = (Ref, &'static str, Vec<(f32, Ref)>);
 
-/// The most of one burst's particles that are made. This is r-object's own limit and says nothing of Roblox's: a burst's
-/// particles have 20 bits of the random stream's number, so with more they would share their streams with the next burst's,
-/// and each takes memory as long as its emitter's history is kept.
-const MOST_OF_A_BURST: u64 = 1 << 20;
+/// The most particles that are made of an emitter's bursts still out, the first of them first. A Roblox client makes about as many:
+/// all of an `Emit(24000)`, some 60,000 of an `Emit(100000)`, counted once the others' lifetimes had passed (studio-automation
+/// inbox-emit, 2026-12-27). It draws none while more than 16,000 are out ([`crate::render::particles`]).
+const MOST_OF_BURSTS: u64 = 1 << 16;
 
-/// How many particles are made of a burst of `count`, each giving `emit_count` of them (a legacy effect's; else one). What
+/// How many particles are made of a burst of `count` alone, each giving `emit_count` of them (a legacy effect's; else one). What
 /// comes after the burst still counts all of it.
 #[doc(hidden)]
 pub fn made_of_burst(count: u32, emit_count: Option<u32>) -> u64 {
-	(u64::from(count) * u64::from(emit_count.unwrap_or(1))).min(MOST_OF_A_BURST)
+	(u64::from(count) * u64::from(emit_count.unwrap_or(1))).min(MOST_OF_BURSTS)
+}
+
+/// The particles made of an emitter's bursts so far that may still be out at the next one, by the longest life there is.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct BurstsOut {
+	/// Each burst's particle time and how many were made of it
+	made: std::collections::VecDeque<(f32, u64)>,
+	out: u64,
+}
+
+impl BurstsOut {
+	/// How many particles are made of the next burst, at particle time `born`: as many as there is room for.
+	fn make(&mut self, born: f32, count: u32, emit_count: Option<u32>) -> u64 {
+		while let Some(&(before, made)) = self.made.front()
+			&& born - before > LONGEST_LIFE
+		{
+			self.made.pop_front();
+			self.out -= made;
+		}
+		let made = made_of_burst(count, emit_count).min(MOST_OF_BURSTS - self.out);
+		if made > 0 {
+			self.made.push_back((born, made));
+			self.out += made;
+		}
+		made
+	}
 }
 
 /// Where an action's effect events go: each effect's timeline, or, for an effect the playback takes out of the world
@@ -5229,7 +5256,12 @@ impl Resolved<'_> {
 		let longest = self.longest_born(emitter, referent);
 		// a burst that has not come yet, or that a Clear took
 		let out = |at: f32| at > time + 1e-6 || at < cleared;
-		let in_bursts: usize = timeline.emits.iter().filter(|burst| !out(burst.at)).map(|burst| made_of_burst(burst.count, emitter.emit_count) as usize).sum();
+		let mut bursts_out = BurstsOut::default();
+		let made: Vec<u64> = timeline.emits.iter().map(|burst| if out(burst.at) { 0 } else { bursts_out.make(timeline.particle_time(start, burst.at), burst.count, emitter.emit_count) }).collect();
+		// (a burst as old as any particle gets has none out: it only takes its room under the cap on births)
+		let over = |burst: &Burst| now - timeline.particle_time(start, burst.at) > LONGEST_LIFE;
+		let gone: usize = timeline.emits.iter().zip(&made).filter(|(burst, _)| over(burst)).map(|(_, made)| *made as usize).sum();
+		let in_bursts = made.iter().sum::<u64>() as usize - gone;
 		let mut births = Vec::with_capacity(in_bursts);
 		// (each birth's frame, and for Dynamic anchors its cached track poses [t, t+1/120, t-1/120], for a kept emitter)
 		let mut birth_frames: Vec<f32> = Vec::new();
@@ -5276,8 +5308,8 @@ impl Resolved<'_> {
 		}
 		let mut burst_births: Vec<(usize, usize)> = Vec::with_capacity(in_bursts);
 		for (burst, emitted) in timeline.emits.iter().enumerate() {
-			let (at, count) = (emitted.at, emitted.count);
-			if out(at) {
+			let at = emitted.at;
+			if made[burst] == 0 || over(emitted) {
 				continue;
 			}
 			let pt = timeline.particle_time(start, at);
@@ -5287,7 +5319,7 @@ impl Resolved<'_> {
 			// ([`Action::cframe`])
 			let (cframe, velocity, poses) = sample_birth(at);
 			let size = size_at(at);
-			for index in 0..made_of_burst(count, emitter.emit_count) {
+			for index in 0..made[burst] {
 				burst_births.push((births.len(), burst));
 				births.push(settle(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) }));
 				if keeping {
@@ -5364,7 +5396,7 @@ impl Resolved<'_> {
 			// the bursts at or before a frame come before its Rate spawns
 			let through = |frame: f32| bursts_before[timeline.emits.partition_point(|emitted| emitted.at <= frame + 1e-6)];
 			let substeps = scan.step(&self.frames, timeline, start, now, cleared, longest, rates, monotonic, |frame, pt, cur_s, stream| {
-				if births.len() < 4096 {
+				if gone + births.len() < 4096 {
 					births.push(Birth {
 						at: frame,
 						born: pt,
@@ -5381,7 +5413,7 @@ impl Resolved<'_> {
 			let capped = scan.capped;
 			if monotonic {
 				for birth in &scan.live {
-					if births.len() >= 4096 {
+					if gone + births.len() >= 4096 {
 						break;
 					}
 					let (cframe, velocity, poses) = sample_birth(birth.frame);
@@ -5446,6 +5478,8 @@ impl Resolved<'_> {
 				longest,
 				incremental,
 				bursts: burst_count,
+				gone,
+				bursts_out,
 				burst_next: timeline.emits.partition_point(|emitted| emitted.at <= time + 1e-6),
 				frames: birth_frames.into(),
 				poses: birth_poses.into(),
@@ -5505,7 +5539,7 @@ impl Resolved<'_> {
 		if size.is_none() && channels.iter().all(Option::is_none) {
 			return None;
 		}
-		// (a burst's births stay when they are gone)
+		// (as long as any particle lives)
 		let out = |birth: &&Birth| emitter.age(birth) <= LONGEST_LIFE;
 		let oldest = emitter.births.as_ref()?.iter().filter(out).map(|birth| birth.at).reduce(f32::min)?;
 		// the moments any of them may have changed: a set's own, and each frame of a tween
