@@ -23,10 +23,12 @@ pub struct ParticleVertex {
 	/// The emitter's ZOffset: how far towards the camera, along its axis, the shader moves this
 	/// corner's depth (`vs_particle`), the corner staying where it is on screen.
 	pub z_offset: f32,
+	/// What this corner's light is read by (`in_light::carried`), where the emitter has LightInfluence.
+	pub lit: [f32; 4],
 }
 
 impl ParticleVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32, 4 => Float32x4, 5 => Float32x4, 6 => Float32];
+	const ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32, 4 => Float32x4, 5 => Float32x4, 6 => Float32, 12 => Float32x4];
 
 	#[doc(hidden)]
 	pub fn layout() -> wgpu::VertexBufferLayout<'static> {

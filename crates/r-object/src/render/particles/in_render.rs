@@ -143,7 +143,7 @@ impl super::super::Renderer {
 		lease: &super::super::reuse::Lease,
 	) -> ViewParticles {
 		if scene.particles.is_empty() {
-			return ViewParticles { buffer: None, layer_buffer: None, draws: Vec::new(), lit: None };
+			return ViewParticles { buffer: None, layer_buffer: None, draws: Vec::new(), lit: None, pictures: Vec::new(), pictures_group: None };
 		}
 		let m = camera.world.matrix3;
 		let (camera_right, camera_up, camera_back) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), Vec3::from(m.z_axis));
@@ -243,7 +243,7 @@ impl super::super::Renderer {
 		};
 
 		if visible.is_empty() {
-			return ViewParticles { buffer: None, layer_buffer: None, draws: Vec::new(), lit: None };
+			return ViewParticles { buffer: None, layer_buffer: None, draws: Vec::new(), lit: None, pictures: Vec::new(), pictures_group: None };
 		}
 
 		let mut draws: Vec<ParticleDraw> = Vec::with_capacity(visible.len());
@@ -252,6 +252,7 @@ impl super::super::Renderer {
 		let mut any_lit = false;
 		let need_keep_rng = keep < 1.0;
 		let mut layer_vertices = Vec::new();
+		let mut pictures = Vec::new();
 
 		let (_, buffer) = indirect_scene.build_particles(&self.gpu, |vertices| {
 			vertices.reserve(est_particles * 4);
@@ -275,6 +276,16 @@ impl super::super::Renderer {
 						quads_at(emitter, list, camera, rate, keep, Some(&view_proj), true, vertices, layers);
 					}
 					if vertices.len() as u32 > start {
+						if light_influence > 0.0 {
+							for quad in vertices[start as usize..].chunks_exact_mut(6) {
+								// (as `quads_at` draws them: the first, third and fourth corner, the first, fourth and second)
+								let corners = [0, 5, 1, 2].map(|vertex| Vec3::from(quad[vertex].position));
+								let [tl, tr, bl, br] = in_light::carried(&corners, camera.eye, &mut pictures);
+								for (vertex, lit) in quad.iter_mut().zip([tl, bl, br, tl, br, tr]) {
+									vertex.lit = lit;
+								}
+							}
+						}
 						let slice = &vertices[start as usize..];
 						let cross_fades = slice.iter().any(|v| v.params[3] != 0.0);
 						let screen = clip_box(slice.iter().map(|v| Vec3::from(v.position)), &view_proj);
@@ -399,6 +410,7 @@ impl super::super::Renderer {
 						}
 						any_lit = true;
 					}
+					let lit = if light_influence > 0.0 { in_light::carried(&corners, camera.eye, &mut pictures) } else { [[0.0; 4]; 4] };
 
 					let soft_depth = if orient != 0 { FLAT_SOFT_DEPTH } else { size * SOFT_DEPTH };
 					let (frame, next, blend) = particle.frames;
@@ -406,22 +418,23 @@ impl super::super::Renderer {
 					let (a, b) = (cell(frame, grid), cell(next, grid));
 					let color = [particle.color.x, particle.color.y, particle.color.z, particle.opacity * fade];
 					let params = [params3[0], params3[1], params3[2], blend];
-					let mk = |position: Vec3, u: f32, v: f32| {
+					let mk = |corner: usize, u: f32, v: f32| {
 						let (u, v) = if spin_texture { (0.5 + (u - 0.5) * cos - (v - 0.5) * sin, 0.5 + (u - 0.5) * sin + (v - 0.5) * cos) } else { (u, v) };
 						ParticleVertex {
-							position: position.into(),
+							position: corners[corner].into(),
 							uv: [a[0] + (a[2] - a[0]) * u, a[1] + (a[3] - a[1]) * v, b[0] + (b[2] - b[0]) * u, b[1] + (b[3] - b[1]) * v],
 							color,
 							soft_depth,
 							params,
 							extra,
 							z_offset,
+							lit: lit[corner],
 						}
 					};
-					let tl = mk(corners[0], 0.0, 0.0);
-					let tr = mk(corners[1], 1.0, 0.0);
-					let bl = mk(corners[2], 0.0, 1.0);
-					let br = mk(corners[3], 1.0, 1.0);
+					let tl = mk(0, 0.0, 0.0);
+					let tr = mk(1, 1.0, 0.0);
+					let bl = mk(2, 0.0, 1.0);
+					let br = mk(3, 1.0, 1.0);
 					if use_indexed {
 						vertices.extend_from_slice(&[tl, tr, bl, br]);
 					} else {
@@ -456,7 +469,41 @@ impl super::super::Renderer {
 			(lit_min - margin, lit_max + margin)
 		});
 		let layer_buffer = (!layer_vertices.is_empty()).then(|| lease.buffer("particle layers", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&layer_vertices)));
-		ViewParticles { buffer, layer_buffer, draws, lit }
+		ViewParticles { buffer, layer_buffer, draws, lit, pictures, pictures_group: None }
+	}
+
+	/// Draws the light pictures of `view`'s large particles, for its draws to read: once the lights' voxels are baked, `frame_group` holding them.
+	pub(crate) fn draw_light_pictures(&self, encoder: &mut wgpu::CommandEncoder, view: &mut ViewParticles, frame_group: &wgpu::BindGroup, lease: &super::super::reuse::Lease, profile: &super::super::profile::Profile) {
+		if view.pictures.is_empty() {
+			return;
+		}
+		// (by powers of two, for the next frames' to take the same texture)
+		let count = view.pictures.len();
+		let across = count.next_power_of_two().min(in_light::PICTURES_ACROSS);
+		let down = count.div_ceil(across).next_power_of_two();
+		for picture in &mut view.pictures {
+			(picture[0][3], picture[1][3]) = (across as f32, down as f32);
+		}
+		let target = lease.texture(&pictures_texture(across as u32, down as u32)).create_view(&Default::default());
+		let corners = lease.buffer("particle light corners", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&view.pictures));
+		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+			label: Some("particle light"),
+			color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+			depth_stencil_attachment: None,
+			timestamp_writes: profile.pass("particle light"),
+			occlusion_query_set: None,
+		});
+		pass.set_pipeline(self.particles.light_pictures());
+		pass.set_bind_group(0, frame_group, &[]);
+		pass.set_vertex_buffer(0, corners.slice(..));
+		pass.draw(0..4, 0..count as u32);
+		drop(pass);
+		view.pictures_group = Some(self.particles.pictures_group(&target));
+	}
+
+	/// The light pictures `view`'s draws read, group 2 of the particles' pipelines.
+	pub(crate) fn light_pictures_of<'a>(&'a self, view: &'a ViewParticles) -> &'a wgpu::BindGroup {
+		view.pictures_group.as_ref().unwrap_or_else(|| self.particles.no_pictures())
 	}
 
 	/// Draws one emitter of `view` into the main pass, or a legacy effect's into its linear-light layer
@@ -476,6 +523,7 @@ impl super::super::Renderer {
 			return;
 		};
 		pass.set_bind_group(1, prepared.groups[draw.emitter].group.as_ref(), &[]);
+		pass.set_bind_group(2, self.light_pictures_of(view), &[]);
 		if let (Some(layer_start), Some(layer_buffer), false) = (draw.layers, &view.layer_buffer, linear) {
 			// both buffers from the emitter's first vertex, drawn from 0 (its gate counts from 0 too)
 			let stride = |size: usize, start: u32| start as u64 * size as u64;

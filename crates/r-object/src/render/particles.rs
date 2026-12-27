@@ -26,7 +26,7 @@ pub(crate) use in_scene::{LONGEST_LIFE, NORMALS};
 pub use in_scene::PARTICLE_RADIANCE;
 pub use in_draw::ParticleVertex;
 pub(crate) use in_light::{EmitterSummary, LayersLoaded, LoadedAs, ParticleGroup, PrecomputedParticle};
-pub use in_light::{Particle, PreparedParticles};
+pub use in_light::{Particle, PreparedParticles, lights_aside};
 pub(super) use crate::scene::props::cut_to_255ths;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -1535,6 +1535,12 @@ pub struct ParticlePipelines {
 	cap_quads: [std::sync::OnceLock<wgpu::RenderPipeline>; SAMPLE_COUNTS.len()],
 	/// Shared static `u32` quad index buffer covering `MAX_PARTICLES` quads (`[0,2,3, 0,3,1, ...]`).
 	quad_ib: std::sync::OnceLock<wgpu::Buffer>,
+	/// The large particles' light pictures ([`in_light::LightPicture`]) as particles read them, the pipeline that draws them
+	/// (`fs_light_picture`), and one for a view without any
+	pictures_layout: wgpu::BindGroupLayout,
+	pictures_pipeline_layout: wgpu::PipelineLayout,
+	pictures: std::sync::OnceLock<wgpu::RenderPipeline>,
+	no_pictures: std::sync::OnceLock<wgpu::BindGroup>,
 }
 
 impl ParticlePipelines {
@@ -1563,7 +1569,9 @@ impl ParticlePipelines {
 		let (sampler, layer_sampler) = (sampler("particle", wgpu::AddressMode::ClampToEdge), sampler("particle layers", wgpu::AddressMode::Repeat));
 		let particle_source = format!("{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("particle.wgsl", PARTICLE), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("particle"), source: wgpu::ShaderSource::Wgsl(particle_source.into()) });
-		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particle"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
+		let pictures_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle light"), entries: &[filtered(0)] });
+		let pictures_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particle light"), bind_group_layouts: &[frame_layout], push_constant_ranges: &[] });
+		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particle"), bind_group_layouts: &[frame_layout, &layout, &pictures_layout], push_constant_ranges: &[] });
 		let texture = |binding: u32| wgpu::BindGroupLayoutEntry {
 			binding,
 			visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1575,7 +1583,7 @@ impl ParticlePipelines {
 		let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("legacy composite"), source: wgpu::ShaderSource::Wgsl(composite_source.into()) });
 		let composite_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("legacy composite"), bind_group_layouts: &[&composite_layout], push_constant_ranges: &[] });
 		let cap_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("target cap"), bind_group_layouts: &[frame_layout], push_constant_ranges: &[] });
-		Self { layout, sampler, layer_sampler, module, pipeline_layout, pipelines: Default::default(), composite_layout, composite_module, composite_pipeline_layout, composites: Default::default(), cap_layout, caps: Default::default(), cap_quads: Default::default(), quad_ib: std::sync::OnceLock::new(), maker }
+		Self { layout, sampler, layer_sampler, module, pipeline_layout, pipelines: Default::default(), composite_layout, composite_module, composite_pipeline_layout, composites: Default::default(), cap_layout, caps: Default::default(), cap_quads: Default::default(), quad_ib: std::sync::OnceLock::new(), maker, pictures_layout, pictures_pipeline_layout, pictures: Default::default(), no_pictures: Default::default() }
 	}
 
 	/// Shared static quad `u32` index buffer covering up to `MAX_PARTICLES` quads per emitter (`24,576` indices = 96 KB).
@@ -1593,6 +1601,47 @@ impl ParticlePipelines {
 				usage: wgpu::BufferUsages::INDEX,
 			})
 		})
+	}
+
+	/// Draws the large particles' light pictures, an instance each (particle.wgsl `fs_light_picture`).
+	pub fn light_pictures(&self) -> &wgpu::RenderPipeline {
+		self.maker.once(&self.pictures, &"fs_light_picture", || {
+			const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+			self.maker.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+				label: Some("fs_light_picture"),
+				layout: Some(&self.pictures_pipeline_layout),
+				vertex: wgpu::VertexState {
+					module: &self.module,
+					entry_point: Some("vs_light_picture"),
+					buffers: &[wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<in_light::LightPicture>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }],
+					compilation_options: Default::default(),
+				},
+				primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+				depth_stencil: None,
+				multisample: Default::default(),
+				fragment: Some(wgpu::FragmentState {
+					module: &self.module,
+					entry_point: Some("fs_light_picture"),
+					targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+					compilation_options: Default::default(),
+				}),
+				multiview: None,
+				cache: self.maker.cache.as_ref(),
+			})
+		})
+	}
+
+	/// The light pictures drawn into `view`, as the particles' pipelines read them.
+	#[doc(hidden)]
+	pub fn pictures_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
+		let entries = [wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }];
+		self.maker.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("particle light"), layout: &self.pictures_layout, entries: &entries })
+	}
+
+	/// [`Self::pictures_group`] for a view without any.
+	#[doc(hidden)]
+	pub fn no_pictures(&self) -> &wgpu::BindGroup {
+		self.no_pictures.get_or_init(|| self.pictures_group(&self.maker.device.create_texture(&pictures_texture(1, 1)).create_view(&Default::default())))
 	}
 
 	/// The scene target's cap drawn as an indirect GPU-computed pixel-snapped NDC quad
@@ -1738,6 +1787,22 @@ impl ParticlePipelines {
 	}
 }
 
+/// The texture a view's light pictures are drawn into, `across` by `down` of them.
+#[doc(hidden)]
+pub fn pictures_texture(across: u32, down: u32) -> wgpu::TextureDescriptor<'static> {
+	let side = in_light::LIGHT_TEXELS as u32;
+	wgpu::TextureDescriptor {
+		label: Some("particle light"),
+		size: wgpu::Extent3d { width: across * side, height: down * side, depth_or_array_layers: 1 },
+		mip_level_count: 1,
+		sample_count: 1,
+		dimension: wgpu::TextureDimension::D2,
+		format: HDR_FORMAT,
+		usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+		view_formats: &[],
+	}
+}
+
 /// A view's particle quads: one vertex buffer, the layers' of the emitters with layers, each emitter's vertex range and
 /// the point it sorts by.
 pub struct ViewParticles {
@@ -1748,6 +1813,11 @@ pub struct ViewParticles {
 	pub draws: Vec<ParticleDraw>,
 	/// The box where its particles with LightInfluence read the lights' voxels (render::voxel_field).
 	pub lit: Option<(Vec3, Vec3)>,
+	/// Its large lit particles' light pictures, and those drawn (`Renderer::draw_light_pictures`).
+	#[doc(hidden)]
+	pub pictures: Vec<in_light::LightPicture>,
+	#[doc(hidden)]
+	pub pictures_group: Option<wgpu::BindGroup>,
 }
 
 pub struct ParticleDraw {
@@ -2242,6 +2312,7 @@ pub fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Came
 			params: [params3[0], params3[1], params3[2], blend],
 			extra: [emitter.cap, emitter.white_share, emitter.alpha_ramp.1, emitter.alpha_ramp.0],
 			z_offset,
+			lit: [0.0; 4],
 		};
 		if view.is_some_and(|view| off_view(view, &corners)) {
 			continue;

@@ -1,20 +1,21 @@
 // parity-page: measured-rules group="Light on particles, beams and trails"
-//! What the sun, the ambient, the sky and lamps give particles, beams and trails of LightInfluence 1, in the open, under a roof and behind
-//! a wall, a beam alone and beams moved by a ZOffset, against an unmodified Studio in Edit mode and a playtest's client, recorded through its
-//! documented scripting API and screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau,
-//! z-shade.luau and z-lamp.luau, Studio 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of
-//! two sessions and a client's in one of them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its
-//! length, and a Smoke went as dark under a roof as a particle.
+//! What the sun, the ambient, the sky and lamps give particles, beams and trails of LightInfluence 1, in the open, under a roof and behind a wall, a
+//! beam alone and beams moved by a ZOffset, against an unmodified Studio in Edit mode and a playtest's client, recorded through its documented
+//! scripting API and screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau, z-shade.luau,
+//! z-lamp.luau, size.luau, grid-lamps.luau and lamp-aside.luau, Studio 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an
+//! Edit take in each of two sessions and a client's in one of them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam
+//! showed the same light along its length, and a Smoke went as dark under a roof as a particle.
 
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Color3, ContentId, NumberSequence, NumberSequenceKeypoint, Ref};
+use rbx_dom_weak::types::{Color3, ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref};
 
 use super::camera::CameraSpec;
 use super::documented_tests::{Studio, lit};
 use super::{Background, ViewRequest};
-use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+use crate::scene::camera::{CameraInstance, FieldOfViewMode, OrthographicMode, ProjectionType};
+use crate::scene::{Environment, Scene};
 
 const SIZE: (u32, u32) = (2734, 1236);
 
@@ -42,10 +43,10 @@ impl Stage {
 	}
 
 	/// One still white particle `across` studs wide.
-	fn card(&mut self, at: Vec3, across: f32) {
-		let holder = self.holder(at);
-		self.model.child(holder, InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()));
+	fn card(&mut self, at: Vec3, across: f32) -> Ref {
 		self.sizes.push(across / 2.0);
+		let holder = self.holder(at);
+		self.model.child(holder, InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 1.0f32).with_property("Texture", self.white.clone()))
 	}
 
 	/// A white beam along X, as far to either side of `at` as `half`, drawn `offset` studs nearer.
@@ -64,8 +65,8 @@ impl Stage {
 		self.model.child(holder, InstanceBuilder::new("PointLight").with_property("Range", range).with_property("Brightness", brightness).with_property("Color", color).with_property("Shadows", false));
 	}
 
-	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
-	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+	/// The scene under `light`, each emitter's one particle out.
+	fn scene(self, light: impl FnOnce(&mut Environment)) -> (Studio, Scene) {
 		let mut scene = lit(self.model, |environment| {
 			(environment.lighting_style, environment.prioritize_lighting_quality, environment.global_shadows) = (1, true, true);
 			light(environment);
@@ -74,8 +75,14 @@ impl Stage {
 		for (emitter, &size) in scene.particles.iter_mut().zip(&self.sizes) {
 			(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, size, 0.0), (1.0, size, 0.0)]);
 		}
+		(self.studio, scene)
+	}
+
+	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
+	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+		let (studio, scene) = self.scene(light);
 		let request = ViewRequest { width: SIZE.0, height: SIZE.1, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-		let (images, _) = self.studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let (images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		let mean = |[x, y]: [usize; 2], channel: usize| (0..16).map(|index| images[0].rgba[((y - 2 + index / 4) * SIZE.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0;
 		let wrong: Vec<String> = recorded
 			.iter()
@@ -227,4 +234,144 @@ fn outdoor_ambient_gives_way_under_a_roof_on_beams_and_particles() {
 #[test]
 fn the_skys_light_gives_way_to_a_grey_under_a_roof_on_a_beam() {
 	shade("effect-light-sky").shows(|environment| environment.environment_diffuse_scale = 1.0, SHADE_VIEW, 2.0, &[("ribbon under the roof's middle", [896, 651], [38.8125, 44.625, 49.4375])]);
+}
+
+/// A particle draws with a picture of 8 x 8 texels of the light on it, its outermost texels' middles at its edges (particle.wgsl `carried_light`), so
+/// it takes a lamp's light a little nearer its centre than it draws: cards 10 and 18 studs wide 120 studs off, a lamp 8 studs to the side or above
+/// and 6 before each (size). Read where they draw, the 18-stud card's far side was 41 darker.
+#[test]
+fn a_large_particle_reads_a_lamps_light_nearer_its_centre() {
+	let mut stage = Stage::new("effect-light-size");
+	let color = Color3::new(1.0, 160.0 / 255.0, 90.0 / 255.0);
+	for (x, across, lamp) in [(-55.5, 10.0, Vec3::new(8.0, 0.0, 6.0)), (-18.5, 18.0, Vec3::new(8.0, 0.0, 6.0)), (55.5, 10.0, Vec3::new(0.0, 8.0, 6.0))] {
+		let at = Vec3::new(x, 0.0, 0.0);
+		stage.card(at, across);
+		stage.lamp(at + lamp, 12.0, 2.0, color);
+	}
+	stage.shows(
+		|_| {},
+		([0.0, 18.0, 120.0], [0.0, 18.0, 0.0], 42.0),
+		6.0,
+		&[
+			("small card's far side", [566, 859], [217.0, 156.0, 73.25]),
+			("small card's near side", [679, 859], [244.0, 209.0, 127.0]),
+			("large card's far side", [1017, 859], [138.25, 76.0, 29.5]),
+			("large card's middle", [1119, 859], [233.25, 182.75, 90.25]),
+			("large card's near side", [1220, 859], [245.0, 210.25, 127.0]),
+			("large card's foot", [1119, 961], [218.75, 156.4375, 73.4375]),
+			("small card's foot under a lamp", [2112, 916], [191.5, 123.1875, 52.625]),
+			("small card's top under a lamp", [2112, 803], [240.0625, 199.125, 109.125]),
+		],
+	);
+}
+
+/// A card 60 studs wide beside five small lamps shows the texels: straight steps from one to the next, 8.6 studs apart, that turn with its
+/// Rotation (grid-lamps: the first card, and the second of Rotation 30).
+#[test]
+fn a_large_particle_shows_the_eight_by_eight_texels_of_its_light() {
+	let mut stage = Stage::new("effect-light-grid");
+	let colors = [[90, 160, 255], [160, 255, 90], [255, 160, 90]].map(|[r, g, b]| Color3::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0));
+	for (x, turn) in [(-90.0, 0.0), (0.0, 30.0)] {
+		let at = Vec3::new(x, 36.0, 0.0);
+		let card = stage.card(at, 60.0);
+		stage.model.set(card, "Rotation", NumberRange::new(turn, turn));
+		for (index, offset) in [[14.0, 12.0, 6.0], [-9.0, 15.0, 5.0], [-16.0, -8.0, 7.0], [4.0, -17.0, 6.0], [1.0, 1.0, 8.0]].into_iter().enumerate() {
+			stage.lamp(at + Vec3::from(offset), 9.0, 2.0, colors[index % 3]);
+		}
+	}
+	stage.shows(
+		|_| {},
+		([0.0, 0.0, 200.0], [0.0; 3], 40.0),
+		7.0,
+		&[
+			("between green and blue", [616, 109], [53.5625, 114.9375, 115.3125]),
+			("below blue", [794, 287], [14.3125, 39.625, 87.9375]),
+			("between green and orange", [399, 249], [105.1875, 112.9375, 31.0625]),
+			("beside the lower blue", [730, 389], [14.75, 41.625, 66.375]),
+			("under the lower blue", [730, 478], [25.0, 67.8125, 127.5]),
+			("turned, between green and orange", [1176, 249], [104.0, 96.625, 26.125]),
+			("turned, between green and blue", [1494, 325], [50.5625, 113.8125, 87.0]),
+			("turned, beside the lower blue", [1533, 452], [22.0, 56.875, 114.3125]),
+			("turned, between orange and blue", [1278, 452], [167.5, 124.8125, 123.0]),
+			("turned, green's far side", [1380, 185], [110.5625, 180.375, 117.1875]),
+		],
+	);
+}
+
+/// It takes the light of lamps out of the picture too, where its texels lie: what shows of a card 1,000 studs wide that reaches 20 studs into the
+/// picture from the left is lit 33 studs out of it, beside a lamp of Range 12 at each of two texels (lamp-aside).
+#[test]
+fn a_large_particle_takes_a_lamps_light_from_out_of_the_picture() {
+	let mut stage = Stage::new("effect-light-lamp-aside");
+	let slope = 20f32.to_radians().tan() * SIZE.0 as f32 / SIZE.1 as f32;
+	let edge = -120.0 * slope;
+	stage.card(Vec3::new(edge - 480.0, 0.0, 0.0), 1000.0);
+	for (up, color) in [(62.5, Color3::new(1.0, 160.0 / 255.0, 90.0 / 255.0)), (-62.5, Color3::new(90.0 / 255.0, 160.0 / 255.0, 1.0))] {
+		stage.lamp(Vec3::new(edge - 42.5, up, 0.0) + Vec3::new(-1.0, 0.0, slope).normalize() * 2.0, 12.0, 1.0, color);
+	}
+	let recorded = [
+		("beside the upper lamp", [60, 220], [197.0, 154.0, 153.0]),
+		("nearer the upper lamp", [60, 420], [189.0, 154.0, 167.0]),
+		("between the lamps", [60, 618], [179.0, 154.0, 179.0]),
+		("nearer the lower lamp", [60, 820], [166.25, 154.0, 190.0]),
+		("beside the lower lamp", [60, 1020], [152.0, 154.0, 198.0]),
+	];
+	stage.shows(|_| {}, ([0.0, 0.0, 120.0], [0.0; 3], 40.0), 6.0, &recorded);
+}
+
+/// Before an orthographic camera, whose eye is drawn 131,072 studs behind it, a particle turned from the world's axes shows the light it shows
+/// before a perspective camera as far off as the light reaches and as wide as the particle there.
+#[test]
+fn an_orthographic_camera_shows_a_particles_light_as_smoothly() {
+	let mut stage = Stage::new("effect-light-orthographic");
+	stage.card(Vec3::ZERO, 40.0);
+	let toward = Vec3::new(1.0, 0.7, 1.3).normalize();
+	stage.lamp(toward * 8.0 + Vec3::new(3.0, 4.0, -5.0), 30.0, 1.0, Color3::new(1.0, 1.0, 1.0));
+	let (studio, scene) = stage.scene(|_| {});
+	let from = |distance: f32| glam::Mat4::look_at_rh(toward * distance, Vec3::ZERO, Vec3::Y).inverse();
+	let at = from(60.0);
+	let [x, y, z, w] = [at.x_axis, at.y_axis, at.z_axis, at.w_axis];
+	let orthographic = CameraInstance {
+		components: [w.x, w.y, w.z, x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z],
+		field_of_view: 70.0,
+		field_of_view_mode: FieldOfViewMode::Vertical,
+		projection_type: ProjectionType::Orthographic,
+		orthographic_mode: OrthographicMode::Vertical,
+		orthographic_size: 30.0,
+		focus: None,
+	};
+	let far = CameraSpec::LookAt { eye: (toward * 480.0).into(), target: [0.0; 3], fov: 2.0 * (15.0f32 / 480.0).atan().to_degrees() };
+	let views = [CameraSpec::Instance(orthographic), far].map(|camera| ViewRequest { width: 900, height: 900, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() });
+	let (images, _) = studio.renderer.render(&scene, &views).unwrap();
+	let levels = |index: usize| images[index].rgba.iter().step_by(4).copied().collect::<Vec<u8>>();
+	let (shown, wanted) = (levels(0), levels(1));
+	let most = shown.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+	let (low, high) = (wanted.iter().min().unwrap(), wanted.iter().max().unwrap());
+	assert!(high - low > 60, "a lamp's light over the particle: {low} to {high}");
+	assert!(most <= 4, "up to {most} from the perspective camera's");
+}
+
+/// Each of a view's large particles shows its own light, whatever the many before it take: one beside a lamp as alone, after 299 dark ones
+/// round it.
+#[test]
+fn a_large_particle_shows_its_own_light_among_many() {
+	let shown = |others: usize| {
+		let mut stage = Stage::new("effect-light-many");
+		for index in 0..others {
+			// (20 a row, the middle left out)
+			let (across, down) = ((index % 20) as f32 - 9.5, (index / 20) as f32 - 7.0);
+			stage.card(Vec3::new(across * 12.0, (down + 8.0 * down.signum()) * 12.0, 0.0), 10.0);
+		}
+		stage.card(Vec3::ZERO, 40.0);
+		stage.lamp(Vec3::new(10.0, 5.0, 6.0), 14.0, 2.0, Color3::new(1.0, 160.0 / 255.0, 90.0 / 255.0));
+		let (studio, scene) = stage.scene(|_| {});
+		let request = ViewRequest { width: 400, height: 400, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 400.0], target: [0.0; 3], fov: 55.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap().0.remove(0).rgba
+	};
+	let (alone, among) = (shown(0), shown(299));
+	// (the card's middle 32 of 39 pixels)
+	let middle = |levels: &[u8]| (184..216).flat_map(|y| (184..216).map(move |x| (y * 400 + x) * 4)).map(|at| levels[at]).collect::<Vec<u8>>();
+	let (alone, among) = (middle(&alone), middle(&among));
+	assert!(alone.iter().max().unwrap() - alone.iter().min().unwrap() > 60, "a lamp's light over the particle");
+	assert!(alone.iter().zip(&among).all(|(a, b)| a.abs_diff(*b) <= 1), "{alone:?}\n{among:?}");
 }
