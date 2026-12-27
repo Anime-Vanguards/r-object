@@ -109,7 +109,7 @@ pub(crate) fn capture(session: &mut CaptureSession, camera: &Camera, timeline: &
 /// The scene r-object draws for a timeline run: the experiment's model at the captured frame's time,
 /// with Studio's frame times.
 pub fn scene(bytes: &[u8], timeline: &Timeline, captured: &Captured) -> Result<crate::scene::Scene> {
-	let mut document = crate::scene::load::read_bytes(bytes)?;
+	let mut document = crate::scene::load::read_bytes_as(bytes, timeline.playback.play)?;
 	let mut playback = timeline.playback.clone();
 	playback.time = captured.time;
 	playback.frames = Some(captured.frames.clone());
