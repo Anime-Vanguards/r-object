@@ -53,6 +53,15 @@ pub(super) fn images_at(ribbon: &[BeamVertex], point: Vec2) -> impl Iterator<Ite
 	})
 }
 
+/// The points at which a Trail seen from `eye` isn't white where Studio shows white, or is where it doesn't: its texture is white in
+/// the first half of each image and nothing in the other.
+fn wrong_points(trail: &Trail, eye: Vec3, seen: Shown) -> impl Iterator<Item = [f32; 2]> {
+	let mut ribbon = Vec::new();
+	super::trails::triangles(trail, eye, &mut ribbon);
+	assert!(!ribbon.is_empty(), "the trail isn't drawn");
+	seen.iter().filter(move |(point, white)| images_at(&ribbon, (*point).into()).any(|along| along.rem_euclid(1.0) < 0.5) != *white).map(|(point, _)| *point)
+}
+
 #[test]
 fn a_trail_whose_ends_part_ways_is_as_long_as_in_studio() {
 	// each Trail, its TextureMode, TextureLength and MaxLength, points in studs, and whether Studio shows a white stripe there:
@@ -84,18 +93,52 @@ fn a_trail_whose_ends_part_ways_is_as_long_as_in_studio() {
 	];
 	let (mut points, mut wrong) = (0, Vec::new());
 	for (index, (ends, mode, texture_length, max_length, seen)) in trails.into_iter().enumerate() {
-		let mut ribbon = Vec::new();
-		super::trails::triangles(&trail(ends, mode, texture_length, max_length), Vec3::Z * 60.0, &mut ribbon);
-		assert!(!ribbon.is_empty(), "trail {index} isn't drawn");
-		for &(point, white) in seen {
-			points += 1;
-			// white in the first half of each image, nothing in the other
-			if images_at(&ribbon, point.into()).any(|along| along.rem_euclid(1.0) < 0.5) != white {
-				wrong.push((index, point));
-			}
-		}
+		points += seen.len();
+		wrong.extend(wrong_points(&trail(ends, mode, texture_length, max_length), Vec3::Z * 60.0, seen).map(|point| (index, point)));
 	}
 	assert!(wrong.is_empty(), "{} of {points} points wrong: {wrong:?}", wrong.len());
 	// what MaxLength cut off keeps its place in a Static image: three segments of two studs, by the end that goes further
 	assert!((trail(slide(LONG, SHORT), STATIC, 0.75, 5.0).dropped_length - 6.0).abs() < 1e-3);
+}
+
+/// The same with `FaceCamera` on, for an end that stands still but for a step to and fro in each frame, and past where `MaxLength`
+/// cuts, by recordings of our own: two takes, the same to the pixel, seen from straight ahead and 400 studs off.
+#[test]
+fn a_trail_that_faces_the_camera_goes_by_its_ends_too() {
+	let under = |end0, end1| slide(end0, end1).map(|places| places.map(|place| place * Vec2::new(1.0, -1.0)));
+	let to_and_fro = |step: f32| {
+		let [end0, end1] = slide([0.0; 6], EVEN);
+		[std::array::from_fn(|index| end0[index] + Vec2::X * if index % 2 == 0 { step } else { 0.0 }), end1]
+	};
+	let halfway = slide(WAITS, EVEN).map(|places| std::array::from_fn(|step| places[step.min(4)]));
+	// each Trail, whether it faces the camera, its TextureMode, TextureLength and MaxLength, points in studs, and whether Studio
+	// shows a white stripe there. Another rule would show the opposite at each: for the first nine the way of the Trail's middle,
+	// for the next five a least way of an end other than 0.001 studs, for the last four a longer Trail.
+	#[rustfmt::skip]
+	let trails: [(Ends, bool, u32, f32, f32, Shown); 18] = [
+		(slide(LONG, SHORT), true, STRETCH, 4.0, 0.0, &[([3.17, 0.88], true), ([-3.32, -0.96], false), ([0.20, -1.02], true), ([-2.28, 0.97], false)]),
+		(under(LONG, SHORT), true, STRETCH, 4.0, 0.0, &[([-3.15, -0.90], false), ([3.32, 1.03], true), ([-0.20, 0.99], false), ([2.31, -0.99], true)]),
+		(halfway, true, STRETCH, 4.0, 0.0, &[([-3.96, 0.08], false), ([-1.33, -2.39], true), ([-1.05, 2.35], false), ([-1.33, 0.02], true)]),
+		(slide(LONG, SHORT), true, WRAP, 0.7, 0.0, &[([-2.75, 0.85], false), ([3.37, -1.02], true), ([0.95, 0.97], false), ([-0.88, -0.89], true)]),
+		(slide(LONG, SHORT), true, STATIC, 0.7, 5.0, &[([2.99, 0.35], false), ([0.61, -0.93], true), ([0.94, 0.96], false), ([3.30, -0.99], true)]),
+		(around([1.5, -1.5]), true, WRAP, 0.7, 3.0, &[([-0.28, -1.03], false), ([0.37, -3.33], false), ([1.38, -2.10], false), ([-1.41, -1.92], false)]),
+		(around([3.0, 0.0]), true, STRETCH, 4.0, 0.0, &[([-1.69, -1.40], true), ([1.64, 0.10], false), ([0.39, -1.55], true), ([-0.50, 0.50], false)]),
+		(around([3.0, 0.0]), true, WRAP, 0.7, 0.0, &[([-0.97, -1.22], false), ([1.84, 0.10], true), ([-0.24, 0.80], false), ([-2.75, -1.58], true)]),
+		(around([3.0, 1.0]), true, WRAP, 0.7, 4.7, &[([1.10, -0.45], true), ([-0.64, 0.74], false), ([1.16, -2.04], true), ([-0.37, -1.03], false)]),
+		(to_and_fro(0.0), false, STRETCH, 4.0, 0.0, &[([-2.81, -0.54], true), ([-0.79, -0.75], false), ([-4.40, -0.69], true), ([-4.34, 0.63], false)]),
+		(to_and_fro(1e-5), false, STRETCH, 4.0, 0.0, &[([-3.59, 0.19], true), ([-0.83, -0.73], false), ([-2.33, -0.64], true), ([-4.41, 0.71], false)]),
+		(to_and_fro(1e-4), false, STRETCH, 4.0, 0.0, &[([-3.69, -0.24], false), ([-2.62, -0.36], true), ([-1.37, -0.48], false), ([-4.43, -0.42], true)]),
+		(to_and_fro(1e-3), false, STRETCH, 4.0, 0.0, &[([-3.31, 0.01], false), ([-0.71, -0.79], true), ([-2.08, -0.73], false), ([-4.41, 0.62], true)]),
+		(to_and_fro(1e-5), true, STRETCH, 4.0, 0.0, &[([-0.72, 0.56], true), ([-3.90, -0.67], false), ([-0.87, 3.53], true), ([-2.77, 1.20], false)]),
+		(slide(LONG, SHORT), false, STATIC, 0.7, 5.0, &[([-0.18, 0.64], false), ([-4.10, -0.61], false), ([-1.56, -0.92], false)]),
+		(slide(LONG, SHORT), true, STATIC, 0.7, 5.0, &[([-3.65, -0.81], false), ([-0.40, 0.96], false), ([-1.51, -0.93], false)]),
+		(around([3.0, 1.0]), false, WRAP, 0.7, 4.7, &[([-1.22, -0.60], false), ([-2.84, -1.91], false), ([-1.49, -1.91], false)]),
+		(around([1.5, -1.5]), true, WRAP, 0.7, 3.0, &[([-0.68, -1.74], false), ([0.37, -0.63], true), ([1.28, -2.50], false)]),
+	];
+	let mut wrong = Vec::new();
+	for (index, (ends, face_camera, mode, texture_length, max_length, seen)) in trails.into_iter().enumerate() {
+		let trail = Trail { face_camera, ..trail(ends, mode, texture_length, max_length) };
+		wrong.extend(wrong_points(&trail, Vec3::Z * 400.0, seen).map(|point| (index, point)));
+	}
+	assert!(wrong.is_empty(), "wrong points: {wrong:?}");
 }

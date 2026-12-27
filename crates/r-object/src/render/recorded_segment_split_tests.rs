@@ -5,6 +5,7 @@
 //! straight ahead. Trails are cut the same way (ribbons/swings.luau).
 
 use super::beams::{BeamVertex, triangles};
+use super::recorded_trail_length_tests::images_at;
 use super::recorded_trail_turn_tests::trail_between;
 use crate::scene::beams::Beam;
 use glam::{Affine3A, Vec2, Vec3};
@@ -47,13 +48,7 @@ fn striped() -> Beam {
 
 /// How far along its image a ribbon is at a point it covers, seen from straight ahead.
 pub(super) fn image_at(ribbon: &[BeamVertex], point: Vec2) -> Option<f32> {
-	ribbon.chunks_exact(3).find_map(|triangle| {
-		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangle[corner].position).truncate());
-		let area = (b - a).perp_dot(c - a);
-		let shares = [(b - point).perp_dot(c - point), (c - point).perp_dot(a - point), (a - point).perp_dot(b - point)].map(|part| part / area);
-		let sum = |channel: usize| (0..3).map(|corner| triangle[corner].uvq[channel] * shares[corner]).sum::<f32>();
-		shares.iter().all(|share| *share >= 0.0).then(|| sum(0) / sum(2))
-	})
+	images_at(ribbon, point).next()
 }
 
 #[test]

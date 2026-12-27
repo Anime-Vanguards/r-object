@@ -72,6 +72,10 @@ fn camera_sides(points: &[TrailPoint], middles: &[Vec3], eye: Vec3) -> Vec<Vec3>
 		.collect()
 }
 
+/// The least way of one of its ends that `Stretch` stretches an image along, in studs: an end that went 6e-5 studs in all shows 6 %
+/// of the image, one that went 6e-4 studs 59 %, one that went 6e-3 studs all of it (`recorded_trail_length_tests`).
+const LEAST_STRETCH: f32 = 1e-3;
+
 /// Appends a trail's triangles (a list) seen from `eye`; returns the point it sorts by among the
 /// transparent geometry (the middle of its newest point), `None` without at least two points.
 pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<Vec3> {
@@ -87,8 +91,8 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	for index in (0..points.len() - 1).rev() {
 		let (mut way, mut ends) = to_head[index + 1];
 		if !points[index + 1].starts_strip {
-			way += points[index].way(&points[index + 1]);
 			let ways = points[index].ways(&points[index + 1]);
+			way += ways[0].max(ways[1]);
 			ends = [ends[0] + ways[0], ends[1] + ways[1]];
 		}
 		to_head[index] = (way, ends);
@@ -123,9 +127,9 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 		// the image runs from the head towards the tail (trail-texture: the arrow pointer's tiles)
 		let (way, ends) = to_head[index];
 		let u: [f32; 2] = match trail.texture_mode {
-			// Stretch: TextureLength times over the whole trail (stretch-1, stretch-2), each side by its own end's way: one that
-			// stands still keeps the head's place in the image all along
-			0 => std::array::from_fn(|end| if lengths[end] > 1e-6 { ends[end] / lengths[end] * trail.texture_length } else { 0.0 }),
+			// Stretch: TextureLength times over the whole trail (stretch-1, stretch-2), each side by its own end's way, of at least
+			// LEAST_STRETCH: one that stands still, but for rounding, keeps the head's place in the image all along
+			0 => std::array::from_fn(|end| ends[end] / lengths[end].max(LEAST_STRETCH) * trail.texture_length),
 			// Static: every TextureLength studs, fixed where the trail began (static-3: the tiles
 			// start at the tail, a third of a tile on at the head after 8 studs, still and moving)
 			2 => [(way - trail.dropped_length - length) / texture_length; 2],
