@@ -95,13 +95,14 @@ fn changes(picture: &[u8], columns: std::ops::Range<u32>) -> f64 {
 /// the first pixel to the last is a step of the scene target.
 #[test]
 fn a_flat_wall_crosses_a_level_in_the_noises_order() {
+	const RANGE: u32 = 120;
 	let bench = Bench::new();
 	// (by the level crossed from: the wall's steps and the share of its pixels a level up)
-	let mut crossed: std::collections::BTreeMap<u8, Vec<(f64, f64)>> = std::collections::BTreeMap::new();
+	let mut crossed: std::collections::BTreeMap<u8, Vec<(u32, f64, f64)>> = std::collections::BTreeMap::new();
 	// (the pixel farthest out of the noise's order, in steps, and where that was)
 	let mut farthest = (0f64, String::new());
-	for at in 0..80 {
-		let steps = 180.0 + f64::from(at) * 0.05;
+	for at in 0..RANGE {
+		let steps = 178.0 + f64::from(at) * 0.05;
 		let picture = Bench::draw(&bench.grainy, Square(NEON, 0.0), exposure(steps), 0.2);
 		let levels: Vec<(f64, u8)> = wall_pixels().map(|(x, y)| (noise(x, y), picture[(y * WIDTH + x) as usize])).collect();
 		let low = levels.iter().map(|&(_, level)| level).min().unwrap();
@@ -114,15 +115,16 @@ fn a_flat_wall_crosses_a_level_in_the_noises_order() {
 			if out > farthest.0 {
 				farthest = (out, format!("{share:.2} of the pixels at {high} at {steps:.2} steps"));
 			}
-			crossed.entry(low).or_default().push((steps, share));
+			crossed.entry(low).or_default().push((at, steps, share));
 		}
 	}
 	// (the scene target's 16-bit floats hold the wall's root to a fifth of a step)
 	assert!(farthest.0 <= 0.16, "a pixel is {:.3} of a step out of the noise's order with {}", farthest.0, farthest.1);
-	let widths: Vec<f64> = crossed.values().filter(|shares| shares.len() > 8).map(|shares| {
+	// (only crossings the range shows whole: those same floats bend one that is cut off by up to a quarter)
+	let widths: Vec<f64> = crossed.values().filter(|shares| shares[0].0 > 0 && shares[shares.len() - 1].0 < RANGE - 1).map(|shares| {
 		let count = shares.len() as f64;
-		let (x, y) = (shares.iter().map(|s| s.0).sum::<f64>() / count, shares.iter().map(|s| s.1).sum::<f64>() / count);
-		shares.iter().map(|s| (s.0 - x).powi(2)).sum::<f64>() / shares.iter().map(|s| (s.0 - x) * (s.1 - y)).sum::<f64>()
+		let (x, y) = (shares.iter().map(|s| s.1).sum::<f64>() / count, shares.iter().map(|s| s.2).sum::<f64>() / count);
+		shares.iter().map(|s| (s.1 - x).powi(2)).sum::<f64>() / shares.iter().map(|s| (s.1 - x) * (s.2 - y)).sum::<f64>()
 	}).collect();
 	assert!(widths.len() > 1 && widths.iter().all(|width| (width - 1.0).abs() < 0.2), "from the first pixel to the last {widths:.3?} steps");
 }
