@@ -494,6 +494,26 @@ const TERRAIN_V = array<vec3<f32>, 18>(
 
 const TERRAIN_KIND: u32 = 256u * 18u;
 
+// The corners are taken one by one, each by its number written out: a card keeps an array that a loop's counter picks from in slow memory.
+
+// Where corner `i` has its map at a pixel (`at`, its steps to the pixels beside and below `across` and `down`)
+fn place_corner(out: ptr<function, TerrainCorners>, i: i32, face: u32, shift: vec2<f32>, tile: f32, at: vec3<f32>, across: vec3<f32>, down: vec3<f32>) {
+	let u_axis = TERRAIN_U[face] / tile;
+	let v_axis = TERRAIN_V[face] / tile;
+	(*out).face[i] = face;
+	(*out).uv[i] = vec2<f32>(dot(at, u_axis), dot(at, v_axis)) + shift;
+	(*out).dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis));
+	(*out).dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis));
+}
+
+// Gives corner `j` corner `i`'s share where both have their map in one place
+fn join_corners(out: ptr<function, TerrainCorners>, i: i32, j: i32) {
+	if ((*out).share[i] > 0.0 && (*out).share[j] > 0.0 && (*out).face[i] == (*out).face[j] && all((*out).uv[i] == (*out).uv[j])) {
+		(*out).share[j] += (*out).share[i];
+		(*out).share[i] = 0.0;
+	}
+}
+
 // A vertex holds its own corner's code at its number in the triangle and 0 at the others, so what arrives over the corner's weight is
 // the code again: the random byte, 256 times the way its map lies, and TERRAIN_KIND times what it is: 1 where its material was drawn before this one,
 // 2 where it is to come, and for this one's own 3 in a triangle of several materials, 4 in one whose corners all have their map in one
@@ -533,16 +553,14 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	let bytes = vec3<f32>(codes & vec3<u32>(255u));
 	let along = spread * bytes;
 	let below = spread * floor(bytes * TERRAIN_STEPS_DOWN);
-	for (var i = 0; i < 3; i++) {
-		if (!drawn[i]) {
-			continue;
-		}
-		let u_axis = TERRAIN_U[faces[i]] / tile;
-		let v_axis = TERRAIN_V[faces[i]] / tile;
-		out.face[i] = faces[i];
-		out.uv[i] = vec2<f32>(dot(input.world_position, u_axis) + along[i], dot(input.world_position, v_axis) + below[i]);
-		out.dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis));
-		out.dy[i] = vec2<f32>(dot(down, u_axis), dot(down, v_axis));
+	if (drawn.x) {
+		place_corner(&out, 0, faces.x, vec2<f32>(along.x, below.x), tile, input.world_position, across, down);
+	}
+	if (drawn.y) {
+		place_corner(&out, 1, faces.y, vec2<f32>(along.y, below.y), tile, input.world_position, across, down);
+	}
+	if (drawn.z) {
+		place_corner(&out, 2, faces.z, vec2<f32>(along.z, below.z), tile, input.world_position, across, down);
 	}
 	let weights = max(out.share.x + out.share.y + out.share.z, 1e-6);
 	let own = ramps.x + ramps.y + ramps.z;
@@ -553,14 +571,9 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 		out.share = select(vec3<f32>(0.0), mix(out.share, ramps / max(own, 1e-6), saturate((1.0 - weights) / TERRAIN_BORDER_REACH)), own > 1e-4);
 	}
 	// (corners that have their map in one place, as all of a material's that doesn't move have on one face, are read once)
-	for (var i = 1; i < 3; i++) {
-		for (var j = 0; j < i; j++) {
-			if (out.share[i] > 0.0 && out.share[j] > 0.0 && out.face[i] == out.face[j] && all(out.uv[i] == out.uv[j])) {
-				out.share[j] += out.share[i];
-				out.share[i] = 0.0;
-			}
-		}
-	}
+	join_corners(&out, 1, 0);
+	join_corners(&out, 2, 0);
+	join_corners(&out, 2, 1);
 	return out;
 }
 
@@ -586,10 +599,14 @@ fn corner_texel(inst: u32, slot: u32, i: i32, wang: bool) -> vec4<f32> {
 // A terrain's map at a pixel
 fn terrain_texel(inst: u32, slot: u32, wang: bool) -> vec4<f32> {
 	var sum = vec4<f32>(0.0);
-	for (var i = 0; i < 3; i++) {
-		if (corners.share[i] > 0.0) {
-			sum += corners.share[i] * corner_texel(inst, slot, i, wang);
-		}
+	if (corners.share.x > 0.0) {
+		sum += corners.share.x * corner_texel(inst, slot, 0, wang);
+	}
+	if (corners.share.y > 0.0) {
+		sum += corners.share.y * corner_texel(inst, slot, 1, wang);
+	}
+	if (corners.share.z > 0.0) {
+		sum += corners.share.z * corner_texel(inst, slot, 2, wang);
 	}
 	return sum;
 }
@@ -1282,26 +1299,45 @@ fn stored_relief(stored: vec4<f32>, flags: u32) -> vec3<f32> {
 	return stored.xyz * normal_range(flags) - 1.0;
 }
 
-// A terrain's normal with its normal map's relief: each corner's laid along its own face, then mixed as the other maps are
+// The relief of corner `i`'s texel of the normal map, laid along the corner's own face
+fn corner_normal(i: i32, stored: vec4<f32>, flags: u32, n: vec3<f32>, strength: f32) -> vec3<f32> {
+	let relief = stored_relief(stored, flags);
+	let u_axis = TERRAIN_U[corners.face[i]];
+	let up_axis = -TERRAIN_V[corners.face[i]];
+	let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));
+	let b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_axis) >= 0.0);
+	return strength * (t * relief.x + b * relief.y) + n * relief.z;
+}
+
+// A terrain's normal with its normal map's relief: each corner's, mixed as the other maps are
 fn terrain_normal(inst: u32, instance: Instance, n: vec3<f32>, strength: f32, wang: bool) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
-	let smooth_read = SHORT && terrain_smooth(wang);
-	var stored = vec4<f32>(0.0);
-	if (smooth_read) {
-		stored = smooth_mips(inst, MAT_NORMAL, corners.uv[0]);
-	}
-	for (var i = 0; i < 3; i++) {
-		if (corners.share[i] > 0.0) {
-			if (!smooth_read) {
-				stored = corner_texel(inst, MAT_NORMAL, i, wang);
-			}
-			let relief = stored_relief(stored, instance.flags.y);
-			let u_axis = TERRAIN_U[corners.face[i]];
-			let up_axis = -TERRAIN_V[corners.face[i]];
-			let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));
-			let b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_axis) >= 0.0);
-			sum += corners.share[i] * (strength * (t * relief.x + b * relief.y) + n * relief.z);
+	let flags = instance.flags.y;
+	if (SHORT) {
+		// (one read of the map in the shader, so a loop)
+		let smooth_read = terrain_smooth(wang);
+		var stored = vec4<f32>(0.0);
+		if (smooth_read) {
+			stored = smooth_mips(inst, MAT_NORMAL, corners.uv[0]);
 		}
+		for (var i = 0; i < 3; i++) {
+			if (corners.share[i] > 0.0) {
+				if (!smooth_read) {
+					stored = corner_texel(inst, MAT_NORMAL, i, wang);
+				}
+				sum += corners.share[i] * corner_normal(i, stored, flags, n, strength);
+			}
+		}
+		return normalize(sum + n * 1e-6);
+	}
+	if (corners.share.x > 0.0) {
+		sum += corners.share.x * corner_normal(0, corner_texel(inst, MAT_NORMAL, 0, wang), flags, n, strength);
+	}
+	if (corners.share.y > 0.0) {
+		sum += corners.share.y * corner_normal(1, corner_texel(inst, MAT_NORMAL, 1, wang), flags, n, strength);
+	}
+	if (corners.share.z > 0.0) {
+		sum += corners.share.z * corner_normal(2, corner_texel(inst, MAT_NORMAL, 2, wang), flags, n, strength);
 	}
 	return normalize(sum + n * 1e-6);
 }
