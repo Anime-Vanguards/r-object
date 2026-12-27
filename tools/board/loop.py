@@ -91,8 +91,8 @@ def scored_cases():
 	run, was, apart = published()
 	cases = {}
 	for c in board.all_cases():
-		row = was.get(c["key"], {})      # (one with `textures` is judged by textures.py's figures, which nothing here works out)
-		if row.get("status") in ("matches", "differs") and "textures" not in row and c["key"] not in apart:
+		row = was.get(c["key"], {})      # (one with `textures` is judged by textures.py's figures and one with `chance` by chance.py's many pictures: nothing here works those out)
+		if row.get("status") in ("matches", "differs") and not {"textures", "chance"} & row.keys() and c["key"] not in apart:
 			cases.setdefault(c["key"], c)
 	return run, cases, {k: was[k]["status"] for k in cases}
 

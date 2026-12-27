@@ -1766,6 +1766,7 @@ def score_board(a, stage):
 	others = load_recordings(a)
 	STARTS["on"] = a.texture_starts
 	load_textures(a)
+	chance = json.loads(Path(a.chance).read_text(encoding="utf-8")) if a.chance else {}
 	items = [(title, c) for _, title, cases in groups for c in cases]
 	gone = [f for f in thinned(run) if not (run / f).exists()]
 	if any(f"{c['group']}/{c['key']}{end}.png" in gone for _, c in items for end in ("", "-flat")):
@@ -1804,10 +1805,12 @@ def score_board(a, stage):
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
+		if c["key"] in chance:
+			res = by_chance(res, chance[c["key"]])
 		if c["key"] in REFS_FROM and res["status"] != "excluded":
 			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
-		if a.frames and res["status"] not in UNSCORED:
+		if a.frames and res["status"] not in UNSCORED and "chance" not in res:
 			res["frames"] = frame_images(c, run, res, folder / "frames", a.client_take)
 		for kept in ("_windows", "_bad", "_stars"):
 			res.pop(kept, None)
@@ -1870,6 +1873,13 @@ def score_board(a, stage):
 				if path.relative_to(frames).as_posix() not in keep:
 					os.remove(path)
 	log(f"board: scores in {out}")
+
+
+def by_chance(res, given):
+	"""The row of a scene whose particles are random: chance.py's verdict on many pictures of it (score --chance), in place of the pixels'."""
+	out = {k: res[k] for k in ("group", "name", "key", "size", "quality") if k in res}
+	out.update(takes=given["roblox"]["pictures"], status=given["status"], **({"reason": given["reason"]} if given.get("reason") else {}))
+	return {**out, "chance": {k: given[k] for k in ("roblox", "rObject", "sees") if k in given}}
 
 
 NIGHT_SCENES = HERE / "night-scenes.json"
@@ -2025,6 +2035,7 @@ def main():
 			s.add_argument("--texture-spreads", help="a JSON from textures.py: how far the client's own pictures of each scene whose textures move lie apart, and the limits")
 			s.add_argument("--texture-images", help="with --texture-spreads: a JSON {asset id: file} of the material images Roblox's Materials page lists")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
+			s.add_argument("--chance", help="chance.py judge's file: the verdicts of the scenes whose particles are random, in place of the pixels' (README.md \"Random scenes\")")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category (score writes the night column itself); one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
 	a = p.parse_args()

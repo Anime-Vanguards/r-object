@@ -262,6 +262,28 @@ A take recorded again makes its start file void (it names the picture's hash), a
 
     python tools/board/starts.py --cases <cases.json> --takes "<refs>/{key}/take-?.webp" --images <images.json> --noise <Studio>/content/textures/noise.dds
 
+### Random scenes
+
+A Fire, Smoke, Sparkles or Explosion has random particles, so no two pictures of one agree pixel by pixel. `chance.py` compares many
+pictures of each side instead (its head says how), and `score --chance <its file>` puts its verdicts in place of the pixels'. It
+covers 85 scenes.
+
+- **Recordings:** 31 or more of Roblox's pictures of each scene, from 4 sessions or more, each taken at the scene's own moment
+  with no frame lost. r-object draws 24, each with another Name for the effect, which seeds its particles.
+- **A match:** 54 numbers of a picture say how much of the effect there is, where it is, in which colours, how bright and how fine.
+  r-object's averages must lie as near Roblox's as Roblox's own sessions lie to each other. What stands still is held to the board's
+  pixel rule, median against median. A match must also pass with the area r-object's own particles reach counted in.
+- **What it refuses:** Roblox's own pictures of the same scene, made wrong on purpose. 63 scenes refuse all three small errors: a tenth
+  less red and green, 15 % weaker, half as strong. 16 refuse only a fifth less red and green and 30 % weaker, and a match there says so.
+  Recordings made in Roblox with one property changed are refused too: colour, size, opacity (0.85 for 1), rise, count and speed.
+- **What it can't see:** an explosion one frame early or late (two frames are refused). Nor a Fire or Sparkles that runs slower,
+  once it has burned for a while: single pictures of it look the same. Pictures from 20 and 45 frames after the start do show it.
+- **No verdict** (6 scenes, `varies`): Roblox's own sessions fail the check (4), or the effect is too faint for the wrong pictures to
+  fail (2).
+
+`LIMITS` and `RHO` came from Roblox's pictures alone, six scenes in five sessions. They were fixed on 2026-12-24, before r-object's
+pictures of these scenes were judged, and are not to be retuned on its results.
+
 ### Not measured
 
 A scene the client's frames cannot decide isn't measured: `unsettled`, `varies`, `uncaptured` (fewer than two takes), `unchecked`,

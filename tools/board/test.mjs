@@ -274,6 +274,27 @@ test('a night scene has a check of its stars once its pixels pass, and says how 
 	assert.ok(category.how.some((p) => /A night scene matches when its stars and the rest of the picture both do\.$/.test(p)));
 });
 
+test('a scene of random particles is judged by many pictures, and says what they differ in', () => {
+	const chance = { roblox: { pictures: 40, sessions: 5 }, rObject: { pictures: 32, figures: [0.4, 0.3, 0.5], still: { count: 60, crowded: 0, far: 0 }, off: [{ number: 'mass', z: 0.4 }], passes: true }, sees: 'fine' };
+	const fire = (extra) => ({ group: 'shapes', name: 'fire', key: 'k', takes: 40, size: [640, 360], quality: 21, status: 'matches', chance, ...extra });
+	const same = caseResults(fire({}));
+	assert.equal(same.lines.length, 3);
+	assert.deepEqual(same.differ, []);
+	const off = { ...chance, rObject: { ...chance.rObject, figures: [4, 2.1, 3], still: { count: 60, crowded: 2, far: 0, mostPast: [40, 16] }, off: [{ number: 'warm3', z: 9 }, { number: 'b-g', z: 8 }, { number: 'row2', z: -7 }] } };
+	assert.deepEqual(caseResults(fire({ status: 'differs', chance: off })).differ, [[1, 'Too many in 2 of 60 squares: up to 40, where 16 may be off'], [2, 'They differ most in its colours, where it is and how far it spreads']]);
+	assert.equal(isClose(fire({ status: 'differs', chance: off, tiles: crowded, within8: 1, maxPast: 1 })), false);
+	assert.throws(() => caseResults(fire({ chance: off })), /its checks say otherwise/);
+	const last = (extra) => caseResults(fire(extra)).lines.at(-1);
+	assert.match(last({ chance: { ...chance, sees: 'coarse' } }), /can't show a colour less than 20 % off or an effect less than 30 % too faint$/);
+	assert.doesNotMatch(last({}), /can't show/);
+	assert.doesNotMatch(last({ status: 'differs', chance: { ...off, sees: 'coarse' } }), /can't show/);
+	const waits = boardCategory(board([fire({ status: 'varies', reason: 'its random particles show too faintly for this check: pictures of it made wrong on purpose pass too' }),
+		fire({ name: 'night', status: 'varies', reason: "the client's sessions of its random particles lie further apart than this check allows" }),
+		fire({ name: 'smoke', status: 'unchecked', reason: "too few pictures of its random particles yet: 8 of Roblox's" })])).category;
+	assert.deepEqual(waits.groups[0].notMeasured.map((c) => c.reason), ['recording-unclear', 'recordings-disagree', 'recording-incomplete']);
+	assert.ok(boardCategory(board([fire({})])).category.how.some((p) => /matches only if pictures of it made wrong on purpose fail the same check\.$/.test(p)));
+});
+
 test('a night scene has one verdict: Night skies says of every scene what Scenes says', () => {
 	const real = JSON.parse(readFileSync(new URL('./board.json', import.meta.url), 'utf8'));
 	const { category, extra } = boardCategory(real);

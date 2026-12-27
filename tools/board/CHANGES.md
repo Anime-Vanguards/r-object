@@ -2,6 +2,28 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-27: 85 scenes with random particles get a verdict
+
+Fires, smoke, sparkles and explosions look different each time Roblox draws them, so most of these scenes had no verdict. They are now judged by many pictures
+of each side instead of pixel by pixel (README.md "Random scenes"). 861 of 3,995 match, against 862 before: 2,710 differ (2,661 before) and 424 aren't measured
+(472 before). It is the same r-object (f441afcc). No other scene moves, and no limit of the pixel rule changes.
+
+- **Of the 85:** 1 matches, 78 differ, 6 have no verdict. Until now 2 matched, 29 differed and 54 had no verdict.
+- **Gained:** effects/fuzz-15, narrowly (0.98 of the limit).
+- **Lost:** effects/fire-size-0.5 and effects/fire-size-2. They matched because the pixel rule allows more wherever Roblox's own two pictures vary, and that
+  covered all of r-object's difference. Over 24 pictures their flames have too little of the brightest part, and their colours are off.
+- **No verdict:** in effects/fire-night, fire-bloom-night, fuzz-03 and explosions/fog-age-9 Roblox's own sessions disagree with each other by more than the
+  limits. effects/smoke-rise-25 and fire-size1-heat0 are too faint for the rule to tell a wrong picture. fog-age-9 and fire-size1-heat0 counted as differing before.
+- **What is off** in all 85, with the largest of a scene's three figures (1 is the limit):
+  - Explosions (24 scenes, 1.3 to 32, half of them above 9): much too pale and pink where Roblox's are yellow and orange, and from age 18 a thin ring instead of
+    a dark, full cloud.
+  - ForceField shields (2, 117 and 130): r-object draws no shield.
+  - Fires (26, 1.6 to 21, half above 7): the brightest part of the flame is too dim and the colours are shifted, more so on large fires.
+  - Smoke (11, 1.1 to 5.5): darker than Roblox's in most.
+  - Sparkles (6, 2.8 to 4.7): round glows where Roblox draws stars.
+  - The mixed scenes (16, 0.98 to 27) miss for the same reasons.
+- **The limits** were fixed on Roblox's pictures alone on 2026-12-24, before r-object's were judged, and stay as they are.
+
 ## 2026-12-26: 38 scenes of materials under Soft lighting
 
 The board grows by 38 scenes, from 3,957 to 3,995. None of the 38 matches yet, so the share goes from 21.78 % to 21.58 % with the same 862 matches. 862 match,

@@ -28,15 +28,51 @@ const FIT_MEDIAN = 1.2;
 const CLOSE_LEVELS = 8;
 const CLOSE_SHARE = 0.999;
 const CLOSE_MOST = 32;
-export const isClose = (c) => c.status === 'differs' && !c.reason && !c.fit && !c.stars?.outside && c.tiles?.far === 0 && c.within8 >= CLOSE_SHARE && c.maxPast <= CLOSE_MOST;
+export const isClose = (c) => c.status === 'differs' && !c.reason && !c.fit && !c.chance && !c.stars?.outside && c.tiles?.far === 0 && c.within8 >= CLOSE_SHARE && c.maxPast <= CLOSE_MOST;
 
 // A share as a percentage with two significant digits (or `digits`): 0.001636 is "0.16%"
 export function percent(share, digits = SHARE_DIGITS) {
 	return share === 0 ? '0%' : `${Number((share * 100).toPrecision(digits))}%`;
 }
 
+// A scene whose particles are random (chance.py): many pictures of each side, compared as a whole. Each number it compares, as the page says it
+const PARTICLES = [
+	[/^mass$/, 'how much of the effect there is'],
+	[/^(r-g|b-g|warm\d)$/, 'its colours'],
+	[/^(row\d|col\d+|\|x\||x2|y|y2)$/, 'where it is and how far it spreads'],
+	[/^tone\d$/, 'how bright its parts are'],
+	[/^step\d$/, 'how large and how sharp the particles are'],
+	[/^stray2?$/, 'how much one picture differs from the next'],
+];
+function chanceResults(c) {
+	const { roblox, rObject, sees } = c.chance;
+	// (what a scene can tell was tried on Roblox's own pictures of it, made wrong on purpose: chance.py `tells`)
+	const blind = c.status === 'matches' && sees === 'coarse' ? ". In this scene that can't show a colour less than 20 % off or an effect less than 30 % too faint" : '';
+	const [w, h] = c.size;
+	const lines = [
+		`Draws the ${w} x ${h} picture`,
+		`What stands still, over ${rObject.pictures} pictures of it and ${roblox.pictures} recordings: in every ${TILE} px square, at most ${COUNT_C} pixels off, plus ${COUNT_K} for each pixel around it that moves, and at most ${DIST_A} of 255 from Roblox's colours on average`,
+		"The random particles as a whole, over the same pictures: how much there is, where, in which colours, how bright and how fine, as close to Roblox's as its own recordings are to each other" + blind,
+	];
+	const differ = [];
+	const { count: squares, crowded, far, mostPast, furthest } = rObject.still;
+	if (crowded) differ.push([1, `Too many in ${crowded} of ${squares} squares: up to ${count(mostPast[0])}, where ${Math.floor(mostPast[1])} may be off`]);
+	else if (far) differ.push([1, `Too far in ${far} of ${squares} squares: up to ${furthest[0]} of 255, where ${furthest[1]} is allowed`]);
+	if (rObject.figures.some((f) => f > 1)) {
+		const said = rObject.off.map(({ number }) => PARTICLES.find(([shape]) => shape.test(number))?.[1]);
+		if (said.includes(undefined)) throw new Error(`board: tools/board/page.mjs has no words for one of ${rObject.off.map((o) => o.number).join(', ')}: add it to PARTICLES`);
+		differ.push([2, `They differ most in ${[...new Set(said)].join(', ')}`]);
+	}
+	return { lines, differ };
+}
+
 // The case's results: what the board checks, and what r-object does in place of the checks it fails
 export function caseResults(c) {
+	if (c.chance) {
+		const { lines, differ } = chanceResults(c);
+		if ((c.status === 'matches') !== (differ.length === 0)) throw new Error(`board: ${c.group}/${c.name} is scored ${c.status}, but its checks say otherwise: run the board again`);
+		return { lines, differ, ...(c.frames?.length ? { frames: c.frames } : {}) };
+	}
 	const [w, h] = c.size ?? [c.frames?.[0]?.width, c.frames?.[0]?.height];
 	const lines = [
 		`Draws the ${w} x ${h} picture`,
@@ -80,13 +116,15 @@ const SCORED = new Set(['matches', 'differs']);
 const ANY = /^/;
 const REASONS = {
 	// (the client's own takes differ too widely for pixels to decide it)
-	varies: [[ANY, 'recordings-disagree']],
+	// (or its particles are random and too faint for chance.py to notice a wrong picture)
+	varies: [[/^its random particles show too faintly\b/, 'recording-unclear'], [ANY, 'recordings-disagree']],
 	// (the client was still changing when its frames were taken)
 	unsettled: [[ANY, 'recording-unclear']],
 	// (fewer than two takes of it; one with none at all has no recording: away)
 	uncaptured: [[ANY, 'one-recording']],
 	// (its takes may lack a texture: no two of them have a log that shows it loaded, README.md "Checked textures", or nothing shows it at all)
-	unchecked: [[ANY, 'textures-unconfirmed']],
+	// (or its particles are random, and there are too few pictures of them: chance.py)
+	unchecked: [[/^too few pictures of its random particles yet\b/, 'recording-incomplete'], [ANY, 'textures-unconfirmed']],
 	// (it was changed after it was recorded, and has no pictures)
 	stale: [[ANY, 'test-changed']],
 	excluded: [
@@ -206,6 +244,7 @@ export function boardCategory(board) {
 				"Roblox doesn't draw a scene exactly alike each time, so every scene is recorded at least twice. It matches when, in every part of the picture, r-object is about as close to the recordings as they are to each other.",
 				...(board.cases.some((c) => c.stars) ? ["Roblox places the stars of a night sky anew each time, so they are left out of that and compared as a whole: how many there are, how bright, how large and how spread out. A night scene matches when its stars and the rest of the picture both do."] : []),
 				...(board.cases.some((c) => c.textureStarts?.take) ? ["Roblox starts many materials' textures at a random spot on each part, so r-object draws them at the spot a recording shows, wherever that can be read clearly."] : []),
+				...(board.cases.some((c) => c.chance) ? ["Fires, smoke and explosions have random particles, so no two pictures of them are alike. For these, many recordings are compared with many of r-object's pictures as a whole: how much there is, where, in which colours, how bright and how fine. Such a scene matches only if pictures of it made wrong on purpose fail the same check."] : []),
 				...(automation ? [automationNote(automation, compared.length, 'compared scenes')] : []),
 				...(tried ? [`We tried the rule on Roblox itself: a further recording, compared with the others in the same way, matches in ${count(tried.matches)} of ${count(tried.scored)} scenes.`] : []),
 				...(close ? [`A scene is close when it misses that rule by too little to see. In every part of the picture, r-object's colours are on average as near to Roblox's as in a scene that matches, at least ${percent(CLOSE_SHARE, 3)} of the pixels are within ${CLOSE_LEVELS} of 255, and none is off by more than ${CLOSE_MOST} beyond what the recordings differ by. A close scene doesn't count in the share.`] : []),

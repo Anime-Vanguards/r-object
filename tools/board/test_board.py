@@ -790,7 +790,7 @@ class Kept(unittest.TestCase):
 		run, case = board.run_dir("one"), self.case("a")
 		board.render_case(case, "unused", run)
 		args = mock.Mock(run="one", client_take=None, write=False, frames=False, texture_starts=False, **{name: None for name in ("unscored", "notes", "unverified",
-			"texture_pending", "unchecked_notes", "variants_unverified")})
+			"texture_pending", "unchecked_notes", "variants_unverified", "chance")})
 		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "load_textures"), \
 				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [case])]), \
 				mock.patch.object(board, "check_render_settings", side_effect=RuntimeError("scoring")):
@@ -1153,6 +1153,106 @@ class Score(unittest.TestCase):
 		lamps[20:140:12, 20:300:12] = 90
 		self.assertEqual(self.night(lamps, lamps, lamps)["status"], "matches")
 		self.assertEqual(self.night(lamps, lamps, np.roll(lamps, 5, axis=1))["status"], "differs")
+
+	def sparks(self, seed, count, bright=120, level=0, lift=0):
+		"""Pictures of a made-up random effect: about 40 square sparks each, placed anew, over a floor at `level` more than Roblox's."""
+		import numpy as np
+		rng, out = np.random.default_rng(seed), np.full((count, 360, 640, 3), 60 + level, dtype=np.float32)
+		for f in out:
+			n = rng.poisson(40)
+			for x, y in zip(rng.integers(270, 370, n), rng.integers(160, 240, n) - lift):
+				f[y:y + 9, x:x + 9] += (bright, bright * .6, bright * .2)
+		return np.minimum(out, 255).astype(np.uint8)
+
+	def test_a_random_scene_passes_with_sparks_elsewhere_and_fails_with_other_sparks(self):
+		import chance
+		import numpy as np
+		roblox = chance.Roblox(np.split(self.sparks(1, 32), 4), "effects/made-up")
+		same = roblox.judge(self.sparks(2, 16))
+		self.assertTrue(same["passes"], same)
+		for what in ({"bright": 90}, {"lift": 14}):
+			self.assertFalse(roblox.judge(self.sparks(2, 16, **what))["passes"], what)
+		# (sparks where none of Roblox's ever was count only with those pictures' own area)
+		far = self.sparks(2, 16)
+		far[::3, 40:60, 40:60] += 90
+		self.assertTrue(roblox.judge(far)["passes"])
+		self.assertFalse(chance.Roblox(np.split(self.sparks(1, 32), 4), "effects/made-up", far).judge(far)["passes"])
+		# (what stands still is held to the pixel rule: a floor 2 levels off, which moves no spark)
+		floor = roblox.judge(self.sparks(2, 16, level=2))
+		self.assertGreater(floor["still"]["crowded"], 0)
+		self.assertFalse(floor["passes"])
+
+	def test_a_random_scene_tells_what_its_own_pictures_made_wrong_show(self):
+		import chance
+		import numpy as np
+		ok, bad = {"passes": True}, {"passes": False}
+		every = {**chance.FINE, **chance.COARSE}
+		tells = lambda own, passing: chance.tells(own, {what: ok if what in passing else bad for what in every})[0]
+		self.assertEqual(tells({"a": ok}, ()), "fine")
+		self.assertEqual(tells({"a": ok}, ("a tenth less red and green",)), "coarse")
+		self.assertIsNone(tells({"a": ok}, ("a tenth less red and green", "a fifth less red and green")))
+		self.assertIsNone(tells({"a": ok}, ("half as strong",)))
+		self.assertIsNone(tells({"a": ok, "b": bad}, ()))
+		self.assertIsNone(chance.tells({"a": ok}, {})[0])
+		# (only what the effect adds is changed, over the scene behind it)
+		self.assertEqual(chance.made_wrong(np.uint8([[[100, 100, 60]]]), np.float32([[[60, 60, 60]]]), (.5, 1, .5)).tolist(), [[[80, 100, 60]]])
+
+	def test_a_random_scene_without_its_effect_or_with_few_sessions_waits(self):
+		import chance
+		import numpy as np
+		from PIL import Image
+		with tempfile.TemporaryDirectory() as t:
+			t = Path(t)
+			def shoot(folder, name, frame, step, **view):
+				(t / folder).mkdir(exist_ok=True)
+				Image.fromarray(frame[150:250, 260:380]).save(t / folder / f"{name}.webp", lossless=True)  # (a small piece: the stand-in below reads any size)
+				(t / folder / f"{name}.json").write_text(json.dumps({"times": {"seconds": 1.0, "frames": view.pop("frames", 60)}, "view": {"scene": "effects/made-up", "step": step, **view}}))
+			for s in range(4):
+				for i, f in enumerate(self.sparks(s, 6)):
+					shoot(f"s{s}", str(i), f, "true")
+			shoot("s0", "late", self.sparks(9, 1)[0], "true", settle=20)
+			shoot("s0", "lost", self.sparks(9, 1)[0], "true", frames=30)
+			for i, f in enumerate(self.sparks(20, 24)):
+				(t / "drawn/effects_made_up").mkdir(parents=True, exist_ok=True)
+				Image.fromarray(f[150:250, 260:380]).save(t / f"drawn/effects_made_up/{i}.webp", lossless=True)
+			folders = [t / f"s{s}" for s in range(4)]
+			given = chance.pictures_of(folders, {"effects/made-up": 60})["effects/made-up"]
+			self.assertEqual([len(p) for p in given["true"].values()], [6, 6, 6, 6], "neither the later moment nor the picture with half its frames")
+			class Red:
+				"""In place of the rule, which has its own test and takes 20 s for the six references of a scene."""
+				red = staticmethod(lambda frames: float(np.median(frames[..., 0][frames[..., 0] > 60])))
+
+				def __init__(self, sessions, *_):
+					self.was = self.red(np.concatenate(sessions))
+
+				def judge(self, frames):
+					off = abs(self.red(frames) - self.was)
+					return {"figures": [off, 0, 0], "still": {"crowded": 0, "far": 0}, "passes": off < 1}
+
+			def judge(g):
+				with mock.patch.object(chance, "Roblox", Red):
+					return chance.judge_scene(("effects/made-up", g, t / "drawn"))
+			self.assertEqual(judge(given)["status"], "unchecked")
+			shoot("behind", "0", np.full((360, 640, 3), 60, np.uint8), "behind", settle=30)
+			given = chance.pictures_of([*folders, t / "behind"], {"effects/made-up": 60})["effects/made-up"]
+			self.assertEqual({k: judge(given)[k] for k in ("status", "sees")}, {"status": "matches", "sees": "fine"})
+			given["true"].popitem()
+			self.assertEqual(judge(given)["status"], "unchecked")
+
+	def test_a_random_scene_has_chances_verdict_in_place_of_the_pixels(self):
+		pixels = {"group": "effects", "name": "fire", "key": "k", "takes": 2, "size": [640, 360], "quality": 21, "status": "varies", "reason": "x", "pastShare": 0.4}
+		row = board.by_chance(pixels, {"scene": "effects/fire", "status": "differs", "roblox": {"pictures": 40, "sessions": 5}, "rObject": {"pictures": 32}, "sees": "fine", "own": {}, "wrong": {}})
+		self.assertEqual(row, {"group": "effects", "name": "fire", "key": "k", "size": [640, 360], "quality": 21, "takes": 40, "status": "differs",
+			"chance": {"roblox": {"pictures": 40, "sessions": 5}, "rObject": {"pictures": 32}, "sees": "fine"}})
+
+	def test_another_picture_of_a_random_scene_changes_only_its_effects_names(self):
+		import chance
+		case = {"group": "effects", "name": "fire", "key": "k", "context": {"world": [{"class": "Part", "props": [["Name", "P"]], "children": [
+			{"class": "Fire", "props": [["Size", 5]]}]}]}}
+		got = chance.renamed(case, 3)
+		self.assertEqual(got["context"]["world"][0]["children"][0]["props"], [["Size", 5], ["Name", "Fire3"]])
+		self.assertEqual((got["context"]["world"][0]["props"], got["draw_key"]), ([["Name", "P"]], "k-draw-3"))
+		self.assertEqual(case["context"]["world"][0]["children"][0]["props"], [["Size", 5]])
 
 	def test_a_material_variant_with_its_own_texture_places_textures(self):
 		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]]}
