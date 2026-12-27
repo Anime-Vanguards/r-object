@@ -660,6 +660,7 @@ impl Renderer {
 								mapped_at_creation: false,
 							});
 							self.gpu.write_buffer(&vertex_buffer, 0, bind_bytes);
+							self.gpu.uploaded(bind_bytes.len() as u64);
 							let scratch_verts = source.bind_vertices().to_vec();
 							cache.skinned_cache[pos] = Some(CachedSkin { uri: uri.clone(), bind, local, source, vertex_buffer, scratch_verts, pose: None, mesh: None });
 						}
@@ -787,6 +788,7 @@ impl Renderer {
 							let t_up = Instant::now();
 							if !bytes.is_empty() {
 								self.gpu.write_buffer(&cached.vertex_buffer, 0, bytes);
+								self.gpu.uploaded(bytes_len);
 							}
 							let up_ns = t_up.elapsed().as_nanos() as u64;
 							self.record_live_skin_stats(skin_ns, up_ns, bytes_len);

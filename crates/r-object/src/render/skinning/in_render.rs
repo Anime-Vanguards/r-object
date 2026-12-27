@@ -124,6 +124,8 @@ impl Renderer {
 				(buffer, None)
 			};
 			self.record_live_skin_stats(skinned.as_nanos() as u64, (start.elapsed() - skinned).as_nanos() as u64, bytes.len() as u64);
+			// staged until a submission carries them, as a mesh's own vertices are (GpuMesh::upload)
+			self.gpu.uploaded(bytes.len() as u64);
 			Ok(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof.clone(), guard))
 		};
 		if !stable {
@@ -193,6 +195,7 @@ impl Renderer {
 		};
 		// ordered after the draws already submitted with it, before the next submit's
 		self.gpu.write_buffer(&vertex_buffer, 0, bytes);
+		self.gpu.uploaded(bytes.len() as u64);
 		// the part's one buffer, with this pose's box
 		let mesh = Arc::new(posed_copy(bind, vertex_buffer, bytes.len() as u64, drawn, proof, None));
 		if stable {

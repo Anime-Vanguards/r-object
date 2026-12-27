@@ -201,6 +201,46 @@
 		);
 	}
 
+	/// A bind mesh of `count` vertices for `renderer`'s part of a rig, and the part itself with its Tip bone lifted by so many studs.
+	fn liftable_part(renderer: &crate::render::Renderer, count: usize) -> (std::sync::Arc<crate::render::resources::GpuMesh>, impl Fn(usize) -> crate::scene::Part) {
+		let uri = "rbxassetid://1";
+		let vertices = (0..count).map(|index| vertex([index as f32 / count as f32, 1.0, 0.0], [0.0, 1.0, 0.0])).collect();
+		renderer.skins.sources.insert_cached(crate::render::content_key(uri), chain(vertices, vec![[1, 0, 0, 0]; count], vec![[1.0, 0.0, 0.0, 0.0]; count]));
+		let bind = std::sync::Arc::new(crate::render::resources::GpuMesh::upload(&renderer.gpu, "bind", &crate::render::geometry::block()));
+		let mut model = crate::scene::build::ModelBuilder::new("Rig");
+		model.part(&crate::scene::build::PartSpec { name: "Body".into(), class: "MeshPart", size: Vec3::ONE, ..Default::default() });
+		let body = crate::scene::extract::extract(&model.into_document()).parts[0].clone();
+		let lifted = move |lift: usize| {
+			let mut part = (*body).clone();
+			part.geometry = crate::scene::Geometry::MeshPart { mesh: uri.into(), initial_size: Vec3::ONE, fidelity: 0 };
+			part.skeleton = Some(std::sync::Arc::new(skeleton(&[("Root", part.cframe), ("Tip", part.cframe * Affine3A::from_translation(Vec3::Y * (1.0 + lift as f32)))])));
+			part
+		};
+		(bind, lifted)
+	}
+
+	/// A posed copy's vertices count towards the writes that are submitted as they pile up (`Gpu::uploaded`): of a pose met
+	/// for the first time, of a kept one (its second time) and of a live view's part. Uncounted they all went with the next
+	/// picture, and hundreds of large ones took a software adapter longer than the 60 s a picture waits for.
+	#[test]
+	fn a_posed_copy_counts_towards_the_uploads_submitted_early() {
+		use crate::render::gpu::{Gpu, UPLOAD_FLUSH_BYTES};
+		// (a device of its own, so that nobody else's submissions are counted)
+		let gpu = std::sync::Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let state = FixtureState::new("posed-copy-uploads");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = crate::render::Renderer::new(gpu.clone(), assets).expect("a renderer");
+		let (bind, lifted) = liftable_part(&renderer, 8);
+		for (what, live) in [("a new pose", None), ("a kept pose", None), ("a live part", Some(0))] {
+			let before = gpu.submit([]);
+			gpu.uploaded(UPLOAD_FLUSH_BYTES - 1);
+			let made = renderer.skins.totals()[0];
+			drop(renderer.skinned(&lifted(1), (bind.clone(), Affine3A::IDENTITY, false), live));
+			assert_eq!(renderer.skins.totals()[0], made + 1, "{what}: one copy made");
+			assert_eq!(gpu.submit([]).0 - before.0, 2, "{what}: its vertices fill the batch, which is submitted at once");
+		}
+	}
+
 	/// Clips' frames ask for their characters' posed meshes on rayon's threads (each clip's producer; a
 	/// service draws several clips at once). A pose met before is kept, made once: the thread making it
 	/// must not take on another clip's part that waits for it (skinned on the pool, the first rounds hung).
@@ -208,28 +248,13 @@
 	#[test]
 	fn clips_posing_one_large_mesh_share_its_kept_copies() {
 		use rayon::prelude::*;
-		use std::sync::Arc;
 
 		let state = FixtureState::new("posed-mesh-clips");
 		let renderer = state.renderer();
 		// a mesh large enough to be skinned on the pool
-		let uri = "rbxassetid://1";
-		let count = 1 << 14;
-		let vertices = (0..count).map(|index| vertex([index as f32 / count as f32, 1.0, 0.0], [0.0, 1.0, 0.0])).collect();
-		renderer.skins.sources.insert_cached(crate::render::content_key(uri), chain(vertices, vec![[1, 0, 0, 0]; count], vec![[1.0, 0.0, 0.0, 0.0]; count]));
-		let bind = Arc::new(crate::render::resources::GpuMesh::upload(&renderer.gpu, "bind", &crate::render::geometry::block()));
+		let (bind, lifted) = liftable_part(&renderer, 1 << 14);
 		// one part in four poses, each met once before
-		let mut model = crate::scene::build::ModelBuilder::new("Rig");
-		model.part(&crate::scene::build::PartSpec { name: "Body".into(), class: "MeshPart", size: Vec3::ONE, ..Default::default() });
-		let body = crate::scene::extract::extract(&model.into_document()).parts[0].clone();
-		let poses: Vec<_> = (1..=4)
-			.map(|lift| {
-				let mut part = (*body).clone();
-				part.geometry = crate::scene::Geometry::MeshPart { mesh: uri.into(), initial_size: Vec3::ONE, fidelity: 0 };
-				part.skeleton = Some(Arc::new(skeleton(&[("Root", part.cframe), ("Tip", part.cframe * Affine3A::from_translation(Vec3::Y * (1.0 + lift as f32)))])));
-				part
-			})
-			.collect();
+		let poses: Vec<_> = (1..=4).map(lifted).collect();
 		let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
 		let (sender, receiver) = std::sync::mpsc::channel();
 		let rounds = 200;
