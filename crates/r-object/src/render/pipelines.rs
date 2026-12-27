@@ -869,7 +869,7 @@ impl Pipelines {
 				Module::Resolve => ("resolve", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("resolve.wgsl", RESOLVE))),
 				Module::Bloom => ("bloom", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("bloom.wgsl", BLOOM))),
 				Module::Ao => ("ao", format!("const SOFTWARE: bool = {};\n{}\n{}\n{}", self.software, common(), fullscreen(), shader_source("ao.wgsl", AO))),
-				Module::SunBlur => ("sun blur", format!("{}\n{}", fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
+				Module::SunBlur => ("sun blur", format!("const SOFTWARE: bool = {};\n{}\n{}", self.software, fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
 				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),
 			};
@@ -997,11 +997,13 @@ impl Pipelines {
 		}
 	}
 
+	/// (On the processor a face's depths come from a fragment shader, mesh.wgsl `fs_shadow_exact`: they're too coarse otherwise.)
 	fn sun_depth_pipeline(&self, cull: Option<wgpu::Face>) -> wgpu::RenderPipeline {
+		let entry = if self.software { "vs_shadow_exact" } else { "vs_shadow" };
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some("sun depth"),
 			layout: Some(&self.shadow_pipeline_layout),
-			vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+			vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some(entry), buffers: &[Vertex::layout()], compilation_options: Default::default() },
 			primitive: sun_depth_primitive(&self.device, cull),
 			depth_stencil: Some(wgpu::DepthStencilState {
 				format: SHADOW_FORMAT,
@@ -1011,7 +1013,7 @@ impl Pipelines {
 				bias: Default::default(),
 			}),
 			multisample: Default::default(),
-			fragment: None,
+			fragment: self.software.then(|| wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_exact"), targets: &[], compilation_options: Default::default() }),
 			multiview: None,
 			cache: self.cache.as_ref(),
 		})

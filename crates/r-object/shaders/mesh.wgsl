@@ -3082,7 +3082,45 @@ fn vs_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -
 	return sun_corner(world.xyz);
 }
 
-// The same for a part whose colour map's alpha cuts its shadow (render::DrawItem::shadow_cutout): its
+// The same on Windows' software renderer. The depths it draws across a face slope 1 part in 75,000 too much or too little: on a floor 80 studs wide they come out up to half
+// a step of the client's 16 bits off the plane through the floor's corners, and one texel in six takes another step than on a graphics card, whose depths lie within
+// 0.01 of a step of that plane. So a flat face's depth is worked out at each texel here (fs_shadow_exact): the slope the face's normal gives, which is one number for
+// the whole face, and the little a corner's depth is off it, whose slope across the face is next to nothing. That leaves 1 texel in 300 on another step.
+struct SunFace {
+	@builtin(position) clip: vec4<f32>,
+	// how much the depth goes up by across half the map and up half of it
+	@location(0) @interpolate(flat) slope: vec2<f32>,
+	// xy that slope between the corners, the very same number on a flat face alone; z a corner's depth less the slope to it from the map's middle
+	@location(1) @interpolate(linear) rest: vec3<f32>,
+}
+
+@vertex
+fn vs_shadow_exact(input: VertexInput, @builtin(instance_index) instance_index: u32) -> SunFace {
+	let model = instances[instance_index].model;
+	let clip = sun_corner((model * vec4<f32>(input.position, 1.0)).xyz);
+	// two ways across the face, as the map has them
+	let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(input.normal.x) > 0.5);
+	let across = cross(input.normal, side);
+	let rows = frame.shadow_view_proj;
+	let one = (rows * vec4<f32>((model * vec4<f32>(across, 0.0)).xyz, 0.0)).xyz;
+	let two = (rows * vec4<f32>((model * vec4<f32>(cross(input.normal, across), 0.0)).xyz, 0.0)).xyz;
+	let turn = cross(one, two);
+	// (a face seen edge on covers no texel)
+	let slope = select(vec2<f32>(0.0), -turn.xy / turn.z, abs(turn.z) > 1e-6 * length(turn.xy));
+	return SunFace(clip, slope, vec3<f32>(slope, clip.z - dot(slope, clip.xy)));
+}
+
+@fragment
+fn fs_shadow_exact(face: SunFace) -> @builtin(frag_depth) f32 {
+	// (a round face has a normal of its own at each corner, and is small; a map whose size sun_corner isn't told keeps the renderer's depths too)
+	let half = frame.viewport.x;
+	if (half <= 1.0 || any(face.rest.xy != face.slope)) {
+		return face.clip.z;
+	}
+	return face.rest.z + dot(face.slope, (face.clip.xy - half) * vec2<f32>(1.0, -1.0) / half);
+}
+
+// The same as vs_shadow for a part whose colour map's alpha cuts its shadow (render::DrawItem::shadow_cutout): its
 // texture coordinate and its place too
 struct ShadowCutoutOutput {
 	@builtin(position) clip: vec4<f32>,

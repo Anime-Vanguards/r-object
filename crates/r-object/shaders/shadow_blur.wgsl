@@ -4,8 +4,10 @@
 // into the cascade's place in the moment atlas. Both passes draw only the texels the cascade's casters
 // can reach through the blur (render::SunPlace), from targets that hold no more.
 
+// `const SOFTWARE: bool`: whether Windows' software renderer draws (render::pipelines), which takes a product and a sum in two steps (`one_step`)
+
 struct SunBlur {
-	// x unused, y taps on each side, z the warp exponent c, w unused
+	// x unused, y taps on each side, z the warp exponent c, w 0
 	params: vec4<f32>,
 	// x how many of the moments' depth's units (render::SunCascade::span) the depth pass's range holds, yzw unused; in the lamps' passes x their steps
 	depth: vec4<f32>,
@@ -81,6 +83,29 @@ fn sun_pair_part(row: i32, side: i32, offset: i32, exact: f32) -> f32 {
 	return f32(side * ((place + 128) / 256 - (middle >> 8u)) - 256 * offset) / 256.0;
 }
 
+// `weight` · `value` + `sum`, rounded once, as a graphics card takes it in one step. The software renderer rounds the product too, fma() or not, and where one face fills
+// a column (fs_sun_blur) that sends stored numbers a last bit down or up: there what the two roundings lose is worked out and added.
+fn one_step(weight: f32, value: vec4<f32>, sum: vec4<f32>) -> vec4<f32> {
+	if (!SOFTWARE) {
+		return fma(vec4<f32>(weight), value, sum);
+	}
+	let product = as_rounded(weight * value);
+	let weight_high = bitcast<f32>(bitcast<u32>(weight) & 0xfffff000u);
+	let value_high = bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) & vec4<u32>(0xfffff000u));
+	let weight_low = weight - weight_high;
+	let value_low = value - value_high;
+	let product_lost = ((weight_high * value_high - product) + weight_high * value_low + weight_low * value_high) + weight_low * value_low;
+	let whole = as_rounded(product + sum);
+	let added = as_rounded(whole - product);
+	return whole + ((product - (whole - added)) + (sum - added) + product_lost);
+}
+
+// `value` as the 32-bit number it was rounded to: Windows' shader compiler takes (a + b) - a for b, and one_step for a product and a sum again, unless it can't tell
+// that the bits stay the same (blur.params.w is 0)
+fn as_rounded(value: vec4<f32>) -> vec4<f32> {
+	return bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) ^ vec4<u32>(bitcast<u32>(blur.params.w)));
+}
+
 // The weight of the texel `offset` texels along the row
 fn row_weight(offset: i32) -> f32 {
 	let distance = abs(offset);
@@ -100,7 +125,7 @@ fn fs_sun_moments(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	for (var offset = -taps; offset <= taps; offset++) {
 		let depth = textureLoad(sun_depth, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), 0);
-		sum = fma(vec4<f32>(row_weight(offset)), warped_moments(depth), sum);
+		sum = one_step(row_weight(offset), warped_moments(depth), sum);
 	}
 	return cut_moments(sum);
 }
@@ -114,7 +139,7 @@ fn fs_sun_moments_array(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	for (var offset = -taps; offset <= taps; offset++) {
 		let depth = textureLoad(light_depth_array, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), layer, 0);
-		sum = fma(vec4<f32>(row_weight(offset)), warped_moments(depth), sum);
+		sum = one_step(row_weight(offset), warped_moments(depth), sum);
 	}
 	return cut_moments(sum);
 }
@@ -144,12 +169,12 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		pairs++;
 	}
 	var sum = column_number(pairs) * sun_column_sample(texel, -1, pairs);
-	sum = fma(vec4<f32>(column_number(0)), textureLoad(sun_rows, texel - vec2<i32>(blur.region.zw), 0), sum);
+	sum = one_step(column_number(0), textureLoad(sun_rows, texel - vec2<i32>(blur.region.zw), 0), sum);
 	for (var pair = pairs - 1; pair >= 1; pair--) {
-		sum = fma(vec4<f32>(column_number(pair)), sun_column_sample(texel, -1, pair), sum);
+		sum = one_step(column_number(pair), sun_column_sample(texel, -1, pair), sum);
 	}
 	for (var pair = 1; pair <= pairs; pair++) {
-		sum = fma(vec4<f32>(column_number(pair)), sun_column_sample(texel, 1, pair), sum);
+		sum = one_step(column_number(pair), sun_column_sample(texel, 1, pair), sum);
 	}
 	return cut_moments(sum);
 }
