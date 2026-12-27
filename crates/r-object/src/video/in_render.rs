@@ -6,7 +6,7 @@ use rayon::prelude::*;
 
 /// What a moment draws, for framing a clip: the box of its parts as they draw and of its beams' and
 /// trails' ends and points, its live particles (centre, side), the box of its parts where only large grounds show
-/// ([`crate::scene::Framing::bare`]), and those grounds'.
+/// ([`crate::scene::Framing::bare`]), and its large grounds' ([`Scene::floor_drawn`]).
 #[doc(hidden)]
 pub struct Drawn {
 	#[doc(hidden)]
@@ -21,7 +21,12 @@ pub struct Drawn {
 
 #[doc(hidden)]
 pub fn drawn(renderer: &Renderer, scene: &Scene) -> Drawn {
-	let framing = if scene.parts.is_empty() { Default::default() } else { scene.framing_drawn(&renderer.drawn_boxes(scene)) };
+	let (framing, floor) = if scene.parts.is_empty() {
+		Default::default()
+	} else {
+		let boxes = renderer.drawn_boxes(scene);
+		(scene.framing_drawn(&boxes), scene.floor_drawn(&boxes))
+	};
 	let (bare, parts) = if framing.bare { (framing.camera, None) } else { (None, framing.camera) };
 	let mut boxes: Vec<(Vec3, Vec3)> = parts.into_iter().collect();
 	let mut points: Vec<Vec3> = scene.beams.iter().flat_map(|beam| [Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation)]).collect();
@@ -30,7 +35,7 @@ pub fn drawn(renderer: &Renderer, scene: &Scene) -> Drawn {
 		boxes.push(points.iter().fold((*first, *first), |(low, high), point| (low.min(*point), high.max(*point))));
 	}
 	let particles = scene.particles.par_iter().flat_map_iter(|emitter| crate::render::particles::simulate(emitter).into_iter().filter(|particle| particle.opacity > 0.0).map(|particle| (particle.position, particle.size))).collect();
-	Drawn { solid: boxes.into_iter().reduce(|(low, high), (min, max)| (low.min(min), high.max(max))), bare, floor: framing.floor, particles }
+	Drawn { solid: boxes.into_iter().reduce(|(low, high), (min, max)| (low.min(min), high.max(max))), bare, floor, particles }
 }
 
 /// The box an orbit frames for one scene, as a clip's moment frames it ([`drawn`]): `render --map`

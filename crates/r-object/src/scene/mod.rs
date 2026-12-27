@@ -372,6 +372,12 @@ impl Scene {
 		self.framing_drawn(&[]).all
 	}
 
+	/// The box round the large grounds ([`is_ground`]), also one so far from the rest that [`Scene::framing_drawn`] leaves it out.
+	#[doc(hidden)]
+	pub fn floor_drawn(&self, drawn: &[Option<(Vec3, Vec3)>]) -> Option<(Vec3, Vec3)> {
+		self.parts.iter().enumerate().map(|(index, part)| world_box(part, drawn.get(index).copied().flatten())).filter(|each| is_ground(*each)).fold(None, joined_finite)
+	}
+
 	/// [`Scene::framing_bounds`] by what each part draws, and that box as an orbit camera frames it: `drawn[i]` is part i's drawn
 	/// box in its own space, its box where `None`. A mesh can reach far outside its part's box (a SpecialMesh's file mesh at its
 	/// Scale: an accessory's Handle) or fill little of it (a sword's thin blade). One larger than any part can be that reaches
@@ -407,8 +413,6 @@ pub struct Framing {
 	pub camera: Option<(Vec3, Vec3)>,
 	/// Whether the camera's is of large grounds alone, nothing else showing
 	pub bare: bool,
-	/// The large grounds' ([`is_ground`])
-	pub floor: Option<(Vec3, Vec3)>,
 }
 
 impl Framing {
@@ -432,9 +436,8 @@ impl Framing {
 		let rest = rest.filter(is_wide);
 		let grounds = grounds.filter(is_finite);
 		let all = grounds.clone().fold(rest, |all, ground| Some(joined(all, ground)));
-		let floor = grounds.clone().fold(None, |floor, ground| Some(joined(floor, ground)));
 		// (tiles side by side are as wide a ground as they lie)
-		let spread = floor.map_or(0.0, |(low, high)| (high.x - low.x).max(high.z - low.z));
+		let spread = grounds.clone().fold(None, |spread, ground| Some(joined(spread, ground))).map_or(0.0, |(low, high)| (high.x - low.x).max(high.z - low.z));
 		let camera = rest.map(|rest| {
 			grounds.fold(rest, |framed, ground| {
 				let (whole, share) = (joined(Some(rest), ground), ground_in_frame(rest, ground, spread));
@@ -447,7 +450,7 @@ impl Framing {
 		});
 		// (a scene of grounds alone frames them, one with an invisible spawn on them too)
 		let camera = camera.filter(|_| camera == all || shown());
-		Self { all, camera: camera.or(all), bare: camera.is_none() && all.is_some(), floor }
+		Self { all, camera: camera.or(all), bare: camera.is_none() && all.is_some() }
 	}
 }
 

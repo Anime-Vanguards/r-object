@@ -286,6 +286,16 @@
 		}
 		// (a moment without any part adds nothing either way)
 		assert_eq!(framed(&[&scene(Vec::new()), &with]), house);
+		// nor where the things stand so far from the ground's middle that their moment leaves the ground out as an outlier, which
+		// takes more than eight parts
+		let blocks = (0..12).map(|index| part(Vec3::new(300.0 + (index % 4) as f32 * 2.0, 1.0, (index / 4) as f32 * 2.0), Vec3::splat(2.0)));
+		let far = scene(std::iter::once(ground.clone()).chain(blocks).collect());
+		let blocks = Some((Vec3::new(299.0, 0.0, -1.0), Vec3::new(307.0, 2.0, 5.0)));
+		assert_eq!(renderer.framing_bounds(&far), blocks);
+		assert_eq!(framed(&[&without[0], &far, &without[0]]), blocks);
+		// a damaged thing beside the ground has no box to frame instead
+		let damaged = scene(std::iter::once(ground.clone()).chain((0..12).map(|_| part(Vec3::new(300.0, f32::NAN, 0.0), Vec3::ONE))).collect());
+		assert!(framed(&[&without[0], &damaged]).is_some());
 	}
 
 	/// A disc or a ring that grows has the shape of a ground once it is large enough, but no moment that shows another part has
