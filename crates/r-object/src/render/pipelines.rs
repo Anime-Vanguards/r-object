@@ -8,19 +8,26 @@ use super::geometry::Vertex;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// The sun's maps hold 1 at their eye, 2,000 studs off, and 0 at their far side, just past the ground: a float is 16 times finer there than round 1, and a
-/// caster's depth then takes the step of the client's 16 bits it should (shadow_blur.wgsl `warped_moments`). They start from SUN_DEPTH_CLEAR.
-const SUN_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::GreaterEqual;
-pub const SUN_DEPTH_CLEAR: f32 = 0.0;
+/// Which of two depths a sun map keeps, and the one it starts from. It holds 0 at its near side and 1 at its far one, as the client's: a caster's depth then takes the step of the
+/// client's 16 bits it should (shadow_blur.wgsl `warped_moments`). On a card that can't leave out the clipping ([`sun_unclipped`]) its near side is an eye 2,000 studs off
+/// (render::SunCascade::drawn), and there it holds 1 at that eye and 0 at the far side, where a float is 16 times finer than round 1.
+pub fn sun_depth_order(device: &wgpu::Device) -> (wgpu::CompareFunction, f32) {
+	if sun_unclipped(device) { (wgpu::CompareFunction::LessEqual, 1.0) } else { (wgpu::CompareFunction::GreaterEqual, 0.0) }
+}
 
 /// How the sun's depth passes fill a caster's triangles: not clipped at the map's near and far side, as in the client, where the graphics card can leave
 /// that out. The picture's shape stays the same: what lies nearer the sun than the map flattens onto its near side either way, and what lies past the far
-/// side is no more than SUN_DEPTH_CLEAR. But where a floor runs out past the far side, clipping gives it new corners there, and a card puts every corner at
+/// side is no nearer than what the map starts from. But where a floor runs out past the far side, clipping gives it new corners there, and a card puts every corner at
 /// the nearest 1/256 of a texel before it fills a triangle, which tilts it. Under a sun 22 degrees up an 80-stud floor lay 0.11 of a step (of the client's 16 bits)
 /// beside the client's that way, 0.3 at most, and the edges of poles' shadows came out up to 12 levels off (studio-automation 3d-light/lane-sun-map-1-s020,
 /// recorded_light_tests `a_soft_shadow_edge_reads_the_blurs_columns_on_the_clients_grid_of_rows`); without the clipping they are within a level.
 fn sun_depth_primitive(device: &wgpu::Device, cull: Option<wgpu::Face>) -> wgpu::PrimitiveState {
-	wgpu::PrimitiveState { cull_mode: cull, unclipped_depth: device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL), ..Default::default() }
+	wgpu::PrimitiveState { cull_mode: cull, unclipped_depth: sun_unclipped(device), ..Default::default() }
+}
+
+/// Whether `device` leaves out that clipping
+pub fn sun_unclipped(device: &wgpu::Device) -> bool {
+	device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL)
 }
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad. 16-bit floats, as the client's: their last bits are the fine grain in
@@ -1008,7 +1015,7 @@ impl Pipelines {
 			depth_stencil: Some(wgpu::DepthStencilState {
 				format: SHADOW_FORMAT,
 				depth_write_enabled: true,
-				depth_compare: SUN_DEPTH_COMPARE,
+				depth_compare: sun_depth_order(&self.device).0,
 				stencil: Default::default(),
 				bias: Default::default(),
 			}),
@@ -1403,7 +1410,7 @@ impl Pipelines {
 					depth_stencil: Some(wgpu::DepthStencilState {
 						format: SHADOW_FORMAT,
 						depth_write_enabled: true,
-						depth_compare: SUN_DEPTH_COMPARE,
+						depth_compare: sun_depth_order(device).0,
 						stencil: Default::default(),
 						bias: Default::default(),
 					}),
@@ -1455,7 +1462,7 @@ impl Pipelines {
 	pub fn decal_shadow(&self, device: &wgpu::Device, of: DecalShadowPass) -> &wgpu::RenderPipeline {
 		let front = Some(wgpu::Face::Back);
 		let (label, vertex, fragment, compare, primitive) = match of {
-			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", SUN_DEPTH_COMPARE, sun_depth_primitive(device, front)),
+			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", sun_depth_order(device).0, sun_depth_primitive(device, front)),
 			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow", wgpu::CompareFunction::LessEqual, wgpu::PrimitiveState { cull_mode: front, ..Default::default() }),
 		};
 		self.decal_shadow[of as usize].get_or_init(|| {
@@ -1726,7 +1733,7 @@ impl Pipelines {
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
 					depth_write_enabled: true,
-					depth_compare: SUN_DEPTH_COMPARE,
+					depth_compare: sun_depth_order(&self.device).0,
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),

@@ -3062,6 +3062,7 @@ fn fs_residency_decal(input: VertexOutput) {
 // frame.viewport has render::SunCascade::corners: half our map's texels, the column and the row where the map's middle lies in the client's, whose rows count up the map,
 // and the client's texels as a share of ours; 1 where there's nothing to round to. (The share comes first: times half our texels, a power of two, nothing more is lost,
 // so a card that takes a product and a sum in one step gets the same place.) Our own card then finds each corner on a step already.
+// The corner's depth is the client's as well, summed the same way: 0 at the near side of its map and 1 at the far side.
 fn sun_corner(world: vec3<f32>) -> vec4<f32> {
 	let rows = frame.shadow_view_proj;
 	let clip = ((rows[3] + rows[0] * world.x) + rows[1] * world.y) + rows[2] * world.z;

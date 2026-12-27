@@ -1110,12 +1110,24 @@ fn sun_way(center: Vec3, sun: Vec3, up: Vec3) -> Vec3 {
 /// halves. The last bits of these numbers decide where a corner goes that lies next to the middle between two of the steps a card rounds it to (mesh.wgsl `sun_corner`). Of
 /// the 90 read ones (SUN_DEPTH_PLACE) all go the client's way so; two to four go another way where the axes are divided by their length, one or two with axes in 64 bits.
 /// They aren't the client's exact steps yet: in two scenes recorded later to test them, 25 of 233 and 29 of 235 edges go another way (studio-automation 3d-light/lane-ladder-a and -b).
-/// A corner's depth is `placed`'s, our own map's matrix.
-fn sun_casters(center: Vec3, sun: Vec3, up: Vec3, square: f32, middle: DVec2, placed: &DMat4) -> Mat4 {
+/// A corner's depth is [`sun_depths`]'.
+fn sun_casters(center: Vec3, sun: Vec3, up: Vec3, square: f32, middle: DVec2) -> Mat4 {
 	let towards = sun_way(center, sun, up).normalize();
 	let across = up.cross(towards).normalize();
 	let [right, above] = [across, towards.cross(across)].map(|axis| axis * square.recip());
-	Mat4::from_cols(right.extend(-middle.x as f32), above.extend(-middle.y as f32), placed.row(2).as_vec4(), Vec4::W).transpose()
+	Mat4::from_cols(right.extend(-middle.x as f32), above.extend(-middle.y as f32), sun_depths(center, towards, square), Vec4::W).transpose()
+}
+
+/// The row of that matrix which gives a corner's depth: 0 at the near side of the client's map, `square` and twice SUN_DEPTH_AHEAD studs from `center` towards the sun, and 1 at its
+/// far one, `square` behind it, in 32 bits. One last bit more or less puts 1 texel in 256 of a floor on another of the 65,535 steps the map keeps. Of the ways
+/// apart to work it out (`square` 20 less 3, 4 or 5 last bits, `center` with it or as at 20, the shift one last bit off, the way to the sun over or times 1 over the whole, the
+/// two orders of the sum that begin with the shift and x, each sum in one step or two) these numbers draw the five fields of poles studio-automation 3d-light/lane-sun-map-1-s000,
+/// -s005, -s020, -s050 and -s100 best together, each within 2 % of the wrong pixels its own best way leaves; `square` at 20 leaves up to a fifth more. Moved by a part
+/// of a last bit, floor or poles, all five fit best within a quarter of one of it.
+fn sun_depths(center: Vec3, towards: Vec3, square: f32) -> Vec4 {
+	let whole = 2.0 * (square + SUN_DEPTH_AHEAD);
+	let near = center.as_dvec3().dot(towards.as_dvec3()) + f64::from(square) + 2.0 * f64::from(SUN_DEPTH_AHEAD);
+	(towards * -whole.recip()).extend((near / f64::from(whole)) as f32)
 }
 
 /// The sun's cascades at `quality` whose spheres reach a receiver. The first's middle is its radius ahead of the camera (20 studs
@@ -1192,10 +1204,14 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// (the way to the sun has length 1 in 64 bits, sun_from: in 32 bits it's up to 7e-8 off, and over 2,000 studs that moved the eye, and so every caster's
 		// depth in the first map, by up to a tenth of one of its 65,535 steps)
 		let view = DMat4::look_at_rh(snapped + towards * f64::from(reach), snapped, up.as_dvec3());
-		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
+		// (1 at the eye, 0 at the far side)
 		let placed = DMat4::orthographic_rh(-square, square, -square, square, far_plane, 0.0) * view;
 		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
-		let casters = client.map_or(view_proj, |client| sun_casters(center, sun, up, sun_caster_side(index, wide), (across.truncate() / apart).round() * 2.0 / client, &placed));
+		let side = sun_caster_side(index, wide);
+		let casters = match client {
+			Some(client) => sun_casters(center, sun, up, side, (across.truncate() / apart).round() * 2.0 / client),
+			None => Mat4::from_cols(view_proj.row(0), view_proj.row(1), sun_depths(center, towards.as_vec3(), side), Vec4::W).transpose(),
+		};
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
 		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);
@@ -7792,6 +7808,7 @@ impl Renderer {
 		let atlas = atlas_texture.create_view(&Default::default());
 		let depth = target(lease, "sun depth", (side, side), SHADOW_FORMAT);
 		let rows = target(lease, "sun moment rows", rows_size, SUN_MOMENTS_FORMAT);
+		let unclipped = pipelines::sun_unclipped(&self.gpu.device);
 		for (index, (cascade, place)) in cascades.iter().zip(&places).enumerate() {
 			if let Some(using) = using.as_mut() {
 				if !using.dirty[index] {
@@ -7803,7 +7820,8 @@ impl Renderer {
 			let [place_width, place_height] = place.size();
 			let (first_row, last_row) = place.rows(cascade.taps, cascade.texels);
 			let mut frame = self.frame_uniform(None, 1, 1, 1);
-			frame.shadow_view_proj = cascade.casters.to_cols_array_2d();
+			let (through, [part, more]) = cascade.drawn(unclipped);
+			frame.shadow_view_proj = through.to_cols_array_2d();
 			frame.viewport = cascade.corners();
 			let frame_buffer = lease.buffer("sun depth frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 			let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
@@ -7812,7 +7830,7 @@ impl Renderer {
 			let [blur_step, blur_row] = cascade.blur_rows();
 			let blur = SunBlurUniform {
 				params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
-				depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
+				depth: [part, more, 0.0, 0.0],
 				region: [cascade.texels as f32, blur_step, place.low[0] as f32, first_row as f32],
 				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, blur_row],
 				weights: bytemuck::cast(cascade.weights),
@@ -7844,7 +7862,7 @@ impl Renderer {
 					color_attachments: &[],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 						view: &depth,
-						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::SUN_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
+						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::sun_depth_order(&self.gpu.device).1), store: wgpu::StoreOp::Store }),
 						stencil_ops: None,
 					}),
 					timestamp_writes: profile.pass("sun depth"),
@@ -8116,17 +8134,19 @@ impl Renderer {
 			let mut frame_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
 			let mut moments_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
 			let mut blur_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
+			let unclipped = pipelines::sun_unclipped(&self.gpu.device);
 			for (k, dc) in dirty_list.iter().enumerate() {
 				let cascade = &cascades[dc.index];
 				let mut frame = self.frame_uniform(None, 1, 1, 1);
-				frame.shadow_view_proj = cascade.casters.to_cols_array_2d();
+				let (through, [part, more]) = cascade.drawn(unclipped);
+				frame.shadow_view_proj = through.to_cols_array_2d();
 				frame.viewport = cascade.corners();
 				let frame_buffer = indirect_scene.write_sun_frame_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&frame));
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
 				let [blur_step, blur_row] = cascade.blur_rows();
 				let blur = SunBlurUniform {
 					params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
-					depth: [cascade.far / cascade.span(), 0.0, 0.0, 0.0],
+					depth: [part, more, 0.0, 0.0],
 					region: [cascade.texels as f32, blur_step, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
 					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, blur_row],
 					weights: bytemuck::cast(cascade.weights),
@@ -8167,7 +8187,7 @@ impl Renderer {
 					color_attachments: &[],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 						view: &layer_view,
-						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::SUN_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
+						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(pipelines::sun_depth_order(&self.gpu.device).1), store: wgpu::StoreOp::Store }),
 						stencil_ops: None,
 					}),
 					timestamp_writes: profile.pass("sun depth"),

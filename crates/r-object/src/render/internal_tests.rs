@@ -688,7 +688,7 @@ mod sun_shadow_tests {
 			for cascade in cascades {
 				for side in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
 					let point = (cascade.center + side * cascade.radius * 0.9).with_y(middle.y);
-					let drawn = 1.0 - cascade.view_proj.as_dmat4().project_point3(point.as_dvec3()).z * f64::from(cascade.far / cascade.span());
+					let drawn = f64::from(cascade.drawn(true).0.project_point3(point).z) * 2.0 - 1.0;
 					let read = f64::from((SUN_DEPTH_AHEAD - (point - cascade.center).dot(cascade.towards)) / cascade.span());
 					assert!((read - drawn).abs() <= 0.1 * 0.0075, "{middle:?}, map {}: {:.3} studs behind", cascade.index, (read - drawn) * f64::from(cascade.span()));
 				}
@@ -711,10 +711,14 @@ mod sun_shadow_tests {
 				for corner in 0..8 {
 					let side = |bit: i32| if corner & bit == 0 { -0.5 } else { 0.5 };
 					let caster = cascade.center + Vec3::new(side(1), side(2), side(4)) * cascade.radius;
-					let drawn = 1.0 - (cascade.view_proj * caster.extend(1.0)).z * (cascade.far / cascade.span());
 					let exact = (towards.dot(cascade.center.as_dvec3() - caster.as_dvec3()) + f64::from(SUN_DEPTH_AHEAD)) / f64::from(cascade.span());
-					let steps = (f64::from(drawn) - exact) * 32767.5;
-					assert!(steps.abs() <= 0.02, "hour {hour}, map {}: {steps:.3} steps off", cascade.index);
+					// (on a card that leaves the clipping out, and on one that can't)
+					for unclipped in [true, false] {
+						let (through, [part, more]) = cascade.drawn(unclipped);
+						let drawn = (through * caster.extend(1.0)).z * part + more;
+						let steps = (f64::from(drawn * 2.0 - 1.0) - exact) * 32767.5;
+						assert!(steps.abs() <= 0.02, "hour {hour}, map {}, unclipped {unclipped}: {steps:.3} steps off", cascade.index);
+					}
 				}
 			}
 		}

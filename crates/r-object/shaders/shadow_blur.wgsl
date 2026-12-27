@@ -9,7 +9,7 @@
 struct SunBlur {
 	// x unused, y taps on each side, z the warp exponent c, w 0
 	params: vec4<f32>,
-	// x how many of the moments' depth's units (render::SunCascade::span) the depth pass's range holds, yzw unused; in the lamps' passes x their steps
+	// what makes a depth of the depth pass the client's (render::SunCascade::drawn): x times, y plus, zw unused; in the lamps' passes x their steps
 	depth: vec4<f32>,
 	// x the cascade's side (texels), y how many 1/65536ths of a row the places its columns are read at lie apart, zw the square's texel the row target's first texel holds
 	region: vec4<f32>,
@@ -26,22 +26,25 @@ struct SunBlur {
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
-// The steps of the client's 16-bit shadow map in each unit of `warped_moments`' depth, 65,535 from -1 to 1, and those of the 20 bits its card cuts a depth to before that
+// The steps of the client's 16-bit shadow map in each unit of `warped_moments`' depth, 65,535 from -1 to 1, and those of the 20 bits its card cuts a depth of 0 to 1 to before that
 const SUN_DEPTH_STEPS: f32 = 32767.5;
-const SUN_DEPTH_FINE_STEPS: f32 = 524288.0;
+const SUN_DEPTH_FINE_STEPS: f32 = 1048576.0;
 
-// The warped moments of a depth (1 at the depth pass's eye, 0 at its far side and where nothing is drawn): 1 at the far side of the cascade's sphere,
-// -1 at its near side and 64 studs (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
+// The warped moments of a depth (`blur.depth` makes it 0 at the near side of the client's map, 1 at its far side and where nothing is drawn): 1 at the far side of
+// the cascade's sphere, -1 at its near side and 64 studs (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
 // (Studio's "pancaking").
 // The client's map keeps that depth in 16 bits, -1 to 1 in 65,535 equal steps: 0.0016 studs a step in a first map of 104. It is read here, before the warp
 // and the blur; the depth pass itself keeps more (studio-automation 3d-light/lane-grain-a, -c: without the steps far fewer of a close-up's pixels have the
 // recorded light; steps over half or twice that range, a half later or rounded down all do worse).
 // A graphics card first cuts the depth to 20 bits (1/16 of a step) and then takes the step nearest to that, so a depth goes up from 0.50 to 0.56 of a step,
 // by how deep it lies, not from a half (measured on triangles drawn into a 16-bit depth map: 99.98 % of their texels; to the nearest step alone 96.5 %).
+// The depth pass's own 32-bit depths have to run the client's way for that, 0 to 1 away from the sun: such a card cuts off what a depth has past its last bit, so the cut to 20
+// bits comes out the same after it (18 squares drawn into both kinds of map: every texel on the same step in 16 of them, 2 in 100,000 off in the others). The other
+// way round, 1 at the near side, what was cut off lifted 2 texels in 1,000 onto the next step.
 // The recorded soft edges have it (lane-grain-b, notes/render.md). In whole numbers, `fine` / 16 steps less `fine` / 2^20: 32-bit floats would blur the cut.
 fn warped_moments(depth: f32) -> vec4<f32> {
-	let exact = max(1.0 - depth * blur.depth.x, -1.0);
-	let fine = u32((exact + 1.0) * SUN_DEPTH_FINE_STEPS);
+	// (in the client's own range `blur.depth` is 1 and 0, so nothing is rounded before the cut)
+	let fine = u32(clamp(depth * blur.depth.x + blur.depth.y, 0.0, 1.0) * SUN_DEPTH_FINE_STEPS);
 	let z = (f32(fine >> 4u) + floor(f32(fine & 15u) / 16.0 + 0.5 - f32(fine) / 1048576.0)) / SUN_DEPTH_STEPS - 1.0;
 	let positive = exp(blur.params.z * z);
 	let negative = -exp(-blur.params.z * z);

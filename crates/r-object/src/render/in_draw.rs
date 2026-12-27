@@ -172,7 +172,7 @@ pub struct SunCascade {
 	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	#[doc(hidden)]
 	pub view_proj: Mat4,
-	/// World → that clip space for a caster's corners, with the client's own map across it (render::sun_casters); `view_proj` for a map of a size without a recording
+	/// World → the client's own map for a caster's corners (render::sun_casters), its depth 0 on the side of the sun; across a map of a size without a recording as `view_proj`
 	#[doc(hidden)]
 	pub casters: Mat4,
 	/// World → where the shader reads the map ([`SunCascade::lookup`])
@@ -350,6 +350,18 @@ impl SunCascade {
 			}
 			None => [1.0; 4],
 		}
+	}
+
+	/// What the depth pass takes a caster's corners through, and what turns the depth it gives them into the client's, 0 on the side of the sun to 1 (times the first
+	/// number, plus the second). Where the card can leave a triangle whole past the map's near and far side (`unclipped`, pipelines::sun_depth_primitive) it is the
+	/// client's already, and a caster nearer the sun flattens onto the near side. Elsewhere it would be cut away there, so the depths go from 1 at the eye 2,000 studs off to 0.
+	#[doc(hidden)]
+	pub fn drawn(&self, unclipped: bool) -> (Mat4, [f32; 2]) {
+		if unclipped {
+			return (self.casters, [1.0, 0.0]);
+		}
+		let whole = 0.5 * self.far / self.span();
+		(Mat4::from_cols(self.casters.row(0), self.casters.row(1), self.view_proj.row(2), Vec4::W).transpose(), [-whole, 1.0])
 	}
 
 	/// How the blur along a map's columns reads its pairs of texels (shadow_blur.wgsl `sun_pair_part`): how many 1/65536ths of a row the places lie apart, and
