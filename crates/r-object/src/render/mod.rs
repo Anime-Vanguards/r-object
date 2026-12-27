@@ -6564,7 +6564,10 @@ impl Renderer {
 				// 2.9 % darker (character-light: r-object / Studio 0.996-1.002 with it, 1.023-1.032 without,
 				// under flat Ambient, OutdoorAmbient and the sun alone; humanoid-parts: "Torso" flat-lit
 				// 143.8 against a Plastic block's 146.0)
-				_ if texture_material == materials::PLASTIC && drawn_composited(part) => linear(part.color) * COMPOSITED_ALBEDO,
+				// a character's classic Head so in any Material but ForceField, at Transparency 0 (studio-automation parity-inbox-155
+				// "materials-1" and "types2": SmoothPlastic, Metal and Wood as Plastic on a FileMesh, and SmoothPlastic on a
+				// MeshType Head, 199 / 157.9 / 97 beside a part alone's 200 / 159.5 / 99)
+				_ if drawn_composited(part) && (texture_material == materials::PLASTIC || head_material.is_some() && !forcefield && part.transparency <= 0.0) => linear(part.color) * COMPOSITED_ALBEDO,
 				_ => linear(part.color) * albedo,
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:

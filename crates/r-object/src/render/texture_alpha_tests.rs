@@ -517,11 +517,11 @@ fn a_characters_heads_special_mesh_shows_its_texture_over_the_heads_colour() {
 	}
 }
 
-/// Under a clear texture a character's Head shows its Color as dark as a composited body part's (`COMPOSITED_ALBEDO`, once), R15 and
+/// Without a texture and under a clear one a character's Head shows its Color as dark as a composited body part's (`COMPOSITED_ALBEDO`, once), R15 and
 /// R6 alike and in every Material (studio-automation parity-inbox-155 "materials-1" and "materials-0.6", two takes that are alike; the
 /// same part alone and untextured is at 200 / 159.5 / 99 and 125 / 84.4 / 44).
 #[test]
-fn a_characters_head_under_a_clear_texture_is_as_dark_as_its_body() {
+fn a_characters_classic_head_is_as_dark_as_its_body() {
 	let kit = Kit::new("special-head-levels");
 	let zero = kit.map(0, 0);
 	let mut wrong = Vec::new();
@@ -529,14 +529,16 @@ fn a_characters_head_under_a_clear_texture_is_as_dark_as_its_body() {
 		for rig in [0, 1] {
 			// Plastic, SmoothPlastic, Metal and Wood
 			for material in [256, 272, 1088, 512] {
-				let mut model = ModelBuilder::new("Avatar");
-				model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
-				let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(4.0, 4.0, 0.05), color: [204, 153, 102], material, ..Default::default() });
-				let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(5));
-				model.child(head, mesh.with_property("MeshId", ContentId::from(kit.mesh.as_str())).with_property("TextureId", ContentId::from(zero.as_str())));
-				let level = middle_under(&kit, model, ambient);
-				if level.iter().zip(recorded).any(|(level, recorded): (&f32, f32)| (level - recorded).abs() >= 1.0) {
-					wrong.push(format!("RigType {rig}, material {material}, Ambient {ambient}: {level:?}, recorded {recorded:?}"));
+				for texture in ["", zero.as_str()] {
+					let mut model = ModelBuilder::new("Avatar");
+					model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+					let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(4.0, 4.0, 0.05), color: [204, 153, 102], material, ..Default::default() });
+					let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(5));
+					model.child(head, mesh.with_property("MeshId", ContentId::from(kit.mesh.as_str())).with_property("TextureId", ContentId::from(texture)));
+					let level = middle_under(&kit, model, ambient);
+					if level.iter().zip(recorded).any(|(level, recorded): (&f32, f32)| (level - recorded).abs() >= 1.0) {
+						wrong.push(format!("RigType {rig}, material {material}, Ambient {ambient}, texture {texture:?}: {level:?}, recorded {recorded:?}"));
+					}
 				}
 			}
 		}
