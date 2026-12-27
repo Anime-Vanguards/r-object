@@ -1005,30 +1005,30 @@ use crate::render::gui_letters::Look;
 		let GuiKind::NameTag(tag) = &gui.kind else {
 			panic!("a name tag");
 		};
-		assert_eq!((tag.health, tag.contents.len()), (Some(0.5), 15), "half health: at each of three sizes the name, with its bar, the bar alone, its frame, its strip");
+		assert_eq!((tag.health, tag.contents.len()), (Some(0.5), 12), "half health: at each of three sizes the name, the bar, its frame, its strip");
 		let plan_at = |scene: &Scene, distance: f32| {
 			let request = ViewRequest { width: 400, height: 300, camera: CameraSpec::LookAt { eye: [0.0, 0.0, distance], target: [0.0; 3], fov: 70.0 }, gui_scale: Some(1.0), ..Default::default() };
 			let camera = request.camera.place(None, request.width, request.height);
 			plan_with_skips(scene, &camera, &request)
 		};
-		for (distance, size, opacity) in [(10.0, 0, 1.0), (30.0, 1, 1.0), (60.0, 2, 1.0)] {
+		for (distance, size) in [(10.0, 0), (30.0, 1), (60.0, 2)] {
 			let (draws, skipped) = plan_at(&open, distance);
-			let [draw] = draws.as_slice() else {
+			let [name, bar] = draws.as_slice() else {
 				panic!("at {distance}: {skipped:?}");
 			};
-			assert!(draw.overlay && draw.screen.is_none() && draw.tag == Some((size, TagPart::NameAndBar)), "at {distance}: {:?}", draw.tag);
-			assert!((1.0 - draw.params[2] - opacity).abs() < 0.01, "at {distance}: opacity {}", 1.0 - draw.params[2]);
-			assert_eq!(draw.key.canvas(), tag.canvases[size]);
+			assert_eq!([name.tag, bar.tag], [TagPart::Name, TagPart::Bar].map(|part| Some((size, part))), "at {distance}");
+			assert_eq!((name.name.map(|[letters, _]| letters), bar.name, bar.params[2]), (Some([1.0; 4]), None, 0.0), "at {distance}: both whole");
+			assert!([name, bar].iter().all(|draw| draw.overlay && draw.screen.is_none() && draw.key.canvas() == tag.canvases[size]), "at {distance}");
 		}
-		// fading: the name apart, its letters at 0.6 and its edge at 0.6 twice over, the bar in two layers
+		// fading: the name's letters at 0.6 and its edge at 0.6 twice over, the bar in two layers
 		let (draws, skipped) = plan_at(&open, 94.0);
 		let parts: Vec<_> = draws.iter().map(|draw| draw.tag.expect("a tag")).collect();
 		assert_eq!(parts, [TagPart::Name, TagPart::BarFrame, TagPart::BarStrip].map(|part| (2, part)), "{skipped:?}");
 		let [name, frame, strip] = draws.as_slice() else {
 			panic!("at 94: {skipped:?}");
 		};
-		let (opacity, edge) = name.name.expect("a name alone");
-		assert!((opacity - 0.6).abs() < 0.005 && (edge[3] - 0.18).abs() < 0.005 && name.params[2] == 0.0, "{opacity}, {edge:?}");
+		let [letters, edge] = name.name.expect("a name");
+		assert!((letters[3] - 0.6).abs() < 0.005 && (edge[3] - 0.18).abs() < 0.005, "{letters:?}, {edge:?}");
 		// (the bar in its two layers, each at the fade's opacity, on the name's canvas)
 		for layer in [frame, strip] {
 			assert!(layer.name.is_none() && (layer.params[2] - 0.4).abs() < 0.01 && layer.key.canvas() == tag.canvases[2], "{:?}", layer.params);
@@ -1038,14 +1038,14 @@ use crate::render::gui_letters::Look;
 		let (draws, _) = plan_with_skips(&open, &above.camera.place(None, 400, 300), &above);
 		assert_eq!(draws.first().and_then(|draw| draw.tag).map(|(size, _)| size), Some(0), "seen from above");
 		// 404 rows at 1.5 pixels a GUI pixel hold 269 whole ones: name and bar are drawn 404 / 403.5 times as large, as two names
-		// of the scene board are (1.0012334 and 1.0012262, each within 0.000004), the name with an edge the shader draws, the bar as it is
+		// of the scene board are (1.0012334 and 1.0012262, each within 0.000004)
 		let stretched = ViewRequest { width: 718, height: 404, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 60.0], target: [0.0; 3], fov: 70.0 }, gui_scale: Some(1.5), ..Default::default() };
 		let (draws, skipped) = plan_with_skips(&open, &stretched.camera.place(None, 718, 404), &stretched);
 		let [name, bar] = draws.as_slice() else {
 			panic!("stretched: {skipped:?}");
 		};
 		assert_eq!([name.tag, bar.tag], [TagPart::Name, TagPart::Bar].map(|part| Some((2, part))));
-		assert_eq!((name.name, bar.name), (Some((1.0, [49.0 / 255.0, 49.0 / 255.0, 49.0 / 255.0, 128.0 / 255.0])), None));
+		assert_eq!((name.name, bar.name), (Some([[1.0; 4], [49.0 / 255.0, 49.0 / 255.0, 49.0 / 255.0, 128.0 / 255.0]]), None));
 		for draw in [name, bar] {
 			let pixels = (draw.corners[1].x - draw.corners[0].x) / 60.0 * 202.0 / 35f32.to_radians().tan();
 			let times = pixels / (draw.key.canvas()[0] * draw.key.scale());
@@ -1109,7 +1109,7 @@ use crate::render::gui_letters::Look;
 			let camera = request.camera.place(None, request.width, request.height);
 			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
 			let seen = scene.guis.iter().position(|gui| gui.path.ends_with("Seen.Humanoid")).expect("Seen's tag");
-			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, draw.name.map_or(1.0 - draw.params[2], |(opacity, _)| opacity))).collect();
+			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, draw.name.map_or(1.0 - draw.params[2], |[letters, _]| letters[3]))).collect();
 			(parts, skipped.into_iter().filter(|skip| skip.path.ends_with("Seen.Humanoid")).collect())
 		};
 		let near = |a: f32, b: f32| (a - b).abs() < 0.01;
@@ -1143,7 +1143,7 @@ use crate::render::gui_letters::Look;
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 40.0), humanoid().with_property("NameDisplayDistance", 30.0f32), hurt(), false, Some(true)), 15.0);
 		assert!(matches!(parts.as_slice(), [(TagPart::Bar, bar)] if near(*bar, 1.0)), "{parts:?}");
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 40.0), humanoid(), hurt(), false, Some(true)), 15.0);
-		assert!(matches!(parts.as_slice(), [(TagPart::NameAndBar, opacity)] if near(*opacity, 1.0)), "{parts:?}");
+		assert!(matches!(parts.as_slice(), [(TagPart::Name, name), (TagPart::Bar, bar)] if near(*name, 1.0) && near(*bar, 1.0)), "{parts:?}");
 		// no character, and no local player at all: from the camera, (100 - 95) / 10
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 300.0), humanoid(), humanoid(), false, Some(false)), 95.0);
 		assert!(matches!(parts.as_slice(), [(TagPart::Name, opacity)] if near(*opacity, 0.5)), "{parts:?}");
@@ -2160,6 +2160,74 @@ use crate::render::gui_letters::Look;
 		assert_eq!(gpu_rgba.len(), cpu_rgba.len());
 		let first = gpu_rgba.chunks_exact(4).zip(cpu_rgba.chunks_exact(4)).position(|(gpu, cpu)| gpu != cpu);
 		assert!(first.is_none(), "texel {} differs: {:?} on the GPU, {:?} on the CPU", first.unwrap_or(0), &gpu_rgba[first.unwrap_or(0) * 4..][..4], &cpu_rgba[first.unwrap_or(0) * 4..][..4]);
+	}
+
+	/// A name over a head is five draws straight onto the picture: four copies of its letters, a texel off along both axes, in the edge's
+	/// colour, then the letters, each with its opacity in whole 255ths and rounded to the picture's 8 bits before the next. That is what a
+	/// 0.751 client's names show (scene board name-tags laid-down, head-ball and fog); drawn into a layer that is then laid over the
+	/// picture, many pixels under the edge are a step off.
+	#[test]
+	fn a_name_is_five_draws_on_the_pictures_own_steps() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let state = FixtureState::new("gui-name");
+		let renderer = state.renderer();
+		let mut model = ModelBuilder::new("Scene");
+		let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+		let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(2.0, 1.0, 1.0), ..Default::default() });
+		model.dom.transfer_within(head, rig);
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		// 92 studs from its point the letters are at 0.8 and their edge at 0.64 of a half
+		let (width, height) = (200u32, 120u32);
+		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye: [0.0, 1.5, 92.0], target: [0.0, 1.5, 0.0], fov: 70.0 }, gui_scale: Some(1.0), ..Default::default() };
+		let camera = request.camera.place(None, width, height);
+		let draws = plan(&scene, &camera, &request);
+		let [draw] = draws.as_slice() else {
+			panic!("one name: {:?}", draws.iter().map(|draw| draw.tag).collect::<Vec<_>>());
+		};
+		let [letters, edge] = draw.name.expect("a name");
+		assert_eq!([letters, edge].map(|look| look.map(|channel| (channel * 255.0).round())), [[255.0, 255.0, 255.0, 204.0], [49.0, 49.0, 49.0, 81.0]]);
+		// letters of every coverage, clear of the image's edges
+		let coverage = |x: i32, y: i32| -> u8 { if (10..50).contains(&x) && (8..40).contains(&y) { ((x * 67 + y * 131) % 256) as u8 } else { 0 } };
+		let images = filled_images(&scene, &request, &|_, column, row, _| [255, 255, 255, coverage(column as i32, row as i32)]);
+		let (drawn, _) = view_with_images(&renderer, &scene, &request, images);
+		let mut bare = scene.clone();
+		bare.guis.clear();
+		let (under, _) = renderer.render(&bare, std::slice::from_ref(&request)).unwrap();
+		// where the image's first texel lies in the view
+		let clip = camera.view_projection(width as f32 / height as f32) * draw.corners[0].extend(1.0);
+		let (columns, rows) = r_interface::image_size(draw.key.canvas(), draw.key.scale(), draw.key.margin());
+		let [left, top] = [(clip.x / clip.w * 0.5 + 0.5, width, columns, 0), (0.5 - clip.y / clip.w * 0.5, height, rows, 1)].map(|(at, side, texels, axis)| {
+			let margin = (texels as f32 - draw.key.canvas()[axis] * draw.key.scale()) / 2.0;
+			(at * side as f32 - margin).round() as i32
+		});
+		let (mut ruled, mut off) = (0, 0);
+		for y in 0..rows as i32 {
+			for x in 0..columns as i32 {
+				let at = (((top + y) * width as i32 + left + x) * 4) as usize;
+				if !(0..width as i32).contains(&(left + x)) || !(0..height as i32).contains(&(top + y)) {
+					continue;
+				}
+				for channel in 0..3 {
+					let mut shown = f32::from(under[0].rgba[at + channel]);
+					let mut covered = false;
+					for ([right, down], look) in [([-1, -1], edge), ([1, -1], edge), ([-1, 1], edge), ([1, 1], edge), ([0, 0], letters)] {
+						let opacity = (f32::from(coverage(x - right, y - down)) / 255.0 * look[3] * 255.0).round() / 255.0;
+						shown = (look[channel] * 255.0 * opacity + shown * (1.0 - opacity)).round();
+						covered |= opacity > 0.0;
+					}
+					let found = f32::from(drawn.rgba[at + channel]);
+					assert!((found - shown).abs() <= 1.0, "texel {x}, {y}, channel {channel}: {found} drawn, {shown} by the rule");
+					ruled += usize::from(covered);
+					off += usize::from(covered && found != shown);
+				}
+			}
+		}
+		// (a GPU may round a blend that lies next to a half either way)
+		assert!(ruled > 3000 && off * 10 < ruled, "{off} of {ruled} values under the name are a step off");
 	}
 
 	/// Hold a real cache insertion across window draws. The normal resolver joins

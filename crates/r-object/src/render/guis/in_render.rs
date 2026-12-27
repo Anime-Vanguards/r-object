@@ -1384,16 +1384,15 @@ impl Renderer {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
-				// (a name over a head: its letters' opacity, gui.wgsl `gui_letters`)
-				let letter = draw.name.map_or([0.0; 4], |(opacity, _)| [0.0, 0.0, 0.0, opacity]);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter: [0.0; 4] };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
 			};
-			let own = match &texture.letters {
-				Some(letters) => letter_quads(draw, texture, letters, params, &mut vertices),
-				None => quad(texture, &mut vertices),
+			let own = match (draw.name, &texture.letters) {
+				(Some(look), _) => name_quads(draw, texture, look, &mut vertices),
+				(None, Some(letters)) => letter_quads(draw, texture, letters, params, &mut vertices),
+				(None, None) => quad(texture, &mut vertices),
 			};
 			// a quad for an image or a shape drawn apart: over `extent` of the canvas (canvas fractions), what draws over it read as
 			// `letters` says (gui.wgsl `gui_letters`)
@@ -1421,7 +1420,7 @@ impl Renderer {
 				})
 			};
 			let shown = worlds.get(&index);
-			let text_stroke = draw.name.map(|(_, edge)| edge).or_else(|| scene.guis.get(draw.gui).and_then(|gui| gui.text_stroke));
+			let text_stroke = scene.guis.get(draw.gui).and_then(|gui| gui.text_stroke);
 			let window = shown.and_then(|worlds| worlds.window.as_ref()).map(|window| {
 				let uniform = WindowUniform { rect: place.rect(window.rect), tint: window.tint, corner: place.corner(window.corner), ..Default::default() };
 				world_group("gui window", &uniform, &window.view, window.share_view.as_ref(), &self.guis.window_sampler)
@@ -1514,7 +1513,7 @@ impl Renderer {
 				under += usize::from(framed.viewport < gui.under);
 				layers.push((over, world_group("gui framed", &uniform, &picture.view, None, sampler), range));
 			}
-			out.push(ViewGui { texture: texture.clone(), window, layers, under, vertices: own, center: draw.center, sort_offset: draw.sort_offset, overlay: draw.overlay, screen: draw.screen });
+			out.push(ViewGui { texture: texture.clone(), window, layers, under, vertices: own, name: draw.name.is_some(), center: draw.center, sort_offset: draw.sort_offset, overlay: draw.overlay, screen: draw.screen });
 		}
 		let buffer = (!vertices.is_empty()).then(|| lease.buffer("guis", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)));
 		ViewGuis { buffer, draws: out }
@@ -1543,22 +1542,13 @@ impl Renderer {
 		}
 	}
 
-	/// Draws the AlwaysOnTop GUIs and ScreenGuis of `view` into a pooled premultiplied RGBA8 overlay
+	/// Draws the AlwaysOnTop GUIs, ScreenGuis and name tags of `view` into a pooled premultiplied RGBA8 overlay
 	/// texture (`None` without such GUIs).
 	#[allow(clippy::too_many_arguments)]
 	pub(crate) fn encode_gui_overlay_texture(&self, encoder: &mut wgpu::CommandEncoder, lease: &super::super::reuse::Lease, prepared: &Prepared, view: &ViewGuis, camera: &Camera, width: u32, height: u32, profile: &super::super::profile::Profile) -> Option<wgpu::Texture> {
-		let buffer = view.buffer.as_ref()?;
-		let mut overlays: Vec<&ViewGui> = view.draws.iter().filter(|draw| draw.overlay).collect();
-		if overlays.is_empty() {
+		if view.buffer.is_none() || !view.draws.iter().any(|draw| draw.overlay) {
 			return None;
 		}
-		overlays.sort_by(|a, b| {
-			overlay_order((a.screen, camera.depth(a.center)), (b.screen, camera.depth(b.center)))
-				.then_with(|| a.sort_offset.total_cmp(&b.sort_offset))
-		});
-		let frame = self.frame_uniform(Some(camera), width, height, 0);
-		let frame_buffer = lease.buffer("gui overlay frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
-		let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
 		let texture = lease.scratch(&wgpu::TextureDescriptor {
 			label: Some("gui overlay"),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -1569,32 +1559,56 @@ impl Renderer {
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
 			view_formats: &[],
 		});
-		{
-			let target = texture.create_view(&Default::default());
-			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-				label: Some("gui overlay"),
-				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-					view: &target,
-					depth_slice: None,
-					resolve_target: None,
-					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-				})],
-				depth_stencil_attachment: None,
-				timestamp_writes: profile.pass("gui overlay"),
-				occlusion_query_set: None,
-			});
-			pass.set_pipeline(self.guis.overlay());
-			pass.set_bind_group(0, &frame_group, &[]);
-			pass.set_vertex_buffer(0, buffer.slice(..));
-			for draw in overlays {
-				self.draw_layers(&mut pass, &draw.layers[..draw.under]);
-				pass.set_bind_group(1, &draw.texture.group, &[]);
-				pass.set_bind_group(2, draw.window.as_ref().unwrap_or(&self.guis.no_window), &[]);
-				pass.draw(draw.vertices.clone(), 0..1);
-				self.draw_layers(&mut pass, &draw.layers[draw.under..]);
-			}
-		}
+		let target = texture.create_view(&Default::default());
+		self.draw_gui_overlays(encoder, lease, prepared, view, camera, (width, height), (&target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)), profile);
 		Some(texture)
+	}
+
+	/// Draws the AlwaysOnTop GUIs, ScreenGuis and name tags of `view`, if it has any, into `target` after its load, one over the other
+	/// ([`overlay_order`]). Over a finished opaque picture (`LoadOp::Load`) each is rounded to its 8 bits before the next, as a client's are.
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn draw_gui_overlays(
+		&self,
+		encoder: &mut wgpu::CommandEncoder,
+		lease: &super::super::reuse::Lease,
+		prepared: &Prepared,
+		view: &ViewGuis,
+		camera: &Camera,
+		(width, height): (u32, u32),
+		(target, load): (&wgpu::TextureView, wgpu::LoadOp<wgpu::Color>),
+		profile: &super::super::profile::Profile,
+	) {
+		let Some(buffer) = view.buffer.as_ref() else {
+			return;
+		};
+		let mut overlays: Vec<&ViewGui> = view.draws.iter().filter(|draw| draw.overlay).collect();
+		if overlays.is_empty() {
+			return;
+		}
+		overlays.sort_by(|a, b| {
+			overlay_order((a.screen, camera.depth(a.center)), (b.screen, camera.depth(b.center)))
+				.then_with(|| a.sort_offset.total_cmp(&b.sort_offset))
+		});
+		let frame = self.frame_uniform(Some(camera), width, height, 0);
+		let frame_buffer = lease.buffer("gui overlay frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
+		let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
+		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+			label: Some("gui overlay"),
+			color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+			depth_stencil_attachment: None,
+			timestamp_writes: profile.pass("gui overlay"),
+			occlusion_query_set: None,
+		});
+		pass.set_bind_group(0, &frame_group, &[]);
+		pass.set_vertex_buffer(0, buffer.slice(..));
+		for draw in overlays {
+			pass.set_pipeline(if draw.name { self.guis.name() } else { self.guis.overlay() });
+			self.draw_layers(&mut pass, &draw.layers[..draw.under]);
+			pass.set_bind_group(1, &draw.texture.group, &[]);
+			pass.set_bind_group(2, draw.window.as_ref().unwrap_or(&self.guis.no_window), &[]);
+			pass.draw(draw.vertices.clone(), 0..1);
+			self.draw_layers(&mut pass, &draw.layers[draw.under..]);
+		}
 	}
 
 	/// Encodes the AlwaysOnTop GUIs and ScreenGuis of `view` into a layer of their own (premultiplied,
@@ -1617,10 +1631,9 @@ impl Renderer {
 		Some(readback)
 	}
 
-	/// Composites the AlwaysOnTop GUIs and ScreenGuis of `view` directly onto `base_view` on the GPU
-	/// into a pooled `OUTPUT_FORMAT` texture (matching [`composite_overlays`] bit for bit), used when
-	/// no CPU Highlight composite runs between the scene and the overlay layer. Returns `None` when
-	/// `view` has no overlays.
+	/// Composites the AlwaysOnTop GUIs and ScreenGuis of `view` onto `base_view` on the GPU into a pooled `OUTPUT_FORMAT`
+	/// texture (matching [`composite_overlays`] bit for bit): over a picture with straight alpha, which no blend lays a
+	/// see-through GUI over ([`Renderer::draw_gui_overlays`]). Returns `None` when `view` has no overlays.
 	#[allow(clippy::too_many_arguments)]
 	pub(crate) fn composite_gui_overlays_gpu(
 		&self,

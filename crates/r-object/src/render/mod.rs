@@ -9154,11 +9154,13 @@ impl Renderer {
 		};
 
 		// a kept image is the caller's alone; any other is read back in this submission
-		let has_gui_overlays = !request.texture && view_guis.draws.iter().any(|draw| draw.overlay);
-		// a kept image's AlwaysOnTop GUIs (a window's: r-interface play draws the world so), their layer drawn now and laid over the
-		// image once it is finished, on the GPU as a read-back image's are: the image is then drawn into a scratch target
-		// and goes out in a texture of its own
-		let kept_overlay = request.texture.then(|| self.encode_gui_overlay_texture(&mut encoder, lease, prepared, view_guis, &camera, width, height, &profile)).flatten();
+		// its AlwaysOnTop GUIs, ScreenGuis and name tags are drawn straight onto it once it is finished. Over a picture with straight alpha,
+		// which no blend lays a see-through one over, and over Highlights, which a read-back image has from the CPU, they come as a layer
+		// of their own. A kept image (a window's: r-interface play draws the world so) has that layer drawn now: with one the image is
+		// drawn into a scratch target and goes out in a texture of its own
+		let straight_alpha = matches!(request.background, Background::Transparent | Background::Frame { .. });
+		let guis_apart = (straight_alpha || prepared.highlights.is_some()) && view_guis.draws.iter().any(|draw| draw.overlay);
+		let kept_overlay = (request.texture && guis_apart).then(|| self.encode_gui_overlay_texture(&mut encoder, lease, prepared, view_guis, &camera, width, height, &profile)).flatten();
 		// a kept image's Highlights, laid over it on the GPU once it is finished, before its AlwaysOnTop GUIs (as a read-back
 		// image's are on the CPU): the image is then drawn into a scratch target too
 		let kept_highlighted = prepared.highlights.as_ref().filter(|_| request.texture);
@@ -9172,7 +9174,7 @@ impl Renderer {
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
 			format: OUTPUT_FORMAT,
-			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || has_gui_overlays || finished_apart { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || guis_apart || finished_apart { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
 			view_formats: &[],
 		};
 		let hand_out = request.texture && kept_overlay.is_none() && kept_highlighted.is_none();
@@ -10180,8 +10182,8 @@ impl Renderer {
 		let material = |draw: &DrawItem| groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material));
 		let cutouts = highlights::Cutouts { device, pipelines: &self.pipelines, material: &material };
 		let highlight_mask = if keep { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, width, height, &profile)) };
-		// Without CPU Highlights between the scene and AlwaysOnTop GUIs, composite the overlay layer
-		// directly on the GPU so video frames keep the compact GPU NV12 readback path.
+		// Without CPU Highlights between the scene and AlwaysOnTop GUIs, these are drawn on the GPU, so
+		// that video frames keep the compact GPU NV12 readback path.
 		let gui_layer = if keep {
 			// (its Highlights and then its AlwaysOnTop GUIs laid over it, the last into the texture that goes out)
 			if let Some(prepared_highlights) = kept_highlighted {
@@ -10206,7 +10208,12 @@ impl Renderer {
 				let kept_view = kept.create_view(&Default::default());
 				self.composite_overlay_layer(&mut encoder, &output_view, overlay, &kept_view, &profile);
 				(output, output_view) = (kept, kept_view);
+			} else if !guis_apart {
+				self.draw_gui_overlays(&mut encoder, lease, prepared, view_guis, &camera, (width, height), (&output_view, wgpu::LoadOp::Load), &profile);
 			}
+			None
+		} else if !guis_apart {
+			self.draw_gui_overlays(&mut encoder, lease, prepared, view_guis, &camera, (width, height), (&output_view, wgpu::LoadOp::Load), &profile);
 			None
 		} else if highlight_mask.is_none() {
 			if let Some((composited, composited_view)) = self.composite_gui_overlays_gpu(&mut encoder, lease, prepared, view_guis, &camera, &output_view, width, height, &profile) {

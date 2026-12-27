@@ -802,8 +802,8 @@ impl Viewer {
 /// What of a name tag a draw shows ([`NameTag::content`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagPart {
+	/// The name's letters, without their edge ([`name_look`])
 	Name,
-	NameAndBar,
 	/// The bar alone (a client shows it within HealthDisplayDistance when the name is past its own).
 	Bar,
 	/// The bar without the strip its health fills, and that strip: what a fading bar is drawn in, one over the other. A client
@@ -818,7 +818,7 @@ impl TagPart {
 	/// What a tag with a bar, or without, is made of, in the order its contents are kept ([`NameTag::contents`]).
 	#[doc(hidden)]
 	pub fn of(bar: bool) -> &'static [TagPart] {
-		if bar { &[TagPart::Name, TagPart::NameAndBar, TagPart::Bar, TagPart::BarFrame, TagPart::BarStrip] } else { &[TagPart::Name] }
+		if bar { &[TagPart::Name, TagPart::Bar, TagPart::BarFrame, TagPart::BarStrip] } else { &[TagPart::Name] }
 	}
 }
 
@@ -989,15 +989,14 @@ pub fn name_canvas(name: &str, size: f32) -> [f32; 2] {
 /// the name within 2 of 255 (0.45, fitted on 18-pixel names before, left up to 12 where the edge meets a wall unlike it).
 const NAME_STROKE_TRANSPARENCY: f32 = 0.5;
 
-/// How a name in `color` is drawn at `opacity` when its image holds the letters alone: the letters' opacity, and its edge's colour
-/// and opacity. The edge fades twice over, as a TextLabel's does whose TextTransparency and TextStrokeTransparency both fade (the
-/// board's name-tags: at 0.92, 0.68, 0.40, 0.18 and 0.04 of itself where the letters are at 0.95, 0.8, 0.6, 0.4 and 0.2). It is
-/// four copies of the letters a pixel off along both axes, each read from their texture on its own (gui.wgsl `gui_letters`).
+/// How a name in `color` is drawn at `opacity`: the colour and opacity of its letters, and those of its edge. The edge fades twice over,
+/// as a TextLabel's does whose TextTransparency and TextStrokeTransparency both fade (the board's name-tags: at 0.92, 0.68, 0.40,
+/// 0.18 and 0.04 of itself where the letters are at 0.95, 0.8, 0.6, 0.4 and 0.2). It is four copies of the letters a pixel off along
+/// both axes, each a draw of its own over the picture, the letters the last (render::guis `name_quads`).
 #[doc(hidden)]
-pub fn name_look(color: [f32; 3], opacity: f32) -> (f32, [f32; 4]) {
-	let grey = name_edge(color);
-	// (never quite none, by which the shader knows that the letters have an edge of their own)
-	(eight_bits(opacity), [grey, grey, grey, eight_bits((1.0 - NAME_STROKE_TRANSPARENCY) * opacity * opacity).max(1e-6)])
+pub fn name_look(color: [f32; 3], opacity: f32) -> [[f32; 4]; 2] {
+	let ([r, g, b], grey) = (color, name_edge(color));
+	[[r, g, b, eight_bits(opacity)], [grey, grey, grey, eight_bits((1.0 - NAME_STROKE_TRANSPARENCY) * opacity * opacity)]]
 }
 
 /// A colour channel or an opacity of an object as a client draws it: 8 bits, `floor(256 x)` of them (r-interface's geometry.rs
@@ -1026,7 +1025,7 @@ pub const NAME_EDGE_LIGHT: f32 = 227.0 / 255.0;
 /// pixels above the point at 24 / 18 / 12 (fixtures/name-tags.luau), the bar's top a pixel above it.
 const NAME_LINE_GAP: i32 = 2;
 
-/// What r-interface draws of a name tag at a text size: the name in SourceSans, white with a dark edge, its line
+/// What r-interface draws of a name tag at a text size: the name in SourceSans, its line
 /// ending two pixels above the point over the head, and the health bar from there down (8 pixels: a
 /// health-coloured rim with rounded ends, inside it grey 100 half see-through with opaque ends, the health's share of it
 /// filled two pixels tall; the board's name-tags, the same at every size but its width, 4 x size + 6: the middle half of
@@ -1039,13 +1038,11 @@ pub fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f3
 	let canvas = name_canvas(name, size);
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 	let root = dom.root_ref();
-	let edge = name_edge(color);
 	let gui = dom.insert(root, InstanceBuilder::new("BillboardGui").with_name("NameTag").with_property("Size", UDim2::new(UDim::new(0.0, canvas[0] as i32), UDim::new(0.0, canvas[1] as i32))));
 	let middle = (canvas[1] / 2.0) as i32;
-	let text = matches!(part, TagPart::Name | TagPart::NameAndBar);
-	let frame = matches!(part, TagPart::NameAndBar | TagPart::Bar | TagPart::BarFrame);
-	let strip = matches!(part, TagPart::NameAndBar | TagPart::Bar | TagPart::BarStrip);
-	if text {
+	let frame = matches!(part, TagPart::Bar | TagPart::BarFrame);
+	let strip = matches!(part, TagPart::Bar | TagPart::BarStrip);
+	if part == TagPart::Name {
 		dom.insert(
 			gui,
 			InstanceBuilder::new("TextLabel")
@@ -1058,8 +1055,7 @@ pub fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f3
 				.with_property("FontFace", Font::new("rbxasset://fonts/families/SourceSansPro.json", FontWeight::Regular, FontStyle::Normal))
 				.with_property("TextSize", size)
 				.with_property("TextColor3", Color3::new(color[0], color[1], color[2]))
-				.with_property("TextStrokeColor3", Color3::new(edge, edge, edge))
-				.with_property("TextStrokeTransparency", if part == TagPart::Name { 1.0 } else { NAME_STROKE_TRANSPARENCY })
+				.with_property("TextStrokeTransparency", 1.0f32)
 				// Enum.TextYAlignment.Bottom
 				.with_property("TextYAlignment", Enum::from_u32(2)),
 		);

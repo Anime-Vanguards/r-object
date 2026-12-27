@@ -2767,7 +2767,7 @@ mod tests {
 		assert!(side(false, 37).enemies(side(false, 9)) && !side(false, 37).enemies(side(false, 37)));
 	}
 
-	/// The name's edge as r-interface gets it with a bar, and as the shader does for the name alone, composited one and two copies deep over a wall in display values, within a level:
+	/// The name's edge, composited one and two copies deep over a wall in display values, within a level:
 	/// the dark edge over white 152 and 100 (grey 49 at half opacity, as the scene board's name-tags show it by day and by night in a
 	/// 0.751 client: 48.2 to 49.4 under two copies), the light one over black 114 and 171 (not recorded again yet).
 	#[test]
@@ -2775,29 +2775,16 @@ mod tests {
 		use rbx_dom_weak::types::Variant;
 		for (color, wall, one, two) in [([1.0f32; 3], 255.0f32, 152.0f32, 100.0f32), ([13.0 / 255.0, 105.0 / 255.0, 172.0 / 255.0], 0.0, 114.0, 171.0)] {
 			for size in super::NAME_SIZES {
-				let label = |part: super::TagPart| {
-					let bytes = super::name_content("Alpha", size, part, 0.0, color).unwrap();
-					let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
-					let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
-					label.properties.clone()
-				};
-				let transparency = |part: super::TagPart| match label(part).get(&rbx_dom_weak::ustr("TextStrokeTransparency")) {
-					Some(Variant::Float32(value)) => *value,
-					other => panic!("{other:?}"),
-				};
-				assert_eq!(transparency(super::TagPart::Name), 1.0, "the name alone is its letters");
-				let edge = match label(super::TagPart::NameAndBar).get(&rbx_dom_weak::ustr("TextStrokeColor3")) {
-					Some(Variant::Color3(value)) => value.r * 255.0,
-					other => panic!("{other:?}"),
-				};
-				let (letters, [grey, .., strength]) = super::name_look(color, 1.0);
-				assert_eq!(letters, 1.0);
-				for (edge, alpha) in [(edge, 1.0 - transparency(super::TagPart::NameAndBar)), (grey * 255.0, strength)] {
-					let over = |coverage: f32| wall + coverage * (edge - wall);
-					let (read_one, read_two) = (over(alpha), over(1.0 - (1.0 - alpha) * (1.0 - alpha)));
-					assert!((read_one - one).abs() <= 1.0 && (read_two - two).abs() <= 1.0, "{size} px over {wall}: {read_one}, {read_two} against {one}, {two}");
-				}
+				let bytes = super::name_content("Alpha", size, super::TagPart::Name, 0.0, color).unwrap();
+				let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
+				let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
+				assert_eq!(label.properties.get(&rbx_dom_weak::ustr("TextStrokeTransparency")), Some(&Variant::Float32(1.0)), "its image is its letters");
 			}
+			let [letters, [grey, .., strength]] = super::name_look(color, 1.0);
+			assert_eq!(letters, [color[0], color[1], color[2], 1.0]);
+			let over = |coverage: f32| wall + coverage * (grey * 255.0 - wall);
+			let (read_one, read_two) = (over(strength), over(1.0 - (1.0 - strength) * (1.0 - strength)));
+			assert!((read_one - one).abs() <= 1.0 && (read_two - two).abs() <= 1.0, "over {wall}: {read_one}, {read_two} against {one}, {two}");
 		}
 	}
 
@@ -2837,7 +2824,7 @@ mod tests {
 		assert!((tag("Plain").head - Vec3::new(0.0, 4.5, 0.0)).length() < 1e-4 && tag("Plain").name_distance == 100.0 && tag("Plain").health.is_none() && tag("Plain").contents.len() == 3);
 		assert_eq!(tag("Own").name_distance, 20.0);
 		assert!(tag("Own").canvases[0][0] > tag("Plain").canvases[0][0], "a longer name, a wider canvas");
-		assert_eq!((tag("Hurt").health, tag("Hurt").contents.len()), (Some(0.5), 15));
+		assert_eq!((tag("Hurt").health, tag("Hurt").contents.len()), (Some(0.5), 12));
 		assert!(tag("Quiet").health.is_none());
 		// text sizes and the fade (24 nearer than 20 studs, 18 nearer than 50, then 12; whole to the last tenth)
 		assert_eq!([19.9, 20.0, 49.9, 50.0].map(super::NameTag::size), [0, 1, 1, 2]);
@@ -2848,7 +2835,7 @@ mod tests {
 		// alike): the letters' opacity and their edge's in 255ths, fitted to their pixels
 		for (distance, letters, edge) in [(90.5, 241.9, 114.9), (92.0, 204.0, 80.9), (94.0, 153.0, 44.9), (96.0, 102.2, 19.9), (98.0, 50.6, 5.1), (99.5, 11.6, 0.0)] {
 			let (opacity, _) = tag("Plain").shown(Vec3::new(0.0, 4.5, -distance)).unwrap();
-			let (found, [.., stroke]) = super::name_look([1.0; 3], opacity);
+			let [[.., found], [.., stroke]] = super::name_look([1.0; 3], opacity);
 			assert!((found * 255.0 - letters).abs() < 0.7 && (stroke * 255.0 - edge).abs() < 0.7, "at {distance}: {} and {}, a client's {letters} and {edge}", found * 255.0, stroke * 255.0);
 		}
 		// the bar's colours (the client's, within a level)

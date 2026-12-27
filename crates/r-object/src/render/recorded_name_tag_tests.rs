@@ -18,7 +18,7 @@ fn tag(scene: &str, model: &str) -> (bool, bool) {
 	let path = format!("Workspace.{model}.Humanoid");
 	let tags = name_tags(scene, [0.0, 50.0, 0.0], [0.0, 50.0, -40.0], 70.0);
 	let drawn = |parts: &[TagPart]| tags.iter().any(|(tag, part, opacity)| *tag == path && parts.contains(part) && *opacity > 0.0);
-	(drawn(&[TagPart::Name, TagPart::NameAndBar]), drawn(&[TagPart::NameAndBar, TagPart::Bar, TagPart::BarFrame]))
+	(drawn(&[TagPart::Name]), drawn(&[TagPart::Bar, TagPart::BarFrame]))
 }
 
 fn named(scene: &str, model: &str) -> bool {

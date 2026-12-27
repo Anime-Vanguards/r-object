@@ -3,8 +3,8 @@
 //! (`<state dir>/guis/<r-interface build>-<code>`, render::gui_files; the content store's too, which a state
 //! dir lacking one takes it from). A SurfaceGui is a quad on its part's face, a BillboardGui a
 //! quad facing the camera at its anchor's depth, sized in whole pixels; both blend with the
-//! transparent geometry (`shaders/gui.wgsl`), and AlwaysOnTop ones are a layer laid over the
-//! finished image, Highlights included.
+//! transparent geometry (`shaders/gui.wgsl`), and AlwaysOnTop ones are drawn over the finished
+//! image, Highlights included.
 //!
 //! A SurfaceGui is laid out and its text drawn from glyphs at the view's device scale per canvas pixel,
 //! as a Roblox client draws it, into an image of a whole number of texels a canvas pixel by how
@@ -179,7 +179,7 @@ pub struct GuiVertex {
 	/// much further out as it is over 3)
 	#[doc(hidden)]
 	pub params: [f32; 4],
-	/// The colour and opacity of a letter drawn from its distance field.
+	/// The colour and opacity of a letter drawn from its distance field, or of one draw of a name over a head ([`name_quads`]).
 	#[doc(hidden)]
 	pub letter: [f32; 4],
 }
@@ -589,6 +589,7 @@ pub struct GuiPipelines {
 	pipeline_layout: wgpu::PipelineLayout,
 	scene: [std::sync::OnceLock<wgpu::RenderPipeline>; SAMPLE_COUNTS.len()],
 	overlay: std::sync::OnceLock<wgpu::RenderPipeline>,
+	name: std::sync::OnceLock<wgpu::RenderPipeline>,
 	#[doc(hidden)]
 	pub composite_layout: wgpu::BindGroupLayout,
 	composite: std::sync::OnceLock<wgpu::RenderPipeline>,
@@ -705,10 +706,10 @@ impl GuiPipelines {
 				},
 			],
 		});
-		Self { layout, sampler, window_layout, window_sampler, image_samplers, no_window, no_texture, blank, module, pipeline_layout, scene: Default::default(), overlay: std::sync::OnceLock::new(), composite_layout, composite: std::sync::OnceLock::new(), premultiply: std::sync::OnceLock::new(), maker }
+		Self { layout, sampler, window_layout, window_sampler, image_samplers, no_window, no_texture, blank, module, pipeline_layout, scene: Default::default(), overlay: std::sync::OnceLock::new(), name: std::sync::OnceLock::new(), composite_layout, composite: std::sync::OnceLock::new(), premultiply: std::sync::OnceLock::new(), maker }
 	}
 
-	fn pipeline(&self, label: &str, entry: &str, samples: u32, format: wgpu::TextureFormat, depth: Option<wgpu::DepthStencilState>) -> wgpu::RenderPipeline {
+	fn pipeline(&self, label: &str, entry: &str, samples: u32, format: wgpu::TextureFormat, depth: Option<wgpu::DepthStencilState>, blend: wgpu::BlendState) -> wgpu::RenderPipeline {
 		self.maker.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some(label),
 			layout: Some(&self.pipeline_layout),
@@ -719,7 +720,7 @@ impl GuiPipelines {
 			fragment: Some(wgpu::FragmentState {
 				module: &self.module,
 				entry_point: Some(entry),
-				targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+				targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
 				compilation_options: Default::default(),
 			}),
 			multiview: None,
@@ -731,6 +732,7 @@ impl GuiPipelines {
 	pub fn prewarm_live(&self, samples: u32) {
 		let _ = self.scene(samples);
 		let _ = self.overlay();
+		let _ = self.name();
 		let _ = self.premultiply();
 	}
 
@@ -758,13 +760,19 @@ impl GuiPipelines {
 				2 => "fs_gui_covered_two",
 				_ => "fs_gui",
 			};
-			self.pipeline("gui", entry, SAMPLE_COUNTS[index], HDR_FORMAT, Some(depth))
+			self.pipeline("gui", entry, SAMPLE_COUNTS[index], HDR_FORMAT, Some(depth), wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
 		})
 	}
 
 	#[doc(hidden)]
 	pub fn overlay(&self) -> &wgpu::RenderPipeline {
-		self.maker.once(&self.overlay, &"gui overlay", || self.pipeline("gui overlay", "fs_gui_overlay", 1, OUTPUT_FORMAT, None))
+		self.maker.once(&self.overlay, &"gui overlay", || self.pipeline("gui overlay", "fs_gui_overlay", 1, OUTPUT_FORMAT, None, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
+	}
+
+	/// What a name over a head is drawn with ([`name_quads`]), its colour multiplied by its opacity in the blend.
+	#[doc(hidden)]
+	pub fn name(&self) -> &wgpu::RenderPipeline {
+		self.maker.once(&self.name, &"gui name", || self.pipeline("gui name", "fs_gui_name", 1, OUTPUT_FORMAT, None, wgpu::BlendState::ALPHA_BLENDING))
 	}
 
 	#[doc(hidden)]
@@ -953,9 +961,9 @@ pub struct GuiDraw {
 	/// pass, only the ZOffset itself breaks ties between panels at the same depth.
 	pub center: Vec3,
 	pub sort_offset: f32,
-	/// AlwaysOnTop: in the layer over the finished image.
+	/// AlwaysOnTop: over the finished image.
 	pub overlay: bool,
-	/// A ScreenGui's DisplayOrder: in that layer over the world's GUIs, by DisplayOrder.
+	/// A ScreenGui's DisplayOrder: there over the world's GUIs, by DisplayOrder.
 	pub screen: Option<i32>,
 	/// Its framed ViewportFrames as this view draws them, in the order the GUI draws them.
 	#[doc(hidden)]
@@ -964,10 +972,10 @@ pub struct GuiDraw {
 	/// `None`: the GUI's own.
 	#[doc(hidden)]
 	pub tag: Option<(usize, crate::scene::guis::TagPart)>,
-	/// A name over a head alone, whose image holds its letters: their opacity, and the colour and opacity of the edge the shader
-	/// draws round them (scene::guis `name_look`)
+	/// A name over a head, whose image holds its letters: the colour and opacity of them and of the edge round them
+	/// (scene::guis `name_look`)
 	#[doc(hidden)]
-	pub name: Option<(f32, [f32; 4])>,
+	pub name: Option<[[f32; 4]; 2]>,
 	/// The number each of the GUI's viewports, and each object that cuts them, has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by its index in Gui::numbered;
 	/// `None`: its index, the image drawn for this reading of the GUI. An older picture kept in view numbers the frames of
 	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
@@ -1212,6 +1220,23 @@ pub fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_l
 		let corners = draw.corners_in([x0, y0, x1, y1]);
 		let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
 		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], how], letter: color };
+		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
+	}
+	start..vertices.len() as u32
+}
+
+/// A name over a head ([`GuiDraw::name`]): five quads of its image, each over the ones before. The first four are its edge, the letters a texel
+/// off along both axes, then come the letters themselves. A client draws them one by one, each rounded to the picture's 8 bits
+/// (0.751, scene board name-tags laid-down, head-ball and fog: this order is the closest of the 24 the four copies can have).
+#[doc(hidden)]
+pub fn name_quads(draw: &GuiDraw, texture: &GuiTexture, [letters, edge]: [[f32; 4]; 2], vertices: &mut Vec<GuiVertex>) -> std::ops::Range<u32> {
+	let start = vertices.len() as u32;
+	let (corners, [u, v]) = (draw.corners_for(&texture.fit), texture.uv);
+	let texel = [1.0 / texture.texture.width as f32, 1.0 / texture.texture.height as f32];
+	for ([right, down], letter) in [([-1.0, -1.0], edge), ([1.0, -1.0], edge), ([-1.0, 1.0], edge), ([1.0, 1.0], edge), ([0.0, 0.0], letters)] {
+		let (left, top) = (-right * texel[0], -down * texel[1]);
+		let uvs = [[left, top], [left + u, top], [left, top + v], [left + u, top + v]];
+		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [0.0; 4], letter };
 		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 	}
 	start..vertices.len() as u32
@@ -1695,19 +1720,8 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				// 404 rows at 1.5 pixels a GUI pixel, are 1.0012334 and 1.0012262 times their letters' whole pixels, each within
 				// 0.000004, about the view's middle, where 404 / 403.5 is 1.0012392
 				let share = whole_gui_rows(height, request.gui_scale);
-				let stretched = share < 1.0;
-				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers. Stretched, the
-				// name's letters and each copy of them in its edge are read between their texels, which an image of both can't give
-				// (scene board name-tags fog and head-ball, laid over our pictures without their names: 319 and 351 letter pixels more
-				// than 1 of 255 from the client's, where an image of both leaves 548 and 935), and the bar's edges stay hard: apart
-				// there too
-				let parts: Vec<(TagPart, f32)> = if name >= 1.0 && bar >= 1.0 && !stretched {
-					vec![(TagPart::NameAndBar, 1.0)]
-				} else if bar >= 1.0 {
-					[(TagPart::Name, name), (TagPart::Bar, 1.0)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
-				} else {
-					[(TagPart::Name, name), (TagPart::BarFrame, bar), (TagPart::BarStrip, bar)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
-				};
+				// the name and the bar apart, a fading bar in its two layers
+				let parts = if bar >= 1.0 { vec![(TagPart::Name, name), (TagPart::Bar, 1.0)] } else { vec![(TagPart::Name, name), (TagPart::BarFrame, bar), (TagPart::BarStrip, bar)] };
 				let gui_scale = (request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT) * 1024.0).floor().max(1.0) / 1024.0;
 				let (image_width, image_height) = (width as f32, height as f32);
 				let focal = image_height * 0.5 / tan * share;
@@ -1716,7 +1730,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				let x = (relative.dot(right) / depth * focal + image_width * 0.5).round();
 				let y = (-relative.dot(up) / depth * focal + image_height * 0.5).round();
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - image_width * 0.5) * depth / focal) + up * ((image_height * 0.5 - py) * depth / focal);
-				for (part, opacity) in parts {
+				for (part, opacity) in parts.into_iter().filter(|&(_, opacity)| opacity > 0.0) {
 					let Some(&(_, base_hash)) = tag.content(size, part) else {
 						continue;
 					};
@@ -1786,7 +1800,7 @@ pub fn plan(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<GuiDra
 /// their stand-in for r-interface (plain_frames.rs) does not draw.
 #[doc(hidden)]
 pub fn name_tags(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
-	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, draw.name.map_or(1.0 - draw.params[2], |(opacity, _)| opacity)))).collect()
+	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, draw.name.map_or(1.0 - draw.params[2], |[letters, _]| letters[3])))).collect()
 }
 
 /// The GUI draws of a view, uploaded: each one's texture and vertex range.
@@ -1819,6 +1833,9 @@ pub struct ViewGui {
 	pub under: usize,
 	#[doc(hidden)]
 	pub vertices: std::ops::Range<u32>,
+	/// A name over a head ([`name_quads`]).
+	#[doc(hidden)]
+	pub name: bool,
 	pub center: Vec3,
 	pub sort_offset: f32,
 	pub overlay: bool,
