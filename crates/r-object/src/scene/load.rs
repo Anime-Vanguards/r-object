@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result, bail};
 use rbx_dom_weak::types::{ContentType, Ref, Variant, VariantType};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
-use rbx_reflection::{ClassDescriptor, DataType, PropertyDescriptor, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
+use rbx_reflection::{ClassDescriptor, DataType, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
 
 /// A loaded file: the DOM and the instances to draw.
 pub struct Document {
@@ -179,22 +179,6 @@ struct Reading {
 	serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>>,
 }
 
-/// The properties r-object reads that the reflection database doesn't have yet, by class and type. rbx_binary keeps a property the
-/// database lacks and rbx_xml drops it, so an XML file would draw other than the same file in binary.
-const NEWER: [(&[&str], DataType<'static>, &[&str]); 11] = [
-	(&["Atmosphere"], DataType::Value(VariantType::Float32), &["StartDistance"]),
-	(&["Camera"], DataType::Enum("OrthographicMode"), &["OrthographicMode"]),
-	(&["Camera"], DataType::Enum("ProjectionType"), &["ProjectionType"]),
-	(&["Camera"], DataType::Value(VariantType::Float32), &["OrthographicSize"]),
-	(&["Decal"], DataType::Enum("ResamplerMode"), &["ResampleMode"]),
-	(&["Lighting"], DataType::Value(VariantType::Float32), &["AmbientOcclusionIntensity"]),
-	(&["ParticleEmitter"], DataType::Value(VariantType::Bool), &["DetailEnabled", "WarpEnabled"]),
-	(&["ParticleEmitter"], DataType::Value(VariantType::Content), &["DetailContent", "WarpContent"]),
-	(&["ParticleEmitter"], DataType::Value(VariantType::NumberRange), &["DetailRotation", "DetailRotSpeed", "WarpRotation", "WarpRotSpeed"]),
-	(&["ParticleEmitter"], DataType::Value(VariantType::NumberSequence), &["AlphaErosion", "BaseWarpStrength", "DetailScrollSpeedX", "DetailScrollSpeedY", "DetailSize", "DetailSquash", "DetailWarpStrength", "WarpScrollSpeedX", "WarpScrollSpeedY", "WarpSize", "WarpSquash"]),
-	(&["BoxHandleAdornment", "ConeHandleAdornment", "CylinderHandleAdornment", "ImageHandleAdornment", "PyramidHandleAdornment", "SphereHandleAdornment"], DataType::Value(VariantType::Bool), &["DoubleSided"]),
-];
-
 fn reading() -> &'static Reading {
 	static READING: OnceLock<Reading> = OnceLock::new();
 	READING.get_or_init(|| {
@@ -216,15 +200,6 @@ fn reading() -> &'static Reading {
 		for &(class_name, name, _) in &own {
 			if let Some(property) = database.classes.get_mut(class_name).and_then(|class| class.properties.get_mut(name)) {
 				property.kind = PropertyKind::Canonical { serialization: PropertySerialization::Serializes };
-			}
-		}
-		for (classes, data_type, names) in NEWER {
-			for class in classes {
-				if let Some(class) = database.classes.get_mut(class) {
-					for &name in names {
-						class.properties.entry(name).or_insert_with(|| PropertyDescriptor::new(name, data_type.clone()));
-					}
-				}
 			}
 		}
 		// each class with its superclasses' (a Texture's Decal.Texture, a Tool's BackpackItem.TextureId)

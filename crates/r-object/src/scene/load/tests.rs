@@ -102,9 +102,10 @@
 		assert!(document.dom.descendants().all(|instance| !instance.properties.contains_key(&rbx_dom_weak::ustr("Texture"))));
 	}
 
-	/// The properties r-object reads that are newer than the reflection database are read from an XML file as from a binary one.
+	/// The newest properties r-object reads, which the reflection database of Roblox 741 didn't have, are read from an XML file as from a
+	/// binary one.
 	#[test]
-	fn an_xml_file_keeps_properties_newer_than_the_database() {
+	fn an_xml_file_keeps_the_newest_properties() {
 		use rbx_dom_weak::types::{Content, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Variant};
 		use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
