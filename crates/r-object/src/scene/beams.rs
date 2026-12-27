@@ -136,7 +136,8 @@ pub fn between(instance: &Instance, (attachment0, attachment1): (Affine3A, Affin
 		curve_size1: props::f32(instance, "CurveSize1", 0.0),
 		segments: props::i32(instance, "Segments", 10).max(1) as u32,
 		face_camera: props::bool(instance, "FaceCamera", false),
-		z_offset: props::f32(instance, "ZOffset", 0.0),
+		// (an endless one would leave no number of where it takes its light and its fog)
+		z_offset: Some(props::f32(instance, "ZOffset", 0.0)).filter(|offset| !offset.is_nan()).map_or(0.0, |offset| offset.clamp(-1e9, 1e9)),
 	}
 }
 

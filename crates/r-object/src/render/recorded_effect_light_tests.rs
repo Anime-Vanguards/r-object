@@ -263,26 +263,34 @@ fn fog_takes_a_beam_where_it_stands_and_a_particle_where_its_z_offset_puts_it() 
 	stage.shows(haze, view, 3.0, &recorded.map(|(name, at, _, level)| (name, at, [level; 3])));
 }
 
-/// A ZOffset of infinity, or one no number holds the square of, leaves nothing of a particle in fog, before a camera without a far plane too,
+/// A ZOffset of infinity, or one no number holds the square of, leaves nothing of a particle or a beam in fog, before a camera without a far plane too,
 /// which nothing clips it by, and one along the world's axes, whose zeros times infinity are no number.
 #[test]
 fn fog_leaves_nothing_of_a_particle_an_endless_z_offset_away() {
-	let shown = |offsets: &[f32]| {
+	let shown = |offsets: &[f32], place: fn(&mut Stage, f32)| {
 		let mut stage = Stage::new("effect-light-z-endless");
 		stage.glow = Some(1.0);
 		stage.block([40.0, 1.0, 40.0], [0.0, -8.0, 0.0], [90; 3]);
 		for &offset in offsets {
-			stage.card(Vec3::ZERO, 12.0, offset);
+			place(&mut stage, offset);
 		}
 		let (studio, scene) = stage.scene(|environment| (environment.fog_color, environment.fog_start, environment.fog_end) = (Vec3::ZERO, 20.0, 160.0));
 		let camera = CameraSpec::Orbit { yaw: 0.0, pitch: 0.0, distance: Some(60.0), padding: 0.1, target: Some([0.0; 3]), fov: 40.0 };
 		let request = ViewRequest { width: 320, height: 240, camera, background: Background::Color([0.4; 3]), bloom: false, ..Default::default() };
 		studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap().0.remove(0).rgba
 	};
-	let bare = shown(&[]);
-	assert!(shown(&[0.0]) != bare, "a particle where it stands shows");
+	let card = |stage: &mut Stage, offset: f32| stage.card(Vec3::ZERO, 12.0, offset);
+	let ribbon = |stage: &mut Stage, offset: f32| stage.ribbon(Vec3::ZERO, 6.0, 12.0, offset);
+	let bare = shown(&[], card);
+	assert!(shown(&[0.0], card) != bare, "a particle where it stands shows");
+	for offset in [f32::NEG_INFINITY, f32::MIN, f32::INFINITY, f32::NAN] {
+		assert!(shown(&[offset], card) == bare, "a particle's ZOffset {offset}");
+	}
+	// (a beam's that is no number counts as none: `scene::beams`)
+	let stands = shown(&[0.0], ribbon);
+	assert!(stands != bare && shown(&[f32::NAN], ribbon) == stands, "a beam where it stands shows");
 	for offset in [f32::NEG_INFINITY, f32::MIN, f32::INFINITY] {
-		assert!(shown(&[offset]) == bare, "ZOffset {offset}");
+		assert!(shown(&[offset], ribbon) == bare, "a beam's ZOffset {offset}");
 	}
 }
 
