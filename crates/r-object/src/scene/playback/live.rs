@@ -1615,6 +1615,7 @@ impl LiveState {
 				parent_by_ref: std::mem::take(&mut r.parent_by_ref),
 				refs: std::mem::take(&mut r.refs),
 				ref_by_key: std::mem::take(&mut r.ref_by_key),
+				unread: std::mem::take(&mut r.unread),
 			};
 			let mut result = Ok(());
 			for action in new_actions {
@@ -1623,9 +1624,9 @@ impl LiveState {
 					break;
 				}
 			}
-			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key } = state;
+			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key, unread } = state;
 			(r.channels, r.channel_by_key, r.parents, r.parent_by_ref, r.refs) = (channels, known, parents, parent_by_ref, refs);
-			r.ref_by_key = ref_by_key;
+			(r.ref_by_key, r.unread) = (ref_by_key, unread);
 			result?;
 		}
 		let first = self.actions.min(playback.actions.len());
@@ -2022,11 +2023,12 @@ impl LiveState {
 				parent_by_ref: std::mem::take(&mut r.parent_by_ref),
 				refs: std::mem::take(&mut r.refs),
 				ref_by_key: std::mem::take(&mut r.ref_by_key),
+				unread: std::mem::take(&mut r.unread),
 			};
 			let result = state.add(action, file, paths, &r.grid, Some(reach), Some(&mut touched));
-			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key } = state;
+			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key, unread } = state;
 			(r.channels, r.channel_by_key, r.parents, r.parent_by_ref, r.refs) = (channels, known, parents, parent_by_ref, refs);
-			r.ref_by_key = ref_by_key;
+			(r.ref_by_key, r.unread) = (ref_by_key, unread);
 			result?;
 		}
 		if self.resolved.parents.len() != old_parents || touched.parents.iter().any(|&index| index < old_parents) || self.resolved.refs.len() != old_refs || touched.refs.iter().any(|&index| index < old_refs) {
@@ -2713,7 +2715,7 @@ pub fn extend(channel: &mut Channel, grid: &[f32], fast: bool) {
 		for (_, event) in &channel.events[first..next] {
 			if let Event::Set(set, place) = event {
 				let current = value.as_ref().or(initial);
-				if let Some(resolved) = super::resolved_value(set, *place, current, initial) {
+				if let Some(resolved) = channel.given(set, *place, current) {
 					value = Some(channel.written(resolved));
 				}
 			}

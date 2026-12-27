@@ -2161,6 +2161,23 @@
 		}
 	}
 
+	/// A value that an old name doesn't have is left out of a live scene, which goes on.
+	#[test]
+	fn a_live_scene_goes_on_after_a_font_that_is_none() {
+		let bytes = model(vec![InstanceBuilder::new("TextLabel").with_name("Text").with_property("TextSize", 14.0f32)]);
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			for (i, set) in ["{}", r#"{"Font":999}"#, r#"{"Font":46}"#, r#"{"TextSize":30}"#].iter().enumerate() {
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{{"at":{i},"target":"Text","set":{set}}}]}}"#);
+				let parents = [String::new()];
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				let warned = live.frame().unwrap().warnings.iter().filter(|warning| warning.contains("Text.Font: 999 is not one of its values")).count();
+				assert_eq!(warned, usize::from(i > 0), "frame {i}");
+			}
+			assert_eq!(live.differed(), 0);
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {

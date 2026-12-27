@@ -1151,7 +1151,12 @@ impl<'a> Builder<'a> {
 		if let Some(input) = &self.fixed {
 			let resolved = resolved_for(&input.document, taken.map(|kept| kept.resolved))?;
 			let mut scene = input.scene.clone();
-			let history = if with_history { resolved.apply_history_timed(&input.document, &mut scene) } else { Default::default() };
+			let history = if with_history {
+				resolved.apply_history_timed(&input.document, &mut scene)
+			} else {
+				resolved.warn_of_unread(&mut scene);
+				Default::default()
+			};
 			if let Some(kept) = kept {
 				kept.lock().push(Kept { document: None, resolved, roots: None });
 			}
@@ -1204,7 +1209,12 @@ impl<'a> Builder<'a> {
 			}
 			None => scene::extract::extract(&document),
 		};
-		let history = if with_history { resolved.apply_history_timed(&document, &mut scene) } else { Default::default() };
+		let history = if with_history {
+			resolved.apply_history_timed(&document, &mut scene)
+		} else {
+			resolved.warn_of_unread(&mut scene);
+			Default::default()
+		};
 		undo.restore(&mut document);
 		match kept {
 			Some(kept) => kept.lock().push(Kept { document: Some(document), resolved, roots }),
