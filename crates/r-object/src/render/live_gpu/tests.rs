@@ -860,6 +860,38 @@
 		assert!(kept.live_cache.lock().is_some(), "the live cache stays seeded");
 	}
 
+	/// A see-through R6 Torso of Plastic whose Transparency changes in a kept live view is as solid as a fresh render draws it, whatever it reflects:
+	/// the Transparency alone doesn't say how solid it is there (InstanceData's color in render/mod.rs).
+	#[test]
+	fn a_live_torso_that_fades_stays_as_solid_as_its_reflectance_makes_it() {
+		use super::super::{Background, CameraSpec, ClipKept, Renderer, ViewRequest};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		let state = FixtureState::new("live-gpu-solid");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0; 3], fov: 12.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
+		for reflectance in [0.0, 0.5, 1.0] {
+			let mut model = crate::scene::build::ModelBuilder::new("Rig");
+			let root = model.model;
+			model.part(&crate::scene::build::PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -6.0)), size: Vec3::new(40.0, 40.0, 1.0), color: [255; 3], cast_shadow: false, ..Default::default() });
+			model.part(&crate::scene::build::PartSpec { name: "Torso".into(), size: Vec3::new(2.0, 2.0, 1.0), color: [40, 60, 160], material: 256, transparency: 0.3, reflectance, cast_shadow: false, ..Default::default() });
+			model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(0)));
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			(scene.live, scene.play) = (true, true);
+			let torso = scene.parts.iter().position(|part| part.path.ends_with("Torso")).expect("the Torso");
+			let kept = ClipKept::live();
+			for (step, transparency) in [0.3, 0.4, 0.5, 0.45, 0.6].into_iter().enumerate() {
+				Arc::make_mut(&mut scene.parts[torso]).transparency = transparency;
+				let (live, _) = renderer.render_kept(&scene, &views, &kept).expect("a live frame");
+				let (fresh, _) = renderer.render_kept(&scene, &views, &ClipKept::new()).expect("a fresh frame");
+				let middle = |image: &[u8]| -> [u8; 3] { image[(32 * 64 + 32) * 4..][..3].try_into().unwrap() };
+				assert_eq!(live[0].rgba, fresh[0].rgba, "Reflectance {reflectance}, step {step}: the middle {:?} live, {:?} fresh", middle(&live[0].rgba), middle(&fresh[0].rgba));
+			}
+			assert!(kept.live_cache.lock().is_some(), "Reflectance {reflectance}: the live cache stays seeded");
+		}
+	}
+
 	/// A kept view whose parts move every frame keeps its GPU-driven draws' caches at what the scene draws: a part prepared
 	/// again (a new id each frame it moves) forgets its old id's draw records and occluder, which
 	/// would grow by every moving part's draws a frame.

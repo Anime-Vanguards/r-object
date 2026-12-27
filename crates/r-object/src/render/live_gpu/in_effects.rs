@@ -675,6 +675,8 @@ pub fn can_fast_patch_transparency_from_old(old_transparency: f32, new: &Part, p
 		|| prev.instances.len() != 1
 		|| prev.draws.len() != 1
 		|| prev.draws[0].shadow_cutout
+		// (drawn at another opacity than its Transparency's, as a character's reflecting Plastic is: patch_part_transform_in_place would undo that)
+		|| prev.instances[0].color[3] != super::super::unclamped_opacity(old_transparency)
 	{
 		return false;
 	}

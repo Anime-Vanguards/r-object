@@ -6661,6 +6661,12 @@ impl Renderer {
 			// (studio-automation parity-inbox-134 "mirror")
 			let covered = part.texture.is_some() || part.surface_appearance.is_some();
 			let reflectance = if covered || (!varied && head_material.is_none() && !materials::shows_reflectance(part.material, materials::shows_2022(&part.class, context.use_2022))) { 0.0 } else { part.reflectance };
+			// A character's see-through Plastic part drawn through its composited texture is the more solid the more it reflects: only 1 - Reflectance of its
+			// Transparency counts, so at Reflectance 1 it hides what is behind it. It is still drawn with the see-through parts (no contact shade falls
+			// from it). The same head or block alone, and one of SmoothPlastic, keep theirs (studio-automation parity-char-heads: R15 and R6 heads
+			// and an R6 Torso at Transparency 0.25, 0.5 and 0.75 and Reflectance 0 to 1, two takes). A live view's quick path for Transparency leaves
+			// such a part to this one (can_fast_patch_transparency_from_old)
+			let solid = if reflectance > 0.0 && part.material == materials::PLASTIC && !varied && !forcefield && drawn_composited(part) { 1.0 - (1.0 - opacity) * (1.0 - reflectance.clamp(0.0, 1.0)) } else { opacity };
 			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && varied {
 				flags |= TEX_CUSTOM_METAL_MASK;
 			}
@@ -6687,7 +6693,7 @@ impl Renderer {
 			instances.push(InstanceData {
 				model: model.to_cols_array_2d(),
 				normal_matrix: normal_matrix.to_cols_array_2d(),
-				color: [base.x, base.y, base.z, opacity],
+				color: [base.x, base.y, base.z, solid],
 				params: [roughness, metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],
 				flags: [

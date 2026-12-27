@@ -30,6 +30,56 @@
 		assert!((r15 - block).abs() <= 0.5, "an R15 Part torso {r15} against the block's {block}");
 	}
 
+	/// How much of a white and a black wall's difference an R6 Torso of Plastic hides, against the recording's Torso and heads
+	/// (studio-automation parity-char-heads "opacity": the stripes' contrast through each in linear light, the mean of two takes). Reflectance
+	/// takes its share off the Transparency there, and off neither a lone block's nor a SmoothPlastic Torso's.
+	#[test]
+	fn a_characters_see_through_plastic_gets_solid_with_reflectance() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+
+		/// Transparency, Reflectance, and how solid the part is in the recording
+		const RECORDED: [(f32, f32, f32); 9] =
+			[(0.25, 0.0, 0.724), (0.25, 0.5, 0.845), (0.25, 1.0, 0.999), (0.5, 0.0, 0.453), (0.5, 0.1, 0.495), (0.5, 0.5, 0.688), (0.5, 1.0, 0.988), (0.75, 0.5, 0.553), (0.75, 1.0, 0.998)];
+		const PLASTIC: u32 = 256;
+		const SMOOTH_PLASTIC: u32 = 272;
+		let (_state, renderer) = offline_renderer("composited-reflectance");
+		let size = 32u32;
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -12.0], target: [0.0, 0.0, 0.0], fov: 12.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		// the light in the middle of the picture before a wall of this grey, through (rig, Material, Transparency, Reflectance) or nothing
+		let middle = |wall: u8, part: Option<(bool, u32, f32, f32)>| -> f32 {
+			let mut model = crate::scene::build::ModelBuilder::new("Rig");
+			let root = model.model;
+			model.part(&crate::scene::build::PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 6.0)), size: Vec3::new(40.0, 40.0, 1.0), color: [wall; 3], cast_shadow: false, smooth: true, ..Default::default() });
+			if let Some((rig, material, transparency, reflectance)) = part {
+				model.part(&crate::scene::build::PartSpec { name: "Torso".into(), size: Vec3::new(2.0, 2.0, 1.0), color: [204, 153, 102], material, transparency, reflectance, cast_shadow: false, smooth: true, ..Default::default() });
+				if rig {
+					model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(0)));
+				}
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.6), outdoor_ambient: Vec3::splat(0.6), environment_diffuse_scale: 0.0, environment_specular_scale: 1.0, global_shadows: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			// (the mean of the three channels, as the recording's contrast is)
+			let at = (((size / 2) * size + size / 2) * 4) as usize;
+			let light = |stored: f32| if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) };
+			images[0].rgba[at..at + 3].iter().map(|&stored| light(f32::from(stored) / 255.0)).sum::<f32>() / 3.0
+		};
+		let bare = middle(255, None) - middle(0, None);
+		let solid = |rig, material, transparency, reflectance| {
+			let part = Some((rig, material, transparency, reflectance));
+			1.0 - (middle(255, part) - middle(0, part)) / bare
+		};
+		for (transparency, reflectance, recorded) in RECORDED {
+			let drawn = solid(true, PLASTIC, transparency, reflectance);
+			assert!((drawn - recorded).abs() <= 0.08, "Transparency {transparency}, Reflectance {reflectance}: {drawn} solid, Roblox's {recorded}");
+		}
+		for (rig, material) in [(false, PLASTIC), (true, SMOOTH_PLASTIC)] {
+			let (without, with) = (solid(rig, material, 0.5, 0.0), solid(rig, material, 0.5, 0.5));
+			assert!((with - without).abs() <= 0.1, "rig {rig}, material {material}: {with} solid at Reflectance 0.5, {without} at 0");
+		}
+	}
+
 	fn classic_head(rig: Option<u32>, colour: Vec3, face: Option<String>) -> Scene {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
