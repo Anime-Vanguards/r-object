@@ -470,7 +470,7 @@ pub enum Colour {
 #[doc(hidden)]
 pub const MASK_PREFIX: &str = "r-object-mask:";
 
-/// What [`material_key`] puts before the URI of a material's colour or normal map.
+/// What [`material_key`] puts before the URI of a material's colour or normal map, or of a SurfaceAppearance's normal map.
 #[doc(hidden)]
 pub const MATERIAL_PREFIX: &str = "r-object-material:";
 

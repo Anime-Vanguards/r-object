@@ -445,7 +445,9 @@ impl CpuPrewarm {
 					(&sa.roughness_map, TextureUse::Scalar),
 				] {
 					if let Some(uri) = opt {
-						push_tex(&mut tex_keys, uri.to_string(), usage);
+						// (its normal map as `part_material` keys it)
+						let key = if usage == TextureUse::Normal { texels::material_key(uri) } else { uri.to_string() };
+						push_tex(&mut tex_keys, key, usage);
 					}
 				}
 				if let Some(mask) = &sa.emissive_mask {

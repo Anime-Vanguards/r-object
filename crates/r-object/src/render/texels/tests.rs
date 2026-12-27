@@ -61,7 +61,7 @@
 	}
 
 	/// A material's normal map goes up in the blocks a client keeps it in, x in their alpha and y in their green, and the same image on a
-	/// SurfaceAppearance or a Decal as BC5: the sunlit relief of six built-in materials and the shine of a MaterialVariant with a published
+	/// Decal as BC5: the sunlit relief of six built-in materials and the shine of a MaterialVariant with a published
 	/// normal map follow a client's blocks (`r_object_image::normal_level`).
 	/// Source: studio-automation sim-84ee404, mat-sun-s0, mat-amb-s0, mat-black and mat-levels-b of 2026-12-24
 	#[test]
@@ -84,6 +84,30 @@
 			}
 		}
 		drop(renderer);
+	}
+
+	/// A client packs a SurfaceAppearance's uploaded normal map as a material's: with 2022 Slate's on three level squares, turned four ways under the
+	/// sun, a drawing with a material's blocks is over 1 level off a client's at 56,318 pixels and one with BC5 at 112,667 (both with the shine as wide
+	/// as a client's). Its roughness map is packed otherwise: 2022 Metal's in a material's blocks is over 1 level off at 47 % of the pixels, plain at 23 %.
+	/// Source: studio-automation fleet-1224-ambient/appearance2-20261227T124133 (Studio 0.751.0.7511587), two takes
+	#[test]
+	fn a_surface_appearance_s_normal_map_is_kept_as_a_materials() {
+		let uri = "rbxassetid://7575757";
+		let state = FixtureState::new("appearance-normal-blocks");
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.path().join("no-studio")), ..r_object_assets::AssetConfig::new(state.path()) };
+		let renderer = super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
+		let key = |normal: &str, pixelated: bool| {
+			let appearance = crate::scene::SurfaceAppearance { normal_map: Some(normal.into()), roughness_map: Some(uri.into()), pixelated, ..Default::default() };
+			let part = crate::scene::Part { surface_appearance: Some(appearance), ..super::super::lightgrid::tests::block(glam::Vec3::splat(-1.0), glam::Vec3::ONE) };
+			renderer.part_material(&part, &Default::default(), &mut Vec::new(), None, None).key
+		};
+		let kept = key(uri, false);
+		assert_eq!(kept.normal, Some(material_key(uri)));
+		// the roughness map stays as it is, not widened by the relief as a material's
+		assert_eq!(kept.roughness.as_deref(), Some(uri));
+		assert_eq!(key(uri, true).normal, Some(raw_key(&material_key(uri))));
+		// what isn't an upload keeps its own name
+		assert_eq!(key("rbxasset://textures/x.png", false).normal.as_deref(), Some("rbxasset://textures/x.png"));
 	}
 
 	/// Each smaller level of a material's downloaded colour map takes eight texels of the one before each way, under a Mitchell filter, in
