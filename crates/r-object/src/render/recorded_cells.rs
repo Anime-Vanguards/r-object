@@ -215,7 +215,7 @@ impl Drawn {
 	#[track_caller]
 	#[doc(hidden)]
 	pub fn judged(&'static self, judge: impl FnOnce(&[Picture]) -> Verdict) {
-		self.shots[0].judged(|_| judge(&self.shots.iter().map(Shot::picture).collect::<Vec<_>>()));
+		self.shots[0].judged(|_| judge(&self.shots[0].row(PICTURES).map(|index| self.shots[index].picture()).collect::<Vec<_>>()));
 	}
 
 	/// The cell `name` looks as Roblox draws it, by the averages of many pictures.
@@ -227,8 +227,8 @@ impl Drawn {
 			let mut kept = self.numbers.lock().unwrap_or_else(PoisonError::into_inner);
 			let all = kept.get_or_insert_with(|| {
 				let mut all = Numbers::new();
-				for shot in &self.shots {
-					let picture = shot.picture();
+				for index in self.shots[0].row(PICTURES) {
+					let picture = self.shots[index].picture();
 					self.cells.iter().for_each(|&cell| all.entry(cell).or_default().push(read(&picture, cell)));
 				}
 				all

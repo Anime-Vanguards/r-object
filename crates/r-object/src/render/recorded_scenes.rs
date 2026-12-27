@@ -16,13 +16,15 @@
 //! - [`Shot::new`]: lit by a sky of its own, or taking no light from the sky at all. It reads no Roblox install, so every machine
 //!   draws it alike, and it is always compared.
 //! - [`Shot::installed`]: lit by Roblox's default sky, which r-object reads from the user's own install and holds no copy of. On a
-//!   machine without one (public CI) such a scene is drawn, so that a crash still fails, and nothing is compared: its cases are
+//!   machine without one (public CI) such a scene is drawn, so that a crash still fails, and nothing is compared (of a row of
+//!   pictures the first and the last are drawn, [`Shot::row`]): its cases are
 //!   scored on a machine that has an install, and the parity page counts them from that run's record
 //!   (tools/parity-page/check-installed.mjs). `R_OBJECT_REQUIRE_INSTALL=1` makes a missing install a failure, and each comparison
 //!   that was made writes a line to the folder `R_OBJECT_INSTALLED_RECORD` names, so a run that compared nothing can't be read as
 //!   one that passed. A test of such a scene says so in its comment ("Needs Roblox's default sky from an install."), and the
 //!   page's collector refuses a test whose comment and scene disagree.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
@@ -56,6 +58,17 @@ const TAKEN_IN: f64 = 0.85;
 /// The view Studio drew (a recording's manifest: view).
 #[doc(hidden)]
 pub const VIEW: (u32, u32) = (2880, 1620);
+
+/// The most pictures a test draws where nothing can be compared: the first and the last of a row ([`Shot::row`]).
+const UNCOMPARED: usize = 2;
+
+thread_local! {
+	/// How many pictures this thread has drawn for the tests.
+	static DRAWN: Cell<usize> = const { Cell::new(0) };
+	/// Whether this thread goes on as if the machine had no install.
+	#[cfg(test)]
+	static NO_INSTALL: Cell<bool> = const { Cell::new(false) };
+}
 
 /// One side of Roblox's default sky, as an install holds it.
 const DEFAULT_SKY: &str = "textures/sky/sky512_up.tex";
@@ -341,6 +354,23 @@ impl Shot {
 		self.picture().level(at)
 	}
 
+	/// Whether nothing can be compared: Roblox's default sky lights the scene, and this machine has no install that holds it.
+	fn uncompared(&self) -> bool {
+		#[cfg(test)]
+		if NO_INSTALL.get() {
+			return self.installed;
+		}
+		self.installed && !bench(true).sky
+	}
+
+	/// Which of a row of `count` pictures are drawn: all of them, or the first and the last where nothing can be compared. Those are
+	/// drawn so that a crash fails, and two do for that: all 576 of one row took 71 of the 90 minutes a public CI job has.
+	#[doc(hidden)]
+	pub fn row(&self, count: usize) -> impl Iterator<Item = usize> {
+		let all = !self.uncompared();
+		(0..count).filter(move |&index| all || index == 0 || index + 1 == count)
+	}
+
 	fn read(&self) -> (crate::scene::Scene, ViewRequest) {
 		let (mut scene, request) = read(self.scene, &self.camera, self.playback);
 		for emitter in &mut scene.particles {
@@ -367,6 +397,7 @@ impl Shot {
 		// behind it too; other tests leave that out
 		let noisy = (self.draw > 0).then(|| renderer.with_scene_steps(true));
 		let (mut images, stats) = noisy.as_ref().unwrap_or(renderer).render(scene, &[request]).expect("a render");
+		DRAWN.set(DRAWN.get() + 1);
 		if last {
 			let_go(renderer);
 		}
@@ -381,7 +412,7 @@ impl Shot {
 	/// A negative control must fail the same comparison at one or more of the recorded points.
 	#[doc(hidden)]
 	pub fn check_control(&'static self, points: &[([usize; 2], [f32; 3])]) {
-		if self.installed && !bench(true).sky {
+		if self.uncompared() {
 			return;
 		}
 		let picture = self.picture();
@@ -408,7 +439,7 @@ impl Shot {
 	#[track_caller]
 	fn judged_at(&'static self, starts: usize, judge: impl FnOnce(&[Picture]) -> Verdict) {
 		self.held(|| {
-			let pictures = (0..starts).map(|start| self.picture_at(start)).collect::<Vec<_>>();
+			let pictures = self.row(starts).map(|start| self.picture_at(start)).collect::<Vec<_>>();
 			let missing = pictures.iter().map(Picture::missing).find(|missing| !missing.is_empty()).map(<[String]>::to_vec).unwrap_or_default();
 			(judge(&pictures), missing)
 		});
@@ -418,10 +449,13 @@ impl Shot {
 	#[track_caller]
 	fn held(&self, find: impl FnOnce() -> (Verdict, Vec<String>)) {
 		let at = Location::caller();
-		if self.installed && !bench(true).sky {
-			assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{} needs Roblox's default sky, and no install here has it", self.scene);
+		if self.uncompared() {
+			assert!(bench(true).sky || std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{} needs Roblox's default sky, and no install here has it", self.scene);
 			// (drawn all the same: a crash fails here too)
+			let before = DRAWN.get();
 			let of = find().0.of;
+			let drawn = DRAWN.get() - before;
+			assert!(drawn <= UNCOMPARED, "{}: {drawn} pictures drawn where nothing is compared, {UNCOMPARED} at most (Shot::row says which)", self.scene);
 			say(&format!("{}:{} {}: compared 0 of {of}: it needs Roblox's default sky from an install, and this machine has none", at.file(), at.line(), self.scene));
 			return;
 		}
@@ -565,7 +599,8 @@ impl Shot {
 				}
 			}
 			let (mut sums, mut missing) = (vec![[0.0f32; 3]; places.len()], Vec::new());
-			for (index, &(_, time, count)) in drawn.iter().enumerate() {
+			for index in self.row(drawn.len()) {
+				let (_, time, count) = drawn[index];
 				crate::scene::terrain::advance(&mut scene, time);
 				let (rgba, lacking) = self.render(&scene, request.clone(), index + 1 == drawn.len());
 				let picture = Picture::of(&rgba, self.size.0);
@@ -590,11 +625,11 @@ impl Shot {
 			let (levels, missing) = balls.levels.get_or_init(|| {
 				let (scene, request) = self.read();
 				let (mut sums, mut missing) = (vec![[[0.0f64; 3]; 4]; balls.at.len()], Vec::new());
-				for pattern in 0..balls.pictures {
+				for pattern in self.row(balls.pictures) {
 					let mut scene = scene.clone();
 					for part in &mut scene.parts {
 						let part = Arc::make_mut(part);
-						part.seed = started_anew(part.seed, pattern);
+						part.seed = started_anew(part.seed, pattern as u64);
 					}
 					let (rgba, lacking) = self.render(&scene, request.clone(), pattern + 1 == balls.pictures);
 					for (sum, &(centre, radius)) in sums.iter_mut().zip(balls.at) {
@@ -620,7 +655,8 @@ impl Shot {
 		self.held(|| {
 			let (scene, request) = self.read();
 			let (mut sums, mut missing) = (vec![[0.0f64; 3]; bands.len()], Vec::new());
-			for (index, &[east, south]) in places.iter().enumerate() {
+			for index in self.row(places.len()) {
+				let [east, south] = places[index];
 				let moved = |[x, y, z]: [f32; 3]| [x + east, y, z + south];
 				let camera = CameraSpec::LookAt { eye: moved(eye), target: moved(target), fov };
 				let (rgba, lacking) = self.render(&scene, ViewRequest { camera, ..request.clone() }, index + 1 == places.len());
@@ -645,14 +681,14 @@ type Quarters = (Vec<[[f32; 3]; 4]>, Vec<String>);
 /// [`Shot::shows_over_patterns`] has read of them.
 #[doc(hidden)]
 pub struct Balls {
-	pictures: u64,
+	pictures: usize,
 	at: &'static [([usize; 2], usize)],
 	levels: OnceLock<Quarters>,
 }
 
 impl Balls {
 	#[doc(hidden)]
-	pub const fn new(pictures: u64, at: &'static [([usize; 2], usize)]) -> Self {
+	pub const fn new(pictures: usize, at: &'static [([usize; 2], usize)]) -> Self {
 		Self { pictures, at, levels: OnceLock::new() }
 	}
 }
@@ -759,6 +795,39 @@ fn a_scene_drawn_through_its_own_camera_is_seen_as_the_recording_saw_it() {
 	let (width, height) = through.size();
 	let differ = (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).filter(|&(x, y)| through.at(x, y) != given.at(x, y)).count();
 	assert_eq!(differ, 0, "{differ} of {} pixels differ", width * height);
+}
+
+/// Where nothing can be compared, the first and the last picture of a row are drawn and no other, whatever the row is over: public CI, which
+/// has no install, drew 576 to compare none and passed its time limit. [`Shot::held`] holds every other test there to as many.
+#[test]
+fn a_row_that_compares_nothing_draws_its_first_and_last_picture() {
+	struct NoInstall;
+	impl Drop for NoInstall {
+		fn drop(&mut self) {
+			NO_INSTALL.set(false);
+		}
+	}
+	const SEEN: ([f32; 3], [f32; 3], f32) = ([0.0, 18.0, 40.0], [0.0, 0.0, 0.0], 60.0);
+	static WATER: Shot = Shot::installed_at("audit-terrain-terrain-watercolor-red", SEEN.0, SEEN.1, SEEN.2, (160, 90), 1);
+	static LIT_BY_ITSELF: Shot = Shot::new("audit-terrain-terrain-watercolor-red", SEEN.0, SEEN.1, SEEN.2);
+	static BALLS: Balls = Balls::new(576, &[([80, 45], 9)]);
+	NO_INSTALL.set(true);
+	let _until_the_end = NoInstall;
+	let rows: [(&str, &dyn Fn()); 5] = [
+		("over moments", &|| WATER.shows_on_long_average(&[([80, 45], [0.0; 3]); 4])),
+		("over an area's moments", &|| WATER.shows_areas_on_average(192, &[([[70, 40], [90, 50]], [0.0; 3]); 4])),
+		("over patterns", &|| WATER.shows_over_patterns(&BALLS, 0, [[0.0; 3]; 4])),
+		("from places", &|| WATER.shows_from_places(&[[0.0; 2]; 96], &[(0..90, [0.0; 3])])),
+		("over starts", &|| WATER.judged_over_starts(|pictures| Verdict { worst: 0.0, misses: Vec::new(), of: pictures.len() })),
+	];
+	for (what, show) in rows {
+		let before = DRAWN.get();
+		show();
+		assert_eq!(DRAWN.get() - before, 2, "pictures drawn {what}");
+	}
+	assert_eq!(WATER.row(576).collect::<Vec<_>>(), [0, 575]);
+	assert_eq!(WATER.row(1).collect::<Vec<_>>(), [0]);
+	assert_eq!(LIT_BY_ITSELF.row(576).count(), 576, "a scene that needs no install is compared on every machine");
 }
 
 /// A map missing for any reason but a download that isn't here and didn't come now is a failure: the sun's test on ClayRoofTiles once
