@@ -1027,8 +1027,9 @@ fn mat3a_near_orthonormal(m: glam::Mat3A) -> bool {
 
 #[doc(hidden)]
 pub fn emitter_strictly_outside_frustums(emitter: &crate::scene::particles::ParticleEmitter, frustums: &[Frustum]) -> bool {
-	// Never cull camera-following emitters, negative-drag emitters, non-finite transforms, or non-live steady emitters.
-	if emitter.follow.is_some() || emitter.drag < 0.0 || !emitter.cframe.is_finite() {
+	// Never cull camera-following emitters, negative-drag emitters, non-finite transforms, or non-live steady emitters,
+	// nor particles that went by other forces than the emitter's now.
+	if emitter.follow.is_some() || emitter.flights.is_some() || emitter.drag < 0.0 || !emitter.cframe.is_finite() {
 		return false;
 	}
 	let Some(births) = &emitter.births else {
