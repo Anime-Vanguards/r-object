@@ -1281,6 +1281,11 @@ mod tests {
 			let light = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::new(0.0, 0.0, z), ..lighting.clone() });
 			assert!((light.direction - from).length() < 1e-6, "{z}: {:?}", light.direction);
 		}
+		// (along X, where a client reads back the default for a stored 0.003 and keeps 0.0032)
+		for (x, from) in [(0.003, default), (0.0032, Vec3::NEG_X)] {
+			let light = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::X * x, ..lighting.clone() });
+			assert!((light.direction - from).length() < 1e-6, "{x}: {:?}", light.direction);
+		}
 		for colour in [1e6, 1e14, 1e20] {
 			let strong = viewport_light(&crate::scene::environment::ViewportLighting { light_color: Vec3::splat(colour), ..lighting.clone() });
 			let tinted = sun_tint(strong.strength, Vec3::ZERO, 0.0);
