@@ -278,13 +278,18 @@ fn fold_content_ids(dom: &mut WeakDom, reading: &Reading) {
 /// Makes each SpecialMesh with a texture a FileMesh, whatever MeshType its file keeps for it; a MeshId alone leaves the file's MeshType.
 /// Measured in Studio 0.751 on Sphere and Head meshes with a MeshId, a TextureId, both and neither, in an opened .rbxl and an opened
 /// .rbxlx and through SerializationService. It fits reading the properties in the order of their names, the MeshType between the two,
-/// where a new TextureId (or MeshId) turns its mesh into a FileMesh.
+/// where a new TextureId (or MeshId) turns its mesh into a FileMesh. So one with a MeshId in a file that holds no MeshType for it (Studio's
+/// own always do) is a FileMesh too (studio-automation parity-inbox-158 "none-mesh", in a running game; opened in Studio, by that order).
 fn file_mesh_types(dom: &mut WeakDom) {
-	let texture = rbx_dom_weak::ustr("TextureContent");
-	let textured: Vec<Ref> = dom.descendants().filter(|instance| instance.class == "SpecialMesh" && instance.properties.get(&texture).is_some_and(holds_content)).map(|instance| instance.referent()).collect();
-	for referent in textured {
+	let [mesh_type, mesh, texture] = ["MeshType", "MeshContent", "TextureContent"].map(rbx_dom_weak::ustr);
+	let filed = |instance: &rbx_dom_weak::Instance| {
+		let holds = |name: &Ustr| instance.properties.get(name).is_some_and(holds_content);
+		instance.class == "SpecialMesh" && (holds(&texture) || (holds(&mesh) && !instance.properties.contains_key(&mesh_type)))
+	};
+	let filed: Vec<Ref> = dom.descendants().filter(|instance| filed(instance)).map(|instance| instance.referent()).collect();
+	for referent in filed {
 		if let Some(mesh) = dom.get_by_ref_mut(referent) {
-			mesh.properties.insert(rbx_dom_weak::ustr("MeshType"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(super::extract::mesh_type::FILE_MESH)));
+			mesh.properties.insert(mesh_type, Variant::Enum(rbx_dom_weak::types::Enum::from_u32(super::extract::mesh_type::FILE_MESH)));
 		}
 	}
 }

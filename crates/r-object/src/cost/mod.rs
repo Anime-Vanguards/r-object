@@ -594,6 +594,7 @@ fn geometry_label(part: &Part) -> String {
 			(mesh_type::CYLINDER_MESH, _) => "SpecialMesh Cylinder".into(),
 			// a BlockMesh, the Brick's block without its surface types: labelled (and batched) as before
 			(mesh_type::BLOCK_MESH, _) => "SpecialMesh Brick".into(),
+			(mesh_type::HEAD_WITHOUT_MESH, _) => "SpecialMesh FileMesh".into(),
 			(kind, _) => format!("SpecialMesh {}", props::enum_name("MeshType", kind).unwrap_or("?")),
 		},
 		Geometry::Union { .. } => format!("Union {}", meshes::mesh_key(&part.geometry).unwrap_or_default()),
@@ -674,7 +675,7 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 			mesh_type::HEAD => vec![846],
 			mesh_type::CYLINDER | mesh_type::CYLINDER_MESH => vec![96],
 			mesh_type::WEDGE => vec![10],
-			mesh_type::PRISM | mesh_type::PYRAMID | mesh_type::PARALLEL_RAMP | mesh_type::RIGHT_ANGLE_RAMP => vec![0],
+			mesh_type::PRISM | mesh_type::PYRAMID | mesh_type::PARALLEL_RAMP | mesh_type::RIGHT_ANGLE_RAMP | mesh_type::HEAD_WITHOUT_MESH => vec![0],
 			_ => vec![12],
 		},
 		geometry => meshes.of(geometry).map(|stats| stats.lods.clone()).unwrap_or_else(|| vec![0]),

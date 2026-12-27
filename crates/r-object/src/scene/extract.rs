@@ -1602,6 +1602,11 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 	}
 	part.texture = texture;
 	part.vertex_color = if part.is_head() { head_vertex_color(vertex_color) } else { vertex_color.clamp(Vec3::splat(-1e4), Vec3::splat(1e4)) };
+	if part.is_head()
+		&& let Geometry::Special { mesh_type: kind @ mesh_type::FILE_MESH, mesh: None, .. } = &mut part.geometry
+	{
+		*kind = mesh_type::HEAD_WITHOUT_MESH;
+	}
 	if let Some(character) = &character {
 		dress(&mut part, instance.name.as_str(), character);
 	}
@@ -2026,6 +2031,38 @@ mod tests {
 					model.child(part, if by_content { mesh.with_property("TextureContent", Content::from_uri(image)) } else { mesh.with_property("TextureId", ContentId::from(image)) });
 					let scene = super::extract(&model.into_document());
 					assert_eq!(scene.parts[0].texture.is_some(), mesh_type == super::mesh_type::FILE_MESH, "MeshType {mesh_type} on a {name}");
+				}
+			}
+		}
+	}
+
+	/// A FileMesh without a MeshId draws nothing on a character's Head, R15 and R6, and its cube on any other part (studio-automation parity-inbox-158
+	/// "order", two takes that are alike: with a texture and without one, the Heads leave neither a mesh nor a shadow).
+	#[test]
+	fn a_heads_file_mesh_without_a_mesh_draws_nothing() {
+		use crate::scene::build::PartSpec;
+		use rbx_dom_weak::types::{ContentId, Enum};
+
+		for rig in [None, Some(0), Some(1)] {
+			for name in ["Head", "Hat"] {
+				for (mesh, texture) in [(false, false), (false, true), (true, false), (true, true)] {
+					let mut model = ModelBuilder::new("Rig");
+					let root = model.model;
+					if let Some(rig) = rig {
+						model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+					}
+					let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+					let mut special = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(super::mesh_type::FILE_MESH));
+					if mesh {
+						special = special.with_property("MeshId", ContentId::from("rbxasset://avatar/heads/head.mesh"));
+					}
+					if texture {
+						special = special.with_property("TextureId", ContentId::from("rbxasset://textures/face.png"));
+					}
+					model.child(part, special);
+					let scene = super::extract(&model.into_document());
+					let nothing = rig.is_some() && name == "Head" && !mesh;
+					assert_eq!(super::mesh_type::draws_nothing(&scene.parts[0].geometry), nothing, "{name}, rig {rig:?}, a mesh: {mesh}, a texture: {texture}");
 				}
 			}
 		}

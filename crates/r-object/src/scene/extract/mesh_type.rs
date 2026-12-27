@@ -21,11 +21,14 @@
 	/// Not an `Enum.MeshType` either: a SpecialMesh whose file stores a value the enum has no item for, drawn as its
 	/// mesh's box
 	pub const UNKNOWN: u32 = u32::MAX;
+	/// Not an `Enum.MeshType` either: a FileMesh without a MeshId on a character's Head, which draws nothing and casts no shadow, with a
+	/// texture and without one, where on any other part it is a cube of a stud (studio-automation parity-inbox-158 "order", two takes that are alike)
+	pub const HEAD_WITHOUT_MESH: u32 = 0x102;
 
-	/// Whether a SpecialMesh's type draws nothing at all: Prism, Pyramid, ParallelRamp and RightAngleRamp, which the docs list as
+	/// Whether a SpecialMesh's type draws nothing at all: [`HEAD_WITHOUT_MESH`], and Prism, Pyramid, ParallelRamp and RightAngleRamp, which the docs list as
 	/// deprecated (reference/engine/enums/MeshType), show no mesh and cast no shadow in Studio, where CornerWedge, deprecated too,
 	/// still draws its corner wedge (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: grey Plastic parts of
 	/// 4 studs; the floor and the shadows of the row behind show where each would stand).
 	pub fn draws_nothing(geometry: &crate::scene::Geometry) -> bool {
-		matches!(geometry, crate::scene::Geometry::Special { mesh_type: PRISM | PYRAMID | PARALLEL_RAMP | RIGHT_ANGLE_RAMP, .. })
+		matches!(geometry, crate::scene::Geometry::Special { mesh_type: PRISM | PYRAMID | PARALLEL_RAMP | RIGHT_ANGLE_RAMP | HEAD_WITHOUT_MESH, .. })
 	}

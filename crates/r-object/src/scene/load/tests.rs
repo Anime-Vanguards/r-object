@@ -204,6 +204,24 @@
 		}
 	}
 
+	/// A SpecialMesh with a MeshId whose file holds no MeshType for it is a FileMesh, and a Head without one or with a blank one; a
+	/// recording's stays a Head, which is the type's default (studio-automation parity-inbox-158, two takes that are alike).
+	#[test]
+	fn a_files_special_mesh_without_a_mesh_type_is_a_file_mesh_with_a_mesh_id() {
+		use crate::scene::Geometry;
+		use crate::scene::extract::{extract, mesh_type};
+		for (uri, file) in [("rbxasset://avatar/heads/head.mesh", mesh_type::FILE_MESH), ("", mesh_type::HEAD), ("   ", mesh_type::HEAD)] {
+			let xml = format!(
+				r#"<roblox version="4"><Item class="Part" referent="P"><Properties><string name="Name">P</string></Properties><Item class="SpecialMesh" referent="M"><Properties><Content name="MeshId"><url>{uri}</url></Content></Properties></Item></Item></roblox>"#
+			);
+			for (recorded, expected) in [(false, file), (true, mesh_type::HEAD)] {
+				let scene = extract(&super::read_bytes_as(xml.as_bytes(), recorded).unwrap());
+				let Geometry::Special { mesh_type, .. } = scene.parts[0].geometry else { panic!("P has a SpecialMesh") };
+				assert_eq!(mesh_type, expected, "MeshId {uri:?}, recorded: {recorded}");
+			}
+		}
+	}
+
 	/// A file's SpecialMesh shows its texture whatever MeshType the file keeps, on a character's Head and on a part alone: it is read
 	/// as a FileMesh, the one MeshType that shows one. A recording's under another MeshType shows none, as in the running game.
 	#[test]
