@@ -128,6 +128,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_gui_tests;
     #[cfg(test)]
+    mod recorded_hat_normals_tests;
+    #[cfg(test)]
     mod recorded_light_sources_tests;
     #[cfg(test)]
     mod recorded_highlight_overlap_tests;

@@ -257,6 +257,17 @@ fn line_opacity(pixel: vec2<f32>, instance: Instance) -> f32 {
 	return 1.0 - pow(edge, 1.0 / 2.2);
 }
 
+// A vertex's normal in the world. The mesh a character wears through a SpecialMesh has its normals, in eight bits like every mesh's, put in
+// eight bits once more: stretched as the mesh is and not yet turned (render::in_draw::normal_matrix, whose fourth column is that stretch).
+fn vertex_normal(normal: vec3<f32>, instance: Instance) -> vec3<f32> {
+	let stretch = instance.normal_matrix[3].xyz;
+	var kept = normal;
+	if (stretch.x > 0.0) {
+		kept = round(normalize(normal / stretch) * 127.0) * stretch;
+	}
+	return normalize((instance.normal_matrix * vec4<f32>(kept, 0.0)).xyz);
+}
+
 fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	let instance = instances[instance_index];
 	var world = instance.model * vec4<f32>(input.position, 1.0);
@@ -268,7 +279,7 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	output.clip = clip_position(frame.view_proj, world.xyz);
 	output.world_position = world.xyz;
 	output.covered_position = world.xyz;
-	output.world_normal = normalize((instance.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz);
+	output.world_normal = vertex_normal(input.normal, instance);
 	output.world_tangent = vec4<f32>(normalize((instance.model * vec4<f32>(input.tangent.xyz, 0.0)).xyz), input.tangent.w);
 	if (instance.flags.w == UV_TERRAIN) {
 		// its triangle's corners (terrain_corners)

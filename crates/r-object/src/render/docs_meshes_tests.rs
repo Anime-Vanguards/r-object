@@ -18,7 +18,8 @@ use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 pub struct Face {
 	#[doc(hidden)]
 	pub corners: [Vec3; 4],
-	normal: Vec3,
+	#[doc(hidden)]
+	pub normal: Vec3,
 	color: [u8; 4],
 }
 

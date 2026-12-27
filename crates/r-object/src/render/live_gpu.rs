@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::culling::{Bounds, Frustum, hollow_in};
 use super::gpu_scene::GpuScene;
-use super::{ClipKept, DrawItem, GPU_FULL, InstanceData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, prepared, residency, resources, reuse, sort_point, surface_groups, texels, transformed_bounds};
+use super::{ClipKept, DrawItem, GPU_FULL, InstanceData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, normal_matrix, prepared, residency, resources, reuse, sort_point, surface_groups, texels, transformed_bounds};
 use crate::scene::{Highlight, Part, Scene};
 use super::RenderStats;
 
@@ -712,7 +712,7 @@ impl Renderer {
 				if cframe_changed {
 					let projection_box = part.cframe * prep.box_local;
 					let model = Mat4::from(world).to_cols_array_2d();
-					let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d();
+					let normal_matrix = normal_matrix(part, &world);
 					let part_inverse = Mat4::from(projection_box).inverse().to_cols_array_2d();
 					let (low, high) = prep.mesh_bounds;
 					let scale = world.matrix3.x_axis.length().max(world.matrix3.y_axis.length()).max(world.matrix3.z_axis.length());

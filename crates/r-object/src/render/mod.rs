@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach, view_planes};
 pub use in_light::EnvironmentMaps;
@@ -6731,7 +6731,7 @@ impl Renderer {
 				// white, no extrapolation)
 				instances.push(InstanceData {
 					model: Mat4::from(world).to_cols_array_2d(),
-					normal_matrix: Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d(),
+					normal_matrix: normal_matrix(part, &world),
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
 					params: [shine, metalness, 0.0, if finished { 1.0 } else { 0.0 }],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
@@ -6836,7 +6836,6 @@ impl Renderer {
 			let roughness_in_green = material.maps[3].as_ref().is_some_and(|texture| texture.in_green);
 			let world = part.cframe * local;
 			let model = Mat4::from(world);
-			let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose());
 			let surfaces = if context.surface_maps && !varied { surface_groups(part) } else { 0 };
 			let uv_mode = if matches!(&part.geometry, Geometry::Collision { mesh, .. } if !mesh.corners.is_empty()) {
 				UV_TERRAIN
@@ -7027,7 +7026,7 @@ impl Renderer {
 			};
 			instances.push(InstanceData {
 				model: model.to_cols_array_2d(),
-				normal_matrix: normal_matrix.to_cols_array_2d(),
+				normal_matrix: normal_matrix(part, &world),
 				color: [base.x, base.y, base.z, solid],
 				params: [roughness, metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],

@@ -431,6 +431,26 @@ pub fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Ve
 #[doc(hidden)]
 pub const SKY_RADIANCE: f32 = WHITE_RADIANCE;
 
+/// [`InstanceData::normal_matrix`] of a part whose mesh `world` places: the inverse transpose of its 3x3. The fourth column is how far
+/// `world` stretches a mesh that a character wears through a SpecialMesh, whose normals a client puts in eight bits a second time
+/// ([`super::geometry::stored_normal`] is the first; mesh.wgsl `vertex_normal`), and 0 for everything else. Recorded on the scene board's hats, a
+/// head's mesh about half as tall as it is wide (studio-automation sim-53d9d2c, scenes R6-hat, R15-hat and the two in red): with each normal
+/// at the nearest 127th once more after the stretch the sun's highlight lies on them as in Roblox. Rounded down or towards 0 it lies further
+/// off, and so it does on five other characters' turned hats rounded after they turn. The same two hats loose, at the same place on a part
+/// of no character, are nearer without it (studio-automation alone1, R6-hat-red and R15-hat: pixels 2 or more off with it and without, worn
+/// 108 and 154, 10 and 44, loose 139 and 99, 37 and 15), and so are the board's cylinders, balls and MeshParts. Open: a character's own Head
+/// under the same mesh, where the pictures don't decide (106 and 103, 28 and 25), and its other body parts, which no recording covers; both
+/// are drawn without it, as before.
+#[doc(hidden)]
+pub fn normal_matrix(part: &Part, world: &Affine3A) -> [[f32; 4]; 4] {
+	let kept_in_bytes = part.in_character && part.body_part.is_none() && matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, .. });
+	let axes = world.matrix3;
+	let stretch = if kept_in_bytes { Vec3::new(axes.x_axis.length(), axes.y_axis.length(), axes.z_axis.length()) } else { Vec3::ZERO };
+	let mut matrix = Mat4::from_mat3(glam::Mat3::from(axes).inverse().transpose());
+	matrix.w_axis = stretch.extend(0.0);
+	matrix.to_cols_array_2d()
+}
+
 /// The mesh of SpecialMesh MeshType Head (the classic rounded-cylinder head).
 #[doc(hidden)]
 pub const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";

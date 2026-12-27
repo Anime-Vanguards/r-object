@@ -8,6 +8,7 @@ use crate::render::in_draw::TEX_DECAL_MESH_UV;
 use crate::render::in_draw::TEX_DECAL_TILED;
 use crate::render::in_draw::decal_runs;
 use crate::render::in_draw::names_local_file;
+use crate::render::in_draw::normal_matrix;
 use crate::render::in_light::EffectBindings;
 use crate::render::in_light::LightData;
 use crate::scene::{Framing, is_ground, is_wide, joined_finite, shows};
@@ -905,7 +906,7 @@ pub fn patch_part_transform_in_place(
 		let world = part.cframe * prev.local;
 		let projection_box = part.cframe * prev.box_local;
 		let model = Mat4::from(world).to_cols_array_2d();
-		let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d();
+		let normal_matrix = normal_matrix(part, &world);
 		let part_inverse = Mat4::from(projection_box).inverse().to_cols_array_2d();
 		let sort_center = sort_point(part);
 		let (low, high) = prev.mesh_bounds;

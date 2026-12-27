@@ -109,7 +109,8 @@ struct Frame {
 
 struct Instance {
 	model: mat4x4<f32>,
-	// inverse-transpose of the model's 3x3, in the upper-left
+	// inverse-transpose of the model's 3x3, in the upper-left; the fourth column how far the model stretches a mesh whose normals are
+	// put in eight bits once more after it, 0 for the others (vertex_normal)
 	normal_matrix: mat4x4<f32>,
 	// linear base colour, a = opacity (1 - Transparency)
 	color: vec4<f32>,
