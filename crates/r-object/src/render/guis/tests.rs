@@ -957,10 +957,10 @@ use crate::render::gui_letters::Look;
 	/// surface at 1 - 2T (premultiplied before the square root) over what is behind at 2T, its Transparency a byte cut
 	/// down. White Glass at T 0.25 before a black and a white plate under an Ambient of 200 reads 144 and 242 of 255
 	/// in a client, at T 0.5 before the black one 20 (fixtures/screen-guis.luau "vp-glass-grid", "vp-glass-half");
-	/// the world's rule read 100, 175 and 0.
+	/// the world's rule read 100, 175 and 0. (A small plate: what its rims reflect goes by vertex.)
 	#[test]
 	fn glass_in_a_viewport_frame_blends_as_in_a_client() {
-		let glass = |name: &str, back: [u8; 3], transparency: f32| middle(&frame_picture(name, 200.0 / 255.0, 0.0, &[frame_part(0.0, 20.0, [255, 255, 255], 1568, transparency), frame_part(-2.0, 30.0, back, 272, 0.0)]))[0];
+		let glass = |name: &str, back: [u8; 3], transparency: f32| middle(&frame_picture(name, 200.0 / 255.0, 0.0, &[frame_part(0.0, 2.0, [255, 255, 255], 1568, transparency), frame_part(-2.0, 30.0, back, 272, 0.0)]))[0];
 		for (name, back, transparency, client) in [("glass-black", [0, 0, 0], 0.25, 144u8), ("glass-white", [255, 255, 255], 0.25, 242), ("glass-half", [0, 0, 0], 0.5, 20)] {
 			let shown = glass(name, back, transparency);
 			assert!(shown.abs_diff(client) <= 4, "white Glass at T {transparency} before {back:?} in a frame reads {shown}, a client {client}");
@@ -969,14 +969,14 @@ use crate::render::gui_letters::Look;
 
 	/// Its light has the limit of every surface (EXPOSED_CAP), so in any light the smoothed edge of a white pane before a black Neon plate
 	/// stays between the two, and the picture is that of a merely strong light. A second pane before it adds up within the limit too.
-	/// No recording.
+	/// Of an Ambient it takes white at most (recorded_viewport_reflections_tests), half of it at Transparency 0.25: 182. No recording.
 	#[test]
 	fn glass_in_a_viewport_frame_has_the_limit_of_every_surface() {
 		// (at 64 pixels the first pane ends about a third into the ninth pixel from the middle, the second in the fifth)
 		let panes = [frame_part(0.0, 1.87, [255; 3], 1568, 0.25), frame_part(2.0, 0.7, [255; 3], 1568, 0.25), frame_part(-2.0, 30.0, [0; 3], 288, 0.0)];
-		for (name, [ambient, light]) in [("glass-limit-ambient", [1.0, 0.0]), ("glass-limit-light", [0.0, 1.0])] {
+		for (name, [ambient, light], shown) in [("glass-limit-ambient", [1.0, 0.0], 182), ("glass-limit-light", [0.0, 1.0], 255)] {
 			let strong = frame_picture(name, ambient * 100.0, light * 100.0, &panes);
-			assert_eq!(middle(&strong), [255; 3], "{name}: the panes");
+			assert_eq!(middle(&strong), [shown; 3], "{name}: the panes");
 			let edge = &strong[(32 * 64 + 40) * 4..][..3];
 			assert!(edge.iter().all(|level| (30..=235).contains(level)), "{name}: the first pane's edge reads {edge:?}");
 			for power in [1e6, 1e12, 1e18] {

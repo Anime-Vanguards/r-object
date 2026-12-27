@@ -333,6 +333,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_viewport_light_direction_tests;
     #[cfg(test)]
+    mod recorded_viewport_reflections_tests;
+    #[cfg(test)]
     mod recorded_viewport_place_tests;
     #[cfg(test)]
     mod recorded_viewport_adornments_tests;

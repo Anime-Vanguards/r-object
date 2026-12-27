@@ -783,6 +783,11 @@ const VIEWPORT_NEON: f32 = 0.515;
 /// light alone they gain it, 15 -> 16, 24 -> 24.7 against 16 and 24).
 const VIEWPORT_FLOOR: f32 = 0.00056;
 
+/// The sky a ViewportFrame without a Sky mirrors, in the environment map's units, of which Reflectance shows half: plain white, lit
+/// as the part's own colour is (Studio's edit view, studio-public-api viewport-reflections: black SmoothPlastic at Reflectance
+/// 0.25 / 0.5 / 1 under an Ambient of 200 reads 100 / 142 / 200 of 255, as a grey part of that colour does).
+pub const VIEWPORT_WHITE: Vec3 = Vec3::splat(2.0);
+
 fn viewport_tune() -> [f32; 4] {
 	static TUNE: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
 	*TUNE.get_or_init(|| {

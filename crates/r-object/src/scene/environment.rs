@@ -64,8 +64,12 @@ pub struct ViewportLighting {
 /// A ViewportFrame's Sky child lights its world at this share of its light in Lighting's world, its diffuse
 /// light and its reflections alike, metals metallic as at EnvironmentSpecularScale 1: "lighting inside the
 /// ViewportFrame acts similarly to when Lighting.EnvironmentSpecularScale and Lighting.EnvironmentDiffuseScale are
-/// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7).
-pub const VIEWPORT_SKY: f32 = 1.0;
+/// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7). Every light there is about
+/// half of Lighting's, as an Ambient (render::environment VIEWPORT_AMBIENT, 1.03 against 1.98) and Neon (VIEWPORT_NEON): under
+/// Lighting's default sky and under a white one a SmoothPlastic part reads 0.50-0.51 of the light it has in the world, a black
+/// one's and a Metal one's reflections too (Studio's edit view, studio-public-api viewport-reflections; 0.5 in a 0.747 client).
+/// Only the image Reflectance mirrors keeps all of the sky.
+pub const VIEWPORT_SKY: f32 = 0.5;
 
 /// The attribute the engine leaves on a place's Lighting whose Technology it has turned into a LightingStyle.
 const MIGRATED_LIGHTING: &str = "RBX_LightingTechnologyUnifiedMigration";
@@ -244,9 +248,9 @@ impl Environment {
 }
 
 impl Environment {
-	/// A ViewportFrame without a Sky: it shows no sky (its target is cleared to the frame's fill) and
-	/// takes no light from one ([`Environment::viewport_frame`]), so the default sky is not needed there:
-	/// should it fail to be made, the picture is the same and nothing is missing.
+	/// A ViewportFrame without a Sky: it shows no sky (its target is cleared to the frame's fill), takes no light
+	/// from one ([`Environment::viewport_frame`]) and mirrors plain white (render::environment::VIEWPORT_WHITE), so the
+	/// default sky is not needed there.
 	pub fn default_sky_unused(&self) -> bool {
 		self.viewport.as_ref().is_some_and(|viewport| viewport.sky.is_none())
 	}
@@ -627,7 +631,7 @@ mod tests {
 		let with_sky = Environment::viewport_frame(ViewportLighting { sky: Some(Sky::default()), ..lighting });
 		// (the docs' ui/viewport-frames: with a Sky, lighting "acts similarly to when Lighting.EnvironmentSpecularScale and
 		// Lighting.EnvironmentDiffuseScale are both set to 1")
-		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (1.0, 1.0));
+		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (VIEWPORT_SKY, 1.0));
 		assert!(with_sky.sky.is_some());
 	}
 
