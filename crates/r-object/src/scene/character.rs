@@ -140,12 +140,12 @@ fn body_colors(instance: &Instance) -> [Vec3; 6] {
 	BODY_COLORS.map(|(name, brick)| props::color_or_brick(instance, name, brick).map(props::cut_to_255ths))
 }
 
-/// The body parts a BodyColors writes among a Model's children: those of its Humanoid's rig, the first child of each limb's name (none for
-/// a child that is no BasePart).
+/// The body parts a BodyColors writes among a Model's children: those of its first Humanoid's rig, the first BasePart of each limb's name
+/// (Studio 0.751, recorded with our own automation: a Folder named Head before the real one keeps no colour from it).
 #[derive(Default)]
 struct Limbs {
 	rig: Option<&'static [&'static str]>,
-	named: HashMap<&'static str, Option<Ref>>,
+	named: HashMap<&'static str, Ref>,
 }
 
 impl Limbs {
@@ -154,14 +154,14 @@ impl Limbs {
 		if child.class == "Humanoid" && self.rig.is_none() {
 			self.rig = Some(if props::enum_value(child, "RigType", 0) == 1 { &R15_BODY_PARTS } else { &R6_BODY_PARTS });
 		}
-		if let Some(&limb) = R6_BODY_PARTS.iter().chain(&R15_BODY_PARTS).find(|&&limb| child.name == limb) {
-			self.named.entry(limb).or_insert_with(|| props::is_a(child, "BasePart").then(|| child.referent()));
+		if let Some(&limb) = R6_BODY_PARTS.iter().chain(&R15_BODY_PARTS).find(|&&limb| child.name == limb).filter(|_| props::is_a(child, "BasePart")) {
+			self.named.entry(limb).or_insert_with(|| child.referent());
 		}
 	}
 
 	/// Those among the children seen so far, each with its colour's [`body_part_index`]; none before the Humanoid.
 	fn parts(&self) -> impl Iterator<Item = (Ref, usize)> + '_ {
-		self.rig.into_iter().flatten().filter_map(|&limb| Some(((*self.named.get(limb)?)?, body_part_index(limb)?)))
+		self.rig.into_iter().flatten().filter_map(|&limb| Some((*self.named.get(limb)?, body_part_index(limb)?)))
 	}
 }
 

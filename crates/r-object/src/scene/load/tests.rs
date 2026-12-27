@@ -290,6 +290,43 @@
 		}
 	}
 
+	/// Which children of a file's character its BodyColors writes: the first BasePart of a limb's name, past a Folder of that name; by the
+	/// RigType of the first of two Humanoids; those of a WorldModel as a Model's, of a Folder none (Studio 0.751.0.7511605, a place's
+	/// limbs as its server reads them first, two takes from separate sessions, recorded with our own automation)
+	#[test]
+	fn a_files_body_colors_colour_the_first_part_of_each_name() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Color3uint8, Enum};
+		let cases: [(&str, &str, &[&str], &[&str]); 7] = [
+			("a Model", "Model", &["R6", "Head", "Torso", "Left Arm"], &["Head", "Torso", "Left Arm"]),
+			("a WorldModel", "WorldModel", &["R6", "Head", "Torso", "Left Arm"], &["Head", "Torso", "Left Arm"]),
+			("a Folder", "Folder", &["R6", "Head", "Torso", "Left Arm"], &[]),
+			("a Folder named Head before the part", "Model", &["R6", "Folder", "Head", "Torso"], &["Head", "Torso"]),
+			("a Folder named Head after the part", "Model", &["R6", "Head", "Folder", "Torso"], &["Head", "Torso"]),
+			("an R6 Humanoid before an R15 one", "Model", &["R6", "R15", "Head", "Torso", "UpperTorso"], &["Head", "Torso"]),
+			("an R15 Humanoid before an R6 one", "Model", &["R15", "R6", "Head", "Torso", "UpperTorso"], &["Head", "UpperTorso"]),
+		];
+		let (own, colour) = (Color3uint8::new(40, 60, 110), Color3::new(160.0 / 255.0, 80.0 / 255.0, 200.0 / 255.0));
+		for (case, class, children, written) in cases {
+			let mut model = crate::scene::build::ModelBuilder::new("Top");
+			let top = model.model;
+			let character = model.child(top, InstanceBuilder::new(class));
+			for &child in children {
+				model.child(character, match child {
+					"R6" | "R15" => InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(u32::from(child == "R15"))),
+					"Folder" => InstanceBuilder::new("Folder").with_name("Head"),
+					limb => InstanceBuilder::new("Part").with_name(limb).with_property("Color", own),
+				});
+			}
+			let names = ["HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3"];
+			model.child(character, InstanceBuilder::new("BodyColors").with_properties(names.map(|name| (name, colour))));
+			let document = super::read_bytes(&model.to_rbxm().unwrap()).unwrap();
+			let parts = document.dom.descendants().filter(|instance| instance.class == "Part");
+			let changed: Vec<&str> = parts.filter(|part| part.properties.get(&rbx_dom_weak::ustr("Color")) != Some(&own.into())).map(|part| part.name.as_str()).collect();
+			assert_eq!(changed, written, "{case}");
+		}
+	}
+
 	/// Of two BodyColors in a file's character the last one's colours stay on the limbs before both; one between them has the first's no
 	/// longer, and one after them its own
 	#[test]
