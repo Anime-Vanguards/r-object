@@ -952,6 +952,24 @@ class Shared(Kept):
 		self.assert_whole(*((f, own.read_bytes()) for f in frames))
 		self.assertEqual([p.name for p in self.root.glob(".pool-*")], [])
 
+	@unittest.skipUnless(os.name == "nt", "only Windows refuses a file whose name a rename still holds")
+	def test_a_frame_whose_name_another_run_is_just_giving_is_shared(self):
+		import ctypes
+		kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+		kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p]
+		kernel.CreateFileW.restype, kernel.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+		one, writable = self.render("one"), self.root / "writable"
+		writable.write_bytes(b"")
+		(held,) = self.pooled()
+		for path in (held, writable):
+			# (as a rename holds the name until it returns: DELETE, and others may read, write and delete)
+			handle = kernel.CreateFileW(str(path), 0x10000, 7, None, 3, 0, None)
+			self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+			self.addCleanup(kernel.CloseHandle, handle)
+		self.assertRaises(PermissionError, held.read_bytes)
+		self.assertTrue(self.render("two").samefile(one))
+		self.assertEqual([board.takes_no_writing(p) for p in (held, writable)], [True, False])
+
 	def test_what_cannot_be_shared_stays_a_file_of_its_own(self):
 		one = self.render("one")
 		was, (held,) = one.read_bytes(), self.pooled()

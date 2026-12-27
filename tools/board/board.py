@@ -411,10 +411,27 @@ def make_pool(pool):
 			new.rmdir()
 
 
+def open_beside(path, flags):
+	"""os.open for a file of the pool, which another run may be giving its name at this moment. The rename holds the name until it returns, and
+	Windows refuses Python's own open meanwhile, because that open doesn't let others delete the file. This one does."""
+	if os.name != "nt":
+		return os.open(path, flags)
+	import ctypes
+	import msvcrt
+	create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+	create.argtypes, create.restype = [ctypes.c_wchar_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p], ctypes.c_void_p
+	# (GENERIC_WRITE or GENERIC_READ; others may read, write and delete; a file that is there)
+	handle = create(str(path), 0x40000000 if flags & os.O_WRONLY else 0x80000000, 7, None, 3, 0, None)
+	if handle == ctypes.c_void_p(-1).value:
+		code = ctypes.get_last_error()
+		raise OSError(None, ctypes.FormatError(code), str(path), code)
+	return msvcrt.open_osfhandle(handle, flags)
+
+
 def takes_no_writing(path):
 	"""Whether a file of the pool refuses to be written into, asked of the file itself."""
 	try:
-		os.close(os.open(path, os.O_WRONLY))
+		os.close(open_beside(path, os.O_WRONLY))
 	except PermissionError:
 		return True
 	return False
@@ -434,7 +451,9 @@ def tell_once(pool, kind, text):
 
 def fit_to_share(pool, path, data):
 	"""Whether a file of the pool has exactly these bytes and can't be written into."""
-	if path.read_bytes() != data:
+	with open(path, "rb", opener=open_beside) as f:
+		same = f.read() == data
+	if not same:
 		tell_once(pool, path, f"{path} is not the frame its name says: frames like it stay files of their own")
 	elif not takes_no_writing(path):
 		tell_once(pool, "writable", f"files in {pool} can be written into: frames stay files of their own")
