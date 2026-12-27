@@ -60,7 +60,7 @@ pub mod scene {
         pub use r_object_scene::scene::extract::in_scene;
         pub use r_object_scene::scene::extract::mesh_type;
         #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::extract::in_scene::{material_variant_name, uses_2022, walk_stops};
+        pub(crate) use r_object_scene::scene::extract::in_scene::{material_variant_name, truss_style, uses_2022, walk_stops};
     }
     pub mod guis {
         pub use r_object_scene::scene::guis::in_scene;

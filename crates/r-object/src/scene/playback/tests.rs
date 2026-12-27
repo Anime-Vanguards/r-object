@@ -862,11 +862,6 @@
 			assert_eq!(drawn(target, &["BrickColor=21", "Color=[0,1,0]@0.1"], 0.2), Vec3::Y, "{target}: the later write counts");
 			assert_eq!(drawn(target, &["BrickColor=21", "BrickColor=initial@0.1"], 0.2), held, "{target}: back");
 		}
-		for tween in [serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "to": 21}), serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "keys": [{"at": 0, "value": 21}]})] {
-			let playback: Playback = serde_json::from_value(serde_json::json!({"tweens": [tween]})).unwrap();
-			let error = format!("{:#}", playback.resolve(&document).err().expect("a refusal"));
-			assert_eq!(error, "playback: Fx.Block.BrickColor can't be tweened, its Color can");
-		}
 	}
 
 	/// TweenService tweens and sets against a Roblox client (a headless client's frames, deltaTime 1/60 s,
@@ -4770,7 +4765,7 @@
 			],
 			..Default::default()
 		};
-		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, integer_id: false, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: vec![std::sync::Arc::new(tween.clone())], sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
+		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, integer_id: false, brick_color: false, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: vec![std::sync::Arc::new(tween.clone())], sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
 		key_channel.finalize(&[]);
 		for step in -2..=24 {
 			let t = step as f32 * 0.05;
@@ -5401,4 +5396,310 @@
 				overlay.switch_to_file(&mut document);
 			}
 		}
+	}
+
+	/// The value `property` of the instance at `path` has at 0.5 s of a playback, as a playback writes one.
+	fn at_half(document: &mut Document, path: &str, property: &str, playback: serde_json::Value) -> Option<serde_json::Value> {
+		let undo = state_at(&serde_json::from_value(playback).unwrap(), document, 0.5);
+		let referent = resolve(document, path).unwrap()[0];
+		let value = authored(document.dom.get_by_ref(referent).unwrap(), property);
+		undo.restore(document);
+		value
+	}
+
+	/// What a tween from the file's value, something added to it and `{"initial": true}` read of a property that files don't
+	/// keep, or keep under another name.
+	#[test]
+	fn a_property_files_do_not_keep_starts_at_what_is_drawn() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		let part = model.child(model.model, InstanceBuilder::new("Part"));
+		for class in ["Decal", "Beam", "Trail", "ParticleEmitter"] {
+			model.child(part, InstanceBuilder::new(class));
+		}
+		model.child(model.model, InstanceBuilder::new("Humanoid").with_name("Hurt").with_property("Health_XML", 80.0f32).with_property("MaxHealth", 200.0f32));
+		model.child(model.model, InstanceBuilder::new("Humanoid").with_name("Well").with_property("MaxHealth", 200.0f32));
+		model.child(model.model, InstanceBuilder::new("TrussPart").with_property("style", Enum::from_u32(1)));
+		let mut document = model.into_document();
+		for (path, property, start, goal) in [
+			("Hit.Part", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Decal", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Beam", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Trail", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.ParticleEmitter", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Hurt", "Health", 80.0, 20.0),
+			("Hit.Well", "Health", 200.0, 20.0),
+		] {
+			let mut check = |playback: serde_json::Value, expected: f64| {
+				let found = at_half(&mut document, path, property, playback.clone()).unwrap().as_f64().unwrap();
+				assert!((found - expected).abs() < 1e-3, "{path}.{property} {playback}: {found}, not {expected}");
+			};
+			// (31 of a second's 60 steps at 0.5 s)
+			check(serde_json::json!({"tweens": [{"target": path, "property": property, "to": goal, "at": 0, "duration": 1, "easing": "Linear"}]}), start + (goal - start) * 31.0 / 60.0);
+			check(serde_json::json!({"actions": [{"at": 0, "target": path, "set": {property: {"add": 0.25}}}]}), start + 0.25);
+			check(serde_json::json!({"actions": [{"at": 0, "target": path, "set": {property: goal}}, {"at": 0.2, "target": path, "set": {property: {"initial": true}}}]}), start);
+		}
+		let mut style = |sets: serde_json::Value| {
+			let undo = state_at(&serde_json::from_value(serde_json::json!({ "actions": sets })).unwrap(), &mut document, 0.5);
+			let style = crate::scene::extract::in_scene::truss_style(document.dom.get_by_ref(resolve(&document, "Hit.TrussPart").unwrap()[0]).unwrap());
+			undo.restore(&mut document);
+			style
+		};
+		let set = |at: f64, value: serde_json::Value| serde_json::json!({"at": at, "target": "Hit.TrussPart", "set": {"Style": value}});
+		assert_eq!(style(serde_json::json!([set(0.0, 2.into())])), 2);
+		assert_eq!(style(serde_json::json!([set(0.0, 2.into()), set(0.2, serde_json::json!({"initial": true}))])), 1);
+	}
+
+	/// A property the engine replaced is written where the readers move a file's value of it.
+	#[test]
+	fn a_replaced_property_is_written_under_its_new_names() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Font, UDim};
+		const RADII: [&str; 4] = ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"];
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		let corner = RADII.iter().fold(InstanceBuilder::new("UICorner"), |corner, name| corner.with_property(*name, UDim::new(0.0, 4)));
+		let arial = "rbxasset://fonts/families/Arial.json";
+		model.child(model.model, corner);
+		model.child(model.model, InstanceBuilder::new("TextLabel").with_property("FontFace", Font::regular(arial)));
+		model.child(model.model, InstanceBuilder::new("ScreenGui"));
+		model.child(model.model, InstanceBuilder::new("Part").with_property("Color", rbx_dom_weak::types::Color3uint8::new(0, 255, 0)));
+		let mut document = model.into_document();
+		let initial = serde_json::json!({"initial": true});
+		let set = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]});
+		let back = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"actions": [{"at": 0, "target": path, "set": {name: value}}, {"at": 0.2, "target": path, "set": {name: initial}}]});
+		let keys = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}]}]});
+		let font = |family: &str, weight: u16| serde_json::json!({"family": family, "weight": weight, "style": 0});
+		let mut check = |path: &str, new: &str, playback: serde_json::Value, expected: serde_json::Value| {
+			assert_eq!(at_half(&mut document, path, new, playback.clone()), Some(expected), "{new} {playback}");
+		};
+		for new in RADII {
+			let radius = serde_json::json!([0.5, 0]);
+			check("Hit.UICorner", new, set("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.5, 0]));
+			check("Hit.UICorner", new, keys("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.5, 0]));
+			check("Hit.UICorner", new, back("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.0, 4]));
+			check("Hit.UICorner", new, set("Hit.UICorner", "CornerRadius", &serde_json::json!({"add": [0, 6]})), serde_json::json!([0.0, 10]));
+			let tween = serde_json::json!({"tweens": [{"target": "Hit.UICorner", "property": "CornerRadius", "to": [0, 64], "at": 0, "duration": 1, "easing": "Linear"}]});
+			check("Hit.UICorner", new, tween, serde_json::json!([0.0, 35]));
+		}
+		// (a corner's own radius, set beside the four, stays its own)
+		let both = serde_json::json!({"actions": [{"at": 0, "target": "Hit.UICorner", "set": {"CornerRadius": [0, 9], "TopRightRadius": [0, 1]}}]});
+		check("Hit.UICorner", "TopRightRadius", both.clone(), serde_json::json!([0.0, 1]));
+		check("Hit.UICorner", "TopLeftRadius", both, serde_json::json!([0.0, 9]));
+		// Enum.Font.ArialBold is 2
+		check("Hit.TextLabel", "FontFace", set("Hit.TextLabel", "Font", &2.into()), font(arial, 700));
+		check("Hit.TextLabel", "FontFace", keys("Hit.TextLabel", "Font", &2.into()), font(arial, 700));
+		check("Hit.TextLabel", "FontFace", back("Hit.TextLabel", "Font", &2.into()), font(arial, 400));
+		check("Hit.TextLabel", "FontFace", back("Hit.TextLabel", "FontFace", &font("rbxasset://fonts/families/Jura.json", 700)), font(arial, 400));
+		for (on, insets) in [(true, 1), (false, 2)] {
+			check("Hit.ScreenGui", "ScreenInsets", set("Hit.ScreenGui", "IgnoreGuiInset", &on.into()), insets.into());
+			check("Hit.ScreenGui", "ScreenInsets", keys("Hit.ScreenGui", "IgnoreGuiInset", &on.into()), insets.into());
+			let tween = serde_json::json!({"tweens": [{"target": "Hit.ScreenGui", "property": "IgnoreGuiInset", "to": on, "at": 0, "duration": 0.2}]});
+			check("Hit.ScreenGui", "ScreenInsets", tween, insets.into());
+		}
+		// (Bright red is 21: 196, 40, 28)
+		let red = serde_json::json!([196, 40, 28].map(|channel: u8| channel as f32 / 255.0));
+		check("Hit.Part", "Color", set("Hit.Part", "BrickColor", &21.into()), red.clone());
+		check("Hit.Part", "Color", keys("Hit.Part", "BrickColor", &21.into()), red);
+		check("Hit.Part", "Color", back("Hit.Part", "BrickColor", &21.into()), serde_json::json!([0.0, 1.0, 0.0]));
+		// the fonts newer than the database's migration: BuilderSans, its Medium, Bold and ExtraBold, Arimo and its Bold
+		for (number, family, weight) in [(45, "Ubuntu", 400), (46, "BuilderSans", 400), (47, "BuilderSans", 500), (48, "BuilderSans", 700), (49, "BuilderSans", 800), (50, "Arimo", 400), (51, "Arimo", 700)] {
+			let expected = font(&format!("rbxasset://fonts/families/{family}.json"), weight);
+			check("Hit.TextLabel", "FontFace", set("Hit.TextLabel", "Font", &number.into()), expected.clone());
+			check("Hit.TextLabel", "FontFace", keys("Hit.TextLabel", "Font", &number.into()), expected);
+		}
+	}
+
+	/// The old name and the new one of a property are one property over time: the later action counts, and in one action the new
+	/// name. Going back to the file's value goes back to each new name's own.
+	#[test]
+	fn an_old_name_and_its_new_ones_are_one_property() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, UDim};
+		const RADII: [(&str, i32); 4] = [("TopLeftRadius", 1), ("TopRightRadius", 2), ("BottomLeftRadius", 3), ("BottomRightRadius", 4)];
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, RADII.iter().fold(InstanceBuilder::new("UICorner"), |corner, &(name, radius)| corner.with_property(name, UDim::new(0.0, radius))));
+		// CoreUISafeInsets is 2, a ScreenGui's own; None 0, DeviceSafeInsets 1, TopbarSafeInsets 3
+		for insets in 0..4 {
+			model.child(model.model, InstanceBuilder::new("ScreenGui").with_name(format!("Gui{insets}")).with_property("ScreenInsets", Enum::from_u32(insets)));
+		}
+		let mut document = model.into_document();
+		let mut check = |path: &str, new: &str, sets: &[(&str, serde_json::Value)], expected: serde_json::Value| {
+			let actions: Vec<_> = sets.iter().enumerate().map(|(index, (name, value))| serde_json::json!({"at": index as f32 * 0.1, "target": path, "set": {*name: value}})).collect();
+			assert_eq!(at_half(&mut document, path, new, serde_json::json!({ "actions": actions })), Some(expected), "{path}.{new} {sets:?}");
+		};
+		let initial = serde_json::json!({"initial": true});
+		for (name, radius) in RADII {
+			let (all, one) = (serde_json::json!([0, 9]), serde_json::json!([0, 7]));
+			check("Hit.UICorner", name, &[("CornerRadius", all.clone()), ("CornerRadius", initial.clone())], serde_json::json!([0.0, radius]));
+			check("Hit.UICorner", name, &[("CornerRadius", all.clone()), (name, one.clone())], serde_json::json!([0.0, 7]));
+			check("Hit.UICorner", name, &[(name, one), ("CornerRadius", all)], serde_json::json!([0.0, 9]));
+		}
+		// true changes CoreUISafeInsets alone, false always goes there
+		for (insets, ignoring) in [(0, 0), (1, 1), (2, 1), (3, 3)] {
+			let path = format!("Hit.Gui{insets}");
+			check(&path, "ScreenInsets", &[("IgnoreGuiInset", true.into())], ignoring.into());
+			check(&path, "ScreenInsets", &[("IgnoreGuiInset", false.into())], 2.into());
+			check(&path, "ScreenInsets", &[("IgnoreGuiInset", false.into()), ("IgnoreGuiInset", true.into())], 1.into());
+			check(&path, "ScreenInsets", &[("IgnoreGuiInset", false.into()), ("IgnoreGuiInset", initial.clone())], insets.into());
+			check(&path, "ScreenInsets", &[("ScreenInsets", 3.into()), ("IgnoreGuiInset", true.into())], 3.into());
+			check(&path, "ScreenInsets", &[("IgnoreGuiInset", true.into()), ("ScreenInsets", 3.into())], 3.into());
+		}
+	}
+
+	/// A BrickColor goes back to the file's; between two and a sum away there is none, so a tween is at its goal at once and
+	/// something to add changes nothing. A key's holds until the next key.
+	#[test]
+	fn a_brick_color_has_no_values_in_between() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::BrickColor;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("SpawnLocation").with_property("TeamColor", BrickColor::BrightRed));
+		let mut document = model.into_document();
+		let path = "Hit.SpawnLocation";
+		let mut check = |playback: serde_json::Value, expected: u16| assert_eq!(at_half(&mut document, path, "TeamColor", playback.clone()), Some(expected.into()), "{playback}");
+		let set = |at: f32, value: serde_json::Value| serde_json::json!({"at": at, "target": path, "set": {"TeamColor": value}});
+		let add = serde_json::json!({"add": 4});
+		check(serde_json::json!({"actions": [set(0.0, 1.into()), set(0.2, serde_json::json!({"initial": true}))]}), BrickColor::BrightRed as u16);
+		check(serde_json::json!({"actions": [set(0.0, add.clone())]}), BrickColor::BrightRed as u16);
+		check(serde_json::json!({"actions": [set(0.0, 1.into()), set(0.2, add)]}), 1);
+		check(serde_json::json!({"tweens": [{"target": path, "property": "TeamColor", "to": 1, "at": 0, "duration": 1, "easing": "Linear"}]}), 1);
+		// (halfway from 21 to 5 is 13, which is no BrickColor)
+		let keys = |from: serde_json::Value, end: f32, to: serde_json::Value| serde_json::json!({"tweens": [{"target": path, "property": "TeamColor", "keys": [{"at": 0, "value": from}, {"at": end, "value": to}]}]});
+		let initial = serde_json::json!({"initial": true});
+		check(keys(initial.clone(), 1.0, 5.into()), BrickColor::BrightRed as u16);
+		check(keys(1.into(), 1.0, 21.into()), 1);
+		check(keys(initial, 0.5, 5.into()), 5);
+		check(keys(serde_json::json!({"add": 4}), 1.0, 5.into()), BrickColor::BrightRed as u16);
+	}
+
+	/// What a scene drawn from it says of values that change nothing.
+	fn left_out(resolved: &Resolved) -> Vec<String> {
+		let mut scene = Scene::default();
+		resolved.warn_of_unread(&mut scene);
+		scene.warnings
+	}
+
+	/// A value of any form that an old name doesn't take, set, tweened to or a key, changes nothing and doesn't end the render, as
+	/// before the old names counted.
+	#[test]
+	fn no_value_of_an_old_name_ends_the_render() {
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		for class in ["UICorner", "TextLabel", "ScreenGui", "Part"] {
+			model.child(model.model, InstanceBuilder::new(class));
+		}
+		model.child(model.model, InstanceBuilder::new("TrussPart").with_property("style", rbx_dom_weak::types::Enum::from_u32(1)));
+		let mut document = model.into_document();
+		let forms = [json!(null), json!(true), json!(5), json!(-1), json!(2.5), json!("inf"), json!("Bold"), json!([]), json!([0]), json!([0, "x"]), json!([0, 8]), json!([0, 8, 1]), json!([[0, 1]]), json!({}), json!({"add": 1}), json!({"add": "x"}), json!({"add": [0, 1]}), json!({"add": [0, 1, 2]}), json!({"initial": false}), json!({"position": [0, 0, 0]})];
+		for (path, name, new) in [("Hit.UICorner", "CornerRadius", "TopLeftRadius"), ("Hit.TextLabel", "Font", "FontFace"), ("Hit.ScreenGui", "IgnoreGuiInset", "ScreenInsets"), ("Hit.Part", "BrickColor", "Color"), ("Hit.TrussPart", "Style", "style")] {
+			let before = authored(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), new);
+			for value in &forms {
+				for playback in [
+					json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]}),
+					json!({"tweens": [{"target": path, "property": name, "to": value, "at": 0, "duration": 1}]}),
+					json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}, {"at": 1, "value": value}]}]}),
+				] {
+					// (a tween to null is one without a goal)
+					if playback["tweens"][0].get("to").is_some_and(|to| to.is_null()) {
+						continue;
+					}
+					let resolved = serde_json::from_value::<Playback>(playback.clone()).unwrap().resolve_at(&document, 0.5).map(|resolved| left_out(&resolved).len());
+					let warned = resolved.unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let drawn = at_half(&mut document, path, new, playback.clone());
+					assert!(warned <= 1 && (warned == 0 || drawn == before), "{playback}: {warned} warnings, {drawn:?}");
+				}
+			}
+		}
+		let five = json!({"actions": [{"at": 0, "target": "Hit.UICorner", "set": {"CornerRadius": 5}}]});
+		let resolved = serde_json::from_value::<Playback>(five).unwrap();
+		assert_eq!(left_out(&resolved.resolve_at(&document, 0.5).unwrap()), ["playback: Hit.UICorner.CornerRadius: 5 is not one of its values, so it changes nothing"]);
+	}
+
+	/// Nor one of an instance made in memory that still has the property under its old name: a value refused doesn't get there
+	/// either, one that is taken does.
+	#[test]
+	fn a_value_refused_does_not_reach_the_old_name_either() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{BrickColor, Enum, UDim};
+		use serde_json::json;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, 3)));
+		model.child(model.model, InstanceBuilder::new("TextLabel").with_property("Font", Enum::from_u32(3)));
+		model.child(model.model, InstanceBuilder::new("ScreenGui").with_property("IgnoreGuiInset", false));
+		model.child(model.model, InstanceBuilder::new("Part").with_property("BrickColor", BrickColor::BrightRed));
+		let mut document = model.into_document();
+		let forms = [json!(5), json!(-1), json!(2.5), json!("inf"), json!("Bold"), json!(true), json!([]), json!([0]), json!([0, "x"]), json!([0, 1, 0]), json!([[0, 1]]), json!({}), json!({"add": 1}), json!({"add": "x"}), json!({"initial": true}), json!({"initial": false})];
+		for (path, name, good) in [("Hit.UICorner", "CornerRadius", json!([0, 8])), ("Hit.TextLabel", "Font", json!(4)), ("Hit.ScreenGui", "IgnoreGuiInset", json!(true)), ("Hit.Part", "BrickColor", json!(23))] {
+			let held = |document: &Document| document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap().properties[&rbx_dom_weak::ustr(name)].clone();
+			let before = held(&document);
+			for value in forms.iter().chain([&good]) {
+				for playback in [
+					json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]}),
+					json!({"tweens": [{"target": path, "property": name, "to": value, "at": 0, "duration": 0.25}]}),
+					json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}, {"at": 1, "value": value}]}]}),
+				] {
+					let given: Playback = serde_json::from_value(playback.clone()).unwrap();
+					let resolved = given.resolve_at(&document, 0.5).unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let warned = left_out(&resolved).len();
+					let undo = resolved.apply_state(&mut document).unwrap_or_else(|error| panic!("{playback}: {error:#}"));
+					let after = held(&document);
+					undo.restore(&mut document);
+					assert!(warned <= 1 && (warned == 0 || after == before), "{playback}: {warned} warnings, {after:?}");
+					assert!(value != &good || (warned == 0 && after != before), "{playback}: {after:?}");
+				}
+			}
+		}
+	}
+
+	/// A playback of many such values names the first hundred, a long one cut short, and counts the rest.
+	#[test]
+	fn many_values_left_out_are_counted() {
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("TextLabel"));
+		let document = model.into_document();
+		let warnings = |values: Vec<serde_json::Value>| {
+			let actions: Vec<_> = values.iter().map(|value| serde_json::json!({"at": 0, "target": "Hit.TextLabel", "set": {"Font": value}})).collect();
+			left_out(&serde_json::from_value::<Playback>(serde_json::json!({ "actions": actions })).unwrap().resolve_at(&document, 0.5).unwrap())
+		};
+		let hundred: Vec<serde_json::Value> = (100..200).map(Into::into).collect();
+		assert_eq!(warnings(hundred.clone()).len(), 100);
+		let more = warnings((100..203).chain(100..203).map(Into::into).collect());
+		assert_eq!((more.len(), more[..100] == warnings(hundred)[..]), (101, true));
+		assert_eq!(more[100], "playback: 3 more values like these change nothing");
+		assert_eq!(warnings((100..201).map(Into::into).collect())[100], "playback: 1 more value like these changes nothing");
+		assert_eq!(warnings(vec!["é".repeat(5000).into()]), [format!("playback: Hit.TextLabel.Font: \"{}... is not one of its values, so it changes nothing", "é".repeat(79))]);
+	}
+
+	/// A value that is none of an old name's changes nothing and is named in a warning, once; the other changes count.
+	#[test]
+	fn a_value_an_old_name_does_not_have_is_left_out_with_a_warning() {
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("TextLabel"));
+		model.child(model.model, InstanceBuilder::new("ScreenGui"));
+		model.child(model.model, InstanceBuilder::new("Part"));
+		let mut document = model.into_document();
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"actions": [
+				{"at": 0, "target": "Hit.TextLabel", "set": {"Font": 999, "TextSize": 30}},
+				{"at": 0.1, "target": "Hit.TextLabel", "set": {"Font": 999}},
+				{"at": 0, "target": "Hit.ScreenGui", "set": {"IgnoreGuiInset": 1}},
+				{"at": 0, "target": "Hit.Part", "set": {"BrickColor": 7}},
+			],
+			"tweens": [{"target": "Hit.TextLabel", "property": "Font", "to": 100, "at": 0, "duration": 1}],
+		})).unwrap();
+		let resolved = playback.resolve_at(&document, 0.5).unwrap();
+		let mut scene = Scene::default();
+		resolved.apply_history(&document, &mut scene);
+		let named = |what: &str| format!("playback: Hit.{what} is not one of its values, so it changes nothing");
+		assert_eq!(scene.warnings, [named("TextLabel.Font: 999"), named("ScreenGui.IgnoreGuiInset: 1"), named("Part.BrickColor: 7"), named("TextLabel.Font: 100")]);
+		let read = |document: &Document, path: &str, property: &str| authored(document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap(), property);
+		let held = |document: &Document| [read(document, "Hit.TextLabel", "FontFace"), read(document, "Hit.ScreenGui", "ScreenInsets"), read(document, "Hit.Part", "Color")];
+		let before = held(&document);
+		resolved.apply_state(&mut document).unwrap();
+		assert_eq!(held(&document), before);
+		assert_eq!(read(&document, "Hit.TextLabel", "TextSize"), Some(serde_json::json!(30.0)));
 	}

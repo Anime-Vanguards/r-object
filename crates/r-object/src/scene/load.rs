@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result, bail};
 use rbx_dom_weak::types::{ContentType, Ref, Variant, VariantType};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
-use rbx_reflection::{ClassDescriptor, DataType, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
+use rbx_reflection::{ClassDescriptor, DataType, PropertyDescriptor, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
 
 /// A loaded file: the DOM and the instances to draw.
 pub struct Document {
@@ -177,6 +177,8 @@ struct Reading {
 	color3uint8_props: HashMap<&'static str, Vec<Ustr>>,
 	/// Per class, `(serialized_alias, canonical_name)` pairs from `PropertySerialization::SerializesAs`.
 	serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>>,
+	/// Per class, the properties under old names that a playback writes under the new ones ([`replaced`])
+	replaced: HashMap<&'static str, Vec<Replaced>>,
 }
 
 fn reading() -> &'static Reading {
@@ -206,6 +208,7 @@ fn reading() -> &'static Reading {
 		let mut content_ids: HashMap<&'static str, Vec<(Ustr, PropertyMigration<'static>)>> = HashMap::new();
 		let mut color3uint8_props: HashMap<&'static str, Vec<Ustr>> = HashMap::new();
 		let mut serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>> = HashMap::new();
+		let mut replaced: HashMap<&'static str, Vec<Replaced>> = HashMap::new();
 		for (&class_name, class) in &shipped.classes {
 			let ancestry: Vec<&str> = shipped.superclasses_iter(class).map(|class| class.name).collect();
 			let migrations: Vec<_> = own.iter().filter(|(owner, ..)| ancestry.contains(owner)).map(|(_, name, migration)| (rbx_dom_weak::ustr(name), migration.clone())).collect();
@@ -216,6 +219,9 @@ fn reading() -> &'static Reading {
 			let mut aliases: Vec<(Ustr, Ustr)> = Vec::new();
 			for super_class in shipped.superclasses_iter(class) {
 				for (&name, property) in &super_class.properties {
+					if let Some(moved) = Replaced::of(name, property) {
+						replaced.entry(class_name).or_default().push(moved);
+					}
 					if let PropertyKind::Canonical { serialization: PropertySerialization::SerializesAs(alias) } = &property.kind {
 						let canon_ustr = rbx_dom_weak::ustr(name);
 						let alias_ustr = rbx_dom_weak::ustr(alias);
@@ -235,7 +241,7 @@ fn reading() -> &'static Reading {
 				serializes_as.insert(class_name, aliases);
 			}
 		}
-		Reading { database, content_ids, color3uint8_props, serializes_as }
+		Reading { database, content_ids, color3uint8_props, serializes_as, replaced }
 	})
 }
 
@@ -336,6 +342,62 @@ pub fn content_names(class: &str, name: &str) -> Option<ContentNames> {
 		let content = *migration.new_property_names().first()?;
 		(legacy.as_str() == name || content == name).then_some(ContentNames { content, legacy: legacy.as_str() })
 	})
+}
+
+/// A property under an old name that files read here hold under other names: UICorner.CornerRadius (its four corners' radii), a
+/// text's Font (FontFace), ScreenGui.IgnoreGuiInset (ScreenInsets) and a part's BrickColor (Color). The content IDs are apart
+/// ([`content_names`]).
+#[doc(hidden)]
+pub struct Replaced {
+	name: &'static str,
+	/// The type it had
+	pub old: VariantType,
+	migration: PropertyMigration<'static>,
+}
+
+impl Replaced {
+	fn of(name: &'static str, property: &PropertyDescriptor<'static>) -> Option<Self> {
+		let PropertyKind::Canonical { serialization: PropertySerialization::Migrate(migration) } = &property.kind else {
+			return None;
+		};
+		let old = match &property.data_type {
+			DataType::Enum(_) => VariantType::Enum,
+			DataType::Value(old @ (VariantType::Bool | VariantType::UDim | VariantType::BrickColor)) => *old,
+			_ => return None,
+		};
+		Some(Self { name, old, migration: migration.clone() })
+	}
+
+	pub fn new_names(&'static self) -> &'static [&'static str] {
+		self.migration.new_property_names()
+	}
+
+	/// The value the new names take for the old one's; None for one that is none of its values. The database's migration
+	/// doesn't know the newest fonts, which are here by their names and Font.fromEnum's families
+	/// (create.roblox.com/docs/reference/engine/enums/Font, .../datatypes/Font#fromEnum).
+	pub fn moved(&self, value: &Variant) -> Option<Variant> {
+		use rbx_dom_weak::types::{Font, FontStyle, FontWeight};
+		if let Ok(moved) = self.migration.perform(value) {
+			return Some(moved);
+		}
+		let Variant::Enum(font) = value else { return None };
+		let (family, weight) = match font.to_u32() {
+			46 => ("BuilderSans", FontWeight::Regular),
+			47 => ("BuilderSans", FontWeight::Medium),
+			48 => ("BuilderSans", FontWeight::Bold),
+			49 => ("BuilderSans", FontWeight::ExtraBold),
+			50 => ("Arimo", FontWeight::Regular),
+			51 => ("Arimo", FontWeight::Bold),
+			_ => return None,
+		};
+		Some(Font::new(&format!("rbxasset://fonts/families/{family}.json"), weight, FontStyle::Normal).into())
+	}
+}
+
+/// The property of `class` (or a superclass) called `name` when that is an old name ([`Replaced`]).
+#[doc(hidden)]
+pub fn replaced(class: &str, name: &str) -> Option<&'static Replaced> {
+	reading().replaced.get(class)?.iter().find(|replaced| replaced.name == name)
 }
 
 /// A Content or content ID naming a relative local path, as `file://` and that path in `folder`;

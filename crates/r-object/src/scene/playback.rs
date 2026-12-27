@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::types::{Ref, Variant, VariantType};
 use serde::{Deserialize, Serialize};
 
 use super::nonfinite;
@@ -953,6 +953,8 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 	let unheld = super::environment::Environment::unheld(instance, property);
 	let value = match &unheld {
 		Some(value) => value,
+		// (files don't keep it, so the database has no default of it either)
+		None if property == "LocalTransparencyModifier" => props::get(instance, property).unwrap_or(&Variant::Float32(0.0)),
 		None => props::get(instance, property)?,
 	};
 	if nonfinite::is_field_of_view(property) {
@@ -997,6 +999,9 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 		Variant::String(text) => json!(text),
 		Variant::ContentId(id) => json!(id.as_str()),
 		Variant::Content(content) => json!(content.as_uri().unwrap_or_default()),
+		Variant::Font(font) => font_json(font),
+		Variant::EnumItem(item) => json!(item.value),
+		Variant::BrickColor(color) => json!(*color as u16),
 		_ => return None,
 	})
 }
@@ -1131,26 +1136,10 @@ impl Facet {
 	}
 }
 
-/// A BrickColor written to a part as its Color takes it: the palette's colour (Studio 0.751).
-fn brick_colour(value: &serde_json::Value) -> Result<serde_json::Value> {
-	if value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) {
-		return Ok(value.clone());
-	}
-	let Variant::BrickColor(color) = variant(value, Some(&Variant::BrickColor(rbx_dom_weak::types::BrickColor::MediumStoneGrey)))? else {
-		bail!("{} is not a BrickColor", shown(value));
-	};
-	let color = color.to_color3uint8();
-	Ok(serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0)))
-}
-
-fn is_brick_colour(document: &Document, referent: Ref, property: &str) -> bool {
-	property == "BrickColor" && document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "BasePart"))
-}
-
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
 fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(&channel.entered(to), None, Some(from), channel.file_value(channel.facet(tween)).as_ref())).unwrap_or_else(|| from.clone());
+	let to = tween.to.as_ref().and_then(|to| channel.given(&channel.entered(to), None, Some(from), channel.file_value(channel.facet(tween)).as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
@@ -1181,6 +1170,99 @@ fn turn(duration: f32) -> f32 {
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
 fn tween_cycle(tween: &Tween) -> f32 {
 	tween.duration.max(0.0) * if tween.reverses { 2.0 } else { 1.0 }
+}
+
+/// Where a class now keeps a property the engine replaced ([`super::load::Replaced`]), as the readers move a file's value there:
+/// the names it is written under, with the value they take. An instance made in memory can still hold the old property, which is
+/// then written too. None for any other property. A value that is none of the old property's changes nothing, and `unread` says so.
+/// A TrussPart's Style keeps its name here ([`StateEvents::channel`] knows both), but a value that is none of its is left out too.
+/// An IgnoreGuiInset of true stays one: what it does depends on the ScreenInsets it meets ([`Channel::given`]).
+fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut unread::Unread) -> Option<Vec<(&'static str, serde_json::Value)>> {
+	use rbx_dom_weak::types::{BrickColor, Enum};
+	let instance = document.dom.get_by_ref(referent)?;
+	let initial = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true);
+	let property = || format!("{}.{name}", path_of(document, referent));
+	if instance.class == "TrussPart" && matches!(name, "Style" | "style") {
+		let taken = initial || value.get("add").map_or_else(|| variant(value, Some(&Enum::from_u32(0).into())).is_ok(), |add| add.is_number());
+		if !taken {
+			unread.add(&property(), &shown(value));
+		}
+		return Some(taken.then(|| (interned(name), value.clone())).into_iter().collect());
+	}
+	let replaced = super::load::replaced(instance.class.as_str(), name)?;
+	let existing: Variant = match replaced.old {
+		VariantType::Bool => false.into(),
+		VariantType::BrickColor => BrickColor::MediumStoneGrey.into(),
+		_ => Enum::from_u32(0).into(),
+	};
+	// (a UDim stays one: something to add to it and a NaN in it are what they are for the new names)
+	let pair = |value: &serde_json::Value, number: fn(&serde_json::Value) -> bool| value.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(number));
+	let udim = || value.get("add").map_or_else(|| pair(value, |value| nonfinite::number(value).is_some()), |add| add.is_number() || pair(add, serde_json::Value::is_number));
+	let moved = if initial || (replaced.old == VariantType::UDim && udim()) {
+		Some(value.clone())
+	} else {
+		let old = if replaced.old == VariantType::UDim { None } else { variant(value, Some(&existing)).ok() };
+		match old.and_then(|old| replaced.moved(&old)) {
+			Some(Variant::Enum(_)) if value.as_bool() == Some(true) => Some(value.clone()),
+			Some(Variant::Enum(item)) => Some(serde_json::json!(item.to_u32())),
+			Some(Variant::Font(font)) => Some(font_json(&font)),
+			Some(Variant::Color3uint8(color)) => Some(serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0))),
+			_ => {
+				unread.add(&property(), &shown(value));
+				None
+			}
+		}
+	};
+	let own = (moved.is_some() && instance.properties.contains_key(&rbx_dom_weak::ustr(name))).then(|| (interned(name), value.clone()));
+	Some(moved.iter().flat_map(|moved| replaced.new_names().iter().map(|&new| (new, moved.clone()))).chain(own).collect())
+}
+
+/// What an action sets on one instance, under the names it keeps the properties by ([`moved_property`]); a name set itself
+/// wins over the one it replaced.
+fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections::BTreeMap<String, serde_json::Value>, unread: &mut unread::Unread) -> std::borrow::Cow<'s, std::collections::BTreeMap<String, serde_json::Value>> {
+	let mut sets = std::borrow::Cow::Borrowed(set);
+	for (name, value) in set {
+		let Some(moved) = moved_property(document, referent, name, value, unread) else {
+			continue;
+		};
+		let sets = sets.to_mut();
+		sets.remove(name);
+		for (new, value) in moved {
+			if !set.contains_key(new) || new == name {
+				sets.insert(new.to_string(), value);
+			}
+		}
+	}
+	sets
+}
+
+/// A tween under the names `referent` keeps its property by ([`moved_property`]); just itself for any other property. One to a
+/// value that is none of the property's is left out, as a key with one is.
+fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut unread::Unread) -> Vec<std::sync::Arc<Tween>> {
+	let mut moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value, unread);
+	// (which names it has doesn't depend on the value)
+	let Some(names) = moved(&serde_json::json!({"initial": true})) else {
+		return vec![tween.clone()];
+	};
+	let to = tween.to.as_ref().map(|to| moved(to).unwrap_or_default());
+	let keys: Vec<_> = tween.keys.iter().map(|key| (key, moved(&key.value).unwrap_or_default())).collect();
+	let named = |values: &[(&str, serde_json::Value)], name: &str| values.iter().find(|(new, _)| *new == name).map(|(_, value)| value.clone());
+	names
+		.iter()
+		.map(|(name, _)| Tween {
+			property: name.to_string(),
+			to: to.as_ref().and_then(|to| named(to, name)),
+			keys: keys.iter().filter_map(|(key, values)| Some(TweenKey { value: named(values, name)?, ..TweenKey::clone(key) })).collect(),
+			..Tween::clone(tween)
+		})
+		.filter(|tween| tween.to.is_some() || !tween.keys.is_empty())
+		.map(std::sync::Arc::new)
+		.collect()
+}
+
+/// A FontFace as a playback writes one.
+fn font_json(font: &rbx_dom_weak::types::Font) -> serde_json::Value {
+	serde_json::json!({"family": font.family, "weight": font.weight.as_u16(), "style": font.style.as_u8()})
 }
 
 /// Whether `property` is the time of a Lighting: ClockTime, or its other name.
@@ -1255,6 +1337,9 @@ pub struct Channel {
 	/// CharacterMesh's legacy name takes an int64 instead of a URI.
 	#[doc(hidden)]
 	pub integer_id: bool,
+	/// A BrickColor (Team.TeamColor): a colour's number. There are none between two, and none a sum away.
+	#[doc(hidden)]
+	pub brick_color: bool,
 	/// The value in the file (or the class's default).
 	#[doc(hidden)]
 	pub initial: Option<serde_json::Value>,
@@ -1325,6 +1410,22 @@ fn character_mesh_id(value: &serde_json::Value) -> Option<i64> {
 }
 
 impl Channel {
+	/// What an action or a tween writes ([`resolved_value`]) where the property is at `current`. A true on ScreenInsets is an
+	/// IgnoreGuiInset's: DeviceSafeInsets where they are CoreUISafeInsets, else what they are
+	/// (create.roblox.com/docs/reference/engine/classes/ScreenGui#IgnoreGuiInset). Nothing for something to add to a BrickColor.
+	fn given(&self, value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+		if self.brick_color && value.get("add").is_some() {
+			return None;
+		}
+		if self.property == "ScreenInsets" && value.as_bool() == Some(true) {
+			return match current.or(initial).cloned() {
+				Some(insets) if insets.as_f64() != Some(2.0) => Some(insets),
+				_ => Some(serde_json::json!(1)),
+			};
+		}
+		resolved_value(value, facet, current, initial)
+	}
+
 	/// Limit each written sample, leaving the tween's target alone. Later changes start from what was written.
 	fn written(&self, value: serde_json::Value) -> serde_json::Value {
 		if nonfinite::is_field_of_view(self.property)
@@ -1392,6 +1493,10 @@ impl Channel {
 		let Some(existing) = named(property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
 			return Ok(());
 		};
+		// (an IgnoreGuiInset's: [`Channel::given`])
+		if self.property == "ScreenInsets" && value.as_bool() == Some(true) {
+			return Ok(());
+		}
 		let value = match value.as_object() {
 			Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => return Ok(()),
 			Some(map) if map.contains_key("add") => {
@@ -1410,8 +1515,9 @@ impl Channel {
 	}
 
 	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
-		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys.
-		if self.integer_id {
+		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys. The numbers between two
+		// BrickColors are other ones or none.
+		if self.integer_id || self.brick_color {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
 		let value = lerp_value(from, to, alpha);
@@ -1473,7 +1579,8 @@ impl Channel {
 						.into_iter()
 						.map(|key| {
 							let entered = self.entered(&key.value);
-							let value = resolved_value(&entered, None, held.as_ref(), held.as_ref()).unwrap_or_else(|| entered.into_owned());
+							let given = self.given(&entered, None, held.as_ref(), held.as_ref());
+							let value = given.or_else(|| held.clone().filter(|_| self.brick_color)).unwrap_or_else(|| entered.into_owned());
 							(key.at, value, key.easing.clone(), key.direction.clone())
 						})
 						// (a ViewportFrame ignores a NaN here as in a set)
@@ -1492,6 +1599,8 @@ impl Channel {
 		self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		let events = &self.events;
 		let current = |value: &Option<serde_json::Value>| value.clone().or_else(|| self.initial.clone());
+		// (a BrickColor is at a tween's goal at once)
+		let start = |value: &Option<serde_json::Value>| current(value).filter(|_| !self.brick_color);
 		let previous_frame = |t: f32| match grid.partition_point(|&frame| frame < t - KEY_SLACK) {
 			0 => t - EMISSION_STEP,
 			index => grid[index - 1],
@@ -1533,7 +1642,7 @@ impl Channel {
 				match event {
 					Event::Set(set, facet) => {
 						// (lost where a tween writes the same: its step comes after the frame's scripts)
-						value = resolved_value(set, *facet, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
+						value = self.given(set, *facet, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
 						set_here = true;
 					}
 					Event::Tween(tween) => {
@@ -1560,7 +1669,7 @@ impl Channel {
 				}
 				let now = current(&value);
 				if run.from.is_none() {
-					run.from = now.as_ref().and_then(|now| facet.map_or_else(|| Some(now.clone()), |facet| facet.read(now)));
+					run.from = start(&value).and_then(|now| facet.map_or_else(|| Some(now.clone()), |facet| facet.read(&now)));
 				}
 				let write = |wrote: serde_json::Value| match facet {
 					Some(facet) => now.as_ref().and_then(|now| facet.write(now, &wrote)),
@@ -1568,7 +1677,7 @@ impl Channel {
 				};
 				let Some(from) = run.from.clone() else {
 					// nothing to go from (a value r-object cannot read): the end at once
-					value = tween.to.as_ref().and_then(|to| resolved_value(&self.entered(to), facet, None, initial)).map(|v| self.written(v));
+					value = tween.to.as_ref().and_then(|to| self.given(&self.entered(to), facet, None, initial)).map(|v| self.written(v));
 					running.remove(index);
 					ended = true;
 					continue;
@@ -2352,6 +2461,7 @@ impl Undo {
 #[doc(hidden)]
 pub mod live;
 mod live_emitters;
+mod unread;
 pub(crate) use live::Changes;
 
 /// A property's name for as long as the process runs: a resolution keys its channels by it without
@@ -2607,6 +2717,8 @@ pub struct StateEvents {
 	parent_by_ref: std::collections::HashMap<Ref, usize>,
 	refs: Vec<RefKeys>,
 	ref_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// A warning for each value left out ([`moved_property`])
+	unread: unread::Unread,
 }
 
 /// What [`StateEvents::add`] gave events (a live scene's take: [`live`]), each once or more.
@@ -2626,6 +2738,8 @@ impl StateEvents {
 		let names = instance.and_then(|instance| match property {
 			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
 			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
+			// (files keep it as "style")
+			"Style" | "style" if instance.class == "TrussPart" => Some(("Style", "style")),
 			_ => super::load::content_names(instance.class.as_str(), property).map(|names| (names.content, names.legacy)),
 		});
 		let (property, alias) = match names {
@@ -2640,6 +2754,8 @@ impl StateEvents {
 			let initial = instance.and_then(|instance| match alias {
 				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
 				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
+				Some("style") => Some(serde_json::json!(super::extract::truss_style(instance))),
+				None if property == "Health" && instance.class == "Humanoid" => Some(nonfinite::json(super::chrome::drawn_health(document, instance) as f64)),
 				_ => authored(instance, property),
 			});
 			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");
@@ -2648,6 +2764,7 @@ impl StateEvents {
 				property,
 				alias,
 				integer_id,
+				brick_color: matches!(instance.and_then(|instance| props::get(instance, property)), Some(Variant::BrickColor(_))),
 				initial,
 				events: Vec::new(),
 				keyframes: Vec::new(),
@@ -2670,10 +2787,8 @@ impl StateEvents {
 		} else {
 			set_on(action, document, if action.enabled.is_none() { std::mem::take(&mut targets) } else { targets.clone() }, reach)
 		};
-		// each BrickColor's colour, the same for every target
-		let mut colours = vec![None; action.set.len()];
 		for &referent in &own {
-			for ((name, value), colour) in action.set.iter().zip(&mut colours) {
+			for (name, value) in moved_sets(document, referent, &action.set, &mut self.unread).iter() {
 				// an instance reference names an instance by its path (null: none), as a beam is given
 				// its attachments after it appeared
 				if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_reference(instance, name)) {
@@ -2703,13 +2818,7 @@ impl StateEvents {
 				if facet.is_some() {
 					Facet::check(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?;
 				}
-				let brick = is_brick_colour(document, referent, name);
-				let value = match colour {
-					Some(colour) if brick => serde_json::Value::clone(colour),
-					_ if brick => colour.insert(brick_colour(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?).clone(),
-					_ => value,
-				};
-				let name = if facet.is_some() { "CFrame" } else if brick { "Color" } else { name.as_str() };
+				let name = if facet.is_some() { "CFrame" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
 				self.channels[index].check_asset(name, &value)?;
 				// (what doesn't add would leave the property as it was, without a word; any other wrong value is refused as it is set)
@@ -2891,6 +3000,8 @@ pub struct Resolved<'a> {
 	pub trail_frames_scanned: std::sync::atomic::AtomicUsize,
 	/// (made from the playback; it reads nothing of it after: [`Settings`])
 	_playback: std::marker::PhantomData<&'a Playback>,
+	/// What it says of values it left out ([`StateEvents`])
+	unread: unread::Unread,
 }
 
 /// The local player and its stats.
@@ -4054,9 +4165,11 @@ impl Playback {
 		// every property set, switched or tweened, and every instance parented elsewhere, their events
 		// in time order (an action's before a tween's at the same time)
 		let mut state = StateEvents::default();
-		for action in &self.actions {
+		for (index, action) in self.actions.iter().enumerate() {
+			state.unread.reading(Some(index));
 			state.add(action, document, paths, &grid, None, None)?;
 		}
+		state.unread.reading(None);
 		let tweens: Vec<std::sync::Arc<Tween>> = self.tweens.iter().cloned().map(std::sync::Arc::new).collect();
 		for tween in &tweens {
 			if tween.keys.is_empty() && tween.to.is_none() {
@@ -4075,10 +4188,12 @@ impl Playback {
 			let tween = &tween;
 			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
 			let start = quantize(&grid, tween.at);
+			let mut written = Vec::new();
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
-				if is_brick_colour(document, referent, &tween.property) {
-					bail!("playback: {}.BrickColor can't be tweened, its Color can", path_of(document, referent));
-				}
+				written.extend(moved_tweens(document, referent, tween, &mut state.unread).into_iter().map(|tween| (referent, tween)));
+			}
+			for (referent, tween) in &written {
+				let referent = *referent;
 				let facet = Facet::of(document, referent, &tween.property);
 				if facet.is_some() {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
@@ -4102,7 +4217,8 @@ impl Playback {
 				}
 			}
 		}
-		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key } = state;
+		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key, mut unread } = state;
+		unread.settle();
 		for channel in &mut channels {
 			channel.finalize(&grid);
 		}
@@ -4210,6 +4326,7 @@ impl Playback {
 			trail_full_scans: Default::default(),
 			trail_frames_scanned: Default::default(),
 			_playback: std::marker::PhantomData,
+			unread,
 		})
 	}
 
@@ -4829,6 +4946,12 @@ impl Resolved<'_> {
 	/// the scene extracted from it.
 	pub fn apply_history(&self, document: &Document, scene: &mut Scene) {
 		let _ = self.apply_history_timed(document, scene);
+	}
+
+	/// Says which values of the playback's it left out ([`moved_property`]).
+	#[doc(hidden)]
+	pub fn warn_of_unread(&self, scene: &mut Scene) {
+		scene.warnings.extend_from_slice(self.unread.lines());
 	}
 
 	/// The shares of its opacity a ForceField shows at `time` when it was shown after the playback's start (parented
@@ -6049,6 +6172,7 @@ impl Resolved<'_> {
 	/// for per-frame reporting.
 	pub fn apply_history_timed(&self, document: &Document, scene: &mut Scene) -> HistoryStats {
 		let history_start = std::time::Instant::now();
+		self.warn_of_unread(scene);
 		let time = self.time;
 		// the moment drawn
 		scene.time = time;

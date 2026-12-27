@@ -126,6 +126,8 @@ A `BrickColor` set on a part (its number, or the nearest to `[r, g, b]`) is a se
 
 Properties are strictly type-checked: passing an incompatible value fails the render with an error listing accepted forms. So does an `add` without a number for each of the property's (one number adds to all of them). Legacy content string properties and newer `Content` properties alias to the same underlying value (`Image`/`ImageContent`, `Texture`/`TextureContent`, `MeshId`/`MeshContent`, etc.).
 
+Four more old names count as the property that replaced them: a part's `BrickColor` (its number) is its `Color`, a `UICorner`'s `CornerRadius` its four corners' radii, a text's `Font` (the `Enum.Font` value) its `FontFace`, and a `ScreenGui`'s `IgnoreGuiInset` its `ScreenInsets` (`true` turns `CoreUISafeInsets` alone into `DeviceSafeInsets`). The later write counts under either name, and within one action the new name wins. A value that none of the four takes changes nothing and gives a warning. A `TeamColor` can't be tweened or added to: a tween is at its goal at once, a key holds until the next one, and an `add` changes nothing.
+
 Lighting's `ClockTime` and `TimeOfDay` are one time as well: the later write counts, whichever name it uses. A `ClockTime` outside 0 to 24 becomes 0, as in Studio (NaN becomes 20:45:52); a `TimeOfDay` goes round (`"26:00:00"` is 2). An `add` to either is in hours.
 
 Recordings produced by `r-engine` from `.luau` scripts use this exact JSON format (plus recorded frame timestamps); see [scripts.md](scripts.md). A client's recording also keeps its players and what Roblox draws over the game for them, as plain `set` and `parent` actions on roots of its `scene.rbxm`:
