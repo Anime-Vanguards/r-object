@@ -2844,6 +2844,13 @@ mod tests {
 		for (distance, limit, opacity) in [(75.0, 100.0, 1.0), (90.5, 100.0, 0.95), (94.0, 100.0, 0.6), (98.0, 100.0, 0.2), (101.0, 100.0, 0.0)] {
 			assert!((super::NameTag::fade(distance, limit) - opacity).abs() < 0.005, "{distance} of {limit}");
 		}
+		// a client's own steps on the way out, the camera level with the head (scene board name-tags fade-100-at-90.5 to 99.5, two takes
+		// alike): the letters' opacity and their edge's in 255ths, fitted to their pixels
+		for (distance, letters, edge) in [(90.5, 241.9, 114.9), (92.0, 204.0, 80.9), (94.0, 153.0, 44.9), (96.0, 102.2, 19.9), (98.0, 50.6, 5.1), (99.5, 11.6, 0.0)] {
+			let (opacity, _) = tag("Plain").shown(Vec3::new(0.0, 4.5, -distance)).unwrap();
+			let (found, [.., stroke]) = super::name_look([1.0; 3], opacity);
+			assert!((found * 255.0 - letters).abs() < 0.7 && (stroke * 255.0 - edge).abs() < 0.7, "at {distance}: {} and {}, a client's {letters} and {edge}", found * 255.0, stroke * 255.0);
+		}
 		// the bar's colours (the client's, within a level)
 		for (share, colour) in [(1.0, [27.0, 252.0, 107.0]), (0.75, [36.0, 251.0, 102.0]), (0.5, [250.0, 235.0, 0.0]), (0.25, [242.0, 91.0, 5.0]), (0.1, [255.0, 28.0, 0.0]), (0.0, [255.0, 28.0, 0.0])] {
 			let found = super::health_colour(share);

@@ -856,10 +856,11 @@ impl NameTag {
 	/// Its opacity at `distance` from a [`Viewer`]'s Head, or from the camera when the viewer has no character or no local
 	/// player is known, within `limit`: whole, then (limit - distance) / (0.1 · limit) (the board's name-tags, the local
 	/// player without a character: at a limit of 100 the name's fill at 0.95, 0.8, 0.6, 0.4, 0.2 and 0.05 from 90.5 to 99.5
-	/// studs from the camera, whole at 75, gone at 101). From a Viewer's Head the distance runs to the name's point [`NAME_RISE`]
-	/// over the other head, not to the head: six rigs whose heads are 57 studs from the viewer's, ahead, beside, above and below
+	/// studs from the camera, whole at 75, gone at 101). The distance runs to the name's point [`NAME_RISE`] over the other head,
+	/// not to the head. From a Viewer's Head: six rigs whose heads are 57 studs from the viewer's, ahead, beside, above and below
 	/// it, show their bars at 0.40 to 0.60 of 60 studs' fade, each within 0.004 of it, where the distance to the head gives 0.5
-	/// for all six (automation/name-tags/name-tag-fade/20261220T105722Z).
+	/// for all six (automation/name-tags/name-tag-fade/20261220T105722Z). From the camera: the letters of those board scenes at
+	/// 90.5 studs are at 242 of 255 and their edge at 94 studs at 45, where the distance to the head gives 243 and 46.
 	pub fn fade(distance: f32, limit: f32) -> f32 {
 		if limit <= 0.0 {
 			return 0.0;
@@ -875,13 +876,13 @@ impl NameTag {
 
 	/// Its name's and its health bar's opacity from a camera at `eye`, or why it is not drawn: never the
 	/// local character's own; the others' distances from its Head (from the camera without one) to the
-	/// name's point over theirs, a Viewer's limits its Humanoid's, the bar fading by its own limit and shown
+	/// name's point over theirs in both cases, a Viewer's limits its Humanoid's, the bar fading by its own limit and shown
 	/// past the name's (fixtures/name-tags.luau "viewer"). With no local player known, the camera stands
 	/// in for one with a default Humanoid's distances and NameOcclusion, the bar with the name.
 	pub fn shown(&self, eye: Vec3) -> Result<(f32, f32), &'static str> {
 		let (name, bar, occludes) = match self.viewer.as_deref() {
 			None => {
-				let distance = eye.distance(self.head);
+				let distance = eye.distance(self.head + Vec3::Y * NAME_RISE);
 				let name = Self::fade(distance, self.name_distance);
 				let bar = if self.health.is_some() && Self::fade(distance, self.health_distance) > 0.0 { name } else { 0.0 };
 				(name, bar, matches!(self.occlusion, Occlusion::All | Occlusion::Subject))
