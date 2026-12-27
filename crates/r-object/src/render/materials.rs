@@ -760,14 +760,17 @@ pub fn color_level(material: u32, use_2022: bool) -> f32 {
 }
 
 /// Whether a built-in material's own normal map runs from -1 at 0 to 1 at 255, so that its flat byte 127 leans a surface by 1/255
-/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal and the eight newest
-/// materials, Cardboard to Rubber. Metal, CeramicTiles and ClayRoofTiles were recorded on turned plates. The others are read off black
-/// blocks in the sun alone (studio-automation 3d-surface/lane-mat-black, 2026-12-24): so read, the light of a pixel is 1.6 % off on
-/// Cardboard, 2.4 on Leather and 1.4 on Rubber, with 127 as no slope 2.7, 4.3 and 3.1, and their mean 2.5, 3.2 and 2.9 % too high. The
-/// pattern alone, its strength left free, fits better too, on Carpet as well; RoofShingles and Plaster can't tell and go with the rest.
-/// A MaterialVariant with Rubber's own two maps fits 127 as no slope, as documented. So do Wood's plates; other materials keep that.
+/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal and DiamondPlate and the
+/// eight newest materials, Cardboard to Rubber. Metal, CeramicTiles, ClayRoofTiles and DiamondPlate were recorded on turned plates.
+/// DiamondPlate's four (uploaded-20261227T004525: sun alone, turned by 0 to 270 degrees, each drawn here at the same start of the texture) leave
+/// 0.23, 0.18, 0.40 and 0.27 % of their light over the turns this way, 4.07 % together with 127 as no slope. The others are read off black blocks
+/// in the sun alone (studio-automation 3d-surface/lane-mat-black, 2026-12-24): so read, the light of a pixel is 1.6 % off on Cardboard, 2.4 on
+/// Leather and 1.4 on Rubber, with 127 as no slope 2.7, 4.3 and 3.1, and their mean 2.5, 3.2 and 2.9 % too high. The pattern alone, its strength
+/// left free, fits better too, on Carpet as well; RoofShingles and Plaster can't tell and go with the rest. A MaterialVariant with Rubber's own
+/// two maps fits 127 as no slope, as documented. So do Wood's plates, and Foil's don't agree (three of four fit this way better, one 127):
+/// both are read as every other map is.
 pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
-	matches!((material, use_2022), (1088, true) | (2304..=2311, _))
+	matches!((material, use_2022), (1056 | 1088, true) | (2304..=2311, _))
 }
 
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
@@ -991,10 +994,11 @@ mod tests {
 		}
 	}
 
-	/// A client was recorded showing Metal's and the newest materials' normal maps flat between bytes 127 and 128, and Wood's at 127.
+	/// A client was recorded showing 2022 Metal's, DiamondPlate's and the newest materials' normal maps flat between bytes 127 and 128, Wood's at 127
+	/// and Foil's at neither for all its plates.
 	#[test]
 	fn only_the_recorded_materials_normal_maps_are_flat_between_bytes() {
-		for (material, generation, between) in [(1088, true, true), (2304, false, true), (2306, true, true), (2307, false, true), (2311, true, true), (1088, false, false), (512, true, false), (272, true, false)] {
+		for (material, generation, between) in [(1088, true, true), (2304, false, true), (2306, true, true), (2307, false, true), (2311, true, true), (1088, false, false), (1056, true, true), (1056, false, false), (1072, true, false), (512, true, false), (272, true, false)] {
 			assert_eq!(normal_flat_between_bytes(material, generation), between, "{material} {generation}");
 		}
 	}
