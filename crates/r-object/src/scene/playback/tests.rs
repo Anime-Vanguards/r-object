@@ -4150,3 +4150,102 @@
 		assert_eq!(doc.dom.get_by_ref(parent_b).unwrap().children(), children_b.as_slice(), "parent B children order must match exactly");
 		assert_eq!(doc.dom.root().children(), initial_root_children.as_slice(), "root must have no leftover staging folder");
 	}
+
+	/// The value `property` of the instance at `path` has at 0.5 s of a playback, as a playback writes one.
+	fn at_half(document: &mut Document, path: &str, property: &str, playback: serde_json::Value) -> Option<serde_json::Value> {
+		let undo = state_at(&serde_json::from_value(playback).unwrap(), document, 0.5);
+		let referent = resolve(document, path).unwrap()[0];
+		let value = authored(document.dom.get_by_ref(referent).unwrap(), property);
+		undo.restore(document);
+		value
+	}
+
+	/// What a tween from the file's value, something added to it and `{"initial": true}` read of a property that files don't
+	/// keep, or keep under another name.
+	#[test]
+	fn a_property_files_do_not_keep_starts_at_what_is_drawn() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		let part = model.child(model.model, InstanceBuilder::new("Part"));
+		for class in ["Decal", "Beam", "Trail", "ParticleEmitter"] {
+			model.child(part, InstanceBuilder::new(class));
+		}
+		model.child(model.model, InstanceBuilder::new("Humanoid").with_name("Hurt").with_property("Health_XML", 80.0f32).with_property("MaxHealth", 200.0f32));
+		model.child(model.model, InstanceBuilder::new("Humanoid").with_name("Well").with_property("MaxHealth", 200.0f32));
+		model.child(model.model, InstanceBuilder::new("TrussPart").with_property("style", Enum::from_u32(1)));
+		let mut document = model.into_document();
+		for (path, property, start, goal) in [
+			("Hit.Part", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Decal", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Beam", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.Trail", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Part.ParticleEmitter", "LocalTransparencyModifier", 0.0, 0.8),
+			("Hit.Hurt", "Health", 80.0, 20.0),
+			("Hit.Well", "Health", 200.0, 20.0),
+		] {
+			let mut check = |playback: serde_json::Value, expected: f64| {
+				let found = at_half(&mut document, path, property, playback.clone()).unwrap().as_f64().unwrap();
+				assert!((found - expected).abs() < 1e-3, "{path}.{property} {playback}: {found}, not {expected}");
+			};
+			// (31 of a second's 60 steps at 0.5 s)
+			check(serde_json::json!({"tweens": [{"target": path, "property": property, "to": goal, "at": 0, "duration": 1, "easing": "Linear"}]}), start + (goal - start) * 31.0 / 60.0);
+			check(serde_json::json!({"actions": [{"at": 0, "target": path, "set": {property: {"add": 0.25}}}]}), start + 0.25);
+			check(serde_json::json!({"actions": [{"at": 0, "target": path, "set": {property: goal}}, {"at": 0.2, "target": path, "set": {property: {"initial": true}}}]}), start);
+		}
+		let mut style = |sets: serde_json::Value| {
+			let undo = state_at(&serde_json::from_value(serde_json::json!({ "actions": sets })).unwrap(), &mut document, 0.5);
+			let style = crate::scene::extract::in_scene::truss_style(document.dom.get_by_ref(resolve(&document, "Hit.TrussPart").unwrap()[0]).unwrap());
+			undo.restore(&mut document);
+			style
+		};
+		let set = |at: f64, value: serde_json::Value| serde_json::json!({"at": at, "target": "Hit.TrussPart", "set": {"Style": value}});
+		assert_eq!(style(serde_json::json!([set(0.0, 2.into())])), 2);
+		assert_eq!(style(serde_json::json!([set(0.0, 2.into()), set(0.2, serde_json::json!({"initial": true}))])), 1);
+	}
+
+	/// A property the engine replaced is written where the readers move a file's value of it.
+	#[test]
+	fn a_replaced_property_is_written_under_its_new_names() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Font, UDim};
+		const RADII: [&str; 4] = ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"];
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		let corner = RADII.iter().fold(InstanceBuilder::new("UICorner"), |corner, name| corner.with_property(*name, UDim::new(0.0, 4)));
+		let arial = "rbxasset://fonts/families/Arial.json";
+		model.child(model.model, corner);
+		model.child(model.model, InstanceBuilder::new("TextLabel").with_property("FontFace", Font::regular(arial)));
+		model.child(model.model, InstanceBuilder::new("ScreenGui"));
+		let mut document = model.into_document();
+		let initial = serde_json::json!({"initial": true});
+		let set = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"actions": [{"at": 0, "target": path, "set": {name: value}}]});
+		let back = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"actions": [{"at": 0, "target": path, "set": {name: value}}, {"at": 0.2, "target": path, "set": {name: initial}}]});
+		let keys = |path: &str, name: &str, value: &serde_json::Value| serde_json::json!({"tweens": [{"target": path, "property": name, "keys": [{"at": 0, "value": value}]}]});
+		let font = |family: &str, weight: u16| serde_json::json!({"family": family, "weight": weight, "style": 0});
+		let mut check = |path: &str, new: &str, playback: serde_json::Value, expected: serde_json::Value| {
+			assert_eq!(at_half(&mut document, path, new, playback.clone()), Some(expected), "{new} {playback}");
+		};
+		for new in RADII {
+			let radius = serde_json::json!([0.5, 0]);
+			check("Hit.UICorner", new, set("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.5, 0]));
+			check("Hit.UICorner", new, keys("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.5, 0]));
+			check("Hit.UICorner", new, back("Hit.UICorner", "CornerRadius", &radius), serde_json::json!([0.0, 4]));
+			check("Hit.UICorner", new, set("Hit.UICorner", "CornerRadius", &serde_json::json!({"add": [0, 6]})), serde_json::json!([0.0, 10]));
+			let tween = serde_json::json!({"tweens": [{"target": "Hit.UICorner", "property": "CornerRadius", "to": [0, 64], "at": 0, "duration": 1, "easing": "Linear"}]});
+			check("Hit.UICorner", new, tween, serde_json::json!([0.0, 35]));
+		}
+		// (a corner's own radius, set beside the four, stays its own)
+		let both = serde_json::json!({"actions": [{"at": 0, "target": "Hit.UICorner", "set": {"CornerRadius": [0, 9], "TopRightRadius": [0, 1]}}]});
+		check("Hit.UICorner", "TopRightRadius", both.clone(), serde_json::json!([0.0, 1]));
+		check("Hit.UICorner", "TopLeftRadius", both, serde_json::json!([0.0, 9]));
+		// Enum.Font.ArialBold is 2
+		check("Hit.TextLabel", "FontFace", set("Hit.TextLabel", "Font", &2.into()), font(arial, 700));
+		check("Hit.TextLabel", "FontFace", keys("Hit.TextLabel", "Font", &2.into()), font(arial, 700));
+		check("Hit.TextLabel", "FontFace", back("Hit.TextLabel", "Font", &2.into()), font(arial, 400));
+		check("Hit.TextLabel", "FontFace", back("Hit.TextLabel", "FontFace", &font("rbxasset://fonts/families/Jura.json", 700)), font(arial, 400));
+		for (on, insets) in [(true, 1), (false, 2)] {
+			check("Hit.ScreenGui", "ScreenInsets", set("Hit.ScreenGui", "IgnoreGuiInset", &on.into()), insets.into());
+		}
+		let wrong = Playback { actions: serde_json::from_value(serde_json::json!([{"at": 0, "target": "Hit.TextLabel", "set": {"Font": 999}}])).unwrap(), ..Default::default() };
+		assert!(format!("{:#}", wrong.resolve(&document).err().unwrap()).contains("Font: 999 is not one of its values"));
+	}

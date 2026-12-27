@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use glam::{Affine3A, Quat, Vec3};
 use rayon::prelude::*;
 use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::types::{Ref, Variant, VariantType};
 use serde::{Deserialize, Serialize};
 
 use super::nonfinite;
@@ -932,6 +932,8 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 	let unheld = super::environment::Environment::unheld(instance, property);
 	let value = match &unheld {
 		Some(value) => value,
+		// (files don't keep it, so the database has no default of it either)
+		None if property == "LocalTransparencyModifier" => props::get(instance, property).unwrap_or(&Variant::Float32(0.0)),
 		None => props::get(instance, property)?,
 	};
 	if nonfinite::is_field_of_view(property) {
@@ -975,6 +977,9 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 		Variant::String(text) => json!(text),
 		Variant::ContentId(id) => json!(id.as_str()),
 		Variant::Content(content) => json!(content.as_uri().unwrap_or_default()),
+		Variant::Font(font) => font_json(font),
+		Variant::EnumItem(item) => json!(item.value),
+		Variant::BrickColor(color) => json!(*color as u16),
 		_ => return None,
 	})
 }
@@ -1040,6 +1045,85 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
 fn tween_cycle(tween: &Tween) -> f32 {
 	tween.duration.max(0.0) * if tween.reverses { 2.0 } else { 1.0 }
+}
+
+/// Where a class now keeps a property the engine replaced (UICorner.CornerRadius: its four corners' radii; a text's Font: its
+/// FontFace; ScreenGui.IgnoreGuiInset: its ScreenInsets), as the readers move a file's value there: the names it is written
+/// under, with the value they take. An instance made in memory can still hold the old property, which is then written too.
+/// None for any other property.
+fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value) -> Result<Option<Vec<(&'static str, serde_json::Value)>>> {
+	use rbx_dom_weak::types::{Enum, UDim};
+	let Some(instance) = document.dom.get_by_ref(referent) else {
+		return Ok(None);
+	};
+	let Some((migration, old)) = super::load::replaced(instance.class.as_str(), name) else {
+		return Ok(None);
+	};
+	let existing = match old {
+		VariantType::Bool => Variant::Bool(false),
+		VariantType::Enum => Enum::from_u32(0).into(),
+		VariantType::UDim => UDim::new(0.0, 0).into(),
+		_ => return Ok(None),
+	};
+	let initial = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true);
+	// (a UDim stays one: something to add to it and a NaN in it are what they are for the new names)
+	let moved = if initial || old == VariantType::UDim {
+		value.clone()
+	} else {
+		let old = variant(value, Some(&existing)).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?;
+		match migration.perform(&old) {
+			Ok(Variant::Enum(item)) => serde_json::json!(item.to_u32()),
+			Ok(Variant::Font(font)) => font_json(&font),
+			_ => bail!("playback: {}.{name}: {} is not one of its values", path_of(document, referent), shown(value)),
+		}
+	};
+	let own = instance.properties.contains_key(&rbx_dom_weak::ustr(name)).then(|| (interned(name), value.clone()));
+	Ok(Some(migration.new_property_names().iter().map(|&new| (interned(new), moved.clone())).chain(own).collect()))
+}
+
+/// What an action sets on one instance, under the names it keeps the properties by ([`moved_property`]); a name set itself
+/// wins over the one it replaced.
+fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections::BTreeMap<String, serde_json::Value>) -> Result<std::borrow::Cow<'s, std::collections::BTreeMap<String, serde_json::Value>>> {
+	let mut sets = std::borrow::Cow::Borrowed(set);
+	for (name, value) in set {
+		let Some(moved) = moved_property(document, referent, name, value)? else {
+			continue;
+		};
+		let sets = sets.to_mut();
+		sets.remove(name);
+		for (new, value) in moved {
+			if !set.contains_key(new) || new == name {
+				sets.insert(new.to_string(), value);
+			}
+		}
+	}
+	Ok(sets)
+}
+
+/// A tween under the names `referent` keeps its property by ([`moved_property`]); just itself for any other property.
+fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>) -> Result<Vec<std::sync::Arc<Tween>>> {
+	let moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value);
+	// (which names it has doesn't depend on the value)
+	let Some(names) = moved(&serde_json::json!({"initial": true}))? else {
+		return Ok(vec![tween.clone()]);
+	};
+	let mut tweens: Vec<Tween> = names.iter().map(|(name, _)| Tween { property: name.to_string(), ..Tween::clone(tween) }).collect();
+	if let Some(to) = &tween.to {
+		for (tween, (_, value)) in tweens.iter_mut().zip(moved(to)?.unwrap_or_default()) {
+			tween.to = Some(value);
+		}
+	}
+	for (index, key) in tween.keys.iter().enumerate() {
+		for (tween, (_, value)) in tweens.iter_mut().zip(moved(&key.value)?.unwrap_or_default()) {
+			tween.keys[index].value = value;
+		}
+	}
+	Ok(tweens.into_iter().map(std::sync::Arc::new).collect())
+}
+
+/// A FontFace as a playback writes one.
+fn font_json(font: &rbx_dom_weak::types::Font) -> serde_json::Value {
+	serde_json::json!({"family": font.family, "weight": font.weight.as_u16(), "style": font.style.as_u8()})
 }
 
 /// Whether `property` is the time of a Lighting: ClockTime, or its other name.
@@ -2293,6 +2377,8 @@ impl StateEvents {
 		let names = instance.and_then(|instance| match property {
 			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
 			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
+			// (files keep it as "style")
+			"Style" | "style" if instance.class == "TrussPart" => Some(("Style", "style")),
 			_ => super::load::content_names(instance.class.as_str(), property).map(|names| (names.content, names.legacy)),
 		});
 		let (property, alias) = match names {
@@ -2307,6 +2393,8 @@ impl StateEvents {
 			let initial = instance.and_then(|instance| match alias {
 				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
 				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
+				Some("style") => Some(serde_json::json!(super::extract::truss_style(instance))),
+				None if property == "Health" && instance.class == "Humanoid" => Some(nonfinite::json(super::chrome::drawn_health(document, instance) as f64)),
 				_ => authored(instance, property),
 			});
 			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");
@@ -2338,7 +2426,7 @@ impl StateEvents {
 			set_on(action, document, if action.enabled.is_none() { std::mem::take(&mut targets) } else { targets.clone() }, reach)
 		};
 		for &referent in &own {
-			for (name, value) in &action.set {
+			for (name, value) in moved_sets(document, referent, &action.set)?.iter() {
 				// an instance reference names an instance by its path (null: none), as a beam is given
 				// its attachments after it appeared
 				if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_reference(instance, name)) {
@@ -3568,7 +3656,12 @@ impl Playback {
 			let tween = &tween;
 			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
 			let start = quantize(&grid, tween.at);
+			let mut written = Vec::new();
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
+				written.extend(moved_tweens(document, referent, tween)?.into_iter().map(|tween| (referent, tween)));
+			}
+			for (referent, tween) in &written {
+				let referent = *referent;
 				let place = is_place(document, referent, &tween.property);
 				if place {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {

@@ -337,6 +337,19 @@ pub fn content_names(class: &str, name: &str) -> Option<ContentNames> {
 	})
 }
 
+/// The property of `class` (or a superclass) under an old name that files read here hold under other names, with the
+/// migration that moves its value there and the type it had. The content IDs are apart ([`content_names`]).
+#[doc(hidden)]
+pub fn replaced(class: &str, name: &str) -> Option<(&'static PropertyMigration<'static>, VariantType)> {
+	let database = &reading().database;
+	let property = database.superclasses_iter(database.classes.get(class)?).find_map(|class| class.properties.get(name))?;
+	match (&property.kind, &property.data_type) {
+		(PropertyKind::Canonical { serialization: PropertySerialization::Migrate(migration) }, DataType::Value(old)) => Some((migration, *old)),
+		(PropertyKind::Canonical { serialization: PropertySerialization::Migrate(migration) }, DataType::Enum(_)) => Some((migration, VariantType::Enum)),
+		_ => None,
+	}
+}
+
 /// A Content or content ID naming a relative local path, as `file://` and that path in `folder`;
 /// None for anything else (an asset, an absolute path, another type).
 fn local_variant(value: &Variant, folder: &Path) -> Option<Variant> {

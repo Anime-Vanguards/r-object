@@ -15,7 +15,7 @@ use super::{Decal, Environment, Geometry, Highlight, Light, LightKind, MaterialV
 
 #[doc(hidden)]
 pub use r_object_scene::scene::extract::in_scene;
-pub(crate) use in_scene::{material_variant_name, uses_2022, walk_stops};
+pub(crate) use in_scene::{material_variant_name, truss_style, uses_2022, walk_stops};
 use in_scene::part_size;
 
 #[doc(hidden)]
@@ -1359,9 +1359,8 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		},
 		"WedgePart" => Geometry::Wedge,
 		"CornerWedgePart" => Geometry::CornerWedge,
-		// files keep Style as "style", its serialized name (a place Studio saves, r-engine's recordings)
 		"TrussPart" => Geometry::Truss {
-			style: props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0),
+			style: truss_style(instance),
 		},
 		_ => match props::enum_value(instance, "Shape", 1) {
 			0 => Geometry::Ball,

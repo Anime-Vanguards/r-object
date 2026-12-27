@@ -126,17 +126,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 	let (name_distance, health_distance) = if subject { (props::f32(instance, "NameDisplayDistance", 100.0), props::f32(instance, "HealthDisplayDistance", 100.0)) } else { (100.0, 100.0) };
 	let display = props::string(instance, "DisplayName").filter(|name| !name.is_empty()).unwrap_or_else(|| holder.name.to_string());
 	let max_health = props::f32(instance, "MaxHealth", 100.0);
-	// Health as the file keeps it (a place or model saved by Studio: Health_XML) or a playback sets it (Health): a
-	// client's recording keeps the live Health (Health_XML the Health at its first frame, a set of Health where it
-	// changes) since it keeps a root ~StarterGui (r-engine R1); an older one wrote the engine's default 0 whatever a script set,
-	// and its Humanoids are drawn at full health
-	let held = |name: &str| match instance.properties.get(&rbx_dom_weak::ustr(name)) {
-		Some(Variant::Float32(value)) => Some(*value),
-		Some(Variant::Float64(value)) => Some(*value as f32),
-		_ => None,
-	};
-	let live = !document.play || super::chrome::keeps_live_health(document);
-	let health = if live { held("Health").or_else(|| held("Health_XML")).unwrap_or(max_health) } else { max_health };
+	let health = super::chrome::drawn_health(document, instance);
 	// DisplayWhenDamaged 0, AlwaysOn 1, AlwaysOff 2
 	let shown = match props::enum_value(instance, "HealthDisplayType", 0) {
 		1 => true,

@@ -26,6 +26,12 @@ pub fn current_seed(instance: &Instance) -> Option<u64> {
 	Some(super::super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
 }
 
+/// A TrussPart's Style. Files keep it as "style", its serialized name (a place Studio saves, r-engine's recordings).
+#[doc(hidden)]
+pub fn truss_style(instance: &Instance) -> u32 {
+	props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0)
+}
+
 /// A saved part carries the name as MaterialVariantSerialized. The public property's default is "".
 #[doc(hidden)]
 pub fn material_variant_name(instance: &Instance) -> String {

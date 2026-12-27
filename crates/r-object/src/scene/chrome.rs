@@ -1035,6 +1035,21 @@ pub fn keeps_live_health(document: &Document) -> bool {
 	root_child(document, "StarterGui").is_some()
 }
 
+/// The Health a Humanoid is drawn at: as the file keeps it (a place or model saved by Studio: Health_XML) or a playback sets
+/// it (Health). A client's recording keeps the live Health (Health_XML the Health at its first frame, a set of Health where
+/// it changes) since it keeps a root ~StarterGui (r-engine R1); an older one wrote the engine's default 0 whatever a script
+/// set, and its Humanoids are drawn at full health.
+#[doc(hidden)]
+pub fn drawn_health(document: &Document, instance: &Instance) -> f32 {
+	let held = |name: &str| match instance.properties.get(&rbx_dom_weak::ustr(name)) {
+		Some(Variant::Float32(value)) => Some(*value),
+		Some(Variant::Float64(value)) => Some(*value as f32),
+		_ => None,
+	};
+	let live = !document.play || keeps_live_health(document);
+	live.then(|| held("Health").or_else(|| held("Health_XML"))).flatten().unwrap_or_else(|| super::props::f32(instance, "MaxHealth", 100.0))
+}
+
 /// A stat's value and class as the player list reads it; None for a class the list leaves out.
 #[doc(hidden)]
 pub fn stat(instance: &Instance) -> Option<Stat> {
