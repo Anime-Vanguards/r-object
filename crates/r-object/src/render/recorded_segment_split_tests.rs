@@ -5,9 +5,10 @@
 //! straight ahead. Trails are cut the same way (ribbons/swings.luau).
 
 use super::beams::{BeamVertex, triangles};
+use super::recorded_trail_turn_tests::trail_between;
 use crate::scene::beams::Beam;
-use crate::scene::trails::TrailPoint;
 use glam::{Affine3A, Vec2, Vec3};
+use rbx_dom_weak::InstanceBuilder;
 
 /// Places on a Beam, and whether Studio shows a stripe there.
 type Shown = &'static [([f32; 2], bool)];
@@ -45,7 +46,7 @@ fn striped() -> Beam {
 }
 
 /// How far along its image a ribbon is at a point it covers, seen from straight ahead.
-fn image_at(ribbon: &[BeamVertex], point: Vec2) -> Option<f32> {
+pub(super) fn image_at(ribbon: &[BeamVertex], point: Vec2) -> Option<f32> {
 	ribbon.chunks_exact(3).find_map(|triangle| {
 		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangle[corner].position).truncate());
 		let area = (b - a).perp_dot(c - a);
@@ -91,9 +92,9 @@ fn a_trail_is_split_as_a_beam() {
 	// a Trail whose Attachments went along the Beam's two sides
 	let mut rows: Vec<[Vec3; 2]> = ribbon.chunks_exact(6).map(|segment| [0, 1].map(|corner| segment[corner].position.into())).collect();
 	rows.push([2, 4].map(|corner| ribbon[ribbon.len() - 6 + corner].position.into()));
-	let points = rows.iter().enumerate().map(|(index, row)| TrailPoint { time: index as f32 * 0.1, position0: row[0], position1: row[1], starts_strip: index == 0 });
+	let ends = [0, 1].map(|side| std::array::from_fn(|row| rows[row][side]));
 	let mut trail = Vec::new();
-	super::trails::triangles(&super::trails::tests::trail(points.collect()), Vec3::Z * 60.0, &mut trail);
+	super::trails::triangles(&trail_between(ends, InstanceBuilder::new("Trail")), Vec3::Z * 60.0, &mut trail);
 	assert_eq!(trail.len(), ribbon.len());
 	for (index, (from_trail, from_beam)) in trail.iter().zip(&ribbon).enumerate() {
 		assert!(Vec3::from(from_trail.position).distance(from_beam.position.into()) < 1e-4, "corner {index}: {:?} and {:?}", from_trail.position, from_beam.position);

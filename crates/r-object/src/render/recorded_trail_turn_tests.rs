@@ -9,6 +9,7 @@ use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::Ref;
 
 use super::beams::BeamVertex;
+use super::recorded_segment_split_tests::image_at;
 use super::vfx_docs_tests::play;
 use crate::scene::Trail;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -23,7 +24,7 @@ const EYE: Vec3 = Vec3::new(0.0, 0.0, 60.0);
 type Middles = &'static [[f32; 3]];
 
 /// The Trail a Trail between Attachments leaves that go these ways.
-fn trail_between(ends: [[Vec3; 7]; 2], builder: InstanceBuilder) -> Trail {
+pub(super) fn trail_between(ends: [[Vec3; 7]; 2], builder: InstanceBuilder) -> Trail {
 	let mut model = ModelBuilder::new("Docs");
 	let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, ..Default::default() });
 	let attachments: [Ref; 2] = ["End0", "End1"].map(|name| model.child(holder, InstanceBuilder::new("Attachment").with_name(name)));
@@ -36,15 +37,6 @@ fn trail_between(ends: [[Vec3; 7]; 2], builder: InstanceBuilder) -> Trail {
 		Motion { target: format!("Docs.Holder.End{end}"), keys: keys.collect(), ..Default::default() }
 	});
 	play(&mut model.into_document(), Playback { time: 0.3, frames: Some(frames.clone()), motion: motion.collect(), ..Default::default() }).trails.remove(0)
-}
-
-/// Whether a ribbon covers a point, seen from straight ahead.
-fn covers(ribbon: &[BeamVertex], point: Vec2) -> bool {
-	ribbon.chunks_exact(3).any(|triangle| {
-		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangle[corner].position).truncate());
-		let area = (b - a).perp_dot(c - a);
-		[(b - point).perp_dot(c - point), (c - point).perp_dot(a - point), (a - point).perp_dot(b - point)].iter().all(|part| part / area >= 0.0)
-	})
 }
 
 /// Where in the picture the scene has its Trail of this number.
@@ -62,7 +54,7 @@ fn wrong_points(ends: [[Vec3; 7]; 2], middle: Vec3, seen: &[([f32; 2], bool)]) -
 		let position = Vec3::from(vertex.position);
 		vertex.position = (EYE + (position - EYE) * EYE.z / (EYE.z - position.z)).into();
 	}
-	seen.iter().filter(|(point, covered)| covers(&ribbon, middle.truncate() + Vec2::from(*point)) != *covered).map(|(point, _)| *point).collect()
+	seen.iter().filter(|(point, covered)| image_at(&ribbon, middle.truncate() + Vec2::from(*point)).is_some() != *covered).map(|(point, _)| *point).collect()
 }
 
 #[test]

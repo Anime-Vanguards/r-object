@@ -141,10 +141,10 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
 	use super::*;
 
-	pub fn trail(points: Vec<TrailPoint>) -> Trail {
+	fn trail(points: Vec<TrailPoint>) -> Trail {
 		Trail {
 			path: "Test.Trail".into(),
 			referent: rbx_dom_weak::types::Ref::none(),

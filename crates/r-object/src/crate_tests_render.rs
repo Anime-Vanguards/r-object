@@ -207,6 +207,8 @@ pub mod render {
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_scenes;
     #[cfg(test)]
+    mod recorded_segment_split_tests;
+    #[cfg(test)]
     mod recorded_trail_turn_tests;
     #[cfg(test)]
     mod recorded_vertex_color_tests;
