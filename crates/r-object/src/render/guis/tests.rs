@@ -394,7 +394,7 @@ use crate::render::gui_letters::Look;
 		let atlas = Arc::new(atlas);
 		let cells: [([u32; 2], (u32, u32)); 3] = [([0, 0], (256, 256)), ([13, 201], (40, 59)), ([255, 0], (1, 260))];
 		let keys: Vec<GuiKey> = cells.iter().enumerate().map(|(index, (_, (w, h)))| GuiKey::new(index as u64, [*w as f32, *h as f32], 1.0, true)).collect();
-		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true, frames: None, letters: None }).collect();
+		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true, frames: None, letters: Ok(None) }).collect();
 		let textures = renderer.gui_textures_on_gpu(keys.iter().map(|key| (key, key.fit())).zip(&images)).expect("textures made");
 		let direct_spec: Vec<AtlasCellSpec> = keys.iter().zip(&cells).map(|(key, (at, size))| ((key, key.fit()), *size, *at)).collect();
 		let direct_textures = renderer.gui_textures_from_atlas(atlas.as_ref(), &direct_spec).expect("direct textures made");
@@ -2369,6 +2369,29 @@ use crate::render::gui_letters::Look;
 			window.pending = Some(receive);
 			previous = Some(current);
 		}
+	}
+
+	/// A text whose letters are out of place stays in a live window as one flat image, which nothing keeps, and that is said once however
+	/// often its GUI is drawn again.
+	#[test]
+	fn a_window_says_once_that_the_letters_of_a_text_are_out_of_place() {
+		let failures = GuiFailures::default();
+		let drawn = |text: &str| {
+			let misplaced = crate::render::gui_letters::Misplaced { text: text.into(), at: [9, 10], off: 128 };
+			let mut image = r_interface::Image { width: 1, height: 1, rgba: vec![255; 4], texture: None, stable: true, frames: None, letters: Err(misplaced) };
+			let said = failures.flat_in_window("Workspace.Sign", &mut image);
+			assert!(matches!(image.letters, Ok(None)) && !image.stable && image.rgba == [255; 4]);
+			said
+		};
+		let said = drawn("Score").unwrap();
+		assert!(said.starts_with("Workspace.Sign: drawn as one flat image (letters out of place: the text \"Score\""), "{said}");
+		assert_eq!(drawn("Score"), None);
+		assert!(drawn("Level").is_some());
+		// (one in its place keeps its letters, and nothing is said)
+		let sheet = crate::render::gui_letters::Sheet { width: 1, height: 1, rgba: vec![255; 4], letters: crate::render::gui_letters::Letters { image: [1, 1], letters: Vec::new() } };
+		let mut image = r_interface::Image { width: 1, height: 1, rgba: vec![255; 4], texture: None, stable: true, frames: None, letters: Ok(Some(sheet)) };
+		assert_eq!(failures.flat_in_window("Workspace.Sign", &mut image), None);
+		assert!(image.stable && matches!(image.letters, Ok(Some(_))));
 	}
 
 	/// An image the GPU cache does not keep (drawn without some of its fonts)

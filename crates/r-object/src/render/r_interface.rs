@@ -548,8 +548,9 @@ pub struct Image {
 	pub stable: bool,
 	/// Where r-interface laid out the ViewportFrames its request numbers ([`Report::frames`]).
 	pub frames: Option<super::gui_files::Frames>,
-	/// The letters it is made of, of a request that asked for them ([`Request::letters`]).
-	pub letters: Option<super::gui_letters::Sheet>,
+	/// The letters it is made of, of a request that asked for them ([`Request::letters`]), unless there is more to it; or that they
+	/// aren't where r-interface says.
+	pub letters: Result<Option<super::gui_letters::Sheet>, super::gui_letters::Misplaced>,
 }
 
 impl Image {
@@ -564,7 +565,7 @@ impl Image {
 				let bytes = |pixels: u32| pixels as usize * 4;
 				let rows = self.rgba.chunks_exact(bytes(self.width)).skip(top as usize).take(height as usize);
 				self.rgba = rows.flat_map(|row| row[bytes(left)..bytes(left + width)].iter().copied()).collect();
-				if let Some(sheet) = &mut self.letters {
+				if let Ok(Some(sheet)) = &mut self.letters {
 					sheet.letters.image = [width, height];
 					sheet.letters.letters.iter_mut().for_each(|letter| letter.at = [letter.at[0] - left as i32, letter.at[1] - top as i32]);
 				}
@@ -1200,7 +1201,7 @@ fn atlas_cells(texture: Arc<wgpu::Texture>, sizes: &[(u32, u32)], cells: &[(u32,
 		.iter()
 		.zip(cells)
 		.zip(stable)
-		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable, frames: None, letters: None })
+		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable, frames: None, letters: Ok(None) })
 		.collect();
 	Ok((images, report))
 }
@@ -1337,7 +1338,7 @@ fn render_atlas(
 			let start = ((row * width + cell_x) * 4) as usize;
 			rgba.extend_from_slice(&pixels[start..start + (w * 4) as usize]);
 		}
-		let letters = page.as_ref().filter(|_| requests[index].letters).and_then(|page| page.sheet(index, [cell_x, cell_y], [w, h], &rgba));
+		let letters = page.as_ref().filter(|_| requests[index].letters).map_or(Ok(None), |page| page.sheet(index, [cell_x, cell_y], [w, h], &rgba));
 		images.push(Image { width: w, height: h, rgba, texture: None, stable: stable[index], frames: None, letters });
 	}
 	if profile {
@@ -1538,7 +1539,7 @@ pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, o
 	if (drawn_width, drawn_height) != (width, height) {
 		bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 	}
-	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary), frames: None, letters: None }, report))
+	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary), frames: None, letters: Ok(None) }, report))
 }
 
 /// Several states of Roblox's own GUI for r-interface to draw in one run ([`render_chrome_run`]): the fixture that goes through them
@@ -1610,7 +1611,7 @@ pub fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, base: &
 			if (drawn_width, drawn_height) != (width, height) {
 				bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 			}
-			Ok(Image { width, height, rgba, texture: None, stable, frames: None, letters: None })
+			Ok(Image { width, height, rgba, texture: None, stable, frames: None, letters: Ok(None) })
 		})
 		.collect();
 	let _ = std::fs::remove_dir_all(&out);

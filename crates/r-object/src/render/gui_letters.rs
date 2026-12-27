@@ -18,7 +18,9 @@
 //! letters of more than 100 GUI pixels on a SurfaceGui, which are those of 100 stretched (fuzz-17: 2,333 pixels off, as quads 104).
 //!
 //! [`Page::sheet`] rebuilds r-interface's picture from the letters it read, and gives them only when that is the picture: text
-//! with anything else to it (a gradient, a turned or cut label, a colour glyph) stays one image.
+//! with anything else to it by its scene ([`Text::more`]: a turned or cut label, a colour glyph) stays one image. Text whose scene
+//! says nothing of the kind and whose picture isn't its letters is an error ([`Misplaced`]): as one image it would only look a little
+//! worse, and nobody would know why.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -81,6 +83,26 @@ pub struct Sheet {
 	pub letters: Letters,
 }
 
+/// A text in the world whose picture isn't its letters where r-interface says they are ([`Page::sheet`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct Misplaced {
+	/// The label, from its GUI down.
+	pub text: String,
+	/// The pixel of the GUI's image that is furthest off, and by how much (of 255).
+	pub at: [i32; 2],
+	pub off: i32,
+}
+
+impl std::fmt::Display for Misplaced {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		let Self { text, at: [x, y], off } = self;
+		write!(f, "letters out of place: the text {text:?} isn't drawn where r-interface says its letters are ({off} of 255 off at {x}, {y} of its image; {SAME} would be rounding)")
+	}
+}
+
+impl std::error::Error for Misplaced {}
+
 /// The clear texel round a letter's bitmap that its quad covers.
 #[doc(hidden)]
 const PAD: u32 = 1;
@@ -90,11 +112,11 @@ const GUTTER: u32 = PAD + 2;
 const SHEET_WIDTH: u32 = 512;
 /// The one texel of a solid rect.
 const WHOLE: &[u8] = &[255];
-/// How far apart (of 255) the rebuilt picture and r-interface's may be: each rounds what it blends.
-const SAME: i32 = 3;
-/// How much further apart where a distance field is drawn as a stroke: r-interface cuts its width to 64ths of a pixel, and a client
-/// doesn't ([`bitmap_width`]). A 64th is that much of a soft edge at its steepest.
-const CUT: i32 = 5;
+/// How far apart (of 255) the rebuilt picture and r-interface's may be: each rounds what it blends, once for every letter that lies over
+/// a texel. The scene board's 165 texts are up to 2 apart, 1,650 random ones of three r-interface builds up to 6, labels stacked 16 deep up
+/// to 4 and 48 deep up to 6. A letter a pixel out of its place is off by at least 0.41 of its opacity (all 680 of the board's), one out by a
+/// quarter of a pixel by 0.10.
+const SAME: i32 = 8;
 /// The largest letters a client keeps, GUI pixels (r-interface's glyphs.rs `GLYPH_RASTER_CAP`).
 const LARGEST: f64 = 100.0;
 /// The most a stroke reaches past its glyph, device pixels (r-interface's TEXT_STROKE_REACH).
@@ -115,6 +137,8 @@ struct Glyph {
 	/// From the pen to the bitmap's left edge, and from the baseline up to its top.
 	left: i32,
 	top: i32,
+	/// Whether it has colours of its own (an emoji's).
+	colored: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,8 +148,9 @@ enum Shape {
 	Solid([usize; 2]),
 	/// A glyph and the clear texel round it, stretched over a rect of this size.
 	Stretched(usize, [usize; 2]),
-	/// A glyph's distance field stretched over a rect of this size, and how far out its outline is ([`Look::Field`]).
-	Field(usize, [usize; 2], u16),
+	/// A glyph's distance field stretched over a rect of this size, and how far out its outline is ([`Look::Field`]): as a client draws
+	/// it, and as r-interface does ([`bitmap_width`]).
+	Field(usize, [usize; 2], [u16; 2]),
 }
 
 /// What of a letter the sheet holds: letters that show the same share it.
@@ -140,7 +165,7 @@ enum Held {
 /// Where a letter's top is.
 #[derive(Clone, Copy)]
 enum Row {
-	/// So far over the baseline of the line of this number, which the picture says ([`Page::baseline`]).
+	/// So far over the baseline of the line of this number.
 	Over(usize, i32),
 	/// In this row of all r-interface drew.
 	At(i32),
@@ -158,14 +183,34 @@ struct Line {
 	/// The row nearest its top.
 	top: i32,
 	height: i32,
+	/// The row of its baseline by its fonts, in all r-interface drew.
+	baseline: Option<i32>,
 }
 
 /// One label's text: what it is drawn of, in order.
 struct Text {
-	/// Which of the GUIs in the picture it is in.
+	/// Which of the GUIs in the picture it is in, and its label, from that GUI down.
 	gui: usize,
+	path: String,
 	lines: Vec<Line>,
 	placed: Vec<Placed>,
+	/// Whether its scene says that there is more to it than what is placed here: its picture is then not its letters alone.
+	more: bool,
+	/// What it is cut to, device pixels of all r-interface drew: left, top, right, bottom.
+	clip: Option<[f64; 4]>,
+}
+
+/// r-interface's picture of one GUI.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+	/// Its corner in all r-interface drew, and its size.
+	corner: [i32; 2],
+	size: [i32; 2],
+	/// How many of its columns and rows the GUI's canvas covers whole. A canvas of 101 GUI pixels at scale 1.25 ends a quarter into the
+	/// last of 127 columns, and r-interface leaves that one clear, whatever lies there.
+	covered: [i32; 2],
+	/// Straight alpha.
+	rgba: &'a [u8],
 }
 
 /// The letters of everything r-interface drew in one picture.
@@ -207,9 +252,9 @@ fn stroke_width(stroke: &Value, scale: f64) -> f64 {
 	(tenths.floor() / 10.0).min(STROKE_REACH)
 }
 
-/// The width of a stroke's bitmaps: 64ths of a pixel, FreeType's own. A distance field's stroke isn't cut to them: a UIStroke of 1.5 GUI
-/// pixels at scale 1.5 round SourceSansBold of 60 px on a billboard is 2.2 px wide as a client draws it (69 of 14,616 pixels more than
-/// 2 of 255 off, none more than 3; at 2.1875 px 322, up to 5).
+/// The width of a stroke's bitmaps: 64ths of a pixel, FreeType's own. A client doesn't cut a distance field's stroke to them, as r-interface
+/// does: a UIStroke of 1.5 GUI pixels at scale 1.5 round SourceSansBold of 60 px on a billboard is 2.2 px wide as a client draws it (69 of
+/// 14,616 pixels more than 2 of 255 off, none more than 3; at 2.1875 px 322, up to 5).
 fn bitmap_width(width: f64) -> f64 {
 	(width * 64.0).floor() / 64.0
 }
@@ -225,12 +270,31 @@ fn snapped(value: f64, scale: f64) -> f64 {
 	(((value * 256.0 + scale * 4.0 / 15.0).floor() + 128.0) / 256.0).floor()
 }
 
-/// The size in pixels of a font at `ppem`, and its baseline below its line's top (r-interface's render/text.rs `font_size`, `ascent`).
-fn metrics(font: &Value, ppem: f64) -> (f64, f64) {
-	let (ascender, em) = (number(&font["ascender"]), font["unitsPerEm"].as_f64().unwrap_or(1.0));
-	let span = ascender - number(&font["descender"]);
-	let units = font["sizeUnits"].as_f64().unwrap_or(span);
-	(whole(ppem * units / em) - 1.0, whole(ascender * ppem / em * units / (span + number(&font["lineGap"]))))
+/// The size in pixels of a font at `ppem`, and its baseline below its line's top (r-interface's render/text.rs `font_size`, `ascent`):
+/// that of `face` where the text says that it is laid out by another face than its glyph's (`line_face`), and `by` times a whole number
+/// for text laid out at another size and scaled by that.
+fn metrics(font: &Value, ppem: f64, by: f64, face: &Value) -> (f64, f64) {
+	let em = |font: &Value| font["unitsPerEm"].as_f64().unwrap_or(1.0);
+	let units = |font: &Value| font["sizeUnits"].as_f64().unwrap_or(number(&font["ascender"]) - number(&font["descender"]));
+	let size = whole(ppem * units(font) / em(font)) - 1.0;
+	let differs = |key: &str| number(&face[key]) != number(&font[key]);
+	let other = units(face) > 0.0 && (em(face) != em(font) || units(face) != units(font) || differs("ascender") || differs("descender"));
+	let (font, ppem) = if other { (face, ((size + 1.0) * em(face) / units(face) * 1e5).round() / 1e5) } else { (font, ppem) };
+	let ascender = number(&font["ascender"]);
+	(size, whole(ascender * (ppem / by) / em(font) * units(font) / (ascender - number(&font["descender"]) + number(&font["lineGap"]))) * by)
+}
+
+/// The number of every node in the order they are drawn (r-interface's scene: `layers`, whose groups hold a list of their own).
+fn drawn_order(list: &Value, order: &mut HashMap<u64, usize>) {
+	for entry in list.as_array().into_iter().flatten() {
+		let next = order.len();
+		match entry.as_u64() {
+			Some(node) => {
+				order.entry(node).or_insert(next);
+			}
+			None => drawn_order(&entry["draw"], order),
+		}
+	}
 }
 
 /// Every glyph's place in [`Page::glyphs`], by its font, size, number and stroke width, and its style.
@@ -249,7 +313,7 @@ impl Page {
 		let atlas = json("glyphs.json")?;
 		let (width, height, rgba) = crate::output::decode_png(&out.join("glyphs.png")).context("glyphs.png")?;
 		let coverage = rgba.chunks_exact(4).map(|texel| texel[3]).collect();
-		Ok(Self::of(&scene, &atlas, [width, height], coverage))
+		Self::of(&scene, &atlas, [width, height], coverage).context("its scene and atlas aren't as r-interface writes them").map(Some)
 	}
 
 	fn of(scene: &Value, atlas: &Value, [width, height]: [u32; 2], coverage: Vec<u8>) -> Option<Self> {
@@ -262,14 +326,19 @@ impl Page {
 				continue;
 			}
 			index.insert(([key[0].as_u64()?, number(&key[1]).to_bits(), key[2].as_u64()?, number(&key[3]).to_bits()], key[4].as_str().unwrap_or("")), glyphs.len());
-			glyphs.push(Glyph { from, size, left: number(&glyph["left"]) as i32, top: number(&glyph["top"]) as i32 });
+			let colored = glyph["layers"].as_array().is_some_and(|layers| !layers.is_empty());
+			glyphs.push(Glyph { from, size, left: number(&glyph["left"]) as i32, top: number(&glyph["top"]) as i32, colored });
 		}
 		let viewport = &scene["viewport"];
 		let scale = viewport["glyphScale"].as_f64().or_else(|| viewport["scale"].as_f64()).unwrap_or(1.0);
-		let labels = scene["nodes"].as_array()?.iter().filter(|node| node["visible"] != false && node["text"].is_object());
-		let texts: Vec<Text> = labels.filter_map(|node| Text::of(node, &scene["fonts"], scale, &index, &glyphs)).collect();
+		let mut labels: Vec<&Value> = scene["nodes"].as_array()?.iter().filter(|node| node["visible"] != false && node["text"].is_object()).collect();
+		// (labels that overlap lie over each other as their ZIndex says)
+		let mut order = HashMap::new();
+		scene["layers"].as_array().into_iter().flatten().for_each(|layer| drawn_order(&layer["draw"], &mut order));
+		labels.sort_by_key(|node| node["id"].as_u64().and_then(|id| order.get(&id).copied()).unwrap_or(usize::MAX));
+		let texts: Vec<Text> = labels.into_iter().filter_map(|node| Text::of(node, &scene["fonts"], scale, &index, &glyphs)).collect();
 		let widths = texts.iter().flat_map(|text| &text.placed).map(|placed| if let Shape::Solid(size) = placed.shape { size[0] } else { 0 });
-		let widest = widths.max()?;
+		let widest = widths.max().unwrap_or(0);
 		Some(Self { width: width as usize, coverage, solid: vec![255; widest], glyphs, texts })
 	}
 
@@ -354,28 +423,59 @@ impl Page {
 	}
 
 	/// The letters in the picture `rgba` (straight alpha) that r-interface drew of its GUI `gui` with its corner at `corner`, if they
-	/// are all of it.
-	pub(super) fn sheet(&self, gui: usize, corner: [u32; 2], [width, height]: [u32; 2], rgba: &[u8]) -> Option<Sheet> {
-		let corner = corner.map(|side| side as i32);
-		let size = [width as i32, height as i32];
-		let mut found: Vec<(&Placed, [i32; 2])> = Vec::new();
-		for text in self.texts.iter().filter(|text| text.gui == gui) {
-			let baselines: Vec<Option<i32>> = (0..text.lines.len()).map(|line| self.baseline(text, line, corner, size, rgba)).collect::<Option<_>>()?;
-			found.extend(text.placed.iter().filter_map(|placed| {
-				let row = match placed.row {
-					Row::Over(line, rise) => baselines[line]? - rise,
-					Row::At(row) => row - corner[1],
-				};
-				Some((placed, [placed.x - corner[0], row]))
-			}));
+	/// are all of it: None where the scene says that there is more to a text, or where nothing is drawn. An error where the picture
+	/// isn't its letters and the scene doesn't say why.
+	pub(super) fn sheet(&self, gui: usize, corner: [u32; 2], [width, height]: [u32; 2], rgba: &[u8]) -> Result<Option<Sheet>, Misplaced> {
+		let (corner, size) = (corner.map(|side| side as i32), [width as i32, height as i32]);
+		let texts: Vec<&Text> = self.texts.iter().filter(|text| text.gui == gui).collect();
+		let ends_inside = |axis: usize| texts.iter().filter_map(|text| text.clip).any(|clip| clip[axis + 2] < f64::from(corner[axis] + size[axis]) - 0.01);
+		let covered = [0, 1].map(|axis| size[axis] - i32::from(ends_inside(axis)));
+		let shown = Shown { corner, size, covered, rgba };
+		let by_fonts = |text: &Text, line: usize| text.lines[line].baseline.map(|row| row - corner[1]);
+		let mut found = self.laid(&texts, corner, size, by_fonts);
+		if let Some((at, off)) = self.off(&found, shown) {
+			if texts.iter().any(|text| text.more || text.is_cut(shown)) {
+				return Ok(None);
+			}
+			// (an r-interface that places its lines by other rules: where the picture shows them)
+			found = self.laid(&texts, corner, size, |text, line| self.baseline(text, line, shown).flatten());
+			if self.off(&found, shown).is_some() {
+				let there = |text: &&&Text| self.laid(&[**text], corner, size, by_fonts).iter().any(|(placed, place)| self.meets(placed.shape, *place, at, [1, 1]));
+				let text = texts.iter().rev().find(there).or(texts.last()).map_or_else(String::new, |text| text.path.clone());
+				return Err(Misplaced { text, at, off });
+			}
 		}
-		(!found.is_empty() && self.rebuilds(&found, corner, size, rgba)).then(|| self.pack(&found, [width, height]))
+		Ok((!found.is_empty()).then(|| self.pack(&found, [width, height])))
+	}
+
+	/// Whether a shape with its corner at `place` has a pixel in the rect of `size` at `at`.
+	fn meets(&self, shape: Shape, place: [i32; 2], at: [i32; 2], size: [i32; 2]) -> bool {
+		let sides = self.size(shape).map(|side| side as i32);
+		(0..2).all(|axis| place[axis] < at[axis] + size[axis] && place[axis] + sides[axis] > at[axis])
+	}
+
+	/// Everything `texts` are drawn of that has a pixel in a picture of this size with its corner at `corner`, and where: each line on the
+	/// row that `baseline` gives, if any.
+	fn laid<'a>(&self, texts: &[&'a Text], corner: [i32; 2], size: [i32; 2], baseline: impl Fn(&Text, usize) -> Option<i32>) -> Vec<(&'a Placed, [i32; 2])> {
+		let mut found = Vec::new();
+		for &text in texts {
+			let baselines: Vec<Option<i32>> = (0..text.lines.len()).map(|line| baseline(text, line)).collect();
+			for placed in &text.placed {
+				let row = match placed.row {
+					Row::Over(line, rise) => baselines[line].map(|baseline| baseline - rise),
+					Row::At(row) => Some(row - corner[1]),
+				};
+				let place = row.map(|row| [placed.x - corner[0], row]);
+				found.extend(place.filter(|&place| self.meets(placed.shape, place, [0, 0], size)).map(|place| (placed, place)));
+			}
+		}
+		found
 	}
 
 	/// The row of a line's baseline in a picture: of those where the picture shows everything the line is drawn of, the one where it
-	/// shows the least else there and the least of the line lies past it. (Its font says it too, by rules that are r-interface's.)
+	/// shows the least else there and the least of the line lies past it. (Its fonts say it too, by rules that are r-interface's.)
 	/// Some(None) for a line wholly past the picture; None when the picture shows the line nowhere.
-	fn baseline(&self, text: &Text, line: usize, corner: [i32; 2], [columns, rows]: [i32; 2], rgba: &[u8]) -> Option<Option<i32>> {
+	fn baseline(&self, text: &Text, line: usize, Shown { corner, size, covered: [columns, rows], rgba }: Shown) -> Option<Option<i32>> {
 		// what the picture shows less twice what is the line's own (what of the line it does not show counts as much as what it shows
 		// besides, but for a sum that is the same for every row), and whether any of the line is in it
 		let besides = |baseline: i32| -> Option<(i64, bool)> {
@@ -384,7 +484,7 @@ impl Page {
 				for (at, coverage) in self.rows(placed.shape, baseline - rise, rows) {
 					for (across, &coverage) in (placed.x - corner[0]..).zip(coverage).filter(|(across, _)| (0..columns).contains(across)) {
 						let own = coverage as i32 * placed.alpha as i32 / 255;
-						let shown = rgba[(at * columns + across) as usize * 4 + 3] as i32;
+						let shown = rgba[(at * size[0] + across) as usize * 4 + 3] as i32;
 						if own > shown + SAME {
 							return None;
 						}
@@ -395,20 +495,19 @@ impl Page {
 			}
 			Some((besides, seen))
 		};
-		let Line { top, height } = text.lines[line];
+		let Line { top, height, .. } = text.lines[line];
 		let first = top - corner[1] - height / 2;
 		let shown = (first..=first + height * 5 / 2).filter_map(|baseline| besides(baseline).map(|(besides, seen)| (besides, seen.then_some(baseline))));
 		shown.min_by_key(|(besides, _)| *besides).map(|(_, baseline)| baseline)
 	}
 
-	/// Whether `letters` one over the other are the picture `rgba`, every texel of it.
-	fn rebuilds(&self, letters: &[(&Placed, [i32; 2])], corner: [i32; 2], [columns, rows]: [i32; 2], rgba: &[u8]) -> bool {
-		let same = if letters.iter().any(|(placed, _)| matches!(placed.shape, Shape::Field(_, _, 1..))) { SAME + CUT } else { SAME };
+	/// Where `letters` one over the other are furthest off the picture `rgba`, and by how much, unless that is rounding.
+	fn off(&self, letters: &[(&Placed, [i32; 2])], Shown { corner, size: [columns, rows], covered, rgba }: Shown) -> Option<([i32; 2], i32)> {
 		// (premultiplied)
 		let mut built = vec![[0u8; 4]; (columns * rows) as usize];
 		for (placed, [x, y]) in letters {
 			let drawn = match placed.shape {
-				Shape::Field(glyph, size, out) => self.field(glyph, size, out, [x + corner[0], y + corner[1]]),
+				Shape::Field(glyph, size, [_, out]) => self.field(glyph, size, out, [x + corner[0], y + corner[1]]),
 				Shape::Stretched(glyph, size) => self.stretched(glyph, size),
 				_ => Vec::new(),
 			};
@@ -425,10 +524,14 @@ impl Page {
 				}
 			}
 		}
-		built.iter().zip(rgba.chunks_exact(4)).all(|(built, shown)| {
+		let apart = |(built, shown): (&[u8; 4], &[u8])| {
 			let alpha = shown[3] as i32;
-			(built[3] as i32 - alpha).abs() <= same && (0..3).all(|channel| (built[channel] as i32 - (shown[channel] as i32 * alpha + 127) / 255).abs() <= same)
-		})
+			let colors = (0..3).map(|channel| (built[channel] as i32 - (shown[channel] as i32 * alpha + 127) / 255).abs());
+			colors.fold((built[3] as i32 - alpha).abs(), i32::max)
+		};
+		let place = |(at, off): (usize, i32)| ([at as i32 % columns, at as i32 / columns], off);
+		let covered = |([x, y], _): &([i32; 2], i32)| *x < covered[0] && *y < covered[1];
+		built.iter().zip(rgba.chunks_exact(4)).map(apart).enumerate().map(place).filter(covered).max_by_key(|(_, off)| *off).filter(|(_, off)| *off > SAME)
 	}
 
 	/// What of a letter the sheet holds.
@@ -437,7 +540,7 @@ impl Page {
 			Shape::Glyph(glyph) | Shape::Stretched(glyph, _) => Held::Bitmap(glyph, placed.color, placed.alpha),
 			// (a rect of a colour is one texel of it, whatever its size)
 			Shape::Solid(_) => Held::Color(placed.color, placed.alpha),
-			Shape::Field(glyph, _, out) => {
+			Shape::Field(glyph, _, [out, _]) => {
 				let reach = (f64::from(out) / 65536.0 / FIELD_SLOPE).ceil() as u32;
 				Held::Field(glyph, FIELD_PAD.saturating_sub(FIELD_EDGE + reach + FIELD_SPARE) as usize)
 			}
@@ -477,7 +580,7 @@ impl Page {
 			let whole = |glyph: usize| self.glyphs[glyph].size.map(|side| side as u32);
 			let (from, texels, pad, look) = match (placed.shape, held) {
 				(Shape::Stretched(glyph, _), _) => (from.map(|side| side - 1), whole(glyph).map(|side| side + 2), 0, Look::Bitmap),
-				(Shape::Field(glyph, _, out), Held::Field(_, less)) => {
+				(Shape::Field(glyph, _, [out, _]), Held::Field(_, less)) => {
 					let [r, g, b] = placed.color;
 					(from.map(|side| side - less as i32), whole(glyph), if less > 0 { -((less as u32 + FIELD_SPARE) as i32) } else { 0 }, Look::Field { color: [r, g, b, placed.alpha], out })
 				}
@@ -554,15 +657,18 @@ impl Drawn {
 impl Text {
 	/// What a label's text is drawn of, in r-interface's order (its render/text.rs `quads_memo`): the marks, the strokes round every
 	/// letter, those of rich `<stroke>`s, the TextStroke, the letters, then the lines under and through them. What this leaves out, the
-	/// picture says ([`Page::sheet`]).
+	/// picture says ([`Page::sheet`]), and [`Text::more`] whether that is known.
 	fn of(node: &Value, fonts: &Value, scale: f64, index: &Index, glyphs: &[Glyph]) -> Option<Self> {
 		// (RObjectGui<number>, r_interface.rs `atlas_dom`)
-		let gui: usize = node["path"].as_str()?.split('.').find_map(|name| name.strip_prefix("RObjectGui")?.parse().ok())?;
+		let path = node["path"].as_str()?;
+		let gui: usize = path.split('.').find_map(|name| name.strip_prefix("RObjectGui")?.parse().ok())?;
 		let text = &node["text"];
 		let quarters = text["subpixel"].as_f64() == Some(4.0);
 		// (a billboard's text, and what it is scaled by)
 		let by = text["field"].as_f64().filter(|by| *by > 0.0);
 		let around: Vec<&Value> = node["strokes"].as_array().into_iter().flatten().filter(|stroke| stroke["mode"] == "Contextual").collect();
+		// a turned label; TextScaled text of a billboard by an r-interface that doesn't say what it is scaled by (before `field`)
+		let mut more = node["matrix"].is_array() || number(&node["rotation"]) != 0.0 || (text["soft"] == true && by.is_none());
 		let own = color(&text["color"]).unwrap_or([255; 3]);
 		let paint = |run: &Value| (color(&run["color"]).unwrap_or(own), byte(opacity(run) * opacity(text)));
 		let mut lines = Vec::new();
@@ -572,23 +678,33 @@ impl Text {
 		let run_of = |glyph: &Value| glyph[4].as_u64().map_or(usize::MAX, |run| run as usize);
 		for (at, line) in text["lines"].as_array()?.iter().enumerate() {
 			let pen = line["px"].as_f64().unwrap_or_else(|| whole(number(&line["x"])));
-			lines.push(Line { top: whole(number(&line["top"])) as i32, height: number(&line["height"]).ceil() as i32 });
 			let entries = line["glyphs"].as_array()?;
 			let kept_as = |glyph: &Value| {
 				let (font, ppem) = (&fonts[glyph[0].as_u64().unwrap_or(0) as usize], number(&glyph[3]));
 				by.map_or_else(|| Drawn::capped(font, ppem, scale), |by| Drawn::of(font, ppem, by, scale))
 			};
-			// a billboard's says where its baseline is, and so does one with stretched letters: that of its largest glyph
-			let baseline = by.or_else(|| entries.iter().any(|glyph| kept_as(glyph).is_some()).then_some(1.0)).and_then(|by| {
-				let sizes = entries.iter().map(|glyph| metrics(&fonts[glyph[0].as_u64().unwrap_or(0) as usize], number(&glyph[3]) / by));
-				let ascent = sizes.reduce(|most, next| if next.0 > most.0 { next } else { most })?.1 * by;
-				let top = number(&line["top"]);
-				Some(if by == 1.0 { anchored(top, scale) } else { top } + line["ascent"].as_f64().unwrap_or(ascent))
-			});
+			// its baseline is that of its largest glyph, or of a space after them that is larger
+			let times = by.unwrap_or(1.0);
+			let size = |font: &Value, ppem: &Value, run: &Value| {
+				let face = if run.is_null() { &text["face"] } else { &text["runs"][run.as_u64().map_or(usize::MAX, |run| run as usize)]["metrics"] };
+				metrics(&fonts[font.as_u64().unwrap_or(0) as usize], number(ppem), times, face)
+			};
+			let space = &line["space"];
+			let sizes = entries.iter().map(|glyph| size(&glyph[0], &glyph[3], &glyph[4])).chain(space.is_array().then(|| size(&space[0], &space[1], &space[2])));
+			let ascent = sizes.reduce(|most, next| if next.0 > most.0 { next } else { most }).map(|(_, ascent)| ascent);
+			let top = if times == 1.0 { anchored(number(&line["top"]), scale) } else { number(&line["top"]) };
+			let by_fonts = line["ascent"].as_f64().or(ascent).map(|ascent| top + ascent);
+			lines.push(Line { top: whole(number(&line["top"])) as i32, height: number(&line["height"]).ceil() as i32, baseline: by_fonts.map(|row| row as i32) });
+			// (what is stretched lies by it to a part of a pixel)
+			let stretched = entries.iter().any(|glyph| kept_as(glyph).is_some());
+			let baseline = by_fonts.filter(|_| by.is_some() || stretched);
+			// some of its letters hidden, one of them in part (MaxVisibleGraphemes), marks over them moved up, or letters slanted
+			more |= ["shown", "ellipsis", "part", "rises", "slants"].iter().any(|key| !line[key].is_null());
 			for (nth, glyph) in entries.iter().enumerate() {
 				let run = &text["runs"][run_of(glyph)];
 				let (font, id) = (glyph[0].as_u64()?, glyph[1].as_u64()?);
 				let drawn = kept_as(glyph);
+				more |= made_up(text, run, &fonts[font as usize]);
 				let kept = |ppem: f64, width: f64, style: &str| {
 					let found = index.get(&([font, ppem.to_bits(), id, width.to_bits()], style)).copied();
 					found.filter(|&found| !glyphs[found].size.contains(&0))
@@ -616,8 +732,8 @@ impl Text {
 							return;
 						}
 						let rect = [last[0] - first[0], last[1] - first[1]].map(|side| side as usize);
-						let further = width * drawn.shrink / drawn.texel * FIELD_SLOPE;
-						let shape = if drawn.field { Shape::Field(found, rect, (further * 65536.0).round().min(65535.0) as u16) } else { Shape::Stretched(found, rect) };
+						let further = [width, bitmap_width(width)].map(|width| (width * drawn.shrink / drawn.texel * FIELD_SLOPE * 65536.0).round().min(65535.0) as u16);
+						let shape = if drawn.field { Shape::Field(found, rect, further) } else { Shape::Stretched(found, rect) };
 						out.push(Placed { shape, x: first[0] as i32, row: Row::At(first[1] as i32), color, alpha });
 						return;
 					}
@@ -657,10 +773,14 @@ impl Text {
 			for segment in line["runs"].as_array().into_iter().flatten() {
 				let (number_of, left, right) = (segment[0].as_u64()? as usize, number(&segment[1]), number(&segment[2]));
 				let run = &text["runs"][number_of];
-				let Some(glyph) = entries.iter().find(|&glyph| run_of(glyph) == number_of).or(entries.first()) else {
+				let height_of = |glyph: &Value| metrics(&fonts[glyph[0].as_u64().unwrap_or(0) as usize], number(&glyph[3]), 1.0, &run["metrics"]);
+				// (a run without a glyph in the line: as its largest one is)
+				let largest = || entries.iter().map(height_of).reduce(|most, next| if next.0 > most.0 { next } else { most });
+				let Some((size, ascent)) = entries.iter().find(|&glyph| run_of(glyph) == number_of).map(height_of).or_else(largest) else {
 					continue;
 				};
-				let (size, ascent) = metrics(&fonts[glyph[0].as_u64()? as usize], number(&glyph[3]));
+				// (r-interface draws these no higher than for letters of 100 GUI pixels, whatever the size of those beside them: a client doesn't)
+				more |= by.is_none() && stretched && (run["mark"].is_object() || run["underline"] == true || run["strike"] == true);
 				let thickness = (size / scale / 20.0 - 1e-9).ceil() * scale;
 				// (`down` from the line's top)
 				let solid = |down: f64, height: f64, (color, alpha): ([u8; 3], u8)| {
@@ -669,7 +789,8 @@ impl Text {
 					(right > left && alpha > 0).then_some(Placed { shape, x: (pen + left) as i32, row, color, alpha })
 				};
 				if run["mark"].is_object() {
-					marks.extend(solid(0.0, size, (color(&run["mark"]["color"]).unwrap_or([0; 3]), byte(opacity(&run["mark"])))));
+					let height = run["mark"]["height"].as_f64().unwrap_or(size);
+					marks.extend(solid(0.0, height, (color(&run["mark"]["color"]).unwrap_or([0; 3]), byte(opacity(&run["mark"])))));
 				}
 				if run["underline"] == true {
 					let height = thickness.floor().max(1.0);
@@ -681,8 +802,27 @@ impl Text {
 			}
 		}
 		let placed: Vec<Placed> = marks.into_iter().chain(strokes.into_iter().flatten()).chain(tagged).chain(copies.into_iter().flatten()).chain(letters).chain(over).collect();
-		(!placed.is_empty()).then_some(Self { gui, lines, placed })
+		more |= placed.iter().any(|placed| matches!(placed.shape, Shape::Glyph(glyph) | Shape::Stretched(glyph, _) | Shape::Field(glyph, ..) if glyphs[glyph].colored));
+		let clip = node["clip"].as_array().map(|clip| [number(&clip[0]), number(&clip[1]), number(&clip[0]) + number(&clip[2]), number(&clip[1]) + number(&clip[3])].map(|side| side * scale));
+		Some(Self { gui, path: path.split_once(".Canvas.").map_or(path, |(_, label)| label).to_string(), lines, placed, more, clip })
 	}
+
+	/// Whether something cuts it inside what a GUI's picture shows of its canvas.
+	fn is_cut(&self, Shown { corner, covered, .. }: Shown) -> bool {
+		self.clip.is_some_and(|clip| (0..2).any(|axis| clip[axis] > f64::from(corner[axis]) + 0.5 || clip[axis + 2] < f64::from(corner[axis] + covered[axis]) - 0.01))
+	}
+}
+
+/// Whether a glyph is made bold or slanted out of a face that isn't, or drawn larger than its size (r-interface's render/text.rs
+/// `placements`).
+fn made_up(text: &Value, run: &Value, font: &Value) -> bool {
+	let weight = |value: &Value| value["weight"].as_f64();
+	let asked = if run.is_object() { weight(run).unwrap_or(if run["bold"] == true { 700.0 } else { 400.0 }) } else { weight(text).unwrap_or(0.0) };
+	let has = weight(&run["face"]).or(weight(font)).unwrap_or(400.0);
+	let slanted = run["italic"] == true || text["style"] == "italic";
+	let slants = run["face"]["italic"].as_bool().unwrap_or(font["style"] == "italic");
+	let larger = run["quadScale"].as_f64().or(text["quadScale"].as_f64()).is_some_and(|scale| scale != 1.0);
+	(asked >= 600.0 && has < 600.0) || (slanted && !slants) || larger
 }
 
 #[cfg(test)]
@@ -691,15 +831,24 @@ mod tests {
 
 	use super::*;
 
-	/// Two letters of 3 x 4 texels whose edge columns are half covered in a line of `runs`, the first of 6 px and at the pen, `second`
-	/// after it; `segments` says where in the line each run is.
-	fn page(runs: Value, second: Value, segments: Value) -> Page {
+	/// A label of two letters of 6 px in a line of `runs`, the first at the pen, `second` after it; `segments` says where in the line each
+	/// run is.
+	fn label(runs: Value, second: Value, segments: Value) -> Value {
+		let text = json!({ "color": [1, 1, 1], "transparency": 0, "subpixel": 4, "runs": runs, "lines": [{ "px": 10, "top": 20.5, "height": 8, "runs": segments, "glyphs": [[0, 7, 0, 6.0], second] }] });
+		json!({ "path": "CoreGui.RObjectGui2.Cell.Canvas.Label", "text": text })
+	}
+
+	/// The letters of `labels`, drawn in the order `draw`: each letter of 3 x 4 texels, its edge columns half covered.
+	fn page_of(labels: &[Value], draw: Value) -> Page {
 		let bitmap = [128, 255, 128].repeat(4);
 		let glyph = |width: f64, style: &str| json!({ "key": [0, 6.0, 7, width, style], "x": 0, "y": 0, "w": 3, "h": 4, "left": 1, "top": 4 });
-		let text = json!({ "color": [1, 1, 1], "transparency": 0, "subpixel": 4, "runs": runs, "lines": [{ "px": 10, "top": 20.5, "height": 8, "runs": segments, "glyphs": [[0, 7, 0, 6.0], second] }] });
 		let fonts = json!([{ "ascender": 750, "descender": -250, "unitsPerEm": 1000 }]);
-		let nodes = json!([{ "path": "CoreGui.RObjectGui2.Cell" }, { "path": "CoreGui.RObjectGui2.Cell.Canvas.Label", "text": text }]);
-		Page::of(&json!({ "nodes": nodes, "fonts": fonts, "viewport": { "scale": 1 } }), &json!({ "glyphs": [glyph(0.0, "q0"), glyph(2.0, "miter+q0")] }), [3, 4], bitmap).unwrap()
+		let scene = json!({ "nodes": labels, "layers": [{ "draw": draw }], "fonts": fonts, "viewport": { "scale": 1 } });
+		Page::of(&scene, &json!({ "glyphs": [glyph(0.0, "q0"), glyph(2.0, "miter+q0")] }), [3, 4], bitmap).unwrap()
+	}
+
+	fn page(runs: Value, second: Value, segments: Value) -> Page {
+		page_of(&[json!({ "path": "CoreGui.RObjectGui2.Cell" }), label(runs, second, segments)], json!([]))
 	}
 
 	/// r-interface's picture of `letters` (their columns), its corner at (8, 16) of what it drew: 12 x 12, the letters' tops in row 7.
@@ -733,7 +882,7 @@ mod tests {
 	#[test]
 	fn letters_come_apart_where_they_overlap() {
 		let page = page(json!([]), json!([0, 7, 2, 6.0]), json!([]));
-		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(3, WHITE), (5, WHITE)])).unwrap();
+		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(3, WHITE), (5, WHITE)])).unwrap().unwrap();
 		let letter = |x| Letter::plain([x, 7], [3, 4], [GUTTER as i32; 2], false);
 		assert_eq!(sheet.letters, Letters { image: [12, 12], letters: vec![letter(3), letter(5)] });
 		assert_eq!((sheet.width, sheet.height), (SHEET_WIDTH, 4 + 2 * GUTTER));
@@ -746,7 +895,7 @@ mod tests {
 	#[test]
 	fn a_runs_letters_have_its_colour() {
 		let page = page(json!([{ "color": [1, 0, 0] }]), json!([0, 7, 2, 6.0, 0]), json!([]));
-		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(3, WHITE), (5, [255, 0, 0])])).unwrap();
+		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(3, WHITE), (5, [255, 0, 0])])).unwrap().unwrap();
 		let colors: Vec<_> = sheet.letters.letters.iter().map(|letter| texel(&sheet, letter, 1)).collect();
 		assert_eq!(colors, [[255; 4], [255, 0, 0, 255]]);
 	}
@@ -755,7 +904,7 @@ mod tests {
 	#[test]
 	fn a_stroke_is_under_every_letter() {
 		let page = page(json!([{ "stroke": { "color": [0, 0, 1], "joins": "miter", "thickness": 2, "transparency": 0 } }]), json!([0, 7, 2, 6.0, 0]), json!([]));
-		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(5, [0, 0, 255]), (3, WHITE), (5, WHITE)])).unwrap();
+		let sheet = page.sheet(2, [8, 16], [12, 12], &picture(&[(5, [0, 0, 255]), (3, WHITE), (5, WHITE)])).unwrap().unwrap();
 		let drawn: Vec<_> = sheet.letters.letters.iter().map(|letter| (letter.at[0], texel(&sheet, letter, 1))).collect();
 		assert_eq!(drawn, [(5, [0, 0, 255, 255]), (3, [255; 4]), (5, [255; 4])]);
 	}
@@ -767,10 +916,42 @@ mod tests {
 		// (the font has no bitmap of the run's own letter)
 		let page = page(json!([{ "mark": { "color": [1, 1, 0], "transparency": 0 } }]), json!([0, 7, 2, 8.0, 0]), json!([[0, 1, 4]]));
 		let letter = picture(&[(3, WHITE)]);
-		let marked: Vec<u8> = letter.chunks_exact(4).enumerate().flat_map(|(at, texel)| if (5..12).contains(&(at / 12)) && (3..6).contains(&(at % 12)) { [255, 255, texel[3], 255] } else { [texel[0], texel[1], texel[2], texel[3]] }).collect();
-		let sheet = page.sheet(2, [8, 16], [12, 12], &marked).unwrap();
+		let marked = |rows: std::ops::Range<usize>| -> Vec<u8> { letter.chunks_exact(4).enumerate().flat_map(|(at, texel)| if rows.contains(&(at / 12)) && (3..6).contains(&(at % 12)) { [255, 255, texel[3], 255] } else { [texel[0], texel[1], texel[2], texel[3]] }).collect() };
+		let sheet = page.sheet(2, [8, 16], [12, 12], &marked(5..12)).unwrap().unwrap();
 		assert_eq!(sheet.letters.letters[0], Letter::plain([3, 5], [3, 7], [GUTTER as i32; 2], true));
 		assert_eq!((sheet.letters.letters.len(), texel(&sheet, &sheet.letters.letters[0], 0)), (2, [255, 255, 0, 255]));
+		// (an r-interface that says how high it draws it)
+		let high = page_of(&[label(json!([{ "mark": { "color": [1, 1, 0], "transparency": 0, "height": 6 } }]), json!([0, 7, 2, 8.0, 0]), json!([[0, 1, 4]]))], json!([]));
+		let sheet = high.sheet(2, [8, 16], [12, 12], &marked(5..11)).unwrap().unwrap();
+		assert_eq!(sheet.letters.letters[0].size, [3, 6]);
+		// (a run in a smaller face than its letter's own, which another font has: 2 px over the line's baseline, not 3)
+		let other = json!([{ "metrics": { "ascender": 500, "descender": -500, "unitsPerEm": 1000 }, "mark": { "color": [1, 1, 0], "transparency": 0 } }]);
+		let sheet = page_of(&[label(other, json!([0, 7, 2, 4.0, 0]), json!([[0, 1, 4]]))], json!([])).sheet(2, [8, 15], [12, 12], &marked(9..12)).unwrap().unwrap();
+		assert_eq!(sheet.letters.letters[0], Letter::plain([3, 9], [3, 3], [GUTTER as i32; 2], true));
+		// (faint letters of a label behind it, none of which shows, are where their font puts them)
+		let mut behind = label(json!([]), json!([0, 7, 0, 6.0]), json!([]));
+		behind["text"]["transparency"] = json!(0.7);
+		let front = label(json!([{ "mark": { "color": [1, 1, 0], "transparency": 0 } }]), json!([0, 7, 2, 8.0, 0]), json!([[0, 1, 4]]));
+		let sheet = page_of(&[behind, front], json!([])).sheet(2, [8, 16], [12, 12], &marked(5..12)).unwrap().unwrap();
+		assert_eq!(sheet.letters.letters.len(), 4);
+	}
+
+	/// Labels that overlap lie over each other as r-interface draws them (their ZIndex), whatever their order in the scene.
+	#[test]
+	fn overlapping_labels_lie_as_they_are_drawn() {
+		let one = |id: u32, pen: i32, color: [i32; 3]| {
+			let text = json!({ "color": color, "transparency": 0, "subpixel": 4, "lines": [{ "px": pen, "top": 20.5, "height": 8, "glyphs": [[0, 7, 0, 6.0]] }] });
+			json!({ "id": id, "path": format!("CoreGui.RObjectGui2.Cell.Canvas.Label{id}"), "text": text })
+		};
+		let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+		let labels = [one(1, 10, [1, 0, 0]), one(2, 12, [0, 0, 1])];
+		let columns = |draw: Value| {
+			let sheet = page_of(&labels, draw).sheet(2, [8, 15], [12, 12], &picture(&[(5, blue), (3, red)]));
+			sheet.map(|sheet| sheet.map(|sheet| sheet.letters.letters.iter().map(|letter| letter.at[0]).collect::<Vec<_>>()))
+		};
+		assert_eq!(columns(json!([2, 1])), Ok(Some(vec![5, 3])));
+		assert_eq!(columns(json!([{ "group": 9, "draw": [2] }, 1])), Ok(Some(vec![5, 3])));
+		assert_eq!(columns(json!([1, 2])).unwrap_err().text, "Label2");
 	}
 
 	/// A billboard's letter of 40 px from its distance field with a UIStroke of 2 GUI pixels round it: the stroke is the same field with its
@@ -783,10 +964,9 @@ mod tests {
 		let field: Vec<u8> = (0..h).flat_map(|_| (0..w).map(across)).collect();
 		let atlas = json!({ "glyphs": [{ "key": [0, 35.0, 7, 0.0, "f"], "x": 0, "y": 0, "w": w, "h": h, "left": 3 - 26, "top": 20 + 26 }] });
 		let text = json!({ "field": 1, "color": [1, 1, 1], "transparency": 0, "subpixel": 4, "lines": [{ "px": 8, "top": 20, "height": 41, "pens": [10.3], "glyphs": [[0, 7, 10.25, 41.0]] }] });
-		let stroke = json!([{ "mode": "Contextual", "color": [0, 0, 0], "thickness": 2, "transparency": 0, "joins": "Round" }]);
-		let nodes = json!([{ "path": "CoreGui.RObjectGui2.Cell.Canvas.Label", "text": text, "strokes": stroke }]);
+		let nodes = |thickness: f64| json!([{ "path": "CoreGui.RObjectGui2.Cell.Canvas.Label", "text": text, "strokes": [{ "mode": "Contextual", "color": [0, 0, 0], "thickness": thickness, "transparency": 0, "joins": "Round" }] }]);
 		let fonts = json!([{ "ascender": 750, "descender": -250, "unitsPerEm": 1000 }]);
-		let page = Page::of(&json!({ "nodes": nodes, "fonts": fonts, "viewport": { "scale": 1.5 } }), &atlas, [w, h], field).unwrap();
+		let page = |thickness: f64| Page::of(&json!({ "nodes": nodes(thickness), "fonts": fonts, "viewport": { "scale": 1.5 } }), &atlas, [w, h], field.clone()).unwrap();
 		let mut row = [[0u8; 4]; 40];
 		for (column, alpha) in [(10, 93), (11, 255), (12, 255), (13, 181), (24, 181), (25, 255), (26, 255), (27, 93)] {
 			row[column] = [0, 0, 0, alpha];
@@ -794,13 +974,15 @@ mod tests {
 		row[14..24].fill([255; 4]);
 		// (the letter's 74 of white over the stroke's 181)
 		(row[13], row[24]) = ([93, 93, 93, 202], [93, 93, 93, 202]);
-		let sheet = page.sheet(2, [8, 16], [40, 24], &row.repeat(24).concat()).unwrap();
+		let sheet = page(2.0).sheet(2, [8, 16], [40, 24], &row.repeat(24).concat()).unwrap().unwrap();
 		let letter = |from: [i32; 2], pad: i32, color: [u8; 4], out: u16| Letter { at: [-17, -19], size: [72, 85], from, texels: [w, h], pad, look: Look::Field { color, out } };
 		assert_eq!(sheet.letters, Letters { image: [40, 24], letters: vec![letter([-15, -15], -18, [0, 0, 0, 255], 3342), letter([31 - 18, -18], -21, [255; 4], 0)] });
 		// the field's texels as they are, those of the letter's own without the outer 18
 		assert_eq!((sheet.width, sheet.height), (SHEET_WIDTH, h - 2 * 15));
 		let texels = |x: u32| sheet.rgba[(31 - 18 + x) as usize * 4..][..4].to_vec();
 		assert_eq!([18, 25, 26, 30].map(texels), [18, 25, 26, 30].map(|x| vec![255, 255, 255, across(x)]));
+		// (a stroke of 2.2 px is one of 2.1875 px in r-interface's picture)
+		assert!(matches!(page(1.5).texts[0].placed[0].shape, Shape::Field(_, _, [2451, 2437])));
 	}
 
 	/// A picture with no scene beside it is an error: its text could only be one flat image, and nobody would know. A scene without
@@ -845,23 +1027,83 @@ mod tests {
 				shown[texel..texel + 4].copy_from_slice(&[255, 255, 255, alpha]);
 			}
 		}
-		let sheet = page.sheet(2, [400, 200], [128, 128], &shown).unwrap();
+		let sheet = page.sheet(2, [400, 200], [128, 128], &shown).unwrap().unwrap();
 		let letter = Letter { at: [27, 20], size: [72, 84], from: [GUTTER as i32 - 1; 2], texels: [65, 75], pad: 0, look: Look::Bitmap };
 		assert_eq!(sheet.letters, Letters { image: [128, 128], letters: vec![letter] });
 		// (100 GUI pixels, 150 on the view: as it is)
 		assert!(Drawn::capped(&font, 151.0 * 1024.0 / 1049.0, 1.5).is_none());
 	}
 
-	/// A picture that holds anything else than the letters stays one image, and so does another GUI's.
+	/// A picture that has a letter a pixel out of the place r-interface gives it is an error that names its label, and so is one without a
+	/// letter, with something else in it or in another colour: as one flat image the text would look a little worse, and nobody would
+	/// know why.
+	#[test]
+	fn a_letter_out_of_its_place_is_an_error() {
+		let drawn = picture(&[(3, WHITE), (6, WHITE)]);
+		let sheet = |x: f64, rgba: &[u8]| page(json!([]), json!([0, 7, x, 6.0]), json!([])).sheet(2, [8, 15], [12, 12], rgba).map(|sheet| sheet.map(|sheet| sheet.letters.letters.len()));
+		assert_eq!(sheet(3.0, &drawn), Ok(Some(2)));
+		let error = sheet(4.0, &drawn).unwrap_err();
+		assert_eq!(error, Misplaced { text: "Label".into(), at: [9, 10], off: 128 });
+		assert!(error.to_string().starts_with("letters out of place: the text \"Label\""), "{error}");
+		// (a quarter of a pixel: the atlas has no bitmap of it)
+		assert!(sheet(3.25, &drawn).is_err());
+		assert!(sheet(3.0, &picture(&[(3, WHITE)])).is_err());
+		assert!(sheet(3.0, &picture(&[(3, [0, 0, 255]), (6, [0, 0, 255])])).is_err());
+		let mut underlined = drawn;
+		underlined[(11 * 12 + 4) * 4..][..4].fill(255);
+		assert!(sheet(3.0, &underlined).is_err());
+	}
+
+	/// A canvas that ends inside a pixel, as one of 101 GUI pixels does at scale 1.25: r-interface leaves a pixel clear that it covers by a
+	/// quarter, and a letter that reaches it is in its place all the same.
+	#[test]
+	fn the_pixel_a_canvas_ends_in_says_nothing_of_the_letters() {
+		// (the second letter goes from 9 to the picture's end at 12; the picture is clear from column `clear`)
+		let columns = |width: f64, clear: usize| {
+			let mut drawn = picture(&[(3, WHITE), (9, WHITE)]);
+			(0..12).for_each(|row| drawn[(row * 12 + clear) * 4..(row + 1) * 12 * 4].fill(0));
+			let mut label = label(json!([]), json!([0, 7, 6, 6.0]), json!([]));
+			label["clip"] = json!([8, 15, width, 12]);
+			let sheet = page_of(&[label], json!([])).sheet(2, [8, 15], [12, 12], &drawn);
+			sheet.map(|sheet| sheet.map(|sheet| sheet.letters.letters.iter().map(|letter| letter.at[0]).collect::<Vec<_>>()))
+		};
+		assert_eq!(columns(11.5, 11), Ok(Some(vec![3, 9])));
+		assert!(columns(12.0, 11).is_err());
+		// (cut further in than that)
+		assert_eq!(columns(10.5, 10), Ok(None));
+	}
+
+	/// Text that is more than its letters by its own scene stays one image without a word, and so does a GUI with nothing in its picture.
 	#[test]
 	fn text_with_anything_else_to_it_stays_one_image() {
-		let page = page(json!([]), json!([0, 7, 2, 6.0]), json!([]));
-		let letters = picture(&[(3, WHITE), (5, WHITE)]);
-		let mut underlined = letters.clone();
-		underlined[(11 * 12 + 4) * 4..][..4].fill(255);
-		assert!(page.sheet(2, [8, 16], [12, 12], &underlined).is_none());
-		assert!(page.sheet(2, [8, 16], [12, 12], &picture(&[(3, [0, 0, 255]), (5, [0, 0, 255])])).is_none());
-		assert!(page.sheet(1, [8, 16], [12, 12], &letters).is_none());
-		assert!(page.sheet(2, [80, 16], [12, 12], &[0; 144 * 4]).is_none());
+		let drawn = picture(&[(3, WHITE), (6, WHITE)]);
+		let plain = || label(json!([]), json!([0, 7, 4, 6.0]), json!([]));
+		let is_flat = |label: Value| page_of(&[label], json!([])).sheet(2, [8, 15], [12, 12], &drawn).map(|sheet| sheet.is_none());
+		assert!(is_flat(plain()).is_err());
+		// turned, cut to half of the picture, or by an r-interface that doesn't say how a billboard's TextScaled text is scaled
+		for (key, value) in [("rotation", json!(5)), ("matrix", json!([1, 0, 0, 1, 0, 0])), ("clip", json!([8, 15, 6, 12]))] {
+			let mut label = plain();
+			label[key] = value;
+			assert_eq!(is_flat(label), Ok(true), "{key}");
+		}
+		let mut soft = plain();
+		soft["text"]["soft"] = json!(true);
+		assert_eq!(is_flat(soft), Ok(true));
+		// (cut where the picture ends, or inside its last pixel)
+		for side in [12.0, 11.5] {
+			let mut whole = plain();
+			whole["clip"] = json!([8, 15, side, side]);
+			assert!(is_flat(whole).is_err());
+		}
+		// some of its letters hidden
+		let mut hidden = plain();
+		hidden["text"]["lines"][0]["shown"] = json!(1);
+		assert_eq!(is_flat(hidden), Ok(true));
+		// bold or slanted out of a face that isn't
+		for run in [json!({ "weight": 700, "face": { "weight": 400 } }), json!({ "italic": true, "face": { "weight": 400, "italic": false } })] {
+			assert_eq!(is_flat(label(json!([run]), json!([0, 7, 4, 6.0, 0]), json!([]))), Ok(true));
+		}
+		let empty = |gui: usize, corner: [u32; 2]| page(json!([]), json!([0, 7, 2, 6.0]), json!([])).sheet(gui, corner, [12, 12], &[0; 144 * 4]).map(|sheet| sheet.is_none());
+		assert_eq!((empty(1, [8, 15]), empty(2, [80, 15])), (Ok(true), Ok(true)));
 	}
 }

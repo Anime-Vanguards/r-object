@@ -942,6 +942,24 @@ pub(crate) fn surface_sort_offset(z_offset: f32) -> f32 {
 pub struct GuiFailures {
 	#[doc(hidden)]
 	pub keys: Mutex<HashMap<GuiKey, (Instant, String)>>,
+	/// The texts a live window has said it draws as one flat image, their letters being out of place.
+	#[doc(hidden)]
+	pub flat: Mutex<std::collections::HashSet<String>>,
+}
+
+impl GuiFailures {
+	/// What a live window makes of a GUI's image whose letters are out of place: it stays as one flat image, which nothing keeps, and
+	/// that is said once for each text.
+	#[doc(hidden)]
+	pub fn flat_in_window(&self, path: &str, image: &mut r_interface::Image) -> Option<String> {
+		let Err(misplaced) = &image.letters else {
+			return None;
+		};
+		let new = self.flat.lock().insert(format!("{path}: {}", misplaced.text));
+		let said = new.then(|| format!("{path}: drawn as one flat image ({misplaced})"));
+		(image.letters, image.stable) = (Ok(None), false);
+		said
+	}
 }
 
 /// A GUI as a view draws it.

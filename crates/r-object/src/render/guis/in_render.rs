@@ -223,7 +223,9 @@ impl WindowGuis {
 			loads.defer_capture();
 		}
 		if !missing.is_empty() {
-			let worker = renderer.with_assets(renderer.assets.clone());
+			let mut worker = renderer.with_assets(renderer.assets.clone());
+			// (it is the window's: what it draws of a text whose letters are out of place is [`GuiFailures::flat_in_window`]'s)
+			worker.stream = renderer.stream.clone();
 			let mut guis = Scene { play: scene.play, ..Scene::default() };
 			for draw in &mut missing {
 				guis.guis.push(scene.guis[draw.gui].clone());
@@ -701,8 +703,8 @@ impl Renderer {
 					let stable = piece.stable;
 					let making = Instant::now();
 					let (made, letters) = match piece.letters {
-						Some(sheet) => (GuiImage::from_rgba(sheet.width, sheet.height, sheet.rgba), Some(Arc::new(sheet.letters))),
-						None => (GuiImage::from_rgba(piece.width, piece.height, piece.rgba), None),
+						Ok(Some(sheet)) => (GuiImage::from_rgba(sheet.width, sheet.height, sheet.rgba), Some(Arc::new(sheet.letters))),
+						_ => (GuiImage::from_rgba(piece.width, piece.height, piece.rgba), None),
 					};
 					made_ns.fetch_add(making.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 					match made {
@@ -797,7 +799,13 @@ impl Renderer {
 			let mut drawn = Vec::new();
 			let reaches = report.reaches.into_iter().chain(std::iter::repeat(None));
 			let laid = report.frames.into_iter().chain(std::iter::repeat(None));
-			for (((((key, gui, ..), mut piece), fit), reach), frames) in members.iter().zip(pieces).zip(&drawn_with).zip(reaches).zip(laid) {
+			for (((((key, gui, _, snaps), mut piece), fit), reach), frames) in members.iter().zip(pieces).zip(&drawn_with).zip(reaches).zip(laid) {
+				if self.stream.is_some() {
+					problems.lock().extend(self.gui_failures.flat_in_window(&gui.path, &mut piece));
+				} else if let Err(misplaced) = &piece.letters {
+					failed(*key, gui, snaps, &anyhow::Error::from(misplaced.clone()));
+					continue;
+				}
 				// (where r-interface laid out its ViewportFrames goes with the image their backgrounds are in)
 				piece.frames = frames.clone();
 				// what its content needs: the key's own fit from an r-interface that does not say

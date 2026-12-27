@@ -97,7 +97,7 @@
 		let canvas = [2.0, 1.0];
 		let (width, height) = from.size(canvas);
 		let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 0, 255])).collect();
-		let cut = Image { width, height, rgba, texture: None, stable: true, frames: None, letters: None }.cut(&from, &to, canvas);
+		let cut = Image { width, height, rgba, texture: None, stable: true, frames: None, letters: Ok(None) }.cut(&from, &to, canvas);
 		assert_eq!((cut.width, cut.height, cut.stable), (5, 2, true));
 		let expected: Vec<u8> = (1..3u8).flat_map(|y| (2..7u8).flat_map(move |x| [x, y, 0, 255])).collect();
 		assert_eq!(cut.rgba, expected);
