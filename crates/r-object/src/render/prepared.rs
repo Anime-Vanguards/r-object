@@ -664,6 +664,7 @@ impl Key {
 			composite,
 			in_character,
 			blends_opaque,
+			ripples,
 			seed,
 			// read by the collisions-only view, which makes parts of its own: no pixel of this part
 			collision: _,
@@ -726,6 +727,7 @@ impl Key {
 		self.optional(*body_part, |key, part| key.number(part as u64));
 		self.number(*in_character as u64);
 		self.number(*blends_opaque as u64);
+		self.optional(*ripples, |key, at| key.floats(&[at]));
 		self.optional(adorned.as_ref(), |key, adorned| {
 			let crate::scene::Adorned { lit, on_top, finished, steady, pixels, outline, facing } = adorned;
 			key.number(*lit as u64);

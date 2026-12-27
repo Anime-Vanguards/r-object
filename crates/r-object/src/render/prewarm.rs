@@ -454,6 +454,11 @@ impl CpuPrewarm {
 					push_tex(&mut tex_keys, texels::mask_key(mask), TextureUse::Color);
 				}
 			}
+			if let Some(at) = part.ripples {
+				for uri in crate::scene::terrain::ripple_maps(at) {
+					push_tex(&mut tex_keys, uri, TextureUse::Color);
+				}
+			}
 			if let Some(tex) = &part.texture {
 				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}

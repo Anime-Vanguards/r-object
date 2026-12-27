@@ -61,6 +61,23 @@ pub enum PartDiff {
 	Full,
 }
 
+/// Whether two parts' ripples are between the same two maps of their loop, so that only the way between them differs
+fn ripple_maps_same(a: Option<f32>, b: Option<f32>) -> bool {
+	match (a, b) {
+		(Some(a), Some(b)) => a.floor() == b.floor(),
+		_ => a == b,
+	}
+}
+
+/// (water whose ripples moved shares its mesh, which is then not compared vertex by vertex)
+fn geometry_same(a: &crate::scene::Geometry, b: &crate::scene::Geometry) -> bool {
+	use crate::scene::Geometry::Collision;
+	match (a, b) {
+		(Collision { mesh, key, initial_size }, Collision { mesh: b_mesh, key: b_key, initial_size: b_size }) if Arc::ptr_eq(mesh, b_mesh) => key == b_key && initial_size == b_size,
+		_ => a == b,
+	}
+}
+
 /// Single-pass exhaustive comparison of every `Part` field (except `collision` and `referent`, which
 /// do not enter `prepare_part`), classifying the diff into exact equality, fast in-place patch,
 /// skinned-pose-only patch, or full re-prepare without scanning fields multiple times.
@@ -91,6 +108,7 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		composite,
 		in_character,
 		blends_opaque,
+		ripples,
 		seed,
 		collision: _,
 		adorned,
@@ -121,6 +139,7 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		composite: b_composite,
 		in_character: b_in_character,
 		blends_opaque: b_blends_opaque,
+		ripples: b_ripples,
 		seed: b_seed,
 		collision: _,
 		adorned: b_adorned,
@@ -136,6 +155,7 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		&& *double_sided == *b_double_sided
 		&& *in_character == *b_in_character
 		&& *blends_opaque == *b_blends_opaque
+		&& ripple_maps_same(*ripples, *b_ripples)
 		&& *adorned == *b_adorned
 		&& *seed == *b_seed
 		&& *surfaces == *b_surfaces
@@ -144,7 +164,7 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 		&& *material_variant == *b_material_variant
 		&& *vertex_color == *b_vertex_color
 		&& *texture == *b_texture
-		&& *geometry == *b_geometry
+		&& geometry_same(geometry, b_geometry)
 		&& *surface_appearance == *b_surface_appearance
 		&& *composite == *b_composite
 		&& *path == *b_path;
@@ -153,7 +173,8 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 	}
 	let cframe_changed = !cframe_bits_eq(*cframe, *b_cframe);
 	let transparency_changed = transparency.to_bits() != b_transparency.to_bits();
-	let decals_exact = *decals == *b_decals;
+	// (the ripples' way between two maps lies where a Texture's tiling does, in the instance)
+	let decals_exact = *decals == *b_decals && *ripples == *b_ripples;
 	if skeleton.is_some() || b_skeleton.is_some() {
 		if transparency_changed || !decals_exact || skeleton.is_none() || b_skeleton.is_none() {
 			return PartDiff::Full;

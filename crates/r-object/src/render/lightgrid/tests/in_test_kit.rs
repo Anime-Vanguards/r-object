@@ -29,6 +29,7 @@ use glam::Affine3A;
 			body_part: None,
 			in_character: false,
 			blends_opaque: false,
+			ripples: None,
 			composite: None,
 			seed: 0,
 			collision: None,

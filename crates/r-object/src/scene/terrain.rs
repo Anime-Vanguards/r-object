@@ -14,8 +14,7 @@
 //!
 //! What Roblox draws where the docs say nothing: the shape of the surface ([`surface`]) and how its materials' maps lie on it and
 //! meet ([`layers`]), measured. Our own choices: a base material shows the maps the Materials guide lists for it
-//! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part; waves are two crossed sine trains whose crest-to-trough
-//! height is WaterWaveSize. Grass is measured at the shortest and the longest GrassLength ([`grown`]); where each blade stands, how it
+//! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part. Grass is measured at the shortest and the longest GrassLength ([`grown`]); where each blade stands, how it
 //! sways and what lies between the two lengths are ours.
 //!
 //! The voxels: a Terrain in a place file keeps them in `SmoothGrid`, whose format is not documented and not read here (the
@@ -478,8 +477,19 @@ pub struct ChunkMesh {
 	/// What its cells fill of a lamp's voxels ([`surface::filled`])
 	filled: Option<(Vec3, Arc<Cells>)>,
 	water: Triangles,
+	/// The water as its last two shapes ([`water_part`]): a playback extracts its scene at rest and draws it at the frame's time
+	waved: Mutex<Vec<(u64, Shape)>>,
 	grass: Vec<Blade>,
 }
+
+/// A mesh about its own middle: where that lies, how large it is, and the mesh
+#[derive(Clone)]
+struct Shape {
+	centre: Vec3,
+	size: Vec3,
+	mesh: Arc<Triangles>,
+}
+const WAVED_KEPT: usize = 2;
 
 /// The last few terrains meshed: playback extracts a scene again and again with the same voxels
 static MESHED: Mutex<Vec<(u64, Arc<Vec<ChunkMesh>>)>> = Mutex::new(Vec::new());
@@ -550,8 +560,8 @@ pub fn add(document: &Document, scene: &mut Scene) {
 pub fn advance(scene: &mut Scene, time: f32) {
 	let Some(drawn) = scene.terrain.clone() else { return };
 	scene.parts.retain(|part| !moves(part));
-	let (wave_phase, sway_phase) = phases(&drawn.look, time);
-	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| water_part(&drawn.path, drawn.referent, mesh, &drawn.look, wave_phase)).map(Arc::new));
+	let (water, sway_phase) = phases(&drawn.look, time);
+	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| water_part(&drawn.path, drawn.referent, mesh, &drawn.look, water)).map(Arc::new));
 	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| grass_part(&drawn.path, drawn.referent, mesh, &drawn.look, sway_phase)).map(Arc::new));
 }
 
@@ -567,15 +577,18 @@ pub fn moving(scene: &Scene) -> bool {
 
 /// Where the scene's water and grass are in their cycles at `time`: they look alike at two times that share it
 #[doc(hidden)]
-pub fn moves_at(scene: &Scene, time: f32) -> [f32; 2] {
-	scene.terrain.as_ref().map_or([0.0; 2], |drawn| phases(&drawn.look, time).into())
+pub fn moves_at(scene: &Scene, time: f32) -> [f32; 3] {
+	scene.terrain.as_ref().map_or([0.0; 3], |drawn| {
+		let ((waves, ripples), sway) = phases(&drawn.look, time);
+		[waves, ripples, sway]
+	})
 }
 
-/// Where the water's waves and the grass's sway are in their cycles at `time`
+/// Where the water's waves and ripples ([`ripples`]) and the grass's sway are in their cycles at `time`
 #[doc(hidden)]
-pub fn phases(look: &Look, time: f32) -> (f32, f32) {
-	let waves_hz = if look.water.wave_size > 0.0 { look.water.wave_speed / 60.0 } else { 0.0 };
-	(phase(time, waves_hz, WAVE_STEPS), phase(time, sway(look.wind).0, SWAY_STEPS))
+pub fn phases(look: &Look, time: f32) -> ((f32, f32), f32) {
+	let waves_hz = if look.water.wave_size > 0.0 { look.water.wave_speed / wave_length(look.water.wave_size) } else { 0.0 };
+	((phase(time, waves_hz, WAVE_STEPS), ripples(look.water.wave_speed, time)), phase(time, sway(look.wind).0, SWAY_STEPS))
 }
 
 /// A chunk's solid surface: missing slots in purple, then each dressed slot's faces in their material, those over others last
@@ -611,18 +624,47 @@ pub fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Optio
 		.collect()
 }
 
+/// The water's ripples run through a loop of this many maps, blended into one another, at 1.2 maps a second per WaterWaveSpeed: 20
+/// seconds at 1 and 2 at the default 10. At 0 they stand still. (Studio 0.751, 83 timed pictures of a striped floor through the
+/// water at speeds of 0, 1, 10 and 100.)
+const RIPPLE_MAPS: f32 = 24.0;
+const RIPPLES_PER_SPEED: f32 = 1.2;
+
+/// How far through their loop (0 to [`RIPPLE_MAPS`]) the ripples are at `time`, in steps of an eighth of a map
+fn ripples(speed: f32, time: f32) -> f32 {
+	phase(time, speed * RIPPLES_PER_SPEED / RIPPLE_MAPS, RIPPLE_MAPS * 8.0) * RIPPLE_MAPS
+}
+
+/// The two maps the ripples are between at `at` of their loop, in the user's Studio install
 #[doc(hidden)]
-pub fn water_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, phase: f32) -> Option<Part> {
+pub fn ripple_maps(at: f32) -> [String; 2] {
+	let first = at.max(0.0) as u32 % RIPPLE_MAPS as u32;
+	[first, (first + 1) % RIPPLE_MAPS as u32].map(|map| format!("rbxasset://textures/water/normal_{:02}.dds", map + 1))
+}
+
+#[doc(hidden)]
+pub fn water_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, (phase, ripples): (f32, f32)) -> Option<Part> {
 	if mesh.water.indices.is_empty() {
 		return None;
 	}
 	let Water { color, transparency, reflectance, wave_size, .. } = look.water;
-	let mut moved = waves(&mesh.water, wave_size, phase);
-	moved.colors.fill([color[0], color[1], color[2], 255]);
 	let key = hash_of((mesh.key, "water", color, wave_size.to_bits(), phase.to_bits()));
+	// (made again only when the waves have moved, their size or the colour changed: the ripples move over the same mesh)
+	let shape = {
+		let mut waved = mesh.waved.lock().unwrap();
+		if let Some(at) = waved.iter().position(|(kept, _)| *kept == key) {
+			waved[..=at].rotate_right(1);
+		} else {
+			let mut moved = waves(&mesh.water, wave_size, phase);
+			moved.colors.fill([color[0], color[1], color[2], 255]);
+			waved.truncate(WAVED_KEPT - 1);
+			waved.insert(0, (key, shape(moved, None)));
+		}
+		waved[0].1.clone()
+	};
 	// (a part at Transparency 1 is not drawn: clear water still reflects, and hides what is far)
 	let transparency = transparency.min(CLEAR_WATER);
-	part(&format!("{path}{WATER_SUFFIX}"), referent, &moved, key, None, transparency, reflectance, false, false).map(|part| Part { material: WATER, ..part })
+	Some(Part { material: WATER, ripples: Some(ripples), ..shaped(&format!("{path}{WATER_SUFFIX}"), referent, shape, key, transparency, reflectance, false, false) })
 }
 
 #[doc(hidden)]
@@ -714,28 +756,33 @@ fn bounds(triangles: &Triangles) -> (Vec3, Vec3) {
 /// A drawn part holding one mesh, its positions in world studs, its middle the mesh's own or `middle`
 #[allow(clippy::too_many_arguments)]
 fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, middle: Option<Vec3>, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
-	if triangles.indices.is_empty() {
-		return None;
-	}
-	let (low, high) = bounds(triangles);
+	(!triangles.indices.is_empty()).then(|| shaped(path, referent, shape(triangles.clone(), middle), key, transparency, reflectance, cast_shadow, double_sided))
+}
+
+/// `mesh`, in world studs, about `middle`, or about its own
+fn shape(mut mesh: Triangles, middle: Option<Vec3>) -> Shape {
+	let (low, high) = bounds(&mesh);
 	let (centre, size) = match middle {
 		Some(centre) => (centre, (low - centre).abs().max((high - centre).abs()) * 2.0),
 		None => ((low + high) * 0.5, high - low),
 	};
-	let size = size.max(Vec3::splat(0.01));
-	let mut local = triangles.clone();
-	for position in &mut local.positions {
+	for position in &mut mesh.positions {
 		*position = (Vec3::from(*position) - centre).to_array();
 	}
-	if let Some((low, _)) = &mut local.filled {
+	if let Some((low, _)) = &mut mesh.filled {
 		*low -= centre;
 	}
-	Some(Part {
+	Shape { centre, size: size.max(Vec3::splat(0.01)), mesh: Arc::new(mesh) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shaped(path: &str, referent: Ref, Shape { centre, size, mesh }: Shape, key: u64, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Part {
+	Part {
 		path: path.to_string(),
 		class: "Terrain".into(),
 		cframe: Affine3A::from_translation(centre),
 		size,
-		geometry: Geometry::Collision { mesh: Arc::new(local), key, initial_size: size },
+		geometry: Geometry::Collision { mesh, key, initial_size: size },
 		color: Vec3::ONE,
 		material: SMOOTH_PLASTIC,
 		own_material: None,
@@ -755,11 +802,12 @@ fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, middle: Opti
 		composite: None,
 		in_character: false,
 		blends_opaque: false,
+		ripples: None,
 		adorned: None,
 		seed: key,
 		collision: None,
 		referent: Some(referent),
-	})
+	}
 }
 
 /// Every chunk's surfaces, in the chunks' order
@@ -790,7 +838,7 @@ pub fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMes
 	}
 	let grass = if look.decoration { grass(&solid, &faces, look) } else { Vec::new() };
 	let key = hash_of((chunk.to_array(), &field.solid, &field.liquid, &field.slot, look.ground()));
-	Some(ChunkMesh { key, solid, corners, filled: surface::filled(&field), water, grass })
+	Some(ChunkMesh { key, solid, corners, filled: surface::filled(&field), water, waved: Mutex::default(), grass })
 }
 
 /// Grass blades take the same slot as the face they grow on, even where several materials share its vertices.
@@ -878,34 +926,31 @@ fn blade_mesh(blades: &[Blade], length: f32, lean: Vec3, phase: f32) -> Triangle
 	mesh
 }
 
-/// The water's height offset at a point: two crossed sine trains (own), trough to crest `size` studs, `phase` through the cycle
+/// How long the water's waves are along X and along Z, in studs, at a WaterWaveSize of `size`
+pub fn wave_length(size: f32) -> f32 {
+	85.0 * size.sqrt()
+}
+
+/// The water's height offset at a point, `phase` through the cycle: waves 1.27 studs up and down per WaterWaveSize that stand along Z
+/// and go along X, WaterWaveSpeed studs a second towards -X (Studio 0.751: the outlines of thin strips of water along X and Z at six
+/// sizes, and 150 timed ones at speeds of 0, 1, 10 and 100)
 pub fn wave_height(x: f32, z: f32, size: f32, phase: f32) -> f32 {
 	let tau = std::f32::consts::TAU;
-	let first = (tau * (phase + x / 23.0 + z / 37.0)).sin();
-	let second = (tau * (phase + z / 19.0 - x / 31.0)).sin();
-	size * 0.25 * (first + second)
+	let length = wave_length(size);
+	1.27 * size * (tau * z / length).sin() * (tau * (x / length + phase)).cos()
 }
 
-fn wave_slope(x: f32, z: f32, size: f32, phase: f32) -> (f32, f32) {
-	let tau = std::f32::consts::TAU;
-	let first = (tau * (phase + x / 23.0 + z / 37.0)).cos() * tau;
-	let second = (tau * (phase + z / 19.0 - x / 31.0)).cos() * tau;
-	(size * 0.25 * (first / 23.0 - second / 31.0), size * 0.25 * (first / 37.0 + second / 19.0))
-}
-
-/// Moves the water's surface facing up by the waves
+/// Moves the water's surface facing up by the waves. Its normals stay: Studio's water reflects the same sky at a WaterWaveSize of 0,
+/// 0.5 and 1.
 fn waves(triangles: &Triangles, size: f32, phase: f32) -> Triangles {
 	let mut moved = triangles.clone();
 	if size <= 0.0 {
 		return moved;
 	}
-	for (position, normal) in moved.positions.iter_mut().zip(moved.normals.iter_mut()) {
-		if normal[1] < 0.5 {
-			continue;
+	for (position, normal) in moved.positions.iter_mut().zip(&moved.normals) {
+		if normal[1] >= 0.5 {
+			position[1] += wave_height(position[0], position[2], size, phase);
 		}
-		position[1] += wave_height(position[0], position[2], size, phase);
-		let (dx, dz) = wave_slope(position[0], position[2], size, phase);
-		*normal = Vec3::new(-dx, 1.0, -dz).normalize().to_array();
 	}
 	moved
 }

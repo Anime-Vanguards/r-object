@@ -787,9 +787,12 @@ pub struct DrawItem {
 	/// ([`highlights::Cutouts`]). Not one by its MaterialVariant's AlphaMode: a Highlight covers that part whole
 	#[doc(hidden)]
 	pub cuts_highlight: bool,
-	/// Glass with Transparency: tints what is behind it (`fs_glass_multiply`, then `fs_glass_add`)
+	/// Glass with Transparency: tints what is behind it (`fs_glass_multiply`, then `fs_glass_add`); see-through water too
 	#[doc(hidden)]
 	pub glass: bool,
+	/// The terrain's water, drawn by entries of its own (`Key::Water` where `glass`, else `Key::WaterOpaque`)
+	#[doc(hidden)]
+	pub water: bool,
 	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
 	/// everything else that blends, and writes no depth, so what is behind it draws over it too
 	#[doc(hidden)]
@@ -851,6 +854,7 @@ impl DrawItem {
 			&& self.with_glass == other.with_glass
 			&& self.by_size == other.by_size
 			&& self.drawn_last == other.drawn_last
+			&& self.water == other.water
 			&& self.on_top == other.on_top
 			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
@@ -931,6 +935,9 @@ pub struct DrawFamilies {
 	pub simple_opaque: [bool; 2],
 	#[doc(hidden)]
 	pub full_opaque: [bool; 2],
+	/// of the opaque parts, the water
+	#[doc(hidden)]
+	pub water_opaque: [bool; 2],
 	#[doc(hidden)]
 	pub occluding: [bool; 2],
 	#[doc(hidden)]
@@ -939,6 +946,9 @@ pub struct DrawFamilies {
 	pub cutouts: [bool; 2],
 	#[doc(hidden)]
 	pub glass: [bool; 2],
+	/// see-through water, not among `glass`
+	#[doc(hidden)]
+	pub water: [bool; 2],
 	#[doc(hidden)]
 	pub blended: [bool; 2],
 	#[doc(hidden)]
@@ -961,10 +971,12 @@ impl DrawFamilies {
 			} else if !draw.transparent {
 				families.opaque[side] = true;
 				families.simple_opaque[side] |= draw.simple_opaque;
-				families.full_opaque[side] |= !draw.simple_opaque;
+				families.full_opaque[side] |= !draw.simple_opaque && !draw.water;
+				families.water_opaque[side] |= draw.water;
 				families.occluding[side] |= draw.occludes;
 			} else if (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth) {
-				families.glass[side] |= draw.glass;
+				families.glass[side] |= draw.glass && !draw.water;
+				families.water[side] |= draw.glass && draw.water;
 				families.blended[side] |= !draw.glass;
 				families.blended_depth[side] |= !draw.glass && draw.write_depth;
 			}
@@ -979,12 +991,14 @@ impl DrawFamilies {
 		// (`flag`: the double-sided parts', or the decals' on posed skinned meshes)
 		for (index, flag) in [false, true].into_iter().enumerate() {
 			let depth_cutout = if samples > 1 { Key::SceneDepthCoverage(flag) } else { Key::SceneDepthCutout(flag) };
-			let (simple, full) = if lean_opaque { (self.simple_opaque[index], self.full_opaque[index]) } else { (false, self.opaque[index]) };
+			let (simple, full) = if lean_opaque { (self.simple_opaque[index], self.full_opaque[index]) } else { (false, self.simple_opaque[index] || self.full_opaque[index]) };
 			let of_side = [
 				(full, Key::Opaque(samples, flag)),
 				(simple, Key::OpaqueSimple(samples, flag)),
 				(self.covered[index], Key::Coverage(samples, flag)),
+				(self.water_opaque[index], Key::WaterOpaque(samples, flag)),
 				(self.glass[index], Key::Glass(samples, flag)),
+				(self.water[index], Key::Water(samples, flag)),
 				(self.blended[index], Key::Transparent(samples, flag)),
 				(self.blended_depth[index], Key::CutoutDepth(samples, flag)),
 				(self.decals[index], Key::Decal(samples, flag)),

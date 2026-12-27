@@ -303,6 +303,7 @@ pub fn view(scene: &Scene, filter: Filter) -> (Scene, Summary) {
 			body_part: None,
 			in_character: false,
 			blends_opaque: false,
+			ripples: None,
 			composite: None,
 			..Part::clone(part)
 		}));

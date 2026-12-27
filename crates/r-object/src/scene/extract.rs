@@ -1511,6 +1511,7 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		composite: None,
 		in_character: characters.holds(document, instance),
 		blends_opaque: false,
+		ripples: None,
 		adorned: None,
 		seed,
 		collision,

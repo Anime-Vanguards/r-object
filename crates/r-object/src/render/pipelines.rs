@@ -185,6 +185,10 @@ pub enum Key {
 	BallOutline(u32),
 	/// Transparent Glass (`fs_glass`, replacing what is behind it, writing its depth)
 	Glass(u32, bool),
+	/// The terrain's water, which no other entry shades: see-through (`fs_water`, as Glass over a copy of the opaque scene)
+	Water(u32, bool),
+	/// and at a WaterTransparency of 0 (`fs_water_opaque`, with the opaque parts)
+	WaterOpaque(u32, bool),
 	/// Depth alone where a transparent part is opaque (`fs_cutout_depth`), after its colour
 	CutoutDepth(u32, bool),
 	/// A part at Transparency 0 whose SurfaceAppearance is in AlphaMode Transparency covering its
@@ -204,7 +208,7 @@ pub enum Key {
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 101;
+	pub const COUNT: usize = 113;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -217,6 +221,8 @@ impl Key {
 			Key::Transparent(samples, double_sided) => Key::Transparent(listed(samples), double_sided),
 			Key::OnTop(samples, double_sided) => Key::OnTop(listed(samples), double_sided),
 			Key::Glass(samples, double_sided) => Key::Glass(listed(samples), double_sided),
+			Key::Water(samples, double_sided) => Key::Water(listed(samples), double_sided),
+			Key::WaterOpaque(samples, double_sided) => Key::WaterOpaque(listed(samples), double_sided),
 			Key::CutoutDepth(samples, double_sided) => Key::CutoutDepth(listed(samples), double_sided),
 			Key::Coverage(samples, double_sided) => Key::Coverage(listed(samples), double_sided),
 			Key::Decal(samples, bind_pose) => Key::Decal(listed(samples), bind_pose),
@@ -265,6 +271,8 @@ impl Key {
 			Key::Transparent(samples, double_sided) => family(34, 64, samples, double_sided),
 			Key::OnTop(samples, double_sided) => family(76, 80, samples, double_sided),
 			Key::Glass(samples, double_sided) => family(38, 66, samples, double_sided),
+			Key::Water(samples, double_sided) => family(101, 105, samples, double_sided),
+			Key::WaterOpaque(samples, double_sided) => family(107, 111, samples, double_sided),
 			Key::CutoutDepth(samples, double_sided) => family(42, 68, samples, double_sided),
 			Key::Coverage(samples, double_sided) => family(46, 70, samples, double_sided),
 			Key::Decal(samples, bind_pose) => family(50, 72, samples, bind_pose),
@@ -319,7 +327,7 @@ impl Key {
 		for flag in [false, true] {
 			keys.extend([Key::Finished(flag), Key::FieldDepth(flag), Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
 			for samples in SAMPLE_COUNTS {
-				keys.extend([Key::Opaque(samples, flag), Key::OpaqueSimple(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
+				keys.extend([Key::Opaque(samples, flag), Key::OpaqueSimple(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::Water(samples, flag), Key::WaterOpaque(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
 			}
 		}
 		keys.extend(SAMPLE_COUNTS.map(Key::Sky));
@@ -974,6 +982,8 @@ impl Pipelines {
 			Key::Transparent(samples, double_sided) => self.mesh_pipeline(samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all),
 			Key::BallOutline(samples) => self.mesh_pipeline(samples, "fs_ball_outline", back, Some(premultiplied), false, all),
 			Key::Glass(samples, double_sided) => self.mesh_pipeline(samples, "fs_glass", cull(double_sided), None, true, all),
+			Key::Water(samples, double_sided) => self.mesh_pipeline(samples, "fs_water", cull(double_sided), None, true, all),
+			Key::WaterOpaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_water_opaque", cull(double_sided), None, true, all),
 			Key::CutoutDepth(samples, double_sided) => self.mesh_pipeline(samples, "fs_cutout_depth", cull(double_sided), None, true, wgpu::ColorWrites::empty()),
 			Key::Coverage(samples, double_sided) => self.mesh_pipeline(samples, "fs_coverage", cull(double_sided), None, true, all),
 			Key::Decal(samples, false) => self.mesh_pipeline(samples, "fs_decal", back, Some(premultiplied), false, all),
