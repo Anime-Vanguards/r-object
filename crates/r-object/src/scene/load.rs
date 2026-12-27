@@ -179,6 +179,8 @@ struct Reading {
 	serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>>,
 	/// Per class, the properties under old names that a playback writes under the new ones ([`replaced`])
 	replaced: HashMap<&'static str, Vec<Replaced>>,
+	/// The same by their names, whatever the class ([`replaced_name`])
+	replaced_names: HashMap<&'static str, Replaced>,
 }
 
 fn reading() -> &'static Reading {
@@ -241,7 +243,8 @@ fn reading() -> &'static Reading {
 				serializes_as.insert(class_name, aliases);
 			}
 		}
-		Reading { database, content_ids, color3uint8_props, serializes_as, replaced }
+		let replaced_names = replaced.values().flatten().map(|replaced| (replaced.name, replaced.clone())).collect();
+		Reading { database, content_ids, color3uint8_props, serializes_as, replaced, replaced_names }
 	})
 }
 
@@ -347,6 +350,7 @@ pub fn content_names(class: &str, name: &str) -> Option<ContentNames> {
 /// A property under an old name that files read here hold under other names: UICorner.CornerRadius (its four corners' radii), a
 /// text's Font (FontFace), ScreenGui.IgnoreGuiInset (ScreenInsets) and a part's BrickColor (Color). The content IDs are apart
 /// ([`content_names`]).
+#[derive(Clone)]
 #[doc(hidden)]
 pub struct Replaced {
 	name: &'static str,
@@ -398,6 +402,12 @@ impl Replaced {
 #[doc(hidden)]
 pub fn replaced(class: &str, name: &str) -> Option<&'static Replaced> {
 	reading().replaced.get(class)?.iter().find(|replaced| replaced.name == name)
+}
+
+/// [`replaced`] where the class isn't known: an old name is of one type in every class that has it.
+#[doc(hidden)]
+pub fn replaced_name(name: &str) -> Option<&'static Replaced> {
+	reading().replaced_names.get(name)
 }
 
 /// A Content or content ID naming a relative local path, as `file://` and that path in `folder`;

@@ -1,3 +1,21 @@
+	/// An old name is of one type and has the same new names in every class that has it, so that a value can be judged by the
+	/// name alone.
+	#[test]
+	fn an_old_name_is_the_same_property_in_every_class() {
+		let database = rbx_reflection_database::get_bundled();
+		let mut found = std::collections::BTreeSet::new();
+		for (&class, descriptor) in &database.classes {
+			for &name in database.superclasses_iter(descriptor).flat_map(|class| class.properties.keys()) {
+				if let Some(replaced) = super::replaced(class, name) {
+					let named = super::replaced_name(name).unwrap();
+					assert_eq!((named.old, named.new_names()), (replaced.old, replaced.new_names()), "{class}.{name}");
+					found.insert(name);
+				}
+			}
+		}
+		assert!(["BrickColor", "CornerRadius", "Font", "IgnoreGuiInset"].iter().all(|name| found.contains(name)), "{found:?}");
+	}
+
 	use super::split_path;
 
 	/// A binary model with any one byte changed after its magic and version is refused or read, and one cut short after

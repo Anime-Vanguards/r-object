@@ -2889,6 +2889,73 @@
 		}
 	}
 
+	/// A live scene that forgets keeps what a recording resolved anew needs: the last value an old name took, not one it didn't, and
+	/// the insets a true of IgnoreGuiInset met, without the ones before.
+	#[test]
+	fn a_live_scene_that_forgets_keeps_what_an_old_name_took() {
+		use rbx_dom_weak::types::Enum;
+		// (TopbarSafeInsets, which a true leaves as they are)
+		let bytes = model(vec![
+			InstanceBuilder::new("ScreenGui").with_name("Gui").with_property("ScreenInsets", Enum::from_u32(3)),
+			InstanceBuilder::new("TextLabel").with_name("Text"),
+			InstanceBuilder::new("UICorner").with_name("Corner"),
+		]);
+		let builder_sans = serde_json::json!({"family": "rbxasset://fonts/families/BuilderSans.json", "weight": 400, "style": 0});
+		// (the target, its property, the sets of an old name, those held, the value at the end)
+		type Case<'a> = (&'a str, &'a str, &'a [&'a str], &'a [usize], serde_json::Value);
+		let cases: [Case; 6] = [
+			("Text", "FontFace", &[r#"{"Font":3}"#, r#"{"Font":46}"#, r#"{"Font":999}"#, r#"{"Font":{"add":1}}"#], &[1], builder_sans.clone()),
+			("Text", "FontFace", &[r#"{"Font":999}"#, r#"{"Font":3}"#, r#"{"Font":46}"#], &[2], builder_sans),
+			("Corner", "TopLeftRadius", &[r#"{"CornerRadius":[0,3]}"#, r#"{"CornerRadius":5}"#], &[0], serde_json::json!([0.0, 3])),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":false}"#, r#"{"IgnoreGuiInset":true}"#], &[0, 1], 1.into()),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":false}"#, r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":true}"#], &[1, 3], 1.into()),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":false}"#], &[1], 2.into()),
+		];
+		for (target, property, sets, held, expected) in cases {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept);
+			let parents = [const { String::new() }; 3];
+			for i in 0..=sets.len() + 1 {
+				let set = i.checked_sub(1).and_then(|set| sets.get(set)).map(|set| format!(r#"{{"at":{i},"target":"{target}","set":{set}}}"#)).unwrap_or_default();
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{set}]}}"#);
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				live.frame().unwrap();
+			}
+			let end = sets.len() as f32 + 1.0;
+			live.forget_before_all(end);
+			let (document, playback) = live.recording();
+			assert_eq!(playback.actions.iter().map(|action| action.at as usize - 1).collect::<Vec<_>>(), held, "{sets:?}");
+			let mut document = document.copy();
+			playback.resolve_at(&document, end).unwrap().apply_state(&mut document).unwrap();
+			let instance = document.dom.descendants().find(|instance| instance.name == target).unwrap();
+			assert_eq!(crate::scene::playback::authored(instance, property), Some(expected), "{sets:?}");
+		}
+	}
+
+	/// A set of an old name by class reaches an instance that joins later, a value that is none of its with its warning.
+	#[test]
+	fn an_old_name_set_by_class_reaches_an_instance_that_joins() {
+		let label = |name: &str| InstanceBuilder::new("TextLabel").with_name(name);
+		let (first, second) = (model(vec![InstanceBuilder::new("Folder").with_name("Rack").with_child(label("First"))]), model(vec![label("Second")]));
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			let set = |at: usize, font: u32| format!(r#"{{"at":{at},"target":"Rack","class":"TextLabel","set":{{"Font":{font}}}}}"#);
+			type Pushed<'a> = (Option<&'a [u8]>, &'a [String], String);
+			let frames: [Pushed; 4] = [(Some(&first), &[String::new()], String::new()), (None, &[], set(1, 46)), (None, &[], set(2, 999)), (Some(&second), &["Rack".to_string()], String::new())];
+			for (i, (scene, parents, action)) in frames.into_iter().enumerate() {
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{action}]}}"#);
+				live.push(LiveFrame { scene, parents, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				let warned = live.frame().unwrap().warnings.iter().filter(|warning| warning.contains(".Font: 999 is not one of its values")).count();
+				assert_eq!(warned, [0, 0, 1, 2][i], "frame {i}");
+			}
+			assert_eq!(live.differed(), 0);
+			let (document, playback) = live.recording();
+			let mut document = document.copy();
+			playback.resolve_at(&document, 3.0).unwrap().apply_state(&mut document).unwrap();
+			let fonts: Vec<_> = document.dom.descendants().filter(|instance| instance.class == "TextLabel").map(|instance| crate::scene::playback::authored(instance, "FontFace").unwrap()["family"].clone()).collect();
+			assert_eq!(fonts, ["rbxasset://fonts/families/BuilderSans.json"; 2]);
+		}
+	}
+
 	/// The warning of a bad value stays one while frames bring only a new time, and in a scene that forgets it goes with the last
 	/// action that gives it.
 	#[test]

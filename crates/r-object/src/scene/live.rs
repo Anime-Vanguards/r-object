@@ -30,7 +30,7 @@ use rbx_dom_weak::types::Ref;
 use serde::Deserialize;
 
 use super::load::Document;
-use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey};
+use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey, changes_nothing};
 use super::typed_delta::in_player_gui;
 use super::{Part, Scene};
 use crate::render::camera::CameraSpec;
@@ -947,7 +947,7 @@ impl Live {
 			let action = &actions[index_at(i)];
 			for (property, value) in &action.set {
 				// (a value relative to the one before: `{"add": ..}`, `{"initial": true}`; its property keeps every action)
-				if value.as_object().is_some_and(|map| map.contains_key("add") || map.contains_key("initial")) {
+				if value.as_object().is_some_and(|map| map.contains_key("add") || map.contains_key("initial")) && !changes_nothing(property, value) {
 					relative.insert((action.target.as_str(), action.class.as_deref(), property.as_str()));
 				}
 			}
@@ -968,8 +968,18 @@ impl Live {
 			}
 			let (target, class) = (action.target.as_str(), action.class.as_deref());
 			let mut holds = action.force;
-			for property in action.set.keys() {
-				holds |= relative.contains(&(target, class, property.as_str())) | latest.insert((0, target, class, property.as_str()));
+			for (property, value) in &action.set {
+				// (a value left out holds nothing and hides none before it)
+				if changes_nothing(property, value) {
+					continue;
+				}
+				let property = property.as_str();
+				if property == "IgnoreGuiInset" && value.as_bool() == Some(true) {
+					// (what a true gives depends on the insets before it, not on another true)
+					holds |= !latest.contains(&(0, target, class, property)) && latest.insert((4, target, class, property));
+					continue;
+				}
+				holds |= relative.contains(&(target, class, property)) | latest.insert((0, target, class, property));
 			}
 			if action.enabled.is_some() {
 				holds |= latest.insert((1, target, class, ""));

@@ -1176,20 +1176,34 @@ fn tween_cycle(tween: &Tween) -> f32 {
 /// the names it is written under, with the value they take. An instance made in memory can still hold the old property, which is
 /// then written too. None for any other property. A value that is none of the old property's changes nothing, and `unread` says so.
 /// A TrussPart's Style keeps its name here ([`StateEvents::channel`] knows both), but a value that is none of its is left out too.
-/// An IgnoreGuiInset of true stays one: what it does depends on the ScreenInsets it meets ([`Channel::given`]).
 fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut unread::Unread) -> Option<Vec<(&'static str, serde_json::Value)>> {
-	use rbx_dom_weak::types::{BrickColor, Enum};
 	let instance = document.dom.get_by_ref(referent)?;
-	let initial = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true);
-	let property = || format!("{}.{name}", path_of(document, referent));
+	let mut left_out = || unread.add(&format!("{}.{name}", path_of(document, referent)), &shown(value));
 	if instance.class == "TrussPart" && matches!(name, "Style" | "style") {
-		let taken = initial || value.get("add").map_or_else(|| variant(value, Some(&Enum::from_u32(0).into())).is_ok(), |add| add.is_number());
+		let taken = is_style(value);
 		if !taken {
-			unread.add(&property(), &shown(value));
+			left_out();
 		}
 		return Some(taken.then(|| (interned(name), value.clone())).into_iter().collect());
 	}
 	let replaced = super::load::replaced(instance.class.as_str(), name)?;
+	let Some(moved) = moved_value(replaced, value) else {
+		left_out();
+		return Some(Vec::new());
+	};
+	let own = instance.properties.contains_key(&rbx_dom_weak::ustr(name)).then(|| (interned(name), value.clone()));
+	Some(replaced.new_names().iter().map(|&new| (new, moved.clone())).chain(own).collect())
+}
+
+/// Whether a TrussPart's Style takes `value`.
+fn is_style(value: &serde_json::Value) -> bool {
+	is_initial(value) || value.get("add").map_or_else(|| variant(value, Some(&rbx_dom_weak::types::Enum::from_u32(0).into())).is_ok(), |add| add.is_number())
+}
+
+/// What the new names of a property take for a playback's `value` of the old one; None for one that is none of its values. An
+/// IgnoreGuiInset of true stays one: what it does depends on the ScreenInsets it meets ([`Channel::given`]).
+fn moved_value(replaced: &super::load::Replaced, value: &serde_json::Value) -> Option<serde_json::Value> {
+	use rbx_dom_weak::types::{BrickColor, Enum};
 	let existing: Variant = match replaced.old {
 		VariantType::Bool => false.into(),
 		VariantType::BrickColor => BrickColor::MediumStoneGrey.into(),
@@ -1198,23 +1212,26 @@ fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_
 	// (a UDim stays one: something to add to it and a NaN in it are what they are for the new names)
 	let pair = |value: &serde_json::Value, number: fn(&serde_json::Value) -> bool| value.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(number));
 	let udim = || value.get("add").map_or_else(|| pair(value, |value| nonfinite::number(value).is_some()), |add| add.is_number() || pair(add, serde_json::Value::is_number));
-	let moved = if initial || (replaced.old == VariantType::UDim && udim()) {
-		Some(value.clone())
-	} else {
-		let old = if replaced.old == VariantType::UDim { None } else { variant(value, Some(&existing)).ok() };
-		match old.and_then(|old| replaced.moved(&old)) {
-			Some(Variant::Enum(_)) if value.as_bool() == Some(true) => Some(value.clone()),
-			Some(Variant::Enum(item)) => Some(serde_json::json!(item.to_u32())),
-			Some(Variant::Font(font)) => Some(font_json(&font)),
-			Some(Variant::Color3uint8(color)) => Some(serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0))),
-			_ => {
-				unread.add(&property(), &shown(value));
-				None
-			}
-		}
-	};
-	let own = (moved.is_some() && instance.properties.contains_key(&rbx_dom_weak::ustr(name))).then(|| (interned(name), value.clone()));
-	Some(moved.iter().flat_map(|moved| replaced.new_names().iter().map(|&new| (new, moved.clone()))).chain(own).collect())
+	if is_initial(value) || (replaced.old == VariantType::UDim && udim()) {
+		return Some(value.clone());
+	}
+	let old = if replaced.old == VariantType::UDim { None } else { variant(value, Some(&existing)).ok() };
+	Some(match replaced.moved(&old?)? {
+		Variant::Enum(_) if value.as_bool() == Some(true) => value.clone(),
+		Variant::Enum(item) => serde_json::json!(item.to_u32()),
+		Variant::Font(font) => font_json(&font),
+		Variant::Color3uint8(color) => serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0)),
+		_ => return None,
+	})
+}
+
+/// Whether a set of `name` to `value` changes nothing wherever it goes, being none of its values ([`moved_property`]).
+#[doc(hidden)]
+pub fn changes_nothing(name: &str, value: &serde_json::Value) -> bool {
+	match name {
+		"Style" | "style" => !is_style(value),
+		_ => super::load::replaced_name(name).is_some_and(|replaced| moved_value(replaced, value).is_none()),
+	}
 }
 
 /// What an action sets on one instance, under the names it keeps the properties by ([`moved_property`]); a name set itself
@@ -1516,8 +1533,8 @@ impl Channel {
 
 	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
 		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys. The numbers between two
-		// BrickColors are other ones or none.
-		if self.integer_id || self.brick_color {
+		// BrickColors are other ones or none, and those between two ScreenInsets other insets.
+		if self.integer_id || self.brick_color || self.property == "ScreenInsets" {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
 		let value = lerp_value(from, to, alpha);
