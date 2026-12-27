@@ -342,7 +342,7 @@ fn particle_shade(input: ParticleOutput, texel: vec4<f32>) -> vec4<f32> {
 	// the background keeps 1 - min(1, opacity · (1 - LightEmission)): negative LightEmission makes a
 	// particle more opaque, never darker than its own colour (particle-basic: negative-half is 129
 	// over black and white)
-	return vec4<f32>(target_steps(frame, sqrt(max(light.radiance, vec3<f32>(0.0))) * alpha), saturate(alpha * (1.0 - input.params.z)));
+	return vec4<f32>(layer_steps(frame, sqrt(max(light.radiance, vec3<f32>(0.0))) * alpha), saturate(alpha * (1.0 - input.params.z)));
 }
 
 // Legacy effects (notes/render.md "Legacy effects") blend in linear light: premultiplied radiance over

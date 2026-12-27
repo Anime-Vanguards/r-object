@@ -656,15 +656,28 @@ fn even_sky_light(frame: Frame) -> vec3<f32> {
 const EVEN_LIT_SCALE: f32 = 0.98;
 
 // What one particle, beam or trail adds lands in whole steps in Studio (particle-quantize: stacks of 50 faint additive squares add
-// their light in multiples of √7.75 / 1023, each one's rounded to the nearest, at Brightness 0.25-4 alike; in a Roblox client the same
+// their light in multiples of √7.75 / 1023, at Brightness 0.25-4 alike; in a Roblox client the same
 // stacks at -2, +1 and +2 EV step as finely as the exposed light. studio-automation beamstep: 340 of 341 stacks of 50 beams show the
 // level of the same stack of particles beside them within one, at -2, 0 and +2 EV). r-object's target is float and unexposed: each
 // one's own light is rounded so. The steps are the surfaces' (render::SCENE_STEP): 1023 of them up to 2.784 give 95.5 % of 5,231
 // recorded levels of gray lit particles exactly, up to 2.7821 88.9 % (studio-automation particle-light and particle-day).
 // (√EXPOSED_CAP over 1023)
 const TARGET_STEP: f32 = 2.785498 / 1023.0;
+// How finely a card holds a layer's light while it blends it into a target of 10 bits a channel: cut down to this share of the target's
+// range, then put on the nearest of its steps. So light goes up a step from 0.562 of one on, from 0.500 on at 63 steps, from 0.562 again
+// at 64, and so on: 99.99 % of 130,000 lights drawn into such a target on a graphics card. 2,099 stacks of 30 particles or beams
+// recorded close around those places, at -2, 0 and +2 EV and at opacity 1 and 4 of 255, all lie on the right side with what the fog of a
+// default place takes 100 studs off (0.13 %), and 831 of them on the wrong one from a half on (studio-automation beamedge, two takes)
+const BLEND_STEPS: f32 = 16384.0;
 
+// A finished colour (a GUI's) on the nearest step: 45 of the 49 recorded greys (recorded_gui_greys_tests.rs)
 fn target_steps(frame: Frame, light: vec3<f32>) -> vec3<f32> {
 	let step = TARGET_STEP / sqrt(frame.environment.z);
 	return round(light / step) * step;
+}
+
+// The light of one particle, beam or trail
+fn layer_steps(frame: Frame, light: vec3<f32>) -> vec3<f32> {
+	let step = TARGET_STEP / sqrt(frame.environment.z);
+	return floor(floor(light / (step * 1023.0) * BLEND_STEPS) / BLEND_STEPS * 1023.0 + 0.5) * step;
 }
