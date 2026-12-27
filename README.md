@@ -1,5 +1,10 @@
 # r-object — Offline Renderer for Roblox 3D Objects
 
+> [!IMPORTANT]
+> **Want to discuss R3 (r-object, r-engine and r-interface) or talk to the maintainers?**
+> 1. Join the [Roblox OSS Community server on Discord](https://discord.gg/W9MGtuwdcG).
+> 2. Write in the [r-object * r-engine * r-interface project thread](https://discord.com/channels/385151591524597761/1568358295247388672).
+
 `r-object` renders Roblox 3D assets offline without opening Roblox Studio or launching a client. It accepts `.rbxm` / `.rbxmx` models, `.rbxl` / `.rbxlx` places, [`.rbx` archives](docs/archives.md) of either, Roblox asset IDs, live exports from an open Studio window, and `.luau` scripts.
 
 Output targets Roblox Studio at maximum graphics quality (quality level 21, `Future` lighting), calibrated against captures taken in Roblox Studio on a capture place that `r-object studio open` launches ([docs/parity.md](docs/parity.md)). A background render service keeps the GPU device, pipelines, meshes, textures, and parsed models warm in memory so many processes can render in parallel.
