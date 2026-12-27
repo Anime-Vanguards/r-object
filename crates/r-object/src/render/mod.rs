@@ -1119,9 +1119,10 @@ fn sun_casters(center: Vec3, sun: Vec3, up: Vec3, square: f32, middle: DVec2, pl
 }
 
 /// The sun's cascades at `quality` whose spheres reach a receiver. The first's middle is its radius ahead of the camera (20 studs
-/// up to a field of view of 52), less half the blur's width, so that the sphere holds the camera and the blur round it, and a point reads this map
-/// up to half the blur's width inside the sphere's rim: the second map takes over 0.3 to 0.4 studs inside it at ShadowSoftness 0.2 (0.39 by this rule),
-/// read from the step between the two on the floor of studio-automation board/neon-fuzz-00, -09, -11, -17 and -18. The others' lie at their splits, each of their three
+/// up to a field of view of 52), less half the blur's width, so that the sphere holds the camera and the blur round it. A point reads a map
+/// up to half the blur's width inside its sphere's rim: of the first the second map takes over 0.3 to 0.4 studs inside it at ShadowSoftness 0.2 (0.39 by this rule),
+/// read from the step between the two on the floor of studio-automation board/neon-fuzz-00, -09, -11, -17 and -18, and of the second 0.05, 0.39 and 0.56 studs inside it at 0, 0.2
+/// and 0.3, to 0.02, where poles' shadows leave it (3d-light/lane-sun-map-2-hard, -soft and -s030). The third and fourth are taken to do the same. The others' middles lie at their splits, each of their three
 /// coordinates along the light (its map's two axes and the sun) at the nearest of its steps ([`SunCascade::step`]). The middles were read from the
 /// recordings SUN_WARP names, to 0.0002 studs in the first map and 0.002 in the others. That the shadow of a view takes the first of
 /// these spheres that holds a point was not fitted. On a floor under a camera with a field of view of 70 the second map gives way to the third on a circle of 53.4
@@ -1150,7 +1151,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let sphere_axes = DMat4::look_at_rh(DVec3::ZERO, -sun.as_dvec3(), up.as_dvec3());
 		let step = SunCascade::step(wide);
 		let rim = 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0));
-		let holds = if index == 0 { radius - rim } else { radius };
+		let holds = radius - rim;
 		let center = if index == 0 {
 			camera.stand() + forward * holds
 		} else {

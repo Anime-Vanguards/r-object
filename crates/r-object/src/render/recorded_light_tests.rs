@@ -1756,6 +1756,24 @@ fn the_floors_far_corner_goes_the_clients_way() {
 	let (off, sorted) = close_up_levels_off(0.0, 1.6, 40.0, &PIXELS);
 	assert!(sorted[sorted.len() - 1] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
+
+/// The client reads the sun's second shadow map only as far as half the blur's width inside its sphere's rim (render::sun_cascades), 0.39 studs at ShadowSoftness 0.2, and then the third,
+/// whose blur is wider. (x, y, level) are pixels of studio-automation 3d-light/lane-sun-map-2-soft in the shadows of four poles that cross that end, none within 6 pixels of another: 14 at
+/// random in the last 0.36 studs before the rim, of those that a map read to its rim leaves 5 to 60 levels off, and 6 from 0.42 to 0.5 studs before it, which the second map still has.
+/// (A fifth pole stands by: its shadow, wide in the third map, takes 4 levels from the seventh pixel.)
+#[test]
+fn the_suns_second_map_gives_way_before_its_sphere_ends() {
+	const PIXELS: [(usize, usize, f32); 20] = [
+		(2543, 820, 109.0), (2535, 835, 20.0), (2545, 843, 84.0), (2476, 1054, 111.0), (2446, 1142, 26.0), (2442, 1157, 89.0), (2306, 1367, 131.0), (2292, 1388, 93.0), (2267, 1401, 122.0), (2282, 1404, 99.0),
+		(343, 1151, 125.0), (351, 1158, 115.0), (359, 1166, 44.0), (355, 1174, 114.0), (363, 1174, 20.0), (365, 1196, 93.0), (382, 1215, 68.0), (397, 1232, 119.0), (403, 1252, 104.0), (404, 1263, 97.0),
+	];
+	const POLES: [([f32; 2], [f32; 2]); 5] =
+		[([-6.887, -35.257], [0.451, 0.857]), ([7.968, -34.174], [0.422, 1.375]), ([8.473, -28.186], [0.442, 1.057]), ([7.765, -25.586], [0.667, 1.122]), ([8.314, 38.224], [0.361, 0.54])];
+	let poles = POLES.map(|([x, z], [deep, wide])| (Vec3::new(x, 2.5, z), Vec3::new(deep, 5.0, wide)));
+	let (off, sorted) = levels_off_on_a_floor(200.0, &poles, 0.2, CameraSpec::LookAt { eye: [0.01, 60.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
+	assert!(sorted[sorted.len() - 1] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
 /// Where the blur of the sun's shadow map reaches an odd number of texels along the rows, the outermost weighs a little less than its row of Pascal's triangle
 /// says (render::add_outermost). (x, y, level) are 30 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b, whose blur reaches 5, drawn at random from
 /// those that moves by 2.5 to 20 levels, 40 or brighter and none within 40 pixels of another. In a calculation of the map with it half are within 0.4 levels and 28

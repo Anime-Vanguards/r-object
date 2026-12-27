@@ -343,16 +343,17 @@ mod sun_shadow_tests {
 
 	/// The first map's last 0.3 to 0.4 studs are read from the second one, at ShadowSoftness 0.2: on the floor of studio-automation board/neon-fuzz-00,
 	/// -09, -11, -17 and -18 (ClockTime 6.5) the client's step between the two lies there, 30,071 pixels by how far inside the first sphere they are.
-	/// The others are read up to their rims, as the third's end on the same floors shows.
+	/// The second's is read as far as its end less the same half of the blur's width (recorded_light_tests), 0.05 studs without a softness; the others are taken to be.
 	#[test]
-	fn the_suns_first_map_gives_way_just_inside_its_sphere() {
+	fn a_sun_map_gives_way_just_inside_its_sphere() {
 		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
 		let camera = CameraSpec::LookAt { eye: [14.0, 9.0, 18.0], target: [0.0, 3.0, 0.0], fov: 50.0 }.place(None, 640, 360);
 		let cascades = sun_cascades(&camera, 16.0 / 9.0, environment::sun_direction(6.5, 38.0), [floor].into_iter(), 0.2, &SUN_SHADOWS);
 		assert_eq!(cascades.iter().map(|cascade| cascade.index).collect::<Vec<_>>(), [0, 1, 2, 3]);
-		let inside = cascades[0].radius - cascades[0].holds;
-		assert!((0.3..0.4).contains(&inside), "{inside}");
-		assert!(cascades[1..].iter().all(|cascade| cascade.holds == cascade.radius));
+		for cascade in &cascades {
+			let inside = cascade.radius - cascade.holds;
+			assert!((0.37..0.4).contains(&inside), "map {}: {inside}", cascade.index);
+		}
 		// (so the sphere it is read in goes through the camera)
 		assert!((camera.stand().distance(cascades[0].center) - cascades[0].holds).abs() < 1e-4);
 	}
