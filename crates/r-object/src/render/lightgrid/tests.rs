@@ -1766,10 +1766,13 @@ pub(crate) use in_test_kit::block;
 		}
 	}
 
-	/// studio-automation 3d-light/lane-voxel-parts: a 4-stud WedgePart filling its voxel holds back 0.243 of the light crossing it along X,
-	/// and 0.245 turned by 90 degrees. 3d-light/lane-voxel-depth-x and -depth-y: a 12-stud one holds back 0.263 along X and 0.258 along
-	/// Y in the voxels its slope cuts. Under a larger wedge's slope a voxel is covered as by a block; one the slope only touches from
-	/// under is not.
+	/// What a voxel cut by a WedgePart's slope holds back of the light crossing it, in 255ths, by the whole steps of the floors (every
+	/// cover cut down to a whole one; the shares leaving the fewest voxels on another step). studio-automation 3d-light/lane-voxel-parts, a
+	/// 4-stud wedge filling its voxel: 62 or 63 along X where it is turned by 90 degrees (2 of 105 voxels off); its other floor says
+	/// 59 to 70. 3d-light/lane-voxel-depth-x and -depth-y, a 12-stud one: 44 (the least tried) to 74, along X and along Y. (Read before without the whole
+	/// 255ths, as 0.263 and 0.258.) Not met: where that wedge fills half the voxel's width too they say 32 to 34 and this gives 31, for
+	/// one voxel of 93 and two of 88. Under a larger wedge's slope a voxel is covered as by a block; one the slope only touches from under
+	/// is not.
 	#[test]
 	fn a_wedge_covers_a_quarter_of_the_voxel_its_slope_cuts_as_recorded() {
 		use crate::scene::build::PartSpec;
@@ -1777,14 +1780,15 @@ pub(crate) use in_test_kit::block;
 			let cframe = Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(degrees.to_radians()), centre);
 			covered(PartSpec { class: "WedgePart", cframe, size: Vec3::splat(size), ..Default::default() })
 		};
-		for (degrees, recorded) in [(0.0, 0.243), (90.0, 0.245)] {
+		let within = |share: f32, least: f32, most: f32| (least - 0.01..=most + 0.01).contains(&(share * 255.0));
+		for (degrees, least, most) in [(0.0, 59.0, 70.0), (90.0, 62.0, 63.0)] {
 			let [share, ..] = wedge(4.0, Vec3::new(6.0, 2.0, 2.0), degrees).expect("the wedge's voxel");
-			assert!((share - recorded).abs() < 0.015, "{degrees} degrees: {share}, {recorded} recorded");
+			assert!(within(share, least, most), "{degrees} degrees: {} of 255, {least} to {most} recorded", share * 255.0);
 		}
 		// a 12-stud wedge, full height at +Z: this voxel under its slope, on it and over it
 		assert_eq!(wedge(12.0, Vec3::new(6.0, 6.0, -2.0), 0.0), Some([1.0; 3]));
 		let [x, y, _] = wedge(12.0, Vec3::new(6.0, 6.0, 6.0), 0.0).expect("a voxel the slope cuts");
-		assert!((x - 0.263).abs() < 0.015 && (y - 0.258).abs() < 0.015, "{x} along X and {y} along Y, 0.263 and 0.258 recorded");
+		assert!(within(x, 44.0, 74.0) && within(y, 44.0, 74.0), "{x} along X and {y} along Y, 44 to 74 of 255 recorded");
 		assert_eq!(wedge(12.0, Vec3::new(6.0, -2.0, 6.0), 0.0), None);
 	}
 
