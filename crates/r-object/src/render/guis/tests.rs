@@ -1044,6 +1044,20 @@ use crate::render::gui_letters::Look;
 		let above = ViewRequest { width: 400, height: 300, camera: CameraSpec::LookAt { eye: [0.01, 20.5, -2.0], target: [0.0; 3], fov: 45.0 }, gui_scale: Some(1.0), ..Default::default() };
 		let (draws, _) = plan_with_skips(&open, &above.camera.place(None, 400, 300), &above);
 		assert_eq!(draws.first().and_then(|draw| draw.tag).map(|(size, _)| size), Some(0), "seen from above");
+		// 404 rows at 1.5 pixels a GUI pixel hold 269 whole ones: name and bar are drawn 404 / 403.5 times as large, as two names
+		// of the scene board are (1.0012334 and 1.0012262, each within 0.000004), the name filtered, the bar with hard edges
+		let stretched = ViewRequest { width: 718, height: 404, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 60.0], target: [0.0; 3], fov: 70.0 }, gui_scale: Some(1.5), ..Default::default() };
+		let (draws, skipped) = plan_with_skips(&open, &stretched.camera.place(None, 718, 404), &stretched);
+		let [name, bar] = draws.as_slice() else {
+			panic!("stretched: {skipped:?}");
+		};
+		assert_eq!([name.tag, bar.tag], [TagPart::Name, TagPart::Bar].map(|part| Some((2, part))));
+		assert_eq!([name.params[3], bar.params[3]], [2.0, 0.0]);
+		for draw in [name, bar] {
+			let pixels = (draw.corners[1].x - draw.corners[0].x) / 60.0 * 202.0 / 35f32.to_radians().tan();
+			let times = pixels / (draw.key.canvas()[0] * draw.key.scale());
+			assert!((times - 1.00123).abs() < 2e-5, "{:?}: {times}", draw.tag);
+		}
 		let (draws, skipped) = plan_at(&open, 101.0);
 		assert!(draws.is_empty() && skipped.iter().any(|entry| entry.reason == "beyond NameDisplayDistance"), "{skipped:?}");
 		let (draws, skipped) = plan_at(&scene(true), 10.0);

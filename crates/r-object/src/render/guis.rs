@@ -1690,8 +1690,14 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				};
 				// (by the camera's distance from the point, whatever the local character's)
 				let size = NameTag::size(relative.length());
-				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers
-				let parts: Vec<(TagPart, f32)> = if name >= 1.0 && bar >= 1.0 {
+				// drawn on the grid a billboard is ([`whole_gui_rows`]): two names of the scene board in a 0.751 client, in a view of
+				// 404 rows at 1.5 pixels a GUI pixel, are 1.0012334 and 1.0012262 times their letters' whole pixels, each within
+				// 0.000004, about the view's middle, where 404 / 403.5 is 1.0012392
+				let share = whole_gui_rows(height, request.gui_scale);
+				let stretched = share < 1.0;
+				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers. Stretched, the
+				// name's letters are read between their texels and the bar's edges stay hard, so they are apart there too
+				let parts: Vec<(TagPart, f32)> = if name >= 1.0 && bar >= 1.0 && !stretched {
 					vec![(TagPart::NameAndBar, 1.0)]
 				} else if bar >= 1.0 {
 					[(TagPart::Name, name), (TagPart::Bar, 1.0)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
@@ -1700,7 +1706,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				};
 				let gui_scale = (request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT) * 1024.0).floor().max(1.0) / 1024.0;
 				let (image_width, image_height) = (width as f32, height as f32);
-				let focal = image_height * 0.5 / tan;
+				let focal = image_height * 0.5 / tan * share;
 				// the point over the head on a whole pixel, the canvas's centre on it (fixtures/name-tags.luau:
 				// the name's baseline and the bar's top keep their rows as the point moves within a pixel)
 				let x = (relative.dot(right) / depth * focal + image_width * 0.5).round();
@@ -1723,8 +1729,8 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 						local_snaps: Arc::from([]),
 						corners: [corner(left, top), corner(left + canvas_width, top), corner(left, top + canvas_height), corner(left + canvas_width, top + canvas_height)],
 						normal: back,
-						// (z: its transparency, a bar's fade)
-						params: [0.0, 1.0, if part == TagPart::Name { 0.0 } else { 1.0 - opacity }, 0.0],
+						// (z: its transparency, a bar's fade; w: letters on nothing, filtered)
+						params: [0.0, 1.0, if part == TagPart::Name { 0.0 } else { 1.0 - opacity }, if stretched && part == TagPart::Name { 2.0 } else { 0.0 }],
 						center: anchor,
 						sort_offset: 0.0,
 						overlay: true,
