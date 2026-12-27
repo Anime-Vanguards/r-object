@@ -3836,8 +3836,8 @@ impl Renderer {
 		gate: Option<&crate::budget::GpuGate>,
 		kept: Option<(&ClipKept, bool)>,
 	) -> Result<(Vec<PendingView<'_>>, RenderStats)> {
-		// a ViewportFrame draws its parts alone: no local lights, Highlights, GUIs, particles, beams or
-		// trails (notes/render.md "ViewportFrames"; Scene::in_viewport_frame leaves them out once, a
+		// a ViewportFrame draws its parts alone: no local lights, Highlights, GUIs, particles, beams,
+		// trails or adornments (notes/render.md "ViewportFrames"; Scene::in_viewport_frame leaves them out once, a
 		// scene given its lighting otherwise is copied without them here)
 		let parts_only;
 		let scene = if scene.environment.viewport.is_some() && scene.has_more_than_parts() {

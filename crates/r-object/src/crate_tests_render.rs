@@ -312,6 +312,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_viewport_place_tests;
     #[cfg(test)]
+    mod recorded_viewport_adornments_tests;
+    #[cfg(test)]
     mod viewport_missing_tests;
     #[cfg(test)]
     mod viewport_place_model_tests;
