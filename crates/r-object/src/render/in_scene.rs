@@ -23,8 +23,14 @@ pub enum Background {
 	/// A ViewportFrame's target: cleared to its background, an sRGB colour (0..1) at an opacity (1 -
 	/// BackgroundTransparency), and written as a PNG with straight alpha. Studio averages its samples'
 	/// colours as they are, so a part's edge mixes the clear colour in at full strength whatever its
-	/// opacity, and clips the mean at 1 (notes/render.md "ViewportFrames").
-	Frame { color: [f32; 3], alpha: f32 },
+	/// opacity, and clips the mean at 1 (notes/render.md "ViewportFrames"). `under`: that background is drawn under the picture already,
+	/// which holds none of it (`alpha` 0, crate::scene::guis::Framed::ground).
+	Frame {
+		color: [f32; 3],
+		alpha: f32,
+		#[serde(default)]
+		under: bool,
+	},
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,7 +166,7 @@ impl ViewRequest {
 			Background::Sky => (0, [0; 4]),
 			Background::Transparent => (1, [0; 4]),
 			Background::Color([r, g, b]) => (2, [r.to_bits(), g.to_bits(), b.to_bits(), 0]),
-			Background::Frame { color: [r, g, b], alpha } => (3, [r.to_bits(), g.to_bits(), b.to_bits(), alpha.to_bits()]),
+			Background::Frame { color: [r, g, b], alpha, under } => (3 + 2 * u8::from(under), [r.to_bits(), g.to_bits(), b.to_bits(), alpha.to_bits()]),
 			Background::Light([r, g, b]) => (4, [r.to_bits(), g.to_bits(), b.to_bits(), 0]),
 		};
 		ViewKey {

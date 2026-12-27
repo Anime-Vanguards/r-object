@@ -1217,6 +1217,21 @@ impl Renderer {
 		(textures, skipped)
 	}
 
+	/// A ViewportFrame's picture without its world, its background alone (scene::guis::Framed::background): one pixel of it.
+	fn frame_background(&self, background: [f32; 4]) -> wgpu::Texture {
+		let one = wgpu::TextureDescriptor {
+			label: Some("gui frame background"),
+			size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Rgba8Unorm,
+			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+			view_formats: &[],
+		};
+		self.gpu.create_texture_with_data(&one, wgpu::util::TextureDataOrder::LayerMajor, &background.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8))
+	}
+
 	/// The worlds a view's GUIs show (scene::guis::Viewport), by the draw's index: a window's drawn by
 	/// this view's camera, at the view's size, transparent where it draws nothing; each framed
 	/// ViewportFrame's by its own camera, at the size the view shows it. Problems and what the worlds
@@ -1265,7 +1280,10 @@ impl Renderer {
 					width: place.size.0,
 					height: place.size.1,
 					camera: frame.instance.map_or(super::super::camera::CameraSpec::CFrame { components: frame.camera, fov: frame.fov, near: None }, super::super::camera::CameraSpec::Instance),
-					background: super::super::Background::Transparent,
+					background: {
+						let [r, g, b, alpha] = frame.background;
+						super::super::Background::Frame { color: [r, g, b], alpha, under: frame.ground > 0.0 }
+					},
 					msaa: request.msaa,
 					supersample: 1,
 					bloom: false,
@@ -1290,6 +1308,12 @@ impl Renderer {
 						}
 					}
 					Err(error) => stats.warnings.push(format!("{}: a ViewportFrame's world not drawn ({error:#})", gui.path)),
+				}
+				let pictures = &mut worlds.entry(index).or_default().pictures;
+				if pictures.last().is_none_or(|picture| picture.framed != at) {
+					let texture = self.frame_background(frame.background);
+					let view = texture.create_view(&Default::default());
+					pictures.push(Picture { texture: Some(texture), view, framed: at, image: None });
 				}
 			}
 			let windows = gui.viewports.iter().filter(|viewport| viewport.kind == ViewportKind::Window).count();
@@ -1500,6 +1524,11 @@ impl Renderer {
 					}
 				}
 				uniform.text_stroke = text_stroke.unwrap_or_default();
+				if let ViewportKind::Framed(framed) = &viewport.kind {
+					let [r, g, b, _] = framed.background;
+					uniform.image = [r, g, b, framed.ground];
+					uniform.reach = FramedDraw::reach(draw, viewport, &placed, draw.grid(Some(texture.as_ref())));
+				}
 				if let (Some(edges), ViewportKind::Shape(shape)) = (edges, &viewport.kind) {
 					// (in the quad's uv down, a GUI pixel being `unit` of it)
 					let unit = place.rect([0.0, 0.0, 1.0, 1.0 / draw.key.canvas()[1]]);

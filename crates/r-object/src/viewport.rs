@@ -104,7 +104,7 @@ pub fn view_request(snapshot: &Snapshot) -> Result<ViewRequest> {
 	}
 	ensure!(snapshot.skybox_orientation.iter().all(|angle| angle.is_finite()), "viewport skyboxOrientation must be finite");
 	let background = match &snapshot.background {
-		Some(fill) => Background::Frame { color: fill.color, alpha: 1.0 - fill.transparency.clamp(0.0, 1.0) },
+		Some(fill) => Background::Frame { color: fill.color, alpha: 1.0 - fill.transparency.clamp(0.0, 1.0), under: false },
 		None => Background::Transparent,
 	};
 	let mut view = ViewRequest { width: snapshot.width, height: snapshot.height, camera: snapshot.camera.clone(), background, bloom: false, ..Default::default() };
@@ -432,7 +432,7 @@ mod tests {
 		let samples = |fields: Value| view_request(&parsed(with(fields))).unwrap().msaa;
 		assert_eq!([json!({ "quality": 10 }), json!({ "quality": 17 }), json!({ "quality": 18 })].map(samples), [1, 2, 4]);
 		assert_eq!([json!({ "quality": 10, "deviceScale": 1.5 }), json!({ "quality": 10, "deviceScale": 2 })].map(samples), [1, 4]);
-		let before = format!("{:?}", ViewRequest { width: 64, height: 64, camera: parsed(snapshot(64)).camera, background: Background::Frame { color: [0.0, 0.0, 1.0], alpha: 1.0 }, bloom: false, ..Default::default() });
+		let before = format!("{:?}", ViewRequest { width: 64, height: 64, camera: parsed(snapshot(64)).camera, background: Background::Frame { color: [0.0, 0.0, 1.0], alpha: 1.0, under: false }, bloom: false, ..Default::default() });
 		for fields in [json!({}), json!({ "deviceScale": 1 }), json!({ "deviceScale": 3 })] {
 			assert_eq!(format!("{:?}", view_request(&parsed(with(fields.clone()))).unwrap()), before, "{fields}");
 		}

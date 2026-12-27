@@ -573,7 +573,7 @@ use crate::render::gui_letters::Look;
 
 		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [8.0, 0.0, 6.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO };
 		let frame = Placement { size: [0.9, 0.0, 0.8, 0.0], position: [0.5, 0.0, 0.5, 0.0], anchor: [0.5, 0.5] };
-		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None };
+		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0 };
 		let gui = Gui {
 			base_content_hash: 7,
 			content_hash: 7,
@@ -589,7 +589,10 @@ use crate::render::gui_letters::Look;
 		};
 		// (where it places itself: no image of the GUI says otherwise)
 		let place = framed.place(&draws[0], &scene.guis[0].viewports[framed.viewport], None).expect("a frame of some size");
-		assert!(place.rect.iter().zip([0.05, 0.1, 0.95, 0.9]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", place.rect);
+		// (its edges on the image's pixels)
+		let (canvas, scale) = (draws[0].key.canvas(), draws[0].key.scale());
+		let edges: [f32; 4] = std::array::from_fn(|edge| (place.rect[edge] - [0.05, 0.1, 0.95, 0.9][edge]) * canvas[edge % 2] * scale);
+		assert!(edges.iter().all(|off| off.abs() < 0.51), "{:?}, {edges:?} pixels off", place.rect);
 		// as tall as the frame shows (0.8 of 6 studs 20 studs off at a 40-degree field: 0.8 of 297 pixels),
 		// at its own proportions (0.9 x 8 by 0.8 x 6 studs)
 		let tall = 0.8 * (6.0 * 720.0 * 0.5 / 20f32.to_radians().tan() / 20.0).round();
@@ -611,7 +614,7 @@ use crate::render::gui_letters::Look;
 			placement: vec![Placement { size, position, anchor: [0.0, 0.0] }],
 			tint: [1.0; 4],
 			scene: Arc::new(Scene::default()),
-			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None }),
+			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0 }),
 			corner_radius: None,
 			clips: Vec::new(),
 			rotation: 0.0,
@@ -640,7 +643,9 @@ use crate::render::gui_letters::Look;
 			// (in the canvas of the whole view its image covers, from the top bar's foot down when inset)
 			let top = if inset { 58.0 * draw.key.scale() / height as f32 } else { 0.0 };
 			let rect = place(&draw.framed[1]).rect;
-			assert!(rect.iter().zip([0.5, top, 1.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-5), "{rect:?}");
+			// (its edges on the image's pixels)
+			let (canvas, scale) = (draw.key.canvas(), draw.key.scale());
+			assert!(rect.iter().zip([0.5, top, 1.0, 1.0]).enumerate().all(|(edge, (a, b))| (a - b).abs() * canvas[edge % 2] * scale < 0.51), "{rect:?}");
 			assert!(draw.overlay && draw.screen == Some(-5));
 		}
 	}
@@ -719,7 +724,7 @@ use crate::render::gui_letters::Look;
 		let tinted = draw(orange, 0.0, 0.0);
 		assert_eq!(plain.0, [40; 3]);
 		assert_eq!(tinted.0, [40, 25, 0]);
-		assert_ne!(plain.2, tinted.2);
+		assert_eq!(plain.2, tinted.2, "what r-interface draws doesn't change with the tint");
 		assert!(plain.1.iter().all(|&c| c > 80), "missing plate: {plain:?}");
 		let green = (f32::from(plain.1[1]) * 160.0 / 255.0).round() as u8;
 		assert!(tinted.1[0].abs_diff(plain.1[0]) <= 1 && tinted.1[1].abs_diff(green) <= 1 && tinted.1[2] == 0, "{plain:?} {tinted:?}");
@@ -2245,7 +2250,7 @@ use crate::render::gui_letters::Look;
 		let frames = |count: u64, over: u64| -> Vec<Viewport> {
 			(0..count)
 				.map(|index| Viewport {
-					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None }),
+					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0 }),
 					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }],
 					tint: [1.0; 4],
 					scene: Arc::new(Scene::default()),

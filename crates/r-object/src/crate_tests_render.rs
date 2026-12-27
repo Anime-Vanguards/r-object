@@ -314,6 +314,8 @@ pub mod render {
         pub(crate) use r_object_test_kit::render::vfx_docs_tests::in_test_kit::{constant, numbers, play};
     }
     #[cfg(test)]
+    mod recorded_viewport_background_tests;
+    #[cfg(test)]
     mod recorded_viewport_camera_tests;
     #[cfg(test)]
     mod recorded_viewport_clips_tests;

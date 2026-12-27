@@ -661,7 +661,7 @@ fn a_kits_texture_alpha_in_a_viewport_frame() {
 	let kit = Kit::new("viewport");
 	let size = 32u32;
 	let background = [0.0, 150.0 / 255.0, 0.0];
-	let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 20.0 }, background: Background::Frame { color: background, alpha: 1.0 }, bloom: false, ..Default::default() };
+	let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 20.0 }, background: Background::Frame { color: background, alpha: 1.0, under: false }, bloom: false, ..Default::default() };
 	let draw = |kind: Kind, texture: &str, transparency: f32| -> [f32; 3] {
 		let mut model = ModelBuilder::new("Model");
 		kit.card(&mut model, kind, Some(texture), transparency, Affine3A::IDENTITY, false);

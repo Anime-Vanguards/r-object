@@ -365,6 +365,13 @@ pub struct Framed {
 	pub over_local_files: Vec<PathBuf>,
 	/// Its UIGradient, which shades its picture as it shades an image.
 	pub gradient: Option<Gradient>,
+	/// What its picture is drawn on: its BackgroundColor3 (sRGB 0..1) and that background's opacity. The two are one layer, which
+	/// ImageColor3, ImageTransparency and a UIGradient shade together, and what is see-through in the world mixes with this colour
+	/// even at BackgroundTransparency 1 (r-interface's docs/viewports.md "Studio compositing rules"); r-interface draws none of it
+	/// ([`ground_out`]), but where it does more to it than is done to the picture ([`viewports`]): its opacity is 0 here.
+	pub background: [f32; 4],
+	/// The opacity of the background r-interface draws under it, where it does; else 0.
+	pub ground: f32,
 }
 
 /// A UIGradient: its colour and transparency across the object (r-interface's gradient_plane: `t` 0 to 1 along
