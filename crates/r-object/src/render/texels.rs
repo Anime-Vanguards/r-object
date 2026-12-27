@@ -520,6 +520,9 @@ pub fn image_key(uri: &str) -> String {
 /// What [`rough_key`] puts before a normal map's URI, a `|`, a metalness map's or nothing, a `|` and a roughness map's.
 const ROUGH_PREFIX: &str = "r-object-rough:";
 
+/// What [`appearance_rough_key`] puts in [`ROUGH_PREFIX`]'s place.
+const APPEARANCE_ROUGH_PREFIX: &str = "r-object-appearance-rough:";
+
 /// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]). On thirteen black blocks under the sun
 /// alone, from DiamondPlate, whose roughness is 0.17 to 0.5, to a rough map under Carpet's normal map, the light's mean is 0.94 to 1.03 of a
 /// client's with it and its contrast 0.89 to 1.09; without the relief the contrast is up to 3.1 times (studio-automation sim-84ee404,
@@ -532,20 +535,37 @@ pub const RELIEF_TO_ROUGHNESS: f32 = 2.4;
 /// metalness too ([`super::Renderer::rough_levels`]). The other two maps keep their plain averages and their own keys.
 #[doc(hidden)]
 pub fn rough_key(normal: Option<&str>, metalness: Option<&str>, roughness: &str) -> String {
+	rough_key_of(ROUGH_PREFIX, normal, metalness, roughness)
+}
+
+/// The texture key of a SurfaceAppearance's own roughness map beside its own normal map (both assets; else the roughness map's own URI): as
+/// [`rough_key`], but its smaller levels widen by [`appearance_relief_roughness`] and stay a map of their own, not in a material's blocks.
+#[doc(hidden)]
+pub fn appearance_rough_key(normal: Option<&str>, roughness: &str) -> String {
+	rough_key_of(APPEARANCE_ROUGH_PREFIX, normal, None, roughness)
+}
+
+fn rough_key_of(prefix: &str, normal: Option<&str>, metalness: Option<&str>, roughness: &str) -> String {
 	let asset = |uri: &str| matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
 	match normal {
 		Some(normal) if asset(normal) && asset(roughness) && !normal.contains('|') => {
 			let metalness = metalness.filter(|metalness| asset(metalness) && !metalness.contains('|')).unwrap_or_default();
-			format!("{ROUGH_PREFIX}{normal}|{metalness}|{roughness}")
+			format!("{prefix}{normal}|{metalness}|{roughness}")
 		}
 		_ => roughness.to_string(),
 	}
 }
 
-/// The normal map's and the roughness map's URIs of a [`rough_key`].
+/// Whether a key is an [`appearance_rough_key`] that names two maps.
+#[doc(hidden)]
+pub fn widens_as_appearance(key: &str) -> bool {
+	key.starts_with(APPEARANCE_ROUGH_PREFIX)
+}
+
+/// The normal map's and the roughness map's URIs of a [`rough_key`] or an [`appearance_rough_key`].
 #[doc(hidden)]
 pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
-	let (normal, rest) = key.strip_prefix(ROUGH_PREFIX)?.split_once('|')?;
+	let (normal, rest) = [ROUGH_PREFIX, APPEARANCE_ROUGH_PREFIX].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.split_once('|')?;
 	Some((normal, rest.split_once('|')?.1))
 }
 
@@ -561,6 +581,21 @@ pub fn rough_metalness(key: &str) -> Option<&str> {
 #[doc(hidden)]
 pub fn relief_roughness(alpha: f32, lost: f32) -> f32 {
 	(alpha + RELIEF_TO_ROUGHNESS * lost).min(1.0).sqrt()
+}
+
+/// How far a SurfaceAppearance's shine widens for lost relief ([`appearance_relief_roughness`]), from 2022 Slate's normal map over 2022 Metal's
+/// roughness on three level squares (studio-automation fleet-1224-ambient/appearance2-20261227T124133, two takes)
+#[doc(hidden)]
+pub const APPEARANCE_RELIEF_TO_ROUGHNESS: f32 = 1.71;
+
+/// [`relief_roughness`] under a SurfaceAppearance: α to the power 1.5 grows, by [`APPEARANCE_RELIEF_TO_ROUGHNESS`] times `lost`, so the same
+/// relief widens a smooth surface's shine far more than a rough one's. With 2022 Leather's normal map over Metal's, Foil's, Leather's and Salt's
+/// roughness a client keeps 0.139, 0.256, 0.685 and 0.838 of the light in the middle of the shine; this keeps 7 and 6 % less and 2 and 4 %
+/// more. A recording made for it chose the power, among five forms that agree on Slate over Metal and whose shares were written down before
+/// it: each of the other four is 17 to 71 % off at one of the roughnesses (texels::tests `an_appearance_s_shine_widens_as_recorded`).
+#[doc(hidden)]
+pub fn appearance_relief_roughness(alpha: f32, lost: f32) -> f32 {
+	(alpha.powf(1.5) + APPEARANCE_RELIEF_TO_ROUGHNESS * lost).powf(2.0 / 3.0).min(1.0).sqrt()
 }
 
 /// The plain averages of a map's texels, `N` numbers each, whose first level comes a row at a time: every smaller level's texel the

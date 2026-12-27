@@ -103,11 +103,69 @@
 		};
 		let kept = key(uri, false);
 		assert_eq!(kept.normal, Some(material_key(uri)));
-		// the roughness map stays as it is, not widened by the relief as a material's
-		assert_eq!(kept.roughness.as_deref(), Some(uri));
-		assert_eq!(key(uri, true).normal, Some(raw_key(&material_key(uri))));
-		// what isn't an upload keeps its own name
-		assert_eq!(key("rbxasset://textures/x.png", false).normal.as_deref(), Some("rbxasset://textures/x.png"));
+		// the roughness map beside it widens by the relief lost, by a SurfaceAppearance's own rule and not in a material's blocks
+		assert_eq!(kept.roughness, Some(appearance_rough_key(Some(uri), uri)));
+		assert_ne!(kept.roughness, Some(rough_key(Some(uri), None, uri)));
+		let pixelated = key(uri, true);
+		assert_eq!((pixelated.normal, pixelated.roughness), (Some(raw_key(&material_key(uri))), Some(raw_key(&appearance_rough_key(Some(uri), uri)))));
+		// what isn't an upload keeps its own name, and the roughness map beside it its plain levels
+		let local = key("rbxasset://textures/x.png", false);
+		assert_eq!((local.normal.as_deref(), local.roughness.as_deref()), (Some("rbxasset://textures/x.png"), Some(uri)));
+	}
+
+	/// A SurfaceAppearance's shine as wide as a client's, once distance has flattened its relief: level squares under the sun with 2022 Leather's
+	/// normal map (0.0239 of the normals' length lost at the level a pixel takes) over 2022 Metal's, Foil's, Leather's and Salt's roughness, and
+	/// with Slate's (0.0031) over Metal's and Foil's. Read from the light over the whole shine as the α of one GGX lobe; two sessions, 0.01 % apart.
+	/// A MaterialVariant of the same maps reads the same, but a material's rule ([`relief_roughness`]) stays at its own number here.
+	/// Source: studio-automation fleet-1224-ambient/widths-t1-20261227T165013 and widths-t2-20261227T222641 (Studio 0.751.0.7511587)
+	#[test]
+	fn an_appearance_s_shine_widens_as_recorded() {
+		for (maps, alpha, lost, client) in [
+			("Leather over Metal", 0.0315, 0.0239, 0.1261),
+			("Leather over Foil", 0.0549, 0.0239, 0.1382),
+			("Leather over Leather", 0.2139, 0.0239, 0.2732),
+			("Leather over Salt", 0.4077, 0.0239, 0.4612),
+			("Slate over Metal", 0.0315, 0.0031, 0.0495),
+			("Slate over Foil", 0.0549, 0.0031, 0.0691),
+		] {
+			let ours = appearance_relief_roughness(alpha, lost).powi(2);
+			assert!((ours / client - 1.0).abs() < 0.035, "{maps}: {ours} not {client}");
+		}
+		assert!((appearance_relief_roughness(0.25, 0.0) - 0.5).abs() < 1e-6, "nothing lost, nothing widened");
+	}
+
+	/// The levels a surface reads of it: the rule above at every smaller level, the first as uploaded, in the blocks of a map alone; a flat
+	/// normal map widens nothing.
+	#[test]
+	fn an_appearance_s_roughness_levels_take_in_the_lost_relief() {
+		let [relief, flat, rough] = [1, 2, 3].map(|n| format!("rbxassetid://787878{n}"));
+		let texels = |texel: &dyn Fn(usize) -> [u8; 4]| (0..16 * 16).flat_map(texel).collect::<Vec<u8>>();
+		let (state, renderer) = seeded("appearance-levels", &relief, &texels(&|index| [if index % 2 == 0 { 204 } else { 51 }, 128, 255, 255]));
+		seed(state.path(), &flat, &texels(&|_| [128, 128, 255, 255]));
+		seed(state.path(), &rough, &texels(&|_| [128, 128, 128, 255]));
+		// half the texels lean 0.6 one way and half the other: a fifth of the normals' length is lost
+		let widened = appearance_relief_roughness(0.502 * 0.502, 0.2);
+		for (normal, smaller) in [(&relief, widened), (&flat, 0.502)] {
+			let key = appearance_rough_key(Some(normal), &rough);
+			assert_eq!((rough_maps(&key), rough_metalness(&key)), (Some((normal.as_str(), rough.as_str())), None));
+			assert_eq!(super::super::downloads::key_source(&key), rough);
+			for key in [key.clone(), raw_key(&key)] {
+				let made = renderer.texture_image(&key, TextureUse::Scalar).expect("the upload").into_image();
+				let blocks = renderer.gpu.supports_bc() && !key.starts_with(RAW_PREFIX);
+				assert_eq!(made.format, if blocks { r_object_image::PixelFormat::Bc4 } else { r_object_image::PixelFormat::Rgba8 });
+				let image = r_object_image::to_rgba8(&made);
+				assert_eq!((image.width, image.height, image.levels.len()), (16, 16, 5));
+				for (level, want) in [0.502, smaller, smaller, smaller, smaller].into_iter().enumerate() {
+					for texel in image.levels[level].chunks_exact(4) {
+						let value = texel[0] as f32 / 255.0;
+						assert!((value - want).abs() < 0.008, "{key}, level {level}: {value} not {want}");
+					}
+				}
+			}
+		}
+		assert_eq!(appearance_rough_key(None, &rough), rough);
+		assert_eq!(appearance_rough_key(Some("rbxasset://textures/x.png"), &rough), rough);
+		drop(renderer);
 	}
 
 	/// Each smaller level of a material's downloaded colour map takes eight texels of the one before each way, under a Mitchell filter, in

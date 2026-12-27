@@ -15,7 +15,7 @@ impl super::super::Renderer {
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw), lasting: true });
 		}
 		if let Some((normal, roughness)) = rough_maps(uri) {
-			return self.rough_levels(normal, rough_metalness(uri), roughness, self.gpu.supports_bc() && !raw);
+			return self.rough_levels(normal, rough_metalness(uri), roughness, self.gpu.supports_bc() && !raw, widens_as_appearance(uri));
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
@@ -35,8 +35,10 @@ impl super::super::Renderer {
 	/// levels it lacks above its own first, which stands for lost relief too (pre-2022 Foil's is 4 x 4 beside 512 x 512). The plain
 	/// levels alone where either map brings its own, and where Roblox will not give the normal map ([`super::super::refused_for_good`]),
 	/// which a surface then draws without. A metalness map it will not give counts as none. One of the two that has only not come (offline,
-	/// a timeout) fails this map too, or the levels made without it would stay once it is there.
-	fn rough_levels(&self, normal: &str, metalness: Option<&str>, roughness: &str, bc: bool) -> Result<Made> {
+	/// a timeout) fails this map too, or the levels made without it would stay once it is there. An `appearance`'s ([`appearance_rough_key`])
+	/// widens by [`appearance_relief_roughness`] and keeps the blocks of a map alone, BC4: 2022 Metal's roughness is over 1 level of 255 off a
+	/// client's at 23 % of the pixels in those, at 47 % in a material's.
+	fn rough_levels(&self, normal: &str, metalness: Option<&str>, roughness: &str, bc: bool, appearance: bool) -> Result<Made> {
 		use r_object_image::{LevelEncoder, PixelFormat};
 		let fetch = |uri: &str| self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"));
 		let bytes = fetch(roughness)?;
@@ -64,7 +66,9 @@ impl super::super::Renderer {
 		// how many halvings the normal map is larger by
 		let above = (relief.size.0 as usize / width).min(relief.size.1 as usize / height).max(1).ilog2() as usize;
 		let size = ((width << above) as u32, (height << above) as u32);
-		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { PixelFormat::Bc1 } else { PixelFormat::Rgba8 };
+		let blocks = if appearance { PixelFormat::Bc4 } else { PixelFormat::Bc1 };
+		let format = if bc && size.0.is_multiple_of(4) && size.1.is_multiple_of(4) { blocks } else { PixelFormat::Rgba8 };
+		let widened = if appearance { appearance_relief_roughness } else { relief_roughness };
 		let encoder = |(width, height)| match format {
 			PixelFormat::Bc1 => r_object_image::rough_level(width, height),
 			_ => LevelEncoder::new(format, width, height),
@@ -85,8 +89,8 @@ impl super::super::Renderer {
 			*metal = rest;
 			let under = relief.iter().copied().chain(std::iter::repeat(0.0)).zip(metals.iter().copied().chain(std::iter::repeat(0)));
 			let texels = row.iter().zip(under).flat_map(|([value], (lost, metal))| {
-				let value = (relief_roughness(*value, lost) * 255.0 + 0.5) as u8;
-				// (without BC a surface reads the red)
+				let value = (widened(*value, lost) * 255.0 + 0.5) as u8;
+				// (outside a material's blocks a surface reads the red)
 				if format == PixelFormat::Bc1 { [metal, value, 0, 255] } else { [value, value, value, 255] }
 			});
 			encoder.push(&texels.collect::<Vec<u8>>());

@@ -10962,6 +10962,9 @@ impl Renderer {
 				// an uploaded normal map of its own lies in the blocks a material's does
 				// (texels::tests `a_surface_appearance_s_normal_map_is_kept_as_a_materials`)
 				let normal = appearance.normal_map.as_deref().map(texels::material_key).or(normal);
+				// and a roughness map beside it widens by the relief it loses with distance (`an_appearance_s_shine_widens_as_recorded`)
+				let widened = appearance.roughness_map.as_deref().map(|map| texels::appearance_rough_key(appearance.normal_map.as_deref(), map));
+				let roughness = widened.or(roughness);
 				let key = |map: Option<String>| if appearance.pixelated { map.map(|map| texels::raw_key(&map)) } else { map };
 				let [color, normal, metalness, roughness, emissive] = [color, normal, metalness, roughness, emissive].map(key);
 				// a mask image glows by its red channel alone, as a pack's third layer holds it (sa-emission-sweep:

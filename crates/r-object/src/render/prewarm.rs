@@ -441,15 +441,15 @@ impl CpuPrewarm {
 		}
 		for part in &scene.parts {
 			if let Some(sa) = &part.surface_appearance {
-				for (opt, usage) in [
-					(&sa.color_map, TextureUse::Color),
-					(&sa.normal_map, TextureUse::Normal),
-					(&sa.metalness_map, TextureUse::Scalar),
-					(&sa.roughness_map, TextureUse::Scalar),
+				// (its normal map and its roughness map as `part_material` keys them)
+				let roughness = sa.roughness_map.as_deref().map(|map| texels::appearance_rough_key(sa.normal_map.as_deref(), map));
+				for (map, usage) in [
+					(sa.color_map.clone(), TextureUse::Color),
+					(sa.normal_map.as_deref().map(texels::material_key), TextureUse::Normal),
+					(sa.metalness_map.clone(), TextureUse::Scalar),
+					(roughness, TextureUse::Scalar),
 				] {
-					if let Some(uri) = opt {
-						// (its normal map as `part_material` keys it)
-						let key = if usage == TextureUse::Normal { texels::material_key(uri) } else { uri.to_string() };
+					if let Some(key) = map {
 						push_tex(&mut tex_keys, key, usage);
 					}
 				}
