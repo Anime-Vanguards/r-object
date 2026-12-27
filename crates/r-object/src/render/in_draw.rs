@@ -797,6 +797,9 @@ pub struct DrawItem {
 	/// An adornment's piece: it and the see-through parts at its distance draw the larger first (`submit_views`)
 	#[doc(hidden)]
 	pub by_size: bool,
+	/// A character's part or a Decal on one (`drawn_last`): see-through, it draws after everything else that blends
+	#[doc(hidden)]
+	pub drawn_last: bool,
 	/// (part index, ZIndex, decal index): decals of one part in ZIndex order, and of see-through parts at one distance too
 	#[doc(hidden)]
 	pub decal_order: (u32, i32, u32),
@@ -847,6 +850,7 @@ impl DrawItem {
 			&& self.cuts_highlight == other.cuts_highlight
 			&& self.with_glass == other.with_glass
 			&& self.by_size == other.by_size
+			&& self.drawn_last == other.drawn_last
 			&& self.on_top == other.on_top
 			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)

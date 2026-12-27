@@ -1993,6 +1993,31 @@ pub fn layer_draws(far_steps: &[u8], count: usize, steps: &[u8]) -> Vec<Vec<usiz
 	draws
 }
 
+/// Whether a part, see-through, draws after everything else that blends, what is before it too, as a Roblox client draws all that is in a
+/// Humanoid's model but ForceField (studio-automation parity-char-heads: a Torso at Transparency 0.5 covers the sheets, the Beam, the particle, the
+/// SurfaceGui, the BillboardGui and the Decal before it, and an accessory's Handle, a Part that is no limb, a Head without a mesh, an R15 limb
+/// and Torsos of Wood and Neon cover a sheet). Among themselves, one character's or two, they go by their distance.
+#[doc(hidden)]
+pub fn drawn_last(part: &Part) -> bool {
+	part.in_character && part.material != crate::cost::FORCEFIELD
+}
+
+/// `items` with those that are `late` behind the last of the `others`, each lot in its order; one behind them already stays where it is.
+#[doc(hidden)]
+pub fn moved_behind<T>(mut items: Vec<T>, late: impl Fn(&T) -> bool, others: impl Fn(&T) -> bool) -> Vec<T> {
+	let Some(last) = items.iter().rposition(others) else {
+		return items;
+	};
+	if !items[..last].iter().any(&late) {
+		return items;
+	}
+	let rest = items.split_off(last + 1);
+	let (moved, mut order): (Vec<T>, Vec<T>) = items.into_iter().partition(late);
+	order.extend(moved);
+	order.extend(rest);
+	order
+}
+
 /// The blend order cut into runs (`legacy[i]`: whether its i-th draw is a legacy effect's): what blends up
 /// to the first legacy effect (drawn with the scene, perhaps nothing), then each run of legacy effects and
 /// each run of what blends after one, in order.
@@ -6461,6 +6486,7 @@ impl Renderer {
 					glass: false,
 					with_glass: false,
 					by_size: false,
+					drawn_last: drawn_last(part),
 					// (the layout adds the part's first draw)
 					decal_order: (0, decal.z_index, decal_index as u32),
 					highlight_only: false,
@@ -6803,6 +6829,7 @@ impl Renderer {
 				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && opacity < 1.0 && !part.shadow_only,
 				with_glass: part.decal_material() == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				by_size: piece,
+				drawn_last: drawn_last(part),
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
 				on_top,
@@ -6896,6 +6923,7 @@ impl Renderer {
 					glass: false,
 					with_glass: false,
 					by_size: false,
+					drawn_last: false,
 					decal_order: (0, 0, 0),
 					highlight_only: false,
 					on_top: None,
@@ -9025,6 +9053,11 @@ impl Renderer {
 			b.0.total_cmp(&a.0).then(first.0.cmp(&second.0)).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
 		});
 		transparent = placed.into_iter().map(|(_, item)| item).collect();
+		// a character's see-through parts after all of that but what is drawn over the world; Glass and the opaque parts whose alpha blends keep
+		// their places. (Under a depth of field each stays in its far blur's layer.) A Trail and a Fire weren't recorded: they go as Beams do
+		let on_top = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.on_top.is_some());
+		let last = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass);
+		transparent = moved_behind(transparent, |(_, item)| last(item) && !on_top(item), |(_, item)| !last(item) && !on_top(item));
 		// the order's runs: what blends up to the first legacy effect goes with the scene; then each run of
 		// legacy effects into their layer, composited over what is drawn so far, and each run of what blends
 		// after one into a layer of its own (premultiplied in √x over transparent black, as the scene would
