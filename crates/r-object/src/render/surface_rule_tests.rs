@@ -790,7 +790,8 @@ fn ball_marks_follow_the_cube_uvs_across_each_triangle() {
 /// of a 15 by 30 top. Universal and Weld take the coordinates that Studs, Inlet and the materials
 /// take: on Balls and Sphere SpecialMeshes recorded in Studio 0.751 (studio-automation sim-385b170, ro-surf-1223
 /// ballmarks, three views) their marks lie closer to the client's so than projected onto the cube.
-/// The image changes colour between the points, independently of the green channel used to see the marks.
+/// A SurfaceAppearance's image changes colour between the points, independently of the green channel used to see the marks (a
+/// Sphere shows no TextureId).
 #[test]
 fn scaled_sphere_marks_use_the_drawn_top_face() {
 	use super::docs_parts_tests::{body, look, one};
@@ -812,16 +813,14 @@ fn scaled_sphere_marks_use_the_drawn_top_face() {
 		model.set(part, "TopSurface", Enum::from_u32(surface));
 		model.set(part, "BackSurface", Enum::from_u32(2));
 		let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(3)).with_property("Scale", Vector3::new(0.5, 2.0, 1.0));
+		model.child(part, mesh);
 		if surface == 4 {
-			model.child(part, mesh);
 			model.child(part, InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", image.clone()));
-		} else {
-			model.child(part, mesh.with_property("TextureId", image.clone()));
 		}
 		let shot = look(&studio, model, Vec3::new(-1.0, 8.0, -2.0).normalize());
 		let a = shot.pixel(45, 57);
 		let b = shot.pixel(42, 66);
-		assert!(a[0] > a[2] + 40 && b[2] > b[0] + 40, "surface {surface}: image {a:?}, {b:?}");
+		assert!(surface != 4 || a[0] > a[2] + 40 && b[2] > b[0] + 40, "surface {surface}: image {a:?}, {b:?}");
 		assert!(sign * (a[1] - b[1]) > 6, "surface {surface}: marks {a:?}, {b:?}");
 	}
 }
