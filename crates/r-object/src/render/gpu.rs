@@ -1050,10 +1050,19 @@ impl Gpu {
 		self.pipelines_made.fetch_add(1, std::sync::atomic::Ordering::Release);
 	}
 
-	/// Counts `bytes` written through the queue (`write_texture`, `write_buffer`); past
-	/// UPLOAD_FLUSH_BYTES since the last submission, submits so wgpu carries staging copies to the
-	/// GPU. Submissions are pipelined non-blockingly up to `MAX_IN_FLIGHT_UPLOAD_BYTES`, waiting only
-	/// on the oldest in-flight batch when the cap is hit.
+	/// How many uploaded bytes may be on their way to the GPU before [`Gpu::uploaded`] waits: on a software adapter one
+	/// batch. WARP copies buffers one after another, byte by byte, out of memory the CPU does not cache (685 MB took over
+	/// three minutes on a busy PC): behind four batches a picture can wait longer than the 60 s [`Gpu::wait_for`] gives it.
+	#[doc(hidden)]
+	pub fn upload_cap(&self) -> u64 {
+		if self.is_software() { UPLOAD_FLUSH_BYTES } else { MAX_IN_FLIGHT_UPLOAD_BYTES }
+	}
+
+	/// Counts `bytes` written through the queue (`write_texture`, `write_buffer`) or into a buffer made
+	/// with its contents; past UPLOAD_FLUSH_BYTES since the last submission, submits so wgpu carries
+	/// staging copies to the GPU. Submissions are pipelined non-blockingly up to [`Gpu::upload_cap`],
+	/// waiting only on the oldest in-flight batch when the cap is hit. Whoever uploads a mesh or a
+	/// texture calls it: what is not counted all goes with the next submission, whosever that is.
 	pub fn uploaded(&self, bytes: u64) {
 		use std::sync::atomic::Ordering;
 		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < UPLOAD_FLUSH_BYTES {
@@ -1075,7 +1084,7 @@ impl Gpu {
 					ring.in_flight_bytes = ring.in_flight_bytes.saturating_sub(freed);
 				}
 			}
-			if ring.in_flight_bytes + pending <= MAX_IN_FLIGHT_UPLOAD_BYTES {
+			if ring.in_flight_bytes + pending <= self.upload_cap() {
 				break;
 			}
 			let Some((oldest, freed)) = ring.in_flight.pop_front() else {

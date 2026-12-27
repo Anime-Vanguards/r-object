@@ -100,14 +100,14 @@
 		assert_eq!(written.get(), 16 * 1024);
 	}
 
-	/// Uploads past [`MAX_IN_FLIGHT_UPLOAD_BYTES`] wait for the oldest batch, and no more than that is ever in flight.
+	/// Uploads past [`Gpu::upload_cap`] wait for the oldest batch, and no more than that is ever in flight.
 	#[test]
 	fn uploads_past_the_cap_wait_for_the_oldest_batch() {
 		let gpu = crate::render::test_gpu();
 		for _ in 0..6 {
 			gpu.uploaded(UPLOAD_FLUSH_BYTES);
 		}
-		assert!(gpu.upload_ring.lock().in_flight_bytes <= MAX_IN_FLIGHT_UPLOAD_BYTES);
+		assert!(gpu.upload_ring.lock().in_flight_bytes <= gpu.upload_cap());
 	}
 
 	/// A run with `R_OBJECT_SHADER_DIR` keeps its pipelines in a file of its own, named by what the folder holds: the
