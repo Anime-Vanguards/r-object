@@ -436,6 +436,9 @@ impl CpuPrewarm {
 				}
 			}
 		}
+		for uri in crate::scene::terrain::all_ripple_maps(scene) {
+			push_tex(&mut tex_keys, uri, TextureUse::Color);
+		}
 		for part in &scene.parts {
 			if let Some(sa) = &part.surface_appearance {
 				for (opt, usage) in [
@@ -452,11 +455,6 @@ impl CpuPrewarm {
 				}
 				if let Some(mask) = &sa.emissive_mask {
 					push_tex(&mut tex_keys, texels::mask_key(mask), TextureUse::Color);
-				}
-			}
-			if let Some(at) = part.ripples {
-				for uri in crate::scene::terrain::ripple_maps(at) {
-					push_tex(&mut tex_keys, uri, TextureUse::Color);
 				}
 			}
 			if let Some(tex) = &part.texture {

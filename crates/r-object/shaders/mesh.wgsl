@@ -2041,11 +2041,21 @@ struct WaterPlane {
 	// the surface's normal, towards the camera
 	n: vec3<f32>,
 	at: vec2<f32>,
+	// how the place in the maps, in tiles, changes from pixel to pixel
+	dx: vec2<f32>,
+	dy: vec2<f32>,
 	// the directions the maps' lean counts along
 	right: vec3<f32>,
 	up: vec3<f32>,
 }
+fn water_in_plane(p: vec3<f32>, level: bool, across: bool) -> vec2<f32> {
+	return select(select(p.xy, p.zy, across), p.xz, level);
+}
 fn water_plane(input: VertexOutput, front_facing: bool) -> WaterPlane {
+	// (of the place in the world: where the water's top turns into its side inside a triangle, two neighbouring pixels have their places
+	// in the maps in different planes, and the difference of the two is no distance)
+	let dx = dpdx(input.world_position) / WATER_TILE;
+	let dy = dpdy(input.world_position) / WATER_TILE;
 	var plane: WaterPlane;
 	plane.n = normalize(input.world_normal);
 	if (!front_facing) {
@@ -2054,7 +2064,9 @@ fn water_plane(input: VertexOutput, front_facing: bool) -> WaterPlane {
 	let facing = abs(plane.n);
 	let level = facing.y >= max(facing.x, facing.z);
 	let across = facing.x > facing.z;
-	plane.at = select(select(input.world_position.xy, input.world_position.zy, across), input.world_position.xz, level);
+	plane.at = water_in_plane(input.world_position, level, across);
+	plane.dx = water_in_plane(dx, level, across);
+	plane.dy = water_in_plane(dy, level, across);
 	plane.right = select(select(vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), across), vec3<f32>(-1.0, 0.0, 0.0), level);
 	plane.up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), level);
 	return plane;
@@ -2071,8 +2083,7 @@ struct Water {
 	lean: vec2<f32>,
 }
 
-// `dx`, `dy`: how the place in the maps, in tiles, changes from pixel to pixel
-fn shade_water(input: VertexOutput, plane: WaterPlane, dx: vec2<f32>, dy: vec2<f32>) -> Water {
+fn shade_water(input: VertexOutput, plane: WaterPlane) -> Water {
 	let instance = instances[input.instance];
 	let n = plane.n;
 	// (WaterColor is in the vertices, a colour of the part's own in the instance)
@@ -2084,7 +2095,7 @@ fn shade_water(input: VertexOutput, plane: WaterPlane, dx: vec2<f32>, dy: vec2<f
 	let ambient = flat_ambient_light(reach) + light_grid_sky_light(n, sky_light(frame, n), reach) * frame.environment.x;
 	water.body = albedo * (WATER_AMBIENT * ambient + WATER_SUN / PI * frame.sun_color.rgb * shadow);
 	if (instance.tiling.y > 0.0) {
-		water.lean = water_ripple(input.instance, plane.at, dx, dy);
+		water.lean = water_ripple(input.instance, plane.at, plane.dx, plane.dy);
 	}
 	let lean = water.lean.x * plane.right + water.lean.y * plane.up;
 	let straight = sqrt(max(1.0 - dot(water.lean, water.lean), 0.0)) * n;
@@ -2128,10 +2139,7 @@ fn water_light(water: Water, opacity: f32, behind: vec3<f32>) -> vec3<f32> {
 // Water that shows what is behind it, in the see-through pass over the copy of the opaque scene as Glass is
 @fragment
 fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let plane = water_plane(input, front_facing);
-	let dx = dpdx(plane.at) / WATER_TILE;
-	let dy = dpdy(plane.at) / WATER_TILE;
-	let water = shade_water(input, plane, dx, dy);
+	let water = shade_water(input, water_plane(input, front_facing));
 	// what the ripple bends into view, held at the picture's edge; nothing nearer than the water, and nothing at all where Glass
 	// bends nothing either (frame.counts.w bit 3, below quality level 16: recorded at every level from 1 to 21, Studio's ripples bend
 	// from 16 on, and at 15 what little shows through the water stands straight)
@@ -2149,10 +2157,7 @@ fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 // Water at a WaterTransparency of 0, in the opaque pass: nothing behind it is read
 @fragment
 fn fs_water_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let plane = water_plane(input, front_facing);
-	let dx = dpdx(plane.at) / WATER_TILE;
-	let dy = dpdy(plane.at) / WATER_TILE;
-	let water = shade_water(input, plane, dx, dy);
+	let water = shade_water(input, water_plane(input, front_facing));
 	let shown = fade(input, vec4<f32>(water_light(water, 1.0, vec3<f32>(0.0)), 1.0));
 	return vec4<f32>(sqrt(max(shown.rgb, vec3<f32>(0.0))), 1.0);
 }

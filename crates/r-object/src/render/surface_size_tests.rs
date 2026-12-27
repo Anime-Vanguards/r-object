@@ -80,8 +80,8 @@ fn the_surface_shader_stays_small_enough_for_the_software_renderer() {
 	let wgsl = super::pipelines::surface_source(true);
 	let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
 	let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
-	// (the decal's is the longest of all entry points, a little over the ordinary surface's)
-	let sizes = ["fs_opaque", "fs_decal"].map(|entry| {
+	// (the decal's is the longest of all entry points, a little over the ordinary surface's; the water has two of its own)
+	let sizes = ["fs_opaque", "fs_decal", "fs_water", "fs_water_opaque"].map(|entry| {
 		let (source, name) = hlsl(&module, &info, entry);
 		let (mut code, mut errors) = (null_mut(), null_mut());
 		// SAFETY: every pointer is to something that outlives the call, or null where the function takes none

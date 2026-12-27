@@ -4,7 +4,7 @@
 //! which leaves out the glints of the ripples. Without an install the water is smooth and has none.
 
 use glam::{IVec3, Vec3};
-use rbx_dom_weak::types::{CFrame, Color3, ContentId, Enum, Matrix3, Variant, Vector3};
+use rbx_dom_weak::types::{CFrame, Color3, Content, ContentId, Enum, Matrix3, Variant, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
 use super::camera::CameraSpec;
@@ -156,6 +156,12 @@ fn ambient(environment: &mut Environment) {
 	(environment.ambient, environment.outdoor_ambient) = (Vec3::ONE, Vec3::ONE);
 }
 
+/// A bright sun straight above, whose glint shows the ripples, and some ambient light
+fn sunlit(environment: &mut Environment) {
+	(environment.ambient, environment.outdoor_ambient) = (Vec3::splat(0.5), Vec3::splat(0.5));
+	(environment.brightness, environment.clock_time, environment.geographic_latitude) = (10.0, 12.0, 0.0);
+}
+
 fn near(name: &str, shown: [i32; 3], studio: [i32; 3], within: i32) {
 	assert!((0..3).all(|channel| (shown[channel] - studio[channel]).abs() <= within), "{name}: {shown:?}, Studio {studio:?}");
 }
@@ -282,32 +288,92 @@ fn glints_reach_as_far_as_the_quality_level_lights_per_pixel() {
 }
 
 /// The ripples move over a mesh that stays: a clip and a live view, which keep the scene from frame to frame, draw the picture of
-/// the moment, and no two moments share one.
+/// the moment, and no two moments share one. Clear water bends the plates under it, opaque water shows them in the sun's glint alone.
 #[test]
 fn a_kept_scene_draws_the_ripples_of_the_moment() {
 	let studio = Studio::without_an_install("water-kept");
 	for map in 1..=24 {
 		studio.installed_flat(&format!("textures/water/normal_{map:02}.dds"), [128, 128, 128, 128 + 5 * map]);
 	}
-	let scene_at = |step: u32| {
-		let mut scene = pool(&studio, [0.0; 3], 1.0, 0.0, None, ambient, 10.0);
+	let water = |scene: &Scene| scene.parts.iter().find(|part| part.ripples.is_some()).expect("water").clone();
+	for (kind, transparency) in [("clear", 1.0), ("opaque", 0.0)] {
+		let scene_at = |step: u32| {
+			let mut scene = pool(&studio, [0.0; 3], transparency, 0.0, None, sunlit, 10.0);
+			crate::scene::terrain::advance(&mut scene, step as f32 / 96.0);
+			scene
+		};
+		// (eight steps from a map to the next: 7 to 8 takes other maps, and so does 9 to 40)
+		let steps = [4u32, 5, 7, 8, 9, 40, 4];
+		let fresh = steps.map(|step| from_above(&studio, &scene_at(step), 70.0, None));
+		assert_eq!(fresh[0], fresh[6]);
+		assert!((0..5).all(|index| fresh[index] != fresh[index + 1]), "{kind}: two moments share a picture");
+		for (name, kept) in [("a clip", ClipKept::new()), ("a live view", ClipKept::live())] {
+			for (step, fresh) in steps.iter().zip(&fresh) {
+				let (images, _) = studio.renderer.render_kept(&scene_at(*step), &[above(70.0, None)], &kept).unwrap();
+				assert!(images[0].rgba.as_chunks::<4>().0 == &fresh[..], "{kind}, {name}, step {step}");
+			}
+		}
+		let diff = |a: u32, b: u32| classify_part_diff(&water(&scene_at(a)), &water(&scene_at(b)));
+		assert!(diff(4, 4) == PartDiff::Same);
+		assert!(diff(4, 5) == PartDiff::Fast { cframe: false, tiling: true, transparency: false }, "{kind}: between the same two maps only the instance changes");
+		assert!(diff(7, 8) == PartDiff::Full, "{kind}: other maps");
+	}
+}
+
+/// Opaque water draws by itself between the other opaque parts and the cut-outs, which are drawn with other maps bound: a pool with two
+/// parts standing out of it and a cut-out over it is the same picture in a view that keeps its scene as drawn anew, with one, two and
+/// four samples a pixel, while the ripples run and WaterTransparency goes from 0 to 0.5 and back.
+#[test]
+fn opaque_water_leaves_the_parts_around_it_as_they_are_in_a_kept_view() {
+	let studio = Studio::without_an_install("water-among-parts");
+	for map in 1..=24 {
+		studio.installed_flat(&format!("textures/water/normal_{map:02}.dds"), [128, 128, 128, 128 + map % 2 * 20]);
+	}
+	let holes: Vec<[u8; 4]> = (0..256).map(|pixel| [0, 200, 0, if pixel % 16 / 4 % 2 == 0 { 255 } else { 0 }]).collect();
+	let holes = studio.image("holes.dds", 16, &holes);
+	let mesh = studio.file("quad.mesh", &super::vertex_colour_tests::quad_mesh([255; 4]));
+	let scene_at = |step: u32, transparency: f32| {
+		let block = |at: Vec3, size: Vector3, color: Color3| plate(at, color).with_property("Size", size);
+		// (the quad faces -Z: turned to face up)
+		let up = Matrix3::new(Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, -1.0), Vector3::new(0.0, 1.0, 0.0));
+		let cut_out = InstanceBuilder::new("MeshPart")
+			.with_property("Anchored", true)
+			.with_property("MeshContent", Content::from_uri(mesh.as_str()))
+			.with_property("InitialSize", Vector3::new(4.0, 4.0, 0.05))
+			.with_property("Size", Vector3::new(12.0, 12.0, 0.05))
+			.with_property("CFrame", CFrame::new(Vector3::new(-6.0, 3.0, 0.0), up))
+			.with_child(InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", holes.clone()).with_property("AlphaMode", Enum::from_u32(1)));
+		let parts = InstanceBuilder::new("Model")
+			.with_child(block(Vec3::new(8.0, 0.0, 2.0), Vector3::new(4.0, 12.0, 4.0), Color3::new(0.9, 0.0, 0.0)))
+			.with_child(block(Vec3::new(0.0, 0.0, 10.0), Vector3::new(24.0, 1.0, 2.0), Color3::new(0.0, 0.0, 0.9)))
+			.with_child(cut_out);
+		// (all that moves on opaque water is the glint: lost in a lighter colour, and out of reach from here at level 10 without
+		// PrioritizeLightingQuality)
+		let bright = |environment: &mut Environment| {
+			sunlit(environment);
+			environment.prioritize_lighting_quality = true;
+		};
+		let mut scene = pool(&studio, [0.0; 3], transparency, 0.0, Some(parts), bright, 10.0);
 		crate::scene::terrain::advance(&mut scene, step as f32 / 96.0);
 		scene
 	};
-	let water = |scene: &Scene| scene.parts.iter().find(|part| part.ripples.is_some()).expect("water").clone();
-	// (eight steps from a map to the next: 7 to 8 takes other maps, and so does 9 to 40)
-	let steps = [4u32, 5, 7, 8, 9, 40, 4];
-	let fresh = steps.map(|step| from_above(&studio, &scene_at(step), 70.0, None));
-	assert_eq!(fresh[0], fresh[6]);
-	assert!((0..5).all(|index| fresh[index] != fresh[index + 1]), "two moments share a picture");
-	for (name, kept) in [("a clip", ClipKept::new()), ("a live view", ClipKept::live())] {
-		for (step, fresh) in steps.iter().zip(&fresh) {
-			let (images, _) = studio.renderer.render_kept(&scene_at(*step), &[above(70.0, None)], &kept).unwrap();
-			assert!(images[0].rgba.as_chunks::<4>().0 == &fresh[..], "{name}, step {step}");
+	for quality in [10, 17, 21] {
+		let view = [above(70.0, Some(quality))];
+		let kept = ClipKept::live();
+		let mut before = Vec::new();
+		for (step, transparency) in [(4u32, 0.0f32), (5, 0.0), (8, 0.0), (9, 0.5), (10, 0.5), (11, 0.0), (40, 0.0)] {
+			let scene = scene_at(step, transparency);
+			let fresh = from_above(&studio, &scene, 70.0, Some(quality));
+			let (images, stats) = studio.renderer.render_kept(&scene, &view, &kept).unwrap();
+			assert!(stats.missing.is_empty(), "{:?}", stats.missing);
+			let off = images[0].rgba.as_chunks::<4>().0.iter().zip(&fresh).filter(|(kept, fresh)| kept != fresh).count();
+			assert_eq!(off, 0, "level {quality}, step {step}, WaterTransparency {transparency}: pixels other than drawn anew");
+			assert!(before != fresh, "level {quality}, step {step}: nothing moved");
+			before = fresh;
 		}
+		// each of the three parts shows: how many pixels are mostly red, green and blue
+		let mostly = |channel: usize| before.iter().filter(|pixel| (0..3).all(|other| other == channel || i32::from(pixel[channel]) > i32::from(pixel[other]) + 40)).count();
+		let shares = [0, 1, 2].map(mostly);
+		assert!(shares.iter().all(|&share| share > 100), "level {quality}: {shares:?} pixels mostly red, green and blue");
 	}
-	let diff = |a: u32, b: u32| classify_part_diff(&water(&scene_at(a)), &water(&scene_at(b)));
-	assert!(diff(4, 4) == PartDiff::Same);
-	assert!(diff(4, 5) == PartDiff::Fast { cframe: false, tiling: true, transparency: false }, "between the same two maps only the instance changes");
-	assert!(diff(7, 8) == PartDiff::Full, "other maps");
 }

@@ -288,7 +288,8 @@ fn top_heights(scene: &mut Scene, time: f32) -> Vec<f32> {
 }
 
 /// Terrain.WaterWaveSize "Sets the maximum height of Terrain water waves in studs. This is currently constrained to between 0
-/// and 1." In Studio they go 1.27 studs up and as far down per WaterWaveSize (studio-public-api water-ripples, waves).
+/// and 1." Studio keeps to the second sentence and not to the first: its waves go 1.27 studs up and as far down per WaterWaveSize, and
+/// r-object's go as Studio's (studio-public-api water-ripples, waves).
 #[test]
 fn waves_are_as_high_as_studios() {
 	for (size, expected) in [(0.5f32, 1.27f32), (1.0, 2.54), (4.0, 2.54)] {
@@ -321,8 +322,9 @@ fn waves_stand_along_z_and_go_along_x() {
 	assert!((height(-quarter, quarter, 0.25) - 0.3175).abs() < 1e-4, "a quarter of the cycle on, the crest is a quarter of a wave nearer -X");
 }
 
-/// Terrain.WaterWaveSpeed "... This is currently constrained to between 0 and 100." In Studio the waves go that many studs a second
-/// (studio-public-api water-ripples, timed).
+/// Terrain.WaterWaveSpeed "Sets how many times Terrain water waves will move up and down per minute. This is currently constrained to
+/// between 0 and 100." Studio keeps to the second sentence and not to the first: its waves go that many studs a second, and r-object's go
+/// as Studio's (studio-public-api water-ripples, timed).
 #[test]
 fn waves_go_wave_speed_studs_a_second() {
 	let mut scene = drawn(&pool(), vec![("WaterWaveSize", 1.0f32.into()), ("WaterWaveSpeed", 42.5f32.into())]);
@@ -347,6 +349,9 @@ fn ripples_run_through_their_loop_with_wave_speed() {
 			advance(&mut scene, time);
 			let water = scene.parts.iter().find(|part| part.path.ends_with(WATER_SUFFIX)).expect("water");
 			assert_eq!(water.ripples, Some(expected), "speed {speed}, {time} s, size {size}");
+			let all = all_ripple_maps(&scene);
+			assert_eq!(all.len(), if speed > 0.0 { 24 } else { 2 }, "the maps it shows as time goes on, speed {speed}");
+			assert!(ripple_maps(expected).iter().all(|map| all.contains(map)), "speed {speed}, {time} s: {all:?}");
 		}
 	}
 }

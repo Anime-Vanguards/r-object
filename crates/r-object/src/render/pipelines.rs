@@ -62,7 +62,8 @@ pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unor
 
 /// The surface shader's WGSL with the textures bound one by one: all surfaces of an adapter without arrays of them (Windows' software renderer
 /// among them), Decals and see-through ones of any. `software`: the short shader that renderer needs (mesh.wgsl `SHORT`)
-pub(super) fn surface_source(software: bool) -> String {
+#[doc(hidden)]
+pub fn surface_source(software: bool) -> String {
 	format!(
 		"const SHORT: bool = {software};\n{}\n{}\n{}\n{}\n{}\n{}",
 		shader_source("common.wgsl", COMMON),

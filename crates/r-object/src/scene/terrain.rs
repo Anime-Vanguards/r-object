@@ -478,13 +478,13 @@ pub struct ChunkMesh {
 	filled: Option<(Vec3, Arc<Cells>)>,
 	water: Triangles,
 	/// The water as its last two shapes ([`water_part`]): a playback extracts its scene at rest and draws it at the frame's time
-	waved: Mutex<Vec<(u64, Shape)>>,
+	waved: Mutex<Vec<(u64, Centred)>>,
 	grass: Vec<Blade>,
 }
 
 /// A mesh about its own middle: where that lies, how large it is, and the mesh
 #[derive(Clone)]
-struct Shape {
+struct Centred {
 	centre: Vec3,
 	size: Vec3,
 	mesh: Arc<Triangles>,
@@ -639,7 +639,22 @@ fn ripples(speed: f32, time: f32) -> f32 {
 #[doc(hidden)]
 pub fn ripple_maps(at: f32) -> [String; 2] {
 	let first = at.max(0.0) as u32 % RIPPLE_MAPS as u32;
-	[first, (first + 1) % RIPPLE_MAPS as u32].map(|map| format!("rbxasset://textures/water/normal_{:02}.dds", map + 1))
+	[first, (first + 1) % RIPPLE_MAPS as u32].map(ripple_map)
+}
+
+fn ripple_map(map: u32) -> String {
+	format!("rbxasset://textures/water/normal_{:02}.dds", map + 1)
+}
+
+/// Every map the scene's water shows as time goes on: the whole loop, or the two it stands still between at a WaterWaveSpeed of 0
+#[doc(hidden)]
+pub fn all_ripple_maps(scene: &Scene) -> Vec<String> {
+	let Some(at) = scene.parts.iter().find_map(|part| part.ripples) else { return Vec::new() };
+	if scene.terrain.as_ref().is_some_and(|drawn| drawn.look.water.wave_speed > 0.0) {
+		(0..RIPPLE_MAPS as u32).map(ripple_map).collect()
+	} else {
+		ripple_maps(at).into()
+	}
 }
 
 #[doc(hidden)]
@@ -658,7 +673,7 @@ pub fn water_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, (pha
 			let mut moved = waves(&mesh.water, wave_size, phase);
 			moved.colors.fill([color[0], color[1], color[2], 255]);
 			waved.truncate(WAVED_KEPT - 1);
-			waved.insert(0, (key, shape(moved, None)));
+			waved.insert(0, (key, centred(moved, None)));
 		}
 		waved[0].1.clone()
 	};
@@ -756,11 +771,11 @@ fn bounds(triangles: &Triangles) -> (Vec3, Vec3) {
 /// A drawn part holding one mesh, its positions in world studs, its middle the mesh's own or `middle`
 #[allow(clippy::too_many_arguments)]
 fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, middle: Option<Vec3>, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
-	(!triangles.indices.is_empty()).then(|| shaped(path, referent, shape(triangles.clone(), middle), key, transparency, reflectance, cast_shadow, double_sided))
+	(!triangles.indices.is_empty()).then(|| shaped(path, referent, centred(triangles.clone(), middle), key, transparency, reflectance, cast_shadow, double_sided))
 }
 
 /// `mesh`, in world studs, about `middle`, or about its own
-fn shape(mut mesh: Triangles, middle: Option<Vec3>) -> Shape {
+fn centred(mut mesh: Triangles, middle: Option<Vec3>) -> Centred {
 	let (low, high) = bounds(&mesh);
 	let (centre, size) = match middle {
 		Some(centre) => (centre, (low - centre).abs().max((high - centre).abs()) * 2.0),
@@ -772,11 +787,11 @@ fn shape(mut mesh: Triangles, middle: Option<Vec3>) -> Shape {
 	if let Some((low, _)) = &mut mesh.filled {
 		*low -= centre;
 	}
-	Shape { centre, size: size.max(Vec3::splat(0.01)), mesh: Arc::new(mesh) }
+	Centred { centre, size: size.max(Vec3::splat(0.01)), mesh: Arc::new(mesh) }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shaped(path: &str, referent: Ref, Shape { centre, size, mesh }: Shape, key: u64, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Part {
+fn shaped(path: &str, referent: Ref, Centred { centre, size, mesh }: Centred, key: u64, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Part {
 	Part {
 		path: path.to_string(),
 		class: "Terrain".into(),
