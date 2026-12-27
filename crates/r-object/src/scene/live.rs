@@ -157,6 +157,9 @@ pub struct Live {
 	pub emitters_drawn: u64,
 	#[doc(hidden)]
 	pub emitters_kept: u64,
+	/// The steps their Rates took (tests)
+	#[doc(hidden)]
+	pub emission_steps: u64,
 	/// Whether its history takes the fast forms ([`super::playback::history_fast`])
 	history_fast: bool,
 	/// Where [`Live::forget_before`] goes on from
@@ -244,6 +247,7 @@ impl Live {
 			last_drawn_time: f32::NEG_INFINITY,
 			emitters_drawn: 0,
 			emitters_kept: 0,
+			emission_steps: 0,
 			history_fast: super::playback::history_fast(),
 			forgetting: Forgetting::default(),
 			terrain: Default::default(),
@@ -732,6 +736,7 @@ impl Live {
 		let history_at = started.elapsed();
 		self.emitters_drawn += walk.scene().particles.len() as u64;
 		self.emitters_kept += history.emitters_kept;
+		self.emission_steps += history.particle_substeps;
 		if let Some(compare) = compare {
 			*compare = Some(applied.copy());
 		}
@@ -996,6 +1001,7 @@ impl Live {
 		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
 			return 0;
 		}
+		state.checkpoint_rates(&self.document, cut);
 		let mut index = 0;
 		self.playback.actions.retain(|_| {
 			index += 1;

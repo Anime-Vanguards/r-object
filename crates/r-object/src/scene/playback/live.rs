@@ -608,7 +608,7 @@ pub(super) fn places(action: &Action) -> bool {
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1")
+	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1")
 }
 
 /// A write already resolved beyond the last recorded frame. Indices stay valid
@@ -935,7 +935,7 @@ impl LiveState {
 			(through, self.resolved.out_of_world.iter().map(|(&id, (_, spans))| (id, before(spans))).filter(|(_, spans)| spans.len() > 1).collect())
 		});
 		let mut scans = self.into_scans();
-		for (&(id, _), scan) in &mut scans.scans {
+		for (&id, scan) in scans.scans.iter_mut().map(|((id, _), scan)| (id, scan)).chain(&mut scans.rate_prefixes) {
 			if let Some(&n) = removed.get(&id) {
 				scan.burst_rates = scan.burst_rates.split_off(n.min(scan.burst_rates.len()));
 			}
@@ -1250,6 +1250,48 @@ impl LiveState {
 		true
 	}
 
+	/// The same for a changed Rate: the emitter's scan taken on to the last frame before `cut` stands for what is forgotten.
+	/// Not where its clock is no number (a TimeScale of NaN in the file, the only one that isn't 0 to 1): no Rate gives births on it.
+	fn checkpoint_rate(&mut self, document: &Document, referent: Ref, cut: f32) {
+		let r = &mut self.resolved;
+		let Some(channel) = r.rate_channels.get(&referent).map(|&index| &r.channels[index]) else { return };
+		let Some(instance) = document.dom.get_by_ref(referent).filter(|instance| instance.class == "ParticleEmitter") else { return };
+		let end = r.frames.partition_point(|&frame| frame < cut - FORGET_MARGIN && frame + 1e-6 < r.time);
+		if end == 0 || r.rate_prefixes.get(&referent).is_some_and(|scan| scan.index >= end) {
+			return;
+		}
+		let Some(base) = r.timelines.get(&referent) else { return };
+		let mask = r.live.as_ref().filter(|_| !r.playback.viewer.is_empty())
+			.and_then(|live| live.emitters.lock().mask(referent).or_else(|| live.views.lock().get(&(referent, 0))?.mask()));
+		let timeline = mask.as_deref().unwrap_or(base);
+		let start = -r.playback.prewarm;
+		if !timeline.time_curve.valid_for(start) || !timeline.time_curve.monotonic {
+			return;
+		}
+		let time = r.frames[end - 1];
+		// (without a channel of its own the Lifetime is the file's)
+		let longest = if r.channel_by_key.contains_key(&(referent, "Lifetime")) {
+			crate::render::particles::LONGEST_LIFE
+		} else {
+			crate::scene::particles::longest_lifetime(instance)
+		};
+		let rates = super::Rates::of(channel);
+		let mut scan = r.rate_prefixes.remove(&referent).map_or_else(|| super::RateScan::new(time, rates.file, longest), |scan| scan.taken_up(timeline, start));
+		let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
+		scan.step(&r.frames[..end], timeline, start, timeline.particle_time(start, time), cleared, longest, rates, true, |_, _, _, _| {});
+		(scan.time, scan.longest) = (time, longest);
+		r.rate_prefixes.insert(referent, scan);
+	}
+
+	/// [`LiveState::checkpoint_beams`] for the changed Rates, whichever actions go: a rebuild loses their emitters' switches too.
+	#[doc(hidden)]
+	pub fn checkpoint_rates(&mut self, document: &Document, cut: f32) {
+		let emitters: Vec<Ref> = self.resolved.rate_channels.keys().copied().collect();
+		for referent in emitters {
+			self.checkpoint_rate(document, referent, cut);
+		}
+	}
+
 	#[doc(hidden)]
 	pub fn beam_prefix_count(&self) -> usize {
 		self.resolved.beam_prefixes.len()
@@ -1259,13 +1301,16 @@ impl LiveState {
 	#[doc(hidden)]
 	pub fn forget_channel(&mut self, document: &Document, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
-			(Some(live), Some(channel)) if self.resolved.fast || birth_property(channel.property) => live.needs.lock().floor(cut, None, Some(channel.referent)),
+			// (no birth reads the Rate)
+			(Some(live), Some(channel)) if channel.property != "Rate" && (self.resolved.fast || birth_property(channel.property)) => live.needs.lock().floor(cut, None, Some(channel.referent)),
 			_ => cut,
 		};
 		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
 		let Some((forgotten, through)) = channel_cut(channel, floor, eager) else { return 0 };
 		if matches!(channel.property, "TextureSpeed" | "TextureContent") {
 			self.checkpoint_beam(document, channel.referent, floor);
+		} else if channel.property == "Rate" {
+			self.checkpoint_rate(document, channel.referent, floor);
 		}
 		forget_channel(&mut self.resolved.channels[index], forgotten, through, eager)
 	}
@@ -1537,6 +1582,9 @@ impl LiveState {
 			return Ok(grown);
 		}
 		let r = &mut self.resolved;
+		for (index, channel) in r.channels.iter().enumerate().skip(channels_before).filter(|(_, channel)| channel.property == "Rate") {
+			r.rate_channels.insert(channel.referent, index);
+		}
 		if r.time != prev_time {
 			let prev_unsettled = std::mem::take(&mut self.unsettled_tracks);
 			for track_idx in prev_unsettled {
@@ -1698,6 +1746,8 @@ impl LiveState {
 		channels.sort_unstable();
 		channels.dedup();
 		let fast = self.resolved.fast;
+		// (for each emitter the first)
+		let mut late_rates: HashMap<Ref, f32> = HashMap::new();
 		for &index in &channels {
 			let channel = &mut self.resolved.channels[index];
 			if let Some(alias) = channel.alias {
@@ -1707,6 +1757,11 @@ impl LiveState {
 				for &(at, _) in &channel.events[channel.done..] {
 					revise(channel.referent, at);
 				}
+			}
+			if channel.property == "Rate"
+				&& let Some(at) = channel.events[channel.done..].iter().map(|&(at, _)| at).filter(|&at| at < prev_time - 1e-6).reduce(f32::min)
+			{
+				late_rates.insert(channel.referent, at);
 			}
 			extend(channel, &self.resolved.grid, fast);
 		}
@@ -1749,6 +1804,12 @@ impl LiveState {
 					parked.remove(&referent);
 				}
 			}
+		}
+		if !late_rates.is_empty() {
+			if let Some(live) = self.resolved.live.as_mut() {
+				live.emitters.get_mut().revise_rates(&late_rates);
+			}
+			self.resolved.scans.get_mut().retain(|(referent, _), scan| late_rates.get(referent).is_none_or(|&at| !scan.counted(at)));
 		}
 		// the motion's new keys and new moving targets
 		self.motion(playback, file, paths, touched_motion, grown)?;

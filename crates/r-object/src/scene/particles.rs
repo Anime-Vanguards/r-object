@@ -15,7 +15,11 @@ pub type NumberKeys = Vec<(f32, f32, f32)>;
 /// (vfx-emitter: an effect's interior at Rate 400, 2000 and 11250 for 0.3 s leaves the same
 /// 1,344 / 1,356 / 1,522 dark pixels in Studio, where r-object drew 1,304 / 6,447 / 20,818; at 200, 300,
 /// 400, 500 and 800 Studio's grow to 400-500 and stop). 238 of one game's running emitters ask for more.
-const MAX_RATE: f32 = 400.0;
+#[doc(hidden)]
+pub const MAX_RATE: f32 = 400.0;
+
+/// An emitter's Lifetime where its file has none.
+const LIFETIME: (f32, f32) = (5.0, 10.0);
 
 /// The most columns or rows a Custom flipbook grid is read with.
 const MAX_FLIPBOOK_SIZE: i32 = 1024;
@@ -703,6 +707,13 @@ fn range(instance: &Instance, name: &str, fallback: (f32, f32)) -> (f32, f32) {
 	}
 }
 
+/// The longest a particle of this emitter may live.
+#[doc(hidden)]
+pub fn longest_lifetime(instance: &Instance) -> f32 {
+	let (least, most) = range(instance, "Lifetime", LIFETIME);
+	least.max(most)
+}
+
 /// FlipbookFramerate goes no higher.
 const MAX_FLIPBOOK_FRAMERATE: f32 = 30.0;
 
@@ -734,7 +745,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		attachment,
 		enabled: props::bool(instance, "Enabled", true),
 		rate: props::f32(instance, "Rate", 20.0).min(MAX_RATE),
-		lifetime: range(instance, "Lifetime", (5.0, 10.0)),
+		lifetime: range(instance, "Lifetime", LIFETIME),
 		speed: range(instance, "Speed", (5.0, 5.0)),
 		spread_angle: spread,
 		acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),

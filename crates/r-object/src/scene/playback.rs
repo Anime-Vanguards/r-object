@@ -2815,6 +2815,8 @@ pub struct Resolved<'a> {
 	channels: Vec<Channel>,
 	/// Index in `channels` by `(referent, property)` for O(1) lookup.
 	channel_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// Those of a Rate, by their emitter: most emitters have none.
+	rate_channels: std::collections::HashMap<Ref, usize>,
 	/// Every instance parented elsewhere: (time, parent; none out of the world), in time order.
 	parents: Vec<(Ref, Vec<(f32, Ref)>)>,
 	/// Index in `parents` by moved referent for O(1) lookup.
@@ -2843,6 +2845,8 @@ pub struct Resolved<'a> {
 	beams: parking_lot::Mutex<std::collections::HashMap<Ref, BeamScan>>,
 	/// Scroll through the frames a live recording has forgotten. A correction replays only the retained suffix.
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
+	/// The same for a changed Rate: its emitter's scan as it stood at the last frame forgotten.
+	rate_prefixes: std::collections::HashMap<Ref, RateScan>,
 	/// Each emitter's viewer-masked timeline (with precomputed [`ScaleCurve`]s) over the grid
 	/// ([`Resolved::watched_timeline`]), worked out once per grid.
 	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), std::sync::Arc<Timeline>>>,
@@ -2947,8 +2951,50 @@ struct RateBirth {
 	stream: u64,
 }
 
+/// An emitter's Rate over time ([`Resolved::rates`]): what changes it, where anything does, and what it is now.
+#[derive(Clone, Copy)]
+struct Rates<'a> {
+	channel: Option<&'a Channel>,
+	/// Until something changes it
+	file: f32,
+}
+
+impl<'a> Rates<'a> {
+	fn of(channel: &'a Channel) -> Self {
+		// (as extraction reads it: one that is not a finite number is written as a word)
+		let file = channel.initial.as_ref().and_then(nonfinite::number).map_or(20.0, |rate| rate as f32);
+		Self { channel: Some(channel), file: Self::drawn(file) }
+	}
+
+	// (a clamp would leave NaN, which extraction reads as the most there can be)
+	#[allow(clippy::manual_clamp)]
+	fn drawn(rate: f32) -> f32 {
+		rate.min(super::particles::MAX_RATE).max(0.0)
+	}
+
+	/// Whether it emits at some moment: one whose Rate changed may have, whatever it is now.
+	fn any(&self) -> bool {
+		self.channel.is_some() || self.file > 0.0
+	}
+
+	fn at(&self, t: f32) -> f32 {
+		self.channel.and_then(|channel| channel.at_f32(t)).map_or(self.file, Self::drawn)
+	}
+
+	/// Whether it is the `other`'s at each of `frames`.
+	fn same(&self, other: &Self, frames: &[f32]) -> bool {
+		let (Some(&first), Some(&last)) = (frames.first(), frames.last()) else { return true };
+		let same = |t: f32| self.at(t).to_bits() == other.at(t).to_bits();
+		let channels = [self.channel, other.channel];
+		if channels.iter().flatten().any(|channel| channel.tweens || !channel.keyframes.is_empty()) {
+			return frames.iter().copied().all(same);
+		}
+		same(first) && channels.iter().flatten().flat_map(|channel| &channel.states).map(|(at, _)| *at).filter(|at| *at > first && *at <= last + 1e-6).all(same)
+	}
+}
+
 /// An emitter's Rate accumulator after frame `index - 1` of the grid, made at the moment `time` for
-/// this `rate` and longest lifetime. With non-negative `TimeScale`, births already expired at `time`
+/// this `rate` (the file's) and longest lifetime. With non-negative `TimeScale`, births already expired at `time`
 /// stay expired at every later moment, so forward steps drop expired entries from `live` and advance
 /// only across newly-reached grid frames `index..frames.len()`.
 #[derive(Clone)]
@@ -2984,17 +3030,34 @@ impl RateScan {
 		}
 	}
 
+	/// Goes on from this one on `timeline`, whose clocks can have been worked out anew since.
+	fn taken_up(mut self, timeline: &Timeline, start: f32) -> Self {
+		for birth in &mut self.live {
+			(birth.pt, birth.cur_s) = (timeline.particle_time(start, birth.frame), timeline.spawn_time(start, birth.frame));
+		}
+		if let Some((at, born, spawned)) = &mut self.newest {
+			(*born, *spawned) = (timeline.particle_time(start, *at), timeline.spawn_time(start, *at));
+		}
+		self
+	}
+
+	/// Whether a Rate set at `at` changes a step it took: each counts with the Rate of the frame before.
+	fn counted(&self, at: f32) -> bool {
+		self.previous.is_some_and(|previous| at < previous - 1e-6)
+	}
+
 	/// Steps Rate's accumulator through `frames` from `index` on (the playback's frames through the moment drawn; module
 	/// docs of [`Resolved::emitter_history`]'s Rate). The births already dead at `now` leave the live ring first; a
 	/// `monotonic` clock's births go into it, the first [`RATE_HELD`] of the others to `direct` (frame, particle time, spawn time,
 	/// stream). The substeps taken.
 	#[allow(clippy::too_many_arguments)]
-	fn step(&mut self, frames: &[f32], timeline: &Timeline, start: f32, now: f32, cleared: f32, longest: f32, rate: f64, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) -> u64 {
+	fn step(&mut self, frames: &[f32], timeline: &Timeline, start: f32, now: f32, cleared: f32, longest: f32, rates: Rates<'_>, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) -> u64 {
 		while self.live.front().is_some_and(|birth| birth.frame < cleared || (now - birth.pt).max(0.0) > longest) {
 			self.live.pop_front();
 		}
 		self.capped = false;
 		let mut direct_room = RATE_HELD;
+		let constant = rates.channel.is_none().then_some(f64::from(rates.file));
 		let mut previous_spawn = self.previous.map(|prev| timeline.spawn_time(start, prev));
 		let mut substeps = 0u64;
 		let frame_count = frames.len();
@@ -3047,6 +3110,10 @@ impl RateScan {
 				let cur_s = timeline.spawn_time(start, frame);
 				frame_spawn = Some(cur_s);
 				let (counted, rest) = emission_step(cur_s - prev_s, frame - prev);
+				let rate = match constant {
+					Some(rate) => rate,
+					None => f64::from(rates.at(prev)),
+				};
 				self.accumulated += rate * (self.deferred + counted);
 				self.deferred = rest;
 				let (emitted, left) = whole_particles(self.accumulated);
@@ -4017,6 +4084,7 @@ impl Playback {
 		}
 		let start = -self.prewarm;
 		let mut timelines: std::collections::HashMap<Ref, Timeline> = timelines.into_iter().map(|(referent, timeline)| (referent, timeline.sorted(start))).collect();
+		let rate_channels = channels.iter().enumerate().filter(|(_, channel)| channel.property == "Rate").map(|(index, channel)| (channel.referent, index)).collect();
 		for (_, events) in &mut parents {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}
@@ -4060,6 +4128,7 @@ impl Playback {
 			frames,
 			channels,
 			channel_by_key: known,
+			rate_channels,
 			parents,
 			parent_by_ref,
 			refs,
@@ -4073,6 +4142,7 @@ impl Playback {
 			trails: Default::default(),
 			beams: Default::default(),
 			beam_prefixes: Default::default(),
+			rate_prefixes: Default::default(),
 			views: Default::default(),
 			chrome: Default::default(),
 			live: None,
@@ -4150,6 +4220,9 @@ pub struct Scans {
 	actions: usize,
 	tweens: usize,
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
+	rate_prefixes: std::collections::HashMap<Ref, RateScan>,
+	/// The changed Rates the scans went by
+	rates: std::collections::HashMap<Ref, Channel>,
 }
 
 impl Resolved<'_> {
@@ -4163,7 +4236,9 @@ impl Resolved<'_> {
 			births = live.births.into_inner();
 			live.emitters.into_inner().into_scans(&mut scans, &mut births, &mut trails);
 		}
-		Scans { tweens: self.playback.tweens, grid: self.frames, scans, births, trails, actions, beam_prefixes: self.beam_prefixes }
+		let tweens = self.playback.tweens;
+		let rates = self.channels.into_iter().filter(|channel| channel.property == "Rate").map(|channel| (channel.referent, channel)).collect();
+		Scans { tweens, grid: self.frames, scans, births, trails, actions, beam_prefixes: self.beam_prefixes, rate_prefixes: self.rate_prefixes, rates }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -4182,10 +4257,21 @@ impl Resolved<'_> {
 		let common = kept.grid.iter().zip(&self.frames).take_while(|(a, b)| a.to_bits() == b.to_bits()).count();
 		self.beam_prefixes = kept.beam_prefixes;
 		self.beam_prefixes.retain(|_, scan| scan.index <= common);
+		self.rate_prefixes = kept.rate_prefixes;
+		self.rate_prefixes.retain(|_, scan| scan.index <= common);
 		if common < kept.grid.len() {
 			return;
 		}
-		*self.scans.get_mut() = kept.scans;
+		let mut scans = kept.scans;
+		// a Rate that came late for a frame whose step is counted (what is forgotten stays as it was)
+		scans.retain(|(referent, _), scan| {
+			let Some(channel) = self.rate_channels.get(referent).map(|&index| &self.channels[index]) else { return true };
+			let old = kept.rates.get(referent).map_or(Rates { channel: None, file: scan.rate }, Rates::of);
+			let from = self.rate_prefixes.get(referent).map_or(0, |prefix| prefix.index.saturating_sub(1));
+			let to = self.frames.partition_point(|&frame| scan.counted(frame));
+			Rates::of(channel).same(&old, &self.frames[from.min(to)..to])
+		});
+		*self.scans.get_mut() = scans;
 		*self.trails.get_mut() = kept.trails;
 		if let Some(live) = self.live.as_mut() {
 			*live.births.get_mut() = kept.births;
@@ -4258,6 +4344,7 @@ impl Resolved<'_> {
 				self.trails.get_mut().clear();
 				self.beams.get_mut().clear();
 				self.beam_prefixes.clear();
+				self.rate_prefixes.clear();
 			}
 		}
 		let (end, moment) = drawn_through(&self.grid, self.playback.frames.is_some(), time);
@@ -5211,8 +5298,12 @@ impl Resolved<'_> {
 		// s in three captures; their particles' ages fit a head start of the enabling frame's excess
 		// over 1/60 s, 0 / 5.1 / 7.0 ms there, 102 of 112 against 90 without it). The first frame's
 		// own step is not recorded, so emitters enabled in it (from the file, or by an action at 0)
-		// start without one: Studio's there fit head starts of 8, 0 and 21 ms in the three captures
-		if emitter.rate > 0.0 {
+		// start without one: Studio's there fit head starts of 8, 0 and 21 ms in the three captures.
+		// The Rate a step counts is the frame before's too (flight rows 1 and 2, two takes: Rate 400 set to 0 in
+		// frame 15 leaves the births of frames 4 to 15, as Enabled = false there does; 0 set to 400 emits from
+		// frame 16 on), and what has built up stays through a change, a Rate of 0, a Clear and an Emit
+		let rates = self.rates(emitter, referent);
+		if rates.any() {
 			// births already dead at the moment drawn take no room under the cap: counted from 0, Rate
 			// 400 filled it with particles long gone by 10.2 s and the emitter stopped (map
 			// clips from 10 s: a map's Specks thinned to none, 4,718 particles to 1,464)
@@ -5231,7 +5322,7 @@ impl Resolved<'_> {
 						&& (had_view || scan.mask.is_some()) == watched_tl.is_some()
 						&& scan.mask.as_ref().is_none_or(|old| old.same_clocks_before(timeline, scan.time))
 						&& scan.time <= time
-						&& scan.rate.to_bits() == emitter.rate.to_bits()
+						&& scan.rate.to_bits() == rates.file.to_bits()
 						&& scan.longest.to_bits() == longest.to_bits()
 						&& scan.index <= self.frames.len()
 						// A switch on the last frame affects the next step. A newly
@@ -5244,10 +5335,16 @@ impl Resolved<'_> {
 			} else {
 				None
 			};
-			let mut scan = resume.unwrap_or_else(|| RateScan::new(time, emitter.rate, longest));
+			// what is forgotten of a changed Rate is in the scan kept from then
+			let prefix = self.rate_prefixes.get(&referent).filter(|prefix| monotonic && prefix.index <= self.frames.len());
+			let mut scan = match (resume.filter(|scan| prefix.is_none_or(|prefix| scan.index >= prefix.index)), prefix) {
+				(Some(scan), _) => scan,
+				(None, Some(prefix)) => prefix.clone().taken_up(timeline, start),
+				(None, None) => RateScan::new(time, rates.file, longest),
+			};
 			// the bursts at or before a frame come before its Rate spawns
 			let through = |frame: f32| bursts_before[timeline.emits.partition_point(|emitted| emitted.at <= frame + 1e-6)];
-			let substeps = scan.step(&self.frames, timeline, start, now, cleared, longest, f64::from(emitter.rate), monotonic, |frame, pt, cur_s, stream| {
+			let substeps = scan.step(&self.frames, timeline, start, now, cleared, longest, rates, monotonic, |frame, pt, cur_s, stream| {
 				if births.len() < 4096 {
 					births.push(Birth {
 						at: frame,
@@ -5293,7 +5390,7 @@ impl Resolved<'_> {
 				births[at_birth].index += scan.burst_rates.get(burst).copied().unwrap_or(scan.stream);
 			}
 			if monotonic {
-				(scan.time, scan.rate, scan.longest) = (time, emitter.rate, longest);
+				(scan.time, scan.rate, scan.longest) = (time, rates.file, longest);
 				scan.mask = if kept.is_none() { watched_tl.clone() } else { None };
 				match kept.as_deref_mut() {
 					Some(kept) => kept.rate = Some(scan),
@@ -5360,6 +5457,12 @@ impl Resolved<'_> {
 			}
 			last
 		})
+	}
+
+	/// What `emitter`'s Rate was and is: a change counts from its frame on and leaves the particles out as they are.
+	fn rates(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> Rates<'_> {
+		let channel = if emitter.mount.is_none() { self.rate_channels.get(&referent) } else { None };
+		channel.map_or(Rates { channel: None, file: emitter.rate }, |&index| Rates::of(&self.channels[index]))
 	}
 
 	/// The longest life a particle still out may have: a changed Lifetime leaves those emitted before as they are.
@@ -6349,7 +6452,7 @@ mod rate_tests {
 					for through in [2, 4, 7, frames.len()] {
 						let now = timeline.particle_time(0.0, frames[through - 1]);
 						let (mut direct, mut expected) = (Vec::new(), Vec::new());
-						scan.step(&frames[..through], timeline, 0.0, now, f32::NEG_INFINITY, longest, f64::from(rate), monotonic, |frame, pt, cur_s, stream| direct.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream)));
+						scan.step(&frames[..through], timeline, 0.0, now, f32::NEG_INFINITY, longest, Rates { channel: None, file: rate }, monotonic, |frame, pt, cur_s, stream| direct.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream)));
 						step_one_by_one(&mut plain, &frames[..through], timeline, now, longest, f64::from(rate), monotonic, |frame, pt, cur_s, stream| {
 							if expected.len() < RATE_HELD {
 								expected.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream));
