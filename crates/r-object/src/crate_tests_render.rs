@@ -207,6 +207,8 @@ pub mod render {
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_scenes;
     #[cfg(test)]
+    mod recorded_trail_turn_tests;
+    #[cfg(test)]
     mod recorded_vertex_color_tests;
     #[cfg(test)]
     mod reflectance_tests;
@@ -301,7 +303,7 @@ pub mod render {
         pub use r_object_test_kit::render::vfx_docs_tests::in_test_kit;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_test_kit::render::vfx_docs_tests::in_test_kit::{constant, numbers};
+        pub(crate) use r_object_test_kit::render::vfx_docs_tests::in_test_kit::{constant, numbers, play};
     }
     #[cfg(test)]
     mod recorded_viewport_camera_tests;
