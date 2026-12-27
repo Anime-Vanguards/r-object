@@ -3528,10 +3528,38 @@ impl Playback {
 		let mut tween_end = 0.0f32;
 		let mut motion_end = 0.0f32;
 		let mut has_infinite_tween = false;
+		// how long what an effect has out lives on
+		let life_of = |instance: &rbx_dom_weak::Instance| {
+			let life = match instance.class.as_str() {
+				"ParticleEmitter" => match props::get(instance, "Lifetime") {
+					Some(Variant::NumberRange(range)) => range.min.max(range.max),
+					_ => 10.0,
+				},
+				"Trail" => props::f32(instance, "Lifetime", 2.0),
+				"Fire" => 1.5,
+				"Smoke" => super::legacy::SMOKE_LIFE,
+				"Sparkles" => 1.5,
+				"Explosion" => 1.0,
+				_ => return None,
+			};
+			Some(if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 })
+		};
+		// the longest of those a changed `property` leaves out, where it is one that starts or stops them
+		let left_by = |target: &str, class: Option<&str>, property: &str| {
+			if !matches!(property, "Rate" | "Enabled") {
+				return 0.0;
+			}
+			let targets = resolve(document, target).map_or_else(|_| Vec::new(), |targets| of_class(document, targets, class));
+			let instances = targets.into_iter().filter_map(|referent| document.dom.get_by_ref(referent));
+			instances.filter(|instance| property == "Enabled" || instance.class == "ParticleEmitter").filter_map(life_of).fold(0.0, f32::max)
+		};
 
 		for action in &self.actions {
 			let at = if action.at.is_finite() { action.at.max(0.0) } else { 0.0 };
 			action_end = action_end.max(at);
+			for property in action.set.keys() {
+				action_end = action_end.max(at + left_by(&action.target, action.class.as_deref(), property));
+			}
 			if (action.emit.is_some() || action.enabled.is_some())
 				&& let Ok(targets) = resolve(document, &action.target)
 			{
@@ -3543,19 +3571,7 @@ impl Playback {
 						if action.class.as_deref().is_some_and(|class| !props::is_a(instance, class)) {
 							continue;
 						}
-						let life = match instance.class.as_str() {
-							"ParticleEmitter" => match props::get(instance, "Lifetime") {
-								Some(Variant::NumberRange(range)) => range.min.max(range.max),
-								_ => 10.0,
-							},
-							"Trail" => props::f32(instance, "Lifetime", 2.0),
-							"Fire" => 1.5,
-							"Smoke" => super::legacy::SMOKE_LIFE,
-							"Sparkles" => 1.5,
-							"Explosion" => 1.0,
-							_ => continue,
-						};
-						let life = if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 };
+						let Some(life) = life_of(instance) else { continue };
 						let (delay, dur) = match &action.emit {
 							Some(Emit::Mode(_)) => (
 								props::attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0),
@@ -3569,10 +3585,11 @@ impl Playback {
 			}
 		}
 		for tween in &self.tweens {
+			let left = left_by(&tween.target, tween.class.as_deref(), &tween.property);
 			if !tween.keys.is_empty() {
 				for key in &tween.keys {
 					if key.at.is_finite() {
-						tween_end = tween_end.max(key.at.max(0.0));
+						tween_end = tween_end.max(key.at.max(0.0) + left);
 					}
 				}
 			} else if tween.to.is_some() {
@@ -3586,7 +3603,7 @@ impl Playback {
 				} else {
 					tween.repeat_count as f32 + 1.0
 				};
-				tween_end = tween_end.max(at + delay + cycle * repeats);
+				tween_end = tween_end.max(at + delay + cycle * repeats + left);
 			}
 		}
 		for motion in &self.motion {
@@ -3924,7 +3941,9 @@ impl Playback {
 			if final_ts <= 0.0 {
 				continue;
 			}
-			let enabled_since = enabled_since_raw.max(in_world_since);
+			// (as many of its particles are out as will be only a life after its Rate last changed)
+			let rate_since = state.rate_events.iter().rev().take_while(|(_, rate)| *rate == final_rate).last().map_or(enabled_since_raw, |(at, _)| *at);
+			let enabled_since = enabled_since_raw.max(in_world_since).max(rate_since);
 			let lifetime = if state.raw_life.is_finite() {
 				(state.raw_life.max(0.0) / final_ts).clamp(0.0, 20.0)
 			} else {

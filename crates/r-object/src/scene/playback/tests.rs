@@ -3475,6 +3475,40 @@
 		assert_eq!(looping.iter().map(|emitter| emitter.steady_state_at).collect::<Vec<_>>(), [10.5]);
 	}
 
+	/// The end `cost --duration auto` finds: what a stopped effect has out lives on, and an emitter is steady a life after its
+	/// Rate last changed.
+	#[test]
+	fn a_playback_ends_once_what_a_stopped_emitter_left_is_gone() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::NumberRange};
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("E").with_property("Rate", 20.0f32).with_property("Lifetime", NumberRange::new(1.0, 3.0)));
+		let document = model.into_document();
+		let end = |sets: &[&str], tweens: &[&str]| {
+			let playback = Playback {
+				actions: sets.iter().map(|text| spec::set(text).unwrap()).collect(),
+				tweens: tweens.iter().map(|text| spec::tween(text).unwrap()).collect(),
+				..Default::default()
+			};
+			let end = playback.natural_end_info(&document);
+			(end.seconds, end.steady_state_at)
+		};
+		assert_eq!(end(&["Fx.Arm.E.Rate=0@0.5"], &[]), (3.5, None));
+		assert_eq!(end(&["Fx.Arm.E.Enabled=false@0.5"], &[]), (3.5, None));
+		assert_eq!(end(&[], &["Fx.Arm.E.Rate=0@0.5+0.5:Linear"]), (4.0, None));
+		assert_eq!(end(&[], &["Fx.Arm.E.Enabled=false@0.5+0.5:Linear"]), (4.0, None));
+		// another property leaves nothing out
+		assert_eq!(end(&["Fx.Arm.E.Enabled=false@0", "Fx.Arm.E.Drag=1@8"], &[]), (8.0, None));
+		assert_eq!(end(&[], &[]), (4.0, Some(3.0)));
+		assert_eq!(end(&["Fx.Arm.E.Rate=50@2"], &[]), (6.0, Some(5.0)));
+		assert_eq!(end(&[], &["Fx.Arm.E.Rate=50@1+1:Linear"]), (6.0, Some(5.0)));
+		// a Rate set to what it is doesn't start the climb again
+		assert_eq!(end(&["Fx.Arm.E.Rate=20@2"], &[]), (5.0, Some(3.0)));
+		// and one switched on later climbs from there
+		assert_eq!(end(&["Fx.Arm.E.Enabled=false@0", "Fx.Arm.E.Rate=50@1", "Fx.Arm.E.Enabled=true@2"], &[]), (6.0, Some(5.0)));
+	}
+
 	/// TweenService on a boolean: true at every step but one that stands at false.
 	#[test]
 	fn a_boolean_is_true_until_a_tween_stands_at_false() {
