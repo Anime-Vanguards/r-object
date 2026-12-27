@@ -30,13 +30,17 @@ struct GuiWindow {
 	colors: array<vec4<f32>, 20>,
 	transparency: array<vec4<f32>, 20>,
 	corner: vec4<f32>,
-	// an image's coordinates at the rect's corners (mode.x 2); a shape's edges in uv down (mode.x 3): a device pixel, how far its
+	// an image's coordinates at the rect's corners (mode.x 2); the background r-interface drew under a framed world (scene::guis `held`)
+	// (mode.x 1: its colour, its opacity in w, 0 without one); a shape's edges in uv down (mode.x 3): a device pixel, how far its
 	// stroke reaches, that stroke's outer corners' radius, and how much further the box it is drawn in goes
 	image: vec4<f32>,
 	// the TextStroke of the letters the image holds (colour, opacity in w: 0 without one)
 	text_stroke: vec4<f32>,
 	// what the objects that hold a world, an image or a shape leave of the canvas for it (left, top, right, bottom in the quad's uv)
 	clip: vec4<f32>,
+	// how far a framed world (mode.x 1) is drawn, in its rect's fractions: to its sides, past those the quad ends at, or a device pixel
+	// past all of a turned one's (render::guis FramedDraw::reach)
+	reach: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
 @group(2) @binding(1) var window_sampler: sampler;
@@ -283,6 +287,27 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 }
 
+// How much of this pixel a framed world covers at `place` in its rect: the share of the samples in it, and in the strip a device pixel
+// wide round a turned one, whose opacity falls to nothing across it as a turned background's does ([`gui_shape`]; on the screen Studio's
+// edit view, studio-public-api viewport-background/turned-edges.luau). `opacity`: the picture's own, which the strip doesn't rise past.
+fn framed_share(place: vec2<f32>, opacity: f32) -> f32 {
+	let dx = dpdx(place);
+	let dy = dpdy(place);
+	let past = (abs(place - 0.5) - 0.5) / max(gui_window.reach.zw - 1.0, vec2<f32>(1e-9));
+	let strip = clamp(1.0 - max(past.x, past.y), 0.0, 1.0 / max(opacity, 1e-6));
+	var covered = 0.0;
+	for (var i = 0u; i < edge_samples; i++) {
+		let offset = sample_place(i, edge_samples);
+		let at = place + (dx * offset.x + dy * offset.y) / 16.0;
+		if (all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0))) {
+			covered += sample_share(i);
+		} else if (all(at >= gui_window.reach.xy) && all(at <= gui_window.reach.zw)) {
+			covered += sample_share(i) * select(1.0, strip, gui_window.corner.z != 0.0);
+		}
+	}
+	return covered;
+}
+
 // The share of this pixel that lies in what the objects holding a world, an image or a shape leave for it (scene::guis::Viewport::clip)
 fn clip_share(uv: vec2<f32>) -> f32 {
 	let pixel = max(fwidth(uv), vec2<f32>(1e-9));
@@ -360,13 +385,16 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		// a turned frame turns its picture about its centre with its background (r-interface turns that): read
 		// the picture where this pixel was before the turn, in the canvas's pixels
 		var at = input.uv;
+		var turned_corners = 1.0;
 		if (gui_window.corner.z != 0.0) {
 			let centre = (gui_window.rect.xy + gui_window.rect.zw) * 0.5;
 			let stretch = vec2<f32>(max(gui_window.corner.w, 1e-6), 1.0);
 			let d = (input.uv - centre) * stretch;
 			let c = cos(gui_window.corner.z);
 			let s = sin(gui_window.corner.z);
-			at = centre + vec2<f32>(c * d.x + s * d.y, -s * d.x + c * d.y) / stretch;
+			let p = vec2<f32>(c * d.x + s * d.y, -s * d.x + c * d.y);
+			at = centre + p / stretch;
+			turned_corners = soft_edge(box_distance(p, (gui_window.rect.zw - gui_window.rect.xy) * 0.5 * stretch, gui_window.corner.y));
 		}
 		let rounded = corner_coverage(at);
 		// A framed ViewportFrame's picture, laid in under what the GUI draws over the frame: this draw
@@ -380,11 +408,19 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		if (gui_window.mode.x > 1.5) {
 			return gui_image(texel, place, rounded) * clip_share(input.uv);
 		}
-		let inside = all(place >= vec2<f32>(0.0)) && all(place <= vec2<f32>(1.0));
 		let world = textureSampleLevel(window_texture, window_sampler, clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 		let t = gradient_t(place);
-		let coverage = select(0.0, world.a * gui_window.tint.a * gradient_opacity(t) * rounded, inside) * clip_share(input.uv);
-		let picture = world.rgb * gui_window.tint.rgb * gradient_colour(t) * coverage;
+		// (a turned one's corners as smooth as its background's were)
+		let corners = select(rounded, turned_corners, gui_window.corner.z != 0.0 && gui_window.corner.y > 0.0);
+		let opacity = gui_window.tint.a * gradient_opacity(t) * corners;
+		let shown = opacity * framed_share(place, world.a * opacity) * clip_share(input.uv);
+		let coverage = world.a * shown;
+		// (over a background that is drawn already, w of `ground`, the picture is what it would be with that background in it, less what
+		// of the background shows through the world)
+		let ground = gui_window.image;
+		let through = (1.0 - world.a) * ground.w;
+		let shaded = world.rgb * (world.a + through) - ground.rgb * through;
+		let picture = max(shaded, vec3<f32>(0.0)) * gui_window.tint.rgb * gradient_colour(t) * shown;
 		return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 	}
 	let rounded = corner_coverage(input.uv);

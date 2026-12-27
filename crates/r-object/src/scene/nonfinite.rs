@@ -167,7 +167,8 @@ pub fn matters(class: &str, property: &str, value: &Variant) -> bool {
 }
 
 /// -inf as 0, NaN and +inf as 1: how a background, image, group or scroll bar transparency draws.
-fn clamped_unit(value: f32) -> f32 {
+#[doc(hidden)]
+pub fn clamped_unit(value: f32) -> f32 {
 	match value {
 		value if value.is_finite() => value,
 		f32::NEG_INFINITY => 0.0,
@@ -389,12 +390,17 @@ fn zeroed(instance: &Instance, referent: Ref, edits: &mut Edits) {
 }
 
 /// A colour channel that is not finite draws as 0.
+#[doc(hidden)]
+pub fn channel(value: f32) -> f32 {
+	if value.is_finite() { value } else { 0.0 }
+}
+
+/// The channels of an object's colours ([`channel`]).
 fn channels_zeroed(instance: &Instance, referent: Ref, edits: &mut Edits) {
 	for (name, value) in &instance.properties {
 		if let Variant::Color3(color) = value
 			&& holds(value)
 		{
-			let channel = |value: f32| if value.is_finite() { value } else { 0.0 };
 			edits.set(referent, name.as_str(), Color3::new(channel(color.r), channel(color.g), channel(color.b)));
 		}
 	}

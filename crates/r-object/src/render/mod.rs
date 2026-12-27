@@ -634,7 +634,8 @@ pub struct FrameUniform {
 	/// The light ColorShift_Bottom adds to surfaces that face away from the sun or moon.
 	#[doc(hidden)]
 	pub color_shift_bottom: [f32; 4],
-	/// x the camera's near plane over its far one ([`Camera::far_share`])
+	/// x the camera's near plane over its far one ([`Camera::far_share`]), yzw a ViewportFrame's background drawn under its picture already
+	/// ([`Background::Frame`])
 	#[doc(hidden)]
 	pub planes: [f32; 4],
 }
@@ -8395,9 +8396,16 @@ impl Renderer {
 		frame.scene_samples = samples;
 		// bit 1: every surface from the voxels; bit 2: LightingStyle Soft's ambient occlusion; bit 3: Glass
 		// moves nothing behind it, below quality level 16; bit 4: a ViewportFrame's world, whose Glass blends as a
-		// frame's (mesh.wgsl fs_glass)
+		// frame's (mesh.wgsl fs_glass); bit 5: one drawn on its frame's background; bit 6: with none of it under the
+		// picture already (fs_opaque)
 		let framed = environment.viewport.is_some();
-		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3;
+		let grounded = matches!(request.background, Background::Frame { .. });
+		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4;
+		match request.background {
+			Background::Frame { color: [r, g, b], under: true, .. } => frame.planes = [frame.planes[0], r, g, b],
+			Background::Frame { .. } => frame.counts[3] |= 1 << 5,
+			_ => {}
+		}
 		if (far_start, far_end) != (LOCAL_LIGHT_FAR_START, LOCAL_LIGHT_FAR_END) {
 			frame.local_light_far = [far_start, far_end];
 		}
@@ -8893,7 +8901,7 @@ impl Renderer {
 		let (sky_on, background) = match request.background {
 			Background::Sky => (1.0, [0.0, 0.0, 0.0, 1.0]),
 			Background::Transparent => (0.0, [0.0, 0.0, 0.0, 0.0]),
-			Background::Frame { color, alpha } => {
+			Background::Frame { color, alpha, .. } => {
 				let color = linear(Vec3::from(color));
 				(0.0, [color.x, color.y, color.z, alpha.clamp(0.0, 1.0)])
 			}

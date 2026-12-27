@@ -2106,14 +2106,16 @@ fn grained(root: vec3<f32>, input: VertexOutput) -> vec3<f32> {
 // In a ViewportFrame a MeshPart's FileMesh vertex alpha is the image's, premultiplied (render::guis
 // windows; an effect's masks, Studio captures of its rift: geometry of vertex alpha 0 is a
 // hole through the frame's own background that still hides what lies behind it there, its decals
-// drawn over it).
+// drawn over it). Not premultiplied where the view is drawn on the frame's background (frame.counts.w bit 6), whose colour is not either:
+// the picture shows it at its alpha and nothing of that background (Studio's edit view, studio-public-api
+// viewport-background/vertex-alpha.luau). Over a background drawn already (frame.planes.yzw) it mixes with that as any see-through surface.
 @fragment
 fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let surface = shade_surface(input, front_facing, true, false);
 	let shaded = fade(input, vec4<f32>(settled_glass(input, surface.rgb), surface.a));
 	let alpha = select(1.0, input.color.a, (instances[input.instance].flags.y & TEX_VERTEX_ALPHA) != 0u);
 	let root = sqrt(max(glass_left_sky(input, shaded.rgb), vec3<f32>(0.0)));
-	return vec4<f32>(grained(root, input) * alpha, alpha);
+	return vec4<f32>(grained(root, input) * select(alpha, 1.0, (frame.counts.w & 32u) != 0u) + frame.planes.yzw * (1.0 - alpha), alpha);
 }
 
 // fs_opaque for the mobile path (render::mobile_fast_from_env; Mali-G71 spills registers on the full shader): the
@@ -2565,6 +2567,9 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		// 0.747 client: white, pale blue and red Glass at T 0 to 1 over black, grey, white, red and green, under
 		// the frame's ambient alone and with its light: notes/render.md "ViewportFrames")
 		// (its Transparency as a byte, cut down: T 0.5 is 127/255 there, a sliver of its surface still drawn)
+		// Opaque in the frame's picture whatever its Transparency: before a clear background too it shows BackgroundColor3 tinted, and
+		// nothing of what is under the frame (Studio's edit view, studio-public-api viewport-background/glass.luau). A view that isn't
+		// drawn on that background (frame.counts.w bit 5: not a portal's window or a picture without one) keeps what it covers alone
 		let byte = floor(t * 255.0 + 1e-3) / 255.0;
 		let cover = saturate(1.0 - 2.0 * byte);
 		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * byte - 1.0));
@@ -2572,7 +2577,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		let most = EXPOSED_CAP / frame.environment.z;
 		let lit = clamp(surface.rgb, vec3<f32>(0.0), vec3<f32>(most));
 		let shown = sqrt(cover * lit + frame.ambient.w) + (1.0 - cover) * tint * behind.rgb;
-		return vec4<f32>(min(shown, vec3<f32>(sqrt(most))), max(behind.a, cover));
+		return vec4<f32>(min(shown, vec3<f32>(sqrt(most))), select(max(behind.a, cover), 1.0, (frame.counts.w & 16u) != 0u));
 	}
 	let light = glass_light(t, surface.rgb, c);
 	var color = light.own + light.passed * d;

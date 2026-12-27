@@ -23,7 +23,7 @@
 		let mut model = crate::scene::build::ModelBuilder::new("Plate");
 		model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: Vec3::new(4.0, 4.0, 1.0), material: 272, color: [255, 255, 255], ..Default::default() });
 		let world = crate::scene::extract::extract(&model.into_document());
-		let request = ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 40.0 }, background: Background::Frame { color: [0.2, 0.4, 0.6], alpha: 1.0 }, bloom: false, ..Default::default() };
+		let request = ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 40.0 }, background: Background::Frame { color: [0.2, 0.4, 0.6], alpha: 1.0, under: false }, bloom: false, ..Default::default() };
 		let (_, stats) = renderer.render(&world, std::slice::from_ref(&request)).unwrap();
 		assert!(!stats.missing.iter().any(|missing| missing.contains("sky")), "a world misses nothing of the default sky: {:?}", stats.missing);
 		let mut framed = world.clone();
@@ -45,7 +45,7 @@
 		scene.in_viewport_frame(crate::scene::environment::ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Z, sky: None });
 		let colour = [0.2f32, 0.4, 0.6];
 		let size = 64u32;
-		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 40.0 }, background: Background::Frame { color: colour, alpha: 0.5 }, bloom: false, ..Default::default() };
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 40.0 }, background: Background::Frame { color: colour, alpha: 0.5, under: false }, bloom: false, ..Default::default() };
 		let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		let pixel = |x: u32, y: u32| -> [f32; 4] { let i = ((y * size + x) * 4) as usize; std::array::from_fn(|c| images[0].rgba[i + c] as f32 / 255.0) };
 		let corner = pixel(1, 1);

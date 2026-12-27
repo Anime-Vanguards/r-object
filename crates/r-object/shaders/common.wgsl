@@ -100,7 +100,8 @@ struct Frame {
 	light_box_high: vec4<f32>,
 	// the light ColorShift_Bottom adds to surfaces that face away from the sun or moon
 	color_shift_bottom: vec4<f32>,
-	// x the camera's near plane over its far one, 0 without one (near_over_distance); yzw unused
+	// x the camera's near plane over its far one, 0 without one (near_over_distance); yzw the display colour of a ViewportFrame's background that is
+	// drawn under the frame's picture already (render::Background::Frame `under`; 0 for any other view)
 	planes: vec4<f32>,
 }
 

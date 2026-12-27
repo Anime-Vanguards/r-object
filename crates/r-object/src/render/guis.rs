@@ -550,7 +550,8 @@ pub struct WindowUniform {
 	pub transparency: [[f32; 4]; GRADIENT_KEYS],
 	#[doc(hidden)]
 	pub corner: [f32; 4],
-	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv), or a shape's [`ShapeEdges`] in uv down.
+	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv), what a framed world's picture lies on (its
+	/// BackgroundColor3 and scene::guis::Framed::ground), or a shape's [`ShapeEdges`] in uv down.
 	#[doc(hidden)]
 	pub image: [f32; 4],
 	/// The TextStroke of the letters this quad shows (scene::guis::Gui::text_stroke), opacity 0 without one.
@@ -559,6 +560,9 @@ pub struct WindowUniform {
 	/// What the frames that hold an image or a shape leave of the canvas for it (scene::guis::Viewport::clip), in the quad's uv.
 	#[doc(hidden)]
 	pub clip: [f32; 4],
+	/// How far a framed world is drawn, in its rect's fractions ([`FramedDraw::reach`]).
+	#[doc(hidden)]
+	pub reach: [f32; 4],
 }
 
 /// The GUI pipelines: in the scene (per MSAA sample count) and over the finished image, each made the
@@ -1071,6 +1075,12 @@ pub struct FramedPlace {
 	pub uv: [f32; 4],
 }
 
+/// A rect (x, y, width, height in GUI pixels) with its edges on a grid of `grid` pixels a GUI pixel.
+fn on_pixels([x, y, width, height]: [f32; 4], grid: f32) -> [f32; 4] {
+	let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| crate::scene::guis::on_pixel(edge, grid));
+	[left, top, right - left, bottom - top]
+}
+
 impl FramedDraw {
 	/// Where its world is drawn over the GUI's image `texture` (`draw`'s own): in the rect r-interface drew the frame's
 	/// background in, which that image carries ([`GuiTexture::frames`]), so the world lies on its backdrop; without one, where
@@ -1079,11 +1089,17 @@ impl FramedDraw {
 	pub fn place(&self, draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, texture: Option<&GuiTexture>) -> Option<FramedPlace> {
 		let canvas = draw.key.canvas();
 		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(texture, number)));
-		let rect = placed.fractions(canvas);
 		let [_, _, width, tall] = placed.rect;
 		if !(width > 0.0 && tall > 0.0) {
 			return None;
 		}
+		// (a client's and r-interface's backgrounds end on the pixels of the scale the GUI is laid out at, and Studio's worlds with them)
+		let grid = draw.key.glyph_scale().unwrap_or(texture.map_or(draw.key.scale(), |texture| texture.fit.scale));
+		let drawn = if viewport.rotation == 0.0 { on_pixels(placed.rect, grid) } else { placed.rect };
+		if !(drawn[2] > 0.0 && drawn[3] > 0.0) {
+			return None;
+		}
+		let rect = crate::scene::guis::Laid { rect: drawn, scale: placed.scale }.fractions(canvas);
 		// at the frame's own proportions (its camera's aspect), as tall as it shows: a smaller picture
 		// stretched across a wider frame would show its world squeezed
 		let shown = self.shown.height(rect, placed.rect);
@@ -1092,6 +1108,24 @@ impl FramedDraw {
 		let columns = (rows * width / tall).round().clamp(FRAMED_MIN, MAX_TEXTURE);
 		let plane = viewport.gradient().map_or([0.0; 3], |gradient| gradient.plane([width, tall]));
 		Some(FramedPlace { rect, size: (columns as u32, rows as u32), plane, corner: viewport.corner(placed, canvas), uv: [0.0, 0.0, 1.0, 1.0] })
+	}
+
+	/// How far its world is drawn, in the fractions of its `rect` ([`FramedPlace::rect`]): to the rect's sides, past those that lie on the
+	/// end of a clipping GUI's canvas (where the quad ends, so that a rounding leaves no sample out), and for a turned frame without round
+	/// corners a device pixel (`grid` a GUI pixel) past all four, the strip across which it fades out. A quarter turn has none
+	/// (studio-public-api viewport-background/turned-edges.luau).
+	#[doc(hidden)]
+	pub fn reach(draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, &FramedPlace { rect, corner, .. }: &FramedPlace, grid: f32) -> [f32; 4] {
+		if viewport.rotation != 0.0 {
+			let canvas = draw.key.canvas();
+			let strip = |axis: usize| if viewport.rotation % 90.0 == 0.0 || corner[1] > 0.0 { 0.0 } else { 1.0 / (grid * canvas[axis] * (rect[axis + 2] - rect[axis])) };
+			let [across, down] = [strip(0), strip(1)];
+			return [-across, -down, 1.0 + across, 1.0 + down];
+		}
+		let clips = draw.key.clips;
+		let start = |edge: f32| if clips && edge <= 0.0 { -1.0 } else { 0.0 };
+		let end = |edge: f32| if clips && edge >= 1.0 { 2.0 } else { 1.0 };
+		[start(rect[0]), start(rect[1]), end(rect[2]), end(rect[3])]
 	}
 
 	/// Where its image, `size` pixels large, is drawn over the GUI's image `texture`: as [`FramedDraw::place`], in what of the
@@ -1121,8 +1155,7 @@ impl FramedDraw {
 		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(Some(texture), number)));
 		let grid = draw.key.glyph_scale().unwrap_or(texture.fit.scale);
 		let [x, y, width, height] = placed.rect;
-		let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| if viewport.rotation == 0.0 { crate::scene::guis::in_scene::on_pixel(edge, grid) } else { edge });
-		let drawn = [left, top, right - left, bottom - top];
+		let drawn = if viewport.rotation == 0.0 { on_pixels(placed.rect, grid) } else { placed.rect };
 		if !(drawn[2] > 0.0 && drawn[3] > 0.0) {
 			return None;
 		}
