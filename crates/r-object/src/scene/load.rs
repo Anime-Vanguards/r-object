@@ -410,6 +410,14 @@ pub fn replaced_name(name: &str) -> Option<&'static Replaced> {
 	reading().replaced_names.get(name)
 }
 
+/// The value of `property` that `instance` holds under an old name alone ([`Replaced`]), as one made in memory can.
+#[doc(hidden)]
+pub fn held_under_old_name(instance: &rbx_dom_weak::Instance, property: &str) -> Option<Variant> {
+	let replaced = reading().replaced.get(instance.class.as_str())?;
+	let held = |name: &str| instance.properties.get(&rbx_dom_weak::ustr(name));
+	replaced.iter().filter(|replaced| replaced.new_names().contains(&property) && held(property).is_none()).find_map(|replaced| replaced.moved(held(replaced.name)?))
+}
+
 /// A Content or content ID naming a relative local path, as `file://` and that path in `folder`;
 /// None for anything else (an asset, an absolute path, another type).
 fn local_variant(value: &Variant, folder: &Path) -> Option<Variant> {

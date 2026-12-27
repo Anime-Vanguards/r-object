@@ -39,7 +39,15 @@ impl Unread {
 	pub fn add(&mut self, property: &str, value: &str) {
 		let cut = value.char_indices().nth(QUOTED).map(|(at, _)| at);
 		let (value, dots) = cut.map_or((value, ""), |at| (&value[..at], "..."));
-		let warning = format!("playback: {property}: {value}{dots} is not one of its values, so it changes nothing");
+		self.give(format!("playback: {property}: {value}{dots} is not one of its values, so it changes nothing"));
+	}
+
+	/// `property` can't be tweened, `other` can.
+	pub fn add_tween(&mut self, property: &str, other: &str) {
+		self.give(format!("playback: {property} can't be tweened, so the tween changes nothing: tween its {other}"));
+	}
+
+	fn give(&mut self, warning: String) {
 		let actions = self.given.entry(warning).or_default();
 		if let Err(at) = actions.binary_search(&self.reading) {
 			actions.insert(at, self.reading);

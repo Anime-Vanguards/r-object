@@ -862,6 +862,19 @@
 			assert_eq!(drawn(target, &["BrickColor=21", "Color=[0,1,0]@0.1"], 0.2), Vec3::Y, "{target}: the later write counts");
 			assert_eq!(drawn(target, &["BrickColor=21", "BrickColor=initial@0.1"], 0.2), held, "{target}: back");
 		}
+		// a tween of it is refused in Studio (0.751), and left out here; keys are r-object's own
+		let held = drawn("Fx.Block", &[], 0.0);
+		let mut tweened = |tween: serde_json::Value| {
+			let playback: Playback = serde_json::from_value(serde_json::json!({"tweens": [tween]})).unwrap();
+			let warnings = left_out(&playback.resolve(&document).unwrap());
+			let undo = state_at(&playback, &mut document, 0.3);
+			let found = props::part_color(document.dom.get_by_ref(resolve(&document, "Fx.Block").unwrap()[0]).unwrap());
+			undo.restore(&mut document);
+			(found, warnings)
+		};
+		let warning = "playback: Fx.Block.BrickColor can't be tweened, so the tween changes nothing: tween its Color";
+		assert_eq!(tweened(serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "to": 21, "at": 0, "duration": 0.2})), (held, vec![warning.to_string()]));
+		assert_eq!(tweened(serde_json::json!({"target": "Fx.Block", "property": "BrickColor", "keys": [{"at": 0, "value": 21}]})), (red, Vec::new()));
 	}
 
 	/// TweenService tweens and sets against a Roblox client (a headless client's frames, deltaTime 1/60 s,
@@ -5571,6 +5584,108 @@
 		check(keys(1.into(), 1.0, 21.into()), 1);
 		check(keys(initial, 0.5, 5.into()), 5);
 		check(keys(serde_json::json!({"add": 4}), 1.0, 5.into()), BrickColor::BrightRed as u16);
+		// (nor a tween by a sum, which leaves what was set before)
+		check(serde_json::json!({"actions": [set(0.0, 1.into())], "tweens": [{"target": path, "property": "TeamColor", "to": {"add": 4}, "at": 0.2, "duration": 0.1}]}), 1);
+	}
+
+	/// A tween of an IgnoreGuiInset turns when TweenService's of a boolean does, one to true with its first step and one to false
+	/// at its end, and a key's holds until the next one.
+	#[test]
+	fn a_tweened_ignore_gui_inset_turns_as_a_boolean_does() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		for insets in 1..4 {
+			model.child(model.model, InstanceBuilder::new("ScreenGui").with_name(format!("Gui{insets}")).with_property("ScreenInsets", Enum::from_u32(insets)));
+		}
+		let mut document = model.into_document();
+		let mut insets = |path: &str, at: f32, tween: serde_json::Value| {
+			let mut tween = tween;
+			tween["target"] = path.into();
+			tween["property"] = "IgnoreGuiInset".into();
+			let undo = state_at(&serde_json::from_value(serde_json::json!({"tweens": [tween]})).unwrap(), &mut document, at);
+			let found = authored(document.dom.get_by_ref(resolve(&document, path).unwrap()[0]).unwrap(), "ScreenInsets").unwrap();
+			undo.restore(&mut document);
+			found
+		};
+		// CoreUISafeInsets is 2: off
+		for easing in ["Linear", "Quint", "Back"] {
+			let tween = |to: bool| serde_json::json!({"to": to, "at": 0, "duration": 1, "easing": easing});
+			for (at, on) in [(0.1, 1), (0.5, 1), (1.5, 1)] {
+				assert_eq!(insets("Hit.Gui2", at, tween(true)), on, "{easing} to true at {at}");
+			}
+			for (path, own) in [("Hit.Gui1", 1), ("Hit.Gui3", 3)] {
+				for (at, off) in [(0.1, own), (0.5, own), (1.5, 2)] {
+					assert_eq!(insets(path, at, tween(false)), off, "{path}, {easing} to false at {at}");
+				}
+				assert_eq!(insets(path, 0.5, tween(true)), own, "{path}, {easing}: on already");
+			}
+		}
+		let keys = |from: bool, to: bool| serde_json::json!({"keys": [{"at": 0, "value": from}, {"at": 1, "value": to}]});
+		assert_eq!([0.5, 0.9, 1.0].map(|at| insets("Hit.Gui2", at, keys(true, false))), [1, 1, 2]);
+		assert_eq!([0.5, 0.9, 1.0].map(|at| insets("Hit.Gui2", at, keys(false, true))), [2, 2, 1]);
+	}
+
+	/// An instance made in memory can hold a property under its old name alone: what is added to it, a tween from it and going
+	/// back to the file's value start there.
+	#[test]
+	fn a_property_held_under_its_old_name_starts_there() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, UDim};
+		use serde_json::json;
+		let mut model = crate::scene::build::ModelBuilder::new("Hit");
+		model.child(model.model, InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, 10)));
+		model.child(model.model, InstanceBuilder::new("TextLabel").with_property("Font", Enum::from_u32(2)));
+		model.child(model.model, InstanceBuilder::new("ScreenGui").with_property("IgnoreGuiInset", true));
+		let mut document = model.into_document();
+		let mut check = |path: &str, property: &str, playback: serde_json::Value, expected: serde_json::Value| {
+			assert_eq!(at_half(&mut document, path, property, playback.clone()), Some(expected), "{path}.{property} {playback}");
+		};
+		let sets = |path: &str, values: &[(&str, serde_json::Value)]| {
+			let actions: Vec<_> = values.iter().enumerate().map(|(index, (name, value))| json!({"at": index as f32 * 0.1, "target": path, "set": {*name: value}})).collect();
+			json!({ "actions": actions })
+		};
+		let initial = json!({"initial": true});
+		for new in ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"] {
+			for name in [new, "CornerRadius"] {
+				check("Hit.UICorner", new, sets("Hit.UICorner", &[(name, json!({"add": [0, 4]}))]), json!([0.0, 14]));
+				check("Hit.UICorner", new, sets("Hit.UICorner", &[(name, json!([0, 4])), (name, initial.clone())]), json!([0.0, 10]));
+				check("Hit.UICorner", new, json!({"tweens": [{"target": "Hit.UICorner", "property": name, "to": [0, 70], "at": 0, "duration": 1, "easing": "Linear"}]}), json!([0.0, 41]));
+			}
+		}
+		// Enum.Font.ArialBold is 2, DeviceSafeInsets 1
+		let bold = json!({"family": "rbxasset://fonts/families/Arial.json", "weight": 700, "style": 0});
+		for name in ["Font", "FontFace"] {
+			check("Hit.TextLabel", "FontFace", sets("Hit.TextLabel", &[("Font", 46.into()), (name, initial.clone())]), bold.clone());
+		}
+		for name in ["IgnoreGuiInset", "ScreenInsets"] {
+			check("Hit.ScreenGui", "ScreenInsets", sets("Hit.ScreenGui", &[("IgnoreGuiInset", false.into()), (name, initial.clone())]), 1.into());
+		}
+	}
+
+	/// A Humanoid's Health starts at what is drawn: in a recording that keeps no live Health (it holds the engine's default, 0) at
+	/// its MaxHealth, in one that does (it has a root StarterGui) at the one it holds.
+	#[test]
+	fn health_starts_at_full_in_a_recording_without_it() {
+		use rbx_dom_weak::InstanceBuilder;
+		for (live, held, start) in [(false, 0.0f32, 200.0f32), (true, 80.0, 80.0), (true, 0.0, 0.0)] {
+			let mut model = crate::scene::build::ModelBuilder::new("Hit");
+			model.child(model.model, InstanceBuilder::new("Humanoid").with_property("Health_XML", held).with_property("MaxHealth", 200.0f32));
+			let mut document = model.into_document();
+			document.play = true;
+			if live {
+				document.dom.insert(document.dom.root_ref(), InstanceBuilder::new("StarterGui").with_name("~StarterGui"));
+			}
+			let mut check = |playback: serde_json::Value, expected: f32| {
+				let found = at_half(&mut document, "Hit.Humanoid", "Health", playback.clone()).unwrap().as_f64().unwrap();
+				assert!((found - f64::from(expected)).abs() < 1e-3, "{held}, live {live}: {found}, not {expected}: {playback}");
+			};
+			let set = |at: f32, value: serde_json::Value| serde_json::json!({"at": at, "target": "Hit.Humanoid", "set": {"Health": value}});
+			check(serde_json::json!({"actions": [set(0.0, serde_json::json!({"add": 5}))]}), start + 5.0);
+			check(serde_json::json!({"actions": [set(0.0, 7.into()), set(0.2, serde_json::json!({"initial": true}))]}), start);
+			// (31 of a second's 60 steps at 0.5 s)
+			check(serde_json::json!({"tweens": [{"target": "Hit.Humanoid", "property": "Health", "to": 20, "at": 0, "duration": 1, "easing": "Linear"}]}), start + (20.0 - start) * 31.0 / 60.0);
+		}
 	}
 
 	/// What a scene drawn from it says of values that change nothing.
@@ -5647,7 +5762,9 @@
 					let after = held(&document);
 					undo.restore(&mut document);
 					assert!(warned <= 1 && (warned == 0 || after == before), "{playback}: {warned} warnings, {after:?}");
-					assert!(value != &good || (warned == 0 && after != before), "{playback}: {after:?}");
+					// (a tween of a part's BrickColor is left out whatever its value)
+					let refused = name == "BrickColor" && playback["tweens"][0].get("to").is_some();
+					assert!(value != &good || (warned == usize::from(refused) && (after == before) == refused), "{playback}: {after:?}");
 				}
 			}
 		}

@@ -948,10 +948,12 @@ pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value
 		// (the BrickColor, where the file holds only that)
 		return Some(json!(props::part_color(instance).to_array()));
 	}
+	// (one made in memory can hold it under its old name alone)
+	let moved = super::load::held_under_old_name(instance, property);
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
 	let unheld = super::environment::Environment::unheld(instance, property);
-	let value = match &unheld {
+	let value = match unheld.as_ref().or(moved.as_ref()) {
 		Some(value) => value,
 		// (files don't keep it, so the database has no default of it either)
 		None if property == "LocalTransparencyModifier" => props::get(instance, property).unwrap_or(&Variant::Float32(0.0)),
@@ -1153,9 +1155,20 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 	// a boolean is true but where the tween stands at false: one to true is from its first step on, one to false until its
 	// position rounds to the end, the last 3 % of a Quint's way (TweenService on Enabled, Visible and Anchored, Studio 0.751:
 	// also past the end with Back, back again, and through the delay of a repeat)
-	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+	let on = |from: bool, to: bool| {
 		let alpha = if tween.reverses && (elapsed - duration).abs() < FRAME_SLACK { eased(turn(duration)) } else { alpha };
-		return serde_json::Value::Bool(if from { to || alpha != 1.0 } else { to && alpha != 0.0 });
+		if from { to || alpha != 1.0 } else { to && alpha != 0.0 }
+	};
+	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+		return serde_json::Value::Bool(on(from, to));
+	}
+	// (an IgnoreGuiInset is one too: off where the ScreenInsets are CoreUISafeInsets)
+	if channel.property == "ScreenInsets" {
+		let ignores = |insets: &serde_json::Value| insets.as_f64() != Some(2.0);
+		let (from_on, to_on) = (ignores(from), ignores(&to));
+		if from_on != to_on {
+			return if on(from_on, to_on) == to_on { to } else { from.clone() };
+		}
 	}
 	channel.interpolate(from, &to, alpha)
 }
@@ -1254,8 +1267,14 @@ fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections:
 }
 
 /// A tween under the names `referent` keeps its property by ([`moved_property`]); just itself for any other property. One to a
-/// value that is none of the property's is left out, as a key with one is.
+/// value that is none of the property's is left out, as a key with one is, and any of a part's BrickColor: TweenService refuses
+/// it (Studio 0.751), where keys are r-object's own.
 fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut unread::Unread) -> Vec<std::sync::Arc<Tween>> {
+	let replaced = document.dom.get_by_ref(referent).and_then(|instance| super::load::replaced(instance.class.as_str(), &tween.property));
+	if tween.keys.is_empty() && replaced.is_some_and(|replaced| replaced.old == VariantType::BrickColor) {
+		unread.add_tween(&format!("{}.{}", path_of(document, referent), tween.property), "Color");
+		return Vec::new();
+	}
 	let mut moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value, unread);
 	// (which names it has doesn't depend on the value)
 	let Some(names) = moved(&serde_json::json!({"initial": true})) else {
@@ -1694,7 +1713,7 @@ impl Channel {
 				};
 				let Some(from) = run.from.clone() else {
 					// nothing to go from (a value r-object cannot read): the end at once
-					value = tween.to.as_ref().and_then(|to| self.given(&self.entered(to), facet, None, initial)).map(|v| self.written(v));
+					value = tween.to.as_ref().and_then(|to| self.given(&self.entered(to), facet, None, initial)).map(|v| self.written(v)).or(value);
 					running.remove(index);
 					ended = true;
 					continue;
