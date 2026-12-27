@@ -544,6 +544,34 @@ fn a_characters_head_under_a_clear_texture_is_as_dark_as_its_body() {
 	assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A textured ForceField FileMesh on a character's Head is of the Head's Color, whatever its VertexColor is, where the same on a part
+/// alone is of its VertexColor (studio-automation parity-inbox-155 "field-0" and "field-2", two takes that are alike: a Head of (204,
+/// 153, 102) at 7 / 5 / 2 for a VertexColor of 1, 2, -0.5, -1, 0.5 and 0, the part alone at 11, 34, 3, 11, 3 and 0).
+#[test]
+fn a_forcefield_head_is_of_its_color_whatever_its_vertex_color() {
+	let kit = Kit::new("forcefield-head");
+	let image = kit.map(255, 255);
+	let draw = |rig: Option<u32>, vertex_color: Vec3| {
+		let mut model = ModelBuilder::new("Avatar");
+		if let Some(rig) = rig {
+			model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+		}
+		let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(4.0, 4.0, 0.05), color: [204, 153, 102], material: 1584, ..Default::default() });
+		let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(5)).with_property("MeshId", ContentId::from(kit.mesh.as_str()));
+		model.child(head, mesh.with_property("TextureId", ContentId::from(image.as_str())).with_property("VertexColor", Vector3::new(vertex_color.x, vertex_color.y, vertex_color.z)));
+		middle_of(&kit, model)
+	};
+	// the part alone given the Head's Color as its VertexColor
+	let color = draw(None, Vec3::new(0.8, 0.6, 0.4));
+	assert!(color[0] > color[1] && color[1] > color[2] && color[2] > 0.0, "{color:?}");
+	for rig in [0, 1] {
+		for value in [1.0, 2.0, -0.5, -1.0, 0.5, 0.0] {
+			assert_eq!(draw(Some(rig), Vec3::splat(value)), color, "RigType {rig}, VertexColor {value}");
+		}
+	}
+	assert!(draw(None, Vec3::splat(2.0))[0] > draw(None, Vec3::ONE)[0] + 10.0, "alone VertexColor counts");
+}
+
 /// A part of a Humanoid's model at Transparency 0.00001 is cut out of its shadow where its texture is clear, and an R15
 /// Head at 0 as well, where an Accessory's Handle at 0 and a part alone at 0.00001 cast the whole shadow (views sun-r15-*,
 /// sun-handle-*, sun-mp-zero-t0.00001: under an image at alpha 0, of the opaque card's shadow the R15 Head leaves all of it

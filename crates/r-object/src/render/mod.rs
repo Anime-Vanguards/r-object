@@ -6555,6 +6555,9 @@ impl Renderer {
 				// colour (squared; specialmesh-placement "vc-*"); without a texture VertexColor does nothing; a
 				// character's Head's shows over the part colour, which VertexColor tints too (head_overlay; studio-public-api
 				// character-head-textures)
+				// as a ForceField it shows the part colour alone, whatever its VertexColor is (studio-automation parity-inbox-155
+				// "field-0" and "field-2", R15 and R6 under a white image, VertexColor -1 to 2)
+				(None, Geometry::Special { .. }) if forcefield && special_head => linear(part.color),
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.color * part.vertex_color) * COMPOSITED_ALBEDO,
 				(None, Geometry::Special { .. }) if part.texture.is_some() => linear(part.vertex_color),
 				// Plastic body parts, R6 and R15, heads too, draw their colour as a colour texture would,
