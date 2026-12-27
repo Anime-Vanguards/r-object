@@ -802,6 +802,9 @@ pub struct ResolveUniform {
 	/// x 1 with SunRaysEffect's rays to add, y 1 to show non-finite light in magenta (`R_OBJECT_NAN_CHECK`)
 	#[doc(hidden)]
 	pub rays: [f32; 4],
+	/// A flat background's colour, where the alpha mode is 3
+	#[doc(hidden)]
+	pub background: [f32; 4],
 }
 
 impl ResolveUniform {
@@ -8165,7 +8168,7 @@ impl Renderer {
 		let fog = linear(environment.fog_color) * SKY_RADIANCE;
 		// (r-object's scene target holds √light before the exposure. No client draws a transparent background or a supersampled picture, a
 		// ViewportFrame's world is not measured, and linear_scale asks for the light itself: all without)
-		let steps = self.scene_steps && matches!(request.background, Background::Sky | Background::Color(_)) && environment.viewport.is_none() && supersample == 1 && request.linear_scale.is_none();
+		let steps = self.scene_steps && matches!(request.background, Background::Sky | Background::Color(_) | Background::Light(_)) && environment.viewport.is_none() && supersample == 1 && request.linear_scale.is_none();
 		let step = if steps { SCENE_STEP / frame.environment[2].max(1e-6).sqrt() } else { 0.0 };
 		frame.fog_color = [fog.x, fog.y, fog.z, step];
 		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), if environment.viewport.is_some() { 0.0 } else { 1.0 }, camera.pull];
@@ -8467,6 +8470,11 @@ impl Renderer {
 		let depth_group = scene_depth.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, ..self.plain_frame_views() }));
 
 		spans.mark("frame groups");
+		// (black shows as black through any exposure and curve, and a linear picture is of the light itself)
+		let flat = match request.background {
+			Background::Color(color) if color != [0.0; 3] && request.linear_scale.is_none() => Some(color),
+			_ => None,
+		};
 		let (sky_on, background) = match request.background {
 			Background::Sky => (1.0, [0.0, 0.0, 0.0, 1.0]),
 			Background::Transparent => (0.0, [0.0, 0.0, 0.0, 0.0]),
@@ -8474,14 +8482,15 @@ impl Renderer {
 				let color = linear(Vec3::from(color));
 				(0.0, [color.x, color.y, color.z, alpha.clamp(0.0, 1.0)])
 			}
-			Background::Color(color) => {
-				let color = linear(Vec3::from(color));
-				(0.0, [color.x, color.y, color.z, 1.0])
+			// (light behind the scene, its alpha what hides it: the resolve shows the colour itself where nothing does)
+			Background::Color(color) | Background::Light(color) => {
+				let light = linear(Vec3::from(color));
+				(0.0, [light.x, light.y, light.z, if flat.is_some() { 0.0 } else { 1.0 }])
 			}
 		};
 		let bodies = self.celestial_bodies(environment, &mut stats.missing);
 		let mut sky_uniform = SkyUniform::zeroed();
-		sky_uniform.params = [1.0, sky_on, if matches!(request.background, Background::Frame { .. }) { 1.0 } else { 0.0 }, 0.0];
+		sky_uniform.params = [1.0, sky_on, if flat.is_some() || matches!(request.background, Background::Frame { .. }) { 1.0 } else { 0.0 }, 0.0];
 		sky_uniform.background = background;
 		sky_uniform.sun = bodies.sun;
 		sky_uniform.moon = bodies.moon;
@@ -8617,12 +8626,14 @@ impl Renderer {
 			params: [exposure, tonemapper, supersample as f32, match request.background {
 				Background::Transparent => 1.0,
 				Background::Frame { .. } => 2.0,
+				_ if flat.is_some() => 3.0,
 				_ => 0.0,
 			}],
 			correction,
 			tint,
 			bloom: [1.0, 1.0 / width as f32, if bloom_on { 1.0 } else { 0.0 }, 1.0 / height as f32],
 			rays: [if sun_rays.is_some() && scene_depth.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, 0.0, 0.0],
+			background: flat.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
 		};
 		let lean = LeanView {
 			opaque: self.mobile_fast && lean_opaque_view(&frame, visible_draws.iter().filter(|draw| draw.simple_opaque && !draw.transparent && !draw.decal).map(|draw| draw.bound)),
@@ -8879,7 +8890,7 @@ impl Renderer {
 		} else {
 			Vec::new()
 		};
-		let mut dof_passes = post::PostPasses::new(&self.post);
+		let mut dof_passes = post::PostPasses::new(&self.post, flat.is_some());
 		// what the bloom and the resolve read: the scene, or the scene through the depth of field
 		let scene_view = match (depth_of_field, &scene_depth) {
 			(Some(focus), Some(scene_depth)) => {
@@ -9011,11 +9022,39 @@ impl Renderer {
 		// BlurEffect after the depth of field, over the scene with the bloom and the rays on it (post::Lit), which leaves the resolve
 		// neither. Over a transparent background, which Roblox has not, light can lie where nothing covers and the blur of a
 		// premultiplied picture would drop it: there the scene alone is blurred, and the resolve adds both.
-		let mut blur_passes = post::PostPasses::new(&self.post);
+		let resolve_layout = &self.pipelines.resolve_layout;
+		// over a flat background: what each pixel hides of it, from here on in the scene's alpha
+		let share = flat.map(|_| {
+			let shared = lease.scratch_view(&wgpu::TextureDescriptor {
+				label: Some("background share"),
+				size: wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 },
+				mip_level_count: 1,
+				sample_count: 1,
+				dimension: wgpu::TextureDimension::D2,
+				format: HDR_FORMAT,
+				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+				view_formats: &[],
+			});
+			let params = lease.buffer("background share params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
+			let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("background share"),
+				layout: resolve_layout,
+				entries: &[
+					wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+					wgpu::BindGroupEntry { binding: 1, resource: params.as_entire_binding() },
+					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.defaults.no_bloom) },
+					wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
+					wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.defaults.no_bloom) },
+				],
+			});
+			(shared, group)
+		});
+		let scene_view = share.as_ref().map_or(scene_view, |(shared, _)| shared.clone());
+		let mut blur_passes = post::PostPasses::new(&self.post, flat.is_some());
 		let scene_view = match blur {
 			Some(blur) => {
 				let mut lit = post::Lit { glow: None, rays: None, exposure: frame.environment[2], cap: bloom.cap };
-				if resolve_uniform.params[3] == 0.0 {
+				if resolve_uniform.params[3] == 0.0 || flat.is_some() {
 					lit.glow = bloom_views.get(bloom_output).map(|glow| (glow, bloom_weight));
 					lit.rays = rays_view.as_ref();
 					(resolve_uniform.bloom[2], resolve_uniform.rays[0]) = (0.0, 0.0);
@@ -9028,7 +9067,7 @@ impl Renderer {
 		let resolve_buffer = lease.buffer("resolve params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
 		let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("resolve"),
-			layout: &self.pipelines.resolve_layout,
+			layout: resolve_layout,
 			entries: &[
 				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
 				wgpu::BindGroupEntry { binding: 1, resource: resolve_buffer.as_entire_binding() },
@@ -9802,6 +9841,23 @@ impl Renderer {
 				occlusion_query_set: None,
 			});
 			pass.set_pipeline(pipeline);
+			pass.set_bind_group(0, group, &[]);
+			pass.draw(0..3, 0..1);
+		}
+		if let Some((shared, group)) = &share {
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("background share"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: shared,
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: profile.pass("background share"),
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(self.pipelines.get(Key::BackgroundShare));
 			pass.set_bind_group(0, group, &[]);
 			pass.draw(0..3, 0..1);
 		}

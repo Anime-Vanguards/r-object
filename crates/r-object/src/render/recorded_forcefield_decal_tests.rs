@@ -36,7 +36,7 @@ fn a_forcefields_decals_lie_over_its_glow_and_over_what_is_behind_it() {
 		(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (0.0, 0.0, false);
 		// (60 pixels a stud at the part's middle)
 		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 60.0], target: [0.0; 3], fov: 2.0 * (2.0f32 / 60.0).atan().to_degrees() };
-		let request = ViewRequest { width: 240, height: 240, camera, background: Background::Color([0.2; 3]), bloom: false, ..Default::default() };
+		let request = ViewRequest { width: 240, height: 240, camera, background: Background::Light([0.2; 3]), bloom: false, ..Default::default() };
 		let pixels = kit.render(&scene, &request);
 		[120, 168, 40].map(|x: usize| pixels[(120 * 240 + x) * 3..][..3].try_into().unwrap())
 	};

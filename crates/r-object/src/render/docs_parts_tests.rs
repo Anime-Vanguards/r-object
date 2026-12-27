@@ -76,7 +76,7 @@ impl Shot {
 #[doc(hidden)]
 pub fn view(from: Vec3, background: f32) -> ViewRequest {
 	let fov = 2.0 * (SIDE as f32 / STUD * 0.5 / 100.0).atan().to_degrees();
-	ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: (from * 100.0).to_array(), target: [0.0; 3], fov }, background: Background::Color([background; 3]), bloom: false, ..Default::default() }
+	ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: (from * 100.0).to_array(), target: [0.0; 3], fov }, background: Background::Light([background; 3]), bloom: false, ..Default::default() }
 }
 
 #[doc(hidden)]

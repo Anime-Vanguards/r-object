@@ -1,7 +1,7 @@
 // HDR → display: supersample downscale, exposure, tonemap, colour correction, sRGB encode.
 
 struct ResolveParams {
-	// x exposure multiplier, y tonemapper (0 none, 1 default, 2 retro), z supersample factor, w alpha mode (0 opaque, 1 straight alpha, 2 a ViewportFrame's target: Background::Frame)
+	// x exposure multiplier, y tonemapper (0 none, 1 default, 2 retro), z supersample factor, w alpha mode (0 opaque, 1 straight alpha, 2 a ViewportFrame's target: Background::Frame, 3 opaque over a flat colour: Background::Color)
 	params: vec4<f32>,
 	// colour correction: x brightness, y contrast, z saturation, w enabled
 	correction: vec4<f32>,
@@ -10,6 +10,8 @@ struct ResolveParams {
 	bloom: vec4<f32>,
 	// x 1 with SunRaysEffect's rays to add, y 1 to show non-finite light in magenta (R_OBJECT_NAN_CHECK)
 	rays: vec4<f32>,
+	// a flat background's colour (w alpha mode 3): the values it shows as
+	background: vec4<f32>,
 }
 
 // Whether every component is a finite number, by its exponent bits (WGSL has no isnan, and a compiler
@@ -87,6 +89,12 @@ fn tonemap(color: vec3<f32>, mode: f32) -> vec3<f32> {
 	return select(rational, shoulder, over);
 }
 
+// Light after the exposure and bloom as it shows: the tone curve, Roblox's square root and the colour correction.
+fn display(light: vec3<f32>) -> vec3<f32> {
+	let shown = sqrt(tonemap(light, resolve.params.y));
+	return select(shown, color_correction(shown), resolve.correction.w > 0.5);
+}
+
 @fragment
 fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let factor = i32(resolve.params.z);
@@ -111,6 +119,16 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (resolve.rays.y > 0.5 && !(finite(premultiplied) && finite(vec4<f32>(glow, 1.0)) && finite(vec4<f32>(rays, 1.0)))) {
 		return vec4<f32>(1.0, 0.0, 1.0, 1.0);
 	}
+	// A flat colour (Background::Color) lies behind the scene as light, which Glass and what blends take up, and the target's alpha
+	// is what hides it (fs_background_share): where nothing does it shows as the colour asked for, not as the exposure, the tone
+	// curve and the colour correction show such light, and no glow falls on it.
+	if (resolve.params.w > 2.5) {
+		let hidden = saturate(premultiplied.a);
+		let asked = resolve.background.rgb;
+		let light = select(premultiplied.rgb, asked, hidden == 0.0 && is_background(premultiplied.rgb));
+		let shown = display(light * light * resolve.params.x + glow * hidden);
+		return vec4<f32>(saturate(shown + (1.0 - hidden) * (asked - display(asked * asked * resolve.params.x))), 1.0);
+	}
 	// A ViewportFrame's target (Background::Frame): its clear colour and what covers it averaged as they
 	// are, the colour clipped at 1 and the alpha the mean opacity
 	if (resolve.params.w > 1.5) {
@@ -128,11 +146,27 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// exposure, then the bloom (computed from exposed values), then the tone curve
 	let color = radiance * resolve.params.x + glow;
 	// Roblox encodes with a square root (its colours decode with a square)
-	var shown = sqrt(tonemap(color, resolve.params.y));
-	if (resolve.correction.w > 0.5) {
-		shown = color_correction(shown);
+	return vec4<f32>(display(color), 1.0);
+}
+
+// Whether √light is the flat background's: the target's half floats hold it a step off, which a strong exposure or correction
+// would show.
+fn is_background(root: vec3<f32>) -> bool {
+	return all(abs(root - resolve.background.rgb) <= resolve.background.rgb * 0.002);
+}
+
+// How much of a flat background a pixel hides, as the alpha of the picture: the share the scene covers, and at least the brightest
+// channel of the light the scene shows there, as in `transparent`: light that covers nothing hides it by its brightness.
+@fragment
+fn fs_background_share(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let scene = textureLoad(hdr, vec2<i32>(input.clip.xy), 0);
+	let covered = saturate(scene.a);
+	if (covered == 0.0 && is_background(scene.rgb)) {
+		return vec4<f32>(scene.rgb, 0.0);
 	}
-	return vec4<f32>(shown, 1.0);
+	let own = max(scene.rgb - (1.0 - covered) * resolve.background.rgb, vec3<f32>(0.0));
+	let light = sqrt(tonemap(own * own * resolve.params.x, resolve.params.y));
+	return vec4<f32>(scene.rgb, saturate(max(covered, max(light.r, max(light.g, light.b)))));
 }
 
 // The mobile path without supersampling or post effects other than bloom: a single HDR load.

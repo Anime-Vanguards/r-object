@@ -270,3 +270,118 @@ fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
 	}
 	assert!(off.is_empty(), "{off:#?}");
 }
+
+/// A flat background's colour shows as asked for wherever nothing covers it, whatever the exposure and the post effects make of
+/// light: a red block, a green one half see-through and a Neon one in the middle, the corners bare.
+#[test]
+fn a_flat_background_shows_the_colour_asked_for() {
+	let post = Post::new();
+	let mut model = ModelBuilder::new("Flat");
+	let part = |name: &str, x: f32, color: [u8; 3], material: u32, transparency: f32| PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(3.0, 3.0, 1.0), color, material, transparency, ..Default::default() };
+	model.part(&part("Red", -4.0, [200, 40, 40], 272, 0.0));
+	model.part(&part("Neon", 0.0, [255; 3], 288, 0.0));
+	model.part(&part("Green", 4.0, [40, 200, 40], 272, 0.5));
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let mut draw = |effects: &[PostEffect], exposure: f32, background: Background, supersample: u32, msaa: u32| {
+		scene.environment = Environment { effects: effects.to_vec(), exposure_compensation: exposure, ..flat(1.0) };
+		let view = ViewRequest { width: 160, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -24.0], target: [0.0; 3], fov: 40.0 }, background, supersample, msaa, ..Default::default() };
+		post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba
+	};
+	let field = |far_intensity: f32, near_intensity: f32| PostEffect::DepthOfField { far_intensity, near_intensity, focus_distance: 24.0, in_focus_radius: 2.0 };
+	let correction = PostEffect::ColorCorrection { brightness: 0.1, contrast: 0.4, saturation: -0.5, tint: Vec3::new(1.0, 0.8, 0.9) };
+	let corners = [0, 159, 95 * 160, 95 * 160 + 159];
+	for (effects, exposure) in [
+		(vec![], 0.0),
+		(vec![], 1.5),
+		(vec![], -2.0),
+		(vec![correction.clone()], 0.7),
+		(vec![PostEffect::Bloom { intensity: 4.0, size: 56.0, threshold: 0.0 }], 1.0),
+		(vec![PostEffect::Blur { size: 24.0 }], 1.0),
+		(vec![PostEffect::Blur { size: 6.0 }, correction.clone()], 0.0),
+		(vec![field(0.0, 0.0)], 0.0),
+		(vec![field(0.75, 0.0)], 0.0),
+		(vec![field(0.4, 1.0), PostEffect::Blur { size: 12.0 }, correction.clone()], 0.5),
+	] {
+		for color in [[255u8; 3], [128; 3], [51, 102, 204], [2, 0, 1]] {
+			for (supersample, msaa) in [(1, 4), (1, 1), (2, 4)] {
+				let image = draw(&effects, exposure, Background::Color(color.map(|channel| channel as f32 / 255.0)), supersample, msaa);
+				for corner in corners {
+					assert_eq!(image[corner * 4..corner * 4 + 4], [color[0], color[1], color[2], 255], "{effects:?}, exposure {exposure}, x{supersample}, {msaa} samples");
+				}
+			}
+		}
+	}
+	// what covers a pixel whole draws as it does over the same light, and what covers half of it adds half the difference
+	let correction = [correction];
+	for effects in [&[][..], &correction] {
+		let color = [51.0 / 255.0, 102.0 / 255.0, 204.0 / 255.0];
+		let shown = draw(effects, 0.7, Background::Color(color), 1, 4);
+		let light = draw(effects, 0.7, Background::Light(color), 1, 4);
+		let at = |image: &[u8], x: usize| [0, 1, 2].map(|channel| image[(48 * 160 + x) * 4 + channel] as i32);
+		// (the view's +X lies on its left)
+		let (red, neon, green) = (102, 80, 58);
+		assert_eq!(at(&shown, red), at(&light, red));
+		assert_eq!(at(&shown, neon), at(&light, neon));
+		for channel in 0..3 {
+			let bare = at(&shown, 2)[channel] - at(&light, 2)[channel];
+			let half = at(&shown, green)[channel] - at(&light, green)[channel];
+			assert!((half * 2 - bare).abs() <= 2, "channel {channel}: {half} under the half see-through block, {bare} beside it");
+		}
+	}
+	// black is what it was
+	for effects in [&[][..], &correction] {
+		assert!(draw(effects, 0.7, Background::Color([0.0; 3]), 1, 4) == draw(effects, 0.7, Background::Light([0.0; 3]), 1, 4));
+	}
+}
+
+/// Light that covers nothing hides a flat background by its brightness, as over a transparent one: a white beam of LightEmission 1,
+/// half before a part and half before the background, is one band, and a dim one lets the colour through beside the part.
+#[test]
+fn light_that_covers_nothing_hides_a_flat_background() {
+	use crate::scene::beams::Beam;
+	let post = Post::new();
+	let mut model = ModelBuilder::new("Glow");
+	model.part(&PartSpec { name: "Dark".into(), cframe: Affine3A::from_translation(Vec3::new(-4.0, 0.0, 2.0)), size: Vec3::new(8.0, 8.0, 1.0), color: [20; 3], material: 272, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let mut draw = |brightness: f32, effects: &[PostEffect], background: Background| {
+		scene.environment = Environment { effects: effects.to_vec(), exposure_compensation: 1.0, ..flat(1.0) };
+		scene.beams = vec![Beam {
+			path: "Beam".into(),
+			referent: rbx_dom_weak::types::Ref::none(),
+			attachment0: Affine3A::from_translation(Vec3::X * -7.0),
+			attachment1: Affine3A::from_translation(Vec3::X * 7.0),
+			color: vec![(0.0, Vec3::ONE), (1.0, Vec3::ONE)],
+			transparency: vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+			brightness,
+			light_emission: 1.0,
+			light_influence: 0.0,
+			texture: None,
+			texture_length: 1.0,
+			texture_mode: 0,
+			texture_speed: 0.0,
+			texture_offset: 0.0,
+			width0: 4.0,
+			width1: 4.0,
+			curve_size0: 0.0,
+			curve_size1: 0.0,
+			segments: 1,
+			face_camera: true,
+			z_offset: 0.0,
+		}];
+		let view = ViewRequest { width: 160, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -24.0], target: [0.0; 3], fov: 40.0 }, background, supersample: 1, ..Default::default() };
+		let image = post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba;
+		// (the view's +X lies on its left: the beam before the part, beside it, and the bare background)
+		[102, 58, 4].map(|x| [0, 1, 2].map(|channel| image[(48 * 160 + x) * 4 + channel] as i32))
+	};
+	let color = [230.0 / 255.0, 160.0 / 255.0, 224.0 / 255.0];
+	let correction = PostEffect::ColorCorrection { brightness: -0.1, contrast: 0.2, saturation: 0.0, tint: Vec3::new(1.0, 0.8, 0.9) };
+	for effects in [vec![correction.clone()], vec![correction.clone(), PostEffect::Blur { size: 6.0 }]] {
+		let [before, beside, bare] = draw(20.0, &effects, Background::Color(color));
+		assert_eq!(bare, [230, 160, 224]);
+		for channel in 0..3 {
+			assert!((before[channel] - beside[channel]).abs() <= 2, "{effects:?}: {before:?} before the part, {beside:?} beside it");
+		}
+	}
+	let [_, dim, bare] = draw(0.02, &[], Background::Color(color));
+	assert!((0..3).all(|channel| dim[channel] >= bare[channel] - 20), "{dim:?} in a dim beam, {bare:?} beside it");
+}
