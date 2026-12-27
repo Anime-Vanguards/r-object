@@ -364,9 +364,38 @@ fn native_manifest(r_interface: &Path) -> Option<serde_json::Value> {
 	})
 }
 
-/// Which r-interface draws: its native app's build fingerprint (`native-app/manifest.json` in r-interface's state dir,
-/// R_INTERFACE_STATE_DIR or its checkout's `.cache`), so images cached on disk follow r-interface's updates; "unbuilt"
-/// before its first build. A program's is [`program_revision`].
+/// The program a checkout draws with, and what tells its build from another.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+	/// Its file: the whole path of a named one, the name alone of the checkout's own build.
+	pub executable: PathBuf,
+	pub build: String,
+}
+
+/// The program `R_INTERFACE_BIN` names, which a checkout runs in place of its own build (its cli/engine.mjs).
+fn named_engine() -> Option<PathBuf> {
+	std::env::var_os("R_INTERFACE_BIN").filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// The program the checkout `r_interface` draws with: the one `named` ([`named_engine`]), told from another by its path, size and
+/// time, else the native app its manifest names. `None` when there is no such file or no build: Node says why, or builds it.
+#[doc(hidden)]
+pub fn engine(r_interface: &Path, named: Option<&Path>) -> Option<Engine> {
+	if let Some(named) = named {
+		let named = plain(named);
+		let file = std::fs::metadata(&named).ok().filter(std::fs::Metadata::is_file)?;
+		let digest = crate::service::token::sha256(format!("{}\0{:?}", named.display(), (file.len(), file.modified().ok())).as_bytes());
+		return Some(Engine { build: digest[..8].iter().map(|byte| format!("{byte:02x}")).collect(), executable: named });
+	}
+	let manifest = native_manifest(r_interface)?;
+	Some(Engine { executable: manifest["executable"].as_str()?.into(), build: manifest["buildFingerprint"].as_str()?.into() })
+}
+
+/// Which r-interface draws: the build of the program its checkout runs ([`engine`]: the one `R_INTERFACE_BIN` names, else its
+/// native app's build fingerprint, `native-app/manifest.json` in r-interface's state dir, R_INTERFACE_STATE_DIR or its
+/// checkout's `.cache`), so images cached on disk follow r-interface's updates; "unbuilt" before its first build. A program's
+/// is [`program_revision`].
 pub fn revision(r_interface: &Installation) -> String {
 	if let Some(drawer) = in_process() {
 		return drawer.revision();
@@ -374,10 +403,18 @@ pub fn revision(r_interface: &Installation) -> String {
 	if r_interface.is_program() {
 		return program_revision(r_interface);
 	}
-	match native_manifest(r_interface).and_then(|manifest| manifest["buildFingerprint"].as_str().map(str::to_string)) {
-		Some(fingerprint) => fingerprint.chars().take(16).collect(),
-		None => "unbuilt".into(),
-	}
+	revision_of(r_interface, named_engine().as_deref())
+}
+
+/// [`revision`] of a checkout, with the program `named` for it.
+#[doc(hidden)]
+pub fn revision_of(r_interface: &Path, named: Option<&Path>) -> String {
+	let build = match named {
+		Some(_) => engine(r_interface, named).map(|engine| engine.build),
+		// (a manifest without the program's name still says the build)
+		None => native_manifest(r_interface).and_then(|manifest| manifest["buildFingerprint"].as_str().map(str::to_string)),
+	};
+	build.map_or_else(|| "unbuilt".into(), |build| build.chars().take(16).collect())
 }
 
 /// How long a program's [`revision`] is believed: a tool manager's shim runs another version, its own file unchanged, once
@@ -1967,10 +2004,9 @@ pub mod direct {
 		(0..4).map(|index| (4180 + (hash + index * 97) % 400) as u16).collect()
 	}
 
-	/// The native app's executable file name and build fingerprint, from its manifest.
-	fn current_build(r_interface: &Path) -> Option<(String, String)> {
-		let manifest = native_manifest(r_interface)?;
-		Some((manifest["executable"].as_str()?.to_string(), manifest["buildFingerprint"].as_str()?.to_string()))
+	/// The program this checkout draws with now ([`engine`]).
+	fn current(r_interface: &Path) -> Option<Engine> {
+		engine(r_interface, named_engine().as_deref())
 	}
 
 	/// Whether a service's answer is this checkout's, with r-interface's state dir.
@@ -1979,11 +2015,26 @@ pub mod direct {
 		same("root", r_interface) && same("stateDir", &state_dir(r_interface))
 	}
 
+	/// Whether a service that answers `/health` with `json` is this checkout's and runs `engine`. Several programs can serve one
+	/// checkout in turn: with `R_INTERFACE_BIN` set, the service left running by a call without it draws with the checkout's own
+	/// build, however old, and its images would be taken for the named program's.
+	#[doc(hidden)]
+	pub fn runs(json: &serde_json::Value, r_interface: &Path, engine: &Engine) -> bool {
+		let same = json["executable"].as_str().map(Path::new).is_some_and(|running| {
+			if engine.executable.is_absolute() {
+				normalized(running) == normalized(&engine.executable)
+			} else {
+				running.file_name().is_some_and(|name| name.eq_ignore_ascii_case(&engine.executable))
+			}
+		});
+		json["service"] == "r-interface-serve" && owns(json, r_interface) && same
+	}
+
 	/// Looks for this checkout's service on its ports: one answering as this checkout's and running
-	/// the native app the manifest names. Probes candidate ports in parallel so closed loopback
+	/// the program it draws with ([`runs`]). Probes candidate ports in parallel so closed loopback
 	/// ports do not stack connect timeouts sequentially when no service is running yet.
 	fn find(r_interface: &Path) -> Option<Found> {
-		let (executable, build) = current_build(r_interface)?;
+		let engine = current(r_interface)?;
 		let candidates = ports(r_interface);
 		let probe = |port: u16| -> Option<Found> {
 			let mut nonce = None;
@@ -1991,12 +2042,7 @@ pub mod direct {
 				return None;
 			};
 			let json = serde_json::from_slice::<serde_json::Value>(&body).ok()?;
-			let runs = json["executable"].as_str().and_then(|path| Path::new(path).file_name().map(|name| name.to_string_lossy().to_string()));
-			if json["service"] == "r-interface-serve" && owns(&json, r_interface) && runs.is_some_and(|name| name.eq_ignore_ascii_case(&executable)) {
-				Some(Found { port, build: build.clone(), nonce })
-			} else {
-				None
-			}
+			runs(&json, r_interface, &engine).then(|| Found { port, build: engine.build.clone(), nonce })
 		};
 		if candidates.len() <= 1 {
 			return candidates.first().copied().and_then(probe);
@@ -2150,7 +2196,7 @@ pub mod direct {
 
 	fn post_with(r_interface: &Path, target: &str, body: &serde_json::Value, found: Found) -> Option<(u16, Option<String>, Vec<u8>)> {
 		// the engine was rebuilt since: Node replaces the service
-		if current_build(r_interface).is_none_or(|(_, build)| build != found.build) {
+		if current(r_interface).is_none_or(|engine| engine.build != found.build) {
 			forget(r_interface);
 			return None;
 		}

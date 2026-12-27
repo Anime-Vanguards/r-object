@@ -594,6 +594,38 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 
 	}
 
+	/// `R_INTERFACE_BIN` names the program a checkout draws with. A service of the checkout's own build may be running then, left by a
+	/// call without it, on the same ports: the scene board named r-interface of 20 December and had its letters from one of the 12th.
+	/// Its images don't go into the same folder of the disk cache either.
+	#[test]
+	fn a_service_running_another_program_than_the_one_named_is_passed_over() {
+		let fixture = FixtureState::new("r-interface-named-engine");
+		let checkout = fixture.path().join("r-interface");
+		let app = checkout.join(".cache").join("native-app");
+		std::fs::create_dir_all(&app).unwrap();
+		std::fs::write(app.join("manifest.json"), r#"{"executable":"r-interface-old.exe","buildFingerprint":"0123456789abcdef0123"}"#).unwrap();
+		let named = fixture.path().join("r-interface.exe");
+		std::fs::write(&named, "new").unwrap();
+		let service = |executable: &Path| {
+			let text = |path: &Path| plain(path).to_string_lossy().into_owned();
+			serde_json::json!({"service": "r-interface-serve", "root": text(&checkout), "stateDir": text(&state_dir(&checkout)), "executable": text(executable)})
+		};
+		let (own, given) = (engine(&checkout, None).unwrap(), engine(&checkout, Some(&named)).unwrap());
+		let (old, new) = (service(&app.join("r-interface-old.exe")), service(&named));
+		assert!(direct::runs(&old, &checkout, &own) && !direct::runs(&new, &checkout, &own));
+		assert!(direct::runs(&new, &checkout, &given) && !direct::runs(&old, &checkout, &given));
+		// (a file of the same name elsewhere is another program)
+		assert!(!direct::runs(&service(&app.join("r-interface.exe")), &checkout, &given));
+
+		assert_eq!(revision_of(&checkout, None), "0123456789abcdef");
+		let revision = revision_of(&checkout, Some(&named));
+		assert!(revision.len() == 16 && revision != "0123456789abcdef", "{revision}");
+		std::fs::write(&named, "newer").unwrap();
+		assert_ne!(revision_of(&checkout, Some(&named)), revision, "(built again in its place)");
+		std::fs::remove_file(&named).unwrap();
+		assert_eq!((engine(&checkout, Some(&named)), revision_of(&checkout, Some(&named)).as_str()), (None, "unbuilt"));
+	}
+
 	/// The program takes what Node takes but for the name of its output directory, and no option only Node knows.
 	#[test]
 	fn the_program_is_asked_for_what_node_is() {
