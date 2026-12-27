@@ -198,6 +198,58 @@ pub fn validate_options(options: &CostOptions, tl: &TimelineOptions, view_count:
 	Ok(())
 }
 
+/// Source work on a recorded update. Counts only. One track can move many parts, or none.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayWork {
+	/// Motion tracks with a changing segment since the preceding sample.
+	pub tracks: usize,
+	/// Parts in the extracted scene and its undrawn set, independent of the camera.
+	pub world_parts: usize,
+}
+
+fn recorded_grid(playback: &Playback, times: &[f64]) -> bool {
+	// A decimal replay time and the timeline rounded to microseconds can differ after conversion to f32.
+	playback.play
+		&& playback.frames.as_ref().is_some_and(|grid| {
+			grid.len() == times.len() && grid.windows(2).all(|p| p[0] <= p[1]) && grid.iter().zip(times).all(|(&a, &b)| (a - b as f32).abs() <= 1e-5)
+		})
+		&& playback.motion.iter().all(|m| m.keys.windows(2).all(|p| p[0].at <= p[1].at))
+}
+
+/// Count each track once per interval, even if several keys land between two samples.
+/// Difference counts keep long interpolations out of the per-frame loop.
+fn changing_tracks(playback: &Playback, times: &[f64]) -> Vec<usize> {
+	let mut edges = vec![(0_usize, 0_usize); times.len() + 1];
+	for motion in &playback.motion {
+		let mut next = 1;
+		for pair in motion.keys.windows(2) {
+			let (a, b) = (&pair[0], &pair[1]);
+			if b.at <= a.at || a.cframe == b.cframe {
+				continue;
+			}
+			// A segment contributes when the previous time is below b and the current time exceeds a.
+			let first = next.max(times.partition_point(|&t| (t as f32) <= a.at));
+			let end = (times.partition_point(|&t| (t as f32) < b.at) + 1).min(times.len());
+			if first < end {
+				edges[first].0 += 1;
+				edges[end].1 += 1;
+				next = end;
+			}
+		}
+	}
+	let mut active = 0;
+	let mut counts = vec![0; times.len()];
+	for (i, &t) in times.iter().enumerate() {
+		active += edges[i].0;
+		active -= edges[i].1;
+		if i > 0 && (t as f32) > times[i - 1] as f32 {
+			counts[i] = active;
+		}
+	}
+	counts
+}
+
 /// One sampled moment along the timeline.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +270,8 @@ pub struct FrameCost {
 	pub blended_viewports: f64,
 	pub gpu_units: f64,
 	pub cpu_ms: f64,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub replay_work: Option<ReplayWork>,
 	/// Calibrated GPU ms, or `null` on `--preset desktop` where GPU ms is uncalibrated.
 	pub gpu_ms: Option<f64>,
 	pub ms: f64,
@@ -523,6 +577,7 @@ pub fn run(
 	let mut owned_playback = playback.cloned().unwrap_or_default();
 	let natural_info = owned_playback.natural_end_info(document);
 	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info);
+	let tracks = (tl.every_frame && recorded_grid(&owned_playback, &times)).then(|| changing_tracks(&owned_playback, &times));
 	if tl.every_frame {
 		owned_playback.supply_frames(&times);
 	}
@@ -693,6 +748,7 @@ pub fn run(
 			let aspect = preset.width.max(1) as f32 / preset.height.max(1) as f32;
 
 			let undrawn = super::undrawn(&scene, document);
+			let world_parts = scene.parts.len() + undrawn.parts.len();
 			let meshes = Meshes::load_cached(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache);
 			let analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, options, &HashMap::new());
 			if frame_idx == 0 {
@@ -746,6 +802,7 @@ pub fn run(
 				blended_viewports: round4(total.blended / viewport_pixels),
 				gpu_units: total.gpu_units,
 				cpu_ms: total.cpu_ms,
+				replay_work: tracks.as_ref().map(|counts| ReplayWork { tracks: counts[frame_idx], world_parts }),
 				gpu_ms: total.gpu_ms,
 				ms: total.ms,
 			});
@@ -1356,6 +1413,50 @@ mod tests {
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::NumberRange;
 
+	#[test]
+	fn replay_counts_advancing_tracks_once_per_update() {
+		let key = |at, x| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = Motion { keys: vec![key(0.0, 0.0), key(0.1, 1.0), key(0.2, 2.0), key(0.3, 2.0), key(0.4, 3.0)], ..Default::default() };
+		let times = [0.0_f64, 0.2, 0.2, 0.3, 0.4, 0.5];
+		let mut playback = Playback { play: true, motion: vec![motion], frames: Some(times.map(|t| t as f32).to_vec()), ..Default::default() };
+		assert!(recorded_grid(&playback, &times));
+		assert_eq!(changing_tracks(&playback, &times), [0, 1, 0, 0, 1, 0]);
+		assert!(!recorded_grid(&playback, &times[1..]));
+		playback.frames.as_mut().unwrap()[2] -= 0.000002;
+		assert!(!recorded_grid(&playback, &times), "a reversed update is never a rounding difference");
+		playback.frames = Some(times.map(|t| t as f32).to_vec());
+		playback.motion[0].keys.reverse();
+		assert!(!recorded_grid(&playback, &times));
+	}
+
+	#[test]
+	fn replay_work_matches_the_segments_touched_between_updates() {
+		let key = |(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = |keys: &[(f32, f32)]| Motion { keys: keys.iter().copied().map(key).collect(), ..Default::default() };
+		let playback = Playback {
+			play: true,
+			motion: vec![
+				motion(&[(0.0, 1.0), (0.25, 2.0), (0.5, 1.0), (0.75, 1.0), (1.0, 3.0)]),
+				motion(&[(0.25, 0.0), (0.25, 3.0), (1.25, 5.0)]),
+				motion(&[(0.0, 0.0), (0.125, 1.0), (0.375, 0.0)]),
+				motion(&[(0.625, 42.0)]),
+			],
+			..Default::default()
+		};
+		for grid in [&[0.0, 0.5, 0.75, 1.0, 1.5][..], &[0.25, 0.25, 0.5, 0.625, 0.75, 0.75, 1.0], &[0.375, 1.25]] {
+			assert!(!recorded_grid(&playback, grid), "a synthesized grid cannot establish the recording clock");
+			let mut want = vec![0];
+			for pair in grid.windows(2) {
+				let (l, r) = (pair[0] as f32, pair[1] as f32);
+				let moved = |m: &&Motion| l < r && m.keys.windows(2).any(|p| {
+					p[0].at < p[1].at && p[0].at < r && p[1].at > l && p[0].cframe != p[1].cframe
+				});
+				want.push(playback.motion.iter().filter(moved).count());
+			}
+			assert_eq!(changing_tracks(&playback, grid), want);
+		}
+	}
+
 	fn make_test_renderer(state: &Path) -> Renderer {
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
@@ -1535,6 +1636,7 @@ mod tests {
 		assert_eq!(tl_val["preset"]["width"], 1280);
 		assert_eq!(tl_val["preset"]["height"], 720);
 		assert!(tl_val.get("memory").is_none());
+		assert!(tl_val["frames"].as_array().unwrap().iter().all(|f| f.get("replayWork").is_none()));
 		assert!(tl_val["summary"]["gpuMs"].is_null());
 		assert!(tl_val["frames"].as_array().unwrap().iter().all(|f| f["gpuMs"].is_null()));
 		assert!(!txt_str.to_ascii_lowercase().contains("phone"), "desktop analysis.txt must not mention phone:\n{txt_str}");
@@ -2000,6 +2102,7 @@ mod tests {
 			let timeline = TimelineOptions { times: Some(times.clone()), every_frame, ..Default::default() };
 			run(&renderer, &mut doc, Some(&pb), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 			let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+			assert!(told["frames"].as_array().unwrap().iter().all(|f| f.get("replayWork").is_none()));
 			told["frames"].as_array().unwrap().iter().map(|frame| frame["particles"].as_u64().unwrap()).collect::<Vec<_>>()
 		};
 		let drawn = particles(true, false);
@@ -2007,6 +2110,14 @@ mod tests {
 		assert_eq!(drawn[1], 0, "an emitter has no particles on its first enabled frame");
 		assert!(drawn[11] > 0, "subsequent updates emit particles");
 		assert!(particles(false, false)[1] > 0, "ordinary samples keep the intervening 60 Hz updates");
+
+		// The invisible anchor still belongs to the world, even with no tracks moving.
+		let grid = vec![0.0, 0.25];
+		let recorded = Playback { play: true, frames: Some(grid.clone()), ..pb };
+		let timeline = TimelineOptions { times: Some(grid), every_frame: true, ..Default::default() };
+		run(&renderer, &mut doc, Some(&recorded), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		assert_eq!(told["frames"][1]["replayWork"], serde_json::json!({ "tracks": 0, "worldParts": 1 }));
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 

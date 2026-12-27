@@ -121,6 +121,15 @@ Written by multi-frame timeline runs (`--duration SECONDS|auto`, `--start`, `--f
 
 Top-level fields: `schema`, `input`, `start`, `duration`, `fps`, `frameCount`, `preset`, `quality`, `technology`, `prices`, `fidelity`, `unmodeled`, `durationSource`, `offscreenEmitters`, optional `looping`, `pixelsCounted`, optional `memory` (only when `--memory` is passed, in the same `upper-bound-estimate` format; each missing texture ID gets a warning line on stdout and in `analysis.txt`, as missing meshes do), optional `budget` (`--budget` / `--fail-over-budget` checked against both `worstFrame` and the named steady/climb/overall `mean`, exiting status `2` when `--fail-over-budget` trips), `summary` (`mean`, `peak`, `peakTime`, `peakFrame`, nearest-rank `p50`/`p95`/`p99`, `top1PctMean`, `integral` for `draws`, `triangles`, `particles`, `particleFill`, `blendedViewports`, `gpuUnits`, `cpuMs`, `gpuMs` [`null` on desktop], `ms`), `topInstances` (capped by `--top`), and `frames` (each moment's counts and prices, its draws and triangles by render pass in `passes`). `--times` requires moments in non-decreasing order (out-of-order lists are refused). Timelines also honour `--explain ID` (`explain-<id>.json`, `r-object-cost-timeline-explain/1`) and `--compare DIR` (comparing two timeline output directories), and refuse single-frame / multi-view flags (`--edits`/`--look`/`--export`, `--check`/`--profile`, `--items`, `--heat`, `--grid`/`--region`, `--all-emitters`, `--paths`/`--sweep`/`--cameras`/multi-`--views`, `--duration`+`--times`).
 
+#### Recorded work
+
+With `--every-frame`, `frames[].replayWork` reports two counts if the playing recording supplies the same ordered updates and its motion keys are in order. A timeline that supplies its own missing updates omits these counts.
+
+- `tracks` counts motion tracks with different poses across a key interval that overlaps the update. Each track counts once. The first sample and repeated times report zero. A track can move several parts, or none in view. This follows the recording clock even when a camera cut shows the preceding pose.
+- `worldParts` counts the extracted scene's parts plus the undrawn parts before culling. This omits invisible rig pieces excluded by extraction. Moving the view over a fixed scene leaves this count unchanged.
+
+Neither count carries a price. Keep the lead-in to see changes before an action.
+
 ### Instance IDs
 
 Instance IDs are dotted paths from the file root. Duplicate sibling names are 1-indexed (e.g., `Workspace.Map.Rock[3]`, `Workspace.Map["Rock.001"][2]`). IDs are deterministic across reads of the same file and stay fixed during a trial (removing an instance never renumbers siblings). `uid` holds Roblox's `UniqueId` when present.
