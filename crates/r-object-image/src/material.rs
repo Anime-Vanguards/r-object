@@ -846,7 +846,7 @@ mod tests {
 			// (smooth enough for blocks to follow)
 			for (index, value) in rgba.iter_mut().enumerate() {
 				let (x, y) = (index / 4 % width, index / 4 / width);
-				*value = (120.0 + 20.0 * (index % 4) as f32 + 60.0 * (x as f32 / width as f32 * 6.283).sin() * (y as f32 / height as f32 * 6.283).cos()) as u8;
+				*value = (120.0 + 20.0 * (index % 4) as f32 + 60.0 * (x as f32 / width as f32 * std::f32::consts::TAU).sin() * (y as f32 / height as f32 * std::f32::consts::TAU).cos()) as u8;
 			}
 			let [clear, opaque, plain] = [(true, true), (true, false), (false, true)].map(|(bc, alpha)| chain(&rgba, width as u32, bc, alpha));
 			assert_eq!((clear.format, opaque.format, plain.format), (PixelFormat::Bc3, PixelFormat::Bc1, PixelFormat::Rgba8));
