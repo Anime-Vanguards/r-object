@@ -159,7 +159,8 @@ pub struct Viewport {
 	/// down to the frame, without the layout objects that move or size it; where its world is drawn when r-interface does
 	/// not say where it laid the frame out ([`Viewport::placed`]).
 	pub placement: Vec<Placement>,
-	/// `ImageColor3` (sRGB 0..1) and the image's opacity, 1 - `ImageTransparency`.
+	/// `ImageColor3` (sRGB 0..1) and the image's opacity, 1 - `ImageTransparency`; a ViewportFrame's with the GroupColor3 and
+	/// GroupTransparency of the CanvasGroups it is in ([`Groups`]).
 	pub tint: [f32; 4],
 	/// Its world as the frame draws it ([`Scene::in_viewport_frame`]: the frame's own light).
 	pub scene: Arc<Scene>,
@@ -372,6 +373,8 @@ pub struct Framed {
 	pub background: [f32; 4],
 	/// The opacity of the background r-interface draws under it, where it does; else 0.
 	pub ground: f32,
+	/// The share of its [`Viewport::tint`]'s opacity that is its CanvasGroups', which has faded what they draw over it too.
+	pub group: f32,
 }
 
 /// A UIGradient: its colour and transparency across the object (r-interface's gradient_plane: `t` 0 to 1 along

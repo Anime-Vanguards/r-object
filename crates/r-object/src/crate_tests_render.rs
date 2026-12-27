@@ -329,6 +329,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_viewport_clips_tests;
     #[cfg(test)]
+    mod recorded_viewport_group_tests;
+    #[cfg(test)]
     mod recorded_viewport_light_direction_tests;
     #[cfg(test)]
     mod recorded_viewport_place_tests;

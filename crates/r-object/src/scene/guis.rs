@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use glam::{Affine3A, Vec3};
+use glam::{Affine3A, Vec3, Vec4};
 use rbx_dom_weak::types::{ContentType, Ref, Variant};
 use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
 
@@ -1183,6 +1183,41 @@ fn border_shaded(document: &Document, item: &Instance) -> bool {
 		&& gradient(document, item).is_some_and(|gradient| gradient.transparency.iter().all(|&(_, value)| value <= 0.0))
 }
 
+/// What the CanvasGroups an object is in do to it with the rest they hold. None under ZIndexBehavior Global, where a group is a plain Frame.
+#[derive(Clone, Copy)]
+struct Groups {
+	/// Their GroupColor3 and 1 - GroupTransparency, multiplied up.
+	tint: Vec4,
+	/// Whether one rounds or shades the picture of what it holds.
+	shaped: bool,
+	outermost: Option<Ref>,
+}
+
+impl Groups {
+	const NONE: Self = Self { tint: Vec4::ONE, shaped: false, outermost: None };
+
+	/// With `holder` in them, for what it holds.
+	fn and(self, document: &Document, holder: &Instance, global: bool) -> Self {
+		if global || holder.class != "CanvasGroup" {
+			return self;
+		}
+		let color = props::color(holder, "GroupColor3", Vec3::ONE).to_array().map(|value| super::nonfinite::channel(value).clamp(0.0, 1.0));
+		let shown = 1.0 - super::nonfinite::clamped_unit(props::f32(holder, "GroupTransparency", 0.0)).clamp(0.0, 1.0);
+		let shaped = holder.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| matches!(child.class.as_str(), "UICorner" | "UIGradient"));
+		Self { tint: self.tint * Vec3::from(color).extend(shown), shaped: self.shaped || shaped, outermost: self.outermost.or(Some(holder.referent())) }
+	}
+}
+
+/// For each place in the order a GUI draws its objects, the first one from there on whose object may draw something of its own.
+fn next_drawn(dom: &WeakDom, order: &[Ref]) -> Vec<usize> {
+	let mut next = vec![order.len(); order.len()];
+	for at in (0..order.len()).rev() {
+		let group = dom.get_by_ref(order[at]).is_some_and(|object| object.class == "CanvasGroup");
+		next[at] = if draws_own(dom, order[at], group) { at } else { next.get(at + 1).copied().unwrap_or(order.len()) };
+	}
+	next
+}
+
 /// Makes a ViewportFrame's border a UIStroke, which no longer fades with its background (a border's opacity is its background's).
 /// Neither ImageTransparency nor ImageColor3 reaches the border in Studio, its UIGradient does, and a UIStroke lies over it. A UICorner
 /// hides it.
@@ -1498,9 +1533,9 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 	}
 	let mut found = Vec::new();
 	let mut framed = Vec::new();
-	// (held: in something r-interface turns, or fades and tints as a CanvasGroup, with the backgrounds in it)
-	let mut stack = vec![(gui, Vec::new(), Vec::new(), 0.0, false)];
-	while let Some((referent, placement, clips, turned, held)) = stack.pop() {
+	// (held: in something r-interface turns with the backgrounds in it)
+	let mut stack = vec![(gui, Vec::new(), Vec::new(), 0.0, false, Groups::NONE)];
+	while let Some((referent, placement, clips, turned, held, groups)) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
 			continue;
 		};
@@ -1511,7 +1546,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			};
 			// GUI objects lay out inside their parent's rect; a Folder holds them where it is
 			if item.class == "Folder" {
-				stack.push((child, placement.clone(), clips.clone(), turned, held));
+				stack.push((child, placement.clone(), clips.clone(), turned, held, groups));
 				continue;
 			}
 			// (one turned by a NaN or an infinity isn't drawn, nor what it holds: nonfinite.rs)
@@ -1522,16 +1557,16 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			own.push(Placement::of(item));
 			if item.class != "ViewportFrame" {
 				let (mut clips, own_turn) = (clips.clone(), turn(item, placed));
-				let (turned, held) = (turned + own_turn, held || own_turn != 0.0 || item.class == "CanvasGroup" && !global);
+				let (turned, held) = (turned + own_turn, held || own_turn != 0.0);
 				clips.extend(cuts(item, turned, global).then(|| Clip { depth: own.len(), holder: child, bars: scroll_bars(document, item) }));
-				stack.push((child, own, clips, turned, held));
+				stack.push((child, own, clips, turned, held, groups.and(document, item, global)));
 				continue;
 			}
 			frames.reached.push(child);
 			let Some((scene, camera)) = frame_world(document, child, item, windows, skeletons, false, warnings) else {
 				continue;
 			};
-			let (placement, tint) = (own, frame_tint(item));
+			let (placement, tint) = (own, (Vec4::from(frame_tint(item)) * groups.tint).to_array());
 			let corner_radius = corner_radius(document, item);
 			let rotation = turn(item, placed);
 			let Some((camera, fov, instance)) = camera else {
@@ -1540,19 +1575,28 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				continue;
 			};
 			let shown = background_opacity(item);
-			let (alpha, ground) = if held || shaped_apart(document, item) || border_shaded(document, item) { (0.0, shown) } else { (shown, 0.0) };
+			let (alpha, ground) = if held || groups.shaped || shaped_apart(document, item) || border_shaded(document, item) { (0.0, shown) } else { (shown, 0.0) };
 			let [r, g, b] = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0).to_array().map(|value| super::nonfinite::channel(value).clamp(0.0, 1.0));
 			let background = [r, g, b, alpha];
-			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over: None, over_local_files: Vec::new(), gradient: gradient(document, item), background, ground });
-			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, clips: clips.clone(), rotation, frame: child }));
+			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over: None, over_local_files: Vec::new(), gradient: gradient(document, item), background, ground, group: groups.tint.w });
+			framed.push((child, groups.outermost, Viewport { placement, tint, scene, kind, corner_radius, clips: clips.clone(), rotation, frame: child }));
 		}
 	}
 	if !framed.is_empty() {
 		let order = draw_order(&document.dom, gui, global);
 		let at: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = order.iter().enumerate().map(|(at, &referent)| (referent, at)).collect();
-		framed.sort_by_key(|(frame, _)| at.get(frame).copied());
-		let grounds: Vec<Ref> = framed.iter().filter(|(_, viewport)| grounded(viewport)).map(|&(frame, _)| frame).collect();
-		for (frame, mut viewport) in framed {
+		framed.sort_by_key(|(frame, ..)| at.get(frame).copied());
+		// A half faded group's picture lets through what the group draws under the frame: where there is something of that, its own background
+		// too, r-interface draws the frame's.
+		let next = std::cell::LazyCell::new(|| next_drawn(&document.dom, &order));
+		for (frame, group, viewport) in &mut framed {
+			let group = group.and_then(|group| at.get(&group));
+			if let (Some(&group), Some(&frame), ViewportKind::Framed(framed)) = (group, at.get(frame), &mut viewport.kind) && framed.ground == 0.0 && next[group] < frame {
+				(framed.ground, framed.background[3]) = (framed.background[3], 0.0);
+			}
+		}
+		let grounds: Vec<Ref> = framed.iter().filter(|(.., viewport)| grounded(viewport)).map(|&(frame, ..)| frame).collect();
+		for (frame, _, mut viewport) in framed {
 			if let ViewportKind::Framed(framed) = &mut viewport.kind {
 				match over_content(document, gui, frame, &[], &[], &grounds, false, global) {
 					Some(Ok((bytes, local_files, _))) => (framed.over, framed.over_local_files) = (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
@@ -3607,6 +3651,75 @@ mod tests {
 		let windows = nested.windows([0.0, 0.0, 800.0, 600.0], |_| None);
 		let cut: Vec<[f32; 4]> = nested.viewports[0].clips.iter().map(|clip| windows[&clip.holder]).collect();
 		assert_eq!(cut, [[0.0, 0.0, 187.0, 100.0], [5.0, 45.0, 200.0, 100.0]], "where they place themselves");
+	}
+
+	/// The world of a ViewportFrame in CanvasGroups takes their colours and fades with its own tint, under ZIndexBehavior Sibling alone:
+	/// under Global a group is a plain Frame.
+	#[test]
+	fn a_viewport_frames_world_is_shaded_with_its_canvas_groups() {
+		use super::{Groups, ViewportKind};
+		use glam::Vec4;
+		use rbx_dom_weak::types::Color3;
+
+		for (sibling, tint) in [(true, [0.5, 0.25, 0.0, 0.25]), (false, [0.5, 1.0, 1.0, 1.0])] {
+			let mut model = ModelBuilder::new("Scene");
+			let holder = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 0.2), color: [163, 162, 165], ..Default::default() });
+			let mut at = model.child(holder, InstanceBuilder::new("SurfaceGui").with_property("ZIndexBehavior", Enum::from_u32(u32::from(sibling))));
+			let size = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+			for color in [Color3::new(1.0, 0.5, 0.0), Color3::new(1.0, 0.5, 1.0)] {
+				at = model.child(at, InstanceBuilder::new("CanvasGroup").with_property("Size", size).with_property("GroupTransparency", 0.5f32).with_property("GroupColor3", color));
+			}
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("Size", size).with_property("ImageColor3", Color3::new(0.5, 1.0, 1.0));
+			let frame = model.child(at, frame.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			let scene = extract(model);
+			let viewport = &scene.guis[0].viewports[0];
+			let ViewportKind::Framed(framed) = &viewport.kind else { panic!("a framed one") };
+			assert_eq!((viewport.tint, framed.group), (tint, tint[3]), "Sibling {sibling}");
+		}
+		// what is not finite (nonfinite.rs): a channel is 0, NaN and infinity are clear, minus infinity opaque; and a channel ends at 0 and 1
+		for (transparency, color, tint) in [(f32::NAN, Color3::new(1.0, 1.0, 1.0), Vec4::new(1.0, 1.0, 1.0, 0.0)), (f32::INFINITY, Color3::new(f32::NAN, 1.0, f32::INFINITY), Vec4::new(0.0, 1.0, 0.0, 0.0)), (f32::NEG_INFINITY, Color3::new(f32::MAX, -1.0, 1.0), Vec4::new(1.0, 0.0, 1.0, 1.0))] {
+			let mut model = ModelBuilder::new("Scene");
+			let group = model.child(model.model, InstanceBuilder::new("CanvasGroup").with_property("GroupTransparency", transparency).with_property("GroupColor3", color));
+			let document = model.into_document();
+			assert_eq!(Groups::NONE.and(&document, document.dom.get_by_ref(group).unwrap(), false).tint, tint, "GroupTransparency {transparency}");
+		}
+	}
+
+	/// A CanvasGroup leaves the background of a ViewportFrame in it to its picture, but where the group rounds or shades it or draws
+	/// something under the frame.
+	#[test]
+	fn a_viewport_frames_background_is_in_its_picture_in_a_canvas_group() {
+		for (group, before, after, sibling, held) in [
+			(None, false, false, true, false),
+			(None, false, true, true, false),
+			(None, true, false, true, true),
+			(Some("BackgroundTransparency"), false, false, true, true),
+			(Some("UICorner"), false, false, true, true),
+			(Some("UIGradient"), false, false, true, true),
+			(Some("UICorner"), true, false, false, false),
+		] {
+			let mut model = ModelBuilder::new("Scene");
+			let holder = model.part(&PartSpec::default());
+			let gui = model.child(holder, InstanceBuilder::new("SurfaceGui").with_property("ZIndexBehavior", Enum::from_u32(u32::from(sibling))));
+			let clear = if group == Some("BackgroundTransparency") { 0.5f32 } else { 1.0 };
+			let outer = model.child(gui, InstanceBuilder::new("CanvasGroup").with_property("BackgroundTransparency", clear));
+			let inner = model.child(outer, InstanceBuilder::new("CanvasGroup").with_property("BackgroundTransparency", 1.0f32));
+			if let Some(class @ ("UICorner" | "UIGradient")) = group {
+				model.child(outer, InstanceBuilder::new(class));
+			}
+			if before {
+				model.child(outer, InstanceBuilder::new("Frame").with_property("ZIndex", 0i32));
+			}
+			let frame = model.child(inner, InstanceBuilder::new("ViewportFrame").with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			if after {
+				model.child(outer, InstanceBuilder::new("Frame"));
+			}
+			let scene = extract(model);
+			let super::ViewportKind::Framed(framed) = &scene.guis[0].viewports[0].kind else { panic!("a framed one") };
+			assert_eq!((framed.background[3], framed.ground), if held { (0.0, 1.0) } else { (1.0, 0.0) }, "{group:?}, a Frame before {before}, after {after}, Sibling {sibling}");
+		}
 	}
 
 	#[test]

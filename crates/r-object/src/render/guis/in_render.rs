@@ -1577,6 +1577,7 @@ impl Renderer {
 					let [r, g, b, _] = framed.background;
 					uniform.image = [r, g, b, framed.ground];
 					uniform.reach = FramedDraw::reach(draw, viewport, &placed, draw.grid(Some(texture.as_ref())));
+					uniform.group[0] = framed.group;
 				}
 				if let (Some(edges), ViewportKind::Shape(shape)) = (edges, &viewport.kind) {
 					// (in the quad's uv down, a GUI pixel being `unit` of it)

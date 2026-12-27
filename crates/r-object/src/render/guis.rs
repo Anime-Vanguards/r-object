@@ -563,6 +563,9 @@ pub struct WindowUniform {
 	/// How far a turned framed world is drawn, in its rect's fractions ([`FramedDraw::reach`]).
 	#[doc(hidden)]
 	pub reach: [f32; 4],
+	/// The opacity of the CanvasGroups a framed world is in (scene::guis::Framed::group), which `tint` holds too, in x.
+	#[doc(hidden)]
+	pub group: [f32; 4],
 }
 
 /// The GUI pipelines: in the scene (per MSAA sample count) and over the finished image, each made the

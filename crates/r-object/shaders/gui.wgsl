@@ -41,6 +41,8 @@ struct GuiWindow {
 	// how far a turned framed world (mode.x 1) is drawn, in its rect's fractions: a device pixel past its sides (render::guis
 	// FramedDraw::reach)
 	reach: vec4<f32>,
+	// the opacity of the CanvasGroups a framed world (mode.x 1) is in, which `tint` holds too, in x
+	group: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
 @group(2) @binding(1) var window_sampler: sampler;
@@ -425,7 +427,14 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		let through = (1.0 - world.a) * ground.w;
 		let shaded = world.rgb * (world.a + through) - ground.rgb * through;
 		let picture = max(shaded, vec3<f32>(0.0)) * gui_window.tint.rgb * gradient_colour(t) * shown;
-		return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
+		// What a CanvasGroup holds is one layer, faded once: at the group's opacity e, `texel` holds e · O and covers e · O.a, and what is
+		// under it shows where O leaves the picture free. This draw then blends over what the GUI's image shows of O already, so the
+		// coverage c that leaves 1 - e · (O.a + (1 - O.a) · picture's) of what is under all is the picture's · (1 - O.a) / (1 - e · O.a):
+		// nothing where O is opaque, though the group shows half of it.
+		let group = max(gui_window.group.x, 1e-6);
+		let over = min(texel.a / group, 1.0);
+		let covers = select(coverage * (1.0 - over) / max(1.0 - group * over, 1e-6), coverage, group >= 1.0);
+		return vec4<f32>(texel.rgb * covers + picture * (1.0 - over), covers);
 	}
 	let rounded = corner_coverage(input.uv);
 	// a window's world over the GUI's own image (the frame's background) inside the frame's rect: the
