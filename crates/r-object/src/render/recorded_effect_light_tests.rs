@@ -30,13 +30,15 @@ struct Stage {
 	sizes: Vec<f32>,
 	/// The Brightness of particles and beams that glow, where the world lights the others
 	glow: Option<f32>,
+	/// The colour behind it all
+	behind: [f32; 3],
 }
 
 impl Stage {
 	fn new(name: &str) -> Self {
 		let studio = Studio::without_an_install(name);
 		let white = ContentId::from(studio.flat("white", [255; 4]).as_str());
-		Self { studio, white, model: ModelBuilder::new("Docs"), sizes: Vec::new(), glow: None }
+		Self { studio, white, model: ModelBuilder::new("Docs"), sizes: Vec::new(), glow: None, behind: [0.0; 3] }
 	}
 
 	fn block(&mut self, size: [f32; 3], at: [f32; 3], color: [u8; 3]) {
@@ -97,8 +99,9 @@ impl Stage {
 
 	/// Compares the picture `eye` has of the scene with the recorded levels at their pixels, each channel within `off`.
 	fn shows(self, light: impl FnOnce(&mut Environment), (eye, target, fov): ([f32; 3], [f32; 3], f32), off: f32, recorded: &[(&str, [usize; 2], [f32; 3])]) {
+		let background = Background::Color(self.behind);
 		let (studio, scene) = self.scene(light);
-		let request = ViewRequest { width: SIZE.0, height: SIZE.1, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let request = ViewRequest { width: SIZE.0, height: SIZE.1, camera: CameraSpec::LookAt { eye, target, fov }, background, bloom: false, ..Default::default() };
 		let (images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		let mean = |[x, y]: [usize; 2], channel: usize| (0..16).map(|index| images[0].rgba[((y - 2 + index / 4) * SIZE.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0;
 		let wrong: Vec<String> = recorded
@@ -435,6 +438,8 @@ fn a_large_particle_shows_the_eight_by_eight_texels_of_its_light() {
 #[test]
 fn a_large_particle_takes_a_lamps_light_from_out_of_the_picture() {
 	let mut stage = Stage::new("effect-light-lamp-aside");
+	// the recording's sky, which lifts these levels by up to 5 through the particle
+	stage.behind = [0.52, 0.78, 0.84];
 	let slope = 20f32.to_radians().tan() * SIZE.0 as f32 / SIZE.1 as f32;
 	let edge = -120.0 * slope;
 	stage.card(Vec3::new(edge - 480.0, 0.0, 0.0), 1000.0, 0.0);
@@ -448,7 +453,7 @@ fn a_large_particle_takes_a_lamps_light_from_out_of_the_picture() {
 		("nearer the lower lamp", [60, 820], [166.25, 154.0, 190.0]),
 		("beside the lower lamp", [60, 1020], [152.0, 154.0, 198.0]),
 	];
-	stage.shows(|_| {}, ([0.0, 0.0, 120.0], [0.0; 3], 40.0), 6.0, &recorded);
+	stage.shows(|_| {}, ([0.0, 0.0, 120.0], [0.0; 3], 40.0), 3.0, &recorded);
 }
 
 /// Before an orthographic camera, whose eye is drawn 131,072 studs behind it, a particle turned from the world's axes shows the light it shows

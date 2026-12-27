@@ -26,7 +26,7 @@ struct Frame {
 	fog_color: vec4<f32>,
 	// x fog start, y fog end, z fog enabled, w how far behind where the camera stands its eye is (an orthographic one; `camera_distance`)
 	fog: vec4<f32>,
-	// x light count, y the same with the lights out of the view that only its particles read (voxel_read.wgsl), w 1 under LightingStyle Soft (mesh.wgsl
+	// x light count, y the same with the lights out of the view that only its particles read (voxel_read.wgsl), z unused, w 1 under LightingStyle Soft (mesh.wgsl
 	// `local_lights`: every surface takes the lights' voxels)
 	counts: vec4<u32>,
 	// viewport size in pixels, 1 / size

@@ -2196,6 +2196,13 @@
 		assert!(middle.distance(Vec3::new(3.38, -3.38, 0.82)) < 0.02, "the middle's at {middle}");
 	}
 
+	/// The shader draws the picture of a particle's light with as many texels as its places are worked out for.
+	#[test]
+	fn the_shader_has_as_many_light_texels() {
+		let shader = include_str!("../../../shaders/particle.wgsl");
+		assert!(shader.contains(&format!("const LIGHT_TEXELS: f32 = {}.0;", in_light::LIGHT_TEXELS)));
+	}
+
 	/// Of the lights out of a view its large particles take those whose voxels reach where they read, the 64 nearest at most, and none
 	/// without such particles.
 	#[test]

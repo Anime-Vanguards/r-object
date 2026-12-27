@@ -38,7 +38,7 @@ const CHUNK: [i32; 3] = [32, 16, 32];
 /// How far from the camera effects take the voxels' light (common.wgsl VOXEL_LIGHT_REACH), studs.
 pub const LIGHT_REACH: f32 = 493.0;
 
-/// How far towards the camera a particle reads the voxels (particle.wgsl), studs.
+/// How far towards the camera the corners of a particle read the voxels (`particles::in_light::carried`), studs.
 pub const PARTICLE_READ: f32 = 6.0;
 
 /// Where in the field a view's effects read (the first voxel's index and how many along each axis).
@@ -80,7 +80,7 @@ impl Extent {
 	/// Whether every voxel of `other` is in it.
 	#[doc(hidden)]
 	pub fn holds(&self, other: &Extent) -> bool {
-		self.origin.cmple(other.origin).all() && (self.origin + self.size).cmpge(other.origin + other.size).all()
+		self.origin.cmple(other.origin).all() && self.origin.saturating_add(self.size).cmpge(other.origin.saturating_add(other.size)).all()
 	}
 
 	fn voxels(&self) -> u32 {
@@ -119,9 +119,10 @@ struct Seen {
 }
 
 /// The lights' visibilities kept between views and frames, by the fillers', the light's position's and its Range's
-/// bits (a still's views, a clip's frames whose parts stand still); the latest used last, at most KEPT of them.
+/// bits (a still's views, a clip's frames whose parts stand still); the latest used last, at most KEPT of them: 64 of a
+/// view and as many out of it (`particles::lights_aside`).
 static KEPT_SEEN: std::sync::Mutex<Vec<(u64, std::sync::Arc<Seen>)>> = std::sync::Mutex::new(Vec::new());
-const KEPT: usize = 64;
+const KEPT: usize = 128;
 
 /// The visibility of each light that takes one (`lights`: its position and Range, None for one that keeps all of it),
 /// None when no light does; the lights' own in parallel, those already worked out kept ([`KEPT_SEEN`]).
