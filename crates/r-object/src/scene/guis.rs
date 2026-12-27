@@ -1838,7 +1838,7 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 		ambient: props::color(item, "Ambient", Vec3::splat(200.0 / 255.0)),
 		light_color: props::color(item, "LightColor", Vec3::splat(140.0 / 255.0)),
 		light_direction: props::vec3(item, "LightDirection", Vec3::NEG_ONE),
-		// a Sky child: the sky's light and reflections in its world, at full strength
+		// a Sky child: half the sky's light and reflections in its world
 		// (environment::VIEWPORT_SKY, docs https://create.roblox.com/docs/ui/viewport-frames)
 		sky: super::environment::Environment::viewport_sky(document, item),
 	};

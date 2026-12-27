@@ -4626,7 +4626,9 @@ impl Renderer {
 	#[doc(hidden)]
 	pub fn environment(&self, scene: &Scene, missing: &mut Vec<String>, untrusted: &mut usize) -> Arc<EnvironmentMaps> {
 		let sky = scene.environment.sky.clone().unwrap_or_default();
-		let optional = scene.environment.default_sky_unused();
+		if scene.environment.default_sky_unused() {
+			return self.plain_environment("viewport white", environment::VIEWPORT_WHITE, environment::VIEWPORT_WHITE, environment::VIEWPORT_WHITE);
+		}
 		let lighting = &scene.environment;
 		let sky_snaps: [Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6] = std::array::from_fn(|index| local_snapshot_for(&sky.skybox[index]));
 		let mut untrusted_sky = std::collections::HashSet::new();
@@ -4683,9 +4685,7 @@ impl Renderer {
 		match result {
 			Ok(maps) => maps,
 			Err(error) => {
-				if !optional {
-					missing.push(format!("{error:#} (using a gradient sky)"));
-				}
+				missing.push(format!("{error:#} (using a gradient sky)"));
 				self.gradient_environment()
 			}
 		}
@@ -4697,7 +4697,12 @@ impl Renderer {
 	/// too, which waited on the gradient its own thread was making (every frame then waiting, 0 % CPU).
 	#[doc(hidden)]
 	pub fn gradient_environment(&self) -> Arc<EnvironmentMaps> {
-		let key = "gradient".to_string();
+		self.plain_environment("gradient", own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND)
+	}
+
+	/// A sky of three colours, kept as `name`.
+	fn plain_environment(&self, name: &str, zenith: Vec3, horizon: Vec3, ground: Vec3) -> Arc<EnvironmentMaps> {
+		let key = name.to_string();
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
@@ -4706,7 +4711,7 @@ impl Renderer {
 				.spawn(|| {
 					self.environments.get_or_load(&key, || {
 						Ok(inner_pool().install(|| {
-							let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
+							let fallback = environment::gradient_cube(64, zenith, horizon, ground);
 							let mut light = fallback.clone();
 							while light.size > SKY_LIGHT_TEXELS {
 								light = light.downsample();
@@ -8351,7 +8356,7 @@ impl Renderer {
 		if environment::sky_tint(environment.clock_time, environment.environment_diffuse_scale).is_some() {
 			frame.sky_specular_colour[3] = 1.0;
 		}
-		// a ViewportFrame's Sky reflects at its share of the light too (crate::scene::environment::VIEWPORT_SKY)
+		// a ViewportFrame's Sky reflects at its share of the light too, but for the image Reflectance mirrors (crate::scene::environment::VIEWPORT_SKY)
 		if environment.viewport.as_ref().is_some_and(|viewport| viewport.sky.is_some()) {
 			for channel in &mut frame.sky_specular_colour[..3] {
 				*channel *= crate::scene::environment::VIEWPORT_SKY;

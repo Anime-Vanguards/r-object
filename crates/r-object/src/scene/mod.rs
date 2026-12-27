@@ -262,6 +262,11 @@ impl Scene {
 	pub fn in_viewport_frame(&mut self, lighting: environment::ViewportLighting) {
 		self.environment = Environment::viewport_frame(lighting);
 		self.keep_parts_only();
+		// (Reflectance ends at 0 and 1 there: -1 shows as 0, and 1.5 and 2 as 1; Studio's edit view, studio-public-api
+		// viewport-reflections/sides.luau)
+		for part in self.parts.iter_mut().filter(|part| !(0.0..=1.0).contains(&part.reflectance)) {
+			Arc::make_mut(part).reflectance = if part.reflectance > 0.0 { 1.0 } else { 0.0 };
+		}
 	}
 
 	/// Gives the scene another MaterialService (a place's, lent), its ViewportFrames' worlds too: a Roblox client

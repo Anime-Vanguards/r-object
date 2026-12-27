@@ -857,6 +857,9 @@ fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredP
 }
 
 fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, supports_bc: bool, compress: bool) -> Option<(String, PrewarmedEnvironment)> {
+	if scene.environment.default_sky_unused() {
+		return None;
+	}
 	let sky = scene.environment.sky.clone().unwrap_or_default();
 	if sky.skybox.iter().any(|uri| super::names_local_file(uri)) {
 		return None;
