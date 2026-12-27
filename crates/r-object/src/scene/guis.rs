@@ -14,14 +14,14 @@ use super::bones::Skeletons;
 #[doc(hidden)]
 pub use r_object_scene::scene::guis::in_scene;
 pub(crate) use in_scene::{fnv1a, local_file_from_uri};
-use in_scene::{face_size, fnv1a_extend, model_box, name_canvas, name_content, own_gui};
+use in_scene::{face_size, fnv1a_extend, holders, model_box, name_canvas, name_content, own_gui};
 #[cfg(test)]
 use in_scene::{NAME_EDGE_LIGHT, NAME_STROKE_GREY, name_edge};
 pub use in_scene::{
-    BillboardGui, FACE_DOWN, FACE_NORMAL, FACE_RIGHT, Framed, GRADIENT_KEYS, Gradient, Gui, GuiDom, GuiKind,
+    BillboardGui, Clip, FACE_DOWN, FACE_NORMAL, FACE_RIGHT, Framed, GRADIENT_KEYS, Gradient, Gui, GuiDom, GuiKind,
     GuiReport, ImageFit, ImagePlace, Laid, NAME_RISE, NAME_SIZES, NameTag, Occluder, Occlusion, Pictured,
-    Placement, ScreenArea, ScreenGui, Shaped, Side, SkippedGui, Stroke, SurfaceGui, TagPart, TextPanel, Viewer,
-    Viewport, ViewportKind, chrome, health_colour, stamp_gui_hash, top_bar_buttons_end, top_bar_inset,
+    Placement, ScreenArea, ScreenGui, ScrollBars, Shaped, Side, SkippedGui, Stroke, SurfaceGui, TagPart, TextPanel, Viewer,
+    Viewport, ViewportKind, Windows, chrome, health_colour, on_pixel, stamp_gui_hash, top_bar_buttons_end, top_bar_inset,
 };
 
 use super::environment::ViewportLighting;
@@ -818,14 +818,15 @@ struct GuiContent {
 /// the local files referenced inside it: what r-interface draws. A ViewportFrame's world is left out: r-interface
 /// draws a ViewportFrame's background alone (render::guis draws the world), and a world that moves
 /// would otherwise make a new image (a new r-interface call) every frame. Each frame of `drawn` (the frames whose worlds
-/// render::guis draws, in [`Gui::viewports`]' order) is numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it
-/// laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]), and with `strokes_apart` the letters' TextStroke ([`text_stroke`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
+/// render::guis draws, in [`Gui::viewports`]' order), and after them each of `holders` (what cuts them, [`Gui::numbered`]), is
+/// numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]), and with `strokes_apart` the letters' TextStroke ([`text_stroke`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
 /// [`WeakDom`] directly.
 #[allow(clippy::too_many_arguments)]
 fn content(
 	document: &Document,
 	referent: Ref,
 	drawn: &[Ref],
+	holders: &[Ref],
 	shapes: &[Ref],
 	strokes_apart: bool,
 	allow_solid_fill: bool,
@@ -835,14 +836,23 @@ fn content(
 	build_patch: bool,
 ) -> Result<GuiContent, rbx_binary::EncodeError> {
 	let (mut dom, clone, doc_map, patch_safe_tree) = subtree_gui_only_mapped(document, referent, build_patch);
-	for (index, frame) in drawn.iter().enumerate() {
+	if !drawn.is_empty() {
+		// (an object of the place's own with this attribute would be taken for one of these)
+		let marked: Vec<Ref> = dom.descendants_of(clone).filter(|copy| matches!(copy.properties.get(&rbx_dom_weak::ustr("Attributes")), Some(Variant::Attributes(attributes)) if attributes.get(VIEWPORT_ATTRIBUTE).is_some())).map(Instance::referent).collect();
+		for copy in marked {
+			if let Some(Variant::Attributes(attributes)) = dom.get_by_ref_mut(copy).and_then(|copy| copy.properties.get_mut(&rbx_dom_weak::ustr("Attributes"))) {
+				attributes.remove(VIEWPORT_ATTRIBUTE);
+			}
+		}
+	}
+	for (index, frame) in drawn.iter().chain(holders).enumerate() {
 		if let Some(copy) = doc_map.get(frame).and_then(|&copy| dom.get_by_ref_mut(copy)) {
 			let attributes = match copy.properties.remove(&rbx_dom_weak::ustr("Attributes")) {
 				Some(Variant::Attributes(attributes)) => attributes,
 				_ => rbx_dom_weak::types::Attributes::new(),
 			};
 			copy.properties.insert(rbx_dom_weak::ustr("Attributes"), Variant::Attributes(attributes.with(VIEWPORT_ATTRIBUTE, Variant::Float64(index as f64))));
-			if is_image(copy) {
+			if index < drawn.len() && is_image(copy) {
 				picture_out(copy);
 			}
 		}
@@ -1373,18 +1383,19 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 	}
 	let mut found = Vec::new();
 	let mut framed = Vec::new();
-	let mut stack = vec![(gui, Vec::new())];
-	while let Some((referent, placement)) = stack.pop() {
+	let mut stack = vec![(gui, Vec::new(), Vec::new(), 0.0)];
+	while let Some((referent, placement, clips, turned)) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
 			continue;
 		};
+		let placed = places(document, instance);
 		for &child in instance.children() {
 			let Some(item) = document.dom.get_by_ref(child) else {
 				continue;
 			};
 			// GUI objects lay out inside their parent's rect; a Folder holds them where it is
 			if item.class == "Folder" {
-				stack.push((child, placement.clone()));
+				stack.push((child, placement.clone(), clips.clone(), turned));
 				continue;
 			}
 			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) {
@@ -1393,7 +1404,9 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let mut own = placement.clone();
 			own.push(Placement::of(item));
 			if item.class != "ViewportFrame" {
-				stack.push((child, own));
+				let (mut clips, turned) = (clips.clone(), turned + turn(item, placed));
+				clips.extend(cuts(item, turned, global).then(|| Clip { depth: own.len(), holder: child, bars: scroll_bars(document, item) }));
+				stack.push((child, own, clips, turned));
 				continue;
 			}
 			frames.reached.push(child);
@@ -1402,7 +1415,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			};
 			let (placement, tint) = (own, frame_tint(item));
 			let corner_radius = corner_radius(document, item);
-			let rotation = props::f32(item, "Rotation", 0.0);
+			let rotation = turn(item, placed);
 			let Some((camera, fov, instance)) = camera else {
 				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, clips: Vec::new(), rotation, frame: child });
 				frames.drawn.push(child);
@@ -1417,7 +1430,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				None => (None, Vec::new()),
 			};
 			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over, over_local_files, gradient: gradient(document, item) });
-			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, clips: Vec::new(), rotation, frame: child }));
+			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, clips: clips.clone(), rotation, frame: child }));
 		}
 	}
 	if !framed.is_empty() {
@@ -1506,7 +1519,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 			let plain = !matches!(item.class.as_str(), "CanvasGroup" | "ScrollingFrame") && (!clips_own || cut && clipping(item)) && props::f32(item, "Rotation", 0.0) == 0.0;
 			if plain {
 				let mut clips = clips.clone();
-				clips.extend(clips_own.then_some(own.len()));
+				clips.extend(clips_own.then_some(Clip { depth: own.len(), holder: child, bars: None }));
 				stack.push((child, own, clips));
 			}
 		}
@@ -1851,7 +1864,7 @@ pub(crate) fn reads_joints(document: &Document, gui: Ref) -> bool {
 /// current engine keep the radius in (r-interface reads the four corners), else its CornerRadius, else Roblox's
 /// default (0, 8).
 fn corner_radius(document: &Document, frame: &Instance) -> Option<[f32; 2]> {
-	let corner = frame.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| child.class == "UICorner")?;
+	let corner = child_of_class(document, frame, &["UICorner"])?;
 	// what the file holds (props::udim falls back to the reflection database's default)
 	let held = |name: &str| match corner.properties.get(&rbx_dom_weak::ustr(name)) {
 		Some(rbx_dom_weak::types::Variant::UDim(value)) => Some([value.scale, value.offset as f32]),
@@ -1860,6 +1873,57 @@ fn corner_radius(document: &Document, frame: &Instance) -> Option<[f32; 2]> {
 	Some(held("TopLeftRadius").or_else(|| held("CornerRadius")).unwrap_or([0.0, 8.0]))
 }
 
+/// What says which scroll bars an object shows; `None` for one that shows none.
+fn scroll_bars(document: &Document, instance: &Instance) -> Option<ScrollBars> {
+	if instance.class != "ScrollingFrame" {
+		return None;
+	}
+	let width = props::i32(instance, "ScrollBarThickness", 12).max(0).saturating_add(props::i32(instance, "BorderSizePixel", 1).max(0));
+	if width == 0 {
+		return None;
+	}
+	let automatic = props::enum_value(instance, "AutomaticCanvasSize", 0);
+	let direction = props::enum_value(instance, "ScrollingDirection", 4);
+	let padding = child_of_class(document, instance, &["UIPadding"]);
+	let padding = |name: &str| match padding.and_then(|padding| padding.properties.get(&rbx_dom_weak::ustr(name))) {
+		Some(Variant::UDim(value)) => value.offset as f32,
+		_ => 0.0,
+	};
+	Some(ScrollBars {
+		size: Placement::of(instance).size,
+		canvas: props::udim2(instance, "CanvasSize").unwrap_or([0.0, 0.0, 2.0, 0.0]),
+		position: props::vec2(instance, "CanvasPosition", [0.0, 0.0]),
+		automatic: [automatic & 1 != 0, automatic & 2 != 0],
+		padding: [padding("PaddingRight"), padding("PaddingBottom")],
+		along: [direction != 2, direction != 1],
+		width: width as f32,
+		left: props::enum_value(instance, "VerticalScrollBarPosition", 0) == 1,
+	})
+}
+
+/// Whether an object holds a layout object, which places its children.
+fn places(document: &Document, instance: &Instance) -> bool {
+	child_of_class(document, instance, &["UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout"]).is_some()
+}
+
+/// By how many degrees an object turns itself: one `placed` by a layout object not at all, whatever its Rotation says (Studio
+/// 0.751, studio-public-api viewport-clips bars.luau).
+fn turn(instance: &Instance, placed: bool) -> f32 {
+	if placed { 0.0 } else { props::f32(instance, "Rotation", 0.0) }
+}
+
+/// Whether an object turned by `rotation` degrees, its holders' turns included, cuts what it holds: a CanvasGroup does whatever its
+/// ClipsDescendants says, but is no group under ZIndexBehavior Global, and nothing turned does (Studio 0.751, studio-public-api
+/// viewport-clips).
+fn cuts(instance: &Instance, rotation: f32, global: bool) -> bool {
+	let clips = if instance.class == "CanvasGroup" { !global } else { props::bool(instance, "ClipsDescendants", instance.class == "ScrollingFrame") };
+	clips && rotation == 0.0
+}
+
+/// An instance's first child of one of `classes`.
+fn child_of_class<'a>(document: &'a Document, instance: &Instance, classes: &[&str]) -> Option<&'a Instance> {
+	instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| classes.contains(&child.class.as_str()))
+}
 
 /// Where a BillboardGui sits: its Adornee, else its parent: a part (its CFrame and half its Size), an
 /// attachment (its world CFrame, no size) or a model (its box, [`model_box`]). Returns that frame and
@@ -2081,7 +2145,7 @@ pub(crate) fn read_inner(
 		let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 		// (a patch would write a changed TextStroke into the image's own content)
 		let build_patch = keep && direct_world && text_stroke.is_none();
-		let read = content(document, referent, &drawn, &shapes, text_stroke.is_some(), allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, build_patch);
+		let read = content(document, referent, &drawn, &holders(&viewports), &shapes, text_stroke.is_some(), allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, build_patch);
 		// a stroke is drawn apart where every image of the GUI holds letters and nothing else
 		let letters = |content: &GuiContent| content.text == Some(TextPanel::Clear) && viewports.iter().all(|viewport| viewport.over().is_none() || viewport.over_text());
 		if text_stroke.is_some() && !read.as_ref().is_ok_and(letters) {
@@ -2386,18 +2450,21 @@ mod tests {
 			if let Some(more) = more {
 				model.child(gui, more);
 			}
-			extract(model).guis[0].viewports.clone()
+			extract(model).guis.swap_remove(0)
 		};
-		let found = read(None);
-		assert_eq!(found.iter().map(|viewport| viewport.clips.clone()).collect::<Vec<_>>(), [vec![], vec![1]]);
+		let gui = read(None);
+		let found = &gui.viewports;
+		assert_eq!(found.iter().map(|viewport| viewport.clips.iter().map(|clip| (clip.depth, clip.holder)).collect()).collect::<Vec<Vec<_>>>(), [vec![], vec![(1, found[0].frame)]]);
 		let whole = [0.0, 0.0, 400.0, 200.0];
-		assert_eq!(found[1].clip(whole, [400.0, 200.0], 1.5), [0.25, 0.25, 0.75, 0.75]);
-		assert!(found[0].clip(whole, [400.0, 200.0], 1.5)[0] < -1.0);
+		let windows = gui.windows(whole, |_| None);
+		assert_eq!(found[1].clip(&windows, [400.0, 200.0], 1.5), [0.25, 0.25, 0.75, 0.75]);
+		assert!(found[0].clip(&windows, [400.0, 200.0], 1.5)[0] < -1.0);
 		// (its edges on the device's pixels: 25.25 of 101 GUI pixels)
-		assert_eq!(found[1].clip([0.0, 0.0, 101.0, 101.0], [101.0, 101.0], 1.0)[0], 25.0 / 101.0);
+		assert_eq!(found[1].clip(&gui.windows([0.0, 0.0, 101.0, 101.0], |_| None), [101.0, 101.0], 1.0)[0], 25.0 / 101.0);
+		assert_eq!([362.0, 361.99997, 361.6].map(|edge| (super::on_pixel(edge, 1.25) * 1.25).round()), [453.0, 453.0, 452.0]);
 		// a layout object or text beside it: r-interface draws them
-		assert!(read(Some(InstanceBuilder::new("UIPadding"))).is_empty());
-		assert!(read(Some(InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32))).iter().all(|viewport| viewport.clips.is_empty()));
+		assert!(read(Some(InstanceBuilder::new("UIPadding"))).viewports.is_empty());
+		assert!(read(Some(InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32))).viewports.iter().all(|viewport| viewport.clips.is_empty()));
 	}
 
 	#[test]
@@ -3038,6 +3105,98 @@ mod tests {
 			let frame = model.child(model.model, InstanceBuilder::new("ViewportFrame").with_property("CameraCFrame", stretched).with_property("CameraFieldOfView", fov));
 			assert_eq!(super::is_window(&model.into_document(), frame), window, "{fov}");
 		}
+	}
+
+	/// What cuts a ViewportFrame's world: which of the objects that hold it, at which numbers its content asks r-interface where it
+	/// laid them out, and what a ScrollingFrame's bars leave of it there.
+	#[test]
+	fn what_holds_a_viewport_frame_is_numbered_and_cuts_to_where_it_was_laid_out() {
+		use super::Laid;
+		use rbx_dom_weak::types::Variant;
+		let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		// a ViewportFrame of 60 pixels in `holders`, each in the one before
+		let read = |global: bool, holders: Vec<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("Preview");
+			let part = model.part(&PartSpec::default());
+			let mut parent = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("ZIndexBehavior", Enum::from_u32(u32::from(!global))));
+			for holder in holders {
+				parent = model.child(parent, holder);
+			}
+			let frame = model.child(parent, InstanceBuilder::new("ViewportFrame").with_property("Size", pixels(60, 60)).with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			extract(model).guis[0].clone()
+		};
+		let holder = |class: &str| InstanceBuilder::new(class).with_name("Holder").with_property("Size", pixels(200, 100));
+		let clipping = |class: &str| holder(class).with_property("ClipsDescendants", true);
+		let depths = |global: bool, holders: Vec<InstanceBuilder>| read(global, holders).viewports[0].clips.iter().map(|clip| clip.depth).collect::<Vec<_>>();
+		assert_eq!(depths(false, vec![holder("Frame"), clipping("Frame"), InstanceBuilder::new("Folder"), clipping("ImageLabel")]), [2, 3]);
+		assert_eq!((depths(false, vec![holder("CanvasGroup")]), depths(true, vec![holder("CanvasGroup")])), (vec![1], vec![]));
+		assert_eq!((depths(false, vec![holder("ScrollingFrame")]), depths(false, vec![holder("ScrollingFrame").with_property("ClipsDescendants", false)])), (vec![1], vec![]));
+		// (nothing turned cuts: what holds a turned one does)
+		let turned = |class: &str, rotation: f32| clipping(class).with_property("Rotation", rotation);
+		assert_eq!(depths(false, vec![clipping("Frame"), turned("Frame", 20.0), clipping("Frame")]), [1]);
+		assert_eq!((depths(false, vec![turned("Frame", 360.0)]), depths(false, vec![turned("Frame", 20.0), turned("Frame", -20.0)])), (vec![], vec![2]));
+		// (what a layout object places isn't turned)
+		for layout in ["UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout"] {
+			assert_eq!(depths(false, vec![holder("Frame").with_child(InstanceBuilder::new(layout)), turned("CanvasGroup", 20.0)]), [2], "{layout}");
+		}
+
+		// its content numbers it after the GUI's one ViewportFrame
+		let gui = read(false, vec![holder("ScrollingFrame"), holder("Frame").with_name("Marked").with_property("Attributes", rbx_dom_weak::types::Attributes::new().with(super::VIEWPORT_ATTRIBUTE, 1.0f64))]);
+		let content = rbx_binary::from_reader(gui.content.as_slice()).unwrap();
+		let number = |name: &str| match content.descendants().find(|item| item.name == name).and_then(|item| item.properties.get(&rbx_dom_weak::ustr("Attributes"))) {
+			Some(Variant::Attributes(attributes)) => attributes.get(super::VIEWPORT_ATTRIBUTE).cloned(),
+			_ => None,
+		};
+		assert_eq!((number("ViewportFrame"), number("Holder")), (Some(Variant::Float64(0.0)), Some(Variant::Float64(1.0))));
+		// (an attribute of that name an object has of its own is left out)
+		assert_eq!(number("Marked"), None);
+
+		// laid out at 10, 20 and half its size by a UIScale, with a ViewportFrame that ends at `end`
+		let window = |set: &[(&str, Variant)], end: f32| {
+			let padding = InstanceBuilder::new("UIPadding").with_property("PaddingBottom", UDim::new(0.0, 10));
+			let gui = read(false, vec![set.iter().fold(holder("ScrollingFrame").with_child(padding).with_property("ScrollBarThickness", 11i32), |holder, (name, value)| holder.with_property(*name, value.clone()))]);
+			let laid = [Laid { rect: [10.0, end - 30.0, 30.0, 30.0], scale: 0.5 }, Laid { rect: [10.0, 20.0, 100.0, 50.0], scale: 0.5 }];
+			gui.windows([0.0, 0.0, 800.0, 600.0], |number| Some(laid[number]))[&gui.viewports[0].clips[0].holder]
+		};
+		let canvas = |x: i32, y: i32| ("CanvasSize", Variant::UDim2(pixels(x, y)));
+		assert_eq!(window(&[canvas(200, 100)], 0.0), [10.0, 20.0, 100.0, 50.0], "no bar");
+		// (11 and a border of 1, at half their size)
+		assert_eq!(window(&[canvas(187, 102)], 0.0), [10.0, 20.0, 94.0, 50.0], "one");
+		assert_eq!(window(&[canvas(187, 101)], 0.0), [10.0, 20.0, 100.0, 50.0], "half a pixel too much");
+		assert_eq!(window(&[canvas(188, 102)], 0.0), [10.0, 20.0, 94.0, 44.0], "one that leaves no more than the other axis has");
+		assert_eq!(window(&[canvas(100, 102), ("VerticalScrollBarPosition", Variant::Enum(Enum::from_u32(1)))], 0.0), [16.0, 20.0, 94.0, 50.0], "at the left");
+		assert_eq!(window(&[canvas(300, 300), ("ScrollingEnabled", Variant::Bool(false))], 0.0), [10.0, 20.0, 94.0, 44.0], "not scrolling");
+		// (the thickest bars leave nothing: their width doesn't overflow, nor that of an object without bars)
+		let largest = |name: &'static str| (name, Variant::Int32(i32::MAX));
+		assert_eq!(window(&[canvas(100, 300), largest("ScrollBarThickness")], 0.0), [10.0, 20.0, 0.0, 0.0], "the thickest bar");
+		assert_eq!(window(&[canvas(100, 300), largest("BorderSizePixel")], 0.0), [10.0, 20.0, 0.0, 0.0], "the widest border");
+		assert_eq!(window(&[canvas(100, 300), largest("ScrollBarThickness"), largest("BorderSizePixel")], 0.0), [10.0, 20.0, 0.0, 0.0], "both");
+		assert_eq!(depths(false, vec![clipping("Frame").with_property("BorderSizePixel", i32::MAX)]), [1]);
+		let along = |axis: u32| ("ScrollingDirection", Variant::Enum(Enum::from_u32(axis)));
+		assert_eq!(window(&[canvas(300, 300), along(1)], 0.0), [10.0, 20.0, 100.0, 44.0], "scrolling along X alone");
+		assert_eq!(window(&[canvas(300, 300), along(2)], 0.0), [10.0, 20.0, 94.0, 50.0], "along Y alone");
+		// (half as large as its parent, which holds 200 x 100 pixels then, not the canvas's 800 x 600)
+		let share = |name: &'static str, share: f32| (name, Variant::UDim2(UDim2::new(UDim::new(share, 0), UDim::new(share, 0))));
+		assert_eq!(window(&[share("Size", 0.5), share("CanvasSize", 0.5)], 0.0), [10.0, 20.0, 100.0, 50.0], "a canvas half as large as its parent");
+		let automatic = ("AutomaticCanvasSize", Variant::Enum(Enum::from_u32(2)));
+		assert_eq!(window(&[canvas(0, 0), automatic.clone()], 65.0), [10.0, 20.0, 100.0, 50.0], "an automatic canvas its frame fits in with the padding below");
+		assert_eq!(window(&[canvas(0, 0), automatic.clone()], 66.0), [10.0, 20.0, 94.0, 50.0], "one it doesn't");
+		// An automatic canvas scrolled to its end under a UIScale, which leaves CanvasPosition as it is: a frame 191 pixels high with 10 below it
+		// in 200, laid out as Studio 0.751 says on a screen at 1.25, and what it says is left (studio-public-api viewport-clips
+		// canvas-position-under-a-scale.luau; its CanvasPosition goes no further than half a pixel and two)
+		for (scale, position, moved, left) in [(0.5, 0.5, 0.8, [94.0, 100.0]), (2.0, 2.0, 2.4, [376.0, 400.0])] {
+			let padding = InstanceBuilder::new("UIPadding").with_property("PaddingBottom", UDim::new(0.0, 10));
+			let scrolled = holder("ScrollingFrame").with_child(padding).with_property("Size", pixels(200, 200)).with_property("CanvasSize", pixels(0, 0)).with_property(automatic.0, automatic.1.clone());
+			let gui = read(false, vec![scrolled.with_property("ScrollBarThickness", 11i32).with_property("CanvasPosition", Vector2::new(0.0, position))]);
+			let laid = [[20.0, 100.0 - moved, 60.0, 191.0], [20.0, 100.0, 200.0, 200.0]].map(|[x, y, width, height]: [f32; 4]| Laid { rect: [x, y, width * scale, height * scale], scale });
+			assert_eq!(gui.windows([0.0, 0.0, 800.0, 600.0], |number| Some(laid[number]))[&gui.viewports[0].clips[0].holder], [20.0, 100.0, left[0], left[1]], "scrolled under a UIScale of {scale}");
+		}
+		// (as large as a frame inside something else in it needs)
+		let nested = read(false, vec![holder("ScrollingFrame").with_property("CanvasSize", pixels(0, 0)).with_property(automatic.0, automatic.1.clone()), clipping("Frame").with_property("Position", pixels(5, 45))]);
+		let windows = nested.windows([0.0, 0.0, 800.0, 600.0], |_| None);
+		let cut: Vec<[f32; 4]> = nested.viewports[0].clips.iter().map(|clip| windows[&clip.holder]).collect();
+		assert_eq!(cut, [[0.0, 0.0, 187.0, 100.0], [5.0, 45.0, 200.0, 100.0]], "where they place themselves");
 	}
 
 	#[test]

@@ -167,14 +167,44 @@ pub struct Viewport {
 	/// Its UICorner's CornerRadius (scale, offset), which rounds its world's corners as it rounds its
 	/// background; `None` without one.
 	pub corner_radius: Option<[f32; 2]>,
-	/// The frames that cut it (`ClipsDescendants`), each by how many of `placement` lead to it ([`Viewport::clip`]).
-	pub clips: Vec<usize>,
+	/// The objects that cut it, from the outermost in ([`Viewport::clip`]).
+	pub clips: Vec<Clip>,
 	/// Its Rotation (degrees, clockwise): a Roblox client turns its picture with its background, as one
 	/// layer, about the frame's centre (fixtures/screen-guis.luau "vp-rotation").
 	pub rotation: f32,
 	/// The ViewportFrame itself: which frame an image drawn for another reading of the GUI numbered so
 	/// ([`VIEWPORT_ATTRIBUTE`]; render::guis keeps an older picture in view while the next loads).
 	pub frame: Ref,
+}
+
+/// A GuiObject that cuts what it holds: one with `ClipsDescendants`, or a CanvasGroup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+	/// How many of the [`Viewport::placement`] lead to it.
+	pub depth: usize,
+	/// The object itself ([`Gui::numbered`]).
+	pub holder: Ref,
+	/// A ScrollingFrame's bars, which cut what it holds too.
+	pub bars: Option<ScrollBars>,
+}
+
+/// What says which scroll bars a ScrollingFrame shows (r-interface docs/layout.md "ScrollingFrame").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollBars {
+	/// Its Size, which with where it was laid out tells the size CanvasSize's scale is of.
+	pub size: [f32; 4],
+	/// CanvasSize, CanvasPosition, and along which axes AutomaticCanvasSize makes the canvas as large as what it holds, with the
+	/// offsets of its UIPadding at the right and the bottom.
+	pub canvas: [f32; 4],
+	pub position: [f32; 2],
+	pub automatic: [bool; 2],
+	pub padding: [f32; 2],
+	/// The axes it scrolls along (ScrollingDirection): the others show no bar.
+	pub along: [bool; 2],
+	/// How much of the frame a bar takes: ScrollBarThickness and BorderSizePixel, GUI pixels.
+	pub width: f32,
+	/// VerticalScrollBarPosition Left.
+	pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -498,15 +528,15 @@ impl Viewport {
 		self.placed([0.0, 0.0, canvas[0], canvas[1]], laid).fractions(canvas)
 	}
 
-	/// What the frames that hold it leave of the canvas for it, as [`Viewport::rect`], where the GUI is laid out in `layout`, with
-	/// their edges on a grid of `grid` pixels a GUI pixel as any frame's; the whole of it and more when none cuts it.
+	/// What the objects that hold it leave of the canvas for it, as [`Viewport::rect`], each cutting to its rect of `windows`
+	/// ([`Gui::windows`]), with their edges on a grid of `grid` pixels a GUI pixel as any frame's; the whole of it and more when
+	/// none cuts it.
 	/// A Roblox client cuts with a soft edge: what a frame holds shows by the share of a pixel that lies in the frame, over what the
 	/// frame's own background left there (0.751 client, scene board gui frame-clips-True: 0.53 and 0.77 of two edges' pixels, which
 	/// the frame covers by 0.53 and 0.77).
-	pub fn clip(&self, layout: [f32; 4], canvas: [f32; 2], grid: f32) -> [f32; 4] {
-		self.clips.iter().fold([-1e6, -1e6, 1e6, 1e6], |[left, top, right, bottom], &depth| {
-			let [x, y, width, height] = self.placement.iter().take(depth).fold(layout, |rect, placement| placement.layout(rect));
-			let on = |edge: f32, side: f32| (edge * grid + 0.5).floor() / grid / side;
+	pub fn clip(&self, windows: &Windows, canvas: [f32; 2], grid: f32) -> [f32; 4] {
+		self.clips.iter().filter_map(|clip| windows.get(&clip.holder)).fold([-1e6, -1e6, 1e6, 1e6], |[left, top, right, bottom], &[x, y, width, height]| {
+			let on = |edge: f32, side: f32| on_pixel(edge, grid) / side;
 			[left.max(on(x, canvas[0])), top.max(on(y, canvas[1])), right.min(on(x + width, canvas[0])), bottom.min(on(y + height, canvas[1]))]
 		})
 	}
@@ -521,6 +551,92 @@ impl Viewport {
 		let shortest = width.min(height).max(0.0);
 		let radius = (scale * shortest + offset * placed.scale).clamp(0.0, shortest / 2.0);
 		[radius / canvas[0].max(1e-6), radius / canvas[1].max(1e-6)]
+	}
+}
+
+/// An edge (GUI pixels) on a grid of `grid` pixels a GUI pixel, half a pixel up as r-interface draws it, also where what r-interface
+/// says it laid out is a rounding short of the half.
+pub fn on_pixel(edge: f32, grid: f32) -> f32 {
+	(edge * grid + 0.501).floor() / grid
+}
+
+/// The rect (x, y, width, height in GUI pixels) each object that cuts ViewportFrames, images or shapes cuts them to ([`Clip`]).
+pub type Windows = std::collections::HashMap<Ref, [f32; 4], foldhash::fast::RandomState>;
+
+/// What [`Gui::windows`] gathers of an object that cuts others: where it is laid out, its bars, its parent's size and how far the
+/// frames in it reach from its corner.
+type Held = (Laid, Option<ScrollBars>, [f32; 2], [f32; 2]);
+
+impl Gui {
+	/// The objects its content numbers for r-interface to say where it laid them out ([`VIEWPORT_ATTRIBUTE`]), each at its number:
+	/// its viewports' frames, then what cuts their worlds.
+	pub fn numbered(&self) -> Vec<Ref> {
+		self.viewports.iter().map(|viewport| viewport.frame).chain(holders(&self.viewports)).collect()
+	}
+
+	/// What the objects that cut its viewports leave of themselves for what they hold, where the GUI is laid out in `layout`: each
+	/// where r-interface laid it out (`laid`, by its number), else where it places itself ([`Viewport::placed`]).
+	pub fn windows(&self, layout: [f32; 4], laid: impl Fn(usize) -> Option<Laid>) -> Windows {
+		if self.viewports.iter().all(|viewport| viewport.clips.is_empty()) {
+			return Windows::default();
+		}
+		let numbers: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = holders(&self.viewports).into_iter().enumerate().map(|(at, holder)| (holder, self.viewports.len() + at)).collect();
+		// (an automatic canvas is at least as large as the frames in it need; what else it holds only r-interface knows)
+		let mut held: std::collections::HashMap<Ref, Held, foldhash::fast::RandomState> = Default::default();
+		for (at, viewport) in self.viewports.iter().enumerate() {
+			// (the holder it is at, by the frames' own placements, and that one's parent: the clips go from the outermost in)
+			let (mut depth, mut rect, mut parent) = (0, layout, layout);
+			let mut frame = None;
+			for clip in &viewport.clips {
+				for placement in viewport.placement.iter().take(clip.depth).skip(depth) {
+					(parent, rect) = (rect, placement.layout(rect));
+				}
+				depth = depth.max(clip.depth);
+				let (holder, bars, _, reach) = held.entry(clip.holder).or_insert_with(|| {
+					let holder = numbers.get(&clip.holder).and_then(|&number| laid(number)).unwrap_or(Laid { rect, scale: 1.0 });
+					(holder, clip.bars, [parent[2], parent[3]], [0.0; 2])
+				});
+				if bars.is_some_and(|bars| bars.automatic != [false; 2]) {
+					let [x, y, width, height] = *frame.get_or_insert_with(|| viewport.placed(layout, laid(at)).rect);
+					*reach = [reach[0].max(x + width - holder.rect[0]), reach[1].max(y + height - holder.rect[1])];
+				}
+			}
+		}
+		held.into_iter().map(|(holder, (frame, bars, parent, reach))| (holder, bars.map_or(frame.rect, |bars| bars.window(frame, parent, reach)))).collect()
+	}
+}
+
+/// What cuts the worlds of `viewports`, each once.
+#[doc(hidden)]
+pub fn holders(viewports: &[Viewport]) -> Vec<Ref> {
+	let mut seen: std::collections::HashSet<Ref, foldhash::fast::RandomState> = Default::default();
+	viewports.iter().filter(|viewport| viewport.has_world()).flat_map(|viewport| &viewport.clips).map(|clip| clip.holder).filter(|&holder| seen.insert(holder)).collect()
+}
+
+impl ScrollBars {
+	/// What the bars leave of a ScrollingFrame laid out at `frame` in a parent of `parent` pixels, whose automatic canvas has to hold
+	/// what reaches `held` pixels from its top-left corner as it is scrolled: an axis needs a bar where the canvas is larger than the
+	/// frame, and beside one that does where it is as large as what that bar leaves; the bars take their room also where
+	/// ScrollingEnabled is off (Studio 0.751, studio-public-api viewport-clips bars.luau).
+	fn window(&self, frame: Laid, parent: [f32; 2], held: [f32; 2]) -> [f32; 4] {
+		let [x, y, width, height] = frame.rect;
+		let taken = self.width * frame.scale;
+		let canvas: [f32; 2] = std::array::from_fn(|axis| {
+			// (an offset under a UIScale is cut to whole pixels)
+			let offset = |offset: f32| (offset * frame.scale).trunc();
+			// (inside the parent's UIPadding and UIScale; a frame a UIGridLayout or a constraint sizes says nothing of its parent's)
+			let share = self.size[axis * 2];
+			let parent = if share > 0.0 { (frame.rect[2 + axis] - offset(self.size[axis * 2 + 1])) / share } else { parent[axis] };
+			let set = self.canvas[axis * 2] * parent + offset(self.canvas[axis * 2 + 1]);
+			// (a UIScale leaves CanvasPosition as it is)
+			if self.automatic[axis] { set.max(held[axis] + self.position[axis] + self.padding[axis] * frame.scale) } else { set }
+		});
+		// (a rect read back from r-interface is off by rounding)
+		let (mut across, mut down) = (canvas[0] > width + 0.01, canvas[1] > height + 0.01);
+		down |= across && canvas[1] >= height - taken - 0.01;
+		across |= down && canvas[0] >= width - taken - 0.01;
+		let (narrower, lower) = (if down && self.along[1] { taken } else { 0.0 }, if across && self.along[0] { taken } else { 0.0 });
+		[if self.left { x + narrower } else { x }, y, (width - narrower).max(0.0), (height - lower).max(0.0)]
 	}
 }
 

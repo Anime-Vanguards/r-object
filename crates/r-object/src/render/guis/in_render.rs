@@ -65,7 +65,7 @@ struct Moment {
 	key: GuiKey,
 	/// By the frame's index in the GUI's viewports.
 	overs: Vec<(usize, Option<GuiKey>)>,
-	/// The frames of the GUI's viewports then, by index: what its image numbers so (scene::guis::VIEWPORT_ATTRIBUTE).
+	/// The frames of the GUI's viewports then, and what cut them, by index: what its image numbers so (scene::guis::Gui::numbered).
 	frames: Vec<rbx_dom_weak::types::Ref>,
 	textures: Vec<(GuiKey, Arc<GuiTexture>)>,
 	sampled: Instant,
@@ -73,7 +73,7 @@ struct Moment {
 
 impl Moment {
 	fn of(draw: &GuiDraw, gui: &Gui, sampled: Instant) -> Self {
-		let frames = gui.viewports.iter().map(|viewport| viewport.frame).collect();
+		let frames = gui.numbered();
 		Self { key: draw.key, overs: draw.framed.iter().map(|framed| (framed.viewport, framed.over)).collect(), frames, textures: Vec::new(), sampled }
 	}
 
@@ -97,7 +97,7 @@ impl Moment {
 			draw.corners = draw.corners_in(self.key.extent());
 		}
 		draw.key = self.key;
-		draw.numbers = Some(gui.viewports.iter().map(|viewport| self.frames.iter().position(|frame| *frame == viewport.frame)).collect());
+		draw.numbers = Some(gui.numbered().iter().map(|numbered| self.frames.iter().position(|frame| frame == numbered)).collect());
 		for at in 0..draw.framed.len() {
 			let number = draw.number(draw.framed[at].viewport);
 			draw.framed[at].over = number.and_then(|number| self.overs.iter().find(|(viewport, _)| *viewport == number)).and_then(|(_, over)| *over);
@@ -753,7 +753,7 @@ impl Renderer {
 				.map(|((key, gui, content, snaps), fit)| {
 					let dom = (key.inset().is_none() && Arc::ptr_eq(content, &gui.content)).then(|| gui.dom.clone()).flatten();
 					// (the GUI's own content numbers its frames; what draws over one numbers none)
-					let frames = if Arc::ptr_eq(content, &gui.content) { gui.viewports.len() } else { 0 };
+					let frames = if Arc::ptr_eq(content, &gui.content) { gui.numbered().len() } else { 0 };
 					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames, letters: Arc::ptr_eq(content, &gui.content) && letters_apart(gui, key, fit) }
 				})
 				.collect();
@@ -1225,6 +1225,7 @@ impl Renderer {
 			};
 			// (the image the frames' backgrounds are drawn in: where r-interface laid them out)
 			let texture = textures.get(&draw.key).map(Arc::as_ref);
+			let windows = draw.windows(gui, texture);
 			for (at, framed) in draw.framed.iter().enumerate() {
 				let Some(viewport) = gui.viewports.get(framed.viewport) else {
 					continue;
@@ -1249,6 +1250,11 @@ impl Renderer {
 				let Some(place) = framed.place(draw, viewport, texture) else {
 					continue;
 				};
+				// (one scrolled or cut away whole)
+				let [left, top, right, bottom] = viewport.clip(&windows, draw.key.canvas(), draw.grid(texture));
+				if left >= right || top >= bottom || viewport.rotation == 0.0 && (place.rect[0] >= right || place.rect[1] >= bottom || place.rect[2] <= left || place.rect[3] <= top) {
+					continue;
+				}
 				let picture = ViewRequest {
 					width: place.size.0,
 					height: place.size.1,
@@ -1419,6 +1425,7 @@ impl Renderer {
 			});
 			// each framed ViewportFrame's picture with what draws over it, in the order the GUI draws them
 			let (mut layers, mut under) = (Vec::new(), 0);
+			let windows = scene.guis.get(draw.gui).map(|gui| draw.windows(gui, Some(texture.as_ref()))).unwrap_or_default();
 			for picture in shown.map(|worlds| worlds.pictures.as_slice()).unwrap_or_default() {
 				let framed = &draw.framed[picture.framed];
 				let Some((gui, viewport)) = scene.guis.get(draw.gui).and_then(|gui| Some((gui, gui.viewports.get(framed.viewport)?))) else {
@@ -1475,8 +1482,7 @@ impl Renderer {
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
 				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [mode, 0.0, 0.0, 0.0], corner, image: placed.uv, ..Default::default() };
 				uniform.mode[3] = f32::from(u8::from(whole));
-				let grid = draw.key.glyph_scale().unwrap_or(texture.fit.scale);
-				uniform.clip = place.rect(viewport.clip(draw.key.inner(), draw.key.canvas(), grid));
+				uniform.clip = place.rect(viewport.clip(&windows, draw.key.canvas(), draw.grid(Some(texture.as_ref()))));
 				if let Some((gradient, steps)) = viewport.gradient().map(crate::scene::guis::Gradient::drawn) {
 					(uniform.mode[1], uniform.mode[2]) = (gradient.colors.len() as f32, gradient.transparency.len() as f32);
 					uniform.plane[3] = steps;
