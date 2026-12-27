@@ -155,10 +155,14 @@ fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 // The sky's light on a surface facing `n`, `seen` past the grid, where the grid sees `sky` (`light_grid_sky`): towards the closed
 // grid's grey linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
 fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
+	return mix_grid_sky(light_grid_sky_closed(n), seen, sky);
+}
+
+fn mix_grid_sky(closed: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
 	// (`sky.y`: render::LIGHT_GRID_OPEN, and 1 where no grid is read: without GlobalShadows and past the client's box. Under a black
 	// sky, a white floor and the sides of a white box far from anything still take 0.0117 of the closed grid's grey, the same in
 	// each channel: studio-automation ro-sky-1224/takeD)
-	return mix(light_grid_sky_closed(n), seen, sky.x * sky.y);
+	return mix(closed, seen, sky.x * sky.y);
 }
 // how far along the normal a surface reads the grid (lg-height, lg-walls: 6 studs)
 const LIGHT_GRID_OFFSET: f32 = 6.0;
@@ -256,5 +260,6 @@ fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // where the sky by the particle's side towards the camera and parts of 1 and 0.983 left 0.90; a lit beam at 19:30 is within 0.03.
 fn even_light(position: vec3<f32>, sun: f32) -> vec3<f32> {
 	let sky = light_grid_sky(position, vec3<f32>(0.0));
-	return (frame.sun_color.rgb / PI * sun + flat_ambient_light(vec2<f32>(sky.x, 1.0)) + mix(LIGHT_GRID_SKY_CLOSED_EVEN, even_sky_light(frame), sky.x) * frame.environment.x) * EVEN_LIT_SCALE;
+	let diffuse = mix_grid_sky(LIGHT_GRID_SKY_CLOSED_EVEN, even_sky_light(frame), sky);
+	return (frame.sun_color.rgb / PI * sun + flat_ambient_light(vec2<f32>(sky.x, 1.0)) + diffuse * frame.environment.x) * EVEN_LIT_SCALE;
 }
