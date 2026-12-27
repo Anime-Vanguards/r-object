@@ -251,8 +251,8 @@
 
 		let state = FixtureState::new("posed-mesh-clips");
 		let renderer = state.renderer();
-		// a mesh large enough to be skinned on the pool
-		let (bind, lifted) = liftable_part(&renderer, 1 << 14);
+		// a mesh just large enough to be skinned on the pool (skin_with_bounds): every round uploads its four copies
+		let (bind, lifted) = liftable_part(&renderer, 1 << 12);
 		// one part in four poses, each met once before
 		let poses: Vec<_> = (1..=4).map(lifted).collect();
 		let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
