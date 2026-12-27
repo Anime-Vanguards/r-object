@@ -4,7 +4,7 @@
 //! (telephoto captures of every class on a 0.747 client, the same in Studio 0.749's edit view;
 //! notes/render.md "Constraints"). A disabled constraint, one without both attachments, and the classes
 //! a client draws nothing of (Universal, TorsionSpring, SlidingBall, Plane, NoCollision and the movers)
-//! draw nothing.
+//! draw nothing, and so does one that has an attachment in a ViewportFrame ([`in_a_frame`]).
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::Instance;
@@ -26,7 +26,7 @@ const RIGID_BALL: f32 = 0.2;
 const RIGID_ROD: f32 = 0.1;
 
 /// The classes a client draws pieces of
-const DRAWN: [&str; 8] = ["RopeConstraint", "RodConstraint", "SpringConstraint", "HingeConstraint", "BallSocketConstraint", "PrismaticConstraint", "CylindricalConstraint", "RigidConstraint"];
+pub(super) const DRAWN: [&str; 8] = ["RopeConstraint", "RodConstraint", "SpringConstraint", "HingeConstraint", "BallSocketConstraint", "PrismaticConstraint", "CylindricalConstraint", "RigidConstraint"];
 
 /// Whether `class` is a constraint subclass a Roblox client can ever draw pieces for.
 #[doc(hidden)]
@@ -42,6 +42,20 @@ pub fn is_piece(part: &Part) -> bool {
 	DRAWN.contains(&part.class.as_str())
 }
 
+/// Whether `referent` lies in a ViewportFrame, not counting one that is all its file holds, whose content shows as the world's.
+/// A client draws no constraint with an attachment there, neither in the place's world nor in the frame, whichever of the two holds
+/// the constraint (parity-inbox-154 "frames"; notes/render.md "Constraints").
+fn in_a_frame(document: &Document, referent: Ref) -> bool {
+	let mut current = document.dom.get_by_ref(referent);
+	while let Some(instance) = current {
+		if instance.class == "ViewportFrame" && super::extract::walk_stops(document, instance.referent(), instance.class.as_str()) {
+			return true;
+		}
+		current = document.dom.get_by_ref(instance.parent());
+	}
+	false
+}
+
 /// The pieces a client draws of the constraint `instance` (none when it draws none).
 #[doc(hidden)]
 pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
@@ -49,7 +63,7 @@ pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Par
 	if !DRAWN.contains(&class) || !props::bool(instance, "Visible", false) || !props::bool(instance, "Enabled", true) {
 		return Vec::new();
 	}
-	let attachment = |name: &str| props::reference(instance, name).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
+	let attachment = |name: &str| props::reference(instance, name).filter(|&target| !in_a_frame(document, target)).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
 	let (Some((ref0, a0)), Some((ref1, a1))) = (attachment("Attachment0"), attachment("Attachment1")) else {
 		return Vec::new();
 	};

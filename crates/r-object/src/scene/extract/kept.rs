@@ -2877,6 +2877,33 @@ mod fuzz_tests {
 		}
 	}
 
+	/// A visible rod goes when the part of one of its attachments moves into a ViewportFrame, and comes back with it.
+	#[test]
+	fn a_kept_constraint_follows_its_attachment_into_a_viewport_frame() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let ws = dom.insert(root, InstanceBuilder::new("Workspace"));
+		let gui = dom.insert(ws, InstanceBuilder::new("BillboardGui").with_name("Sign"));
+		let frame = dom.insert(gui, InstanceBuilder::new("ViewportFrame").with_name("View"));
+		// (one part in a Model, which is what moves)
+		let model = dom.insert(ws, InstanceBuilder::new("Model").with_name("Arm"));
+		let ends = [(model, -1.5f32), (ws, 1.5)].map(|(parent, x)| {
+			let part = dom.insert(parent, InstanceBuilder::new("Part").with_name("End").with_property("CFrame", make_cframe(x, 0.0, 0.0)));
+			dom.insert(part, InstanceBuilder::new("Attachment").with_name("At"))
+		});
+		dom.insert(ws, InstanceBuilder::new("RodConstraint").with_name("Rod").with_property("Visible", true).with_property("Attachment0", Variant::Ref(ends[0])).with_property("Attachment1", Variant::Ref(ends[1])));
+		let mut doc = Document::new(dom);
+		let mut kept = KeptWalk::new(&doc, false);
+		for (from, to, shown) in [(ws, frame, false), (frame, ws, true), (ws, frame, false)] {
+			doc.dom.transfer_within(model, to);
+			let mut changes = Changes::default();
+			changes.parents.push((model, from));
+			kept.update_seen(&doc, &changes, None);
+			assert_eq!(kept.scene().parts.iter().any(|part| part.class == "RodConstraint"), shown);
+			assert_eq!(kept.scene().parts, super::super::extract(&doc).parts);
+		}
+	}
+
 	/// 300-frame differential fuzz: `KeptWalk::update` (exercising O(1) `update_part_cframe`,
 	/// in-place `overwrite`, `highlight_count`, `Arc::make_mut` occluders, reparents, spawns,
 	/// despawns, lights, highlights, and glass) matches full `extract::extract` with 0 differing frames.

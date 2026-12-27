@@ -564,6 +564,33 @@ fn a_hidden_adornment_hides_those_below_it() {
 	}
 }
 
+/// An adornment of a part in a player's ViewportFrame draws in the place's world, where the part would stand there, whether it is held by
+/// the part, the GUI, the PlayerGui or the Workspace, and the part itself doesn't (a client's, parity-inbox-154 "frames": rows 2 to 5).
+#[test]
+fn an_adornment_of_a_part_in_a_viewport_frame_draws_in_the_world() {
+	for class in ["BoxHandleAdornment", "SelectionBox", "SelectionSphere", "SphereHandleAdornment", "CylinderHandleAdornment", "ConeHandleAdornment", "LineHandleAdornment", "PyramidHandleAdornment"] {
+		for holder in ["part", "gui", "player", "workspace"] {
+			let document = place(|dom, root, workspace, _| {
+				let player = dom.insert(root, InstanceBuilder::new("PlayerGui"));
+				let gui = dom.insert(player, InstanceBuilder::new("ScreenGui"));
+				let frame = dom.insert(gui, InstanceBuilder::new("ViewportFrame"));
+				let part = dom.insert(frame, post("Framed").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 20.0))));
+				let holder = match holder {
+					"part" => part,
+					"gui" => gui,
+					"player" => player,
+					_ => workspace,
+				};
+				dom.insert(holder, InstanceBuilder::new(class).with_name("Adornment").with_property("Adornee", Variant::Ref(part)));
+			});
+			let scene = extract(&document);
+			let mut pieces = scene.parts.iter().filter(|part| part.class == class).peekable();
+			assert!(pieces.peek().is_some() && pieces.all(|piece| (piece.cframe.translation.x - 20.0).abs() < 3.0), "{class} {holder}");
+			assert!(!scene.parts.iter().any(|part| part.path.ends_with("Framed")), "{class} {holder}");
+		}
+	}
+}
+
 /// SelectionBox: "renders a 3D box around its Adornee when it is a descendant of the Workspace or anywhere where GUI objects are rendered."
 #[test]
 fn a_selection_box_in_starter_gui_draws() {

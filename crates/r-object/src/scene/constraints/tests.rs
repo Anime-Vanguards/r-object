@@ -86,6 +86,51 @@
 		scene.parts.iter().map(|part| part.as_ref()).filter(|part| part.referent.is_none()).collect()
 	}
 
+	/// A constraint with an attachment in a ViewportFrame draws nothing in the place's world, wherever it is itself, and is drawn again
+	/// once the attachment's part is back in the world (a client's, parity-inbox-154 "frames": rows 0 and 1).
+	#[test]
+	fn a_constraint_reaching_into_a_viewport_frame_draws_nothing() {
+		for class in ["RopeConstraint", "RodConstraint", "SpringConstraint", "HingeConstraint", "BallSocketConstraint", "PrismaticConstraint", "CylindricalConstraint", "RigidConstraint"] {
+			// (which of the ends lie in the frame, and whether the constraint does)
+			for (first, second, inside) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (true, true, true)] {
+				let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+				let root = dom.root_ref();
+				let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+				let player = dom.insert(root, InstanceBuilder::new("PlayerGui"));
+				let gui = dom.insert(player, InstanceBuilder::new("ScreenGui"));
+				let frame = dom.insert(gui, InstanceBuilder::new("ViewportFrame"));
+				let held = dom.insert(frame, InstanceBuilder::new("WorldModel"));
+				let mut end = |x: f32, framed: bool| {
+					let part = InstanceBuilder::new("Part").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x)));
+					let part = dom.insert(if framed { held } else { workspace }, part);
+					(part, dom.insert(part, InstanceBuilder::new("Attachment")))
+				};
+				let (a, b) = (end(-1.5, first), end(1.5, second));
+				let constraint = InstanceBuilder::new(class).with_property("Visible", true).with_property("Attachment0", Variant::Ref(a.1)).with_property("Attachment1", Variant::Ref(b.1));
+				dom.insert(if inside { held } else { workspace }, constraint);
+				let mut document = crate::scene::load::Document::new(dom);
+				let shown = |document: &crate::scene::load::Document| crate::scene::extract::extract(document).parts.iter().any(|part| part.class == class);
+				assert_eq!(shown(&document), !first && !second, "{class}: {first} {second} {inside}");
+				if !inside {
+					for (part, _) in [a, b] {
+						document.dom.transfer_within(part, workspace);
+					}
+					assert!(shown(&document), "{class}");
+				}
+			}
+		}
+		// a file that is only a ViewportFrame shows what is in it
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let frame = dom.insert(root, InstanceBuilder::new("ViewportFrame"));
+		let ends = [-1.5f32, 1.5].map(|x| {
+			let part = dom.insert(frame, InstanceBuilder::new("Part").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x))));
+			dom.insert(part, InstanceBuilder::new("Attachment"))
+		});
+		dom.insert(frame, InstanceBuilder::new("RodConstraint").with_property("Visible", true).with_property("Attachment0", Variant::Ref(ends[0])).with_property("Attachment1", Variant::Ref(ends[1])));
+		assert!(crate::scene::extract::extract(&crate::scene::load::Document::new(dom)).parts.iter().any(|part| part.class == "RodConstraint"));
+	}
+
 	#[test]
 	fn hinges_draw_a_cylinder_on_each_attachment() {
 		let visible = ("Visible", Variant::Bool(true));

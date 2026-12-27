@@ -14,6 +14,19 @@ const GROUND: [u8; 3] = [60, 70, 90];
 
 /// `frame` over a view of 240 x 240, with the parts, their adornments under them: the picture.
 fn draw(renderer: &Renderer, frame: InstanceBuilder, eye: [f32; 3], parts: Vec<(PartSpec, Option<InstanceBuilder>)>) -> Vec<u8> {
+	draw_filled(renderer, frame, eye, |model, frame| {
+		for (part, adornment) in parts {
+			let part = model.part(&part);
+			if let Some(adornment) = adornment {
+				model.child(part, adornment.with_property("Adornee", Variant::Ref(part)));
+			}
+			model.dom.transfer_within(part, frame);
+		}
+	})
+}
+
+/// [`draw`] with what `fill` puts into the frame.
+fn draw_filled(renderer: &Renderer, frame: InstanceBuilder, eye: [f32; 3], fill: impl FnOnce(&mut ModelBuilder, rbx_dom_weak::types::Ref)) -> Vec<u8> {
 	let rgb = |[r, g, b]: [u8; 3]| Color3::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
 	let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
 	let mut model = ModelBuilder::new("View");
@@ -25,13 +38,7 @@ fn draw(renderer: &Renderer, frame: InstanceBuilder, eye: [f32; 3], parts: Vec<(
 	let stand = Affine3A::look_at_rh(Vec3::from(eye), Vec3::ZERO, Vec3::Y).inverse();
 	let frame = frame.with_property("Size", whole).with_property("BackgroundColor3", rgb(GROUND)).with_property("BackgroundTransparency", 1.0f32);
 	let frame = model.child(gui, frame.with_property("CameraCFrame", cframe(stand)).with_property("CameraFieldOfView", 40.0f32));
-	for (part, adornment) in parts {
-		let part = model.part(&part);
-		if let Some(adornment) = adornment {
-			model.child(part, adornment.with_property("Adornee", Variant::Ref(part)));
-		}
-		model.dom.transfer_within(part, frame);
-	}
+	fill(&mut model, frame);
 	let scene = crate::scene::extract::extract(&model.into_document());
 	let view = ViewRequest { width: 240, height: 240, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 40.0 }, bloom: false, gui_scale: Some(1.0), ..Default::default() };
 	renderer.render(&scene, &[view]).unwrap().0.remove(0).rgba
@@ -75,6 +82,48 @@ fn a_viewport_frames_world_draws_no_adornments() {
 		let turned = Affine3A::from_quat(glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, 0.6, 0.0));
 		let part = PartSpec { cframe: turned, size: Vec3::splat(3.0), color: [255; 3], ..Default::default() };
 		shows(name, &draw(&renderer, frame, [0.0, 3.0, 14.0], vec![(part, Some(adornment))]), &studio);
+	}
+}
+
+/// No visible constraint draws in a frame, in a WorldModel there either (parity-inbox-154 "frames", an unmodified client through our own
+/// automation tool, two sessions with the same pixels; the frames there are 144 pixels, so their points are scaled). The small blocks at its
+/// ends show.
+#[test]
+fn a_viewport_frames_world_draws_no_constraints() {
+	let (_state, renderer) = renderer("viewport-constraints");
+	let number = |name: &'static str, value: f32| (name, value);
+	let classes = [
+		("RopeConstraint", vec![number("Length", 4.0), number("Thickness", 0.4)]),
+		("RodConstraint", vec![number("Thickness", 0.5)]),
+		("SpringConstraint", vec![number("Radius", 0.6), number("Coils", 4.0), number("Thickness", 0.2)]),
+		("HingeConstraint", vec![number("Radius", 0.35)]),
+		("BallSocketConstraint", vec![number("Radius", 0.6)]),
+		("PrismaticConstraint", vec![number("Size", 0.2)]),
+		("CylindricalConstraint", vec![number("Size", 0.4)]),
+		("RigidConstraint", vec![]),
+	];
+	for (class, values) in classes {
+		for in_world_model in [false, true] {
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("Ambient", Color3::new(1.0, 1.0, 1.0)).with_property("LightColor", Color3::new(0.0, 0.0, 0.0));
+			let picture = draw_filled(&renderer, frame, [0.0, 0.0, 8.0], |model, frame| {
+				let held = if in_world_model { model.child(frame, InstanceBuilder::new("WorldModel")) } else { frame };
+				let ends = [-1.5f32, 1.5].map(|x| {
+					let block = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, 0.9, 0.0)), size: Vec3::splat(0.5), color: [200; 3], ..Default::default() });
+					let end = model.child(block, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * -0.9))));
+					model.dom.transfer_within(block, held);
+					end
+				});
+				let mut constraint = InstanceBuilder::new(class).with_property("Visible", true).with_property("Attachment0", Variant::Ref(ends[0])).with_property("Attachment1", Variant::Ref(ends[1]));
+				for &(name, value) in &values {
+					constraint = constraint.with_property(name, value);
+				}
+				model.child(held, constraint);
+			});
+			// the blocks, then where the pieces would be: at the attachments, between them, down the rope
+			let blocks = [[57, 82], [182, 82]].map(|at| (at, [202; 3]));
+			let bare = [[57, 120], [182, 120], [120, 120], [90, 120], [120, 165], [75, 105]].map(|at| (at, GROUND));
+			shows(class, &picture, &blocks.into_iter().chain(bare).collect::<Vec<_>>());
+		}
 	}
 }
 

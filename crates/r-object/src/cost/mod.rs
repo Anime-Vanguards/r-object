@@ -3063,6 +3063,26 @@ mod tests {
 		assert_eq!(view.visible.billboards, 3);
 	}
 
+	/// An adornment in a ViewportFrame draws in the place's world, not in the frame (a client's, parity-inbox-154 "frames"), so it counts;
+	/// the frame's parts and constraints don't.
+	#[test]
+	fn an_adornment_in_a_viewport_frame_counts_where_it_draws() {
+		let mut model = ModelBuilder::new("Sign");
+		let part = model.part(&PartSpec { size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+		let gui = model.child(part, InstanceBuilder::new("BillboardGui"));
+		let frame = model.child(gui, InstanceBuilder::new("ViewportFrame"));
+		let held = model.part(&PartSpec { size: Vec3::splat(2.0), ..Default::default() });
+		let ends = [-1.0f32, 1.0].map(|x| model.child(held, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::X * x)))));
+		model.child(held, InstanceBuilder::new("RodConstraint").with_property("Visible", true).with_property("Attachment0", rbx_dom_weak::types::Variant::Ref(ends[0])).with_property("Attachment1", rbx_dom_weak::types::Variant::Ref(ends[1])));
+		let bounds = model.child(held, InstanceBuilder::new("SelectionBox"));
+		model.set(bounds, "Adornee", held);
+		model.dom.transfer_within(held, frame);
+		let (analysis, scene) = analyze(model);
+		let view = view(&analysis);
+		assert!(!scene.parts.iter().any(|part| part.class == "RodConstraint"));
+		assert_eq!((opaque(&view).draws, view.passes.get(&Pass::Ui).copied().unwrap_or_default()), (0, Count { draws: 12, triangles: 144 }));
+	}
+
 	#[test]
 	fn gui_borders_strokes_and_canvas_groups_draw_as_studio_counts_them() {
 		use rbx_dom_weak::types::{UDim, UDim2};

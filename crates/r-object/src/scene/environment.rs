@@ -610,21 +610,21 @@ mod tests {
 		assert!(with_sky.sky.is_some());
 	}
 
-	/// Of a part, a piece of each adornment class, a visible attachment's, a visible bone's and a constraint's, a
-	/// ViewportFrame's world keeps the part and the constraint's.
+	/// Of a part and a piece of each adornment and constraint class, a visible attachment's and a visible bone's, a
+	/// ViewportFrame's world keeps the part.
 	#[test]
-	fn a_viewport_frame_leaves_out_every_adornment() {
+	fn a_viewport_frame_leaves_out_every_adornment_and_constraint() {
 		use crate::scene::adornments::DRAWN;
 		let mut model = crate::scene::build::ModelBuilder::new("Shown");
 		let holder = model.part(&crate::scene::build::PartSpec::default());
 		let visible = model.child(holder, rbx_dom_weak::InstanceBuilder::new("Attachment").with_property("Visible", true));
 		let document = model.into_document();
 		let piece = crate::scene::adornments::attachment(&document, visible, document.dom.get_by_ref(visible).unwrap()).expect("a visible attachment's sphere");
-		let classes = ["Part"].into_iter().chain(DRAWN).chain(["RodConstraint", "Attachment", "Bone", "MeshPart"]);
+		let classes = ["Part"].into_iter().chain(DRAWN).chain(crate::scene::constraints::DRAWN).chain(["Attachment", "Bone", "MeshPart"]);
 		let mut scene = crate::scene::Scene { parts: classes.map(|class| std::sync::Arc::new(crate::scene::Part { class: class.into(), ..piece.clone() })).collect(), ..Default::default() };
 		assert!(scene.has_more_than_parts());
 		scene.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ONE, light_direction: Vec3::ONE, sky: None });
-		assert_eq!(scene.parts.iter().map(|part| part.class.as_str()).collect::<Vec<_>>(), ["Part", "RodConstraint", "MeshPart"]);
+		assert_eq!(scene.parts.iter().map(|part| part.class.as_str()).collect::<Vec<_>>(), ["Part", "MeshPart"]);
 		assert!(!scene.has_more_than_parts());
 	}
 
