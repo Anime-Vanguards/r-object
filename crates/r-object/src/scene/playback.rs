@@ -4122,6 +4122,8 @@ impl Playback {
 pub struct Scans {
 	grid: Vec<f32>,
 	scans: std::collections::HashMap<(Ref, u64), RateScan>,
+	/// Each live emitter's births that sets place ([`live_emitters::Kept::drawn`])
+	births: std::collections::HashMap<(Ref, u64), Births>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
 	/// How many of the playback's actions and tweens they were made with
 	actions: usize,
@@ -4135,10 +4137,12 @@ impl Resolved<'_> {
 	pub fn into_scans(self, actions: usize) -> Scans {
 		let mut scans = self.scans.into_inner();
 		let mut trails = self.trails.into_inner();
+		let mut births = Default::default();
 		if let Some(live) = self.live {
-			live.emitters.into_inner().into_scans(&mut scans, &mut trails);
+			births = live.births.into_inner();
+			live.emitters.into_inner().into_scans(&mut scans, &mut births, &mut trails);
 		}
-		Scans { tweens: self.playback.tweens, grid: self.frames, scans, trails, actions, beam_prefixes: self.beam_prefixes }
+		Scans { tweens: self.playback.tweens, grid: self.frames, scans, births, trails, actions, beam_prefixes: self.beam_prefixes }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -4162,6 +4166,9 @@ impl Resolved<'_> {
 		}
 		*self.scans.get_mut() = kept.scans;
 		*self.trails.get_mut() = kept.trails;
+		if let Some(live) = self.live.as_mut() {
+			*live.births.get_mut() = kept.births;
+		}
 		// (a place written since, late for a frame scanned already: such a trail is scanned again from the first frame, so
 		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left)
 		let sets = playback.actions[kept.actions.min(playback.actions.len())..].iter().filter(|action| live::places(action)).map(|action| quantize(&self.grid, action.at));
@@ -5114,6 +5121,17 @@ impl Resolved<'_> {
 				(frame_at(at), velocity_at(at), None)
 			}
 		};
+		// one made longer ago than the longest life, and still out where the emitter's clock stood still, stays where a live
+		// scene drew it: the sets that placed it then may be forgotten ([`Resolved::live_particles`])
+		let drawn = kept.as_deref_mut().map(|kept| std::mem::take(&mut kept.drawn)).unwrap_or_default();
+		let settled: std::collections::HashMap<u64, &Birth> =
+			drawn.iter().filter(|birth| historical && birth.at < time - LONGEST_LIFE).map(|birth| (birth.stream, birth)).collect();
+		let settle = |mut birth: Birth| {
+			if let Some(was) = settled.get(&birth.stream).filter(|was| was.at == birth.at) {
+				(birth.cframe, birth.velocity, birth.size) = (was.cframe, was.velocity, was.size);
+			}
+			birth
+		};
 		// each particle's place among the emitter's spawns: the burst particles before a burst, and (once
 		// Rate's scan has passed it) the Rate spawns before it
 		let per_burst = emitter.emit_count.unwrap_or(1) as u64;
@@ -5138,7 +5156,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..made_of_burst(count, emitter.emit_count) {
 				burst_births.push((births.len(), burst));
-				births.push(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) });
+				births.push(settle(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) }));
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {
@@ -5224,7 +5242,7 @@ impl Resolved<'_> {
 						break;
 					}
 					let (cframe, velocity, poses) = sample_birth(birth.frame);
-					births.push(Birth {
+					births.push(settle(Birth {
 						at: birth.frame,
 						born: birth.pt,
 						spawned: birth.cur_s,
@@ -5234,7 +5252,7 @@ impl Resolved<'_> {
 						index: birth.stream - 1 + through(birth.frame),
 						size: size_at(birth.frame),
 						follow: follow_of(birth.frame),
-					});
+					}));
 					if keeping {
 						birth_frames.push(birth.frame);
 						if let Some(p) = poses {

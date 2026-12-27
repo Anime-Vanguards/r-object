@@ -21,7 +21,7 @@ use std::sync::Arc;
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::types::Ref;
 
-use super::{BeamScan, TrailScan, Birth, Births, ChannelState, Document, EmitterPlace, RateScan, Resolved, Timeline, TrailAnchor, affine_bits_eq, live, system_key};
+use super::{LONGEST_LIFE, BeamScan, TrailScan, Birth, Births, ChannelState, Document, EmitterPlace, RateScan, Resolved, Timeline, TrailAnchor, affine_bits_eq, live, system_key};
 use crate::scene::beams::Beam;
 use crate::scene::trails::Trail;
 use crate::scene::particles::ParticleEmitter;
@@ -88,6 +88,9 @@ pub(super) struct Kept {
 	pub(super) rate: Option<RateScan>,
 	pub(super) view: Option<live::ViewScan>,
 	pub(super) worked: Option<Worked>,
+	/// The births drawn last, for a history worked out again ([`Resolved::emitter_history`]): one made longer ago than the
+	/// longest life stays where it was, the sets from then being forgotten ([`Resolved::live_particles`])
+	pub(super) drawn: Births,
 }
 
 /// What an emitter's history was worked out from, and how its births stand.
@@ -176,6 +179,11 @@ impl Slot {
 		Self { referent: emitter.referent, system: system_key(emitter), births: Births::default(), kept: Kept::default() }
 	}
 
+	/// Whether its births stand where sets or tweens had its part.
+	fn placed_by_sets(&self) -> bool {
+		self.kept.worked.as_ref().is_some_and(|worked| worked.historical) && !self.births.is_empty()
+	}
+
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
 		self.referent == emitter.referent
 			&& (emitter.births.as_ref().is_some_and(|births| Arc::ptr_eq(births, &self.births)) || self.system == system_key(emitter))
@@ -192,10 +200,19 @@ impl LiveEmitters {
 			return;
 		}
 		let mut old: HashMap<(Option<Ref>, u64), Slot> = self.slots.drain(..).map(|slot| ((slot.referent, slot.system), slot)).collect();
-		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| Slot::new(emitter))).collect();
+		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| {
+			let mut slot = Slot::new(emitter);
+			if let Some(births) = emitter.referent.and_then(|referent| live.births.lock().remove(&(referent, slot.system))) {
+				slot.births = births;
+			}
+			slot
+		})).collect();
 		for ((referent, system), slot) in old {
 			let Some(referent) = referent else { continue };
 			let key = (referent, system);
+			if slot.placed_by_sets() {
+				live.births.lock().insert(key, slot.births);
+			}
 			if let Some(mut rate) = slot.kept.rate {
 				// A fresh resolution takes up the Rate scan without the parked view.
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
@@ -219,9 +236,14 @@ impl LiveEmitters {
 		}
 	}
 
-	/// Its emitters' Rate scans and its trails' scans, for a resolution made anew ([`super::Scans`]).
-	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64), RateScan>, trails: &mut HashMap<Ref, TrailScan>) {
+	/// Its emitters' Rate scans and births and its trails' scans, for a resolution made anew ([`super::Scans`]).
+	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64), RateScan>, births: &mut HashMap<(Ref, u64), Births>, trails: &mut HashMap<Ref, TrailScan>) {
 		for slot in self.slots {
+			if let Some(referent) = slot.referent
+				&& slot.placed_by_sets()
+			{
+				births.insert((referent, slot.system), slot.births);
+			}
 			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
 				scans.insert((referent, slot.system), rate);
@@ -286,6 +308,7 @@ impl Resolved<'_> {
 				}
 				None => {
 					slot.kept.worked = None;
+					slot.kept.drawn = slot.births.clone();
 					let taken = self.emitter_history(document, emitter, Some(&mut slot.kept));
 					slot.births = emitter.births.clone().unwrap_or_default();
 					emitter.born_with = self.born_with(document, emitter);
@@ -304,10 +327,25 @@ impl Resolved<'_> {
 				needs.all = Some(f32::NEG_INFINITY);
 				continue;
 			};
-			// Both runs are in frame order: bursts first, then Rate births.
-			let Some(&first) = worked.frames.front() else { continue };
-			let earliest = worked.frames.get(worked.bursts).map_or(first, |&rate| rate.min(first));
+			// Both runs are in frame order: bursts first, then Rate births. A burst's births stay when they are gone, and
+			// nothing draws them: only those still out read back. (Only where the clock never runs back and there is no
+			// mount: `into_live_scans` keeps the calls of ParticleEmitters alone.)
+			let gone = if worked.incremental {
+				slot.births.iter().take(worked.bursts).take_while(|birth| emitter.lived(birth) > LONGEST_LIFE).count()
+			} else {
+				0
+			};
+			let burst = worked.frames.get(gone).filter(|_| gone < worked.bursts);
+			let Some(made) = burst.into_iter().chain(worked.frames.get(worked.bursts)).copied().reduce(f32::min) else { continue };
+			// Out of the viewer's view, or at TimeScale 0, a birth doesn't age. Where sets place it, it is kept as drawn from
+			// the longest life on (`Kept::drawn`), so its part's sets needn't be; what the emitter itself was set to then is
+			// read as long as it is out ([`Resolved::born_with`]).
+			let earliest = if worked.historical { made.max(self.time - LONGEST_LIFE) } else { made };
 			let oldest = earliest - NEED_MARGIN;
+			if let Some(id) = emitter.referent {
+				let from = needs.own.entry(id).or_insert(made - NEED_MARGIN);
+				*from = from.min(made - NEED_MARGIN);
+			}
 			if let Some(track) = worked.track {
 				let at = needs.tracks.entry(track).or_insert(oldest);
 				*at = at.min(oldest);
@@ -334,7 +372,7 @@ impl Resolved<'_> {
 					.and_then(|&index| self.parents[index].1.last())
 					.is_some_and(|&(at, _)| at > earliest);
 				let mut moved = changes_after_birth(id);
-				for &frame in &worked.frames {
+				for frame in worked.frames.iter().skip(gone).map(|&frame| frame.max(earliest)) {
 					if previous == Some(frame) {
 						continue;
 					}

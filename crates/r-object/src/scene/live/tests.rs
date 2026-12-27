@@ -2076,6 +2076,85 @@
 		}
 	}
 
+	/// A burst long gone no longer holds its part's sets, and the next one is numbered as if nothing was forgotten.
+	#[test]
+	fn a_burst_long_gone_lets_its_parts_sets_go() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=512 {
+				let time = i as f32 / 8.0;
+				let mut actions = vec![serde_json::json!({"at": time, "target": "Arm", "set": {"CFrame": [i, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				// the second burst comes a frame ahead, so its scene is resolved anew from the actions kept
+				if i == 0 || i == 479 {
+					actions.push(serde_json::json!({"at": if i == 0 { 0.0 } else { 60.0 }, "target": "Arm.Dust", "emit": 2}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				// (births long gone may stand elsewhere: nothing draws them)
+				let emitter = &live.frame().unwrap().particles[0];
+				seen.push(emitter.births.as_ref().unwrap().iter().filter(|birth| emitter.lived(birth) <= 20.0)
+					.map(|birth| (birth.index, birth.stream, birth.born, birth.cframe)).collect::<Vec<_>>());
+				live.forget_before_all(time - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew, true);
+		assert!(whole[8].len() == 2 && whole[400].is_empty() && whole[500].len() == 2);
+		for fast in [true, false] {
+			let (seen, held) = run(super::Mode::Kept, fast);
+			assert!(seen == whole, "fast {fast}");
+			assert!(held.iter().all(|&held| held < 180) && held[470] < 20, "fast {fast}: {held:?}");
+		}
+	}
+
+	/// Out of view an effect's clock stands still, and its particles are where they were when the camera is back, with the
+	/// sets that had its part there long forgotten and the scene resolved anew in between.
+	#[test]
+	fn an_effect_out_of_view_keeps_its_particles_without_its_parts_sets() {
+		let tip = InstanceBuilder::new("Attachment").with_name("Tip").with_child(InstanceBuilder::new("Fire").with_name("Flame"));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity())).with_child(tip)]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=500 {
+				let time = |i: i32| i as f32 / 8.0;
+				let moved = |frame: i32, x: f32| serde_json::json!({"at": time(frame), "target": "Arm", "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}});
+				let mut actions = vec![moved(i, (i % 5) as f32 * 0.5)];
+				// (a move that comes a frame late: the scene is resolved anew from the actions kept)
+				if [300, 482].contains(&i) {
+					actions.insert(0, moved(i - 1, 3.0));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if (16..480).contains(&i) { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().particles.iter().flat_map(|emitter| {
+					emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.born, birth.cframe, birth.velocity, birth.size)).collect::<Vec<_>>()
+				}).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew, true);
+		assert!(whole[482].iter().filter(|birth| birth.0 < 3.0).map(|birth| birth.3.translation.x.to_bits()).collect::<std::collections::HashSet<_>>().len() > 1, "{:?}", whole[482]);
+		for fast in [true, false] {
+			let (seen, held) = run(super::Mode::Kept, fast);
+			for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+				assert_eq!(seen, whole, "fast {fast}, frame {i}");
+			}
+			assert!(!fast || held.iter().all(|&held| held < 180), "{held:?}");
+		}
+	}
+
 	#[test]
 	fn a_sweep_before_a_queued_emit_keeps_the_first_rate_pose() {
 		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")

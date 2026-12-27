@@ -32,6 +32,8 @@ pub(super) struct Extra {
 	pub(super) no_chrome: bool,
 	/// Each emitter's view over the frames so far ([`Resolved::watched_live`])
 	pub(super) views: parking_lot::Mutex<HashMap<(Ref, u64), ViewScan>>,
+	/// The births of emitters that aren't drawn now, or were in the state before this one ([`super::live_emitters::Kept::drawn`])
+	pub(super) births: parking_lot::Mutex<HashMap<(Ref, u64), super::Births>>,
 	/// Precomputed camera frustum params parallel to `Resolved::playback.viewer` (avoids per-emitter `tan`/`sqrt`).
 	pub(super) prepared_viewer: Vec<PreparedViewer>,
 	/// Each effect's timeline's version: a view masks it again when it changes
@@ -73,6 +75,9 @@ pub(super) struct Needs {
 	pub(super) tracks: HashMap<usize, f32>,
 	/// By instance (each emitter, and the instances its place is worked out from): the same
 	pub(super) refs: HashMap<Ref, f32>,
+	/// By emitter: its oldest live birth, for what the emitter itself was set to. Older than in `refs` where sets no longer
+	/// place it ([`Resolved::live_particles`])
+	pub(super) own: HashMap<Ref, f32>,
 	/// The oldest live birth of an emitter whose place is not known (every list keeps back to it)
 	pub(super) all: Option<f32>,
 }
@@ -87,7 +92,7 @@ impl Needs {
 		if let Some(at) = track.and_then(|track| self.tracks.get(&track)) {
 			floor = floor.min(*at);
 		}
-		if let Some(at) = referent.and_then(|referent| self.refs.get(&referent)) {
+		for at in referent.into_iter().flat_map(|referent| [self.refs.get(&referent), self.own.get(&referent)]).flatten() {
 			floor = floor.min(*at);
 		}
 		floor
@@ -715,6 +720,7 @@ impl LiveState {
 			take: 0,
 			no_chrome,
 			views: Default::default(),
+			births: Default::default(),
 			prepared_viewer,
 			versions: Default::default(),
 			track_from: Default::default(),
@@ -1025,13 +1031,18 @@ impl LiveState {
 					}
 				}
 			};
+			let start = -r.playback.prewarm;
 			for (&id, timeline) in &r.timelines {
 				if timeline.emits.is_empty() || document.dom.get_by_ref(id).is_none_or(|instance| instance.class != "ParticleEmitter") {
 					continue;
 				}
+				// (a viewer can hold an emitter's clock back, which this timeline doesn't know)
+				let now = timeline.spawn_time(start, r.time);
+				let all = !r.playback.viewer.is_empty() || !timeline.time_curve.monotonic;
+				let out = |burst: &super::Burst| all || now - timeline.spawn_time(start, burst.at) <= super::LONGEST_LIFE;
 				let clear = timeline.last_clear(r.time).unwrap_or(f32::NEG_INFINITY);
 				let first = timeline.emits.partition_point(|burst| burst.at < clear);
-				if let Some(burst) = timeline.emits[first..].iter().take_while(|burst| burst.at <= r.time + 1e-6).find(|burst| burst.count != 0) {
+				if let Some(burst) = timeline.emits[first..].iter().take_while(|burst| burst.at <= r.time + 1e-6).find(|burst| burst.count != 0 && out(burst)) {
 					retain(id, burst.at);
 				}
 			}
@@ -1067,7 +1078,7 @@ impl LiveState {
 		// Subtree actions resolve on the file, including with a single applied document.
 		let mut scopes = HashMap::new();
 		if let Some(needs) = &needs {
-			for (&id, &floor) in &needs.refs {
+			for (&id, &floor) in needs.refs.iter().chain(&needs.own) {
 				let mut at = id;
 				while at.is_some() {
 					let held = scopes.entry(at).or_insert(f32::INFINITY);
@@ -1082,8 +1093,10 @@ impl LiveState {
 				}
 			}
 		}
-		let oldest = needs.as_ref().and_then(|needs| needs.refs.values().copied().chain(needs.all).reduce(f32::min));
-		let last = oldest.and_then(|at| self.last_frame_before(at)).unwrap_or(f32::NEG_INFINITY);
+		let before = |oldest: Option<f32>| oldest.map(|at| self.last_frame_before(at).unwrap_or(f32::NEG_INFINITY));
+		let oldest = needs.as_ref().and_then(|needs| needs.refs.values().chain(needs.own.values()).copied().chain(needs.all).reduce(f32::min));
+		let last = before(oldest);
+		let last_placed = before(needs.as_ref().and_then(|needs| needs.refs.values().copied().chain(needs.all).reduce(f32::min)));
 		move |action: &Action| {
 			let call = action.emit.is_some() || action.clear;
 			let targets = || self.paths.found.get(&action.target);
@@ -1099,10 +1112,11 @@ impl LiveState {
 			})) {
 				return true;
 			}
-			if oldest.is_none() || action.at - 1e-5 <= last {
+			let since = |last: Option<f32>| last.is_some_and(|last| action.at - 1e-5 > last);
+			if !since(last) {
 				return false;
 			}
-			if action.parent.is_some() {
+			if action.parent.is_some() && since(last_placed) {
 				return true;
 			}
 			let effect = call || action.enabled.is_some() || action.time_scale.is_some();
