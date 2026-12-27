@@ -15,6 +15,7 @@ pub fn main() -> anyhow::Result<()> {
 	}
 	let scene = match &playback {
 		Some(playback) => {
+			playback.played_on(&mut document);
 			let resolved = playback.resolve(&document)?;
 			resolved.apply_state(&mut document)?;
 			let mut scene = r_object::scene::extract::extract(&document);

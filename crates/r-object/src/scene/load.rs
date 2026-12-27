@@ -41,6 +41,12 @@ pub struct Document {
 	/// Drawn as a running game draws it, a recording of play (the playback's `play`): see
 	/// [`super::Scene::play`].
 	pub play: bool,
+	/// Its characters' body parts hold in their Color what a BodyColors wrote, as Studio's do: a file's, once read ([`file_body_colors`]).
+	/// Else a character's BodyColors colours every limb as it is drawn: in a recording, a ViewportFrame's snapshot, a scene made in code and
+	/// a file whose playback touches a BodyColors ([`Document::limbs_as_read`]).
+	pub limbs_written: bool,
+	/// The limbs [`file_body_colors`] wrote, each with the Color it held; None in a document without a BodyColors, or never written so.
+	limbs_former: Option<Vec<(Ref, Option<Variant>)>>,
 	/// The folder its content's relative local paths are read from ([`Document::read_relative_to`]);
 	/// `None`: the process's working directory.
 	pub relative_to: Option<PathBuf>,
@@ -107,7 +113,8 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 }
 
 /// As [`read_bytes`]; with `recorded`, a recording's scene ([`super::Playback::play`], a live frame), whose properties are the running
-/// game's own: a SpecialMesh keeps the MeshType a script gave it after its TextureId ([`file_mesh_types`]).
+/// game's own: a SpecialMesh keeps the MeshType a script gave it after its TextureId ([`file_mesh_types`]), and no BodyColors writes its
+/// body parts ([`file_body_colors`]).
 pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 	// within the machine's free memory (crate::budget); a caller holding a reservation for the whole load adds none
 	let _budget = crate::budget::reserve(bytes.len() as u64);
@@ -143,7 +150,9 @@ pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 	if !recorded {
 		file_mesh_types(&mut dom);
 	}
+	let limbs_former = if recorded { None } else { file_body_colors(&mut dom) };
 	let mut document = Document::new(dom);
+	(document.limbs_written, document.limbs_former) = (!recorded, limbs_former);
 	document.notes = notes;
 	if document.is_place
 		&& let Some(referent) = document.lighting
@@ -292,6 +301,17 @@ fn file_mesh_types(dom: &mut WeakDom) {
 			mesh.properties.insert(mesh_type, Variant::Enum(rbx_dom_weak::types::Enum::from_u32(super::extract::mesh_type::FILE_MESH)));
 		}
 	}
+}
+
+/// Writes the Colors of the body parts each BodyColors colours as Studio reads the file ([`super::character::write_limbs_as_read`]), and
+/// gives those they held; None in a file without a BodyColors.
+fn file_body_colors(dom: &mut WeakDom) -> Option<Vec<(Ref, Option<Variant>)>> {
+	let models: std::collections::HashSet<Ref> = dom.descendants().filter(|instance| instance.class == "BodyColors").map(|instance| instance.parent()).collect();
+	let mut former = Vec::new();
+	for &model in &models {
+		super::character::write_limbs_as_read(dom, model, &mut former);
+	}
+	(!models.is_empty()).then_some(former)
 }
 
 /// Normalizes one newly inserted typed-delta instance to match `rbx_binary::to_writer` + [`read_bytes_as`] a recording
@@ -583,7 +603,7 @@ impl Document {
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -637,9 +657,17 @@ impl Document {
 		let taken = |name: &str| self.dom.root().children().iter().any(|&child| self.dom.get_by_ref(child).is_some_and(|instance| instance.name == name));
 		let name = if taken("Map") { "Map (setting)" } else { "Map" }.to_string();
 		let holder = self.dom.insert(root, InstanceBuilder::new("Folder").with_name(name.clone()));
+		let mut copies: HashMap<Ref, Ref> = HashMap::new();
 		for &child in &map.roots {
 			let copy = map.dom.clone_into_external(child, &mut self.dom);
 			self.dom.transfer_within(copy, holder);
+			if map.limbs_former.is_some() {
+				copies.extend(map.dom.descendants_of(child).map(|instance| instance.referent()).zip(self.dom.descendants_of(copy).map(|instance| instance.referent())));
+			}
+		}
+		// (after the loop: once over the map's limbs, however many instances it has at its top)
+		if let Some(former) = &map.limbs_former {
+			self.limbs_former.get_or_insert_default().extend(former.iter().filter_map(|(part, color)| Some((*copies.get(part)?, color.clone()))));
 		}
 		if let Some([x, y, z, yaw]) = origin {
 			let shift = glam::Affine3A::from_rotation_y(-yaw.to_radians()) * glam::Affine3A::from_translation(glam::Vec3::new(-x, -y, -z));
@@ -727,7 +755,27 @@ impl Document {
 				queue.extend(instance.children().iter().copied());
 			}
 		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+	}
+
+	/// Whether a file it was read from holds a BodyColors.
+	#[doc(hidden)]
+	pub fn has_body_colors(&self) -> bool {
+		self.limbs_former.is_some()
+	}
+
+	/// Puts back the Colors a file's body parts held before its BodyColors wrote them ([`file_body_colors`]), and has the BodyColors colour
+	/// every limb as it is drawn.
+	pub fn limbs_as_read(&mut self) {
+		self.limbs_written = false;
+		let color = rbx_dom_weak::ustr("Color");
+		for (part, former) in self.limbs_former.iter_mut().flat_map(std::mem::take) {
+			let Some(part) = self.dom.get_by_ref_mut(part) else { continue };
+			match former {
+				Some(former) => part.properties.insert(color, former),
+				None => part.properties.remove(&color),
+			};
+		}
 	}
 
 	/// Gives the document a Lighting for a playback to change, in place of its own: a copy of

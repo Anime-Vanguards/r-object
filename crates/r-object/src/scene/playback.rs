@@ -3850,6 +3850,30 @@ impl Playback {
 		Ok(playback)
 	}
 
+	/// Has `document`, read whole (with its map), drawn with this playback: as a recording of play or not, with its random streams, and
+	/// its limbs by their BodyColors ([`Document::limbs_as_read`]) in a recording and where it touches one.
+	pub fn played_on(&self, document: &mut Document) {
+		document.play = self.play;
+		document.salt = self.salt.clone();
+		if self.play || self.touches_body_colors(document) {
+			document.limbs_as_read();
+		}
+	}
+
+	/// Whether it sets or tweens a BodyColors' colour, or parents a BodyColors.
+	fn touches_body_colors(&self, document: &Document) -> bool {
+		let colour = |property: &str| super::character::BODY_COLORS.iter().any(|&(name, brick)| property == name || property == brick);
+		if !document.has_body_colors() {
+			return false;
+		}
+		if self.actions.iter().any(|action| action.set.keys().any(|name| colour(name))) || self.tweens.iter().any(|tween| colour(&tween.property)) {
+			return true;
+		}
+		let paths = Paths::new(document);
+		let is_body_colors = |&referent: &Ref| document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "BodyColors");
+		self.actions.iter().filter(|action| action.parent.is_some()).any(|action| paths.get(&action.target).is_ok_and(|targets| set_on(action, document, targets, None).iter().any(is_body_colors)))
+	}
+
 	/// Applies CLI overrides (`--emit`, `--enable`, `--disable`, `--set`, `--tween`, `--parent`,
 	/// `R_OBJECT_PARTICLE_SALT`, `--time`) on top of a playback loaded from a file.
 	pub fn merge_overlay(&mut self, overlay: Playback, override_time: Option<f32>) {
@@ -3906,8 +3930,7 @@ impl Playback {
 			document.select(select)?;
 		}
 		if let Some(playback) = playback {
-			document.play = playback.play;
-			document.salt = playback.salt.clone();
+			playback.played_on(&mut document);
 			playback.resolve(&document)?.apply_state(&mut document)?;
 		}
 		Ok(document)
