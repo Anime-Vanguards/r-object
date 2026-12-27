@@ -416,7 +416,7 @@ mod sun_shadow_tests {
 			assert_eq!(cascades.len(), 4, "hour {hour}");
 			for cascade in &cascades {
 				let point = (eye + Vec3::new(3.0, -1.0, 7.0)).as_dvec3();
-				let texel = 2.0 * f64::from(cascade.half) * SUN_TEXEL / f64::from(cascade.texels);
+				let texel = cascade.apart();
 				let place = cascade.view_proj.as_dmat4().project_point3(point);
 				let towards = sun_from(cascade.center, sun, up.as_vec3());
 				let across = up.cross(towards).normalize();
@@ -446,8 +446,87 @@ mod sun_shadow_tests {
 		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 38.0], [[4.6783867, 2.261164, 1.5553206], [4.5735884, 4.0073752, 3.6511886], [2.2416131, 1.858836, 5.3246794]], [-52.0, 21.0], true),
 	];
 
+	/// Where a caster's corner lies in a sun map along its two axes, in 1/256 of a texel from the world's origin: put on a step as mesh.wgsl `sun_corner` puts it, and before that.
+	fn corner_steps(map: &SunCascade, sun: Vec3, up: Vec3, corner: Vec3) -> [[f64; 2]; 2] {
+		let towards = sun_from(map.center, sun, up);
+		let across = up.as_dvec3().cross(towards).normalize();
+		// (added in the shader's order)
+		let rows = map.casters;
+		let clip = ((rows.w_axis + rows.x_axis * corner.x) + rows.y_axis * corner.y) + rows.z_axis * corner.z;
+		let [half, column, row, share] = map.corners();
+		[(across, clip.x, column), (towards.cross(across), clip.y, row)].map(|(axis, clip, first)| {
+			let exact = axis.dot(corner.as_dvec3()) / map.apart() * 256.0;
+			let put = f64::from(((clip * share * half + first) * 256.0).round_ties_even()) - f64::from(first) * 256.0;
+			// (the world's origin lies at a whole texel)
+			[put + ((exact - put) / 256.0).round() * 256.0, exact]
+		})
+	}
+
+	/// Corners of casters that lie within 0.03 of the middle between two of the steps a card rounds them to in one of the client's sun maps, and the step each took: the camera (eye,
+	/// target, field of view), ClockTime and ShadowSoftness, the map, 0 for its columns and 1 for its rows, the corner, and the step in 1/256 of a texel from the world's origin.
+	/// Read from the shadows beside them: the first eight on the scene board's recordings of shapes/fuzz-23 and -17, surfaces/studs-transparent-0.5 (two), neon/fuzz-14,
+	/// shadows/fuzz-02, shadows/self-shadow-L and shapes/wedge-shape, then at the poles of studio-automation 3d-light/lane-sun-map-1-s005 (its fourth from
+	/// lane-sun-map-1-s020), lane-sun-map-2-hard, lane-cam-2-fov70, -fov35 and -top40, lane-cam-3-fov20 and lane-sun-map-3-hard, and last the floor's far corner under the
+	/// close-ups 3d-light/lane-grain-a, -b, -c and -e, 57 studs out, which tilts the whole floor in the map. (The board draws 644 x 404 pixels and keeps the
+	/// 640 x 360 in the middle; the poles were drawn 2,880 x 1,620.)
+	type CornerStep = (([f32; 3], [f32; 3], f32), [f32; 2], usize, usize, [f32; 3], i32);
+	const CORNER_STEPS: [CornerStep; 30] = [
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 0.2], 0, 0, [4.353043, 3.1015255, 0.4240743], -13128),
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 0.2], 0, 1, [-0.15217826, 2.9742231, 1.2026988], 1352),
+		(([3.2, 4.5, 4.2], [0.0, 1.5, 0.0], 50.0), [14.5, 0.2], 0, 0, [2.0, 0.0, -2.0], -3899),
+		(([3.2, 4.5, 4.2], [0.0, 1.5, 0.0], 50.0), [14.5, 0.2], 0, 0, [-2.0, 0.0, 2.0], 3899),
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [12.0, 0.2], 0, 0, [1.911421, 1.9628156, 2.185694], -4698),
+		(([6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 55.0), [15.5, 0.4], 0, 1, [0.46124077, 1.6272082, 1.2148201], 3020),
+		(([6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 55.0), [14.5, 0.2], 0, 0, [-32.0, 0.0, -32.0], 56755),
+		(([7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 50.0), [14.5, 0.2], 0, 1, [1.0, 2.0, 1.0], 1778),
+		(([0.01, 14.0, 0.0], [0.0; 3], 50.0), [16.5, 0.05], 0, 0, [3.3215, 0.0, -5.685], -11254),
+		(([0.01, 14.0, 0.0], [0.0; 3], 50.0), [16.5, 0.05], 0, 1, [-9.5625, 2.25, -0.032000005], -3241),
+		(([0.01, 14.0, 0.0], [0.0; 3], 50.0), [16.5, 0.2], 0, 1, [3.208, 2.25, 10.650499], 5334),
+		(([0.01, 14.0, 0.0], [0.0; 3], 50.0), [16.5, 0.05], 0, 1, [-3.0585, 2.25, 1.678], 2042),
+		(([0.01, 14.0, 0.0], [0.0; 3], 50.0), [16.5, 0.05], 0, 0, [-2.8105001, 0.0, 4.8925], 9717),
+		(([0.01, 60.0, 0.0], [0.0; 3], 50.0), [16.5, 0.0], 1, 0, [-22.2185, 0.0, -12.678], -41797),
+		(([0.01, 40.0, 0.0], [0.0; 3], 70.0), [16.5, 0.0], 1, 0, [-21.787, 0.0, -23.6435], -43808),
+		(([0.01, 42.0, 0.0], [0.0; 3], 35.0), [16.5, 0.0], 1, 1, [-7.171, 5.0, 6.786], 4782),
+		(([0.01, 40.0, 0.0], [0.0; 3], 50.0), [16.5, 0.0], 1, 0, [-6.778, 0.0, -11.6605], -29987),
+		(([0.01, 42.0, 0.0], [0.0; 3], 35.0), [16.5, 0.0], 1, 0, [8.4335, 0.0, 10.977], 43628),
+		(([0.01, 42.0, 0.0], [0.0; 3], 35.0), [16.5, 0.0], 1, 0, [-7.458, 0.0, 16.6415], 47604),
+		(([0.01, 110.0, 0.0], [0.0; 3], 20.0), [16.5, 0.0], 2, 0, [-6.778, 0.0, -10.1975], -15842),
+		(([0.01, 110.0, 0.0], [0.0; 3], 20.0), [16.5, 0.0], 2, 0, [-7.8315, 0.0, -31.651], -44326),
+		(([0.01, 110.0, 0.0], [0.0; 3], 20.0), [16.5, 0.0], 2, 0, [7.6854997, 0.0, 29.0135], 40818),
+		(([0.01, 110.0, 0.0], [0.0; 3], 20.0), [16.5, 0.0], 2, 0, [7.297, 0.0, 32.1465], 44780),
+		(([0.01, 110.0, 0.0], [0.0; 3], 20.0), [16.5, 0.0], 2, 0, [-6.1795, 0.0, 27.63], 33922),
+		(([0.01, 150.0, 0.0], [0.0; 3], 50.0), [16.5, 0.0], 2, 0, [-56.6775, 0.0, -39.7765], -52743),
+		(([0.01, 150.0, 0.0], [0.0; 3], 50.0), [16.5, 0.0], 2, 0, [20.272, 0.0, -50.342003], -42338),
+		(([1.46, 1.2, 1.0], [1.45, 0.0, 1.0], 50.0), [16.5, 0.0], 0, 1, [40.0, 0.0, 40.0], 25253),
+		(([1.46, 1.2, 1.0], [1.45, 0.0, 1.0], 50.0), [16.5, 0.2], 0, 1, [40.0, 0.0, 40.0], 25253),
+		(([1.46, 1.6, 1.0], [1.45, 0.0, 1.0], 40.0), [16.5, 0.0], 0, 1, [40.0, 0.0, 40.0], 25253),
+		(([1.46, 1.7, 1.0], [1.45, 0.0, 1.0], 50.0), [16.5, 0.0], 0, 1, [40.0, 0.0, 40.0], 25253),
+	];
+
+	/// A caster's corner next to the middle between two steps goes to the one it goes to in the client's map ([`CORNER_STEPS`]), which hangs on where that map lies in its
+	/// texture and on the last bits of the client's own matrix ([`sun_casters`], [`SunCascade::corners`]). With the first map at column and row 0 five of
+	/// its corners go the other way, at 1,024 four others; with axes in 64 bits two of the second map's do, and with the map's radius in 32 bits the seventh. The last four
+	/// tell the order of the sums and the size of the first map ([`sun_caster_side`]): with the shift added last the last but one goes the other way.
+	#[test]
+	fn a_casters_corner_takes_the_step_it_takes_in_the_clients_sun_map() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		for (index, ((eye, target, fov), [hour, softness], map, side, corner, step)) in CORNER_STEPS.into_iter().enumerate() {
+			let (fov, width, height) = if index < 8 { (2.0 * ((fov * 0.5).to_radians().tan() * 404.0 / 360.0).atan().to_degrees(), 644, 404) } else { (fov, 2880, 1620) };
+			let camera = CameraSpec::LookAt { eye, target, fov }.place(None, width, height);
+			let sun = environment::sun_direction(hour, 38.0);
+			let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
+			let cascades = sun_cascades(&camera, width as f32 / height as f32, sun, [floor].into_iter(), softness, &SUN_SHADOWS);
+			// (a map that no receiver reads isn't among them)
+			let map = cascades.iter().find(|cascade| cascade.index == map).expect("the floor reads this map");
+			let [put, exact] = corner_steps(map, sun, up, corner.into())[side];
+			let past = exact - exact.floor() - 0.5;
+			assert!(past.abs() < 0.04, "corner {index} lies {past:.4} of a step past the middle");
+			assert_eq!(put, f64::from(step), "corner {index}, {past:.4} of a step past the middle");
+		}
+	}
+
 	/// A caster's edge falls on the same side of a texel's middle in the sun's first map as in the client's once its corners are put at the nearest 1/256 of a
-	/// texel, as a graphics card does before it fills a triangle ([`EDGE_TEXELS`]). With the corners where they are, six of the eight come out the other way.
+	/// texel, as the client's graphics card does before it fills a triangle ([`EDGE_TEXELS`], [`SunCascade::corners`]). With the corners where they are, six of the eight come out the other way.
 	/// (The scene board draws 644 x 404 pixels and keeps the 640 x 360 in the middle.)
 	#[test]
 	fn a_casters_edge_covers_the_texels_the_clients_sun_map_does() {
@@ -459,17 +538,7 @@ mod sun_shadow_tests {
 			let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
 			let cascades = sun_cascades(&camera, 644.0 / 404.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
 			let map = &cascades[0];
-			let apart = 2.0 * f64::from(map.half) * SUN_TEXEL / f64::from(map.texels);
-			let towards = sun_from(map.center, sun, up);
-			let across = up.as_dvec3().cross(towards).normalize();
-			let axes = [across, towards.cross(across)];
-			let [a, b, behind] = corners.map(|corner| {
-				let corner = Vec3::from(corner);
-				let clip = map.view_proj * corner.extend(1.0);
-				let at = [clip.x, clip.y].map(|clip| f64::from(clip) * 0.5 * f64::from(map.texels));
-				// the corner on the map in 1/256 texels, counted from the world's origin (which lies at a whole texel)
-				glam::DVec2::from_array([0, 1].map(|side| (at[side] * 256.0).round() / 256.0 + (axes[side].dot(corner.as_dvec3()) / apart - at[side]).round()))
-			});
+			let [a, b, behind] = corners.map(|corner| glam::DVec2::from_array(corner_steps(map, sun, up, corner.into()).map(|[put, _]| put / 256.0)));
 			let middle = glam::DVec2::from_array(texel) + 0.5;
 			let side = |point: glam::DVec2| (b - a).normalize().perp_dot(point - a);
 			let inside = side(middle) * side(behind).signum();
@@ -511,7 +580,7 @@ mod sun_shadow_tests {
 			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [ground].into_iter(), 0.2, quality);
 			assert_eq!(cascades.len(), 4);
 			for (cascade, (first, rows)) in cascades.iter().zip(SUN_ROW_FIRST) {
-				let texel = 2.0 * f64::from(cascade.half) * SUN_TEXEL / f64::from(cascade.texels);
+				let texel = cascade.apart();
 				let towards = sun_from(cascade.center, sun, Vec3::Y);
 				let up = towards.cross(DVec3::Y.cross(towards).normalize());
 				let middle = (up.dot(cascade.center.as_dvec3()) / texel).round();

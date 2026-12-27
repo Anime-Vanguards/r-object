@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, sun_caster_side, sun_texel, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach, view_planes};
 pub use in_light::EnvironmentMaps;
@@ -392,7 +392,7 @@ use web_time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Affine3A, DMat4, DVec2, DVec3, Mat4, Vec2, Vec3, Vec4};
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -891,11 +891,6 @@ const SUN_CASTER_REACH: f32 = 2_000.0;
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
 #[doc(hidden)]
 pub const SUN_AXIS_TURN: f32 = 0.7;
-/// A map's texel as a share of its square's side over its texels: under a millionth less than 1, which only tells far from the world's origin, where the
-/// texels are counted from. Without it the first map's lie 0.2 texels off at 50,000 studs and 0.4 at 100,000 (the recording [`sun_from`] names; each
-/// distance on its own gives 4.4 to 5.6e-7).
-#[doc(hidden)]
-pub const SUN_TEXEL: f64 = 1.0 - 4.6e-7;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
 /// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up). The scene board's
 /// recordings (Studio 0.751, quality 21, a 644 x 404 view; studio-automation, 2026-12-18) fix the cut: on 317,000
@@ -1101,8 +1096,26 @@ pub fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 /// measured. (Where the points are too coarse to give a way at all, past some millions of studs, the sun's own direction.)
 #[doc(hidden)]
 pub fn sun_from(center: Vec3, sun: Vec3, up: Vec3) -> DVec3 {
-	let way = ((center + sun) - center).as_dvec3();
-	if way.cross(up.as_dvec3()).length_squared() > 1e-6 { way.normalize() } else { sun.as_dvec3().normalize() }
+	sun_way(center, sun, up).as_dvec3().normalize()
+}
+
+/// [`sun_from`] before it is made 1 long
+fn sun_way(center: Vec3, sun: Vec3, up: Vec3) -> Vec3 {
+	let way = (center + sun) - center;
+	if way.as_dvec3().cross(up.as_dvec3()).length_squared() > 1e-6 { way } else { sun }
+}
+
+/// The matrix a caster's corners go through into a sun map as the client works it out, all in 32 bits: the way to the sun and the map's two axes across it, each made 1 long
+/// by multiplying it with 1 over its length, over `square`, half the side of the client's own map (studs), less `middle`, the map's middle from the world's origin in such
+/// halves. The last bits of these numbers decide where a corner goes that lies next to the middle between two of the steps a card rounds it to (mesh.wgsl `sun_corner`). Of
+/// the 90 read ones (SUN_DEPTH_PLACE) all go the client's way so; two to four go another way where the axes are divided by their length, one or two with axes in 64 bits.
+/// They aren't the client's exact steps yet: in two scenes recorded later to test them, 25 of 233 and 29 of 235 edges go another way (studio-automation 3d-light/lane-ladder-a and -b).
+/// A corner's depth is `placed`'s, our own map's matrix.
+fn sun_casters(center: Vec3, sun: Vec3, up: Vec3, square: f32, middle: DVec2, placed: &DMat4) -> Mat4 {
+	let towards = sun_way(center, sun, up).normalize();
+	let across = up.cross(towards).normalize();
+	let [right, above] = [across, towards.cross(across)].map(|axis| axis * square.recip());
+	Mat4::from_cols(right.extend(-middle.x as f32), above.extend(-middle.y as f32), placed.row(2).as_vec4(), Vec4::W).transpose()
 }
 
 /// The sun's cascades at `quality` whose spheres reach a receiver. The first's middle is its radius ahead of the camera (20 studs
@@ -1118,14 +1131,16 @@ pub fn sun_from(center: Vec3, sun: Vec3, up: Vec3) -> DVec3 {
 pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterator<Item = culling::Bounds> + Clone, softness: f32, quality: &SunShadowQuality) -> Vec<SunCascade> {
 	let forward = -Vec3::from(camera.world.matrix3.z_axis).normalize();
 	// the frustum's corner: tan of the half field of view (vertical) times the diagonal
-	let corner = (camera.fov.to_radians() * 0.5).tan() * (1.0 + aspect * aspect).sqrt();
+	// (in 64 bits: with 32 a map's radius is up to 1e-7 of it off, and that alone moves a corner at the map's rim by 0.03 of the 1/256 texel a card rounds it to)
+	let corner = (f64::from(camera.fov).to_radians() * 0.5).tan() * f64::from(aspect).hypot(1.0);
 	// (an orthographic view is as wide at every depth)
-	let across = |far: f32| (if camera.pull > 0.0 { camera.pull } else { far }) * corner;
+	let across = |far: f32| f64::from(if camera.pull > 0.0 { camera.pull } else { far }) * corner;
 	let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
 	let mut near = 0.0;
 	let mut cascades: Vec<SunCascade> = Vec::new();
 	for (index, &far) in quality.splits.iter().enumerate() {
-		let radius = across(far).max(Vec2::new(far - near, across(near)).length());
+		let wide = across(far).max(f64::from(far - near).hypot(across(near)));
+		let radius = wide as f32;
 		near = far;
 		let texels = quality.texels[index];
 		let half = radius * quality.squares[index];
@@ -1133,7 +1148,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// in 64 bits, as the map's matrix below: its eye stands 2,000 studs off, and with 32 bits a lookup lands up to half a step beside its place
 		// (a step is 1/256 of a texel), which shows in the grain of a shadow's edge
 		let sphere_axes = DMat4::look_at_rh(DVec3::ZERO, -sun.as_dvec3(), up.as_dvec3());
-		let step = f64::from(SunCascade::step(radius));
+		let step = SunCascade::step(wide);
 		let rim = 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0));
 		let holds = if index == 0 { radius - rim } else { radius };
 		let center = if index == 0 {
@@ -1159,7 +1174,10 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let towards = sun_from(center, sun, up);
 		let axes = DMat4::look_at_rh(DVec3::ZERO, -towards, up.as_dvec3());
 		let across = axes.transform_vector3(center.as_dvec3());
-		let square = f64::from(half) * SUN_TEXEL;
+		// (half the side of the client's own map, and of ours, whose texels are the client's and which is a third wider in the first two)
+		let client = SunCascade::client_texels(index, texels);
+		let own = wide * sun_texel(index);
+		let square = own * client.map_or(f64::from(quality.squares[index]), |client| f64::from(texels) / client);
 		let apart = 2.0 * square / f64::from(texels);
 		let line = |at: f64| (at / apart).round() * apart;
 		let snapped = axes.inverse().transform_vector3(DVec3::new(line(across.x), line(across.y), across.z));
@@ -1176,6 +1194,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		// (1 at the eye, 0 at the far side: pipelines::SUN_DEPTH_CLEAR)
 		let placed = DMat4::orthographic_rh(-square, square, -square, square, far_plane, 0.0) * view;
 		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
+		let casters = client.map_or(view_proj, |client| sun_casters(center, sun, up, sun_caster_side(index, wide), (across.truncate() / apart).round() * 2.0 / client, &placed));
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
 		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);
@@ -1187,6 +1206,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 			texels,
 			towards: towards.as_vec3(),
 			view_proj,
+			casters,
 			lookup,
 			far: far_plane as f32,
 			reach,
@@ -7782,7 +7802,8 @@ impl Renderer {
 			let [place_width, place_height] = place.size();
 			let (first_row, last_row) = place.rows(cascade.taps, cascade.texels);
 			let mut frame = self.frame_uniform(None, 1, 1, 1);
-			frame.shadow_view_proj = cascade.view_proj.to_cols_array_2d();
+			frame.shadow_view_proj = cascade.casters.to_cols_array_2d();
+			frame.viewport = cascade.corners();
 			let frame_buffer = lease.buffer("sun depth frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 			let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
 			// (the row target's first texel holds the place's first column and the first row blurred; the atlas
@@ -8097,7 +8118,8 @@ impl Renderer {
 			for (k, dc) in dirty_list.iter().enumerate() {
 				let cascade = &cascades[dc.index];
 				let mut frame = self.frame_uniform(None, 1, 1, 1);
-				frame.shadow_view_proj = cascade.view_proj.to_cols_array_2d();
+				frame.shadow_view_proj = cascade.casters.to_cols_array_2d();
+				frame.viewport = cascade.corners();
 				let frame_buffer = indirect_scene.write_sun_frame_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&frame));
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
 				let [blur_step, blur_row] = cascade.blur_rows();

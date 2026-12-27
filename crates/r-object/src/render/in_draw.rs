@@ -172,6 +172,9 @@ pub struct SunCascade {
 	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	#[doc(hidden)]
 	pub view_proj: Mat4,
+	/// World → that clip space for a caster's corners, with the client's own map across it (render::sun_casters); `view_proj` for a map of a size without a recording
+	#[doc(hidden)]
+	pub casters: Mat4,
 	/// World → where the shader reads the map ([`SunCascade::lookup`])
 	#[doc(hidden)]
 	pub lookup: Mat4,
@@ -209,12 +212,47 @@ const SUN_BLUR_ROWS: f32 = 2080.0;
 /// The row of that texture every map's first row falls on, as far as its places show it: 25, or any number of 65s from it, after which the places repeat (from 21 to
 /// 29 in steps of four do nearly as well; the first row and the one after a border of 16 don't). 155, so that the rows of our wider maps come after 0 too.
 const SUN_BLUR_FIRST_ROW: f32 = 155.0;
+/// The first map's texel as a share of its square's side over its texels: under a millionth less than 1, which only tells far from the world's origin, where the
+/// texels are counted from. Without it they lie 0.2 texels off at 50,000 studs and 0.4 at 100,000 (the recording render::sun_from names; each
+/// distance on its own gives 4.4 to 5.6e-7).
+const SUN_TEXEL: f64 = 1.0 - 4.6e-7;
+
+/// [`SUN_TEXEL`] for map `index`. The others have none of it: of the 90 sides that [`SUN_DEPTH_PLACE`] was read from one goes another way than the client's so, 13 with
+/// this share in every map and three with it in none.
+#[doc(hidden)]
+pub fn sun_texel(index: usize) -> f64 {
+	if index == 0 { SUN_TEXEL } else { 1.0 }
+}
+
+/// Half the side of the client's own map `index`, whose sphere's radius is `radius` studs, as its depth pass has it: the first's is 20 less four last bits of a 32-bit number. Of the 36 read
+/// corners at that radius (SUN_DEPTH_PLACE and the floor's under studio-automation 3d-light/lane-grain-a, -b, -c and -e) all go the client's way with 3.4 to 4.2e-7 less, and one
+/// or more another way with any other share. The texels it is read at lie [`SUN_TEXEL`] apart, which is one last bit more: a card takes them from other numbers.
+#[doc(hidden)]
+pub fn sun_caster_side(index: usize, radius: f64) -> f32 {
+	(if index == 0 { radius * (1.0 - 3.8e-7) } else { radius }) as f32
+}
+
+/// The column, and the row, of the client's texture that the lower left corner of each of its sun shadow maps lies at while the casters are drawn into it, the rows counted
+/// up the map. A card rounds the place of a corner to 1/256 of a texel after it has added this to it in 32 bits (mesh.wgsl `sun_corner`), so the further out a map lies the
+/// fewer places are left between two such steps, and a corner next to their middle goes to the even one. Read from which way 90 sides went that lie near such a middle: those of
+/// recorded poles, and in the first map also of blocks on the scene board. Only the columns 364 to 388 and the rows 762 to 792 give the first map's 28 (studio-automation
+/// 3d-light/lane-sun-map-1-s000, -s005, -s020 and -s050; board shapes/fuzz-17 and -23, neon/fuzz-14, shadows/fuzz-02, surfaces/studs-transparent-0.5): it is 384 wide, so
+/// one map's width along and two up. The second map (lane-sun-map-2-hard, lane-cam-2-top40, -fov35 and -fov70) and the third (lane-sun-map-3-hard, lane-cam-3-fov20 and
+/// -fov20-into) lie at 0, and the fourth is taken to be as those two. All 90 go the client's way so, with
+/// the matrix it takes them through (render::sun_casters).
+const SUN_DEPTH_PLACE: [[f32; 2]; 4] = [[384.0, 768.0], [0.0; 2], [0.0; 2], [0.0; 2]];
 
 impl SunCascade {
 	/// Its texel's side in studs.
 	#[doc(hidden)]
 	pub fn texel(&self) -> f32 {
 		2.0 * self.half / self.texels as f32
+	}
+
+	/// How far apart its texels' lines lie, in studs and 64 bits: [`sun_texel`] of [`SunCascade::texel`].
+	#[doc(hidden)]
+	pub fn apart(&self) -> f64 {
+		2.0 * f64::from(self.half) * sun_texel(self.index) / f64::from(self.texels)
 	}
 
 	/// The blur's weights as the client's 32-bit numbers, all of a pass's texels together 1, and how many texels on a side the rows' reach: first the rows' by the
@@ -294,6 +332,26 @@ impl SunCascade {
 		Some((first, (f64::from(texels) - client) * 0.5))
 	}
 
+	/// How many texels a side of the client's map `index` has, where ours has `texels`; None for a size without a recording.
+	#[doc(hidden)]
+	pub fn client_texels(index: usize, texels: u32) -> Option<f64> {
+		Self::client_rows(index, texels).map(|(_, above)| f64::from(texels) - 2.0 * above)
+	}
+
+	/// Where the depth pass takes a caster's corners from (mesh.wgsl `sun_corner`): half our map's texels, then the column and the row of the client's texture that the
+	/// map's middle lies at, the rows counted up the map (SUN_DEPTH_PLACE), and the client's texels as a share of ours. 1 for a map of a size without a recording: its
+	/// corners stay where our own card rounds them.
+	#[doc(hidden)]
+	pub fn corners(&self) -> [f32; 4] {
+		match Self::client_texels(self.index, self.texels) {
+			Some(client) => {
+				let [column, row] = SUN_DEPTH_PLACE[self.index].map(|first| first + 0.5 * client as f32);
+				[0.5 * self.texels as f32, column, row, client as f32 / self.texels as f32]
+			}
+			None => [1.0; 4],
+		}
+	}
+
 	/// How the blur along a map's columns reads its pairs of texels (shadow_blur.wgsl `sun_pair_part`): how many 1/65536ths of a row the places lie apart, and
 	/// the row of the client's texture that our map's first row falls on. A map of a size without a recording: the filter's own 256 places a row, to the nearest.
 	#[doc(hidden)]
@@ -307,7 +365,7 @@ impl SunCascade {
 	/// The step (studs) by which the client places a map after the first, along each of its axes and along the sun: a quarter of its sphere's
 	/// radius, which is 96, 128 and 256 texels of its second, third and fourth map. A map stays where it is while the camera moves by less.
 	#[doc(hidden)]
-	pub fn step(radius: f32) -> f32 {
+	pub fn step(radius: f64) -> f64 {
 		0.25 * radius
 	}
 

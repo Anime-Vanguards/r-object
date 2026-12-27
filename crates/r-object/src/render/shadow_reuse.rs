@@ -169,7 +169,7 @@ pub fn sun_key(cascades: &[SunCascade], direction: Vec3) -> Vec<u8> {
 	key.extend_from_slice(bytemuck::cast_slice(&direction.to_array()));
 	for cascade in cascades {
 		// (`holds` only picks the map a point reads, `lookup` where in it, and `towards` the depth a point is compared at; `view_proj` has the way the map is drawn)
-		let SunCascade { index, center, radius, holds: _, texels, towards: _, view_proj, lookup: _, far, reach, weights, taps, half, read } = cascade;
+		let SunCascade { index, center, radius, holds: _, texels, towards: _, view_proj, casters, lookup: _, far, reach, weights, taps, half, read } = cascade;
 		key.extend_from_slice(&(*index as u64).to_le_bytes());
 		key.extend_from_slice(&texels.to_le_bytes());
 		key.extend_from_slice(bytemuck::cast_slice(&[center.x, center.y, center.z, *radius, *far, *reach, *half]));
@@ -177,6 +177,7 @@ pub fn sun_key(cascades: &[SunCascade], direction: Vec3) -> Vec<u8> {
 		key.extend_from_slice(&taps.to_le_bytes());
 		key.extend_from_slice(bytemuck::cast_slice(read.as_flattened()));
 		key.extend_from_slice(bytemuck::cast_slice(&view_proj.to_cols_array()));
+		key.extend_from_slice(bytemuck::cast_slice(&casters.to_cols_array()));
 	}
 	key
 }
@@ -203,7 +204,7 @@ mod tests {
 
 	#[test]
 	fn sun_maps_follow_projection_culling_and_blur_inputs() {
-		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, holds: 10.0, texels: 128, towards: Vec3::Y, view_proj: Mat4::IDENTITY, lookup: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
+		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, holds: 10.0, texels: 128, towards: Vec3::Y, view_proj: Mat4::IDENTITY, casters: Mat4::IDENTITY, lookup: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
 		let key = sun_key(&cascades, Vec3::Y);
 		assert_ne!(key, sun_key(&cascades, Vec3::X));
 		cascades[0].center.x += 1.0;
@@ -215,6 +216,9 @@ mod tests {
 		cascades[0].view_proj = Mat4::from_translation(Vec3::Z);
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 		cascades[0].view_proj = Mat4::IDENTITY;
+		cascades[0].casters = Mat4::from_translation(Vec3::X);
+		assert_ne!(key, sun_key(&cascades, Vec3::Y));
+		cascades[0].casters = Mat4::IDENTITY;
 		cascades[0].read[1][0] = 95;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 	}

@@ -1664,21 +1664,16 @@ fn a_soft_shadow_edge_has_the_steps_of_a_depth_cut_to_20_bits_first() {
 /// What the blur of the sun's shadow map stores is cut to 16-bit floats, and nothing may be added before the cut (shadow_blur.wgsl `cut_moments`) that lifts a number
 /// over its next bit. (x, y, level) are 16 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b that hang on one such number, drawn at
 /// random from those it moves by 2.5 levels and more, none within 24 pixels of another. In a calculation of the map 15 are within 1.5 levels; with 1.5e-6 added one is.
+/// (Seven of them, the first, fourth, fifth, ninth, eleventh, twelfth and thirteenth, come out 13 to 18 levels brighter where the floor's far corner goes to the next step in the map,
+/// `the_floors_far_corner_goes_the_clients_way`.)
 #[test]
 fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
 	const PIXELS: [(usize, usize, f32); 16] = [
 		(2775, 0, 62.0), (2820, 12, 79.0), (2841, 27, 86.0), (2742, 30, 57.0), (2766, 36, 62.0), (2817, 39, 81.0), (2862, 63, 86.0), (2775, 69, 62.0),
 		(2730, 90, 61.0), (2835, 117, 73.0), (2772, 123, 51.0), (2751, 138, 44.0), (2802, 147, 58.0), (2862, 177, 78.0), (2865, 225, 74.0), (2844, 285, 60.0),
 	];
-	// The software renderer rounds the depths of its shadow map otherwise than a graphics card, and that puts one more stored number on its next bit. These seven pixels
-	// hang on that number, 10 to 18 levels brighter there (with the depths moved by 0.00016 studs, a tenth of a 16-bit step, they are right too), so it is held to the
-	// other nine alone.
-	const ON_A_DEPTHS_LAST_BIT: [(usize, usize); 7] = [(2775, 0), (2742, 30), (2766, 36), (2730, 90), (2772, 123), (2751, 138), (2802, 147)];
-	let software = crate::render::test_gpu().adapter_info.device_type == wgpu::DeviceType::Cpu;
-	let pixels: Vec<_> = PIXELS.into_iter().filter(|&(x, y, _)| !software || !ON_A_DEPTHS_LAST_BIT.contains(&(x, y))).collect();
-	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &pixels);
-	let (half, most) = if software { (4, 8) } else { (7, 11) };
-	assert!(sorted[half] <= 1.0 && sorted[most] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	let (off, sorted) = close_up_levels_off(0.2, 1.2, 50.0, &PIXELS);
+	assert!(sorted[7] <= 1.0 && sorted[11] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
 /// Where one face fills a whole column of the sun's blur, the 32-bit rounding of its sum decides the last bit of the 16-bit number it stores, so the samples are added
@@ -1686,8 +1681,7 @@ fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
 /// hang on such a bit, drawn at random from those the order and the weights move by 2.5 to 20 levels, 40 or brighter, none within 6 pixels of another: 24 of
 /// studio-automation 3d-light/lane-sun-map-1-s005, whose blur takes 3 steps, and 12 of lane-sun-map-2-soft, whose blur takes 7. In a calculation of the map half are within
 /// 0.3 and 0.4 levels, and 23 and 10 within 1.5; with the middle added first, the nearest weights and 5e-7 before the cut none are, and half are 3.8 and 5 off or more.
-/// (Three more of the second recording lie in the shadow of its pole at (-7.217, 36.985), one of whose corners is 0.006 of a step of 1/256 texel from where a card
-/// rounds its place in the map the other way. Which way it goes hangs on the last bit of the place, not on the blur, so that pole has a test of its own,
+/// (Three more of the second recording lie in the shadow of its pole at (-7.217, 36.985), which hangs on where a card rounds its corner to, not on the blur, and has a test of its own,
 /// `a_poles_corner_next_to_a_rounding_boundary_goes_the_clients_way`.)
 #[test]
 fn the_suns_blur_adds_its_columns_as_the_client_does() {
@@ -1719,20 +1713,49 @@ fn the_suns_blur_adds_its_columns_as_the_client_does() {
 	assert!(sorted[5] <= 1.0 && sorted[9] <= 1.5, "7 steps, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
-/// A card rounds the place of a caster's corner in the sun's shadow map to 1/256 of a texel. The upright edge of this pole that faces the sun lies 0.006 of such a step
-/// from where that goes the other way, so the last bits of its place decide: Roblox's goes down and ours up, and the pole's shadow is another
-/// one in a few texels. (x, y, level) are the three pixels of studio-automation 3d-light/lane-sun-map-2-soft that
-/// `the_suns_blur_adds_its_columns_as_the_client_does` drew at random in this pole's shadow. In a calculation of the map with the edge rounded down they are within
-/// 0.5, 0.1 and 0.3 levels.
+/// A card rounds the place of a caster's corner in the sun's shadow map to 1/256 of a texel, and which way a corner next to the middle between two such steps goes hangs on
+/// where the map lies in the client's texture (render::SUN_DEPTH_PLACE) and on the last bits of its matrix (render::sun_casters). (x, y, level) are pixels in the shadows of
+/// three poles, each with a corner next to that middle, drawn at random from those the rule moves by 2.5 to 20 levels, none within 6 pixels of another. In the first map 24 of
+/// studio-automation 3d-light/lane-sun-map-1-s005, whose corner is 0.007 of a step past it and goes back to the even one, for the map's column; and 11 of
+/// lane-sun-map-1-s020, whose corner is 0.016 past it, counted up the map, and goes back too, for its row. In the second three of lane-sun-map-2-soft, whose corner is 0.04
+/// short of it and stays back; with the first map's share of a texel and a map's radius in 32 bits it went on. In r-object's pictures with this rule all are within a level;
+/// with the card's rounding in our own wider maps none of the 24 is, and with row 0 none of the 11. (render::internal_tests has more such corners, by their steps.)
 #[test]
-#[ignore = "known failing: 2 of 3 differ: (384, 626) 97, Studio 105; (400, 682) 90, Studio 93; (386, 634) is 92, Studio 93. The pole's corner goes up in our shadow map and down in Roblox's, 0.006 of a 1/256 texel from the boundary between the two"]
 fn a_poles_corner_next_to_a_rounding_boundary_goes_the_clients_way() {
-	const PIXELS: [(usize, usize, f32); 3] = [(384, 626, 105.0), (386, 634, 93.0), (400, 682, 93.0)];
-	let pole = (Vec3::new(-7.217, 2.5, 36.985), Vec3::new(0.65, 5.0, 0.399));
-	let (off, sorted) = levels_off_on_a_floor(200.0, &[pole], 0.2, CameraSpec::LookAt { eye: [0.01, 60.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
-	assert!(sorted[2] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	const COLUMN: [(usize, usize, f32); 24] = [
+		(2154, 1267, 110.0), (2159, 1277, 91.0), (2168, 1291, 55.0), (2153, 1336, 125.0), (2157, 1353, 123.0), (2167, 1360, 105.0), (2176, 1360, 60.0), (2176, 1373, 80.0),
+		(2186, 1393, 52.0), (2169, 1398, 121.0), (2189, 1402, 51.0), (2165, 1406, 133.0), (2157, 1407, 138.0), (2175, 1413, 115.0), (2194, 1414, 42.0), (2178, 1420, 112.0),
+		(2166, 1421, 134.0), (2197, 1432, 49.0), (2181, 1440, 117.0), (2202, 1443, 44.0), (2192, 1461, 105.0), (2199, 1496, 111.0), (2209, 1530, 108.0), (2210, 1546, 117.0),
+	];
+	const ROW: [(usize, usize, f32); 11] = [
+		(189, 1436, 3.0), (191, 1443, 1.0), (193, 1450, 6.0), (195, 1458, 5.0), (197, 1465, 3.0), (196, 1472, 12.0), (202, 1482, 2.0), (204, 1489, 0.0),
+		(227, 1583, 5.0), (232, 1596, 1.0), (236, 1610, 1.0),
+	];
+	const SECOND_MAP: [(usize, usize, f32); 3] = [(384, 626, 105.0), (386, 634, 93.0), (400, 682, 93.0)];
+	let above = |height: f32| CameraSpec::LookAt { eye: [0.01, height, 0.0], target: [0.0; 3], fov: 50.0 };
+	let pole = |[x, z]: [f32; 2], [deep, wide]: [f32; 2], tall: f32| [(Vec3::new(x, tall / 2.0, z), Vec3::new(deep, tall, wide))];
+	let column = levels_off(&pole([3.461, -5.83], [0.279, 0.29], 2.25), 0.05, above(14.0), &COLUMN);
+	let row = levels_off(&pole([3.428, 10.141], [0.44, 1.019], 2.25), 0.2, above(14.0), &ROW);
+	let second = levels_off_on_a_floor(200.0, &pole([-7.217, 36.985], [0.65, 0.399], 5.0), 0.2, above(60.0), &SECOND_MAP);
+	for (what, (off, sorted)) in [("column", column), ("row", row), ("second map", second)] {
+		assert!(sorted[sorted.len() - 1] <= 1.5, "{what}, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	}
 }
 
+/// The floor's far corner decides how the floor lies in the sun's map: at the next 1/256 of a texel it lies 0.6 of a 16-bit step of its depth higher there and 0.3 in its middle, and single texels change all over it.
+/// The corner of this one, 57 studs out, lies 0.02 of a step short of the middle between two; the client's stays back in four close-ups (studio-automation 3d-light/lane-grain-a, -b,
+/// -c and -e), which the order of the 32-bit sums and the last bits of the map's size decide (mesh.wgsl `sun_corner`, render::in_draw `sun_caster_side`). (x, y, level) are 16 of the
+/// 2880 x 1620 pixels of lane-grain-c, drawn at random from those the corner moves by 2.5 to 20 levels, 40 or brighter and none within 24 pixels of another. In a calculation of the map
+/// all are within 0.6 levels; with the corner a step on none is within 3.
+#[test]
+fn the_floors_far_corner_goes_the_clients_way() {
+	const PIXELS: [(usize, usize, f32); 16] = [
+		(2011, 52, 95.0), (2108, 53, 92.0), (2007, 93, 80.0), (2057, 96, 111.0), (2090, 106, 100.0), (2071, 137, 112.0), (2096, 149, 103.0), (2027, 158, 82.0),
+		(2125, 171, 101.0), (2089, 216, 110.0), (2147, 225, 91.0), (2104, 255, 104.0), (2181, 260, 70.0), (2175, 308, 80.0), (2105, 310, 102.0), (2046, 353, 62.0),
+	];
+	let (off, sorted) = close_up_levels_off(0.0, 1.6, 40.0, &PIXELS);
+	assert!(sorted[sorted.len() - 1] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
 /// Where the blur of the sun's shadow map reaches an odd number of texels along the rows, the outermost weighs a little less than its row of Pascal's triangle
 /// says (render::add_outermost). (x, y, level) are 30 of the 2880 x 1620 pixels of studio-automation 3d-light/lane-grain-b, whose blur reaches 5, drawn at random from
 /// those that moves by 2.5 to 20 levels, 40 or brighter and none within 40 pixels of another. In a calculation of the map with it half are within 0.4 levels and 28

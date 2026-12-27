@@ -410,6 +410,7 @@ fn cascade_bits(cascade: &SunCascade, sun: Vec3, whole: bool) -> Vec<u32> {
 	bits.extend(cascade.weights.as_flattened().iter().map(|weight| weight.to_bits()));
 	bits.push(cascade.taps);
 	bits.extend(cascade.view_proj.to_cols_array().map(f32::to_bits));
+	bits.extend(cascade.casters.to_cols_array().map(f32::to_bits));
 	bits
 }
 

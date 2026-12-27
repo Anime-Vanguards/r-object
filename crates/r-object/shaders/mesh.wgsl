@@ -3053,12 +3053,33 @@ fn fs_residency_decal(input: VertexOutput) {
 	record_surface(input, instances[input.instance].flags.w != UV_TERRAIN);
 }
 
+// A caster's corner in the sun's map, moved to the 1/256 of a texel where the client's card puts it: a card takes a corner's place in the texture it draws to as one
+// 32-bit number, and rounds that to the nearest 1/256, halfway to the even one (12,000 of 12,000 corners drawn for this on one such card, at twelve places and sizes).
+// So the corner goes across the client's own map (render::SunCascade::casters), and its place counts from the client's texture's edge, not from our wider map's.
+// The last bit of that number hangs on the order its four products are added in: the map's shift, x, y, z. Of the 48 ways to add them, in 32 bits or with each product and sum in
+// one step, only the eight that begin with the shift and x send 103 of 104 read corners the client's way (render::internal_tests), so the order is written out here
+// and not left to the card's own product of a matrix and a point.
+// frame.viewport has render::SunCascade::corners: half our map's texels, the column and the row where the map's middle lies in the client's, whose rows count up the map,
+// and the client's texels as a share of ours; 1 where there's nothing to round to. (The share comes first: times half our texels, a power of two, nothing more is lost,
+// so a card that takes a product and a sum in one step gets the same place.) Our own card then finds each corner on a step already.
+fn sun_corner(world: vec3<f32>) -> vec4<f32> {
+	let rows = frame.shadow_view_proj;
+	let clip = ((rows[3] + rows[0] * world.x) + rows[1] * world.y) + rows[2] * world.z;
+	if (frame.viewport.x <= 1.0) {
+		return clip;
+	}
+	let ours = clip.xy * frame.viewport.w;
+	let place = ours * frame.viewport.x + frame.viewport.yz;
+	let texel = round(place * 256.0) / 256.0 - frame.viewport.yz;
+	return vec4<f32>(texel / frame.viewport.x, clip.zw);
+}
+
 // Shadow map pass: depth only, from the sun.
 @vertex
 fn vs_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> @builtin(position) vec4<f32> {
 	let instance = instances[instance_index];
 	let world = instance.model * vec4<f32>(input.position, 1.0);
-	return frame.shadow_view_proj * world;
+	return sun_corner(world.xyz);
 }
 
 // The same for a part whose colour map's alpha cuts its shadow (render::DrawItem::shadow_cutout): its
@@ -3075,7 +3096,7 @@ struct ShadowCutoutOutput {
 fn vs_shadow_cutout(input: VertexInput, @builtin(instance_index) instance_index: u32) -> ShadowCutoutOutput {
 	var output: ShadowCutoutOutput;
 	let world = instances[instance_index].model * vec4<f32>(input.position, 1.0);
-	output.clip = frame.shadow_view_proj * world;
+	output.clip = sun_corner(world.xyz);
 	output.uv = input.uv;
 	output.instance = instance_index;
 	output.world = world.xyz;
@@ -3163,7 +3184,7 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 @vertex
 fn vs_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
 	var output = vertex_output(input, instance_index);
-	output.clip = frame.shadow_view_proj * vec4<f32>(output.world_position, 1.0);
+	output.clip = sun_corner(output.world_position);
 	return output;
 }
 
