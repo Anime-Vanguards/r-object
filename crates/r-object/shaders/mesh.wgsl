@@ -103,6 +103,27 @@ fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
 	return pow(vec3<f32>(max(seen, 1e-4)), max(share, vec3<f32>(0.0)));
 }
 
+// What LightingStyle Soft's occlusion sees at this pixel, 1 where it has none
+var<private> soft_seen: f32 = 1.0;
+// `light` with it, as far as the fog leaves the surface to be seen (`kept`)
+fn soft_shade(light: vec3<f32>, kept: f32) -> vec3<f32> {
+	if (soft_seen >= 1.0) {
+		return light;
+	}
+	return light * mix(vec3<f32>(1.0), soft_occlusion(soft_seen, light), frame.outdoor_ambient.w * kept);
+}
+// A surface's light with Lighting's fog before it and Soft's occlusion on both: the occlusion fades by what the fog leaves at the pixel's
+// depth along the camera's axis, where the fog itself goes by distance (studio-automation 3d-light/lane-fog-shade: a corner in black, white and orange
+// fog, 40,000 shaded pixels within 0.5 to 0.6 of 255 rms; by distance 0.9 to 1.1, on the surface's light alone, before the fog, 3.2 to 4.6)
+fn fogged(input: VertexOutput, surface: vec3<f32>) -> vec3<f32> {
+	if (frame.fog.z <= 0.5) {
+		return soft_shade(surface, 1.0);
+	}
+	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
+	let depth = max(dot(input.world_position - frame.camera_position.xyz, forward) - frame.fog.w, 0.0);
+	return soft_shade(linear_fog(frame, input.world_position, surface, 0.0), 1.0 - linear_fog_share(frame, depth));
+}
+
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`
 // (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws), and before them
 // `const SHORT: bool`: whether every material map is read in one place of the shader (short_texel). Only for Windows' software renderer,
@@ -1709,8 +1730,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// under LightingStyle Soft (frame.counts.w bit 2) the occlusion takes its glow as any light (soft_occlusion)
 		var glow = surface.albedo * surface.albedo * instance.params.w;
 		if (occluded && !adorn && (frame.counts.w & 2u) != 0u) {
-			let seen = kept_light(input.clip.xy);
-			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
+			soft_seen = kept_light(input.clip.xy);
 		}
 		return vec4<f32>(glow + frame.ambient.w, alpha);
 	}
@@ -1807,8 +1827,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// Transparency 0 but takes none itself (ao-sees: a bar half a stud in front of a Glass tile leaves
 	// it at 1.01 of its unoccluded light where r-object's halo dimmed it to 0.76)
 	var occlusion = 1.0;
-	// what LightingStyle Soft's occlusion sees here, for all the light at the end
-	var soft_seen = 1.0;
 	// (under LightingStyle Soft, frame.counts.w bit 2, on Glass and on Decals and Textures as on any surface: the same block's foot in Studio with each on its front)
 	let soft = (frame.counts.w & 2u) != 0u;
 	if ((occluded || (is_decal && soft)) && (soft || shading != SHADING_GLASS) && !adorn) {
@@ -1955,9 +1973,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 		color += instance.material.rgb * colour_map * emissive_texel;
 	}
-	if (soft_seen < 1.0) {
-		color *= mix(vec3<f32>(1.0), soft_occlusion(soft_seen, color), frame.outdoor_ambient.w);
-	}
 	blacked_out = local.blackout;
 	return vec4<f32>(color, alpha);
 }
@@ -2056,9 +2071,9 @@ fn fade(input: VertexOutput, surface: vec4<f32>) -> vec4<f32> {
 	}
 	var shaded = surface;
 	if (frame.atmosphere.w > 0.0) {
-		shaded = vec4<f32>(atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, shaded.rgb, 0.0), shaded.a);
-	} else if (frame.fog.z > 0.5) {
-		shaded = vec4<f32>(linear_fog(frame, input.world_position, shaded.rgb, 0.0), shaded.a);
+		shaded = vec4<f32>(atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, soft_shade(shaded.rgb, 1.0), 0.0), shaded.a);
+	} else {
+		shaded = vec4<f32>(fogged(input, shaded.rgb), shaded.a);
 	}
 	// a local light's Color channel it cannot light with leaves that channel black, whatever else lights the point and
 	// however much haze lies before it
@@ -2121,14 +2136,9 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		// (under LightingStyle Soft the occlusion takes its glow as any light, as shade_surface's: soft_occlusion)
 		var glow = base * base * instance.params.w;
 		if ((frame.counts.w & 2u) != 0u) {
-			let seen = kept_light(input.clip.xy);
-			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
+			soft_seen = kept_light(input.clip.xy);
 		}
-		var c = glow + frame.ambient.w;
-		if (frame.fog.z > 0.5) {
-			c = linear_fog(frame, input.world_position, c, 0.0);
-		}
-		c = min(c, vec3<f32>(EXPOSED_CAP / frame.environment.z));
+		let c = min(fogged(input, glow + frame.ambient.w), vec3<f32>(EXPOSED_CAP / frame.environment.z));
 		return vec4<f32>(grained(sqrt(max(c, vec3<f32>(0.0))), input), 1.0);
 	}
 	var roughness = clamp(instance.params.x, 0.0, 1.0);
@@ -2206,9 +2216,8 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let flat_amb = flat_ambient_light(lg);
 	var occ = kept_light(input.clip.xy);
 	// under LightingStyle Soft the occlusion acts on all the light at the end instead (soft_occlusion, as shade_surface's)
-	let soft_seen = occ;
-	let soft = (frame.counts.w & 2u) != 0u;
-	if (soft) {
+	if ((frame.counts.w & 2u) != 0u) {
+		soft_seen = occ;
 		occ = 1.0;
 	}
 	occ = mix(1.0, occ, frame.outdoor_ambient.w);
@@ -2230,13 +2239,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		spec += (closed_room(r, lod, eff_metal) - LIGHT_GRID_SPECULAR_FLOOR * pref * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_spec * (1.0 - sky_open));
 	}
 	color += spec + base * instance.params.w;
-	if (soft && soft_seen < 1.0) {
-		color *= mix(vec3<f32>(1.0), soft_occlusion(soft_seen, color), frame.outdoor_ambient.w);
-	}
-	if (frame.fog.z > 0.5) {
-		color = linear_fog(frame, input.world_position, color, 0.0);
-	}
-	color = min(color, vec3<f32>(EXPOSED_CAP / frame.environment.z));
+	color = min(fogged(input, color), vec3<f32>(EXPOSED_CAP / frame.environment.z));
 	return vec4<f32>(grained(sqrt(max(color, vec3<f32>(0.0))), input), 1.0);
 }
 

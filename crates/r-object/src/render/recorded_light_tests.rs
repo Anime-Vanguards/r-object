@@ -713,6 +713,37 @@ fn soft_contact_shade_goes_by_the_exposed_light_as_recorded() {
 	}
 }
 
+/// Under LightingStyle Soft contact shade darkens a surface and the fog before it alike, as far as the fog at the pixel's depth leaves the
+/// surface to be seen (mesh.wgsl `fogged`): a floor in strips of six colours, a wall behind it and a row of blocks between them, under an even
+/// Ambient, in a black, a white and an orange fog that ends 44 studs off (studio-automation 3d-light/lane-fog-shade, the place's Technology
+/// ShadowMap, Roblox 0.751). Four points of the floor in the blocks' shade. With the shade on the surface alone, before the fog, the first was
+/// 9.1 and 8.1 of 255 off in the white and the orange one, and the others 3.9 to 6.4.
+#[test]
+fn soft_contact_shade_lies_on_the_fog_as_recorded() {
+	let colors = [[102; 3], [230; 3], [204, 77, 26], [38; 3], [166; 3], [26, 102, 204]];
+	let parts: Vec<PartSpec> = (0..15)
+		.flat_map(|strip| {
+			let x = 4.0 * strip as f32 - 28.0;
+			let boxes = [(Vec3::new(x, -0.5, 10.0), Vec3::new(4.0, 1.0, 60.0)), (Vec3::new(x, 19.0, -4.5), Vec3::new(4.0, 40.0, 1.0)), (Vec3::new(x + 0.5, 1.0, 0.5), Vec3::splat(2.0))];
+			boxes.map(|(at, size)| PartSpec { color: colors[strip % 6], cast_shadow: false, ..floor(at, size) })
+		})
+		.collect();
+	let (eye, target) = (Vec3::new(0.0, 7.0, 14.0), Vec3::new(0.0, 2.6, -4.0));
+	let points = [Vec3::new(3.51, 0.0, -0.66), Vec3::new(-12.85, 0.0, 1.2), Vec3::new(-2.58, 0.0, -1.44), Vec3::new(-9.58, 0.0, 0.16)];
+	let recorded: [(f32, [f32; 3], [[f32; 3]; 4]); 3] = [
+		(0.7, [0.0; 3], [[93.0, 17.0, 2.0], [62.125; 3], [29.5625; 3], [2.0, 29.3125, 93.0625]]),
+		(0.7, [1.0; 3], [[190.625, 171.3125, 167.6875], [191.5; 3], [178.125; 3], [178.5, 183.5, 197.375]]),
+		(0.35, [1.0, 0.5, 0.1], [[174.0625, 70.875, 4.0], [182.75, 88.6875, 21.0625], [173.5625, 76.625, 11.1875], [178.25, 81.6875, 32.3125]]),
+	];
+	for (ambient, [r, g, b], levels) in recorded {
+		let even = Color3::new(ambient, ambient, ambient);
+		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into()), ("FogColor", Color3::new(r, g, b).into()), ("FogStart", 0.0f32.into()), ("FogEnd", 44.0f32.into())]);
+		scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+		let drawn = picture(&scene, eye, target, 62.0, Background::Color([0.0; 3]));
+		assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 62.0, points.into_iter().zip(levels));
+	}
+}
+
 /// A part parked a billion studs above the floor or along the sun leaves only the block's shadow. The 4x4 means
 /// at the shadow, block, open floor and the distant cube's projected centre agree in both views. Studio 0.751.0.7511587,
 /// ClockTime 14, GeographicLatitude 0, quality 21, studio-automation far-parts/20261221-213644 (far-1e9) and
