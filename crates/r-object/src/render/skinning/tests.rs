@@ -257,7 +257,9 @@
 		let poses: Vec<_> = (1..=4).map(lifted).collect();
 		let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
 		let (sender, receiver) = std::sync::mpsc::channel();
-		let rounds = 200;
+		// (the hang came in the first 32 rounds, 40 times of 40; these upload 52 MB, less than a batch of Gpu::uploaded,
+		// so no round waits for a software adapter's copying, which can take a minute on a busy PC)
+		let rounds = 60;
 		std::thread::spawn(move || {
 			let lift = |part: &crate::scene::Part| (renderer.skinned(part, (bind.clone(), Affine3A::IDENTITY, false), None).0.drawn.0.y - 1.0).round() as usize;
 			// how far the poses lifted the mesh in all, and the copies made so far
