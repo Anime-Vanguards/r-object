@@ -1638,7 +1638,7 @@ impl ParticlePipelines {
 		})
 	}
 
-	/// Draws the large particles' light pictures, an instance each (particle.wgsl `fs_light_picture`).
+	/// Draws the lit particles' light pictures, an instance each (particle.wgsl `fs_light_picture`).
 	pub fn light_pictures(&self) -> &wgpu::RenderPipeline {
 		self.maker.once(&self.pictures, &"fs_light_picture", || {
 			const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
@@ -1657,7 +1657,7 @@ impl ParticlePipelines {
 				fragment: Some(wgpu::FragmentState {
 					module: &self.module,
 					entry_point: Some("fs_light_picture"),
-					targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+					targets: &[Some(wgpu::ColorTargetState { format: PICTURES_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
 					compilation_options: Default::default(),
 				}),
 				multiview: None,
@@ -1822,6 +1822,9 @@ impl ParticlePipelines {
 	}
 }
 
+/// A client's, so that the card itself puts a particle's light on the steps that one shows (particle.wgsl `MOST_LIGHT`).
+const PICTURES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// The texture a view's light pictures are drawn into, `across` by `down` of them.
 #[doc(hidden)]
 pub fn pictures_texture(across: u32, down: u32) -> wgpu::TextureDescriptor<'static> {
@@ -1832,7 +1835,7 @@ pub fn pictures_texture(across: u32, down: u32) -> wgpu::TextureDescriptor<'stat
 		mip_level_count: 1,
 		sample_count: 1,
 		dimension: wgpu::TextureDimension::D2,
-		format: HDR_FORMAT,
+		format: PICTURES_FORMAT,
 		usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 		view_formats: &[],
 	}
@@ -1848,7 +1851,7 @@ pub struct ViewParticles {
 	pub draws: Vec<ParticleDraw>,
 	/// The box where its particles with LightInfluence read the lights' voxels (render::voxel_field).
 	pub lit: Option<(Vec3, Vec3)>,
-	/// Its large lit particles' light pictures, and those drawn (`Renderer::draw_light_pictures`).
+	/// Its lit particles' light pictures, and those drawn (`Renderer::draw_light_pictures`).
 	#[doc(hidden)]
 	pub pictures: Vec<in_light::LightPicture>,
 	#[doc(hidden)]

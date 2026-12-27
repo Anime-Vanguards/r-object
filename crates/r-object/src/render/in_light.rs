@@ -7,7 +7,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use bytemuck::Pod;
 use bytemuck::Zeroable;
-use glam::Vec3;
+use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -50,6 +50,13 @@ impl LightData {
 	pub fn voxel_reach(&self) -> (Vec3, f32) {
 		(Vec3::new(self.position[0], self.position[1], self.position[2]), self.voxel_color[3] + self.right[3] + self.up[3])
 	}
+}
+
+/// A view's four sides and its near plane (reversed Z: depth at most 1), a place in the view on the positive side of each.
+#[doc(hidden)]
+pub fn view_planes(view_projection: Mat4) -> [Vec4; 5] {
+	let rows = [view_projection.row(0), view_projection.row(1), view_projection.row(2), view_projection.row(3)];
+	[rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] - rows[2]]
 }
 
 /// Where a view's sun shadow maps reach ([`view_sun_cascades`]): its quality's, none under `RObjectNoSunShadowMaps`.

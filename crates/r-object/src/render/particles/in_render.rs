@@ -472,7 +472,7 @@ impl super::super::Renderer {
 		ViewParticles { buffer, layer_buffer, draws, lit, pictures, pictures_group: None }
 	}
 
-	/// Draws the light pictures of `view`'s large particles, for its draws to read: once the lights' voxels are baked, `frame_group` holding them.
+	/// Draws the light pictures of `view`'s lit particles, for its draws to read: once the lights' voxels are baked, `frame_group` holding them.
 	pub(crate) fn draw_light_pictures(&self, encoder: &mut wgpu::CommandEncoder, view: &mut ViewParticles, frame_group: &wgpu::BindGroup, lease: &super::super::reuse::Lease, profile: &super::super::profile::Profile) {
 		if view.pictures.is_empty() {
 			return;

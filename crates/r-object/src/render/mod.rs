@@ -27,7 +27,7 @@ pub(crate) use in_draw::{
 };
 use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
-use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach};
+use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach, view_planes};
 pub use in_light::EnvironmentMaps;
 
 /// A frame's preparation and what it holds until its views are submitted ([`Renderer::prepare_frame`]).
@@ -2480,9 +2480,7 @@ const MAX_VIEW_LIGHTS: usize = 1024;
 /// The lights whose reach (Range around the light, past a SurfaceLight's face corners) meets the
 /// view frustum, nearest first, at most MAX_VIEW_LIGHTS, each with its place among `lights`.
 fn view_lights(lights: &[LightData], view_projection: Mat4, eye: Vec3) -> Vec<(usize, LightData)> {
-	let rows = [view_projection.row(0), view_projection.row(1), view_projection.row(2), view_projection.row(3)];
-	// the four sides and the near plane (reversed Z: depth at most 1)
-	let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] - rows[2]];
+	let planes = view_planes(view_projection);
 	let mut visible: Vec<(f32, usize, LightData)> = lights
 		.iter()
 		.enumerate()
@@ -8808,9 +8806,9 @@ impl Renderer {
 			}
 		};
 		spans.mark("hidden");
-		// after them the lights out of the view that its large particles take some from: only those read them, by the voxels
+		// after them the lights out of the view that its particles take some from: only those read them, by the voxels
 		let reached = lights.len();
-		lights.extend(particles::lights_aside(&particle_view.pictures, &prepared.lights, &places, camera.stand()));
+		lights.extend(particles::lights_aside(&particle_view.pictures, &prepared.lights, &places, camera.stand(), camera.view_projection(aspect)));
 		frame.counts[1] = lights.len() as u32;
 		let lights_buffer = (!lights.is_empty()).then(|| lease.buffer("lights", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&lights)));
 		// the lights' voxels where those with LightInfluence read them, baked once (voxel_field), as far

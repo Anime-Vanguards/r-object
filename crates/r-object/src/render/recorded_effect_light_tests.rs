@@ -133,7 +133,10 @@ fn shade(name: &str) -> Stage {
 const SHADE_VIEW: ([f32; 3], [f32; 3], f32) = ([0.0, 14.0, 110.0], [0.0, 10.0, 0.0], 40.0);
 
 /// The sun alone reaches a beam through its shadow maps, sharp where the beam is, and a particle through the light grid, softly and
-/// read 6 studs towards the camera (shade-sun). Without shade every one of them reads 167.
+/// read 6 studs towards the camera (shade-sun). Without shade every one of them reads 167. Two cards past the edge of the roof's shade are
+/// from studio-automation shade-scene, the same scene, three takes alike: the last that shows a step of light, read 8 pixels under its middle,
+/// and the next, which shows none. In that card's middle Studio shows 13.1 and those takes 14.75, as one texel of the four round it is dark
+/// already; here it isn't yet (19): the light there is a tenth of a step too strong.
 #[test]
 fn the_suns_shade_falls_on_beams_and_particles() {
 	let sun = |environment: &mut Environment| (environment.clock_time, environment.geographic_latitude, environment.brightness, environment.shadow_softness) = (14.5, 0.0, 0.8, 0.2);
@@ -146,7 +149,8 @@ fn the_suns_shade_falls_on_beams_and_particles() {
 		("card further behind the wall", [2099, 733], 157.0),
 		("upper card in the open", [564, 587], 163.9375),
 		("upper card at the roof's shade", [734, 587], 66.0),
-		("upper card in the roof's shade", [904, 587], 13.125),
+		("upper card in the roof's shade", [904, 595], 20.0),
+		("upper card further in the roof's shade", [989, 587], 0.0),
 		("upper card past the roof's shade", [1328, 587], 135.4375),
 		("upper card behind the wall", [1753, 587], 116.0),
 		("ribbon in the open", [708, 651], 167.0),
@@ -433,6 +437,32 @@ fn a_large_particle_shows_the_eight_by_eight_texels_of_its_light() {
 	);
 }
 
+/// Each texel's light lies on a whole step of the picture's 8 bits (particle.wgsl `MOST_LIGHT`), and between texels of different steps it goes
+/// straight, whatever the particle's size: squares 4 studs across in a roof's and a wall's shade. Light on a step at each pixel is 2 to 4
+/// levels off here. The points were chosen by the light alone: the middle between four texels that lie .1 of a step or more from where theirs
+/// goes up. Three more, at the dark edge of the thirteenth lower card, have .2 of a step too much sun (studio-automation shade-scene, the
+/// scene of shade-sun.luau by the sun alone, three takes alike).
+#[test]
+fn a_particles_light_lies_on_steps_at_its_texels() {
+	let sun = |environment: &mut Environment| (environment.clock_time, environment.geographic_latitude, environment.brightness, environment.shadow_softness) = (14.5, 0.0, 0.8, 0.2);
+	let recorded = [
+		("upper card 2", [640, 578], 130.75),
+		("upper card 2, lower", [649, 596], 130.75),
+		("upper card 3, top", [734, 578], 62.875),
+		("upper card 3, top right", [743, 578], 55.75),
+		("upper card 3, left", [725, 587], 69.75),
+		("upper card 3, lower left", [725, 596], 76.25),
+		("upper card 3, lower", [734, 596], 69.8125),
+		("upper card 9", [1235, 596], 87.875),
+		("upper card 15", [1744, 587], 112.5),
+		("upper card 15, right", [1753, 587], 116.75),
+		("lower card 2", [537, 743], 155.5),
+		("lower card 3", [654, 743], 120.625),
+		("lower card 4", [751, 733], 87.125),
+	];
+	shade("effect-light-texels").shows(sun, SHADE_VIEW, 1.5, &recorded.map(|(name, at, level)| (name, at, [level; 3])));
+}
+
 /// It takes the light of lamps out of the picture too, where its texels lie: what shows of a card 1,000 studs wide that reaches 20 studs into the
 /// picture from the left is lit 33 studs out of it, beside a lamp of Range 12 at each of two texels (lamp-aside).
 #[test]
@@ -457,14 +487,17 @@ fn a_large_particle_takes_a_lamps_light_from_out_of_the_picture() {
 }
 
 /// Before an orthographic camera, whose eye is drawn 131,072 studs behind it, a particle turned from the world's axes shows the light it shows
-/// before a perspective camera as far off as the light reaches and as wide as the particle there.
+/// before a perspective camera as far off as the light reaches and as wide as the particle there. (The lamp is bright and the particle dark, so
+/// that a step of its light, which may fall to either side, is less than a level or two.)
 #[test]
 fn an_orthographic_camera_shows_a_particles_light_as_smoothly() {
 	let mut stage = Stage::new("effect-light-orthographic");
 	stage.card(Vec3::ZERO, 40.0, 0.0);
 	let toward = Vec3::new(1.0, 0.7, 1.3).normalize();
-	stage.lamp(toward * 8.0 + Vec3::new(3.0, 4.0, -5.0), 30.0, 1.0, Color3::new(1.0, 1.0, 1.0));
-	let (studio, scene) = stage.scene(|_| {});
+	stage.lamp(toward * 8.0 + Vec3::new(3.0, 4.0, -5.0), 30.0, 4.0, Color3::new(1.0, 1.0, 1.0));
+	let (studio, mut scene) = stage.scene(|_| {});
+	// (an eighth of white's light: a colour counts squared)
+	scene.particles[0].color = vec![(0.0, Vec3::splat(90.0 / 255.0))];
 	let from = |distance: f32| glam::Mat4::look_at_rh(toward * distance, Vec3::ZERO, Vec3::Y).inverse();
 	let at = from(60.0);
 	let [x, y, z, w] = [at.x_axis, at.y_axis, at.z_axis, at.w_axis];

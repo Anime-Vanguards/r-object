@@ -18,7 +18,7 @@
 @group(1) @binding(3) var warp_texture: texture_2d<f32>;
 @group(1) @binding(4) var layer_sampler: sampler;
 
-// the view's large particles' light (`fs_light_picture`)
+// the view's lit particles' light (`fs_light_picture`)
 @group(2) @binding(0) var light_pictures: texture_2d<f32>;
 
 struct ParticleInput {
@@ -135,12 +135,18 @@ fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutpu
 // takes 4 at levels 8 to 14 and 2 at 1 to 7, r-object 8 at each). render::particles::in_light::LIGHT_TEXELS
 const LIGHT_TEXELS: f32 = 8.0;
 
+// The most light a texel holds. A client keeps the pictures in 8 bits a channel, so a particle's light lies on whole steps of 0.0466 at the
+// texels' middles, and the card puts it there: cut down to 1/4096 of the range, then on the nearest of the 255 steps (all of 130,000 values
+// but 31, written into such a target by a desktop card). By that rule 456 of the 462 lights recorded a step apart come out right, 461
+// with the sun's, Ambient's and OutdoorAmbient's own shares free, which then agree on the step within 0.1 % (studio-automation light-steps)
+const MOST_LIGHT: f32 = 11.877;
+
 // The light on a particle. A client works it out as a picture of LIGHT_TEXELS across and down, each texel by the light at its own middle, and
 // draws the picture over the square with its outermost texels' middles at the edges, in straight lines from one middle to the next. So a
 // particle takes its light a little nearer its centre than it draws, and a big one beside small lamps shows the texels, turned with its
 // Rotation and stretched with its Squash (soft-lights: grid-lamps, grid-shade).
-// `lit` (render::particles::in_light::carried): a small particle's holds where this pixel reads the light, its w 0. A larger one's holds its
-// place in the particle's picture, in texels (xy), and which of `light_pictures` that is (z), its w 1.
+// `lit` (render::particles::in_light::carried) holds its place in the particle's picture, in texels (xy), and which of `light_pictures` that
+// is (z), its w 1. One for which there was no picture left holds where this pixel reads the light, its w 0.
 fn carried_light(lit: vec4<f32>) -> vec3<f32> {
 	if (lit.w < 0.5) {
 		return light_there(lit.xyz);
@@ -151,7 +157,7 @@ fn carried_light(lit: vec4<f32>) -> vec3<f32> {
 	let row = floor((index + 0.5) / across);
 	// (a pixel at the particle's edge has its middle past it: held to the picture, not to run into the next one)
 	let texel = vec2<f32>(index - row * across, row) * LIGHT_TEXELS + clamp(lit.xy, vec2<f32>(0.5), vec2<f32>(LIGHT_TEXELS - 0.5));
-	return textureSampleLevel(light_pictures, linear_sampler, texel / size, 0.0).rgb;
+	return textureSampleLevel(light_pictures, linear_sampler, texel / size, 0.0).rgb * MOST_LIGHT;
 }
 
 // What lights a particle that takes its light at `read_at`: as beams (shadow.wgsl `even_light`), but by the light grid alone, its voxel sun
@@ -173,7 +179,7 @@ struct LightPicture {
 	@location(3) @interpolate(flat) fourth: vec3<f32>,
 }
 
-// Each large particle's picture into its LIGHT_TEXELS square of their texture, row by row
+// Each lit particle's picture into its LIGHT_TEXELS square of their texture, row by row
 @vertex
 fn vs_light_picture(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32, @location(0) first: vec4<f32>, @location(1) second: vec4<f32>, @location(2) third: vec4<f32>, @location(3) fourth: vec4<f32>) -> LightPicture {
 	// (the first two corners' w: how many pictures it holds across and down)
@@ -191,8 +197,7 @@ fn fs_light_picture(input: LightPicture) -> @location(0) vec4<f32> {
 	let at = fract(input.clip.xy / LIGHT_TEXELS);
 	let across = select(input.third - input.fourth, input.second - input.first, at.x >= at.y);
 	let down = select(input.fourth - input.first, input.third - input.second, at.x >= at.y);
-	// (the most a half float holds)
-	return vec4<f32>(min(light_there(input.first + across * at.x + down * at.y), vec3<f32>(65504.0)), 1.0);
+	return vec4<f32>(light_there(input.first + across * at.x + down * at.y) / MOST_LIGHT, 1.0);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and

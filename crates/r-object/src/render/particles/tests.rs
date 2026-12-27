@@ -2226,13 +2226,13 @@
 	/// to the eye, with straight lines between over two triangles, the outermost texels' middles drawn at its edges. Close to the eye the corners'
 	/// lines part: the middle of an 8-stud square 5 studs aside of it and a quarter ahead takes its light 4.9 studs off, not 6.
 	#[test]
-	fn a_small_particle_reads_its_light_where_its_picture_would() {
-		let corners = |across: f32| [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(x, y)| Vec3::new(3.5 + x * across / 2.0, -3.5 + y * across / 2.0, -0.25));
+	fn a_particle_past_the_last_picture_reads_its_light_where_that_would() {
+		let corners = [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(x, y)| Vec3::new(3.5 + x * 4.0, -3.5 + y * 4.0, -0.25));
+		let mut full = vec![Default::default(); in_light::PICTURES_ACROSS * in_light::PICTURES_ACROSS];
+		let read = in_light::carried(&corners, Vec3::ZERO, &mut full).map(|[x, y, z, w]| (Vec3::new(x, y, z), w));
+		assert!(full.len() == in_light::PICTURES_ACROSS * in_light::PICTURES_ACROSS && read.iter().all(|&(_, w)| w == 0.0), "read at each pixel: {read:?}");
 		let mut pictures = Vec::new();
-		let read = in_light::carried(&corners(8.0), Vec3::ZERO, &mut pictures).map(|[x, y, z, w]| (Vec3::new(x, y, z), w));
-		assert!(pictures.is_empty() && read.iter().all(|&(_, w)| w == 0.0), "read at each pixel: {read:?}");
-		let large = in_light::carried(&corners(8.001), Vec3::ZERO, &mut pictures);
-		assert_eq!(large, [[0.5, 0.5, 0.0, 1.0], [7.5, 0.5, 0.0, 1.0], [0.5, 7.5, 0.0, 1.0], [7.5, 7.5, 0.0, 1.0]]);
+		assert_eq!(in_light::carried(&corners, Vec3::ZERO, &mut pictures), [[0.5, 0.5, 0.0, 1.0], [7.5, 0.5, 0.0, 1.0], [0.5, 7.5, 0.0, 1.0], [7.5, 7.5, 0.0, 1.0]]);
 		let [first, second, third, fourth] = pictures[0].map(|corner| Vec3::from_slice(&corner));
 		// (particle.wgsl `fs_light_picture`, a sixteenth in from each corner)
 		let there = |x: f32, y: f32| if x >= y { first + (second - first) * x + (third - second) * y } else { first + (third - fourth) * x + (fourth - first) * y };
@@ -2250,20 +2250,33 @@
 		assert!(shader.contains(&format!("const LIGHT_TEXELS: f32 = {}.0;", in_light::LIGHT_TEXELS)));
 	}
 
-	/// Of the lights out of a view its large particles take those whose voxels reach where they read, the 64 nearest at most, and none
-	/// without such particles.
+	/// Of the lights out of a view its particles take those whose voxels reach where they read, the 64 nearest at most, and none
+	/// without such particles or for one that reads its light in the view alone: a light that reaches there is the view's own.
 	#[test]
-	fn only_lights_near_a_large_particles_reads_are_taken_from_out_of_the_view() {
+	fn only_lights_near_a_particles_reads_are_taken_from_out_of_the_view() {
 		let light = |x: f32| {
 			let cframe = glam::Affine3A::from_translation(Vec3::new(x, 0.0, -100.0));
 			crate::render::light_data(&crate::scene::Light { path: "PointLight".into(), kind: crate::scene::LightKind::Point, cframe, part_size: Vec3::ONE, color: Vec3::ONE, brightness: 1.0, range: 8.0, angle: 90.0, face: 5, shadows: true, placed: false })
 		};
 		let lights = [0.0, 180.0, 90.0, 230.0].map(light);
-		let taken = |pictures: &[in_light::LightPicture], lights: &[crate::render::in_light::LightData], own: &[usize], stand: Vec3| lights_aside(pictures, lights, own, stand).iter().map(|light| light.position[0]).collect::<Vec<_>>();
+		// 90 degrees across, from the origin along -Z
+		let view = Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1);
+		let taken = |pictures: &[in_light::LightPicture], lights: &[crate::render::in_light::LightData], own: &[usize], stand: Vec3| lights_aside(pictures, lights, own, stand, view).iter().map(|light| light.position[0]).collect::<Vec<_>>();
 		let mut pictures = Vec::new();
 		let _ = in_light::carried(&[(-200.0, 200.0), (200.0, 200.0), (-200.0, -200.0), (200.0, -200.0)].map(|(x, y)| Vec3::new(x, y, -100.0)), Vec3::ZERO, &mut pictures);
 		assert_eq!(taken(&pictures, &lights, &[0], Vec3::ZERO), [90.0, 180.0], "the view's own and one past the particle left out");
-		assert!(taken(&[], &lights, &[0], Vec3::ZERO).is_empty(), "no large particle in view");
+		assert!(taken(&[], &lights, &[0], Vec3::ZERO).is_empty(), "no lit particle in view");
 		assert!(taken(&pictures, &lights, &[0], Vec3::Y * 1000.0).is_empty(), "past the voxels' reach of the camera");
 		assert_eq!(taken(&pictures, &vec![lights[2]; 600], &[], Vec3::ZERO).len(), 64);
+		// two lights beside the view that don't reach it, between a particle far off and one near
+		let square = |z: f32, half: f32| {
+			let mut pictures = Vec::new();
+			let _ = in_light::carried(&[(-half, half), (half, half), (-half, -half), (half, -half)].map(|(x, y)| Vec3::new(x, y, z)), Vec3::ZERO, &mut pictures);
+			pictures
+		};
+		let beside = |x: f32, z: f32| crate::render::in_light::LightData { position: [x, 0.0, z, 0.0], ..light(0.0) };
+		let lights = [beside(60.0, -10.0), beside(0.0, 23.0)];
+		let far = [square(-100.0, 90.0), square(-20.0, 1.0)].concat();
+		assert!(taken(&far, &lights, &[], Vec3::ZERO).is_empty(), "both particles read their light in the view");
+		assert_eq!(taken(&[far, square(-2.0, 1.0)].concat(), &lights, &[], Vec3::ZERO), [0.0], "one 2 studs off reads it 4 behind the eye, where a light behind the camera reaches");
 	}
