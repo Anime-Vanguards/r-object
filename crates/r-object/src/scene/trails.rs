@@ -61,7 +61,8 @@ pub struct Trail {
 
 /// Trail.Lifetime goes from this many seconds to [`LONGEST_LIFE`].
 const SHORTEST_LIFE: f32 = 0.01;
-const LONGEST_LIFE: f32 = 20.0;
+#[doc(hidden)]
+pub const LONGEST_LIFE: f32 = 20.0;
 
 /// A Trail instance, or `None` when it is missing an attachment or an attachment has no place.
 ///

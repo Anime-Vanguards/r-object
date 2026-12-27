@@ -381,15 +381,18 @@ impl Resolved<'_> {
 		(substeps, kept)
 	}
 
-	/// How far back a trail whose attachments are set or tweened reads: a write that comes late has it scanned again.
+	/// How far back a trail whose attachments are set or tweened reads: a write that comes late has it scanned again. Its
+	/// oldest point can be from long ago (a trail that is off or stands still makes no new ones), but none older than the
+	/// longest Lifetime is drawn, whatever Lifetime the playback gives it later.
 	pub(super) fn trail_needs(&self, document: &Document, scan: &TrailScan, needs: &mut live::Needs) {
 		let Some(first) = scan.points.first() else { return };
-		let oldest = first.time - NEED_MARGIN;
+		let first = first.time.max(self.time - crate::scene::trails::LONGEST_LIFE);
+		let oldest = first - NEED_MARGIN;
 		for (end, attachment) in [(scan.end0, scan.attachment0), (scan.end1, scan.attachment1)] {
 			if !matches!(end, super::TrailEnd::Written) {
 				continue;
 			}
-			for at in [scan.time, first.time].into_iter().flat_map(|frame| self.birth_chain(document, attachment, frame)) {
+			for at in [scan.time.max(first), first].into_iter().flat_map(|frame| self.birth_chain(document, attachment, frame)) {
 				let from = needs.refs.entry(at).or_insert(oldest);
 				*from = from.min(oldest);
 				if let Some(track) = self.birth_track(at) {

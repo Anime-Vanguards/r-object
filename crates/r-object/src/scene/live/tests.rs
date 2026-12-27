@@ -2218,6 +2218,48 @@
 		}
 	}
 
+	/// A trail whose oldest point stays (switched off, or standing still) reads its part back to the longest Lifetime and no
+	/// further: the actions kept stay few however long the part is set, and it draws on as resolved anew.
+	#[test]
+	fn a_live_trail_that_makes_no_new_points_keeps_few_sets() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		let trail = InstanceBuilder::new("Trail").with_name("Slash").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+			.with_property("Lifetime", 1.0f32).with_property("Enabled", true);
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail])]);
+		let parents = [String::new()];
+		// 8 frames a second for 64 seconds: the trail stops after 2, and goes on for the last 4
+		let run = |off: bool, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=512 {
+				let time = i as f32 / 8.0;
+				let x = if !off && (16..480).contains(&i) { 16 } else { i };
+				let mut actions = vec![serde_json::json!({"at": time, "target": "Arm", "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				if off && (i == 16 || i == 480) {
+					actions.push(serde_json::json!({"at": time, "target": "Arm.Slash", "enabled": i == 480}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>());
+				live.forget_before_all(time - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		for off in [true, false] {
+			let (whole, _) = run(off, super::Mode::Anew, true);
+			assert!(whole[8].len() > 4 && whole[40].is_empty() && whole[500].len() > 4, "off {off}");
+			for fast in [true, false] {
+				let (seen, held) = run(off, super::Mode::Kept, fast);
+				assert!(seen == whole, "off {off}, fast {fast}");
+				// (20 seconds of sets, and those before the window)
+				assert!(held.iter().all(|&held| held < 180) && held[479] <= held[240], "off {off}, fast {fast}: {held:?}");
+			}
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {
