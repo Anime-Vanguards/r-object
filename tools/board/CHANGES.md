@@ -2,6 +2,19 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-28: 64 scenes of deeper relief under a SurfaceAppearance, all still differing
+
+The board grows by 64 scenes with its next score, from 4,063 to 4,127, and all 64 differ. The scenes it had keep their keys, takes and results.
+
+- **What they are:** Metal's level square under the sun alone as in the entry below, with the normal map Roblox's materials page lists for Leather over the
+  roughness of Metal, Foil, Leather and Salt (three squares each), and Slate's over Metal's and Foil's (two each), turned by 0, 90, 180 and 270 degrees. Over
+  Leather's and Salt's roughness the sun's Brightness is 10, so that their weaker shine shows; elsewhere it is 2.
+- **How they were recorded:** two sessions with 35 plates at the same places, in opposite orders. The sessions are the same in every pixel over Metal's and Foil's
+  roughness, and 1 level apart on up to 8 % of a frame's pixels over Leather's and 19 % over Salt's.
+- **What fails:** a client widens the shine for the relief its smaller levels lose. Without that r-object is 19.3 levels off a pixel on average, past the limit on
+  92 % of the pixels. With the widening these sessions chose (`texels::appearance_relief_roughness`) it is 2.0 levels off, past the limit on 48 %: the fine
+  grain of the shine, as on Metal's own maps, and 1 to 2 levels of brightness. Both read with the levels worked out beforehand, not with a build.
+
 ## 2026-12-27: 60 more scenes of SurfaceAppearances, 40 of them with uploaded maps
 
 The board grows by 60 scenes with its next score, from 4,003 to 4,063. Of the 60, 20 match and 40 differ; before
