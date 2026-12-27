@@ -1400,6 +1400,19 @@ mod tests {
 		}
 	}
 
+	/// A second of the day is the same sun and moon written as ClockTime or as TimeOfDay, whose hour is rounded twice: 16:02:59 comes out
+	/// 0.0066 seconds under its second.
+	#[test]
+	fn a_second_of_the_day_is_one_sun_however_it_is_written() {
+		for second in 0..86_400 {
+			let text = format!("{:02}:{:02}:{:02}", second / 3600, second / 60 % 60, second % 60);
+			let written = crate::scene::environment::time_of_day(&text).expect("a time of day");
+			let hours = (f64::from(second) / 3_600.0) as f32;
+			assert_eq!(sun_direction(written, 38.0), sun_direction(hours, 38.0), "the sun at {text}");
+			assert_eq!(moon_direction(written, 38.0), moon_direction(hours, 38.0), "the moon at {text}");
+		}
+	}
+
 	/// `Lighting:GetMoonDirection()` in 32 bits, from the same sessions.
 	#[test]
 	fn the_moons_direction_is_the_clients_to_the_last_bit() {
