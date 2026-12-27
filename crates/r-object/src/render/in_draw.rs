@@ -398,7 +398,7 @@ pub fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Ve
 }
 
 /// Radiance of a skybox texel c: SKY_RADIANCE · c². A white texel is half of what a client's scene target holds in √light
-/// (`SCENE_STEP`), so (2.784 / 2)².
+/// (`SCENE_STEP`), so (2.785 / 2)².
 /// The noon sky's own levels agree, without a picture of ours: a white of 1.937, 1.942 and 1.938 (red, green, blue) gives most of them exactly over
 /// 28 exposures, and 1.9335 6 to 9 in 100 fewer (studio-automation ro-sky-1224/takeA, takeL; good to about 0.003). A plain white
 /// sky shows levels 182 and 205 at exposures -1 and -0.5, as any white from 1.925 to 1.946 does.

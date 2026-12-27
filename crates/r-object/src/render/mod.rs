@@ -665,7 +665,7 @@ pub(crate) fn mobile_fast_from_env() -> bool {
 /// on a bright one: enough to choose the level of a pixel near the middle between two. Recorded the same in windows of 644 x 404 at
 /// quality 8, 1000 x 620 at 21 and 1600 x 900; a phone's window and quality 3 are not recorded yet.
 #[doc(hidden)]
-pub const SCENE_STEP: f32 = 2.783_882 / 1023.0;
+pub const SCENE_STEP: f32 = 2.785_498 / 1023.0;
 const _: () = {
 	let top = SCENE_STEP * 1023.0;
 	assert!(top * top > SCENE_CAP - 1e-5 && top * top < SCENE_CAP + 1e-5);

@@ -50,8 +50,8 @@ fn board(greys: &[(u8, i32)], brightness: f32) -> ModelBuilder {
 }
 
 /// An unlit GUI's white (common.wgsl `WHITE_RADIANCE`) on whole steps of the scene target (`target_steps`) gives the recorded levels: by
-/// calculation 44 of these 49 exactly and the others next to them, without the steps 42, and with a white of 1.935 38. (The card cuts what
-/// it stores to a half float below it; stored to the nearest, 45, 44 and 40.)
+/// calculation 45 of these 49 exactly and the others next to them, with a white of 1.9375 41. (The card cuts what it stores to a half float
+/// below it, and shows a finished colour as the next level only from about .53 of the way.)
 #[test]
 fn grey_frames_show_the_recorded_levels() {
 	super::plain_frames::draw();

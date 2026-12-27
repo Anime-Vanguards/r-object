@@ -50,8 +50,8 @@ fn squares(white: &ContentId, influence: f32) -> ModelBuilder {
 }
 
 /// A particle's own light ([`PARTICLE_RADIANCE`](super::particles::PARTICLE_RADIANCE)) and the steps it is rounded to (common.wgsl
-/// `TARGET_STEP`) give the recorded levels: at least 89 of these 96 exactly and the others next to them. A white of 1.935 gives 84, and
-/// with steps of 2.7821 / 1023 it gave 78.
+/// `TARGET_STEP`) give the recorded levels: at least 89 of these 96 exactly and the others next to them, by calculation 93. A white of 1.9375 with
+/// steps of 2.7839 / 1023 gives 84.
 #[test]
 fn gray_particles_show_the_recorded_levels() {
 	let studio = Studio::new("particle-grays");

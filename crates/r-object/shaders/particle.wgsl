@@ -291,7 +291,7 @@ fn fs_particle_linear(input: ParticleOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(max(radiance, vec3<f32>(0.0)) * light.alpha, saturate(light.alpha * (1.0 - input.params.z)));
 }
 
-// What blends stops at a brightness of 7.75 (EXPOSED_CAP) each time it blends, the cap a single particle has, where r-object's float
+// What blends stops at a brightness of 7.76 (EXPOSED_CAP) each time it blends, the cap a single particle has, where r-object's float
 // target adds on (render::Renderer's transparent draws, `TargetCap`). Over the place of what added past it, before what
 // blends over that and once at the end, a triangle covering the view takes the target down to the cap (blended with
 // Min): a stack of additive white squares under a black one of Transparency 0.5 reads 224 of 255 in a Roblox

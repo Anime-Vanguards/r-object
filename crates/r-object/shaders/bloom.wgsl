@@ -95,7 +95,7 @@ const DOWN_REACH_ACROSS: f32 = 1.41421356;
 
 // What a level counts in, in tone-curve input units: render/bloom.rs LIGHT_UNIT, which says where it comes from. The scene target holds at
 // most 4 of them and a BloomEffect's Threshold is so many
-const LIGHT_UNIT: f32 = 1.9375;
+const LIGHT_UNIT: f32 = 1.93975;
 
 // What the first level divides a texel's excess over the threshold by is its peak and this, a thousandth of a light unit
 // (LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
