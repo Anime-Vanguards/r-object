@@ -1021,6 +1021,7 @@
 			spawned: 0.0,
 			cframe: glam::Affine3A::IDENTITY,
 			velocity: Vec3::ZERO,
+			spin: Vec3::ZERO,
 			stream: (1 << 40) + stream,
 			index: stream,
 			size: Vec3::ONE,

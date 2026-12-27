@@ -287,7 +287,7 @@
 		// a particle counts where it was sent out from, not only where its emitter is now
 		let mut moved = scene("ParticleEmitter", 1.0);
 		let emitter = &mut moved.particles[0];
-		let birth = crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: emitter.cframe, velocity: Vec3::ZERO, stream: 0, index: 0, size: emitter.size, follow: None };
+		let birth = crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: emitter.cframe, velocity: Vec3::ZERO, spin: Vec3::ZERO, stream: 0, index: 0, size: emitter.size, follow: None };
 		emitter.births = Some(Arc::new([birth].into()));
 		emitter.cframe.translation.y = 90.0;
 		assert_eq!(bottom(&moved), 0.0);
