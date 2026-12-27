@@ -3342,7 +3342,7 @@
 			assert_eq!(live.forget_before_all(0.3).actions, 1);
 			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
 			let park = br#"{"frames":[0.5,0.5625,0.625],"actions":[
-				{"at":0.5,"target":"World.Holder","class":"Beam","textureOffset":0.25},
+				{"at":0.5,"target":"World.Holder","class":"Beam","textureOffset":0.125},
 				{"at":0.625,"target":"World.Holder.Ray","parent":"World"}
 			]}"#;
 			assert_eq!(ray_phase(&mut live, park), None);
@@ -3352,7 +3352,7 @@
 				{"at":0.5625,"target":"World.Holder.Ray","set":{"Width0":2}},
 				{"at":0.75,"target":"World.End","parent":"World"}
 			]}"#;
-			assert_eq!(ray_phase(&mut live, show), Some(0.0));
+			assert_eq!(ray_phase(&mut live, show), Some(0.125));
 			assert_eq!(live.remade(), 1);
 		}
 	}
@@ -3548,8 +3548,16 @@
 			(0.75, vec![speed(0.75, 0.0)], 0.5),
 			(0.875, vec![], 0.5),
 		];
+		// none for two takes, in which it is not drawn (NaN), and an offset set meanwhile
+		let none = vec![
+			(0.25, vec![], 0.125),
+			(0.375, vec![serde_json::json!({"at": 0.375, "target": "World.Ray", "set": {"Attachment0": null}})], f32::NAN),
+			(0.5, vec![serde_json::json!({"at": 0.5, "target": "World.Ray", "textureOffset": 0.25})], f32::NAN),
+			(0.625, vec![back(0.625)], 0.0),
+			(0.75, vec![], 0.125),
+		];
 		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
-			for takes in [&ends, &clears, &speeds] {
+			for takes in [&ends, &clears, &speeds, &none] {
 				// after which take all before its frame is forgotten, and whether the next is resolved anew
 				for (cut, anew) in (0..=takes.len()).flat_map(|cut| [(cut, false), (cut, true)]) {
 					let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
@@ -3558,8 +3566,9 @@
 						let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "actions": actions})).unwrap();
 						whole.scans = None;
 						let label = format!("time {t} of {}, single {single}, fast {fast}, cut {cut}, anew {anew}", takes.len());
-						assert_eq!(ray_phase(&mut whole, &playback), Some(phase), "whole: {label}");
-						assert_eq!(ray_phase(&mut live, &playback), Some(phase), "{label}");
+						let drawn = (!phase.is_nan()).then_some(phase);
+						assert_eq!(ray_phase(&mut whole, &playback), drawn, "whole: {label}");
+						assert_eq!(ray_phase(&mut live, &playback), drawn, "{label}");
 						if index == cut {
 							live.forget_before_all(t);
 							live.anew = anew;

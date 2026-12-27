@@ -4390,7 +4390,7 @@
 	/// A beam's scroll starts again at 0 in the frame it is given another attachment (at the same place, or the two
 	/// swapped, as well), gets one back it had not in the frame before, or is cleared; not where an attachment is set
 	/// again or none within a frame, moved to another part or out of the world for a while. A Roblox client 0.751, 54
-	/// beams at 1.2 cycles a second, a change at step 20 of 40 (beam-scroll, five takes, and beam-ends, two): 0.37 to 0.40
+	/// beams at 1.2 cycles a second, a change at step 20 of 40 (r-object#152, two to five takes): 0.37 to 0.40
 	/// of a cycle where it starts again, 0.77 to 0.78 where it does not; a SetTextureOffset in the frame of the change
 	/// holds, one before it or while an attachment is none is lost.
 	#[test]
@@ -4442,6 +4442,7 @@
 			("an offset with another end", vec![offset(0.5), end1(0.5, c.clone())], 0.125),
 			("an offset with a clear", vec![offset(0.5), clear(0.5, RAY)], 0.125),
 			("an offset while an end is none", vec![end0(0.25, json!(null)), offset(0.375), end0(0.5, a.clone())], 0.25),
+			("another end as it is switched off, and on later", vec![json!({"at": 0.5, "target": RAY, "enabled": false}), end1(0.5, c.clone()), json!({"at": 0.625, "target": RAY, "enabled": true})], 0.1875),
 		];
 		for (what, actions, want) in cases {
 			let playback: Playback = serde_json::from_value(json!({"frames": (0..=8).map(|i| i as f32 / 8.0).collect::<Vec<_>>(), "actions": actions})).unwrap();

@@ -5948,7 +5948,7 @@ impl Resolved<'_> {
 	/// it (the beam or what holds it parented out of the world and back between two frames). A beam is not drawn while an
 	/// attachment is none, and starts again where it has it back. Only which attachments they are counts: set to none and
 	/// back within a frame, moved to another part, or out of the world for a while they leave the scroll going (a Roblox
-	/// client 0.751, beam-scroll and beam-ends).
+	/// client 0.751, r-object#152).
 	fn beam_restart(&self, referent: Ref, clears: &[f32], frames: &[f32], first: usize) -> Option<usize> {
 		let &last = frames.last()?;
 		let frame_of = |at: f32| Some(frames.partition_point(|&frame| frame + 1e-6 < at)).filter(|&index| index >= first.max(1));
