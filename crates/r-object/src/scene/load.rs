@@ -172,6 +172,22 @@ struct Reading {
 	serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>>,
 }
 
+/// The properties r-object reads that the reflection database doesn't have yet, by class and type. rbx_binary keeps a property the
+/// database lacks and rbx_xml drops it, so an XML file would draw other than the same file in binary.
+const NEWER: [(&[&str], DataType<'static>, &[&str]); 11] = [
+	(&["Atmosphere"], DataType::Value(VariantType::Float32), &["StartDistance"]),
+	(&["Camera"], DataType::Enum("OrthographicMode"), &["OrthographicMode"]),
+	(&["Camera"], DataType::Enum("ProjectionType"), &["ProjectionType"]),
+	(&["Camera"], DataType::Value(VariantType::Float32), &["OrthographicSize"]),
+	(&["Decal"], DataType::Enum("ResamplerMode"), &["ResampleMode"]),
+	(&["Lighting"], DataType::Value(VariantType::Float32), &["AmbientOcclusionIntensity"]),
+	(&["ParticleEmitter"], DataType::Value(VariantType::Bool), &["DetailEnabled", "WarpEnabled"]),
+	(&["ParticleEmitter"], DataType::Value(VariantType::Content), &["DetailContent", "WarpContent"]),
+	(&["ParticleEmitter"], DataType::Value(VariantType::NumberRange), &["DetailRotation", "DetailRotSpeed", "WarpRotation", "WarpRotSpeed"]),
+	(&["ParticleEmitter"], DataType::Value(VariantType::NumberSequence), &["AlphaErosion", "BaseWarpStrength", "DetailScrollSpeedX", "DetailScrollSpeedY", "DetailSize", "DetailSquash", "DetailWarpStrength", "WarpScrollSpeedX", "WarpScrollSpeedY", "WarpSize", "WarpSquash"]),
+	(&["BoxHandleAdornment", "ConeHandleAdornment", "CylinderHandleAdornment", "ImageHandleAdornment", "PyramidHandleAdornment", "SphereHandleAdornment"], DataType::Value(VariantType::Bool), &["DoubleSided"]),
+];
+
 fn reading() -> &'static Reading {
 	static READING: OnceLock<Reading> = OnceLock::new();
 	READING.get_or_init(|| {
@@ -195,13 +211,16 @@ fn reading() -> &'static Reading {
 				property.kind = PropertyKind::Canonical { serialization: PropertySerialization::Serializes };
 			}
 		}
-		// each class with its superclasses' (a Texture's Decal.Texture, a Tool's BackpackItem.TextureId)
-		// documented properties newer than the database: an XML file's would be dropped
-		for (class_name, name) in [("Lighting", "AmbientOcclusionIntensity"), ("Atmosphere", "StartDistance")] {
-			if let Some(class) = database.classes.get_mut(class_name) {
-				class.properties.entry(name).or_insert_with(|| PropertyDescriptor::new(name, DataType::Value(VariantType::Float32)));
+		for (classes, data_type, names) in NEWER {
+			for class in classes {
+				if let Some(class) = database.classes.get_mut(class) {
+					for &name in names {
+						class.properties.entry(name).or_insert_with(|| PropertyDescriptor::new(name, data_type.clone()));
+					}
+				}
 			}
 		}
+		// each class with its superclasses' (a Texture's Decal.Texture, a Tool's BackpackItem.TextureId)
 		let mut content_ids: HashMap<&'static str, Vec<(Ustr, PropertyMigration<'static>)>> = HashMap::new();
 		let mut color3uint8_props: HashMap<&'static str, Vec<Ustr>> = HashMap::new();
 		let mut serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>> = HashMap::new();

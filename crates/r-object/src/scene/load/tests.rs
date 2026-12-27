@@ -36,6 +36,51 @@
 		assert!(document.dom.descendants().all(|instance| !instance.properties.contains_key(&rbx_dom_weak::ustr("Texture"))));
 	}
 
+	/// The properties r-object reads that are newer than the reflection database are read from an XML file as from a binary one.
+	#[test]
+	fn an_xml_file_keeps_properties_newer_than_the_database() {
+		use rbx_dom_weak::types::{Content, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Variant};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let on = Variant::from(true);
+		let item = Variant::from(Enum::from_u32(1));
+		let number = Variant::from(2.5f32);
+		let content = Variant::from(Content::from_uri("rbxassetid://1"));
+		let range = Variant::from(NumberRange::new(10.0, 20.0));
+		let sequence = Variant::from(NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.5, 0.0), NumberSequenceKeypoint::new(1.0, 2.0, 0.0)] });
+		let mut newer: Vec<(&str, &str, &Variant)> = vec![
+			("Atmosphere", "StartDistance", &number),
+			("Camera", "OrthographicMode", &item),
+			("Camera", "OrthographicSize", &number),
+			("Camera", "ProjectionType", &item),
+			("Decal", "ResampleMode", &item),
+			("Lighting", "AmbientOcclusionIntensity", &number),
+			("Texture", "ResampleMode", &item),
+		];
+		newer.extend(["Box", "Cone", "Cylinder", "Image", "Pyramid", "Sphere"].map(|shape| (shape, "DoubleSided", &on)));
+		newer.extend(["DetailEnabled", "WarpEnabled"].map(|name| ("ParticleEmitter", name, &on)));
+		newer.extend(["DetailContent", "WarpContent"].map(|name| ("ParticleEmitter", name, &content)));
+		newer.extend(["DetailRotation", "DetailRotSpeed", "WarpRotation", "WarpRotSpeed"].map(|name| ("ParticleEmitter", name, &range)));
+		newer.extend(["DetailScrollSpeedX", "DetailScrollSpeedY", "DetailSize", "DetailSquash", "WarpScrollSpeedX", "WarpScrollSpeedY", "WarpSize", "WarpSquash"].map(|name| ("ParticleEmitter", name, &sequence)));
+		newer.extend(["AlphaErosion", "BaseWarpStrength", "DetailWarpStrength"].map(|name| ("ParticleEmitter", name, &sequence)));
+
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		for &(class, name, value) in &newer {
+			let class = if name == "DoubleSided" { format!("{class}HandleAdornment") } else { class.to_string() };
+			dom.insert(dom.root_ref(), InstanceBuilder::new(class).with_property(name, value.clone()));
+		}
+		let (mut xml, mut binary) = (Vec::new(), Vec::new());
+		rbx_xml::to_writer(&mut xml, &dom, dom.root().children(), rbx_xml::EncodeOptions::new().property_behavior(rbx_xml::EncodePropertyBehavior::WriteUnknown)).unwrap();
+		rbx_binary::to_writer(&mut binary, &dom, dom.root().children()).unwrap();
+		for (form, bytes) in [("XML", xml), ("binary", binary)] {
+			let dom = super::read_bytes(&bytes).unwrap().dom;
+			for (&referent, &(_, name, value)) in dom.root().children().iter().zip(&newer) {
+				let instance = dom.get_by_ref(referent).unwrap();
+				assert_eq!(instance.properties.get(&rbx_dom_weak::ustr(name)), Some(value), "{}.{name} in {form}", instance.class);
+			}
+		}
+	}
+
 	/// A content ID's old name and its Content property name one value, either way round, on the class
 	/// that has it and the classes inheriting it; other properties are none.
 	#[test]
