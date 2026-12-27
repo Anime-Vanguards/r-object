@@ -51,8 +51,14 @@ static AT_12: Shot = Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.
 /// Under level 12 a large blur ends sooner than its Size says (post::BLUR_OWN_REACH_FROM_LEVEL): how each place changes from level 12 to
 /// 11, in the middle of the green tile, 44 and 24 pixels within its left edge, 24 to 60 past it and 36 past its right one. The changes and
 /// not the levels, and to within 3 of 255: on that Mac every reach is a texel longer than r-object's, at both levels.
+///
+/// One place may be 3.5 off ([`BY_ROUNDING`], 24 pixels past the left edge). Since flat light is slightly brighter (1.9832), its green at
+/// level 12 is 65.0 where it was 64.5, nearer to Studio's 66.25, and at level 11 it is 58.0 as before, where Studio has 62.5: no level there
+/// lies further from Studio's, but the change between the two is 3.25 off where it was 2.75. What keeps them apart is the texel by which the
+/// Mac's blur reaches further. So level 12's green is held to Studio's there too, and the limit goes back to 3 if the blur ever takes the Mac's reach.
 #[test]
 fn a_large_blur_ends_sooner_at_level_11_than_at_12() {
+	const BY_ROUNDING: [usize; 2] = [958, 416];
 	let recorded: [([usize; 2], [f32; 3], [f32; 3]); 8] = [
 		([1117, 416], [89.0, 158.0, 63.0], [89.0, 158.0, 63.0]),
 		([1026, 416], [88.75, 157.0, 62.5], [87.0, 152.75, 61.0]),
@@ -66,6 +72,10 @@ fn a_large_blur_ends_sooner_at_level_11_than_at_12() {
 	let [low, whole] = [&AT_11, &AT_12].map(|shot| recorded.map(|(at, ..)| shot.level(at)));
 	for (((at, studio_low, studio_whole), low), whole) in recorded.into_iter().zip(low).zip(whole) {
 		let [drawn, studio] = [(low, whole), (studio_low, studio_whole)].map(|(low, whole)| Vec3::from(low) - Vec3::from(whole));
-		assert!((drawn - studio).abs().max_element() <= 3.0, "{at:?} changes by {drawn}, in Studio by {studio}");
+		let limit = if at == BY_ROUNDING { 3.5 } else { 3.0 };
+		assert!((drawn - studio).abs().max_element() <= limit, "{at:?} changes by {drawn}, in Studio by {studio}");
+		if at == BY_ROUNDING {
+			assert!((whole[1] - studio_whole[1]).abs() <= 1.5, "{at:?} at level 12 has green {}, Studio {}", whole[1], studio_whole[1]);
+		}
 	}
 }
