@@ -104,7 +104,7 @@ Terrain Clouds draw one look at every level.
 
 ## Output files and pixel IDs
 
-By default, `r-object render` writes one PNG per view plus `summary.json` (cameras, part count, scene bounds, `stats.framed`, particle/beam/trail counts, `guis` drawn and skipped with reasons, missing assets with reasons, and timings). Pass `--json` to print the summary to stdout.
+By default, `r-object render` writes one PNG per view plus `summary.json` (cameras, part count, scene bounds, `stats.framed`, particle/beam/trail counts, `guis` drawn and skipped with reasons, missing assets with reasons, those of `ViewportFrame`s' worlds included, and timings). Pass `--json` to print the summary to stdout.
 
 Additional machine-readable outputs:
 - **`--ids`** (job JSON: `"ids": true`): writes `<view>.ids.png` (24-bit part index + 1 encoded in RGB low-byte-first, `0` = background), `<view>.depth.png` (the same pass's depth, below), `parts.json` (path, class, material, transparency, position) and `visible.json` (visible pixel counts per part per view). Each view in `summary.json` names its files as `idsFile` and `depthFile`. Combine with `--no-png` to run fast visibility sweeps without encoding color PNGs.
