@@ -55,6 +55,9 @@ pub mod render {
         pub use r_object_render::render::beams::in_render;
     }
     #[cfg(test)]
+    #[allow(unused_imports)]
+    pub(crate) use r_object_light::render::blend_order;
+    #[cfg(test)]
     mod blend_order_tests;
     #[cfg(test)]
     mod camera_reuse_tests;
@@ -168,6 +171,8 @@ pub mod render {
     mod recorded_character_heads_tests;
     #[cfg(test)]
     mod recorded_decal_material_tests;
+    #[cfg(test)]
+    mod recorded_many_ties_tests;
     #[cfg(test)]
     mod recorded_ties_tests;
     #[cfg(test)]

@@ -36,6 +36,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
+	#[inline]
 	pub fn new((low, high): (Vec3, Vec3), world: Affine3A) -> Self {
 		let center = world.transform_point3((low + high) * 0.5);
 		let half = (high - low) * 0.5;
@@ -185,10 +186,64 @@ impl Frustum {
 		Self { planes: [w + x, w - x, w + y, w - y, z, w - z] }
 	}
 
+	/// Bit-exact key of the six frustum planes, for view-level caches.
+	#[doc(hidden)]
+	pub fn bits(&self) -> [u32; 24] {
+		let mut out = [0u32; 24];
+		for (i, plane) in self.planes.iter().enumerate() {
+			let arr = plane.to_array();
+			out[i * 4] = arr[0].to_bits();
+			out[i * 4 + 1] = arr[1].to_bits();
+			out[i * 4 + 2] = arr[2].to_bits();
+			out[i * 4 + 3] = arr[3].to_bits();
+		}
+		out
+	}
+
+	#[inline]
 	pub fn intersects(&self, bounds: Bounds) -> bool {
 		!self.planes.iter().any(|plane| {
 			let normal = plane.truncate();
 			normal.dot(bounds.center) + plane.w + normal.abs().dot(bounds.extent) < 0.0
+		})
+	}
+
+	/// Strictly inside `intersects` with generous margin so any box containing `[low, high]`
+	/// is guaranteed to pass [`Frustum::intersects`] even under `Bounds::new` rounding.
+	#[doc(hidden)]
+	#[inline]
+	pub fn strictly_intersects_box(&self, low: Vec3, high: Vec3) -> bool {
+		let center = (low + high) * 0.5;
+		let extent = (high - low) * 0.5;
+		let abs_c = center.abs();
+		self.planes.iter().all(|plane| {
+			let normal = plane.truncate();
+			let abs_n = normal.abs();
+			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
+			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
+			lhs > 1e-3 * scale
+		})
+	}
+
+	/// Strictly outside `intersects` with generous margin so any box contained in `[low, high]`
+	/// (including `Bounds::new`'s margin) is guaranteed to fail [`Frustum::intersects`].
+	#[doc(hidden)]
+	#[inline]
+	pub fn strictly_outside_box(&self, low: Vec3, high: Vec3) -> bool {
+		let center = (low + high) * 0.5;
+		let extent = (high - low) * 0.5;
+		let abs_c = center.abs();
+		// Upper bound on `Bounds::new((sub_low, sub_high), IDENTITY)`'s isotropic margin for every
+		// sub-box `[sub_low, sub_high] ⊆ [low, high]`.
+		let max_coord = low.abs().max(high.abs()).max_element();
+		let bounds_margin = 2e-4 + (max_coord + extent.max_element()) * 4e-6;
+		self.planes.iter().any(|plane| {
+			let normal = plane.truncate();
+			let abs_n = normal.abs();
+			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
+			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
+			let extra = (abs_n.x + abs_n.y + abs_n.z) * bounds_margin;
+			lhs + extra < -1e-3 * scale
 		})
 	}
 

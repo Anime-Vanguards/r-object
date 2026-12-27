@@ -1062,3 +1062,77 @@
 		assert!(reaches && !building);
 		assert_eq!(frame(200.0, 20.0, true).0, 0, "a frame in which nothing moves");
 	}
+
+	/// The list that orders see-through parts at one distance is kept while only the camera moves,
+	/// updated incrementally in place when a part moves (matching a fresh render byte-for-byte),
+	/// and isolated if an external holder keeps a clone of an earlier frame's list.
+	#[test]
+	fn a_live_view_keeps_and_updates_its_list_of_see_through_parts() {
+		use crate::render::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let state = FixtureState::new("live-listed");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = ModelBuilder::new("Pair");
+		for size in [2.0, 1.0] {
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::X), size: Vec3::splat(size), transparency: 0.4, cast_shadow: false, ..Default::default() });
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.live = true;
+		let kept = ClipKept::live();
+
+		let view_at = |eye: f32| [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [eye, 3.0, -9.0], target: [1.0, 0.0, 0.0], fov: 50.0 }, bloom: false, ..Default::default() }];
+
+		// Frame 0: builds `Listed` once.
+		let (img0, _) = renderer.render_kept(&scene, &view_at(4.0), &kept).unwrap();
+		let (ptr0, gens0) = {
+			let guard = kept.live_cache.lock();
+			let arc = &guard.as_ref().expect("live layout").geometry.listed;
+			(Arc::as_ptr(arc) as usize, arc.get().expect("list built").lock().generations())
+		};
+
+		// Frame 1: camera moves only -> same Arc, same generations.
+		let (img1, _) = renderer.render_kept(&scene, &view_at(-4.0), &kept).unwrap();
+		let (ptr1, gens1) = {
+			let guard = kept.live_cache.lock();
+			let arc = &guard.as_ref().expect("live layout").geometry.listed;
+			(Arc::as_ptr(arc) as usize, arc.get().expect("list kept").lock().generations())
+		};
+		assert_eq!(ptr0, ptr1, "nothing changed but the camera");
+		assert_eq!(gens0, gens1, "camera move must not mutate the list");
+		let (fresh1, _) = renderer.render_kept(&scene, &view_at(-4.0), &ClipKept::new()).unwrap();
+		assert_eq!(img1[0].rgba, fresh1[0].rgba);
+
+		// Frame 2: both parts move while no external clone is held -> reused in place (same Arc), generations advance, byte-identical to fresh.
+		for part in &mut scene.parts {
+			Arc::make_mut(part).cframe.translation.x = 1.5;
+		}
+		let (img2, _) = renderer.render_kept(&scene, &view_at(-4.0), &kept).unwrap();
+		let (ptr2, gens2, held_clone) = {
+			let guard = kept.live_cache.lock();
+			let arc = &guard.as_ref().expect("live layout").geometry.listed;
+			(Arc::as_ptr(arc) as usize, arc.get().expect("list updated").lock().generations(), arc.clone())
+		};
+		assert_eq!(ptr1, ptr2, "unshared list updates incrementally in place");
+		assert!(gens2.2 > gens1.2, "thing generation must advance on part move: {gens1:?} -> {gens2:?}");
+		let (fresh2, _) = renderer.render_kept(&scene, &view_at(-4.0), &ClipKept::new()).unwrap();
+		assert_eq!(img2[0].rgba, fresh2[0].rgba);
+
+		// Frame 3: external clone `held_clone` is alive -> mutation allocates a fresh Arc so `held_clone` stays untouched.
+		for part in &mut scene.parts {
+			Arc::make_mut(part).cframe.translation.x = 2.0;
+		}
+		let (img3, _) = renderer.render_kept(&scene, &view_at(-4.0), &kept).unwrap();
+		let ptr3 = {
+			let guard = kept.live_cache.lock();
+			let arc = &guard.as_ref().expect("live layout").geometry.listed;
+			assert!(arc.get().is_some());
+			Arc::as_ptr(arc) as usize
+		};
+		assert_ne!(ptr2, ptr3, "shared list must not mutate through a live clone");
+		assert_eq!(held_clone.get().unwrap().lock().generations(), gens2, "held clone stays unchanged");
+		let (fresh3, _) = renderer.render_kept(&scene, &view_at(-4.0), &ClipKept::new()).unwrap();
+		assert_eq!(img3[0].rgba, fresh3[0].rgba);
+		let _ = img0;
+	}

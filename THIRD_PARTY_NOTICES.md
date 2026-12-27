@@ -62,6 +62,11 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
   [NVIDIA Texture Tools](https://github.com/castano/nvidia-texture-tools) at aeddd65f81d3, Copyright (c)
   2009-2011 Ignacio Castano, Copyright (c) 2007-2009 NVIDIA Corporation, under the MIT license above.
 
+- `crates/r-object/src/render/blend_order.rs`: the order of more than 32 see-through things follows the steps of `std::sort` in
+  `stl/inc/algorithm` of [Microsoft's C++ Standard Library](https://github.com/microsoft/STL) at e1ed302683e5, Copyright (c)
+  Microsoft Corporation, licensed Apache-2.0 WITH LLVM-exception (https://llvm.org/LICENSE.txt). It is written anew in Rust,
+  with a stable sort in place of its insertion sort and its heap sort.
+
 - `crates/r-object-image/src/bc.rs`: the BCn decoders follow the arithmetic of
   [bcdec](https://github.com/iOrange/bcdec) by iOrange, licensed MIT OR Unlicense; used here
   under the Unlicense. The tests compare against the `bcdec_rs` crate (MIT), a dev-dependency.

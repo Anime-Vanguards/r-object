@@ -34,6 +34,8 @@ pub mod render {
         pub(crate) use r_object_draw::render::beams::in_draw::BeamVertex;
     }
     #[doc(hidden)]
+    pub mod blend_order;
+    #[doc(hidden)]
     pub mod bloom;
     pub use r_object_scene::render::camera;
     pub(crate) use r_object_scene::render::scene_scale::{SCENE_CAP, WHITE_RADIANCE};

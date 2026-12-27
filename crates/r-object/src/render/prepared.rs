@@ -156,6 +156,9 @@ pub struct PreparedGeometry {
 	/// Shadow-casting parts indexed for Soft local-light visibility (`lightgrid::LocalFillers`), built lazily
 	/// on the first Soft view with shadowed local lights and shared across views and LOD variants.
 	pub local_fillers: Arc<std::sync::OnceLock<super::lightgrid::LocalFillers>>,
+	/// Its see-through parts as the order of what blends lists them (`blend_order::Listed`), built by the first view with two at one
+	/// distance and shared as `local_fillers` is.
+	pub listed: Arc<std::sync::OnceLock<parking_lot::Mutex<super::blend_order::Listed>>>,
 	/// Cached `[organic_noise, surface_albedo, surface_normal]` views (all loaded whole) so
 	/// `frame_bind_group` avoids per-call texture mutex locks.
 	pub frame_views: Arc<std::sync::OnceLock<[wgpu::TextureView; 3]>>,
@@ -197,6 +200,7 @@ impl PreparedGeometry {
 			missing: self.missing.clone(),
 			families: std::sync::OnceLock::new(),
 			local_fillers: self.local_fillers.clone(),
+			listed: self.listed.clone(),
 			frame_views: self.frame_views.clone(),
 		}
 	}

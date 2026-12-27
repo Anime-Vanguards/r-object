@@ -188,6 +188,7 @@ pub mod beams {
     #[doc(hidden)]
     pub mod in_render;
 }
+pub(crate) use r_object_light::render::blend_order;
 #[doc(hidden)]
 pub use r_object_light::render::bloom;
 pub use r_object_scene::render::camera;
@@ -6188,6 +6189,7 @@ impl Renderer {
 			missing: if moving { Vec::new() } else { stats.missing[missing_before..].to_vec() },
 			families: std::sync::OnceLock::new(),
 			local_fillers: Arc::new(std::sync::OnceLock::new()),
+			listed: Arc::new(std::sync::OnceLock::new()),
 			frame_views: Arc::new(std::sync::OnceLock::new()),
 		};
 		if none {
@@ -9220,8 +9222,8 @@ impl Renderer {
 		// the larger of two still squares under the smaller, and one sent away from the camera over one that
 		// stays; those whose boxes are as near, or both hold the eye, keep their order in the file. Only at one
 		// place: an effect's fire, its emitters a few studs apart, keeps the order of their places, and 0.002
-		// studs nearer wins over any box. Studio keeps to this while it draws 32 see-through things or fewer;
-		// from the 33rd on some pairs at one place turn round, by no rule we found.
+		// studs nearer wins over any box. This and the parts' order below hold for up to 32 see-through things in
+		// view: from the 33rd on many pairs turn round (`blend_order`, after this sort).
 		// Parts at one distance draw in the order they were made in, the one made last over the others, whatever their sizes, shapes
 		// and materials, for a script's as for a file's (fleet-1224-worldtext/issue95-1, two sessions of our own automation tool: two parts on
 		// one centre at Transparency 0.4, of two sizes or shapes or as crossed panes, SmoothPlastic, Plastic, Wood and Neon alone and
@@ -9233,8 +9235,7 @@ impl Renderer {
 		// board's sorting scenes with two parts on one centre were recorded that way, as were the 43 scenes of ties-1, which showed the
 		// one made first on top (and switched Plastic, Wood and ForceField to SmoothPlastic before each picture, so they say nothing of
 		// those materials).
-		// Not known: ForceField made last (only some of its faces lie on top), and many parts at once (of 20 pairs in one view six show
-		// the first on top from the side, all 20 the later from the front).
+		// Not known: ForceField made last (only some of its faces lie on top).
 		// Glass draws before the rest, in a pass of its own, the larger first (an effect's rings: eight Glass spheres on one
 		// centre, 7.42 to 4.67 studs across in no order in the file, each ring drawn where no smaller sphere covers it). An
 		// adornment and the parts at its place go by size, as nothing was recorded for them. Decals tied in distance go by ZIndex, on parts of
@@ -9262,10 +9263,72 @@ impl Renderer {
 		// (each item's place in the order the scene made them: what the sort keeps for ties but parts')
 		let mut placed: Vec<(usize, (f32, Blended))> = std::mem::take(&mut transparent).into_iter().enumerate().collect();
 		placed.sort_by(|(a_place, a), (b_place, b)| {
-			let (first, second) = (tie(a, *a_place), tie(b, *b_place));
-			b.0.total_cmp(&a.0).then(first.0.cmp(&second.0)).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
+			b.0.total_cmp(&a.0).then_with(|| {
+				let (first, second) = (tie(a, *a_place), tie(b, *b_place));
+				first.0.cmp(&second.0).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
+			})
 		});
-		transparent = placed.into_iter().map(|(_, item)| item).collect();
+		// parts at one distance, and emitters at one, in the order the whole list of see-through things gives them: from the 33rd thing on
+		// that turns many pairs round. Only where all of it is recorded: with a beam, a trail, a GUI or a legacy effect in view, or a
+		// ForceField, an adornment or a character's see-through part in a cell in view, they keep the order above
+		let alike = |(a_depth, a): &(f32, Blended), (b_depth, b): &(f32, Blended)| {
+			a_depth == b_depth
+				&& match (a, b) {
+					(Blended::Part(a), Blended::Part(b)) => !a.glass && !a.with_glass && !b.glass && !b.with_glass,
+					(Blended::Particles(_), Blended::Particles(_)) => true,
+					_ => false,
+				}
+		};
+		let mut tied_runs: Vec<std::ops::Range<usize>> = Vec::new();
+		let mut next_transparent = Vec::with_capacity(placed.len());
+		for (_, item) in placed {
+			let idx = next_transparent.len();
+			if let Some(prev) = next_transparent.last()
+				&& alike(prev, &item)
+			{
+				if let Some(last) = tied_runs.last_mut()
+					&& last.end == idx
+				{
+					last.end = idx + 1;
+				} else {
+					tied_runs.push(idx - 1..idx + 1);
+				}
+			}
+			next_transparent.push(item);
+		}
+		transparent = next_transparent;
+		let effect = |draw: &particles::ParticleDraw| scene.particles[draw.emitter].linear || scene.particles[draw.emitter].mount.is_some();
+		if !tied_runs.is_empty()
+			&& beam_view.draws.is_empty()
+			&& trail_view.draws.is_empty()
+			&& view_guis.draws.iter().all(|draw| draw.overlay)
+			&& !particle_view.draws.iter().any(effect)
+		{
+			let live = clip.is_some_and(|kept| kept.live_gpu);
+			let casters = prepared.casters();
+			let listed = casters.listed.get_or_init(|| Mutex::new(blend_order::Listed::new_for(scene, casters, live)));
+			let mut listed = listed.lock();
+			listed.apply_pending(scene, casters);
+			// (parts sort PART_SORT_BACK further back than they are, which the list takes off the emitters)
+			let emitters = particle_view.draws.iter().map(|draw| (draw.emitter, draw.reach, camera.depth(draw.center) - scene.particles[draw.emitter].z_offset - PART_SORT_BACK));
+			let draws_len = prepared.draws.len();
+			listed.reorder_tied(
+				scene,
+				casters,
+				&camera,
+				&frustum,
+				coverage,
+				draws_len,
+				emitters,
+				&mut transparent,
+				&tied_runs,
+				|(_, blended)| match blended {
+					Blended::Part(draw) => Some(residency::draw_index(prepared, draw)),
+					Blended::Particles(draw) => Some(draws_len + draw.emitter),
+					_ => None,
+				},
+			);
+		}
 		// a character's see-through parts after all of that but what is drawn over the world; Glass and the opaque parts whose alpha blends keep
 		// their places. (Under a depth of field each stays in its far blur's layer.) A Trail and a Fire weren't recorded: they go as Beams do
 		let on_top = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.on_top.is_some());

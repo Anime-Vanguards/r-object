@@ -454,6 +454,7 @@ impl Renderer {
 				missing: arc.missing.clone(),
 				families: std::sync::OnceLock::new(),
 				local_fillers: arc.local_fillers.clone(),
+				listed: arc.listed.clone(),
 				frame_views: arc.frame_views.clone(),
 			},
 		};
@@ -471,6 +472,7 @@ impl Renderer {
 		let mut grid_place = prev_geom.grid_place;
 		let prev_families = prev_geom.families;
 		let prev_local_fillers = prev_geom.local_fillers;
+		let mut prev_listed = prev_geom.listed;
 		let prev_frame_views = prev_geom.frame_views;
 		let mut dirty_inst_indices: Vec<usize> = Vec::with_capacity(fast_patches.len() * 2 + full_reprepare.len() * 2);
 
@@ -1201,6 +1203,44 @@ impl Renderer {
 		let instance_count = cache.instances.len().max(1);
 		let no_lights = cache.no_lights.clone();
 		let organic_changed = organic_noise.is_some() != prev_had_organic;
+		let listed = if layout_changed {
+			Arc::new(std::sync::OnceLock::new())
+		} else {
+			let any_listed_edit = fast_patches.iter().any(|&(_, cframe, _, _)| cframe)
+				|| !skinned_patches.is_empty()
+				|| !full_reprepare.is_empty();
+			if !any_listed_edit {
+				prev_listed
+			} else if let Some(lock) = Arc::get_mut(&mut prev_listed) {
+				if let Some(listed_mutex) = lock.get_mut() {
+					let edits = fast_patches
+						.iter()
+						.filter(|&&(_, cframe, _, _)| cframe)
+						.map(|&(pos, ..)| super::blend_order::PendingEdit {
+							part: pos as u32,
+							first_draw: cache.offsets[pos].1,
+							draw_count: parts[pos].draws.len() as u32,
+							full: false,
+						})
+						.chain(skinned_patches.iter().map(|&(pos, _)| super::blend_order::PendingEdit {
+							part: pos as u32,
+							first_draw: cache.offsets[pos].1,
+							draw_count: parts[pos].draws.len() as u32,
+							full: false,
+						}))
+						.chain(full_reprepare.iter().map(|&pos| super::blend_order::PendingEdit {
+							part: pos as u32,
+							first_draw: cache.offsets[pos].1,
+							draw_count: parts[pos].draws.len() as u32,
+							full: true,
+						}));
+					listed_mutex.get_mut().record_live_edits(edits, parts.len());
+				}
+				prev_listed
+			} else {
+				Arc::new(std::sync::OnceLock::new())
+			}
+		};
 		let prepared_geom = Arc::new(prepared::PreparedGeometry {
 			draws,
 			instances: instance_buffer,
@@ -1222,6 +1262,7 @@ impl Renderer {
 			missing: Vec::new(),
 			families: if full_reprepare.is_empty() && !layout_changed { prev_families } else { std::sync::OnceLock::new() },
 			local_fillers: if local_filler_touched { Arc::new(std::sync::OnceLock::new()) } else { prev_local_fillers },
+			listed,
 			frame_views: if organic_changed { Arc::new(std::sync::OnceLock::new()) } else { prev_frame_views },
 		});
 		cache.geometry = prepared_geom.clone();
