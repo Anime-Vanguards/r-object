@@ -4996,3 +4996,63 @@
 		assert_eq!(doc.dom.get_by_ref(parent_b).unwrap().children(), children_b.as_slice(), "parent B children order must match exactly");
 		assert_eq!(doc.dom.root().children(), initial_root_children.as_slice(), "root must have no leftover staging folder");
 	}
+
+	/// Frame times any length of time apart: an emitter draws the first 4,096 of the particles its Rate counts up between them, the same
+	/// in a still, a clip and a live scene.
+	#[test]
+	fn an_emitter_draws_after_any_gap_between_frames() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let read = |resolved: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			resolved.apply_history(document, &mut scene);
+			scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.stream, birth.index, birth.born.to_bits(), birth.spawned.to_bits())).collect::<Vec<_>>()
+		};
+		// (f32's next number after 1e9 is 64 on; the last gap counts up more particles than f64 has whole numbers for)
+		for (gap, next) in [(1e9f32, 1e9 + 64.0), (1e30, 2e30)] {
+			let mut model = ModelBuilder::new("Fx");
+			let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
+			model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 400.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
+			let mut document = model.into_document();
+			let frames = vec![0.0, 0.01, gap, next];
+			let whole = Playback { frames: Some(frames.clone()), ..Default::default() };
+			let still = |document: &mut Document, time: f32| {
+				let resolved = whole.resolve_at(document, time).unwrap();
+				let undo = resolved.apply_state(document).unwrap();
+				let births = read(&resolved, document);
+				undo.restore(document);
+				births
+			};
+			let last = still(&mut document, next);
+			assert_eq!(last.len(), 4096, "{gap}");
+			assert!(last.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1 && pair[1].1 == pair[0].1 + 1), "{gap}");
+
+			let mut clip = whole.resolve_at(&document, 0.0).unwrap();
+			for &time in &frames {
+				assert!(clip.at(time));
+				let undo = clip.apply_state(&mut document).unwrap();
+				let births = read(&clip, &document);
+				undo.restore(&mut document);
+				assert_eq!(births, still(&mut document, time), "a clip at {time}");
+			}
+
+			for fast in [false, true] {
+				let mut playback = Playback { frames: Some(frames[..2].to_vec()), ..Default::default() };
+				let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, frames[1], true, fast).unwrap();
+				read(live.resolved(), &document);
+				for &time in &frames[2..] {
+					playback.frames.as_mut().unwrap().push(time);
+					overlay.switch_to_file(&mut document);
+					let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+					assert_eq!(grown.anew, None);
+					let expected = still(&mut document, time);
+					overlay.switch_to_applied(&mut document);
+					live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+					assert_eq!(read(live.resolved(), &document), expected, "a live scene at {time}, fast={fast}");
+				}
+				overlay.switch_to_file(&mut document);
+			}
+		}
+	}

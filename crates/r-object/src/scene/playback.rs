@@ -55,6 +55,21 @@ const LONGEST: f32 = 864_000.0;
 /// next frame.
 const RATE_WHOLE: f64 = 1e-9;
 
+/// The most particles one step's births are listed for, and the most a [`RateScan`] holds: twice what an emitter draws from.
+const RATE_HELD: usize = 8192;
+
+/// How many whole particles a Rate emitter's `count` emits, and the count left: what taking 1 off for as long as it is past a whole one
+/// ([`RATE_WHOLE`]) gives, to the bit. A count past 2^53, up to which f64 has every whole number, is taken as 2^53.
+fn whole_particles(count: f64) -> (u64, f64) {
+	if count.is_nan() || count <= 1.0 + RATE_WHOLE {
+		return (0, count);
+	}
+	let count = count.min((1u64 << 53) as f64);
+	let whole = count.floor() - 1.0;
+	let left = count - whole;
+	if left > 1.0 + RATE_WHOLE { (whole as u64 + 1, left - 1.0) } else { (whole as u64, left) }
+}
+
 /// A frame's step of particle time `step` (its wall step `wall`) as Rate emission counts it: the part
 /// that counts in that frame (at most 1/60 s of wall time's worth) and the rest, which counts with the
 /// next frame (particle-rate-start). Steps within 0.1 ms of 1/60 s are a 60-frames-a-second grid's and
@@ -2971,14 +2986,15 @@ impl RateScan {
 
 	/// Steps Rate's accumulator through `frames` from `index` on (the playback's frames through the moment drawn; module
 	/// docs of [`Resolved::emitter_history`]'s Rate). The births already dead at `now` leave the live ring first; a
-	/// `monotonic` clock's births go into it, the others to `direct` (frame, particle time, spawn time, stream). The
-	/// substeps taken.
+	/// `monotonic` clock's births go into it, the first [`RATE_HELD`] of the others to `direct` (frame, particle time, spawn time,
+	/// stream). The substeps taken.
 	#[allow(clippy::too_many_arguments)]
 	fn step(&mut self, frames: &[f32], timeline: &Timeline, start: f32, now: f32, cleared: f32, longest: f32, rate: f64, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) -> u64 {
 		while self.live.front().is_some_and(|birth| birth.frame < cleared || (now - birth.pt).max(0.0) > longest) {
 			self.live.pop_front();
 		}
 		self.capped = false;
+		let mut direct_room = RATE_HELD;
 		let mut previous_spawn = self.previous.map(|prev| timeline.spawn_time(start, prev));
 		let mut substeps = 0u64;
 		let frame_count = frames.len();
@@ -3033,23 +3049,30 @@ impl RateScan {
 				let (counted, rest) = emission_step(cur_s - prev_s, frame - prev);
 				self.accumulated += rate * (self.deferred + counted);
 				self.deferred = rest;
-				if self.accumulated > 1.0 + RATE_WHOLE {
+				let (emitted, left) = whole_particles(self.accumulated);
+				if emitted > 0 {
+					self.accumulated = left;
+					let before = self.stream;
+					// (far below u64's end, for the bursts' particles counted on top)
+					self.stream = (before + emitted).min(1 << 62);
 					let pt = timeline.particle_time(start, frame);
 					let age = (now - pt).max(0.0);
-					while self.accumulated > 1.0 + RATE_WHOLE {
-						self.accumulated -= 1.0;
-						self.stream += 1;
-						self.newest = Some((frame, pt, cur_s));
-						if frame >= cleared && age <= longest {
-							if monotonic && !self.capped {
-								if self.live.len() < 8192 {
-									self.live.push_back(RateBirth { frame, pt, cur_s, stream: self.stream });
-								} else {
-									self.capped = true;
-								}
-							} else if !monotonic {
-								direct(frame, pt, cur_s, self.stream);
+					self.newest = Some((frame, pt, cur_s));
+					if frame >= cleared && age <= longest {
+						// they share all but their number, so only those there is room for are listed
+						let room = if monotonic { RATE_HELD.saturating_sub(self.live.len()) } else { direct_room };
+						let listed = (self.stream - before).min(room as u64);
+						for stream in before + 1..=before + listed {
+							if monotonic {
+								self.live.push_back(RateBirth { frame, pt, cur_s, stream });
+							} else {
+								direct(frame, pt, cur_s, stream);
 							}
+						}
+						if monotonic {
+							self.capped |= self.stream - before > listed;
+						} else {
+							direct_room -= listed as usize;
 						}
 					}
 				}
@@ -6220,5 +6243,123 @@ mod nonfinite_tests {
 		let keys: Vec<crate::video::CameraKey> = serde_json::from_str(&text).unwrap();
 		let (keys, _) = crate::video::normalize_camera_track(keys, true);
 		assert_eq!(keys.iter().map(|key| key.fov).collect::<Vec<_>>(), [70.0, 120.0, 1.0, 55.0, 70.0]);
+	}
+}
+
+#[cfg(test)]
+mod rate_tests {
+	use super::*;
+
+	/// The rule as it reads: 1 comes off the count, and a particle leaves, for as long as it is past a whole one.
+	fn one_by_one(mut count: f64) -> (u64, f64) {
+		let mut emitted = 0;
+		while count > 1.0 + RATE_WHOLE {
+			count -= 1.0;
+			emitted += 1;
+		}
+		(emitted, count)
+	}
+
+	/// [`RateScan::step`] of an emitter that is on all along, each particle taken off the count and listed by itself.
+	#[allow(clippy::too_many_arguments)]
+	fn step_one_by_one(scan: &mut RateScan, frames: &[f32], timeline: &Timeline, now: f32, longest: f32, rate: f64, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) {
+		while scan.live.front().is_some_and(|birth| (now - birth.pt).max(0.0) > longest) {
+			scan.live.pop_front();
+		}
+		scan.capped = false;
+		for &frame in &frames[scan.index..] {
+			let cur_s = timeline.spawn_time(0.0, frame);
+			if let Some(previous) = scan.previous {
+				let (counted, rest) = emission_step(cur_s - timeline.spawn_time(0.0, previous), frame - previous);
+				scan.accumulated += rate * (scan.deferred + counted);
+				scan.deferred = rest;
+				let pt = timeline.particle_time(0.0, frame);
+				while scan.accumulated > 1.0 + RATE_WHOLE {
+					scan.accumulated -= 1.0;
+					scan.stream += 1;
+					if (now - pt).max(0.0) <= longest {
+						if monotonic && !scan.capped {
+							if scan.live.len() < RATE_HELD {
+								scan.live.push_back(RateBirth { frame, pt, cur_s, stream: scan.stream });
+							} else {
+								scan.capped = true;
+							}
+						} else if !monotonic {
+							direct(frame, pt, cur_s, scan.stream);
+						}
+					}
+				}
+			}
+			scan.previous = Some(frame);
+		}
+		scan.index = frames.len();
+	}
+
+	/// Everything a scan holds, by its bits, its births last.
+	type Held = (u64, u64, Option<u32>, u64, bool, Vec<(u32, u32, u32, u64)>);
+	fn held(scan: &RateScan) -> Held {
+		let births = scan.live.iter().map(|birth| (birth.frame.to_bits(), birth.pt.to_bits(), birth.cur_s.to_bits(), birth.stream)).collect();
+		(scan.accumulated.to_bits(), scan.deferred.to_bits(), scan.previous.map(f32::to_bits), scan.stream, scan.capped, births)
+	}
+
+	#[test]
+	fn whole_particles_leave_a_count_as_one_by_one() {
+		let mut counts = vec![0.0, -3.5, 1.0, 1.0 + RATE_WHOLE, 2.0, 2.0 + RATE_WHOLE, f64::MIN_POSITIVE];
+		for whole in [1.0f64, 2.0, 3.0, 7.0, 64.0, 1000.0, 65_536.0, 1_000_000.0] {
+			for past in [0.0, 1e-12, 0.9e-9, 1e-9, 1.1e-9, 1e-7, 0.25, 1.0 / 3.0, 0.5, 0.999_999_999, 0.999_999_999_5] {
+				counts.extend([whole + past, (whole + past).next_up(), (whole + past).next_down()]);
+			}
+		}
+		counts.extend((1..4000).map(|at| at as f64 * 0.137 * (at % 13) as f64));
+		for count in counts {
+			let (emitted, left) = whole_particles(count);
+			let (expected, kept) = one_by_one(count);
+			assert_eq!((emitted, left.to_bits()), (expected, kept.to_bits()), "{count}");
+		}
+	}
+
+	/// Far past what can be taken off one by one: the count is still split exactly, up to 2^53, and is 2^53 from there on.
+	#[test]
+	fn a_huge_count_leaves_a_whole_particle_or_less() {
+		let most = (1u64 << 53) as f64;
+		for count in [4.0e11 + 0.25, 1e15 + 0.5, most - 1.0] {
+			let (emitted, left) = whole_particles(count);
+			assert!(left > 0.0 && left <= 1.0 + RATE_WHOLE, "{count} leaves {left}");
+			assert_eq!(emitted as f64 + left, count);
+		}
+		for count in [most, most * 2.0, 1e30, f64::MAX, f64::INFINITY] {
+			assert_eq!(whole_particles(count), ((1 << 53) - 1, 1.0), "{count}");
+		}
+		assert_eq!(whole_particles(f64::NAN).0, 0);
+	}
+
+	#[test]
+	fn a_rate_scan_steps_as_one_by_one() {
+		let slowed = Timeline { enabled: vec![(0.0, true)], time_scale: vec![(0.0, 1.0), (0.4, 0.3)], spawn_scale: vec![(0.0, 1.0), (0.4, 0.3)], ..Default::default() };
+		let steady = Timeline { enabled: vec![(0.0, true)], ..Default::default() };
+		for (timeline, gap) in [&steady, &slowed].into_iter().flat_map(|timeline| [0.004f32, 1.0 / 60.0, 0.022, 0.5, 7.0, 300.0].map(|gap| (timeline, gap))) {
+			let mut frames = vec![0.0f32];
+			for step in [1.0 / 60.0, gap, 1.0 / 60.0, 1.0 / 60.0, gap, gap, 1.0 / 60.0, 1.0 / 60.0] {
+				frames.push(frames[frames.len() - 1] + step);
+			}
+			for rate in [0.3f32, 1.0, 7.0, 30.0, 59.9, 60.0, 400.0, 5000.0] {
+				for (longest, monotonic) in [(0.05f32, true), (10.0, true), (1000.0, true), (0.05, false), (1000.0, false)] {
+					let at = format!("gap {gap}, Rate {rate}, Lifetime {longest}, monotonic {monotonic}");
+					let (mut scan, mut plain) = (RateScan::new(0.0, rate, longest), RateScan::new(0.0, rate, longest));
+					for through in [2, 4, 7, frames.len()] {
+						let now = timeline.particle_time(0.0, frames[through - 1]);
+						let (mut direct, mut expected) = (Vec::new(), Vec::new());
+						scan.step(&frames[..through], timeline, 0.0, now, f32::NEG_INFINITY, longest, f64::from(rate), monotonic, |frame, pt, cur_s, stream| direct.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream)));
+						step_one_by_one(&mut plain, &frames[..through], timeline, now, longest, f64::from(rate), monotonic, |frame, pt, cur_s, stream| {
+							if expected.len() < RATE_HELD {
+								expected.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream));
+							}
+						});
+						assert!(held(&scan) == held(&plain), "{at}, through frame {through}");
+						assert!(direct == expected, "{at}, through frame {through}");
+					}
+				}
+			}
+		}
 	}
 }
