@@ -4559,7 +4559,8 @@ impl Renderer {
 
 	/// The average of a material's roughness or metalness map ([`GpuTexture::mean`]); None while it streams in, which `streaming` then says, and
 	/// where it can't be had.
-	fn map_mean(&self, map: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
+	#[doc(hidden)]
+	pub fn map_mean(&self, map: &str, stand_ins: Option<&ClipStandIns>, streaming: &mut bool) -> Option<f32> {
 		match self.averaged_map(map, stand_ins) {
 			Ok(map) => map.mean().filter(|_| map.stand_in.is_none()),
 			Err(error) => {
@@ -6709,7 +6710,7 @@ impl Renderer {
 				let (shine, metalness) = *substance.get_or_insert_with(|| {
 					if varied {
 						// (the roughness map's plain average, without its normal map's relief)
-						let roughness = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness));
+						let roughness = key.roughness.as_deref().map(texels::plain_rough);
 						let [roughness, metalness] =
 							[roughness, key.metalness.as_deref()].map(|map| map.and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming)));
 						return materials::variant_decal_shine(roughness, metalness);
@@ -7021,7 +7022,7 @@ impl Renderer {
 				roughness
 			} else {
 				// the roughness map by its own key: the relief its smaller levels take in (texels::rough_key) has no part in this
-				let map_mean = key.roughness.as_deref().map(|map| texels::rough_maps(map).map_or(map, |(_, roughness)| roughness)).and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming));
+				let map_mean = key.roughness.as_deref().map(texels::plain_rough).and_then(|map| self.map_mean(map, context.stand_ins, &mut out.streaming));
 				materials::vertex_roughness(texture_material, params.roughness, map_mean)
 			};
 			instances.push(InstanceData {

@@ -133,10 +133,13 @@
 			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a roughness map's line did not read back");
 			assert!(key.downloads() == files.into_iter().map(|uri| Download::Asset(uri.to_owned())).collect::<Vec<_>>());
 		}
-		// a SurfaceAppearance's too
-		let key = Key::Image(super::super::texels::appearance_rough_key(Some("rbxassetid://7"), "rbxassetid://8"), TextureUse::Scalar);
-		assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "an appearance's roughness map's line did not read back");
-		assert!(key.downloads() == ["rbxassetid://7", "rbxassetid://8"].map(|uri| Download::Asset(uri.to_owned())));
+		// a SurfaceAppearance's too, Pixelated or not
+		let appearance = super::super::texels::appearance_rough_key(Some("rbxassetid://7"), "rbxassetid://8");
+		for key in [super::super::texels::raw_key(&appearance), appearance] {
+			let key = Key::Image(key, TextureUse::Scalar);
+			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "an appearance's roughness map's line did not read back");
+			assert!(key.downloads() == ["rbxassetid://7", "rbxassetid://8"].map(|uri| Download::Asset(uri.to_owned())));
+		}
 		assert!(load_line(&Key::Sky).is_none() && parse_load_line("sky").is_none() && parse_load_line("image Bogus x").is_none());
 	}
 

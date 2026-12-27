@@ -441,13 +441,14 @@ impl CpuPrewarm {
 		}
 		for part in &scene.parts {
 			if let Some(sa) = &part.surface_appearance {
-				// (its normal map and its roughness map as `part_material` keys them)
+				// (its normal map and its roughness map as `part_material` keys them, and the roughness map alone for its average, as a material's below)
 				let roughness = sa.roughness_map.as_deref().map(|map| texels::appearance_rough_key(sa.normal_map.as_deref(), map));
 				for (map, usage) in [
 					(sa.color_map.clone(), TextureUse::Color),
 					(sa.normal_map.as_deref().map(texels::material_key), TextureUse::Normal),
 					(sa.metalness_map.clone(), TextureUse::Scalar),
 					(roughness, TextureUse::Scalar),
+					(sa.roughness_map.clone(), TextureUse::Scalar),
 				] {
 					if let Some(key) = map {
 						push_tex(&mut tex_keys, key, usage);

@@ -562,11 +562,18 @@ pub fn widens_as_appearance(key: &str) -> bool {
 	key.starts_with(APPEARANCE_ROUGH_PREFIX)
 }
 
-/// The normal map's and the roughness map's URIs of a [`rough_key`] or an [`appearance_rough_key`].
+/// The normal map's and the roughness map's URIs of a [`rough_key`] or an [`appearance_rough_key`], a Pixelated one's ([`raw_key`]) too.
 #[doc(hidden)]
 pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
+	let key = key.strip_prefix(RAW_PREFIX).unwrap_or(key);
 	let (normal, rest) = [ROUGH_PREFIX, APPEARANCE_ROUGH_PREFIX].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.split_once('|')?;
 	Some((normal, rest.split_once('|')?.1))
+}
+
+/// The key of a roughness map without its normal map's relief: what a surface's average roughness is taken from.
+#[doc(hidden)]
+pub fn plain_rough(key: &str) -> &str {
+	rough_maps(key).map_or(key, |(_, roughness)| roughness)
 }
 
 /// The metalness map's URI of a [`rough_key`] that names one.
@@ -595,6 +602,10 @@ pub const APPEARANCE_RELIEF_TO_ROUGHNESS: f32 = 1.71;
 /// it: each of the other four is 17 to 71 % off at one of the roughnesses (texels::tests `an_appearance_s_shine_widens_as_recorded`).
 #[doc(hidden)]
 pub fn appearance_relief_roughness(alpha: f32, lost: f32) -> f32 {
+	// (nothing lost, as everywhere in the first level: three times as fast over a map of 1024 x 1024 without the powers)
+	if lost <= 0.0 {
+		return alpha.min(1.0).sqrt();
+	}
 	(alpha.powf(1.5) + APPEARANCE_RELIEF_TO_ROUGHNESS * lost).powf(2.0 / 3.0).min(1.0).sqrt()
 }
 

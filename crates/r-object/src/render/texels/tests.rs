@@ -150,6 +150,10 @@
 			assert_eq!((rough_maps(&key), rough_metalness(&key)), (Some((normal.as_str(), rough.as_str())), None));
 			assert_eq!(super::super::downloads::key_source(&key), rough);
 			for key in [key.clone(), raw_key(&key)] {
+				// the average a surface lit by vertex takes is the plain map's, Pixelated or not: the widened one's coarsest level holds the most relief
+				assert_eq!(plain_rough(&key), rough);
+				let mean = renderer.map_mean(plain_rough(&key), None, &mut false).expect("the plain map's average");
+				assert!((mean - 0.502).abs() < 0.008, "{key}: an average of {mean}");
 				let made = renderer.texture_image(&key, TextureUse::Scalar).expect("the upload").into_image();
 				let blocks = renderer.gpu.supports_bc() && !key.starts_with(RAW_PREFIX);
 				assert_eq!(made.format, if blocks { r_object_image::PixelFormat::Bc4 } else { r_object_image::PixelFormat::Rgba8 });
@@ -163,6 +167,7 @@
 				}
 			}
 		}
+		assert_eq!((plain_rough(&rough), plain_rough(&rough_key(Some(&flat), None, &rough))), (rough.as_str(), rough.as_str()));
 		assert_eq!(appearance_rough_key(None, &rough), rough);
 		assert_eq!(appearance_rough_key(Some("rbxasset://textures/x.png"), &rough), rough);
 		drop(renderer);
