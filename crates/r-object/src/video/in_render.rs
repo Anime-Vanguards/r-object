@@ -5,17 +5,16 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 /// What a moment draws, for framing a clip: the box of its parts as they draw and of its beams' and
-/// trails' ends and points, its live particles (centre, side), and the large grounds' box where no other part shows
-/// ([`crate::scene::Framing::bare`]).
+/// trails' ends and points, its live particles (centre, side), the box of its parts where only large grounds show
+/// ([`crate::scene::Framing::bare`]), and those grounds'.
 #[doc(hidden)]
 pub struct Drawn {
 	#[doc(hidden)]
 	pub solid: Option<(Vec3, Vec3)>,
 	#[doc(hidden)]
 	pub bare: Option<(Vec3, Vec3)>,
-	/// Whether another part than those grounds shows
 	#[doc(hidden)]
-	pub parts: bool,
+	pub floor: Option<(Vec3, Vec3)>,
 	#[doc(hidden)]
 	pub particles: Vec<(Vec3, f32)>,
 }
@@ -31,7 +30,7 @@ pub fn drawn(renderer: &Renderer, scene: &Scene) -> Drawn {
 		boxes.push(points.iter().fold((*first, *first), |(low, high), point| (low.min(*point), high.max(*point))));
 	}
 	let particles = scene.particles.par_iter().flat_map_iter(|emitter| crate::render::particles::simulate(emitter).into_iter().filter(|particle| particle.opacity > 0.0).map(|particle| (particle.position, particle.size))).collect();
-	Drawn { solid: boxes.into_iter().reduce(|(low, high), (min, max)| (low.min(min), high.max(max))), bare, parts: parts.is_some(), particles }
+	Drawn { solid: boxes.into_iter().reduce(|(low, high), (min, max)| (low.min(min), high.max(max))), bare, floor: framing.floor, particles }
 }
 
 /// The box an orbit frames for one scene, as a clip's moment frames it ([`drawn`]): `render --map`
@@ -43,14 +42,15 @@ pub fn subject_box(renderer: &Renderer, scene: &Scene) -> Option<(Vec3, Vec3)> {
 
 /// The box a clip's moments draw: their parts, beams and trails, and their particles pooled, the
 /// farthest few each way left out as stray sparks would shrink the rest (the few drifting off a burst
-/// late are a few of the clip's particles, where one moment's own would count them all). A moment that shows
-/// nothing but a large ground adds it only to a clip whose other moments show no other part either.
+/// late are a few of the clip's particles, where one moment's own would count them all). A large ground
+/// that is all a moment shows is left out where it is also the ground of a moment that shows another part: that one decides how
+/// much of it to frame. A disc that grows into a ground's shape, alone or on a baseplate, is no ground there.
 #[doc(hidden)]
 pub fn clip_box(moments: Vec<Drawn>) -> Option<(Vec3, Vec3)> {
 	let mut boxes: Vec<(Vec3, Vec3)> = moments.iter().filter_map(|moment| moment.solid).collect();
-	if !moments.iter().any(|moment| moment.parts) {
-		boxes.extend(moments.iter().filter_map(|moment| moment.bare));
-	}
+	let inside = |(low, high): (Vec3, Vec3), (min, max): (Vec3, Vec3)| low.cmpge(min).all() && high.cmple(max).all();
+	let decided = |floor: (Vec3, Vec3)| moments.iter().filter(|moment| moment.bare.is_none()).filter_map(|moment| moment.floor).any(|ground| inside(floor, ground));
+	boxes.extend(moments.iter().filter(|moment| !moment.floor.is_some_and(decided)).filter_map(|moment| moment.bare));
 	let particles: Vec<(Vec3, f32)> = moments.into_iter().flat_map(|moment| moment.particles).collect();
 	if !particles.is_empty() {
 		boxes.push(robust_box(&particles));
