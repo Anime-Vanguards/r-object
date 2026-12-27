@@ -2974,6 +2974,7 @@ mod reuse_tests {
 		// (the heads and torsos of One and Two at 0 s and at 2 s)
 		let cases = [
 			("a set", true, serde_json::json!({ "actions": [{ "target": body_colors, "at": 1, "set": { "HeadColor3": [0, 1, 0] } }] }), [red, red, yellow, yellow], [green, red, yellow, yellow]),
+			// (a palette colour set beside a HeadColor3 changes nothing here: r-object reads the Color3 first. In Roblox it writes the Color3 too)
 			("a palette set", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "set": { "HeadColor": 23 } }] }), [red, red, yellow, yellow], [red, red, yellow, yellow]),
 			("a tween", true, serde_json::json!({ "tweens": [{ "target": body_colors, "property": "TorsoColor3", "at": 1, "duration": 0.5, "to": [0, 1, 0] }] }), [red, red, yellow, yellow], [red, green, yellow, yellow]),
 			("into another character", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "parent": "Rigs.Two" }] }), [red, red, yellow, yellow], [blue, blue, red, red]),
