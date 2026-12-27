@@ -63,8 +63,9 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   Materials guide lists under [Pre-2022 Terrain](https://create.roblox.com/docs/parts/materials#pre-2022-terrain), loaded by
   asset id (`scene/terrain/old_materials.rs`; measured in Studio 0.751). Their tiles are 5 to 21 studs across. A material with
   maps of their own for its faces shows the top ones where the surface points up by more than 0.4, the bottom ones where it
-  points down by more than 0.6, and the side ones between. At each corner of the 4-stud grid the maps are shifted, and in some
-  materials turned, and the three nearest corners are blended. The shifts are r-object's own, fixed by the place. A colour does
+  points down by more than 0.6, and the side ones between. Each vertex of the surface shifts the maps, and in some materials
+  turns them, and a triangle blends its three (measured on flat ground); they lie on slopes, and mix where two materials meet, as the
+  2022 ones do (own). The shifts are r-object's own, fixed by the place. A colour does
   not multiply the maps: it moves them from the material's default colour by hue, saturation and value, the last two at most
   doubled. Any grey makes the material grey, and red Grass is pink. CrackedLava
   also glows in the slot's colour, the brighter the map's own texel is the more, and more than in proportion. A colour map that is

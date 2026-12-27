@@ -684,8 +684,8 @@ pub fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Ve
 			let index = defaults.iter().position(|own| *own == Some(base));
 			let name = index.map_or("", |index| DEFAULT_MATERIALS[index]);
 			let (faces, spread) = match index {
-				// (they are laid by the ground's own grid: mesh.wgsl older_texel)
-				Some(index) if !materials.use_2022 => (old_materials::faces(index), [0.0; 3]),
+				// (how far a vertex's byte moves and turns them is each picture's own: old_materials::laid)
+				Some(index) if !materials.use_2022 => (old_materials::faces(index), [1.0; 3]),
 				_ => {
 					let shown = |face| terrain_look(base, face);
 					(std::array::from_fn(|face| (shown(face).to_string(), BUILT_IN_TILE)), std::array::from_fn(|face| layers::spread(name, if shown(face).is_empty() { 0 } else { face })))

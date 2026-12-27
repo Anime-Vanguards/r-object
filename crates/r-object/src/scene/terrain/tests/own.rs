@@ -165,8 +165,8 @@ fn default_slots_show_their_materials() {
 /// not-emulated/terrain-Pavement: moss in the joints of the walls), and its top's at those that face up by 0.4 or down by 0.6 and more
 /// (fl-terrain/r4c, a ball of it from above and below). A triangle mixes its three corners, so those that hang over have both where they
 /// meet the walls, and so has one that slopes up: a corner's way is that of the triangles around it, and one of the block's four upper ones,
-/// where both triangles of either wall meet and one of its top, faces up by only 0.2. Concrete, for which the guide lists one set, and a place
-/// without the 2022 materials have one look all over.
+/// where both triangles of either wall meet and one of its top, faces up by only 0.2. Concrete, for which the guide lists one set, has one
+/// look all over, and a place without the 2022 materials shows none of these.
 #[test]
 fn walls_show_their_materials_side() {
 	let block = |material: &str, use_2022: bool| {
@@ -197,9 +197,8 @@ fn walls_show_their_materials_side() {
 	assert!(walls.iter().any(|y| y.abs() < 0.1) && walls.iter().filter(|y| **y > 0.1).count() == 1 && walls.iter().all(|y| *y < 0.85), "the sides' maps: {walls:?}");
 	let rest = up(&pavement, top);
 	assert!(rest.iter().any(|y| *y > 0.99) && rest.iter().any(|y| *y > 0.5 && *y < 0.95) && rest.iter().any(|y| *y < -0.99), "the top's: {rest:?}");
-	for scene in [block("Pavement", false), block("Concrete", true)] {
-		assert!(terrain_parts(&scene, "Terrain").all(|part| part.material_variant.is_empty()));
-	}
+	assert!(terrain_parts(&block("Concrete", true), "Terrain").all(|part| part.material_variant.is_empty()));
+	assert!(terrain_parts(&block("Pavement", false), "Terrain").all(|part| part.material_variant != top && part.material_variant != side));
 }
 
 /// Each variant brings its own face details. An earlier variant cannot supply a missing face,
@@ -417,20 +416,23 @@ fn an_older_terrain_material_changes_its_picture_by_the_slope() {
 	let service = document.material_service.expect("a MaterialService");
 	document.dom.get_by_ref_mut(service).unwrap().properties.insert(rbx_dom_weak::ustr("Use2022Materials"), Variant::Bool(false));
 	let scene = extract(&document);
-	let mut seen = [0; 3];
+	let (mut seen, mut bytes) = ([0; 3], std::collections::BTreeSet::new());
 	for part in terrain_parts(&scene, "Terrain") {
 		let studs = scene.materials.variant(part.material, &part.material_variant).expect("a picture").studs_per_tile;
 		let face = [16.84, 21.05, 9.3].iter().position(|other| *other == studs).unwrap();
 		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("a terrain mesh") };
 		for (normal, (_, codes)) in mesh.normals.iter().zip(&mesh.corners) {
 			// (a vertex of another picture's, or of this one's own: mesh.wgsl TERRAIN_KIND)
-			if matches!(codes[..3].iter().sum::<f32>() as u32 / (256 * 18), 1 | 2) {
+			let code = codes[..3].iter().sum::<f32>() as u32;
+			if matches!(code / (256 * 18), 1 | 2) {
 				continue;
 			}
+			bytes.insert(code % 256);
 			let up = Vec3::from(*normal).normalize().y;
 			assert!([up > 0.399, (-0.601..=0.401).contains(&up), up < -0.599][face], "a vertex that points up by {up} shows picture {face}");
 			seen[face] += 1;
 		}
 	}
 	assert!(seen.iter().all(|&count| count > 50), "{seen:?}");
+	assert!(bytes.len() > 100, "each vertex has a byte of its own, which moves its picture: {bytes:?}");
 }

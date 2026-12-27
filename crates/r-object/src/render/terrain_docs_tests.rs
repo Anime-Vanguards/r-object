@@ -629,8 +629,8 @@ fn an_older_map_replaces_the_slots_color_once_it_is_here() {
 	let uri = format!("rbxassetid://{LAVA_MAP}");
 	let renderer = &bench.renderer;
 	let image = r_object_image::Image::from_rgba8(16, 16, [146, 48, 27, 255].repeat(256));
-	let color = super::GpuTexture::upload(&renderer.gpu, &uri, &image, super::TextureUse::Color).unwrap();
-	let key = (super::texels::material_key(&uri), super::TextureUse::Color);
+	let color = super::resources::GpuTexture::upload(&renderer.gpu, &uri, &image, super::texels::TextureUse::Color).unwrap();
+	let key = (super::texels::material_key(&uri), super::texels::TextureUse::Color);
 	let dark = |environment: &mut Environment| {
 		(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::ZERO, Vec3::ZERO);
 		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
@@ -668,6 +668,42 @@ fn an_older_map_replaces_the_slots_color_once_it_is_here() {
 		}
 		assert!(still[0] > 100, "{still:?}");
 	}
+}
+
+/// An older map that is turned takes its relief with it: one that leans to its right all over leans another way at each vertex of Grass,
+/// which turns by up to 90 degrees either way, and the same everywhere on Sand, which doesn't turn (the tables of
+/// scene::terrain::old_materials; the lean lit from the side is our own).
+#[test]
+fn an_older_map_turns_its_relief_with_it() {
+	let apart = |slot: u8, color: &str, normal: &str| {
+		let bench = Bench::new(&[(color.to_owned(), vec![[128, 128, 128, 255]; 256]), (normal.to_owned(), vec![[191, 127, 238, 255]; 256])], &[]);
+		let scene = place(&block(slot, IVec3::new(10, 6, 10)), &[], &[("Use2022Materials", false.into())], vec![], |environment| (environment.brightness, environment.clock_time) = (3.0, 9.0));
+		// (10 studs of its top, which are more than two vertices across, and none of them within a vertex of its rounded edges)
+		let greens: Vec<i32> = drawn(&bench.renderer, &scene, Vec3::new(20.0, 226.0, 20.02), Vec3::new(20.0, 26.0, 20.0), 2.0 * (5.0f32 / 200.0).atan().to_degrees()).iter().map(|pixel| pixel[1]).collect();
+		greens.iter().max().unwrap() - greens.iter().min().unwrap()
+	};
+	// (Sand's surface is smooth: one with rough corners, as Slate's, is lit unevenly without any turn)
+	let (sand, grass) = (apart(6, "7547635114", "7547311493"), apart(GRASS_SLOT, "7547307376", "7547336606"));
+	assert!(sand <= 3 && grass > 20, "Sand's lightest and darkest pixel are {sand} of 255 apart, Grass's {grass}");
+}
+
+/// Two of the older materials mix where they meet, as the 2022 ones do (scene::terrain::layers), and don't end at a line.
+#[test]
+fn two_older_materials_mix_where_they_meet() {
+	const SAND_SLOT: u8 = 6;
+	let flat = |id: &str, texel: [u8; 4]| (id.to_owned(), vec![texel; 256]);
+	let bench = Bench::new(&[flat("7547307376", [30, 160, 30, 255]), flat("7547635114", [160, 30, 30, 255])], &[]);
+	let mut voxels = block(GRASS_SLOT, IVec3::splat(6));
+	for (x, y, z) in (3..6).flat_map(|x| (0..6).flat_map(move |y| (0..6).map(move |z| (x, y, z)))) {
+		voxels.set(IVec3::new(x, y, z), Cell { slot: SAND_SLOT, solid: 255, liquid: 0 });
+	}
+	let scene = place(&voxels, &[], &[("Use2022Materials", false.into())], vec![], daylight);
+	let picture = drawn(&bench.renderer, &scene, Vec3::new(12.0, 226.0, 12.02), Vec3::new(12.0, 26.0, 12.0), 2.0 * (8.0f32 / 200.0).atan().to_degrees());
+	let row = &picture[SIDE * SIDE / 2..SIDE * (SIDE / 2 + 1)];
+	let count = |wanted: fn(&[i32; 3]) -> bool| row.iter().filter(|pixel| wanted(pixel)).count();
+	let (grass, sand) = (count(|pixel| pixel[1] > pixel[0] + 60), count(|pixel| pixel[0] > pixel[1] + 60));
+	let mixed = SIDE - grass - sand;
+	assert!(grass > 20 && sand > 20 && mixed > 5, "of {SIDE} pixels across the border {grass} are Grass, {sand} Sand and {mixed} between them");
 }
 
 /// The older maps are shifted at each corner of the 4-stud grid, so no tile looks like the next one, and always alike in the same place

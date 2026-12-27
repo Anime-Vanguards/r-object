@@ -121,7 +121,7 @@ struct Instance {
 	flags: vec4<u32>,
 	// decal / texture tiling: x studs per tile u, y studs per tile v, z offset u, w offset v; on parts xy
 	// the material texture's offset (tiles), zw the Organic pattern's noise offset (noise uv)
-	// (with TEX_TERRAIN_SHIFT how its pictures lie: mesh.wgsl older_texel)
+	// (with TEX_TERRAIN_SHIFT how its pictures lie: mesh.wgsl place_corner)
 	tiling: vec4<f32>,
 	// world → the part's box, normalised to -0.5..0.5 on every axis (decal projection)
 	part_inverse: mat4x4<f32>,

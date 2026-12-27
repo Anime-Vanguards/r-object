@@ -8,8 +8,10 @@
 //! normal points up by more than 0.4, the bottom one where it points down by more than 0.6, the same in every direction round the balls,
 //! within 1 degree (as with the 2022 materials: super::surface `faced`). At every
 //! corner of the 4 stud grid the picture is shifted, in some materials by whole steps, and turned in others, and the three nearest
-//! corners are blended (mesh.wgsl `older_texel`). Studio's shifts stay the same when the cells are filled again; r-object draws
-//! its own ones from the corner's place.
+//! corners are blended. Those corners are the surface's vertices ([`super::layers`]), which lay these pictures as they do the 2022 maps
+//! (mesh.wgsl `place_corner`), on slopes too, where it isn't measured. Studio's shifts stay the same when the cells are filled again;
+//! r-object draws its own ones from the vertex's random byte. Where two materials meet, each stands as high as with the 2022 maps
+//! ([`super::layers::stands`]; own, not measured with these).
 //!
 //! The colour rule, measured on flat terrain of each default material under white ambient light alone, against plates of known
 //! colour in the same picture: in the material's default colour its texture shows as it is; another colour ("Terrain material will

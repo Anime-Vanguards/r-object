@@ -442,6 +442,11 @@ struct TerrainCorners {
 	on: bool,
 	// all three have their map in one place, the first's
 	one: bool,
+	// the textures of a place without the 2022 materials (TEX_TERRAIN_SHIFT)
+	older: bool,
+	// each corner's is turned by an angle of this cosine and sine (0 for the others)
+	cosine: vec3<f32>,
+	sine: vec3<f32>,
 	uv: array<vec2<f32>, 3>,
 	dx: array<vec2<f32>, 3>,
 	dy: array<vec2<f32>, 3>,
@@ -498,8 +503,10 @@ const TERRAIN_KIND: u32 = 256u * 18u;
 
 // Where corner `i` has its map at a pixel (`at`, its steps to the pixels beside and below `across` and `down`)
 fn place_corner(out: ptr<function, TerrainCorners>, i: i32, face: u32, shift: vec2<f32>, tile: f32, at: vec3<f32>, across: vec3<f32>, down: vec3<f32>) {
-	let u_axis = TERRAIN_U[face] / tile;
-	let v_axis = TERRAIN_V[face] / tile;
+	let u_side = TERRAIN_U[face] / tile;
+	let v_side = TERRAIN_V[face] / tile;
+	let u_axis = (*out).cosine[i] * u_side - (*out).sine[i] * v_side;
+	let v_axis = (*out).sine[i] * u_side + (*out).cosine[i] * v_side;
 	(*out).face[i] = face;
 	(*out).uv[i] = vec2<f32>(dot(at, u_axis), dot(at, v_axis)) + shift;
 	(*out).dx[i] = vec2<f32>(dot(across, u_axis), dot(across, v_axis));
@@ -522,6 +529,7 @@ fn join_corners(out: ptr<function, TerrainCorners>, i: i32, j: i32) {
 fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, down: vec3<f32>) -> TerrainCorners {
 	var out: TerrainCorners;
 	out.on = true;
+	out.older = (instance.flags.y & TEX_TERRAIN_SHIFT) != 0u;
 	let near = vec3<f32>(1.0 - input.uv.x - input.uv.y, input.uv);
 	let high = input.color.rgb;
 	let highest = max(max(high.x, high.y), high.z);
@@ -550,9 +558,26 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 	let ramps = select(vec3<f32>(0.0), ramp, drawn);
 	// where each has its map at this pixel (all three at once: the compiler writes a loop over them out three times)
 	let faces = (codes >> vec3<u32>(8u)) % 18u;
-	let bytes = vec3<f32>(codes & vec3<u32>(255u));
-	let along = spread * bytes;
-	let below = spread * floor(bytes * TERRAIN_STEPS_DOWN);
+	let bytes = codes & vec3<u32>(255u);
+	var along = spread * vec3<f32>(bytes);
+	var below = spread * floor(vec3<f32>(bytes) * TERRAIN_STEPS_DOWN);
+	out.cosine = vec3<f32>(1.0);
+	if (out.older) {
+		// The older textures (scene::terrain::old_materials) move by steps of a tile, instance.tiling.z of them (0: by any part of one), and turn by up
+		// to instance.tiling.w radians either way. Which corner takes which is Studio's own draw, the same for the same place; here it is a hash of
+		// the corner's byte (PCG's output step, O'Neill 2014, twice).
+		var h = bytes * 747796405u + 2891336453u;
+		h = ((h >> ((h >> vec3<u32>(28u)) + 4u)) ^ h) * 277803737u;
+		h = (h >> vec3<u32>(22u)) ^ h;
+		let steps = select(65536.0, instance.tiling.z, instance.tiling.z > 0.0);
+		along = floor(vec3<f32>(h & vec3<u32>(0xffffu)) / 65536.0 * steps) / steps;
+		below = floor(vec3<f32>(h >> vec3<u32>(16u)) / 65536.0 * steps) / steps;
+		h = h * 747796405u + 2891336453u;
+		h = ((h >> ((h >> vec3<u32>(28u)) + 4u)) ^ h) * 277803737u;
+		let angle = (vec3<f32>(h >> vec3<u32>(16u)) / 32768.0 - 1.0) * instance.tiling.w;
+		out.cosine = cos(angle);
+		out.sine = sin(angle);
+	}
 	if (drawn.x) {
 		place_corner(&out, 0, faces.x, vec2<f32>(along.x, below.x), tile, input.world_position, across, down);
 	}
@@ -579,9 +604,9 @@ fn terrain_corners(input: VertexOutput, instance: Instance, across: vec3<f32>, d
 
 // Whether a terrain's map lies in one place over the whole triangle, its first corner's: it runs on smoothly there, so the card takes
 // the footprint itself (`smooth_mips`). Never read it so inside a loop: such a read makes the compiler (FXC) write the loop out turn
-// by turn, which made this shader too long for Windows' software renderer.
+// by turn, which made this shader too long for Windows' software renderer. The older textures are read at a footprint of their own.
 fn terrain_smooth(wang: bool) -> bool {
-	return corners.one && !wang;
+	return corners.one && !wang && !corners.older;
 }
 
 // A corner's map at a pixel, where a pixel beside this one may leave the corner out: the footprint is told.
@@ -623,8 +648,6 @@ struct OrganicLayers {
 	// derivatives of the unshifted coordinate (the shifts jump where the level changes)
 	dx: vec2<f32>,
 	dy: vec2<f32>,
-	// the terrain's textures without the 2022 materials (`older_texel`)
-	terrain: bool,
 }
 
 // `uv` already carries the part's texture offset (instance.tiling.xy); the noise reads the face's own
@@ -635,7 +658,6 @@ fn organic_layers(uv: vec2<f32>, tiles: vec2<f32>, instance: Instance, inst: u32
 	layers.dx = dpdx(uv);
 	layers.dy = dpdy(uv);
 	layers.on = (instance.flags.y & TEX_ORGANIC) != 0u;
-	layers.terrain = instance.flags.w == UV_TERRAIN && (instance.flags.y & TEX_TERRAIN_SHIFT) != 0u;
 	if (layers.on) {
 		let k = mat_sample_organic(inst, tiles * instance.material.w + instance.tiling.zw);
 		let level = k * ORGANIC_LEVELS;
@@ -696,7 +718,17 @@ fn smooth_mips(inst: u32, slot: u32, uv: vec2<f32>) -> vec4<f32> {
 // LEVEL_BIAS, less as its LOD nears level 0, which the bias can't go below. On the same six scenes it leaves 2,919 pixels, most of
 // them between levels 0 and 0.25.
 fn footprint_scale(size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
-	return exp2(-clamp(sampled_lod(size, dx, dy, false), 0.0, -LEVEL_BIAS));
+	return footprint_reach(sampled_lod(size, dx, dy, false));
+}
+
+// The older terrain textures are blurrier in Studio than the maps: read half a mip level further down than the footprint's, and at least 1.25
+// levels down. Fitted on Mud, Cobblestone, Grass and Rock from 10, 20, 40 and 80 studs straight above: the contrast in five bands of detail is
+// within 6 % of Studio's at each distance and 4 % in each band. At 5 studs it is up to 1.5 times Studio's still.
+const TERRAIN_LEVELS: vec2<f32> = vec2<f32>(0.5, 1.25);
+
+// `footprint_scale` of a footprint of that LOD
+fn footprint_reach(lod: f32) -> f32 {
+	return exp2(select(-clamp(lod, 0.0, -LEVEL_BIAS), max(TERRAIN_LEVELS.x, TERRAIN_LEVELS.y - lod), corners.older));
 }
 
 // A material map at a `uv` that jumps (Organic shifts, Wang cells, pixelated and shadow reads), with the footprint of the one that
@@ -724,7 +756,7 @@ fn linear_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>
 fn told_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linear: bool) -> vec4<f32> {
 	let lod = sampled_lod(mat_size(inst, slot), dx, dy, false);
 	let level = floor(lod);
-	var scale = exp2(-clamp(lod, 0.0, -LEVEL_BIAS));
+	var scale = footprint_reach(lod);
 	if (linear) {
 		scale = select(1.0, exp2(level - lod), lod > 0.0);
 	}
@@ -777,52 +809,6 @@ fn face_texel(inst: u32, uv: vec2<f32>, tiling: vec4<f32>, r6: bool) -> vec4<f32
 		sum += share.x * share.y * vec4<f32>(texel.rgb * texel.a, texel.a);
 	}
 	return vec4<f32>(sum.rgb / max(sum.a, 1e-4), sum.a);
-}
-
-// A map of the terrain's textures in a place without the 2022 materials at `uv` (scene::terrain::old_materials): shifted, and in some
-// materials turned, at each corner of the 4-stud grid, and mixed between a triangle's three corners. Studio's shifts are its own draw,
-// the same for the same place; these are a hash of the corner. instance.tiling.z: the steps a tile a shift takes (0: any), w: the most
-// it is turned by, either way, in radians.
-const TERRAIN_GRID: f32 = 4.0;
-// Studio's are blurrier than the maps: read half a mip level further down than the footprint's, and at least 1.25 levels down. Fitted on
-// Mud, Cobblestone, Grass and Rock from 10, 20, 40 and 80 studs straight above: the contrast in five bands of detail is within 6 % of
-// Studio's at each distance and 4 % in each band. At 5 studs it is up to 1.5 times Studio's still.
-const TERRAIN_LEVELS: vec2<f32> = vec2<f32>(0.5, 1.25);
-fn older_texel(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-	let instance = instances[inst];
-	let at = uv * instance.size.w / TERRAIN_GRID;
-	let cell = floor(at);
-	let part = at - cell;
-	let near = part.x + part.y < 1.0;
-	let weights = select(vec3<f32>(part.x + part.y - 1.0, 1.0 - part.y, 1.0 - part.x), vec3<f32>(1.0 - part.x - part.y, part.x, part.y), near);
-	let corners = array<vec2<f32>, 3>(cell + select(1.0, 0.0, near), cell + vec2<f32>(1.0, 0.0), cell + vec2<f32>(0.0, 1.0));
-	let wider = exp2(max(TERRAIN_LEVELS.x, TERRAIN_LEVELS.y - sampled_lod(mat_size(inst, slot), dx, dy, false)));
-	var sum = vec4<f32>(0.0);
-	for (var i = 0u; i < 3u; i++) {
-		// (PCG's output step, O'Neill 2014, twice)
-		let corner = vec2<i32>(corners[i]);
-		var h = bitcast<u32>(corner.x) * 747796405u + bitcast<u32>(corner.y) * 2891336453u;
-		h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-		h = (h >> 22u) ^ h;
-		var shift = vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 65536.0;
-		if (instance.tiling.z > 0.0) {
-			shift = floor(shift * instance.tiling.z) / instance.tiling.z;
-		}
-		h = h * 747796405u + 2891336453u;
-		h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-		let angle = (f32(h >> 16u) / 32768.0 - 1.0) * instance.tiling.w;
-		let turn = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
-		let middle = corners[i] * TERRAIN_GRID / instance.size.w;
-		var texel = linear_mips(inst, slot, middle + turn * (uv - middle) + shift, turn * dx * wider, turn * dy * wider);
-		if (slot == MAT_NORMAL) {
-			// the relief turns with its picture (its x and y where the map holds them)
-			let packed = (instance.flags.y & TEX_NORMAL_DXT5NM) != 0u;
-			let lean = turn * (vec2<f32>(select(texel.r, texel.a, packed), texel.g) - 1.0 / NORMAL_RANGE) + 1.0 / NORMAL_RANGE;
-			texel = select(vec4<f32>(lean, texel.ba), vec4<f32>(texel.r, lean.y, texel.b, lean.x), packed);
-		}
-		sum += weights[i] * texel;
-	}
-	return sum;
 }
 
 // A material map at `uv` (through the Wang atlas on Wang-tiled materials), or its two Organic layers
@@ -882,9 +868,6 @@ fn short_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 
 // `material_texel`, its levels mixed linearly where `linear` (`linear_mips`).
 fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
-	if (layers.terrain) {
-		return older_texel(inst, slot, uv, layers.dx, layers.dy);
-	}
 	if (SHORT) {
 		return short_texel(inst, slot, uv, layers, wang, linear);
 	}
@@ -1245,7 +1228,7 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	}
 	coordinates.organic = organic;
 	coordinates.wang = wang;
-	smooth_maps.on = !organic.on && !wang && select((flags & TEX_PIXELATED) == 0u, corners.one, corners.on);
+	smooth_maps.on = !organic.on && !wang && select((flags & TEX_PIXELATED) == 0u, corners.one && !corners.older, corners.on);
 	smooth_maps.uv = select(uv, corners.uv[0], corners.on);
 	coordinates.face = face;
 	coordinates.bind_pose = bind_pose;
@@ -1354,11 +1337,13 @@ fn stored_relief(stored: vec4<f32>, flags: u32) -> vec3<f32> {
 // The relief of corner `i`'s texel of the normal map, laid along the corner's own face
 fn corner_normal(i: i32, stored: vec4<f32>, flags: u32, n: vec3<f32>, strength: f32) -> vec3<f32> {
 	let relief = stored_relief(stored, flags);
+	// (it turns with its picture)
+	let lean = vec2<f32>(corners.cosine[i] * relief.x - corners.sine[i] * relief.y, corners.sine[i] * relief.x + corners.cosine[i] * relief.y);
 	let u_axis = TERRAIN_U[corners.face[i]];
 	let up_axis = -TERRAIN_V[corners.face[i]];
 	let t = normalize(u_axis - n * dot(n, u_axis) + vec3<f32>(1e-6, 0.0, 0.0));
 	let b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_axis) >= 0.0);
-	return strength * (t * relief.x + b * relief.y) + n * relief.z;
+	return strength * (t * lean.x + b * lean.y) + n * relief.z;
 }
 
 // A terrain's normal with its normal map's relief: each corner's, mixed as the other maps are
@@ -1580,7 +1565,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 				colour_map = srgb_to_linear(stored);
 			}
 			base = colour_map * albedo_scale;
-		} else if (organic.terrain) {
+		} else if (corners.older) {
 			base = terrain_shifted(texel.rgb, instance.tint.rgb);
 			// CrackedLava's glow: the texel in the slot's colour, stronger where the map's own is brighter, whatever that colour
 			// (scene::terrain::old_materials GLOW)
@@ -1657,7 +1642,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// a pre-2022 material's detail normal map, instance.lobe.z studs a tile in the material's face frame from its texture
 	// offset (render::materials::DetailNormal)
 	let detail = instance.lobe.z > 0.0 && !is_decal;
-	if (corners.on && !organic.on && !organic.terrain && !detail) {
+	if (corners.on && !organic.on && !detail) {
 		if ((flags & TEX_NORMAL) != 0u) {
 			let strength = instance.specular.w * select(1.0, high, shading_term(2u) && high < 1.0);
 			n = terrain_normal(input.instance, instance, n, strength, wang);
@@ -1951,7 +1936,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		glass_specular = specular;
 		glass_reflected = glass_share * (1.0 - reflectance) * glass_env;
 	}
-	color += select(surface.albedo * instance.params.w, own_light, organic.terrain);
+	color += select(surface.albedo * instance.params.w, own_light, corners.older);
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		// an emissive mask glows in the part colour (instance.material, with the strength) times the
 		// colour map (as decoded, before the textures' loss) times the mask as stored
