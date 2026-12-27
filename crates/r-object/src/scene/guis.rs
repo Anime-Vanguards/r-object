@@ -1171,8 +1171,21 @@ fn shaped_apart(document: &Document, item: &Instance) -> bool {
 	own || !plain_gradients(document, item)
 }
 
+/// Whether a ViewportFrame's UIGradient shades its border, as it does a Frame's (Studio 0.751, recorded with our own automation), with all of
+/// the frame opaque: r-interface then draws the background with it, which gives the border the gradient's colours at the frame's own ends. The
+/// stroke of [`border_apart`] has them at the border's.
+fn border_shaded(document: &Document, item: &Instance) -> bool {
+	let has = |class: &str| item.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == class));
+	props::i32(item, "BorderSizePixel", 1) > 0
+		&& !has("UICorner")
+		&& background_opacity(item) == 1.0
+		&& frame_tint(item)[3] == 1.0
+		&& gradient(document, item).is_some_and(|gradient| gradient.transparency.iter().all(|&(_, value)| value <= 0.0))
+}
+
 /// Makes a ViewportFrame's border a UIStroke, which no longer fades with its background (a border's opacity is its background's).
-/// Neither ImageTransparency nor ImageColor3 reaches the border in Studio, and a UIStroke lies over it. A UICorner hides it.
+/// Neither ImageTransparency nor ImageColor3 reaches the border in Studio, its UIGradient does, and a UIStroke lies over it. A UICorner
+/// hides it.
 /// BorderSizePixel stays, by which a Middle or an Inset border insets what the frame holds: r-interface draws that border at the
 /// opacity the background has left, `left`, and the stroke over it makes up the rest.
 fn border_apart(dom: &mut WeakDom, referent: Ref, left: f32) {
@@ -1185,6 +1198,8 @@ fn border_apart(dom: &mut WeakDom, referent: Ref, left: f32) {
 	let rounded = frame.children().iter().any(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "UICorner"));
 	// (Outline, Middle and Inset are Outer, Center and Inner)
 	let position = props::enum_value(frame, "BorderMode", 0);
+	let shade = frame.children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
+	let shade = shade.map(|shade| InstanceBuilder::new("UIGradient").with_properties(shade.properties.iter().map(|(name, value)| (*name, value.clone()))));
 	if size > 0 && transparency < 1.0 && !rounded {
 		let stroke = InstanceBuilder::new("UIStroke")
 			// (a hair thinner: where a border's edge falls on half a device pixel it ends before it, and a stroke's after it)
@@ -1196,7 +1211,7 @@ fn border_apart(dom: &mut WeakDom, referent: Ref, left: f32) {
 			// (Border, Miter)
 			.with_property("ApplyStrokeMode", rbx_dom_weak::types::Enum::from_u32(1))
 			.with_property("LineJoinMode", rbx_dom_weak::types::Enum::from_u32(2));
-		dom.insert(referent, stroke);
+		dom.insert(referent, stroke.with_children(shade));
 	}
 	if let Some(held) = dom.get_by_ref_mut(referent).and_then(|frame| frame.properties.get_mut(&rbx_dom_weak::ustr("BorderSizePixel")))
 		&& matches!(held, Variant::Int32(held) if *held > size)
@@ -1525,7 +1540,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				continue;
 			};
 			let shown = background_opacity(item);
-			let (alpha, ground) = if held || shaped_apart(document, item) { (0.0, shown) } else { (shown, 0.0) };
+			let (alpha, ground) = if held || shaped_apart(document, item) || border_shaded(document, item) { (0.0, shown) } else { (shown, 0.0) };
 			let [r, g, b] = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0).to_array().map(|value| super::nonfinite::channel(value).clamp(0.0, 1.0));
 			let background = [r, g, b, alpha];
 			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over: None, over_local_files: Vec::new(), gradient: gradient(document, item), background, ground });
@@ -3389,6 +3404,42 @@ mod tests {
 		// (the picture of a turned frame fades out past its sides, under what lies there)
 		assert_eq!([turned(4, 0, None, 20.0).1, turned(0, 0, Some(0), -7.0).1, turned(0, 0, None, 20.0).1], [Some(vec![border(0)]), Some(vec![(0, None)]), None], "turned");
 		assert_eq!([turned(4, 0, None, 90.0).1, turned(0, 0, Some(0), -180.0).1], [None, None], "a quarter and a half turn");
+	}
+
+	/// A UIGradient shades a ViewportFrame's border: r-interface draws it with the background while all of that is opaque, else the border's
+	/// stroke has the gradient too (Studio 0.751.0.7511605, two takes from separate sessions, recorded with our own automation: Outline,
+	/// Middle and Inset, turned, and a gradient that fades out)
+	#[test]
+	fn a_gradient_shades_a_viewport_frames_border() {
+		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, NumberSequence, NumberSequenceKeypoint, Variant};
+		// (whether r-interface draws the background, and the gradient of the border's stroke)
+		let read = |border: i32, clear: f32, fade: f32, end: f32, corner: bool| -> (bool, Option<Variant>) {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("BorderSizePixel", border).with_property("BackgroundTransparency", clear).with_property("ImageTransparency", fade);
+			let frame = model.child(gui, frame.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			let color = ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, Color3::new(1.0, 1.0, 1.0)), ColorSequenceKeypoint::new(1.0, Color3::new(1.0, 0.0, 0.0))] };
+			let transparency = NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, end, 0.0)] };
+			model.child(frame, InstanceBuilder::new("UIGradient").with_property("Color", color).with_property("Transparency", transparency));
+			if corner {
+				model.child(frame, InstanceBuilder::new("UICorner"));
+			}
+			let gui = extract(model).guis[0].clone();
+			let dom = rbx_binary::from_reader(gui.content.as_slice()).unwrap();
+			let stroke = dom.descendants().find(|item| item.class == "UIStroke");
+			let shade = stroke.and_then(|stroke| stroke.children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|child| child.class == "UIGradient"));
+			let drawn = dom.descendants().any(|item| item.class == "Frame" && super::props::f32(item, "BackgroundTransparency", 0.0) < 1.0);
+			(drawn, shade.and_then(|shade| super::props::get(shade, "Color").cloned()))
+		};
+		assert_eq!(read(10, 0.0, 0.0, 0.0, false), (true, None), "opaque: the border r-interface draws");
+		for (name, clear, fade, end) in [("a half clear background", 0.5, 0.0, 0.0), ("a half faded picture", 0.0, 0.5, 0.0), ("a gradient that fades out", 0.0, 0.0, 1.0)] {
+			let (drawn, shade) = read(10, clear, fade, end, false);
+			assert!(!drawn && matches!(&shade, Some(Variant::ColorSequence(color)) if color.keypoints[1].color.g == 0.0), "{name}: {drawn} {shade:?}");
+		}
+		assert_eq!(read(0, 0.0, 0.0, 0.0, false), (false, None), "no border");
+		assert_eq!(read(10, 0.0, 0.0, 0.0, true), (false, None), "a UICorner hides the border");
 	}
 
 	/// A ViewportFrame keeps its BorderSizePixel in what r-interface lays out, by which a Middle or an Inset border insets what the frame
