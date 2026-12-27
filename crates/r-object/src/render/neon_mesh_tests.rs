@@ -137,7 +137,7 @@ fn an_r6_character_mesh_keeps_its_neon_limb_material() {
 		assert_eq!(part.class, "Part");
 		assert!(matches!(&part.geometry, Geometry::MeshPart { mesh, .. } if mesh == &kit.mesh));
 		assert_eq!(part.texture.as_deref(), Some(map.as_str()), "{property}");
-		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
+		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None, unfinished: Default::default() };
 		let mut errors = Vec::new();
 		let surface = kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
 		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
@@ -163,7 +163,7 @@ fn only_a_neon_meshparts_own_texture_replaces_the_material() {
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		let part = Arc::make_mut(&mut scene.parts[0]);
 		part.material = material;
-		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
+		let context = PartContext { neon_share: 1.0, use_2022: scene.materials.use_2022, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None, unfinished: Default::default() };
 		let mut errors = Vec::new();
 		let surface = kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
 		let mesh = kit.renderer.part_mesh(part).map(|mesh| (mesh, true));

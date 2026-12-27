@@ -96,7 +96,7 @@ impl Heads {
 	/// What the scene's head and its Decals are drawn with.
 	fn instances(&self, scene: &Scene) -> Vec<InstanceData> {
 		let part = scene.parts.iter().find(|part| part.path.ends_with("Head")).unwrap();
-		let context = PartContext { neon_share: 1.0, use_2022: true, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None };
+		let context = PartContext { neon_share: 1.0, use_2022: true, viewport: false, surface_maps: false, play: false, stand_ins: None, local_keys: None, unfinished: Default::default() };
 		let mut errors = Vec::new();
 		let surface = self.kit.renderer.part_material(part, &scene.materials, &mut errors, None, None);
 		let shape = self.kit.renderer.part_mesh(part).map(|mesh| (mesh, true));
