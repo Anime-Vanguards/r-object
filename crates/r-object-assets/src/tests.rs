@@ -686,6 +686,30 @@ fn persistent_server_errors_give_up_with_the_status() {
 }
 
 #[test]
+fn zstd_bodies_and_cached_zstd_files() {
+	let packed = zstd::bulk::compress(MESH, 3).unwrap();
+	let sent = packed.clone();
+	let cdn = MockServer::start(move |_| Reply::bytes(&sent));
+	let cdn_url = cdn.url("/cdn");
+	let ad = MockServer::start(move |_| Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}")));
+	let state = temp_state("zstd");
+	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
+	assert_eq!(a.fetch("rbxassetid://77").unwrap().bytes, MESH, "a zstd body is decompressed");
+	// as an older build cached it
+	let (bin, _) = a.inner.disk.paths("rbxassetid://77");
+	assert_eq!(std::fs::read(&bin).unwrap(), MESH);
+	std::fs::write(&bin, &packed).unwrap();
+	let offline = || assets(AssetConfig { offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
+	assert_eq!(offline().fetch("rbxassetid://77").unwrap().bytes, MESH, "a cached zstd file is decompressed");
+	// a cut one is no file: it is downloaded again
+	std::fs::write(&bin, &packed[..packed.len() - 4]).unwrap();
+	assert!(matches!(offline().fetch("rbxassetid://77"), Err(AssetError::Offline { .. })));
+	let again = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false).fetch("rbxassetid://77").unwrap();
+	assert_eq!((again.source, again.bytes.as_slice()), (Source::Network, MESH));
+	let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
 fn thumbnails_and_gzip_bodies() {
 	let png = b"\x89PNG\r\n\x1a\nfake png body".to_vec();
 	let gz = {

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache::Meta;
 use crate::http::Credential;
 use crate::uri::{ContentId, ThumbnailKind};
-use crate::{ApiError, AssetError, Assets, Fetched, Located, PENDING_WAITS_MS, RefusalReason, Source, ThumbnailReply, gunzip_if_needed, http, sniff_kind, thumbnail_endpoint};
+use crate::{ApiError, AssetError, Assets, Fetched, Located, PENDING_WAITS_MS, RefusalReason, Source, ThumbnailReply, http, sniff_kind, thumbnail_endpoint, unpack};
 
 /// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
 pub const BATCH: usize = 256;
@@ -584,7 +584,7 @@ impl Assets {
 		if reply.status != 200 {
 			return failed();
 		}
-		let Ok(bytes) = gunzip_if_needed(reply.body, &item.uri) else {
+		let Ok(bytes) = unpack(reply.body, &item.uri) else {
 			return failed();
 		};
 		let kind = sniff_kind(&bytes);

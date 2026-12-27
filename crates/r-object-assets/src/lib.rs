@@ -979,7 +979,9 @@ impl Assets {
 		let config = &self.inner.config;
 		let use_disk = !config.refresh || self.inner.refreshed.lock().contains(key);
 		if (use_disk || self.offline)
-			&& let Some(bytes) = self.inner.disk.read(key)
+			&& let Some(stored) = self.inner.disk.read(key)
+			// (older builds cached a zstd file as it came)
+			&& let Ok(bytes) = unpack(stored, uri)
 		{
 			return Ok(Fetched { uri: uri.to_string(), bytes, source: Source::DiskCache });
 		}
@@ -1040,7 +1042,7 @@ impl Assets {
 		if reply.status != 200 {
 			return Err(http(uri, reply.status, None));
 		}
-		Ok((gunzip_if_needed(reply.body, uri)?, reply.host))
+		Ok((unpack(reply.body, uri)?, reply.host))
 	}
 
 	/// Where an asset's file is, asking each route while it is refused: the public route, then Open Cloud's with the API
@@ -1145,7 +1147,7 @@ impl Assets {
 					if reply.status != 200 {
 						return Err(http(uri, reply.status, None));
 					}
-					return Ok((gunzip_if_needed(reply.body, uri)?, reply.host));
+					return Ok((unpack(reply.body, uri)?, reply.host));
 				}
 				(Some("Pending"), _) => std::thread::sleep(std::time::Duration::from_millis(500 + 250 * attempt as u64)),
 				(state, _) => {
@@ -1194,18 +1196,23 @@ fn respell(fetched: Arc<Fetched>, uri: &str) -> Arc<Fetched> {
 	}
 }
 
-/// CDN objects are stored gzip-compressed; ureq decodes `Content-Encoding: gzip`, this handles
-/// bodies that arrive compressed without the header.
-fn gunzip_if_needed(body: Vec<u8>, uri: &str) -> Result<Vec<u8>, AssetError> {
-	if !body.starts_with(&[0x1f, 0x8b, 0x08]) {
+/// CDN objects are stored compressed: ureq decodes `Content-Encoding: gzip`, this handles bodies that
+/// arrive as gzip or zstd without the header. An account broker that accepts zstd is given links to
+/// zstd files, whatever this side accepts.
+fn unpack(body: Vec<u8>, uri: &str) -> Result<Vec<u8>, AssetError> {
+	use std::io::Read;
+	const LIMIT: u64 = 1 << 30;
+	let kind = sniff_kind(&body);
+	if !matches!(kind, "gzip" | "zstd") {
 		return Ok(body);
 	}
-	use std::io::Read;
 	let mut out = Vec::with_capacity(body.len() * 3);
-	flate2::read::MultiGzDecoder::new(&body[..])
-		.take(1 << 30)
-		.read_to_end(&mut out)
-		.map_err(|e| AssetError::Network { uri: uri.to_string(), detail: format!("gzip: {e}") })?;
+	let read = if kind == "gzip" {
+		flate2::read::MultiGzDecoder::new(&body[..]).take(LIMIT).read_to_end(&mut out)
+	} else {
+		zstd::Decoder::new(&body[..]).and_then(|packed| packed.take(LIMIT).read_to_end(&mut out))
+	};
+	read.map_err(|e| AssetError::Network { uri: uri.to_string(), detail: format!("{kind}: {e}") })?;
 	Ok(out)
 }
 

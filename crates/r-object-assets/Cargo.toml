@@ -15,8 +15,9 @@ serde.workspace = true
 serde_json.workspace = true
 # rustls (ring provider) + bundled webpki roots: no OpenSSL, no system TLS
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
-# CDN bodies sometimes arrive gzip-compressed without a Content-Encoding header
+# CDN bodies sometimes arrive as gzip or zstd without a Content-Encoding header
 flate2 = "1.1"
+zstd.workspace = true
 # Local file content hashing for recent rewrites (already in the workspace)
 blake3 = "1.8"
 
