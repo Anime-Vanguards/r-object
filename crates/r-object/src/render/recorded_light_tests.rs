@@ -713,6 +713,36 @@ fn soft_contact_shade_goes_by_the_exposed_light_as_recorded() {
 	}
 }
 
+/// Under LightingStyle Soft a Neon block's own light takes contact shade at its foot, as any light does; under Realistic it takes none. Its light is
+/// just over what the glow starts at, so the glow on the floor before it shows the shade several times enlarged (studio-public-api
+/// 3d-surface/ao-foot-neon-soft, Studio 0.751; mesh.wgsl's `soft_occlusion` wasn't fitted on it). The floor before the foot is up to 8.8 of 255 too light.
+#[test]
+#[ignore = "known failing: 4 of 9 differ, red of the floor in front of the foot: 105, Studio 96 at 0.1 studs; 99, Studio 93 at 0.2; 102, Studio 96 at 0.2 further along; 91, Studio 87 at 0.4. Soft's contact shade takes too little of the block's light, about 4"]
+fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
+	let grey = [163, 162, 165];
+	let parts = [
+		PartSpec { color: grey, ..floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(80.0, 1.0, 80.0)) },
+		PartSpec { color: grey, material: 288, ..floor(Vec3::new(0.0, 5.0, -2.0), Vec3::new(6.0, 10.0, 4.0)) },
+	];
+	let even = Color3::new(0.5, 0.5, 0.5);
+	let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
+	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let (eye, target, fov) = (Vec3::new(0.0, 10.0, 24.0), Vec3::new(0.0, 3.0, 0.0), 40.0);
+	let drawn = picture(&scene, eye, target, fov, Background::Color([0.0; 3]));
+	let recorded: [([f32; 3], [f32; 3]); 9] = [
+		([0.0, 0.4, 0.0], [252.0, 252.0, 252.375]),
+		([0.0, 0.2, 0.0], [249.5, 249.25, 250.25]),
+		([0.0, 0.1, 0.0], [246.0, 245.5, 247.0]),
+		([0.0, 0.0, 0.1], [96.4375, 95.125, 97.6875]),
+		([0.0, 0.0, 0.2], [92.8125, 91.4375, 93.8125]),
+		([1.5, 0.0, 0.2], [96.3125, 95.0625, 97.8125]),
+		([0.0, 0.0, 0.4], [87.0, 85.625, 88.125]),
+		([0.0, 0.0, 0.7], [80.875, 80.125, 82.1875]),
+		([0.0, 0.0, 1.2], [74.1875, 73.5, 75.6875]),
+	];
+	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, fov, recorded.into_iter().map(|(point, level)| (Vec3::from(point), level)));
+}
+
 /// Under LightingStyle Soft contact shade darkens a surface and the fog before it alike, as far as the fog at the pixel's depth leaves the
 /// surface to be seen (mesh.wgsl `fogged`): a floor in strips of six colours, a wall behind it and a row of blocks between them, under an even
 /// Ambient, in a black, a white and an orange fog that ends 44 studs off (studio-automation 3d-light/lane-fog-shade, the place's Technology
