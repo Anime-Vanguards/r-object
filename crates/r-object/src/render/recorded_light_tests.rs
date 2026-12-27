@@ -1608,7 +1608,8 @@ fn a_blurred_shadow_map_keeps_the_last_bit_the_client_cuts_to() {
 /// studio-automation 3d-light/lane-sun-map-1-s005, whose blur takes 3 steps, and 12 of lane-sun-map-2-soft, whose blur takes 7. In a calculation of the map half are within
 /// 0.3 and 0.4 levels, and 23 and 10 within 1.5; with the middle added first, the nearest weights and 5e-7 before the cut none are, and half are 3.8 and 5 off or more.
 /// (Three more of the second recording lie in the shadow of its pole at (-7.217, 36.985), one of whose corners is 0.006 of a step of 1/256 texel from where a card
-/// rounds its place in the map the other way. Which way it goes hangs on the last bit of the place, not on the blur, so that pole isn't asked here.)
+/// rounds its place in the map the other way. Which way it goes hangs on the last bit of the place, not on the blur, so that pole has a test of its own,
+/// `a_poles_corner_next_to_a_rounding_boundary_goes_the_clients_way`.)
 #[test]
 fn the_suns_blur_adds_its_columns_as_the_client_does() {
 	const THREE_STEPS: [(usize, usize, f32); 24] = [
@@ -1637,6 +1638,20 @@ fn the_suns_blur_adds_its_columns_as_the_client_does() {
 	assert!(sorted[11] <= 1.0 && sorted[17] <= 1.5, "3 steps, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 	let (off, sorted) = levels_off_on_a_floor(200.0, &poles(&FAR_POLES, 5.0), 0.2, above(60.0), &SEVEN_STEPS);
 	assert!(sorted[5] <= 1.0 && sorted[9] <= 1.5, "7 steps, levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// A card rounds the place of a caster's corner in the sun's shadow map to 1/256 of a texel. The upright edge of this pole that faces the sun lies 0.006 of such a step
+/// from where that goes the other way, so the last bits of its place decide: Roblox's goes down and ours up, and the pole's shadow is another
+/// one in a few texels. (x, y, level) are the three pixels of studio-automation 3d-light/lane-sun-map-2-soft that
+/// `the_suns_blur_adds_its_columns_as_the_client_does` drew at random in this pole's shadow. In a calculation of the map with the edge rounded down they are within
+/// 0.5, 0.1 and 0.3 levels.
+#[test]
+#[ignore = "known failing: 2 of 3 differ: (384, 626) 97, Studio 105; (400, 682) 90, Studio 93; (386, 634) is 92, Studio 93. The pole's corner goes up in our shadow map and down in Roblox's, 0.006 of a 1/256 texel from the boundary between the two"]
+fn a_poles_corner_next_to_a_rounding_boundary_goes_the_clients_way() {
+	const PIXELS: [(usize, usize, f32); 3] = [(384, 626, 105.0), (386, 634, 93.0), (400, 682, 93.0)];
+	let pole = (Vec3::new(-7.217, 2.5, 36.985), Vec3::new(0.65, 5.0, 0.399));
+	let (off, sorted) = levels_off_on_a_floor(200.0, &[pole], 0.2, CameraSpec::LookAt { eye: [0.01, 60.0, 0.0], target: [0.0; 3], fov: 50.0 }, &PIXELS);
+	assert!(sorted[2] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 }
 
 /// Where the blur of the sun's shadow map reaches an odd number of texels along the rows, the outermost weighs a little less than its row of Pascal's triangle
