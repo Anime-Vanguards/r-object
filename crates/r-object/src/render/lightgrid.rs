@@ -82,22 +82,11 @@ pub const HULL_STEPS: f32 = 32.0;
 /// degrees, 17.86 as 17 on one leaning 30.
 const CYLINDER_SHORT: f32 = 0.1;
 
-/// The length whose square is `squared`, a little short: the distance of a voxel from a round part's middle. Round shapes 200 studs
-/// across the client's light asks for about 0.15 studs less than the exact distance at the rim (studio-automation fleet-1224
-/// camera/huge), one or two 32nds of a voxel ([`Filler::shape_share`]); on small parts there is nothing to see.
-///
-/// How the client comes to be short is not known. This takes the well-known quick reciprocal square root (the exponent halved in the
-/// number's bits, then one step of Newton's), never too long and up to 0.18 % short. A flat 0.15 % fits that recording as well (both 0.72
-/// levels rms). The two part at other widths, none of them recorded: 140 studs from the middle this is 0.002 studs short, the flat
-/// share 0.21.
-#[doc(hidden)]
-pub fn quick_length(squared: f32) -> f32 {
-	if squared <= 0.0 {
-		return 0.0;
-	}
-	let guess = f32::from_bits(0x5f37_59df - (squared.to_bits() >> 1));
-	squared * (guess * (1.5 - 0.5 * squared * guess * guess))
-}
+/// How much wider than a voxel the rim of a round part is, over which its fill falls to nothing ([`Filler::shape_share`]), in studs for
+/// each stud it is across: 0.32 on a part 200 studs across, where a rim of 0.309 to 0.341 gives every fill that can be read in a Roblox client
+/// (studio-automation fleet-1224 camera/huge, a cylinder and a ball, Roblox 0.751). A ball 5 studs across allows 0.05 at most. Fitted; that it
+/// grows in proportion is an assumption, no other width is recorded.
+const ROUND_WIDER: f32 = 0.0016;
 /// How much of each side of a hull's box fills nothing, in studs.
 const HULL_SKIN: f32 = 0.05;
 /// Half the least thickness a hull fills by: a plate thinner than its two skins, down to 0.001 studs, still closes a voxel whose middle it
@@ -253,9 +242,9 @@ impl Filler {
 	/// SpecialMesh, whose fill the floor below shows in 32nds. 284 of 290 openings read as this gives them, the other six the 32nd
 	/// above where it gives half of one more.
 	///
-	/// The distance from a round shape's middle is a [`quick_length`] (studio-automation fleet-1224 camera/huge, Roblox 0.751): round a
-	/// cylinder 200 studs across the client's levels lie 0.72 off (rms) by it and 1.57 by exact distances, round a ball as wide 0.72 and
-	/// 1.13. The voxels 101.39 studs from the cylinder's middle, 0.74 of a 32nd by their exact distance, hold a whole one.
+	/// Over a wide round part's rim it falls off a little slower ([`ROUND_WIDER`]): round a cylinder 200 studs across the client's levels lie
+	/// 0.44 off (rms) so and 2.10 without, round a ball as wide 0.58 and 1.55, Lighting's default fog in both. The voxels 101.55 studs from the
+	/// cylinder's middle, 0.41 of a 32nd without, hold a whole one.
 	#[doc(hidden)]
 	pub fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
 		let short = if matches!(shape, Shape::Cylinder | Shape::Upright) { CYLINDER_SHORT } else { 1e-3 };
@@ -270,7 +259,10 @@ impl Filler {
 		// how much of a length `long` lies in the voxel, whose middle is `under` studs inside its end
 		let lies = |under: f32, long: f32| ((VOXEL * 0.5 + under) / long.min(VOXEL)).clamp(0.0, 1.0);
 		let along = |axis: usize| lies(size[axis] * 0.5 - at[axis].abs(), size[axis]);
-		let round = |away: f32, across: f32| lies(across * 0.5 - away, across);
+		let round = |away: f32, across: f32| {
+			let wider = ROUND_WIDER * across;
+			((VOXEL * 0.5 + across * 0.5 - away + wider) / (across.min(VOXEL) + wider)).clamp(0.0, 1.0)
+		};
 		// how far each of its axes points along the one it is seen along, and each side up to a voxel's length
 		let (up, side) = (self.inverse.col(axis).abs(), size.min(Vec3::splat(VOXEL)));
 		let footprint = |top: f32| {
@@ -283,7 +275,7 @@ impl Filler {
 			let (a, b) = ((standing + 1) % 3, (standing + 2) % 3);
 			let across = size[a].min(size[b]);
 			let wide = across.min(VOXEL);
-			footprint(wide * (wide * up[standing] + side[standing] * up[a].hypot(up[b]))) * along(standing) * round(quick_length(at[a] * at[a] + at[b] * at[b]), across).powi(2)
+			footprint(wide * (wide * up[standing] + side[standing] * up[a].hypot(up[b]))) * along(standing) * round(at[a].hypot(at[b]), across).powi(2)
 		};
 		match shape {
 			Shape::Ball | Shape::Ellipsoid => {
@@ -294,7 +286,7 @@ impl Filler {
 				let across = if away > 1e-3 { 2.0 * away / (at / half).length() } else { 2.0 * half.min_element() };
 				let wide = |row: Vec3A| (2.0 * (row * half).length()).min(VOXEL);
 				let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
-				wide(self.inverse.col(a)) * wide(self.inverse.col(b)) / (VOXEL * VOXEL) * round(quick_length(at.length_squared()), across).powi(3)
+				wide(self.inverse.col(a)) * wide(self.inverse.col(b)) / (VOXEL * VOXEL) * round(away, across).powi(3)
 			}
 			Shape::Cylinder => cylinder(0),
 			Shape::Upright => cylinder(1),

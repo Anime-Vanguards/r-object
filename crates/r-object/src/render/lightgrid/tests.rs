@@ -577,18 +577,20 @@ pub(crate) use in_test_kit::block;
 			.sum()
 	}
 
-	/// Round a cylinder and a ball 200 studs across the client's light falls where the distances from their middles are a
-	/// [`quick_length`]: the light 6 studs before the corners of their drawn sides (studio-automation fleet-1224 camera/huge, 90 and 900
-	/// frames alike, Roblox 0.751; OutdoorAmbient alone). By exact distances the first two read 0.657 and 0.186.
+	/// Round a cylinder and a ball 200 studs across the rim of their fill is a little wider than a voxel ([`ROUND_WIDER`]): the light 6 studs
+	/// before the corners of their drawn sides (studio-automation fleet-1224 camera/huge, 90 and 900 frames alike, Roblox 0.751; OutdoorAmbient
+	/// alone). Read off the levels with Lighting's default fog taken out (`linear_fog`, 280 to 380 studs from the camera), the sky's whole light
+	/// being 0.7699: 160 of 255 squared, 1.9832, 0.986 of it. (Read with the fog left in, the second was 0.1695 and the balls' 0.004 more.) A
+	/// rim one voxel wide gives 0.657 and 0.188 for the first two.
 	#[test]
-	fn the_skys_light_falls_round_wide_shapes_by_quick_lengths() {
+	fn the_skys_light_falls_round_wide_shapes_as_recorded() {
 		let middle = Vec3::new(0.0, 0.0, -260.0);
 		for (geometry, size, facing, recorded) in [
-			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -1.0, 3.0), 0.6445),
-			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -2.0, 3.0), 0.1695),
-			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, 0.0, 1.0), 0.986),
-			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(1.0, -2.0, 3.0), 0.2505),
-			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(0.0, -2.0, 3.0), 0.2198),
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -1.0, 3.0), 0.6436),
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, -2.0, 3.0), 0.1648),
+			(Geometry::Cylinder, Vec3::new(400.0, 300.0, 200.0), Vec3::new(0.0, 0.0, 1.0), 0.9876),
+			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(1.0, -2.0, 3.0), 0.2464),
+			(Geometry::Ball, Vec3::splat(200.0), Vec3::new(0.0, -2.0, 3.0), 0.2155),
 		] {
 			let mut part = block(-size * 0.5, size * 0.5);
 			part.geometry = geometry.clone();
@@ -599,12 +601,6 @@ pub(crate) use in_test_kit::block;
 			let read = read_between(&grid, middle + facing.normalize() * 106.0 + Vec3::X * along);
 			assert!((read - recorded).abs() <= 0.006, "{geometry:?} facing {facing}: {read:.4}, {recorded} in the client");
 		}
-		// (never too long, never more than 0.18 % short)
-		for distance in (1..4000).map(|step| step as f32 * 0.13) {
-			let short = 1.0 - quick_length(distance * distance) / distance;
-			assert!((-1e-6..=0.0018).contains(&short), "{distance}: {short}");
-		}
-		assert_eq!(quick_length(0.0), 0.0);
 	}
 
 	/// A Ball of unequal sides is drawn as wide as its smallest one and closes the grid as wide as its Size.X, in the voxels the upright box round
@@ -1336,8 +1332,8 @@ pub(crate) use in_test_kit::block;
 	}
 
 	/// What balls, cylinders, wedges, corner wedges and SpecialMeshes fill of the voxel they stand in, in 32nds as a Roblox client shows
-	/// them (studio-automation ro-issues-1223/parts and shapes2, Roblox 0.751): each one's size, how far its middle stands from the
-	/// voxel's and its turn about X, Y and Z in degrees ([`Filler::shape_share`]).
+	/// them (studio-automation ro-issues-1223/parts and shapes2 and fleet-1224 camera/huge, Roblox 0.751): each one's size, how far its
+	/// middle stands from the voxel's and its turn about X, Y and Z in degrees ([`Filler::shape_share`]).
 	#[test]
 	fn a_shape_fills_a_voxel_by_how_near_its_middle_lies() {
 		let special = |mesh_type: u32| Geometry::Special { mesh_type, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO };
@@ -1352,6 +1348,17 @@ pub(crate) use in_test_kit::block;
 				([6.0; 3], [-2.0, 0.0, 0.0], still, 13),
 				([6.0; 3], [4.0, 0.0, 0.0], still, 0),
 				([3.0; 3], [0.75, 0.0, 0.0], still, 13),
+				// (200 studs across: camera/huge, all voxels of a distance together)
+				([200.0; 3], [101.094, 0.0, 0.0], still, 0),
+				([200.0; 3], [100.936, 0.0, 0.0], still, 1),
+				([200.0; 3], [100.777, 0.0, 0.0], still, 1),
+				([200.0; 3], [100.618, 0.0, 0.0], still, 1),
+				([200.0; 3], [100.459, 0.0, 0.0], still, 2),
+				([200.0; 3], [100.300, 0.0, 0.0], still, 3),
+				([200.0; 3], [100.140, 0.0, 0.0], still, 4),
+				([200.0; 3], [99.980, 0.0, 0.0], still, 5),
+				([200.0; 3], [99.820, 0.0, 0.0], still, 6),
+				([200.0; 3], [99.659, 0.0, 0.0], still, 7),
 			]),
 			("cylinder", Geometry::Cylinder, vec![
 				([4.0, 2.0, 2.0], [0.0; 3], [0.0, 0.0, 30.0], 17),
@@ -1366,6 +1373,9 @@ pub(crate) use in_test_kit::block;
 				([2.0, 4.0, 4.0], [-1.25, 0.0, 0.0], still, 19),
 				([2.0, 4.0, 4.0], [2.0, 0.0, 0.0], still, 11),
 				([1.0, 4.0, 4.0], [0.0; 3], [0.0, 0.0, 90.0], 32),
+				([400.0, 200.0, 200.0], [0.0, 101.863, 0.0], still, 0),
+				([400.0, 200.0, 200.0], [0.0, 101.548, 0.0], still, 1),
+				([400.0, 200.0, 200.0], [0.0, 101.390, 0.0], still, 1),
 			]),
 			("wedge", Geometry::Wedge, vec![
 				([4.0; 3], [0.0; 3], still, 8),
