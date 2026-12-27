@@ -432,10 +432,10 @@ fn mixed<const N: usize>(keys: &[(f32, [f32; N])], time: f32, none: [f32; N]) ->
 	std::array::from_fn(|channel| start.1[channel] + (end.1[channel] - start.1[channel]) * share)
 }
 
-/// Where r-interface laid out a ViewportFrame whose background it drew ([`VIEWPORT_ATTRIBUTE`]; read with the GUI's image,
-/// render::r_interface): the rect that background is drawn in (x, y, width, height in GUI pixels from the canvas's top-left
-/// corner) and the UIScale over it. A world drawn there lies on its backdrop wherever its list or grid slot, padding, UIScale,
-/// aspect ratio or AutomaticSize holder put the frame.
+/// Where r-interface laid out a ViewportFrame ([`VIEWPORT_ATTRIBUTE`]; read with the GUI's image, render::r_interface): the rect its
+/// background fills (x, y, width, height in GUI pixels from the canvas's top-left corner), whether r-interface draws that or the
+/// frame's picture holds it, and the UIScale over it. A world drawn there lies in its frame wherever its list or grid slot, padding,
+/// UIScale, aspect ratio or AutomaticSize holder put the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Laid {
 	pub rect: [f32; 4],
@@ -522,7 +522,7 @@ impl Viewport {
 
 	/// Where its world is drawn when its GUI is laid out in `layout` (x, y, width, height in GUI pixels of the canvas: a
 	/// ScreenGui's inset canvas within the view, else the whole canvas): where r-interface laid the frame out (`laid`, read with
-	/// the GUI's image, render::guis), so that the world lies on the background r-interface drew for it. Without that (a GUI
+	/// the GUI's image, render::guis), so that the world lies in its border and on a background r-interface drew. Without that (a GUI
 	/// drawn without r-interface, a solid one, which holds no layout object; an r-interface that does not say), at its own
 	/// Size, Position and AnchorPoint and its ancestors' ([`Viewport::placement`]).
 	pub fn placed(&self, layout: [f32; 4], laid: Option<Laid>) -> Laid {

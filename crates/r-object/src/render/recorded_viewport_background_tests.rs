@@ -228,49 +228,83 @@ fn a_turned_viewport_frame_fades_out_over_a_pixel() {
 }
 
 /// In the world a ViewportFrame's picture ends as softly as the same GUI's Frame there: over the samples its rect covers, and round a
-/// turned one over the strip a client draws. A frame that reaches the end of its canvas leaves no gap at it.
+/// turned one over the strip a client draws. A frame that reaches the end of its canvas leaves no gap at it, whether its GUI clips or
+/// not, and two that touch leave none between them.
 #[test]
 fn a_viewport_frame_on_a_board_ends_as_a_frame_does() {
 	let frames = Frames::new("viewport-background-board");
 	let color = Color3::new(230.0 / 255.0, 140.0 / 255.0, 60.0 / 255.0);
 	let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
-	let draw = |class: &'static str, [x, y, width, height]: [i32; 4], rotation: f32, clear: f32| -> Vec<u8> {
+	let tilt = Affine3A::from_quat(glam::Quat::from_euler(glam::EulerRot::YXZ, 0.6, 0.15, 0.07));
+	let draw = |class: &'static str, rects: &[[i32; 4]], rotation: f32, clear: f32, clips: bool| -> Vec<u8> {
 		let mut model = ModelBuilder::new("Board");
-		let tilt = Affine3A::from_quat(glam::Quat::from_euler(glam::EulerRot::YXZ, 0.6, 0.15, 0.07));
 		let board = model.part(&PartSpec { cframe: tilt, size: Vec3::new(8.0, 4.0, 0.2), color: [40, 120, 70], material: 272, ..Default::default() });
 		let gui = model.child(
 			board,
 			// (Face Back, SizingMode PixelsPerStud)
-			InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2)).with_property("SizingMode", Enum::from_u32(1)).with_property("PixelsPerStud", 50.0f32).with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", true),
+			InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2)).with_property("SizingMode", Enum::from_u32(1)).with_property("PixelsPerStud", 50.0f32).with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", clips),
 		);
-		let frame = model.child(
-			gui,
-			InstanceBuilder::new(class)
-				.with_property("Position", pixels(x, y))
-				.with_property("Size", pixels(width, height))
-				.with_property("Rotation", rotation)
-				.with_property("BorderSizePixel", 0i32)
-				.with_property("BackgroundColor3", color)
-				.with_property("BackgroundTransparency", clear),
-		);
-		if class == "ViewportFrame" {
-			for (name, value) in [("Ambient", Color3::new(1.0, 1.0, 1.0)), ("LightColor", Color3::new(0.0, 0.0, 0.0))] {
-				model.set(frame, name, value);
+		for &[x, y, width, height] in rects {
+			let frame = model.child(
+				gui,
+				InstanceBuilder::new(class)
+					.with_property("Position", pixels(x, y))
+					.with_property("Size", pixels(width, height))
+					.with_property("Rotation", rotation)
+					.with_property("BorderSizePixel", 0i32)
+					.with_property("BackgroundColor3", color)
+					.with_property("BackgroundTransparency", clear),
+			);
+			if class == "ViewportFrame" {
+				for (name, value) in [("Ambient", Color3::new(1.0, 1.0, 1.0)), ("LightColor", Color3::new(0.0, 0.0, 0.0))] {
+					model.set(frame, name, value);
+				}
+				model.set(frame, "CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 100.0)));
+				let speck = model.part(&PartSpec { size: Vec3::splat(0.01), color: [230, 140, 60], material: 272, transparency: 0.9, ..Default::default() });
+				model.dom.transfer_within(speck, frame);
 			}
-			model.set(frame, "CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 100.0)));
-			let speck = model.part(&PartSpec { size: Vec3::splat(0.01), color: [230, 140, 60], material: 272, transparency: 0.9, ..Default::default() });
-			model.dom.transfer_within(speck, frame);
 		}
 		let scene = crate::scene::extract::extract(&model.into_document());
-		assert_eq!(scene.guis[0].viewports.len(), usize::from(class == "ViewportFrame" || rotation != 0.0), "{class}: {:?}", scene.warnings);
+		assert_eq!(scene.guis[0].viewports.len(), if class == "ViewportFrame" || rotation != 0.0 { rects.len() } else { 0 }, "{class}: {:?}", scene.warnings);
 		let view = ViewRequest { width: 240, height: 160, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0; 3], fov: 40.0 }, bloom: false, ..Default::default() };
 		images(&frames.renderer, &scene, view)
 	};
+	// Whether one of a pixel's four samples lies within 1/256 of a pixel, the step a GPU places corners in, of the rect's edge: whether
+	// the rect covers it goes by the last bit there, and the two classes' quads have other corners
+	let at_an_edge = |[x, y, width, height]: [i32; 4], rotation: f32, pixel: [usize; 2]| -> bool {
+		let half = glam::Vec2::new(width as f32, height as f32) / 2.0;
+		let turn = glam::Vec2::from_angle(rotation.to_radians());
+		let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|side| {
+			let at = glam::Vec2::new(x as f32, y as f32) + half + turn.rotate(half * glam::Vec2::from(side));
+			let place = tilt.transform_point3(Vec3::new(at.x / 50.0 - 4.0, 2.0 - at.y / 50.0, 0.1)).as_dvec3();
+			let scale = 80.0 / 20f64.to_radians().tan() / (12.0 - place.z);
+			glam::DVec2::new(120.0 + place.x * scale, 80.0 - place.y * scale)
+		});
+		[[-2.0, -6.0], [6.0, -2.0], [-6.0, 2.0], [2.0, 6.0]].into_iter().any(|sample| {
+			let sample = glam::DVec2::new(pixel[0] as f64, pixel[1] as f64) + 0.5 + glam::DVec2::from(sample) / 16.0;
+			(0..4).any(|i| {
+				let (from, along) = (sample - corners[i], corners[(i + 1) % 4] - corners[i]);
+				(from.perp_dot(along) / along.length()).abs() < 1.0 / 256.0 && (-0.01..1.01).contains(&(from.dot(along) / along.length_squared()))
+			})
+		})
+	};
 	for (rect, rotation) in [([90, 40, 200, 110], 0.0), ([0, 0, 260, 200], 0.0), ([110, 40, 180, 110], 20.0)] {
 		for clear in [0.0, 0.5] {
-			let [frame, viewport] = ["Frame", "ViewportFrame"].map(|class| draw(class, rect, rotation, clear));
-			let off = |limit: u8| frame.chunks(4).zip(viewport.chunks(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > limit)).count();
-			assert_eq!(off(8), 0, "{rect:?} turned {rotation}, BackgroundTransparency {clear}: pixels over 8 of 255 off, {} over 40", off(40));
+			let [frame, viewport] = ["Frame", "ViewportFrame"].map(|class| draw(class, &[rect], rotation, clear, true));
+			let far: Vec<_> = frame.chunks(4).zip(viewport.chunks(4)).enumerate().filter(|(_, (a, b))| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).map(|(at, (a, b))| ([at % 240, at / 240], a.to_vec(), b.to_vec())).filter(|(at, ..)| !at_an_edge(rect, rotation, *at)).collect();
+			assert!(far.is_empty(), "{rect:?} turned {rotation}, BackgroundTransparency {clear}: {} pixels over 8 of 255 off: {:?}", far.len(), &far[..far.len().min(8)]);
+		}
+	}
+	// (against one frame over both, and against a GUI that clips)
+	for (name, rects, one, clips) in [
+		("two that touch", &[[90, 40, 85, 110], [175, 40, 115, 110]][..], [90, 40, 200, 110], false),
+		("two that touch, one over the other", &[[90, 40, 200, 47], [90, 87, 200, 63]], [90, 40, 200, 110], false),
+		("one that ends where its board does", &[[0, 0, 400, 200]], [0, 0, 400, 200], true),
+	] {
+		for clear in [0.0, 0.5] {
+			let [drawn, seamless] = [draw("ViewportFrame", rects, 0.0, clear, false), draw("ViewportFrame", &[one], 0.0, clear, clips)];
+			let off = drawn.chunks(4).zip(seamless.chunks(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).count();
+			assert_eq!(off, 0, "{name}, BackgroundTransparency {clear}: pixels over 8 of 255 off");
 		}
 	}
 }

@@ -1488,16 +1488,22 @@ impl Renderer {
 					Some(over) => (QuadPlace::of(draw, over), quad(over, &mut vertices)),
 					None => (QuadPlace::of(draw, texture), own.clone()),
 				};
-				// An unturned image, or a background without a stroke, is its rect: a quad of that alone, whose edges the GPU covers samples by
-				// as it does the edges of the part it lies on. Tested by the shader instead, one that ends where its part does left some of the
-				// part's samples to the part: a dark line along a turned board (scene board world-text board-tilted-60).
-				let whole = !viewport.has_world() && viewport.rotation == 0.0 && edges.is_none_or(|edges| edges.reach == 0.0);
-				let range = if viewport.has_world() {
+				// An unturned image, framed world, or background without a stroke, is its rect: a quad of that alone, whose edges the GPU covers
+				// samples by as it does the edges of the part it lies on. Tested by the shader instead, one that ends where its part does left
+				// some of the part's samples to the part: a dark line along a turned board (scene board world-text board-tilted-60). Two worlds
+				// that touch likewise left some of the samples between them to what is behind.
+				let whole = viewport.rotation == 0.0 && edges.is_none_or(|edges| edges.reach == 0.0);
+				let range = if viewport.has_world() && !whole {
 					range
 				} else {
 					// (what it covers may lie past the images' margins, which hold what r-interface draws alone)
 					let canvas = draw.key.canvas();
-					let extent = if whole {
+					let extent = if whole && viewport.has_world() {
+						// (a frame wholly past the canvas isn't drawn: the GUI's image has no room for it, guis::viewport_reach)
+						let [left, top, right, bottom] = place.extent;
+						let [x0, y0, x1, y1] = placed.rect;
+						[x0.clamp(left, right), y0.clamp(top, bottom), x1.clamp(left, right), y1.clamp(top, bottom)]
+					} else if whole {
 						let clipped = |edge: f32| if draw.key.clips { edge.clamp(0.0, 1.0) } else { edge };
 						placed.rect.map(clipped)
 					} else if draw.key.clips {

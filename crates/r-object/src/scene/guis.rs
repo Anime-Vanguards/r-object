@@ -805,8 +805,8 @@ struct GuiContent {
 }
 
 /// The GUI's subtree as a binary model of its own (references to instances outside it cleared) and
-/// the local files referenced inside it: what r-interface draws. A ViewportFrame's world is left out: r-interface
-/// draws a ViewportFrame's background alone (render::guis draws the world), and a world that moves
+/// the local files referenced inside it: what r-interface draws. A ViewportFrame's world is left out, which
+/// render::guis draws, and with it the background of each of `grounds`, which that picture holds: a world that moves
 /// would otherwise make a new image (a new r-interface call) every frame. Each frame of `drawn` (the frames whose worlds
 /// render::guis draws, in [`Gui::viewports`]' order), and after them each of `holders` (what cuts them, [`Gui::numbered`]), is
 /// numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]), and with `strokes_apart` the letters' TextStroke ([`text_stroke`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
@@ -930,13 +930,19 @@ fn subtree_gui_only_mapped(
 			anc = inst.parent();
 		}
 	}
+	/// What becomes of the ViewportFrames' own backgrounds
+	struct Backgrounds<'a> {
+		/// All are left out
+		empty: bool,
+		/// The frames whose background is taken out later (`ground_out`)
+		grounds: &'a std::collections::HashSet<Ref, foldhash::fast::RandomState>,
+	}
 	fn copy(
 		src: &WeakDom,
 		dst: &mut WeakDom,
 		id: Ref,
 		parent: Ref,
-		empty: bool,
-		grounds: &std::collections::HashSet<Ref, foldhash::fast::RandomState>,
+		backgrounds: &Backgrounds,
 		map: &mut std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState>,
 		patch_safe: &mut bool,
 	) -> Option<Ref> {
@@ -963,7 +969,7 @@ fn subtree_gui_only_mapped(
 			builder = builder.with_property(k, v.clone());
 		}
 		let cloned = dst.insert(parent, builder);
-		if viewport && empty && let Some(copy) = dst.get_by_ref_mut(cloned) {
+		if viewport && backgrounds.empty && let Some(copy) = dst.get_by_ref_mut(cloned) {
 			copy.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
 		}
 		map.insert(id, cloned);
@@ -971,16 +977,15 @@ fn subtree_gui_only_mapped(
 			if viewport && src.get_by_ref(child).is_some_and(|c| !is_gui(c)) {
 				continue;
 			}
-			copy(src, dst, child, cloned, empty, grounds, map, patch_safe);
+			copy(src, dst, child, cloned, backgrounds, map, patch_safe);
 		}
-		// (the background of one of `grounds` is taken out: `ground_out`)
-		if viewport && !grounds.contains(&id) {
+		if viewport && !backgrounds.grounds.contains(&id) {
 			shade_background(dst, cloned, frame_tint(inst));
 		}
 		Some(cloned)
 	}
 	let root = dom.root_ref();
-	let clone = copy(&document.dom, &mut dom, referent, root, empty, grounds, &mut map, &mut patch_safe).expect("GUI referent exists in document");
+	let clone = copy(&document.dom, &mut dom, referent, root, &Backgrounds { empty, grounds }, &mut map, &mut patch_safe).expect("GUI referent exists in document");
 	let mut stack = vec![clone];
 	while let Some(id) = stack.pop() {
 		let Some(inst) = dom.get_by_ref_mut(id) else {
@@ -1323,10 +1328,10 @@ fn clear_own(dom: &mut WeakDom, referent: Ref) {
 /// what the GUI draws up to and including the frame draws none of its own. `None` when nothing draws
 /// after the frame. The images of `pictures` and the backgrounds of `shapes` are drawn apart from the content ([`pictures`]) and
 /// left out of it; over a background lies its own object's text too. So are the backgrounds of the ViewportFrames whose pictures hold
-/// them ([`grounded`]), the ones at `grounds` in the order the GUI draws its objects ([`draw_order`]): a UIStroke that lies on the
+/// them ([`grounded`]), `grounds`: a UIStroke that lies on the
 /// picture of such a `frame` ([`stroked_inside`]), or its border, is drawn over it. With it, whether it is text alone.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], grounds: &[usize], strokes_apart: bool, global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
+fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], grounds: &[Ref], strokes_apart: bool, global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
 	let (mut dom, clone) = subtree(document, gui);
 	if leaves_viewports_empty(document, gui) {
 		let frames: Vec<Ref> = dom.descendants_of(clone).filter(|instance| instance.class == "ViewportFrame").map(Instance::referent).collect();
@@ -1350,6 +1355,8 @@ fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], sha
 	let copy = copy_of(&dom, frame)?;
 	// (found before any is changed: a border's stroke taken out moves the ones after it)
 	let shaped: Vec<Ref> = shapes.iter().filter_map(|&shape| copy_of(&dom, shape)).collect();
+	// (by their copies: the copy hides what a NaN or an infinity leaves undrawn, so its draw order isn't the document's)
+	let grounded: std::collections::HashSet<Ref, foldhash::fast::RandomState> = grounds.iter().filter_map(|&ground| copy_of(&dom, ground)).collect();
 	let order = draw_order(&dom, clone, global);
 	let at = order.iter().position(|&referent| referent == copy)?;
 	for &picture in pictures {
@@ -1361,10 +1368,10 @@ fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], sha
 		shape_out(&mut dom, shape);
 	}
 	// (what is under the frame draws nothing here)
-	for &ground in grounds.iter().filter(|&&ground| ground >= at).filter_map(|&ground| order.get(ground)) {
+	for &ground in order[at..].iter().filter(|&referent| grounded.contains(referent)) {
 		ground_out(&mut dom, ground);
 	}
-	let over_itself = shapes.contains(&frame) || grounds.contains(&at) && stroked_inside(&dom, copy);
+	let over_itself = shapes.contains(&frame) || grounded.contains(&copy) && stroked_inside(&dom, copy);
 	let under = at + usize::from(!over_itself);
 	if under == order.len() {
 		return None;
@@ -1492,7 +1499,8 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				stack.push((child, placement.clone(), clips.clone(), turned, held));
 				continue;
 			}
-			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) {
+			// (one turned by a NaN or an infinity isn't drawn, nor what it holds: nonfinite.rs)
+			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) || !turn(item, placed).is_finite() {
 				continue;
 			}
 			let mut own = placement.clone();
@@ -1528,7 +1536,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 		let order = draw_order(&document.dom, gui, global);
 		let at: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = order.iter().enumerate().map(|(at, &referent)| (referent, at)).collect();
 		framed.sort_by_key(|(frame, _)| at.get(frame).copied());
-		let grounds: Vec<usize> = framed.iter().filter(|(_, viewport)| grounded(viewport)).filter_map(|(frame, _)| at.get(frame).copied()).collect();
+		let grounds: Vec<Ref> = framed.iter().filter(|(_, viewport)| grounded(viewport)).map(|&(frame, _)| frame).collect();
 		for (frame, mut viewport) in framed {
 			if let ViewportKind::Framed(framed) = &mut viewport.kind {
 				match over_content(document, gui, frame, &[], &[], &grounds, false, global) {
@@ -3118,7 +3126,7 @@ mod tests {
 		assert!(viewport.scene.environment.viewport.is_some());
 		let gradient = framed.gradient.as_ref().expect("its UIGradient");
 		assert_eq!((gradient.rotation, gradient.transparency.as_slice()), (90.0, &[(0.0, 0.0), (1.0, 1.0)][..]));
-		// r-interface draws the frame as a plain Frame without its world (its background alone), and what draws
+		// r-interface draws the frame as a plain Frame without its world and its background, and what draws
 		// over it is the GUI with the backdrop and the frame drawing none of their own, the label as it is
 		let names = |bytes: &[u8]| -> Vec<(String, String, Option<f32>)> {
 			let dom = rbx_binary::from_reader(bytes).unwrap();
@@ -3290,6 +3298,54 @@ mod tests {
 			let scene = extract(model);
 			let super::ViewportKind::Framed(framed) = &scene.guis[0].viewports[0].kind else { panic!("a framed one") };
 			assert_eq!((framed.background, framed.ground), (background, 0.0), "{transparency}");
+		}
+	}
+
+	/// What lies over a ViewportFrame has the frames whose backgrounds are in their pictures by themselves, not by their places in the
+	/// document's order: an object before them whose Size is NaN isn't drawn, and moves those places.
+	#[test]
+	fn an_object_without_a_size_leaves_the_backgrounds_with_their_frames() {
+		use rbx_dom_weak::types::Variant;
+		for lost in [false, true] {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let share = if lost { f32::NAN } else { 1.0 };
+			model.child(gui, InstanceBuilder::new("Frame").with_name("Before").with_property("Size", UDim2::new(UDim::new(share, 0), UDim::new(share, 0))));
+			for name in ["First", "Second"] {
+				// (BorderMode Inset: its border lies on the picture)
+				let frame = InstanceBuilder::new("ViewportFrame").with_name(name).with_property("BorderSizePixel", 4i32).with_property("BorderMode", Enum::from_u32(2));
+				let frame = model.child(gui, frame.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+				model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			}
+			let gui = extract(model).guis[0].clone();
+			let over = rbx_binary::from_reader(gui.viewports[0].over().expect("the second lies over the first").0.as_slice()).unwrap();
+			for name in ["First", "Second"] {
+				let frame = over.descendants().find(|item| item.name == name).unwrap();
+				let border = frame.children().iter().filter_map(|&child| over.get_by_ref(child)).any(|child| child.class == "UIStroke" && super::props::bool(child, "Enabled", true));
+				assert_eq!((frame.properties.get(&rbx_dom_weak::ustr("BackgroundTransparency")), border), (Some(&Variant::Float32(1.0)), true), "{name}, the object before without a size: {lost}");
+			}
+		}
+	}
+
+	/// A ViewportFrame turned by a NaN or an infinity, itself or by what holds it, isn't drawn, as r-interface leaves it out; one a layout
+	/// object places is, for that turns nothing.
+	#[test]
+	fn a_viewport_frame_without_a_finite_rotation_is_not_drawn() {
+		for (own, holder, placed, drawn) in [(20.0, 0.0, false, 1), (f32::NAN, 0.0, false, 0), (f32::INFINITY, 0.0, false, 0), (0.0, f32::NAN, false, 0), (f32::NAN, 0.0, true, 1)] {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let size = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+			let held_by = model.child(gui, InstanceBuilder::new("Frame").with_property("Size", size).with_property("Rotation", holder));
+			if placed {
+				model.child(held_by, InstanceBuilder::new("UIListLayout"));
+			}
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("Size", size).with_property("Rotation", own);
+			let frame = model.child(held_by, frame.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			let shown: usize = extract(model).guis.iter().map(|gui| gui.viewports.len()).sum();
+			assert_eq!(shown, drawn, "Rotation {own}, its holder's {holder}, placed by a layout object: {placed}");
 		}
 	}
 

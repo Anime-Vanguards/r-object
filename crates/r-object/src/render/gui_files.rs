@@ -13,8 +13,8 @@ use super::gui_letters::{Letter, Letters, Look};
 use crate::scene::guis::Laid;
 
 /// Where r-interface laid out the ViewportFrames whose worlds render::guis draws over a GUI's image, by their place in
-/// [`crate::scene::guis::Gui::viewports`] (None: one it did not say of). Only from the image the frames' backgrounds are drawn
-/// in, so a world is drawn on its own backdrop.
+/// [`crate::scene::guis::Gui::viewports`] (None: one it did not say of). Only from the GUI's own image, which holds the frames'
+/// borders and the backgrounds that aren't in their pictures, so a world is drawn in its own frame.
 pub type Frames = Arc<[Option<Laid>]>;
 
 /// Premultiplied, one level: a GUI is read texel by texel at its 4x MSAA sample positions, as a Roblox

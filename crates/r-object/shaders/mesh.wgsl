@@ -2108,7 +2108,9 @@ fn grained(root: vec3<f32>, input: VertexOutput) -> vec3<f32> {
 // hole through the frame's own background that still hides what lies behind it there, its decals
 // drawn over it). Not premultiplied where the view is drawn on the frame's background (frame.counts.w bit 6), whose colour is not either:
 // the picture shows it at its alpha and nothing of that background (Studio's edit view, studio-public-api
-// viewport-background/vertex-alpha.luau). Over a background drawn already (frame.planes.yzw) it mixes with that as any see-through surface.
+// viewport-background/vertex-alpha.luau). Over a background drawn already (frame.planes.yzw) it mixes with that as any see-through surface;
+// where that background and the mesh are both half clear the mix takes a little too much of the background: at 0.5 each, an eighth of
+// the way from the mesh's colour to it.
 @fragment
 fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let surface = shade_surface(input, front_facing, true, false);

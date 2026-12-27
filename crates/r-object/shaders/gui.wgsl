@@ -18,7 +18,7 @@
 // rect in the quad's uv and the image's tint (ImageColor3, its opacity in w: 0 for a GUI that shows no
 // world); an ImageLabel's image from its own texture (mode.x 2) is laid in as a framed one's picture, and so is a background drawn as a
 // shape (mode.x 3: tint its colour and opacity, colors[0] its stroke's opacity and colour); a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
-// fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); mode.w 1 for an image or a shape
+// fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); mode.w 1 for an image, a shape or a framed world
 // whose quad is its rect and no more; corner.xy
 // its UICorner's radius in the quad's uv (0: square corners), corner.z a framed one's Rotation (radians,
 // clockwise) and corner.w the quad's pixels per uv across over those down
@@ -38,8 +38,8 @@ struct GuiWindow {
 	text_stroke: vec4<f32>,
 	// what the objects that hold a world, an image or a shape leave of the canvas for it (left, top, right, bottom in the quad's uv)
 	clip: vec4<f32>,
-	// how far a framed world (mode.x 1) is drawn, in its rect's fractions: to its sides, past those the quad ends at, or a device pixel
-	// past all of a turned one's (render::guis FramedDraw::reach)
+	// how far a turned framed world (mode.x 1) is drawn, in its rect's fractions: a device pixel past its sides (render::guis
+	// FramedDraw::reach)
 	reach: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
@@ -287,10 +287,14 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 }
 
-// How much of this pixel a framed world covers at `place` in its rect: the share of the samples in it, and in the strip a device pixel
-// wide round a turned one, whose opacity falls to nothing across it as a turned background's does ([`gui_shape`]; on the screen Studio's
-// edit view, studio-public-api viewport-background/turned-edges.luau). `opacity`: the picture's own, which the strip doesn't rise past.
+// How much of this pixel a framed world covers at `place` in its rect: all the quad covers where the quad is that rect (mode.w), else the
+// share of the samples in it, and in the strip a device pixel wide round a turned one, whose opacity falls to nothing across it as a
+// turned background's does ([`gui_shape`]; on the screen Studio's edit view, studio-public-api viewport-background/turned-edges.luau).
+// `opacity`: the picture's own, which the strip doesn't rise past.
 fn framed_share(place: vec2<f32>, opacity: f32) -> f32 {
+	if (gui_window.mode.w > 0.5) {
+		return 1.0;
+	}
 	let dx = dpdx(place);
 	let dy = dpdy(place);
 	let past = (abs(place - 0.5) - 0.5) / max(gui_window.reach.zw - 1.0, vec2<f32>(1e-9));
@@ -302,7 +306,7 @@ fn framed_share(place: vec2<f32>, opacity: f32) -> f32 {
 		if (all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0))) {
 			covered += sample_share(i);
 		} else if (all(at >= gui_window.reach.xy) && all(at <= gui_window.reach.zw)) {
-			covered += sample_share(i) * select(1.0, strip, gui_window.corner.z != 0.0);
+			covered += sample_share(i) * strip;
 		}
 	}
 	return covered;

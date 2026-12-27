@@ -650,6 +650,12 @@ use crate::render::gui_letters::Look;
 		}
 	}
 
+	/// The strip a turned world fades out across is a pixel wide, and none round a side of no length.
+	#[test]
+	fn the_strip_round_a_turned_world_is_a_pixel_wide() {
+		assert_eq!([160.0, 1.0, 0.5, 0.0, -1.0, f32::NAN].map(fading_strip), [1.0 / 160.0, 1.0, 2.0, 0.0, 0.0, 0.0]);
+	}
+
 	#[test]
 	fn a_screen_viewport_tints_its_fill_and_world_once_when_the_tint_changes() {
 		use crate::render::camera::CameraSpec;
@@ -2898,7 +2904,8 @@ use crate::render::gui_letters::Look;
 			let textures = renderer.gui_textures_reported(&scene, &draws.iter().collect::<Vec<_>>(), &mut warnings, &mut skipped);
 			let draw = &draws[0];
 			let texture = textures.get(&draw.key).map(Arc::as_ref);
-			assert!(texture.is_some_and(|texture| texture.frames.is_some()), "{case}: r-interface at {} says nothing of where it laid its ViewportFrames out", found.display());
+			// (a GUI of transparent frames is drawn without it, and its frames lie where they place themselves)
+			assert!(scene.guis[0].solid.is_some() || texture.is_some_and(|texture| texture.frames.is_some()), "{case}: r-interface at {} says nothing of where it laid its ViewportFrames out", found.display());
 			for framed in &draw.framed {
 				let viewport = &scene.guis[0].viewports[framed.viewport];
 				let ([x, y, w, h], ..) = expected[laid_out_index(viewport, &expected)];
