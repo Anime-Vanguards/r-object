@@ -28,6 +28,12 @@ fn coloured(name: &str, at: [f32; 3], size: [f32; 3], yaw: f32, colour: u32) -> 
 
 /// The green of the program's picture of `blocks` under flat white light, from `height` studs up, looking along -Z and `down` degrees down.
 fn drawn(name: &str, blocks: &[String], height: f32, down: f32, fov: f32) -> Vec<f64> {
+	drawn_under(255, name, blocks, height, down, fov)
+}
+
+/// The same under a flat grey light of `level` of 255.
+fn drawn_under(level: u8, name: &str, blocks: &[String], height: f32, down: f32, fov: f32) -> Vec<f64> {
+	let light = f32::from(level) / 255.0;
 	let root = std::env::temp_dir().join(format!("r-object-ao-blur-{name}-{}", std::process::id()));
 	let _ = std::fs::remove_dir_all(&root);
 	std::fs::create_dir_all(&root).unwrap();
@@ -36,7 +42,7 @@ fn drawn(name: &str, blocks: &[String], height: f32, down: f32, fov: f32) -> Vec
 	place += &blocks.concat();
 	place += "</Item><Item class=\"Lighting\"><Properties><string name=\"Name\">Lighting</string><bool name=\"GlobalShadows\">false</bool><token name=\"Technology\">4</token>";
 	for name in ["Ambient", "OutdoorAmbient"] {
-		write!(place, "<Color3 name=\"{name}\"><R>1</R><G>1</G><B>1</B></Color3>").unwrap();
+		write!(place, "<Color3 name=\"{name}\"><R>{light}</R><G>{light}</G><B>{light}</B></Color3>").unwrap();
 	}
 	for name in ["Brightness", "EnvironmentDiffuseScale", "EnvironmentSpecularScale"] {
 		write!(place, "<float name=\"{name}\">0</float>").unwrap();
@@ -103,6 +109,17 @@ fn the_blur_s_last_pass_compares_the_depths_it_stores() {
 	for (row, roblox) in [(266, 146.80), (272, 134.27), (278, 117.81)] {
 		let ours = mean(&green, row..=row, 100..=543);
 		assert!((ours - roblox).abs() < 0.6, "row {row}: {ours:.2} of 255, in Roblox {roblox}");
+	}
+}
+
+/// The open wall under three strengths of flat light, each of which shows one even level in Roblox. The first lies just above the level's
+/// lower end: with a light 0.2 % weaker one pixel in five falls below it. A recording of 2026-12-24.
+#[test]
+fn an_open_wall_without_contact_shade_takes_all_of_the_flat_light() {
+	for (level, roblox) in [(249, 156.0), (237, 148.0), (225, 140.0)] {
+		let green = drawn_under(level, &format!("open-{level}"), &floor_and_wall(), 4.0, 10.0, 40.0);
+		let ours = mean(&green, 150..=190, 100..=543);
+		assert!((ours - roblox).abs() < 0.1, "light {level}: {ours:.2} of 255, in Roblox {roblox}");
 	}
 }
 

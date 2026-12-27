@@ -2414,9 +2414,10 @@ fn write_grid(gpu: &Gpu, texture: &wgpu::Texture, values: &[u8], sun: Option<&[u
 /// "Local lights": light-falloff, light-range); `direct_light` divides the albedo by π.
 #[doc(hidden)]
 pub const LIGHT_SCALE: f32 = 1.98;
-/// What a white surface reaches under a white Ambient (ambient-cubes).
+/// What a white surface reaches under a white Ambient (ambient-cubes: 1.98). To the fourth figure from a grey wall in 8 strengths of flat light
+/// (studio-automation crease1), pixel by pixel in the scene target's whole steps: 0.6 % of the pixels are another level, with 1.98 9 %.
 #[doc(hidden)]
-pub const AMBIENT_SCALE: f32 = 1.98;
+pub const AMBIENT_SCALE: f32 = 1.9832;
 
 /// How far a light's voxels reach (studs; common.wgsl `voxel_light`): its fade ends at Range,
 /// and a voxel's neighbours and the trilinear read take it two voxels further along each axis.
