@@ -374,6 +374,62 @@
 		assert!(changed.is_empty(), "{changed:?}");
 	}
 
+	/// A recording whose playback writes a BodyColors draws each limb in its own Color, or, in the format before it held those, in the
+	/// BodyColors' colour
+	#[test]
+	fn a_recordings_limbs_are_drawn_by_its_format() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = ModelBuilder::new("Rig");
+		let root = model.model;
+		for name in ["Head", "Torso"] {
+			model.part(&PartSpec { name: name.into(), color: [0, 0, 255], ..PartSpec::default() });
+		}
+		model.child(root, InstanceBuilder::new("Humanoid"));
+		model.child(root, InstanceBuilder::new("BodyColors"));
+		let document = model.into_document();
+		let (blue, red, green, yellow) = (glam::Vec3::Z, glam::Vec3::X, glam::Vec3::Y, glam::Vec3::new(1.0, 1.0, 0.0));
+		let shown = |mut recording: serde_json::Value, colors: &[(f32, glam::Vec3, glam::Vec3)]| {
+			recording["actions"] = serde_json::json!([
+				{"target": "Rig.BodyColors", "at": 1, "set": {"HeadColor3": [1, 0, 0], "TorsoColor3": [1, 0, 0]}},
+				{"target": "Rig.Head", "at": 2, "set": {"Color": [0, 1, 0]}},
+				{"target": "Rig.BodyColors", "at": 3, "set": {"TorsoColor3": [1, 1, 0]}}
+			]);
+			let playback: Playback = serde_json::from_value(recording.clone()).unwrap();
+			let mut document = document.copy();
+			playback.played_on(&mut document);
+			for &(time, head, torso) in colors {
+				let undo = state_at(&playback, &mut document, time);
+				let scene = crate::scene::extract::extract(&document);
+				let color = |name: &str| scene.parts.iter().find(|part| part.path.ends_with(name)).unwrap().color;
+				assert_eq!((color("Head"), color("Torso")), (head, torso), "{recording} at {time}");
+				undo.restore(&mut document);
+			}
+		};
+		shown(serde_json::json!({ "play": true, "playbackVersion": 2 }), &[(0.0, blue, blue), (1.0, blue, blue), (2.0, green, blue), (3.0, green, blue)]);
+		shown(serde_json::json!({ "play": true }), &[(1.0, red, red), (2.0, red, red), (3.0, red, yellow)]);
+	}
+
+	/// A recording that holds two colours of a limb at one moment draws the later one, whichever a BodyColors wrote
+	#[test]
+	fn a_recorded_limb_written_twice_at_once_draws_the_last_colour() {
+		let mut model = crate::scene::build::ModelBuilder::new("Rig");
+		let root = model.model;
+		model.part(&crate::scene::build::PartSpec { name: "Head".into(), color: [0, 0, 255], ..Default::default() });
+		model.child(root, rbx_dom_weak::InstanceBuilder::new("Humanoid"));
+		model.child(root, rbx_dom_weak::InstanceBuilder::new("BodyColors"));
+		let document = model.into_document();
+		let head = |color: [i32; 3]| serde_json::json!({ "target": "Rig.Head", "at": 1, "set": { "Color": color } });
+		let body = serde_json::json!({ "target": "Rig.BodyColors", "at": 1, "set": { "HeadColor3": [1, 0, 0] } });
+		for (actions, last) in [(vec![head([0, 1, 0]), body.clone(), head([1, 0, 0])], glam::Vec3::X), (vec![body, head([1, 0, 0]), head([0, 1, 0])], glam::Vec3::Y)] {
+			let playback: Playback = serde_json::from_value(serde_json::json!({ "play": true, "playbackVersion": 2, "actions": actions })).unwrap();
+			let mut document = document.copy();
+			playback.played_on(&mut document);
+			state_at(&playback, &mut document, 1.0);
+			assert_eq!(crate::scene::extract::extract(&document).parts[0].color, last);
+		}
+	}
+
 	#[test]
 	fn playback_limits_instance_field_of_view() {
 		use crate::scene::build::ModelBuilder;

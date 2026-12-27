@@ -396,6 +396,9 @@ pub struct TypedDeltaFrame {
 	/// The terrain's chunks whose cells changed, one that emptied as Air, and every slot's entry ([`super::terrain::Voxels::encode`]'s
 	/// form)
 	pub terrain: Option<Vec<u8>>,
+	/// The recorder's format, which its typed takes don't hold: the host gives it (r-engine's `PLAYBACK_VERSION`,
+	/// [`super::Playback::playback_version`]) with the recording's first take, and with the later ones or not. None on every take is version 1
+	pub playback_version: Option<u32>,
 }
 
 /// O(1) mapping from stable recorder `record_id`s to live `WeakDom` referents, scene paths, and motion track indices.

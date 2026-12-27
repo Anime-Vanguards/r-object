@@ -1292,7 +1292,8 @@
 	}
 
 	/// An explicit BodyColors value matching its class default still wins over a conflicting
-	/// BrickColor. The binary writer omits the palette property, but a typed take can hold both.
+	/// BrickColor. The binary writer omits the palette property, but a typed take can hold both. A recorder whose parts hold what the
+	/// BodyColors wrote gives the format's number: the limb draws in its own colour, whichever way the take comes.
 	#[test]
 	fn clothing_body_color_precedence_survives_live_default_stripping() {
 		use crate::scene::typed_delta::{TypedDeltaFrame, TypedDeltaInstance};
@@ -1303,9 +1304,12 @@
 		let Variant::Color3(rgb) = precise else { panic!("expected TorsoColor3") };
 		// (whole 255ths, which the file and the default hold a last digit apart)
 		let expected = (glam::Vec3::new(rgb.r, rgb.g, rgb.b) * 255.0).round() / 255.0;
-		assert_ne!(expected, glam::Vec3::X);
+		let blue = BrickColor::ReallyBlue.to_color3uint8();
+		let own = glam::Vec3::new(f32::from(blue.r), f32::from(blue.g), f32::from(blue.b)) / 255.0;
+		assert!(expected != glam::Vec3::X && expected != own);
 
-		for (rig, class, torso) in [(0, "Part", "Torso"), (1, "MeshPart", "UpperTorso")] {
+		for (rig, class, torso, version) in [(0, "Part", "Torso", None), (1, "MeshPart", "UpperTorso", None), (0, "Part", "Torso", Some(2)), (1, "MeshPart", "UpperTorso", Some(2))] {
+			let playback = serde_json::to_vec(&serde_json::json!({ "playbackVersion": version, "frames": [0] })).unwrap();
 			let mut instances = Vec::new();
 			let mut root = InstanceBuilder::new("Model").with_name("Rig");
 			let mut add = |class: &str, name: &str, properties: Vec<(Ustr, Variant)>| {
@@ -1334,15 +1338,60 @@
 			let bytes = model(vec![root]);
 			let offline = crate::scene::extract::extract(&load::read_bytes(&bytes).unwrap());
 			let mut binary = Live::new();
-			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: &playback, ..Default::default() }).unwrap();
 			let mut typed = Live::new();
-			typed.push_typed(TypedDeltaFrame { instances, frames: vec![0.0], ..Default::default() }).unwrap();
-			for (source, scene) in [("offline", offline), ("binary", binary.scene().unwrap()), ("typed", typed.scene().unwrap())] {
+			typed.push_typed(TypedDeltaFrame { instances, frames: vec![0.0], playback_version: version, ..Default::default() }).unwrap();
+			let live = if version.is_some() { own } else { expected };
+			for (source, scene, expected) in [("offline", offline, expected), ("binary", binary.scene().unwrap(), live), ("typed", typed.scene().unwrap(), live)] {
 				let part = scene.parts.iter().find(|part| part.path.ends_with(torso)).expect(torso);
 				assert_eq!(part.color, expected, "{source} {torso}");
 				let composite = part.composite.as_ref().unwrap();
 				assert_eq!(composite.pants.as_ref().unwrap().image, "rbxassetid://2");
 				assert_eq!(composite.colors[0], expected.to_array(), "{source} {torso}");
+			}
+		}
+	}
+
+	/// The recorder's format is the whole recording's, whichever take gives it: the first, or one after frames were drawn, whose limbs then
+	/// draw in their own colours too; the takes after it needn't, and one that can't be read gives none. However the frames are resolved,
+	/// and in a new recording not before it gives its own
+	#[test]
+	fn the_recorders_format_holds_from_the_take_that_gives_it() {
+		use super::Mode;
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_children([
+			InstanceBuilder::new("Humanoid"),
+			InstanceBuilder::new("Part").with_name("Head").with_property("Color", rbx_dom_weak::types::Color3uint8::new(0, 0, 255)),
+			InstanceBuilder::new("BodyColors").with_property("HeadColor3", rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0)),
+		]);
+		let bytes = model(vec![rig]);
+		for mode in [Mode::Kept, Mode::Anew, Mode::Check] {
+			for single_doc in [false, true] {
+				for typed in [false, true] {
+					for given in [0, 2] {
+						let mut live = Live::new().with_mode(mode).with_single_doc(single_doc).without_screen();
+						assert!(live.push(LiveFrame { scene: Some(b"no scene"), parents: &[String::new()], playback: br#"{"playbackVersion": 99}"#, ..Default::default() }).is_err());
+						assert!(live.push(LiveFrame { camera: b"no camera", playback: br#"{"playbackVersion": 99}"#, ..Default::default() }).is_err());
+						assert!(live.push_typed(TypedDeltaFrame { terrain: Some(vec![255]), playback_version: Some(99), ..Default::default() }).is_err());
+						for frame in 0..4u32 {
+							let (version, time) = ((frame == given).then_some(2), frame as f32 / 60.0);
+							let json = |version: Option<u32>| serde_json::to_vec(&serde_json::json!({ "playbackVersion": version, "frames": [time] })).unwrap();
+							let scene = (frame == 0).then_some(&bytes[..]);
+							if typed {
+								if scene.is_some() {
+									live.push(LiveFrame { scene, parents: &[String::new()], ..Default::default() }).unwrap();
+								}
+								live.push_typed(TypedDeltaFrame { frames: vec![f64::from(time)], playback_version: version, ..Default::default() }).unwrap();
+							} else {
+								live.push(LiveFrame { scene, parents: &[String::new()], playback: &json(version), ..Default::default() }).unwrap();
+							}
+							let color = live.frame().unwrap().parts[0].color;
+							assert_eq!(color, if frame < given { glam::Vec3::X } else { glam::Vec3::Z }, "{mode:?}, single: {single_doc}, typed: {typed}, given at {given}, frame {frame}");
+						}
+						assert_eq!(live.differed, 0);
+						assert!(live.scene().unwrap().warnings.is_empty());
+					}
+				}
 			}
 		}
 	}

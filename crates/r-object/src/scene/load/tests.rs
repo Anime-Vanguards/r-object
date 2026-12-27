@@ -248,9 +248,10 @@
 
 	/// A character whose limbs were painted after its BodyColors wrote them: a file draws the BodyColors' colours on the parts before it, if
 	/// the Humanoid is before it too, and the paint on the others (Studio 0.751, R6 and R15: opened places, imported models and
-	/// SerializationService's). A recording draws the BodyColors' on all of them, whatever the order
+	/// SerializationService's). A recording whose parts hold what the BodyColors wrote draws the parts' own, whatever the order (a clone
+	/// painted before it is placed); one of the format before that draws the BodyColors' on all of them
 	#[test]
-	fn a_files_body_colors_colour_the_limbs_before_it() {
+	fn a_files_body_colors_colour_the_limbs_before_it_and_a_recordings_none() {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, Color3uint8, Content, Enum};
 		let (skin, paint) = (glam::Vec3::new(204.0, 51.0, 0.0) / 255.0, glam::Vec3::new(40.0, 60.0, 110.0) / 255.0);
@@ -275,15 +276,20 @@
 					});
 				}
 				let bytes = model.to_rbxm().unwrap();
-				for recorded in [false, true] {
+				for (recorded, version) in [(false, None), (true, None), (true, Some(2))] {
 					let mut document = super::read_bytes_as(&bytes, recorded).unwrap();
-					document.play = recorded;
+					crate::scene::Playback { play: recorded, playback_version: version, ..Default::default() }.played_on(&mut document);
+					assert!(document.notes.is_empty(), "{:?}", document.notes);
 					let scene = crate::scene::extract::extract(&document);
 					for (limb, region, read) in [(torso, 0, torso_in_a_file), (arm, if rig == 0 { 1 } else { 0 }, arm_in_a_file)] {
 						let part = scene.parts.iter().find(|part| part.path.ends_with(limb)).unwrap();
-						let expected = if recorded { skin } else { read };
-						assert_eq!(part.color, expected, "{limb}, {order:?}, recorded: {recorded}");
-						assert_eq!(part.composite.as_ref().map(|composite| composite.colors[region]), dressed.then_some(expected.to_array()), "{limb}'s clothing, {order:?}, recorded: {recorded}");
+						let expected = match (recorded, version) {
+							(false, _) => read,
+							(true, None) => skin,
+							(true, Some(_)) => paint,
+						};
+						assert_eq!(part.color, expected, "{limb}, {order:?}, recorded: {recorded} {version:?}");
+						assert_eq!(part.composite.as_ref().map(|composite| composite.colors[region]), dressed.then_some(expected.to_array()), "{limb}'s clothing, {order:?}, recorded: {recorded} {version:?}");
 					}
 				}
 			}
@@ -327,6 +333,20 @@
 		}
 	}
 
+	/// A recording in a newer format than this r-object knows says so once among the scene's warnings, whatever the document drew before
+	#[test]
+	fn a_recording_in_a_newer_format_asks_for_an_update() {
+		for (version, warned) in [(None, 0), (Some(1), 0), (Some(super::PLAYBACK_VERSION), 0), (Some(super::PLAYBACK_VERSION + 1), 1)] {
+			let mut document = crate::scene::build::ModelBuilder::new("Rig").into_document();
+			for version in [Some(99), Some(99), version] {
+				crate::scene::Playback { play: true, playback_version: version, ..Default::default() }.played_on(&mut document);
+			}
+			assert_eq!(document.limbs_written, version.is_some_and(|version| version >= 2), "{version:?}");
+			let warnings = crate::scene::extract::extract(&document).warnings;
+			assert_eq!(warnings.iter().filter(|warning| warning.contains("update r-object")).count(), warned, "{version:?}: {warnings:?}");
+		}
+	}
+
 	/// Of two BodyColors in a file's character the last one's colours stay on the limbs before both; one between them has the first's no
 	/// longer, and one after them its own
 	#[test]
@@ -350,7 +370,8 @@
 		assert_eq!(colors, [("Head", glam::Vec3::Y), ("Torso", glam::Vec3::Y), ("Head", glam::Vec3::Z), ("Left Arm", glam::Vec3::Z)]);
 	}
 
-	/// A file's document gives the limbs of all its characters back as the file holds them, ones without a Color among them, its own and a map's drawn around it
+	/// A file's document gives the limbs of all its characters back as the file holds them, ones without a Color among them, its own and a map's drawn
+	/// around it, and a recording without the format's number those of its map
 	#[test]
 	fn a_files_limbs_are_put_back_as_read() {
 		use rbx_dom_weak::InstanceBuilder;
@@ -383,6 +404,12 @@
 			document.limbs_as_read();
 			assert_eq!(colors(&document), unwritten, "map: {map}");
 			assert!(!document.limbs_written && document.has_body_colors(), "map: {map}");
+		}
+		for (version, former) in [(None, true), (Some(2), false)] {
+			let mut recording = crate::scene::build::ModelBuilder::new("Recorded").into_document();
+			recording.add_setting(&super::read_bytes(&bytes).unwrap(), None);
+			crate::scene::Playback { play: true, playback_version: version, ..Default::default() }.played_on(&mut recording);
+			assert_eq!(colors(&recording) == unwritten, former, "{version:?}");
 		}
 	}
 
