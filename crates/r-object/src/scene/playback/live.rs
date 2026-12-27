@@ -1482,7 +1482,7 @@ impl LiveState {
 				return Ok(grown);
 			}
 			// (a resolution works out what that comes to)
-			if ["Enabled", "TimeScale"].iter().any(|name| action.set.get(*name).is_some_and(|value| !super::plain_switch(value))) {
+			if super::sets_a_worked_switch(action) {
 				grown.anew = Some("a switch or a TimeScale set by the value before");
 				return Ok(grown);
 			}
@@ -2015,6 +2015,10 @@ impl LiveState {
 			let action = &playback.actions[index];
 			if paths.get(&action.target)?.len() != 1 {
 				grown.anew = Some("a new instance under an action of many targets");
+				return Ok(());
+			}
+			if super::sets_a_worked_switch(action) && reach.iter().any(|referent| fresh.contains(referent)) {
+				grown.anew = Some("a new effect whose switch or TimeScale was set by the value before");
 				return Ok(());
 			}
 			let r = &mut self.resolved;

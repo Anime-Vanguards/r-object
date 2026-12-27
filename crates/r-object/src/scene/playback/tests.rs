@@ -3413,6 +3413,15 @@
 		// and the cost report's reading: an emitter tweened off ends
 		let document = world("ParticleEmitter", true);
 		assert!(tween("Fx.Arm.E.Enabled=false@0.5+0.5:Linear").natural_end_info(&document).looping_emitters.is_empty());
+		// one switched off, or its Rate or TimeScale held at 0, and put back emits on
+		for (off, back) in [("Enabled=false", "Enabled=initial"), ("Rate=0", "Rate=initial"), ("TimeScale=0", "TimeScale=initial")] {
+			let (off, back) = (format!("Fx.Arm.E.{off}@0.2"), format!("Fx.Arm.E.{back}@0.6"));
+			assert!(plain(&[&off]).natural_end_info(&document).looping_emitters.is_empty(), "{off}");
+			assert_eq!(plain(&[&off, &back]).natural_end_info(&document).looping_emitters.len(), 1, "{back}");
+		}
+		// and one tweened on is on from the tween's first step: its particles live 10 s
+		let looping = tween("Fx.Arm.E.Enabled=true@0.5+2:Linear").natural_end_info(&world("ParticleEmitter", false)).looping_emitters;
+		assert_eq!(looping.iter().map(|emitter| emitter.steady_state_at).collect::<Vec<_>>(), [10.5]);
 	}
 
 	/// TweenService on a boolean: true at every step but one that stands at false.
@@ -3430,6 +3439,14 @@
 			("Fx.Arm.Off.Enabled=true@0+1:Linear", vec![0]),
 			("Fx.Arm.On.Enabled=false@0+1:Back:Out", vec![59]),
 			("Fx.Arm.Off.Enabled=true@0+0.5:Linear:reverses", vec![0, 59]),
+			// a flat end counts from where it rounds to the end
+			("Fx.Arm.On.Enabled=false@0+1:Quint:Out", vec![58]),
+			// the steps up to the turn add up to a quarter of a second, but to a little more than half of one
+			("Fx.Arm.On.Enabled=false@0+0.25:Linear:reverses", vec![14, 15]),
+			("Fx.Arm.On.Enabled=false@0+0.5:Linear:reverses", vec![]),
+			("Fx.Arm.On.Enabled=false@0+0.5:Quint:Out:reverses", vec![29, 30]),
+			// false through the delay before a repeat
+			("Fx.Arm.On.Enabled=false@0+0.5:Linear:repeat=1:delay=0.2", vec![41, 54]),
 		] {
 			let playback = Playback { tweens: vec![spec::tween(text).unwrap()], ..Default::default() };
 			let path = &text[..text.find(".Enabled").unwrap()];

@@ -2250,6 +2250,48 @@
 		}
 	}
 
+	/// An effect that joins a live scene takes the sets its class got before, those back to the file's value or added to it too.
+	#[test]
+	fn an_effect_that_joins_takes_the_switch_and_time_scale_put_back_before() {
+		let rack = model(vec![InstanceBuilder::new("Folder").with_name("Rack")]);
+		let fire = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(InstanceBuilder::new("Fire").with_name("E").with_property("Enabled", true))]);
+		let (top, under) = ([String::new()], ["Rack".to_string()]);
+		for (property, first, then, plain) in [
+			("Enabled", serde_json::json!(false), serde_json::json!({"initial": true}), serde_json::json!(true)),
+			("TimeScale", serde_json::json!(0.25), serde_json::json!({"add": 0.5}), serde_json::json!(0.75)),
+		] {
+			let run = |then: Option<&serde_json::Value>, mode: super::Mode| {
+				let mut live = Live::new().without_screen().with_mode(mode);
+				let seen: Vec<_> = (0..=60)
+					.map(|i| {
+						let at = i as f32 / 64.0;
+						let value = match i {
+							5 => Some(&first),
+							10 => then,
+							_ => None,
+						};
+						let actions: Vec<_> = value.iter().map(|value| serde_json::json!({"at": at, "target": "Rack", "class": "Fire", "set": {property: value}})).collect();
+						let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions})).unwrap();
+						let (scene, parents): (Option<&[u8]>, &[String]) = match i {
+							0 => (Some(&rack), &top),
+							20 => (Some(&fire), &under),
+							_ => (None, &[]),
+						};
+						live.push(LiveFrame { scene, parents, playback: &playback, ..Default::default() }).unwrap();
+						live.frame().unwrap().particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born))).collect::<Vec<_>>()
+					})
+					.collect();
+				assert_eq!(live.differed(), 0);
+				seen
+			};
+			let expected = run(Some(&plain), super::Mode::Anew);
+			assert_ne!(expected, run(None, super::Mode::Anew), "{property}");
+			for mode in [super::Mode::Anew, super::Mode::Kept, super::Mode::Check] {
+				assert!(run(Some(&then), mode) == expected, "{property} {then}");
+			}
+		}
+	}
+
 	/// How a Position gets to the CFrame is not a form a live frame can write either.
 	#[test]
 	fn a_live_frame_cannot_write_a_place_into_another_property() {

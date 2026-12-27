@@ -1147,13 +1147,23 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
 	let progress = if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration };
-	let alpha = ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out")));
+	let eased = |progress: f32| ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out")));
+	let alpha = eased(progress);
 	// a boolean is true but where the tween stands at false: one to true is from its first step on, one to false until its
-	// end (TweenService on Enabled in a playtest, Studio 0.751: also past the end with Back, and back again)
+	// position rounds to the end, the last 3 % of a Quint's way (TweenService on Enabled, Visible and Anchored, Studio 0.751:
+	// also past the end with Back, back again, and through the delay of a repeat)
 	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+		let alpha = if tween.reverses && (elapsed - duration).abs() < FRAME_SLACK { eased(turn(duration)) } else { alpha };
 		return serde_json::Value::Bool(if from { to || alpha != 1.0 } else { to && alpha != 0.0 });
 	}
 	channel.interpolate(from, &to, alpha)
+}
+
+/// How far a reversing tween of `duration` is in the frame on its turn: TweenService adds its steps of a 60th of a second up in
+/// 32 bits, so that one of 0.25 s stands at the end there and one of 0.5 s has just passed it (Studio 0.751).
+fn turn(duration: f32) -> f32 {
+	let elapsed = (0..(duration * 60.0).round() as u32).fold(0.0f32, |sum, _| sum + 1.0 / 60.0);
+	if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration }
 }
 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
@@ -1728,9 +1738,20 @@ fn switches(action: &Action, instance: &Instance, referent: Ref, targets: &[Ref]
 	switchable(class) && action.class.as_deref().is_none_or(|named| props::is_a(instance, named)) && (!environment_class(class) || action.class.is_some() || targets.contains(&referent))
 }
 
+/// `{"initial": true}`: the file's value.
+fn is_initial(value: &serde_json::Value) -> bool {
+	value.get("initial").and_then(|flag| flag.as_bool()) == Some(true)
+}
+
 /// An Enabled or a TimeScale [`effect_events`] reads as it is, not `{"initial": true}` or an `add`.
 fn plain_switch(value: &serde_json::Value) -> bool {
 	value.is_boolean() || value.is_number()
+}
+
+/// Whether `action` sets an Enabled or a TimeScale by the value before it or the file's, which only a resolution works out
+/// ([`Channel::works_out_switch`]).
+fn sets_a_worked_switch(action: &Action) -> bool {
+	["Enabled", "TimeScale"].iter().any(|name| action.set.get(*name).is_some_and(|value| !plain_switch(value)))
 }
 
 /// The classes with a TimeScale (`timeScale` sets it).
@@ -3635,16 +3656,18 @@ impl Playback {
 						let Some(state) = states.get_mut(&referent) else {
 							continue;
 						};
-						if let Some(v) = action.set.get("Enabled").and_then(|v| v.as_bool()) {
-							state.enabled.push((at, v));
+						// (`{"initial": true}`: the file's value, the first event of a Rate and a TimeScale)
+						let number = |name: &str, file: f32| action.set.get(name).and_then(|v| if is_initial(v) { Some(file) } else { v.as_f64().map(|v| v as f32) });
+						if let Some(on) = action.set.get("Enabled").and_then(|v| if is_initial(v) { Some(state.initial_enabled) } else { v.as_bool() }) {
+							state.enabled.push((at, on));
 						}
 						if state.class == "ParticleEmitter"
-							&& let Some(v) = action.set.get("Rate").and_then(|v| v.as_f64())
+							&& let Some(rate) = number("Rate", state.rate_events[0].1)
 						{
-							state.rate_events.push((at, (v as f32).max(0.0)));
+							state.rate_events.push((at, rate.max(0.0)));
 						}
-						if let Some(v) = action.set.get("TimeScale").and_then(|v| v.as_f64()) {
-							state.time_scale_events.push((at, (v as f32).clamp(0.0, 1.0)));
+						if let Some(scale) = number("TimeScale", state.time_scale_events[0].1) {
+							state.time_scale_events.push((at, scale.clamp(0.0, 1.0)));
 						}
 					}
 				}
@@ -3680,12 +3703,15 @@ impl Playback {
 			let Ok(targets) = resolve(document, &tween.target) else {
 				continue;
 			};
+			// (one to true is on from its first step)
+			let mut on_from = None;
 			let final_val = if let Some(last) = tween.keys.last() {
 				last.value.as_f64().or(last.value.as_bool().map(f64::from)).map(|v| (last.at, v as f32))
 			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64().or(v.as_bool().map(f64::from))) {
 				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
 				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
 				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
+				on_from = (to == 1.0).then_some(at + delay);
 				// each iteration after its delay ([`Running`])
 				Some((at + (delay + dur) * (tween.repeat_count as f32 + 1.0), to as f32))
 			} else {
@@ -3701,6 +3727,7 @@ impl Playback {
 					} else if prop == "TimeScale" {
 						state.time_scale_events.push((end_at, end_val.clamp(0.0, 1.0)));
 					} else if prop == "Enabled" {
+						state.enabled.extend(on_from.map(|from| (from, true)));
 						state.enabled.push((end_at, end_val != 0.0));
 					}
 				}
