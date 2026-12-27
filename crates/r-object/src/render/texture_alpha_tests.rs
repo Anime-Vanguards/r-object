@@ -201,11 +201,16 @@ fn middle(kit: &Kit, card: Option<(Kind, Option<&str>, f32)>) -> [f32; 3] {
 
 /// The middle pixel of a view of `model` under flat light.
 fn middle_of(kit: &Kit, model: ModelBuilder) -> [f32; 3] {
+	middle_under(kit, model, 0.7)
+}
+
+/// The middle pixel of a view of `model` under an Ambient of `ambient` alone.
+fn middle_under(kit: &Kit, model: ModelBuilder, ambient: f32) -> [f32; 3] {
 	let size = 32u32;
 	let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	let environment = &mut scene.environment;
-	(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::splat(0.7), Vec3::ZERO);
+	(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::splat(ambient), Vec3::ZERO);
 	(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, false);
 	let pixels = kit.render(&scene, &request);
 	let index = ((size / 2 * size + size / 2) * 3) as usize;
@@ -510,6 +515,33 @@ fn a_characters_heads_special_mesh_shows_its_texture_over_the_heads_colour() {
 	for vertex_color in [2.0, -2.0] {
 		assert!(apart(draw_as(None, Some(&opaque), Vec3::splat(vertex_color), 0.0), tan) > 30.0, "alone a VertexColor of {vertex_color} brightens");
 	}
+}
+
+/// Under a clear texture a character's Head shows its Color as dark as a composited body part's (`COMPOSITED_ALBEDO`, once), R15 and
+/// R6 alike and in every Material (studio-automation parity-inbox-155 "materials-1" and "materials-0.6", two takes that are alike; the
+/// same part alone and untextured is at 200 / 159.5 / 99 and 125 / 84.4 / 44).
+#[test]
+fn a_characters_head_under_a_clear_texture_is_as_dark_as_its_body() {
+	let kit = Kit::new("special-head-levels");
+	let zero = kit.map(0, 0);
+	let mut wrong = Vec::new();
+	for (ambient, recorded) in [(1.0, [199.0, 157.9, 97.0]), (0.6, [123.6, 83.2, 42.9])] {
+		for rig in [0, 1] {
+			// Plastic, SmoothPlastic, Metal and Wood
+			for material in [256, 272, 1088, 512] {
+				let mut model = ModelBuilder::new("Avatar");
+				model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+				let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(4.0, 4.0, 0.05), color: [204, 153, 102], material, ..Default::default() });
+				let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(5));
+				model.child(head, mesh.with_property("MeshId", ContentId::from(kit.mesh.as_str())).with_property("TextureId", ContentId::from(zero.as_str())));
+				let level = middle_under(&kit, model, ambient);
+				if level.iter().zip(recorded).any(|(level, recorded): (&f32, f32)| (level - recorded).abs() >= 1.0) {
+					wrong.push(format!("RigType {rig}, material {material}, Ambient {ambient}: {level:?}, recorded {recorded:?}"));
+				}
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A part of a Humanoid's model at Transparency 0.00001 is cut out of its shadow where its texture is clear, and an R15
