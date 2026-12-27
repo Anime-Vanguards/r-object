@@ -1310,6 +1310,10 @@ impl Renderer {
 						continue;
 					}
 				};
+				// (one faded out whole, by itself or in a CanvasGroup: a menu parked at GroupTransparency 1)
+				if viewport.tint[3] == 0.0 {
+					continue;
+				}
 				let Some(place) = framed.place(draw, viewport, texture) else {
 					continue;
 				};

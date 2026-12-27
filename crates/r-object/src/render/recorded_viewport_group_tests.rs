@@ -29,6 +29,10 @@ impl Frames {
 	/// A turned box in a ViewportFrame in `groups`, the outermost first, before `under`; with `over` a green Frame lies over a corner of it.
 	/// The pixels of the box at `AT`, of the frame's background and of what the green Frame covers.
 	fn draw(&self, groups: &[Group], sibling: bool, under: [u8; 3], clear: f32, over: bool) -> [[u8; 3]; 5] {
+		self.render(groups, sibling, under, clear, over, None).0
+	}
+
+	fn render(&self, groups: &[Group], sibling: bool, under: [u8; 3], clear: f32, over: bool, decal: Option<&str>) -> ([[u8; 3]; 5], RenderStats) {
 		let rgb = |[r, g, b]: [u8; 3]| Color3::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
 		let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
 		let mut model = ModelBuilder::new("View");
@@ -62,11 +66,14 @@ impl Frames {
 		}
 		let turned = Affine3A::from_rotation_translation(glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, 0.6, 0.0), Vec3::new(-2.0, 0.6, 0.0));
 		let part = model.part(&PartSpec { cframe: turned, size: Vec3::splat(4.0), color: [200, 140, 90], ..Default::default() });
+		if let Some(image) = decal {
+			model.child(part, InstanceBuilder::new("Decal").with_property("TextureContent", rbx_dom_weak::types::Content::from_uri(image)));
+		}
 		model.dom.transfer_within(part, frame);
 		let scene = crate::scene::extract::extract(&model.into_document());
 		let view = ViewRequest { width: 160, height: 160, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 40.0 }, bloom: false, gui_scale: Some(1.0), ..Default::default() };
-		let (images, _) = self.renderer.render(&scene, &[view]).unwrap();
-		AT.map(|[x, y]| images[0].rgba[(y * 160 + x) * 4..][..3].try_into().unwrap())
+		let (images, stats) = self.renderer.render(&scene, &[view]).unwrap();
+		(AT.map(|[x, y]| images[0].rgba[(y * 160 + x) * 4..][..3].try_into().unwrap()), stats)
 	}
 }
 
@@ -114,5 +121,19 @@ fn a_canvas_group_fades_and_tints_the_world_of_a_viewport_frame_in_it() {
 	// a group fades as one layer: what covers the frame in it covers it whole
 	for clear in [0.0, 1.0] {
 		shows("under a Frame of a half faded group", &frames.draw(&[(WHITE, 0.5)], true, GREY, clear, true), &[[114, 87, 64], [114, 87, 64], [114, 87, 64], if clear == 0.0 { [53, 58, 68] } else { GREY }, [23, 103, 63]]);
+	}
+}
+
+/// A world in a group that is faded out isn't drawn, and nothing of it or of its background shows.
+#[test]
+fn a_world_in_a_faded_out_group_is_not_drawn() {
+	let frames = Frames::new("viewport-group-out");
+	for clear in [0.0, 1.0] {
+		// (a world that is drawn asks for the image on its box, which isn't there)
+		let draw = |fade: f32| frames.render(&[([255; 3], fade)], true, [46; 3], clear, false, Some("rbxassetid://1"));
+		let (drawn, stats) = draw(1.0);
+		assert_eq!((drawn, stats.missing.len()), ([[46; 3]; 5], 0), "BackgroundTransparency {clear}");
+		let (drawn, stats) = draw(0.5);
+		assert!(drawn != [[46; 3]; 5] && stats.missing.len() == 1, "BackgroundTransparency {clear}, half faded: {drawn:?} {:?}", stats.missing);
 	}
 }

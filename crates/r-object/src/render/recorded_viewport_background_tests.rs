@@ -32,9 +32,11 @@ struct Look {
 	corner: Option<i32>,
 	/// A UIGradient, white throughout
 	gradient: bool,
+	/// In a CanvasGroup of this GroupTransparency
+	group: Option<f32>,
 }
 
-const LOOK: Look = Look { background: [60, 70, 90], clear: 0.0, tint: [255; 3], fade: 0.0, turned: false, cut: false, rotation: None, sheet: None, decal: None, corner: None, gradient: false };
+const LOOK: Look = Look { background: [60, 70, 90], clear: 0.0, tint: [255; 3], fade: 0.0, turned: false, cut: false, rotation: None, sheet: None, decal: None, corner: None, gradient: false, group: None };
 
 struct Frames {
 	state: FixtureState,
@@ -55,7 +57,7 @@ impl Frames {
 		let mut model = ModelBuilder::new("View");
 		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
 		// (IgnoreGuiInset: ScreenInsets DeviceSafeInsets)
-		let gui = model.child(player, InstanceBuilder::new("ScreenGui").with_property("ScreenInsets", Enum::from_u32(1)));
+		let gui = model.child(player, InstanceBuilder::new("ScreenGui").with_property("ScreenInsets", Enum::from_u32(1)).with_property("ZIndexBehavior", Enum::from_u32(u32::from(look.group.is_some()))));
 		// (what is under the frame is on the screen: a view's own background goes through the tone curve)
 		let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
 		model.child(gui, InstanceBuilder::new("Frame").with_property("Size", whole).with_property("BorderSizePixel", 0i32).with_property("BackgroundColor3", rgb(under)));
@@ -64,6 +66,7 @@ impl Frames {
 		let holder = match look {
 			Look { turned: true, .. } => model.child(gui, frame().with_property("Size", whole).with_property("BackgroundTransparency", 1.0f32).with_property("Rotation", 360.0f32)),
 			Look { cut: true, .. } => model.child(gui, frame().with_properties(square([20, 20], 200)).with_property("BackgroundColor3", rgb([40, 120, 70])).with_property("ClipsDescendants", true)),
+			Look { group: Some(fade), .. } => model.child(gui, InstanceBuilder::new("CanvasGroup").with_property("Size", whole).with_property("BackgroundTransparency", 1.0f32).with_property("GroupTransparency", *fade)),
 			_ => gui,
 		};
 		let (eye, fov) = camera;
@@ -237,6 +240,30 @@ fn a_decal_on_a_see_through_mesh_mixes_with_the_meshs_colour() {
 	shows("half faded", &draw(Look { fade: 0.5, sheet: Some(0), decal: Some(0.5), ..LOOK }, white), &[[37, 169, 60]]);
 	shows("before a half clear background", &draw(Look { clear: 0.5, sheet: Some(0), decal: Some(0.5), ..LOOK }, white), &[[74, 169, 119]]);
 	shows("on a darker mesh", &draw(Look { sheet: Some(0), decal: Some(0.5), ..LOOK }, [120, 60, 200]), &[[40, 121, 106]]);
+}
+
+/// A frame in a faded CanvasGroup ends where it does outside one, turned or not: each pixel is the unfaded picture's, mixed with what is
+/// under it by the group's opacity
+#[test]
+fn a_viewport_frame_keeps_its_edge_in_a_faded_group() {
+	let frames = Frames::new("viewport-background-group-edges");
+	let under = [40, 120, 70];
+	let parts = [PartSpec { size: Vec3::splat(3.0), color: [200, 140, 90], material: 272, ..Default::default() }];
+	let at: Vec<[usize; 2]> = (0..240).flat_map(|y| (0..240).map(move |x| [x, y])).collect();
+	for rotation in [0.0f32, 7.0, 20.0, 90.0] {
+		for clear in [0.0, 0.5, 1.0] {
+			let look = Look { background: [230, 140, 60], clear, rotation: Some(rotation), ..LOOK };
+			let draw = |group: Option<f32>| frames.draw(&Look { group, ..look }, under, ([0.0, 0.0, 14.0], 40.0), [200, 140], &parts, &at);
+			let whole = draw(None);
+			assert!(whole.iter().any(|pixel| *pixel != under), "the frame shows");
+			for fade in [0.0f32, 0.3, 0.5, 0.8] {
+				let mixed = |pixel: &[u8; 3]| -> [u8; 3] { std::array::from_fn(|k| (f32::from(pixel[k]) * (1.0 - fade) + f32::from(under[k]) * fade).round() as u8) };
+				let off = |(drawn, whole): &(&[u8; 3], &[u8; 3])| (0..3).any(|k| drawn[k].abs_diff(mixed(whole)[k]) > 2);
+				let far = draw(Some(fade)).iter().zip(&whole).filter(off).count();
+				assert_eq!(far, 0, "turned {rotation}, BackgroundTransparency {clear}, GroupTransparency {fade}: pixels over 2 of 255 off");
+			}
+		}
+	}
 }
 
 /// The picture of a turned frame fades out past its sides over one device pixel, its background and its world alike, and the one of a
