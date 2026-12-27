@@ -2143,6 +2143,37 @@
 		assert!(cutscene["Stream"] >= 16 + 16, "{cutscene:?}");
 	}
 
+	/// Particles born while a script or a tween changes their emitter keep what each frame of it gave, and no more is kept than their births.
+	#[test]
+	fn particles_keep_the_speed_a_tween_had_at_their_birth() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
+		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 12.0f32).with_property("Lifetime", NumberRange::new(9.0, 9.0)).with_property("Speed", NumberRange::new(1.0, 1.0)));
+		let document = model.into_document();
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"time": 3.0,
+			"actions": [{"at": 0.5, "target": "Fx.Part.Dust", "set": {"Speed": [3, 3]}}],
+			"tweens": [
+				{"target": "Fx.Part.Dust", "property": "Speed", "to": [9, 9], "at": 1.0, "duration": 1.0, "easing": "Linear"},
+				{"target": "Fx.Part.Dust", "property": "Rotation", "keys": [{"at": 0, "value": [0, 0]}, {"at": 3, "value": [90, 90], "easing": "Linear"}]},
+			],
+		})).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		playback.resolve(&document).unwrap().apply_history(&document, &mut scene);
+		let emitter = &scene.particles[0];
+		let births = emitter.births.as_ref().unwrap();
+		assert!(births.len() > 30 && emitter.born_with.as_ref().unwrap().len() <= births.len() + 1);
+		for birth in births.iter() {
+			let (at, with) = (birth.at, emitter.born_with(birth.at));
+			let speed = if at < 0.499 { 1.0 } else if at < 1.0 { 3.0 } else { 3.0 + 6.0 * (at - 1.0).min(1.0) };
+			// (within a frame, as a tween starts)
+			assert!((with.speed.0 - speed).abs() < 0.11 && (with.rotation.0 - 30.0 * at).abs() < 0.51, "born at {at}: {with:?}, not {speed}");
+		}
+	}
+
 	#[test]
 	fn emitters_out_of_the_viewers_view_stand_still() {
 		// particle-offscreen: a Rate 10 stream and a burst at 0.2 s while the camera looks away, the

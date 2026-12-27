@@ -4441,8 +4441,8 @@ impl Playback {
 pub struct Scans {
 	grid: Vec<f32>,
 	scans: std::collections::HashMap<(Ref, u64), RateScan>,
-	/// Each live emitter's births that sets place ([`live_emitters::Kept::drawn`])
-	births: std::collections::HashMap<(Ref, u64), Births>,
+	/// What stays of each live emitter's births ([`live_emitters::Drawn`])
+	births: std::collections::HashMap<(Ref, u64), live_emitters::Drawn>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
 	/// How many of the playback's actions and tweens they were made with
 	actions: usize,
@@ -4488,6 +4488,10 @@ impl Resolved<'_> {
 		self.rate_prefixes = kept.rate_prefixes;
 		self.rate_prefixes.retain(|_, scan| scan.index <= common);
 		if common < kept.grid.len() {
+			// (what the oldest particles were emitted with holds: the sets from then are forgotten)
+			if let Some(live) = self.live.as_mut() {
+				*live.births.get_mut() = kept.births.into_iter().map(|(key, drawn)| (key, live_emitters::Drawn { births: Births::default(), ..drawn })).collect();
+			}
 			return;
 		}
 		let mut scans = kept.scans;
@@ -5776,38 +5780,49 @@ impl Resolved<'_> {
 	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation, RotSpeed or what [`Launch`] holds changed while
 	/// any still out was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still out of the view and at
 	/// TimeScale 0, where what it was set to before a particle and after it would share one moment.
-	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
+	///
+	/// Read once for each frame that particles still out were emitted in, however often it was set in between. `kept`: what they had when they
+	/// were drawn last, which one emitted longer ago than the longest life keeps, the sets from then being forgotten
+	/// ([`Resolved::live_particles`]).
+	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter, kept: Option<&mut live_emitters::Born>) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
 		let referent = emitter.referent?;
 		// a Smoke's puffs keep the Size they were emitted at; of the other legacy effects nothing is kept
 		let smoke = emitter.mount.is_some() && document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Smoke");
 		if emitter.mount.is_some() && !smoke {
 			return None;
 		}
-		const NAMES: [&str; 11] = ["Lifetime", "Speed", "Rotation", "RotSpeed", "SpreadAngle", "EmissionDirection", "Shape", "ShapeInOut", "ShapeStyle", "ShapePartial", "VelocityInheritance"];
 		let size = if smoke { self.channel(referent, "Size") } else { None };
-		let channels = NAMES.map(|name| if smoke { None } else { self.channel(referent, name) });
+		let channels = live_emitters::BORN_WITH.map(|name| if smoke { None } else { self.channel(referent, name) });
 		if size.is_none() && channels.iter().all(Option::is_none) {
 			return None;
 		}
 		// (as long as any particle lives)
-		let out = |birth: &&Birth| emitter.age(birth) <= LONGEST_LIFE;
-		let oldest = emitter.births.as_ref()?.iter().filter(out).map(|birth| birth.at).reduce(f32::min)?;
-		// the moments any of them may have changed: a set's own, and each frame of a tween
-		let mut moments = vec![f32::NEG_INFINITY];
-		for channel in channels.iter().flatten().chain(&size) {
-			for (index, (at, state)) in channel.states.iter().enumerate().filter(|(_, (at, _))| *at <= self.time + 1e-6) {
-				moments.push(*at);
-				if matches!(state, ChannelState::Tween { .. }) {
-					let until = channel.states.get(index + 1).map_or(self.time, |next| next.0.min(self.time));
-					moments.extend(self.frames.iter().copied().filter(|frame| frame > at && *frame <= until));
-				}
-			}
-			if !channel.keyframes.is_empty() {
-				moments.extend(self.frames.iter().copied());
+		let mut frames: Vec<f32> = Vec::new();
+		for birth in emitter.births.as_ref()?.iter().filter(|birth| emitter.age(birth) <= LONGEST_LIFE) {
+			if frames.last() != Some(&birth.at) {
+				frames.push(birth.at);
 			}
 		}
-		moments.sort_by(f32::total_cmp);
-		moments.dedup();
+		if frames.is_empty() {
+			return None;
+		}
+		frames.sort_by(f32::total_cmp);
+		frames.dedup();
+		// the last moment by `t` that any of them may have changed at: a set's own, or a frame of a tween
+		let changed = |t: f32| {
+			let frame_by = |until: f32| self.frames[..self.frames.partition_point(|frame| *frame <= until)].last().copied().unwrap_or(f32::NEG_INFINITY);
+			channels.iter().flatten().chain(&size).fold(f32::NEG_INFINITY, |last, channel| {
+				let count = channel.states.partition_point(|(at, _)| *at <= t + 1e-6);
+				let set = channel.states[..count].last().map_or(f32::NEG_INFINITY, |(at, state)| match state {
+					ChannelState::Tween { .. } => {
+						let until = channel.states.get(count).map_or(self.time, |next| next.0.min(self.time));
+						at.max(frame_by(until.min(t + 1e-6)))
+					}
+					ChannelState::Value { .. } => *at,
+				});
+				last.max(set).max(if channel.keyframes.is_empty() { f32::NEG_INFINITY } else { frame_by(t + 1e-6) })
+			})
+		};
 		let pair = |channel: Option<&Channel>, t: f32, now: (f32, f32)| -> (f32, f32) {
 			let Some(channel) = channel else { return now };
 			let value = if t.is_finite() { channel.at(t) } else { None };
@@ -5832,15 +5847,47 @@ impl Resolved<'_> {
 		};
 		// (half the side a puff starts at is its Size)
 		let smoke_start = |t: f32| pair(size, t, (1.0, 1.0)).0.clamp(0.1, 100.0);
-		let now = smoke_start(self.time);
+		// (`size_add` is the whole of a puff's start here; what the present one is taken off it below)
+		let read = |t: f32| super::particles::BornWith {
+			lifetime: range(0, t, emitter.lifetime),
+			speed: range(1, t, emitter.speed),
+			rotation: range(2, t, emitter.rotation),
+			rot_speed: range(3, t, emitter.rot_speed),
+			size_add: if smoke { smoke_start(t) } else { 0.0 },
+			launch: launch(t),
+		};
+		let drawn = kept.as_deref().and_then(|kept| kept.as_ref());
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
-		// from what the oldest particle out was emitted with on
-		let first = moments.partition_point(|t| *t <= oldest + 1e-6).max(1) - 1;
-		for &t in &moments[first..] {
-			let size_add = if smoke { smoke_start(t) - now } else { 0.0 };
-			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add, launch: launch(t) };
-			if changes.last().is_none_or(|(_, last)| *last != with) {
-				changes.push((t, with));
+		let mut last_read = None;
+		// what each birth was emitted with, the oldest first, and what the emitter is set to now
+		for at in frames.into_iter().chain([self.time]) {
+			let was = drawn.filter(|(through, _)| at < self.time - LONGEST_LIFE && at <= *through)
+				.and_then(|(_, changes)| changes[..changes.partition_point(|(from, _)| *from <= at + 1e-6)].last().copied());
+			let (from, with) = if let Some(was) = was {
+				last_read = None;
+				was
+			} else {
+				let from = changed(at);
+				if last_read == Some(from) {
+					continue;
+				}
+				last_read = Some(from);
+				(from, read(from))
+			};
+			match changes.last() {
+				Some((_, last)) if *last == with => {}
+				// (a set that came late for a frame before a birth that keeps what it had)
+				Some((last, _)) if from <= *last => changes.push((at, with)),
+				_ => changes.push((from, with)),
+			}
+		}
+		if let Some(kept) = kept {
+			*kept = Some((self.time, changes.clone()));
+		}
+		if smoke {
+			let now = smoke_start(self.time);
+			for (_, with) in &mut changes {
+				with.size_add -= now;
 			}
 		}
 		(changes.len() > 1).then(|| changes.into())
@@ -6324,7 +6371,7 @@ impl Resolved<'_> {
 		let particle_substeps = std::sync::atomic::AtomicU64::new(0);
 		let play = |emitter: &mut super::particles::ParticleEmitter| {
 			let substeps = self.emitter_history(document, emitter, None);
-			emitter.born_with = self.born_with(document, emitter);
+			emitter.born_with = self.born_with(document, emitter, None);
 			if substeps > 0 {
 				particle_substeps.fetch_add(substeps, std::sync::atomic::Ordering::Relaxed);
 			}

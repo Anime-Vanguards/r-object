@@ -95,6 +95,28 @@ pub(super) struct Kept {
 	/// The births drawn last, for a history worked out again ([`Resolved::emitter_history`]): one made longer ago than the
 	/// longest life stays where it was, the sets from then being forgotten ([`Resolved::live_particles`])
 	pub(super) drawn: Births,
+	/// What they were emitted with ([`Resolved::born_with`])
+	pub(super) born: Born,
+}
+
+/// What an emitter's particles were emitted with, as [`ParticleEmitter::born_with`] has it (but a Smoke's `size_add`, the whole size its
+/// puffs start at), and the moment it was drawn at. None before any of [`BORN_WITH`] changed.
+pub(super) type Born = Option<(f32, Vec<(f32, crate::scene::particles::BornWith)>)>;
+
+/// The properties a ParticleEmitter's particles keep as they were at their birth.
+pub(super) const BORN_WITH: [&str; 11] = ["Lifetime", "Speed", "Rotation", "RotSpeed", "SpreadAngle", "EmissionDirection", "Shape", "ShapeInOut", "ShapeStyle", "ShapePartial", "VelocityInheritance"];
+
+/// Whether an emitter's particles keep `property` as it was at their birth: one of [`BORN_WITH`], or a Smoke's Size.
+pub(super) fn born_with(property: &str) -> bool {
+	property == "Size" || BORN_WITH.contains(&property)
+}
+
+/// What stays of an emitter that isn't drawn, or whose resolution is made anew: its births, where sets place it ([`Kept::drawn`]), and
+/// what they were emitted with ([`Kept::born`]).
+#[derive(Default)]
+pub(super) struct Drawn {
+	pub(super) births: Births,
+	pub(super) born: Born,
 }
 
 /// What an emitter's history was worked out from, and how its births stand.
@@ -189,9 +211,14 @@ impl Slot {
 		Self { referent: emitter.referent, system: system_key(emitter), births: Births::default(), kept: Kept::default() }
 	}
 
-	/// Whether its births stand where sets or tweens had its part, or go as fast as sets said it went.
-	fn placed_by_sets(&self) -> bool {
-		self.kept.worked.as_ref().is_some_and(|worked| worked.historical || worked.told) && !self.births.is_empty()
+	/// What stays of its births, if anything.
+	fn drawn(&mut self) -> Option<Drawn> {
+		if self.births.is_empty() {
+			return None;
+		}
+		let placed_by_sets = self.kept.worked.as_ref().is_some_and(|worked| worked.historical || worked.told);
+		let born = self.kept.born.take();
+		(placed_by_sets || born.is_some()).then(|| Drawn { births: if placed_by_sets { std::mem::take(&mut self.births) } else { Births::default() }, born })
 	}
 
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
@@ -213,16 +240,16 @@ impl LiveEmitters {
 		let mut old: HashMap<(Option<Ref>, u64), Slot> = self.slots.drain(..).map(|slot| ((slot.referent, slot.system), slot)).collect();
 		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| {
 			let mut slot = Slot::new(emitter);
-			if let Some(births) = emitter.referent.and_then(|referent| live.births.lock().remove(&(referent, slot.system))) {
-				slot.births = births;
+			if let Some(drawn) = emitter.referent.and_then(|referent| live.births.lock().remove(&(referent, slot.system))) {
+				(slot.births, slot.kept.born) = (drawn.births, drawn.born);
 			}
 			slot
 		})).collect();
-		for ((referent, system), slot) in old {
+		for ((referent, system), mut slot) in old {
 			let Some(referent) = referent else { continue };
 			let key = (referent, system);
-			if slot.placed_by_sets() {
-				live.births.lock().insert(key, slot.births);
+			if let Some(drawn) = slot.drawn() {
+				live.births.lock().insert(key, drawn);
 			}
 			if let Some(mut rate) = slot.kept.rate {
 				// A fresh resolution takes up the Rate scan without the parked view.
@@ -273,12 +300,12 @@ impl LiveEmitters {
 	}
 
 	/// Its emitters' Rate scans and births and its trails' scans, for a resolution made anew ([`super::Scans`]).
-	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64), RateScan>, births: &mut HashMap<(Ref, u64), Births>, trails: &mut HashMap<Ref, TrailScan>) {
-		for slot in self.slots {
+	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64), RateScan>, births: &mut HashMap<(Ref, u64), Drawn>, trails: &mut HashMap<Ref, TrailScan>) {
+		for mut slot in self.slots {
 			if let Some(referent) = slot.referent
-				&& slot.placed_by_sets()
+				&& let Some(drawn) = slot.drawn()
 			{
-				births.insert((referent, slot.system), slot.births);
+				births.insert((referent, slot.system), drawn);
 			}
 			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
@@ -338,7 +365,7 @@ impl Resolved<'_> {
 				Some((taken, clocks)) => {
 					emitter.births = Some(slot.births.clone());
 					emitter.clocks = clocks;
-					emitter.born_with = self.born_with(document, emitter);
+					emitter.born_with = self.born_with(document, emitter, Some(&mut slot.kept.born));
 					kept += 1;
 					taken
 				}
@@ -347,7 +374,7 @@ impl Resolved<'_> {
 					slot.kept.drawn = slot.births.clone();
 					let taken = self.emitter_history(document, emitter, Some(&mut slot.kept));
 					slot.births = emitter.births.clone().unwrap_or_default();
-					emitter.born_with = self.born_with(document, emitter);
+					emitter.born_with = self.born_with(document, emitter, Some(&mut slot.kept.born));
 					taken
 				}
 			};
@@ -374,13 +401,16 @@ impl Resolved<'_> {
 			let burst = worked.frames.get(gone).filter(|_| gone < worked.bursts);
 			let Some(made) = burst.into_iter().chain(worked.frames.get(worked.bursts)).copied().reduce(f32::min) else { continue };
 			// Out of the viewer's view, or at TimeScale 0, a birth doesn't age. Where sets place it, it is kept as drawn from
-			// the longest life on (`Kept::drawn`), so its part's sets needn't be; what the emitter itself was set to then is
-			// read as long as it is out ([`Resolved::born_with`]).
-			let earliest = if worked.historical || worked.told { made.max(self.time - LONGEST_LIFE) } else { made };
+			// the longest life on (`Kept::drawn`), so its part's sets needn't be, and what it was emitted with is kept so too
+			// (`Kept::born`); the emitter's switches and clock are read back to its birth.
+			let settled = made.max(self.time - LONGEST_LIFE);
+			let earliest = if worked.historical || worked.told { settled } else { made };
 			let oldest = earliest - NEED_MARGIN;
 			if let Some(id) = emitter.referent {
-				let from = needs.own.entry(id).or_insert(made - NEED_MARGIN);
-				*from = from.min(made - NEED_MARGIN);
+				for (needs, at) in [(&mut needs.own, made), (&mut needs.born, settled)] {
+					let from = needs.entry(id).or_insert(at - NEED_MARGIN);
+					*from = from.min(at - NEED_MARGIN);
+				}
 			}
 			if let Some(track) = worked.track {
 				let at = needs.tracks.entry(track).or_insert(oldest);

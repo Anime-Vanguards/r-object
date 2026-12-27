@@ -2203,6 +2203,51 @@
 		}
 	}
 
+	/// Particles out of view keep what they were emitted with, whatever their emitter is set to in every frame since, and neither the
+	/// sets nor what each draw reads pile up, the scene resolved anew in between.
+	#[test]
+	fn an_emitter_out_of_view_forgets_what_it_was_set_to_between_births() {
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 8.0f32);
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(dust)]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=500 {
+				let time = |i: i32| i as f32 / 8.0;
+				let value = |frame: i32| (frame % 7) as f32 * 0.5;
+				let set = |frame: i32, value: f32| serde_json::json!({"at": time(frame), "target": "Arm.Dust", "set": {
+					"Lifetime": [6.0 + value, 9.0], "Speed": [value, 5.0], "Rotation": [value, value], "RotSpeed": [value, value], "SpreadAngle": [value, value],
+					"Shape": frame % 4, "ShapePartial": value * 0.25, "VelocityInheritance": value,
+				}});
+				let mut actions = vec![set(i, value(i))];
+				// (a set that comes a frame late: the scene is resolved anew from the actions kept)
+				if [300, 482].contains(&i) {
+					actions.insert(0, set(i - 1, 3.25));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if (16..480).contains(&i) { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				let emitter = &live.frame().unwrap().particles[0];
+				let births = emitter.births.as_ref().unwrap();
+				assert!(emitter.born_with.as_ref().is_none_or(|changes| changes.len() <= births.len() + 1), "frame {i}: {} for {} births", emitter.born_with.as_ref().unwrap().len(), births.len());
+				seen.push(births.iter().map(|birth| (birth.at, birth.stream, emitter.born_with(birth.at))).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push((live.playback.actions.len(), live.kept.as_ref().map_or(0, |(state, ..)| state.held()[1])));
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew);
+		assert!(whole[482].iter().filter(|birth| birth.0 < 3.0).map(|birth| birth.2.speed.0.to_bits()).collect::<std::collections::HashSet<_>>().len() > 3, "{:?}", whole[482]);
+		let (seen, held) = run(super::Mode::Kept);
+		for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+			assert_eq!(seen, whole, "frame {i}");
+		}
+		// (the longest life is 160 frames, and eight properties are set)
+		assert!(held.iter().all(|&(actions, states)| actions < 180 && states < 8 * 180), "{held:?}");
+	}
+
 	#[test]
 	fn a_sweep_before_a_queued_emit_keeps_the_first_rate_pose() {
 		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")

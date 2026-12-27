@@ -32,8 +32,8 @@ pub(super) struct Extra {
 	pub(super) no_chrome: bool,
 	/// Each emitter's view over the frames so far ([`Resolved::watched_live`])
 	pub(super) views: parking_lot::Mutex<HashMap<(Ref, u64), ViewScan>>,
-	/// The births of emitters that aren't drawn now, or were in the state before this one ([`super::live_emitters::Kept::drawn`])
-	pub(super) births: parking_lot::Mutex<HashMap<(Ref, u64), super::Births>>,
+	/// What stays of the births of emitters that aren't drawn now, or were in the state before this one
+	pub(super) births: parking_lot::Mutex<HashMap<(Ref, u64), super::live_emitters::Drawn>>,
 	/// Precomputed camera frustum params parallel to `Resolved::playback.viewer` (avoids per-emitter `tan`/`sqrt`).
 	pub(super) prepared_viewer: Vec<PreparedViewer>,
 	/// Each effect's timeline's version: a view masks it again when it changes
@@ -75,9 +75,12 @@ pub(super) struct Needs {
 	pub(super) tracks: HashMap<usize, f32>,
 	/// By instance (each emitter, and the instances its place is worked out from): the same
 	pub(super) refs: HashMap<Ref, f32>,
-	/// By emitter: its oldest live birth, for what the emitter itself was set to. Older than in `refs` where sets no longer
+	/// By emitter: its oldest live birth, for its switches and its clock. Older than in `refs` where sets no longer
 	/// place it ([`Resolved::live_particles`])
 	pub(super) own: HashMap<Ref, f32>,
+	/// By emitter: its oldest live birth, but none older than the longest life, for what its particles keep of the emitter's own
+	/// properties ([`super::live_emitters::born_with`]), whatever `refs` and `own` have for it
+	pub(super) born: HashMap<Ref, f32>,
 	/// The oldest live birth of an emitter whose place is not known (every list keeps back to it)
 	pub(super) all: Option<f32>,
 }
@@ -96,6 +99,14 @@ impl Needs {
 			floor = floor.min(*at);
 		}
 		floor
+	}
+
+	/// The same for a list of `referent`'s `property`.
+	pub(super) fn floor_of(&self, cut: f32, referent: Ref, property: &str) -> f32 {
+		match self.born.get(&referent) {
+			Some(&at) if super::live_emitters::born_with(property) => self.all.map_or(cut, |all| cut.min(all)).min(at),
+			_ => self.floor(cut, None, Some(referent)),
+		}
 	}
 }
 
@@ -1120,12 +1131,19 @@ impl LiveState {
 				return true;
 			}
 			let effect = call || action.enabled.is_some() || action.time_scale.is_some();
-			if !effect && !action.set.keys().any(|name| birth_property(name)) {
+			let read = |name: &&String| birth_property(name) || super::live_emitters::born_with(name);
+			if !effect && !action.set.keys().any(|name| read(&name)) {
 				return false;
 			}
 			targets().is_none_or(|ids| ids.iter().any(|&id| {
 				let scope = if effect || action.class.is_some() { scopes.get(&id).copied().unwrap_or(f32::INFINITY) } else { f32::INFINITY };
-				let floor = needs.as_ref().map_or(scope, |needs| needs.floor(scope, None, Some(id)));
+				let floor = needs.as_ref().map_or(scope, |needs| {
+					if effect {
+						needs.floor(scope, None, Some(id))
+					} else {
+						action.set.keys().filter(read).map(|name| needs.floor_of(scope, id, name)).fold(scope, f32::min)
+					}
+				});
 				floor < f32::INFINITY && self.last_frame_before(floor).is_none_or(|at| action.at - 1e-5 > at)
 			}))
 		}
@@ -1304,7 +1322,7 @@ impl LiveState {
 	pub fn forget_channel(&mut self, document: &Document, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
 			// (no birth reads the Rate)
-			(Some(live), Some(channel)) if channel.property != "Rate" && (self.resolved.fast || birth_property(channel.property)) => live.needs.lock().floor(cut, None, Some(channel.referent)),
+			(Some(live), Some(channel)) if channel.property != "Rate" && (self.resolved.fast || birth_property(channel.property)) => live.needs.lock().floor_of(cut, channel.referent, channel.property),
 			_ => cut,
 		};
 		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
