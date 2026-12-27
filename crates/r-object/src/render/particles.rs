@@ -943,6 +943,8 @@ pub(super) fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playbac
 struct CachedBirth {
 	stream: u64,
 	index: u64,
+	/// Its frame: once a Rate that came late is counted, the same number can be of another one, with another Speed or Lifetime.
+	at: f32,
 	cframe: glam::Affine3A,
 	inherited: Vec3,
 	size: Vec3,
@@ -998,6 +1000,7 @@ impl CachedBirth {
 		Self {
 			stream: birth.stream,
 			index: birth.index,
+			at: birth.at,
 			cframe: birth.cframe,
 			inherited: inherited(emitter, birth),
 			size: birth.size,
@@ -1024,6 +1027,7 @@ impl CachedBirth {
 	fn matches_birth(&self, emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> bool {
 		self.stream == birth.stream
 			&& self.index == birth.index
+			&& self.at.to_bits() == birth.at.to_bits()
 			&& affine_bits_eq_p(self.cframe, birth.cframe)
 			&& vec3_bits_eq_p(self.size, birth.size)
 			&& vec3_bits_eq_p(self.inherited, inherited(emitter, birth))

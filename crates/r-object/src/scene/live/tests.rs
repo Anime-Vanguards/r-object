@@ -2375,6 +2375,123 @@
 		}
 	}
 
+	/// Once a TimeScale is forgotten the emitter's clock is worked out anew, and the scan kept for its forgotten Rates goes by
+	/// that one: a TimeScale that comes late has it counted from there, and the frame it is switched off in still counts its
+	/// Rate, as the last particle before the cut lives on.
+	#[test]
+	fn a_forgotten_live_rate_goes_by_the_clock_worked_out_anew() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))]);
+		let takes = |i: usize| match i {
+			2 => vec![dust(2, "TimeScale", 0.2)],
+			5 => vec![dust(5, "Rate", 120)],
+			30 => vec![dust(30, "TimeScale", 1)],
+			40 => vec![dust(40, "Rate", 0)],
+			52 => vec![dust(52, "Speed", 3)],
+			// (behind an action that came before it: resolved anew, from what is kept)
+			53 => vec![dust(51, "TimeScale", 0.9)],
+			54 => vec![dust(54, "Rate", 400)],
+			55 => vec![dust(55, "Enabled", false)],
+			_ => vec![],
+		};
+		// (a forgotten TimeScale moves the clock's zero, so the ages are compared)
+		let births = |scene: &Scene| {
+			let emitter = &scene.particles[0];
+			emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|b| ((b.index, b.stream, b.at), emitter.age(b), emitter.lived(b))).collect::<Vec<_>>())
+		};
+		let parents = [String::new()];
+		for (fast, watched) in [(true, false), (true, true), (false, false), (false, true)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let mut whole = Live::new().without_screen().with_mode(super::Mode::Anew);
+			for i in 0..=80usize {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": takes(i)})).unwrap();
+				let camera: &[u8] = if watched && i == 0 { br#"[{"at":0,"cframe":[0,0,30,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"[]" };
+				let frame = LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera, ..Default::default() };
+				whole.push(frame).unwrap();
+				live.push(frame).unwrap();
+				whole.scans = None;
+				let (seen, expected) = (births(live.frame().unwrap()), births(whole.frame().unwrap()));
+				let same = seen.len() == expected.len() && seen.iter().zip(&expected).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-4 && (a.2 - b.2).abs() < 1e-4);
+				assert!(same, "fast {fast}, watched {watched}, frame {i}: {seen:?}, not {expected:?}");
+				if i == 55 {
+					assert_eq!(expected.iter().filter(|birth| birth.0.2 == 55.0 / 64.0).count(), 6);
+				}
+				if i >= 10 {
+					live.forget_before_all((i - 10) as f32 / 64.0);
+				}
+			}
+			assert!(live.remade() > 0);
+			let kept = &live.recording().1.actions;
+			assert!(!kept.iter().any(|action| action.at < 0.1 && action.set.contains_key("TimeScale")), "the TimeScale of frame 2 is still there");
+		}
+	}
+
+	/// A Rate that comes late gives a particle's number to one of another frame: it is drawn with the Speed of that frame, not
+	/// with that of the particle drawn before.
+	#[test]
+	fn a_late_live_rate_draws_its_particles_anew() {
+		use crate::render::particles;
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))]);
+		let parents = [String::new()];
+		for (mode, fast) in RATE_MODES {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let mut drawn: Option<particles::CachedEmitterSlot> = None;
+			let mut before: Vec<(u64, f32)> = Vec::new();
+			for i in 0..=30usize {
+				let actions = match i {
+					10 => vec![dust(10, "Speed", 20)],
+					16 => vec![dust(4, "Rate", 0), dust(8, "Rate", 60)],
+					_ => vec![],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let emitter = &live.frame().unwrap().particles[0];
+				let slot = drawn.get_or_insert_with(|| particles::CachedEmitterSlot::new(emitter));
+				let (seen, expected) = (slot.simulate_live(emitter), particles::simulate(emitter));
+				assert_eq!(seen.len(), expected.len(), "{mode:?}, fast {fast}, frame {i}");
+				for particle in &seen {
+					let want = expected.iter().find(|want| want.stream == particle.stream).unwrap();
+					let same = particle.position.distance(want.position) < 1e-4 && particle.velocity.distance(want.velocity) < 1e-3;
+					assert!(same, "{mode:?}, fast {fast}, frame {i}, particle {}: {}, not {}", particle.stream, particle.position, want.position);
+				}
+				let born: Vec<_> = emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|birth| (birth.stream, birth.at)).collect());
+				if i == 16 {
+					// (one of before the new Speed has its number taken by one of after it)
+					let taken = |stream: u64, at: f32| at > 10.0 / 64.0 && before.iter().any(|&(number, frame)| number == stream && frame < 10.0 / 64.0);
+					assert!(born.iter().any(|&(stream, at)| taken(stream, at)), "{born:?} after {before:?}");
+				}
+				before = born;
+			}
+		}
+	}
+
+	/// With a camera, an emitter that leaves the world between two sweeps: the others' forgotten Rates are counted with their
+	/// own view, not with that of the emitter that stood in their place before.
+	#[test]
+	fn a_forgotten_live_rate_keeps_its_own_view_when_another_emitter_leaves() {
+		for fast in [true, false] {
+			let hand = |name: &str, emitter: &str| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name(emitter).with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)));
+			let rate = |i: usize, target: &str, rate: usize| serde_json::json!({"at": i as f64 / 64.0, "target": target, "set": {"Rate": rate}});
+			let takes = |i: usize| match i {
+				45 => vec![serde_json::json!({"at": 45.0 / 64.0, "target": "Arm.Near", "parent": ""})],
+				90 => vec![rate(90, "Arm.Far.Grit", 80)],
+				// (behind an action that came before it: resolved anew)
+				91 => vec![rate(88, "Arm.Far.Grit", 30)],
+				_ if i % 7 == 3 && i < 80 => {
+					let near = (i < 45).then(|| rate(i, "Arm.Near.Sand", i * 31 % 200));
+					near.into_iter().chain([rate(i, "Arm.Far.Grit", i * 37 % 200)]).collect()
+				}
+				_ => vec![],
+			};
+			let camera = |i: usize| if i == 0 { vec![serde_json::json!({"at": 0, "cframe": [0, 0, 30, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})] } else { vec![] };
+			let mut live = rate_as_resolved_anew(super::Mode::Kept, fast, 130, vec![hand("Near", "Sand"), hand("Far", "Grit")], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+			assert!(live.remade() > 0);
+			assert_eq!(live.frame().unwrap().particles.len(), 2);
+		}
+	}
+
 	/// A script that sets another Rate in every frame, each a frame late: a step a frame, and what is kept stays bounded.
 	#[test]
 	fn a_live_rate_set_in_every_frame_stays_cheap() {
