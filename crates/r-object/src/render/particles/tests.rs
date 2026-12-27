@@ -61,6 +61,7 @@
 			size_seconds: None,
 			alpha_ramp: (0.0, 0.0),
 			reckoned: None,
+			reference: None,
 			spin_texture: false,
 			wind: Vec3::ZERO,
 			layers: None,

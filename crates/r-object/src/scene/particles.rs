@@ -136,6 +136,9 @@ pub struct ParticleEmitter {
 	/// The box a legacy effect is ordered by in place of its flights' (`reach`), along its own axes from where it emits, as recorded (legacy.rs
 	/// `reckon`): its systems are fits, not the numbers a client has. None for a ParticleEmitter.
 	pub reckoned: Option<(Vec3, Vec3)>,
+	/// A legacy effect's system's, before its instance's properties
+	#[doc(hidden)]
+	pub reference: Option<super::legacy::in_scene::Reference>,
 	/// A legacy effect's rotation turns its texture within the quad, which keeps facing the camera
 	/// upright (the ForceField's rings spin flattened).
 	pub spin_texture: bool,
@@ -318,7 +321,89 @@ pub struct Way {
 	own_axes: bool,
 }
 
+/// What an emitter's [`Way`] is made of: these of its properties.
+#[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
+pub struct Sends {
+	pub spread_angle: Vec2,
+	pub emission_direction: u32,
+	/// Speed's Max
+	pub speed: f32,
+	/// The longest Lifetime
+	pub lifetime: f32,
+	/// The largest Size, envelope included
+	pub largest: f32,
+	pub drag: f32,
+	pub acceleration: Vec3,
+	pub locked_to_part: bool,
+}
+
+/// The properties of a ParticleEmitter that [`Sends`] holds.
+#[doc(hidden)]
+pub const SENT_BY: [&str; 8] = ["SpreadAngle", "EmissionDirection", "Speed", "Lifetime", "Size", "Drag", "Acceleration", "LockedToPart"];
+
+impl Sends {
+	/// Of a ParticleEmitter, as [`read`] reads it.
+	#[doc(hidden)]
+	pub fn of(instance: &Instance) -> Self {
+		Self {
+			spread_angle: spread_angle(instance),
+			emission_direction: props::enum_value(instance, "EmissionDirection", 1),
+			speed: range(instance, "Speed", (5.0, 5.0)).1,
+			lifetime: longest_lifetime(instance),
+			largest: largest(&number_keys(instance, "Size", 1.0)),
+			drag: props::f32(instance, "Drag", 0.0),
+			acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),
+			locked_to_part: props::bool(instance, "LockedToPart", false),
+		}
+	}
+
+	#[doc(hidden)]
+	pub fn way(&self) -> Way {
+		// SpreadAngle's X turns the direction about the first axis across it, its Y about the second (render::particles)
+		let normal = crate::render::particles::emission_normal(self.emission_direction);
+		let first = if normal.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
+		let second = normal.cross(first);
+		let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+		for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+			for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+				let turned = glam::Quat::from_axis_angle(first, (self.spread_angle.x * x).to_radians()) * normal;
+				let way = glam::Quat::from_axis_angle(second, (self.spread_angle.y * y).to_radians()) * turned;
+				(least, most) = (least.min(way), most.max(way));
+			}
+		}
+		let step = self.lifetime.max(0.0) / WAY_STEPS as f32;
+		Way {
+			least: least * self.speed,
+			most: most * self.speed,
+			largest: self.largest,
+			step,
+			kept: (-self.drag * step).exp2(),
+			acceleration: self.acceleration,
+			own_axes: self.locked_to_part,
+		}
+	}
+}
+
+/// The largest of a Size's keys, envelopes included.
+fn largest(size: &NumberKeys) -> f32 {
+	size.iter().map(|key| key.1 + key.2.abs()).fold(0.0, f32::max)
+}
+
+fn spread_angle(instance: &Instance) -> Vec2 {
+	match props::get(instance, "SpreadAngle") {
+		Some(Variant::Vector2(value)) => Vec2::new(value.x, value.y),
+		_ => Vec2::ZERO,
+	}
+}
+
 impl Way {
+	/// The same way under another acceleration.
+	#[doc(hidden)]
+	pub fn accelerated(self, acceleration: Vec3) -> Self {
+		Self { acceleration, ..self }
+	}
+
 	/// The box Roblox culls the emitter by, in the world, as it stands at `cframe` in a part of `size`, whatever particles it holds
 	/// at the moment (client 0.751: where 80 emitters left the view, each to four sides; notes/cost.md "Effects"). In the emitter's own
 	/// axes: a stud each way round its place, and the box of its part grown by the largest Size, at each of [`WAY_STEPS`] steps along
@@ -383,27 +468,20 @@ impl Way {
 impl ParticleEmitter {
 	/// The way its particles may take.
 	pub fn way(&self) -> Way {
-		// SpreadAngle's X turns the direction about the first axis across it, its Y about the second (render::particles)
-		let normal = crate::render::particles::emission_normal(self.emission_direction);
-		let first = if normal.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
-		let second = normal.cross(first);
-		let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-		for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-			for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-				let turned = glam::Quat::from_axis_angle(first, (self.spread_angle.x * x).to_radians()) * normal;
-				let way = glam::Quat::from_axis_angle(second, (self.spread_angle.y * y).to_radians()) * turned;
-				(least, most) = (least.min(way), most.max(way));
-			}
-		}
-		let step = self.lifetime.0.max(self.lifetime.1).max(0.0) / WAY_STEPS as f32;
-		Way {
-			least: least * self.speed.1,
-			most: most * self.speed.1,
-			largest: self.size_keys.iter().map(|key| key.1 + key.2.abs()).fold(0.0, f32::max),
-			step,
-			kept: (-self.drag * step).exp2(),
+		self.sends().way()
+	}
+
+	#[doc(hidden)]
+	pub fn sends(&self) -> Sends {
+		Sends {
+			spread_angle: self.spread_angle,
+			emission_direction: self.emission_direction,
+			speed: self.speed.1,
+			lifetime: self.lifetime.0.max(self.lifetime.1),
+			largest: largest(&self.size_keys),
+			drag: self.drag,
 			acceleration: self.acceleration,
-			own_axes: self.locked_to_part,
+			locked_to_part: self.locked_to_part,
 		}
 	}
 
@@ -748,10 +826,6 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 	props::fade_keys(&mut transparency, props::local_transparency(instance));
 	let framerate = range(instance, "FlipbookFramerate", (1.0, 1.0));
 	let drag = props::f32(instance, "Drag", 0.0);
-	let spread = match props::get(instance, "SpreadAngle") {
-		Some(Variant::Vector2(value)) => Vec2::new(value.x, value.y),
-		_ => Vec2::ZERO,
-	};
 	Some(ParticleEmitter {
 		path,
 		cframe,
@@ -761,7 +835,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		rate: props::f32(instance, "Rate", 20.0).min(MAX_RATE),
 		lifetime: range(instance, "Lifetime", LIFETIME),
 		speed: range(instance, "Speed", (5.0, 5.0)),
-		spread_angle: spread,
+		spread_angle: spread_angle(instance),
 		acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),
 		drag,
 		velocity_inheritance: props::f32(instance, "VelocityInheritance", 0.0),
@@ -806,6 +880,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		size_seconds: None,
 		alpha_ramp: (0.0, 0.0),
 		reckoned: None,
+		reference: None,
 		spin_texture: false,
 		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
 		layers: layers(instance),

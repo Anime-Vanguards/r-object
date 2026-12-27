@@ -70,7 +70,7 @@ pub mod scene {
     pub mod legacy {
         pub use r_object_scene::scene::legacy::in_scene;
         #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::legacy::in_scene::{SMOKE_LIFE, is_shield_disc};
+        pub(crate) use r_object_scene::scene::legacy::in_scene::{SENT_BY, SMOKE_LIFE, is_shield_disc, lasting};
     }
     pub mod playback;
     pub mod terrain {

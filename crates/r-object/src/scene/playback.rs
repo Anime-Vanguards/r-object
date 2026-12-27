@@ -2026,7 +2026,8 @@ pub struct ScaleCurve {
 	start: f32,
 	initial_scale: f32,
 	/// Active knots strictly after `start`: `(time, scale_after, cumulative_integral_at_time)`.
-	knots: Vec<(f32, f32, f32)>,
+	#[doc(hidden)]
+	pub knots: Vec<(f32, f32, f32)>,
 }
 
 impl ScaleCurve {
@@ -2074,6 +2075,22 @@ impl ScaleCurve {
 		}
 	}
 
+	/// The curve up to `cut`, the changes before it, of which only those stay that the moments `read` and what comes from
+	/// `cut` on go by: there [`ScaleCurve::at`] gives what it gave, and so does the curve taken on through the later changes
+	/// ([`ScaleCurve::extend`]), bit for bit.
+	fn folded(&self, cut: f32, read: &[f32]) -> Self {
+		let before = |t: f32| self.knots.partition_point(|&(time, ..)| time < t);
+		let mut stay: Vec<usize> = read.iter().map(|&t| before(t.min(cut))).chain([before(cut)]).filter_map(|count| count.checked_sub(1)).collect();
+		stay.sort_unstable();
+		stay.dedup();
+		Self { knots: stay.into_iter().map(|index| self.knots[index]).collect(), ..*self }
+	}
+
+	/// Its last change: when, and the scale from then on.
+	fn last(&self) -> (f32, f32) {
+		self.knots.last().map_or((self.start, self.initial_scale), |&(time, scale, _)| (time, scale))
+	}
+
 	#[doc(hidden)]
 	pub fn at(&self, t: f32) -> f32 {
 		if let Some(&(previous, scale, total)) = self.knots.last()
@@ -2115,11 +2132,72 @@ pub struct Timeline {
 	pub time_curve: ScaleCurve,
 	#[doc(hidden)]
 	pub spawn_curve: ScaleCurve,
+	/// What its clocks go on from, where a live scene let go of what set them before ([`Timeline::fold`])
+	#[doc(hidden)]
+	pub folded: Option<std::sync::Arc<Folded>>,
+}
+
+/// An emitter's clocks as they stood before a frame of a live scene, `cut` ([`Timeline::fold`]).
+#[doc(hidden)]
+#[derive(Debug, PartialEq)]
+pub struct Folded {
+	cut: f32,
+	time: ScaleCurve,
+	spawn: ScaleCurve,
 }
 
 impl Timeline {
+	/// Lets go of what switched it and set its TimeScale before `cut`, but the last of each. Its clocks stay what they are
+	/// from there on and at the moments `read`, those particles still out were emitted at; Rate goes on from a scan taken
+	/// through `cut` ([`Resolved::rate_prefixes`]). What it goes on from is given back.
+	#[doc(hidden)]
+	pub fn fold(&mut self, cut: f32, read: &[f32]) -> std::sync::Arc<Folded> {
+		let folded = std::sync::Arc::new(Folded { cut, time: self.time_curve.folded(cut, read), spawn: self.spawn_curve.folded(cut, read) });
+		for (scales, curve, first) in [(&mut self.time_scale, &mut self.time_curve, &folded.time), (&mut self.spawn_scale, &mut self.spawn_curve, &folded.spawn)] {
+			scales.splice(..scales.partition_point(|&(time, _)| time < cut), [first.last()]).for_each(drop);
+			curve.knots.splice(..curve.knots.partition_point(|&(time, ..)| time < cut), first.knots.iter().copied()).for_each(drop);
+		}
+		self.enabled.drain(..self.enabled.partition_point(|&(time, _)| time < cut).saturating_sub(1));
+		self.folded = Some(folded.clone());
+		folded
+	}
+
+	/// The most switches or TimeScales it holds before `cut`.
+	fn clock_events_before(&self, cut: f32) -> usize {
+		let scales = [&self.time_scale, &self.spawn_scale].map(|scales| scales.partition_point(|&(time, _)| time < cut));
+		scales.into_iter().fold(self.enabled.partition_point(|&(time, _)| time < cut), usize::max)
+	}
+
+	/// `base` seen through a `view` ([`masked`]), its clocks from `start`: from `folded` on where those before it were let go
+	/// of, whatever the view had been then.
+	#[doc(hidden)]
+	pub fn watched(base: &Timeline, view: &[(f32, f32)], folded: Option<&std::sync::Arc<Folded>>, start: f32) -> Self {
+		let cut = folded.map_or(f32::NEG_INFINITY, |folded| folded.cut);
+		let view = &view[view.partition_point(|&(from, _)| from < cut).saturating_sub(1)..];
+		let seen = |scales: &[(f32, f32)], first: Option<(f32, f32)>| {
+			let mut scales = masked(scales, view);
+			if let Some(first) = first {
+				scales.splice(..scales.partition_point(|&(time, _)| time < cut), [first]).for_each(drop);
+			}
+			scales
+		};
+		Self {
+			enabled: base.enabled.clone(),
+			time_scale: seen(&base.time_scale, folded.map(|folded| folded.time.last())),
+			spawn_scale: seen(&base.spawn_scale, folded.map(|folded| folded.spawn.last())),
+			emits: base.emits.clone(),
+			clears: base.clears.clone(),
+			offsets: base.offsets.clone(),
+			time_curve: Default::default(),
+			spawn_curve: Default::default(),
+			folded: folded.cloned(),
+		}
+		.with_curves(start)
+	}
+
 	/// The lengths of its lists of events: enabled, time_scale, spawn_scale, emits, clears, offsets.
-	fn lens(&self) -> [usize; 6] {
+	#[doc(hidden)]
+	pub fn lens(&self) -> [usize; 6] {
 		[self.enabled.len(), self.time_scale.len(), self.spawn_scale.len(), self.emits.len(), self.clears.len(), self.offsets.len()]
 	}
 
@@ -2130,16 +2208,34 @@ impl Timeline {
 		self.emits.sort_by(|a, b| a.at.total_cmp(&b.at));
 		self.clears.sort_by(f32::total_cmp);
 		self.offsets.sort_by(|a, b| a.0.total_cmp(&b.0));
-		self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
-		self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
-		self
+		self.with_curves(start)
 	}
 
 	#[doc(hidden)]
 	pub fn with_curves(mut self, start: f32) -> Self {
-		self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
-		self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
+		let Some(folded) = &self.folded else {
+			self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
+			self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
+			return self;
+		};
+		(self.time_curve, self.spawn_curve) = (folded.time.clone(), folded.spawn.clone());
+		for (scales, curve) in [(&self.time_scale, &mut self.time_curve), (&self.spawn_scale, &mut self.spawn_curve)] {
+			curve.extend(&scales[scales.partition_point(|&(time, _)| time < folded.cut)..]);
+		}
 		self
+	}
+
+	/// Takes its curves (from `start`) on through the TimeScales from `lens` on, put behind those before them: what
+	/// [`Timeline::with_curves`] makes of them all. False, and nothing done, where the curves aren't those before.
+	#[doc(hidden)]
+	pub fn extend_curves(&mut self, lens: [usize; 6], start: f32) -> bool {
+		let after = |scales: &[(f32, f32)]| scales.first().is_none_or(|&(time, _)| time > start);
+		if !self.time_curve.valid_for(start) || !self.spawn_curve.valid_for(start) || lens[1] == 0 || lens[2] == 0 || !after(&self.time_scale[lens[1]..]) || !after(&self.spawn_scale[lens[2]..]) {
+			return false;
+		}
+		self.time_curve.extend(&self.time_scale[lens[1]..]);
+		self.spawn_curve.extend(&self.spawn_scale[lens[2]..]);
+		true
 	}
 
 	/// Whether [`Timeline::extend_masked`] can take this timeline, `base` [`masked`] by a view (its curves from
@@ -2176,12 +2272,15 @@ impl Timeline {
 
 	/// A corrected mount can change visibility for an interval already stepped. A
 	/// turn at the last stepped frame affects only the next interval.
-	fn same_clocks_before(&self, other: &Self, end: f32) -> bool {
+	#[doc(hidden)]
+	pub fn same_clocks_before(&self, other: &Self, end: f32) -> bool {
 		if std::ptr::eq(self, other) {
 			return true;
 		}
-		let through = |scales: &[(f32, f32)]| scales.partition_point(|&(at, _)| at < end);
-		let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a[..through(a)] == b[..through(b)];
+		// (one let go of what came before some frame, and so what the other holds from then is the same)
+		let from = [self, other].into_iter().filter_map(|timeline| timeline.folded.as_ref()).map(|folded| folded.cut).fold(f32::NEG_INFINITY, f32::max);
+		let since = |scales: &[(f32, f32)]| scales.partition_point(|&(at, _)| at < from)..scales.partition_point(|&(at, _)| at < end.max(from));
+		let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a[since(a)] == b[since(b)];
 		same(&self.time_scale, &other.time_scale) && same(&self.spawn_scale, &other.spawn_scale)
 	}
 
@@ -3018,7 +3117,7 @@ pub struct Resolved<'a> {
 	/// Scroll through the frames a live recording has forgotten. A correction replays only the retained suffix.
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 	/// The same for a changed Rate: its emitter's scan as it stood at the last frame forgotten.
-	rate_prefixes: std::collections::HashMap<Ref, RateScan>,
+	rate_prefixes: std::collections::HashMap<(Ref, u64), RateScan>,
 	/// Each emitter's viewer-masked timeline (with precomputed [`ScaleCurve`]s) over the grid
 	/// ([`Resolved::watched_timeline`]), worked out once per grid.
 	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), std::sync::Arc<Timeline>>>,
@@ -3134,6 +3233,11 @@ struct Rates<'a> {
 }
 
 impl<'a> Rates<'a> {
+	/// Of a ParticleEmitter whose Rate nothing changes.
+	fn of_file(emitter: &Instance) -> Self {
+		Self { channel: None, file: Self::drawn(props::f32(emitter, "Rate", 20.0)) }
+	}
+
 	fn of(channel: &'a Channel) -> Self {
 		// (as extraction reads it: one that is not a finite number is written as a word)
 		let file = channel.initial.as_ref().and_then(nonfinite::number).map_or(20.0, |rate| rate as f32);
@@ -3191,6 +3295,8 @@ struct RateScan {
 	newest: Option<(f32, f32, f32)>,
 	/// Where the last frame switched the emitter off, the calls its step went by: one that comes later for that frame can change them.
 	stopped: Option<(f32, bool)>,
+	/// What its clocks were at the last frame, bit for bit ([`RateScan::on_clocks`]).
+	clocks: Option<[u32; 2]>,
 	capped: bool,
 }
 
@@ -3200,7 +3306,7 @@ impl RateScan {
 		Self {
 			mask: None,
 			burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false,
-			previous: None, stream: 0, live: std::collections::VecDeque::new(), newest: None, stopped: None, capped: false,
+			previous: None, stream: 0, live: std::collections::VecDeque::new(), newest: None, stopped: None, clocks: None, capped: false,
 		}
 	}
 
@@ -3213,6 +3319,16 @@ impl RateScan {
 			(*born, *spawned) = (timeline.particle_time(start, *at), timeline.spawn_time(start, *at));
 		}
 		self
+	}
+
+	/// Whether its last frame has the moments on `timeline` it had: a TimeScale that comes late for that frame moves them, and those
+	/// of the particles emitted in it.
+	fn on_clocks(&self, timeline: &Timeline, start: f32) -> bool {
+		self.clocks_at(timeline, start) == self.clocks
+	}
+
+	fn clocks_at(&self, timeline: &Timeline, start: f32) -> Option<[u32; 2]> {
+		self.previous.map(|at| [timeline.particle_time(start, at), timeline.spawn_time(start, at)].map(f32::to_bits))
 	}
 
 	/// Whether a Rate set at `at` changes a step it took: each counts with the Rate of the frame before.
@@ -3337,6 +3453,7 @@ impl RateScan {
 			index += 1;
 		}
 		self.index = frame_count;
+		self.clocks = self.clocks_at(timeline, start);
 		substeps
 	}
 }
@@ -3355,6 +3472,123 @@ struct EmitterPlace {
 	/// It stays where it is whatever moves (`parent_now` is its own frame): a legacy system with no mount, an emitter
 	/// outside a part or an attachment
 	fixed: bool,
+}
+
+/// When an effect is drawn, whatever moves it: in the world, and where its class needs one in a part or an attachment. Its emitters are out of
+/// the view while it isn't.
+struct Held<'a> {
+	spans: &'a [(f32, bool)],
+	/// Where it needs a part or an attachment and the playback parents it
+	parented: Option<(&'a Document, Ref)>,
+}
+
+impl Held<'_> {
+	fn at(&self, r: &Resolved<'_>, t: f32) -> bool {
+		self.spans[..self.spans.partition_point(|&(at, _)| at <= t + 1e-6)].last().is_none_or(|&(_, inside)| inside)
+			&& self.parented.is_none_or(|(document, referent)| {
+				document.dom.get_by_ref(r.birth_parent(document, referent, t)).is_some_and(|parent| props::is_a(parent, "BasePart") || props::is_a(parent, "Attachment"))
+			})
+	}
+}
+
+/// What the box is made of that an emitter is culled by, as it was set in each frame. A client goes by that: in recording view-1 of 2026-12-27
+/// (studio-automation, two takes) emitters behind the camera whose Size, Speed or Acceleration bring their box into the view after 3 seconds
+/// show what they emitted from then on, not what the 3 seconds would have given them, and one whose Size had it in the view for the 3 seconds
+/// and doesn't any more keeps those particles.
+struct Ways<'a> {
+	document: &'a Document,
+	emitter: &'a super::particles::ParticleEmitter,
+	/// What changes any of it ([`Resolved::sent_by`])
+	sent_by: Vec<&'a Channel>,
+	/// What [`Ways::at`] gives from this moment on, all that `emitter` holds
+	from: f32,
+	now: (super::particles::Way, f32, Vec3),
+	/// Which state each of `sent_by` was in where it was last read, and what [`Ways::at`] gave there
+	read: Option<(Vec<usize>, (super::particles::Way, f32, Vec3))>,
+}
+
+impl Ways<'_> {
+	/// Its way in the frame `t`, how fast a legacy system rises, and the box that one's particles leave from.
+	fn at(&mut self, t: f32) -> (super::particles::Way, f32, Vec3) {
+		if self.sent_by.is_empty() || t + 1e-6 >= self.from {
+			return self.now;
+		}
+		let states: Vec<usize> = self.sent_by.iter().map(|channel| channel.states.partition_point(|(at, _)| *at <= t + 1e-6)).collect();
+		let steady = self.sent_by.iter().all(|channel| !channel.tweens && channel.keyframes.is_empty());
+		if steady && let Some((read, given)) = &self.read && *read == states {
+			return *given;
+		}
+		let given = self.read_at(t);
+		self.read = Some((states, given));
+		given
+	}
+
+	fn read_at(&self, t: f32) -> (super::particles::Way, f32, Vec3) {
+		let Some(instance) = self.emitter.referent.and_then(|referent| self.document.dom.get_by_ref(referent)) else { return self.now };
+		let mut then = rbx_dom_weak::InstanceBuilder::new(instance.class);
+		for name in sent_by_names(instance) {
+			let held = props::get(instance, name);
+			let value = match self.sent_by.iter().find(|channel| channel.property == *name) {
+				Some(channel) => {
+					let kind = held.cloned().or_else(|| sent_kind(name, instance));
+					channel.at(t).or_else(|| channel.initial.clone()).and_then(|value| channel.primary_variant(&value, kind.as_ref()).ok())
+				}
+				None => held.cloned(),
+			};
+			if let Some(value) = value {
+				then = then.with_property(*name, value);
+			}
+		}
+		let then = rbx_dom_weak::WeakDom::new(then);
+		match &self.emitter.reference {
+			None => (super::particles::Sends::of(then.root()).way(), 0.0, self.emitter.size),
+			Some(reference) => {
+				let sent = reference.sent(then.root());
+				(super::particles::Sends { speed: sent.speed, largest: sent.largest, ..self.emitter.sends() }.way(), sent.rise, sent.spawn)
+			}
+		}
+	}
+
+	/// Its way in the frame `t` where its place is `cframe`, and the size of its part or of the box a legacy system's particles leave from.
+	fn placed(&mut self, r: &Resolved<'_>, mount: EmitterFrames<'_>, size_channel: Option<&Channel>, t: f32, cframe: &Affine3A) -> (super::particles::Way, Vec3) {
+		let (way, rise, size) = self.at(t);
+		if self.emitter.mount.is_none() {
+			return (way, mount.size_at(r, self.emitter, size_channel, t));
+		}
+		// (a system that sends its particles outwards lies on its side: scene::legacy)
+		let up = if self.emitter.shape == 2 { cframe.matrix3.x_axis } else { cframe.matrix3.y_axis };
+		(way.accelerated(Vec3::from(up).normalize_or(Vec3::Y) * rise), size)
+	}
+
+	/// The box there.
+	fn bounds(&mut self, r: &Resolved<'_>, mount: EmitterFrames<'_>, size_channel: Option<&Channel>, t: f32, cframe: &Affine3A) -> (Vec3, Vec3) {
+		let (way, size) = self.placed(r, mount, size_channel, t, cframe);
+		way.bounds(cframe, size)
+	}
+}
+
+/// The properties of an effect that [`Ways`] goes by.
+fn sent_by_names(instance: &Instance) -> &'static [&'static str] {
+	match instance.class.as_str() {
+		"ParticleEmitter" => &super::particles::SENT_BY,
+		"Fire" | "Smoke" => &super::legacy::SENT_BY,
+		_ => &[],
+	}
+}
+
+/// A value of the type one of them has, for an instance that doesn't hold it.
+fn sent_kind(name: &str, instance: &Instance) -> Option<Variant> {
+	use rbx_dom_weak::types::{Enum, NumberRange, NumberSequence, Vector2, Vector3};
+	Some(match name {
+		"Speed" | "Lifetime" => NumberRange::new(5.0, 5.0).into(),
+		"Size" if instance.class == "ParticleEmitter" => NumberSequence { keypoints: Vec::new() }.into(),
+		"Size" | "Heat" | "RiseVelocity" | "Drag" => Variant::Float32(0.0),
+		"SpreadAngle" => Vector2::new(0.0, 0.0).into(),
+		"Acceleration" => Vector3::new(0.0, 0.0, 0.0).into(),
+		"EmissionDirection" => Enum::from_u32(1).into(),
+		"LockedToPart" => Variant::Bool(false),
+		_ => return None,
+	})
 }
 
 /// Births and the viewer must sample the same mount, including its rounding.
@@ -4448,7 +4682,7 @@ pub struct Scans {
 	actions: usize,
 	tweens: usize,
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
-	rate_prefixes: std::collections::HashMap<Ref, RateScan>,
+	rate_prefixes: std::collections::HashMap<(Ref, u64), RateScan>,
 	/// The changed Rates the scans went by
 	rates: std::collections::HashMap<Ref, Channel>,
 }
@@ -4496,10 +4730,10 @@ impl Resolved<'_> {
 		}
 		let mut scans = kept.scans;
 		// a Rate that came late for a frame whose step is counted (what is forgotten stays as it was)
-		scans.retain(|(referent, _), scan| {
+		scans.retain(|(referent, system), scan| {
 			let Some(channel) = self.rate_channels.get(referent).map(|&index| &self.channels[index]) else { return true };
 			let old = kept.rates.get(referent).map_or(Rates { channel: None, file: scan.rate }, Rates::of);
-			let from = self.rate_prefixes.get(referent).map_or(0, |prefix| prefix.index.saturating_sub(1));
+			let from = self.rate_prefixes.get(&(*referent, *system)).map_or(0, |prefix| prefix.index.saturating_sub(1));
 			let to = self.frames.partition_point(|&frame| scan.counted(frame));
 			Rates::of(channel).same(&old, &self.frames[from.min(to)..to])
 		});
@@ -4643,27 +4877,29 @@ impl Resolved<'_> {
 	/// An emitter's viewer-masked timeline over the grid ([`Playback::viewer`]), none without a
 	/// viewer: from each frame of the grid's previous one on, 1 where the viewer's camera at that
 	/// frame has some of the box the emitter is culled by in view ([`super::particles::Way::bounds`]),
-	/// else 0, masked into `time_scale` and `spawn_scale` with precomputed [`ScaleCurve`]s. Worked
+	/// made of what it was set to in that frame ([`Ways`]), else 0, also where it isn't drawn then ([`Held`]), masked into `time_scale` and `spawn_scale` with precomputed [`ScaleCurve`]s. Worked
 	/// out once per grid.
-	fn watched_timeline(&self, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, mount: EmitterFrames<'_>, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
+	fn watched_timeline(&self, document: &Document, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, mount: EmitterFrames<'_>, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
 		let viewer = &self.playback.viewer;
 		if viewer.is_empty() {
 			return None;
 		}
 		if let Some(live) = &self.live {
-			return Some(self.watched_live(live, referent, base, emitter, mount, size_channel));
+			return Some(self.watched_live(live, document, referent, base, emitter, mount, size_channel));
 		}
 		let view_key = (referent, system_key(emitter));
 		if let Some(cached) = self.views.lock().get(&view_key) {
 			return Some(cached.clone());
 		}
-		let way = emitter.way();
+		let sent_by = self.sent_by(document, referent);
+		// (what is worked out here holds for every moment of the grid, whichever is drawn)
+		let mut ways = self.ways(document, emitter, &sent_by, emitter.way(), f32::INFINITY);
+		let held = self.held(document, referent);
 		let mut view: Vec<(f32, f32)> = Vec::new();
 		let mut viewer_idx = 0usize;
-		let static_emitter = mount.source.is_none() && matches!(mount.anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
 		let static_bounds = match mount.anchor {
-			TrailAnchor::Static { cframe } => way.bounds(cframe, emitter.size),
-			_ => (Vec3::ZERO, Vec3::ZERO),
+			TrailAnchor::Static { cframe } if mount.source.is_none() && size_channel.is_none() && sent_by.is_empty() => Some(ways.bounds(self, mount, None, 0.0, cframe)),
+			_ => None,
 		};
 		let mut last_viewer_idx = usize::MAX;
 		let mut last_seen = 0.0f32;
@@ -4671,14 +4907,16 @@ impl Resolved<'_> {
 			while viewer_idx + 1 < viewer.len() && viewer[viewer_idx + 1].at <= frame + 1e-4 {
 				viewer_idx += 1;
 			}
-			let seen = if static_emitter {
+			let seen = if !held.at(self, frame) {
+				0.0
+			} else if let Some(bounds) = static_bounds {
 				if viewer_idx != last_viewer_idx {
 					last_viewer_idx = viewer_idx;
-					last_seen = if viewer[viewer_idx].sees(static_bounds) { 1.0 } else { 0.0 };
+					last_seen = if viewer[viewer_idx].sees(bounds) { 1.0 } else { 0.0 };
 				}
 				last_seen
 			} else {
-				let bounds = way.bounds(&mount.sample(self, frame), mount.size_at(self, emitter, size_channel, frame));
+				let bounds = ways.bounds(self, mount, size_channel, frame, &mount.sample(self, frame));
 				if viewer[viewer_idx].sees(bounds) { 1.0 } else { 0.0 }
 			};
 			let from = if index == 0 { f32::NEG_INFINITY } else { self.grid[index - 1] };
@@ -4686,21 +4924,29 @@ impl Resolved<'_> {
 				view.push((from, seen));
 			}
 		}
-		let masked_timeline = std::sync::Arc::new(
-			Timeline {
-				enabled: base.enabled.clone(),
-				time_scale: masked(&base.time_scale, &view),
-				spawn_scale: masked(&base.spawn_scale, &view),
-				emits: base.emits.clone(),
-				clears: base.clears.clone(),
-				offsets: base.offsets.clone(),
-				time_curve: ScaleCurve::default(),
-				spawn_curve: ScaleCurve::default(),
-			}
-			.with_curves(-self.playback.prewarm),
-		);
+		let masked_timeline = std::sync::Arc::new(Timeline::watched(base, &view, None, -self.playback.prewarm));
 		self.views.lock().insert(view_key, masked_timeline.clone());
 		Some(masked_timeline)
+	}
+
+	/// The channels an emitter's view goes by ([`Ways`]), by index.
+	fn sent_by(&self, document: &Document, referent: Ref) -> Vec<usize> {
+		let names = document.dom.get_by_ref(referent).map_or(&[][..], sent_by_names);
+		names.iter().filter_map(|name| self.channel_by_key.get(&(referent, *name)).copied()).collect()
+	}
+
+	/// What it goes by in each frame: `emitter` holds what it is set to from the moment `from` on, and its way is `now`.
+	fn ways<'a>(&'a self, document: &'a Document, emitter: &'a super::particles::ParticleEmitter, sent_by: &[usize], now: super::particles::Way, from: f32) -> Ways<'a> {
+		let rise = emitter.reference.and_then(|reference| Some(reference.sent(document.dom.get_by_ref(emitter.referent?)?).rise)).unwrap_or(0.0);
+		Ways { document, emitter, sent_by: sent_by.iter().map(|&index| &self.channels[index]).collect(), from, now: (now, rise, emitter.size), read: None }
+	}
+
+	fn held<'a>(&'a self, document: &'a Document, referent: Ref) -> Held<'a> {
+		let needs = document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles"));
+		Held {
+			spans: self.out_of_world.get(&referent).map_or(&[], |(_, spans)| spans),
+			parented: (needs && self.parent_by_ref.contains_key(&referent)).then_some((document, referent)),
+		}
 	}
 
 	/// Sets the model's state at the moment drawn: every moving part's CFrame and every moving
@@ -5428,17 +5674,17 @@ impl Resolved<'_> {
 			Some(kept) if !self.playback.viewer.is_empty() => {
 				let live = self.live.as_deref().expect("a kept emitter is a live scene's");
 				let version = live.version(referent);
-				let key = live::view_key(self, emitter, mount, size_channel);
+				let key = live::view_key(mount);
 				// (one that left the scene and came back goes on from the scan it left: [`live_emitters::LiveEmitters::align`])
 				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, system_key(emitter))).unwrap_or_else(live::ViewScan::new));
-				let (timeline, revised) = view.advance(self, live, || base_timeline, emitter, mount, size_channel, Some(key), version);
+				let (timeline, revised) = view.advance(self, live, document, || base_timeline, emitter, mount, size_channel, Some(key), version);
 				if revised {
 					kept.rate = None;
 					self.scans.lock().remove(&(referent, system_key(emitter)));
 				}
 				Some(timeline.clone())
 			}
-			_ => self.watched_timeline(referent, base_timeline, emitter, mount, size_channel),
+			_ => self.watched_timeline(document, referent, base_timeline, emitter, mount, size_channel),
 		};
 		let timeline = watched_tl.as_deref().unwrap_or(base_timeline);
 		let start = -self.playback.prewarm;
@@ -5566,6 +5812,7 @@ impl Resolved<'_> {
 					!scan.capped
 						&& (had_view || scan.mask.is_some()) == watched_tl.is_some()
 						&& scan.mask.as_ref().is_none_or(|old| old.same_clocks_before(timeline, scan.time))
+						&& scan.on_clocks(timeline, start)
 						&& scan.time <= time
 						&& scan.rate.to_bits() == rates.file.to_bits()
 						&& scan.longest.to_bits() == longest.to_bits()
@@ -5580,8 +5827,8 @@ impl Resolved<'_> {
 			} else {
 				None
 			};
-			// what is forgotten of a changed Rate is in the scan kept from then
-			let prefix = self.rate_prefixes.get(&referent).filter(|prefix| monotonic && prefix.index <= self.frames.len());
+			// what is forgotten of a changed Rate, or of switches and TimeScales, is in the scan kept from then
+			let prefix = self.rate_prefixes.get(&scan_key).filter(|prefix| monotonic && prefix.index <= self.frames.len());
 			let mut scan = match (resume.filter(|scan| prefix.is_none_or(|prefix| scan.index >= prefix.index)), prefix) {
 				(Some(scan), _) => scan,
 				(None, Some(prefix)) => prefix.clone().taken_up(timeline, start),
@@ -6590,10 +6837,14 @@ mod skewed_cframes {
 /// several, told apart by the system's name at the end of their path (FNV-1a), and a ParticleEmitter is the only one. The
 /// rest of the path changes where the playback parents the instance elsewhere, while its history goes on.
 fn system_key(emitter: &super::particles::ParticleEmitter) -> u64 {
-	if emitter.mount.is_none() {
-		return 0;
-	}
-	let name = emitter.path.rsplit('#').next().unwrap_or_default();
+	if emitter.mount.is_none() { 0 } else { system_named(system_name(emitter)) }
+}
+
+fn system_name(emitter: &super::particles::ParticleEmitter) -> &str {
+	emitter.path.rsplit('#').next().unwrap_or_default()
+}
+
+fn system_named(name: &str) -> u64 {
 	name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3))
 }
 

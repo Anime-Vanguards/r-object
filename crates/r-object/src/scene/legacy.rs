@@ -15,6 +15,7 @@ use super::props;
 #[doc(hidden)]
 pub use r_object_scene::scene::legacy::in_scene;
 pub(crate) use in_scene::SMOKE_LIFE;
+use in_scene::{FIRE_RISE, FIRE_SPEED, Reference, fire_size, shares, smoke_most, smoke_size};
 
 /// One particle system of a legacy effect at the effect's reference settings (Fire Size 5 and Heat
 /// 9, Smoke Size 1 and RiseVelocity 1, ...); `read` scales it by the instance's properties.
@@ -233,21 +234,6 @@ fn fire_systems() -> Vec<System> {
 	vec![flame, sparks]
 }
 
-/// Fire's flames and sparks leave at this many studs a second and rise at this many a second² at Size 5
-/// and Heat 9 (`fire_motion`).
-const FIRE_SPEED: f32 = 0.0894 * 9.0 + 0.0069 * 25.0;
-const FIRE_RISE: f32 = 0.28 * 9.0 + 0.008 * 25.0;
-
-/// A Fire's speed and rise for its Size and Heat, as shares of the reference's: 0.0894 Heat + 0.0069 Size² studs a
-/// second and 0.28 Heat + 0.008 Size² a second². Heat's share goes down where Heat is negative ("negative values are in the
-/// downward (-Y) direction", create.roblox.com/docs/reference/engine/classes/Fire#Heat), Size's always up: in recording
-/// live-1 of 2026-12-24 (studio-automation, Studio 0.751, 10 or 15 Fires a picture) flames 0.7 to 0.8 s old at Size 2,
-/// 5 and 10 are 1.08, 0.92 and 0.69 studs under the Fire at Heat -9 and 0.02, 0.17 and 0.66 over it at Heat 0. This
-/// gives every flame's height at Heat -9, 0, 9 and 25 within 0.11 studs.
-fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
-	((0.0894 * heat + 0.0069 * size * size) / FIRE_SPEED, (0.28 * heat + 0.008 * size * size) / FIRE_RISE)
-}
-
 /// How large a Sparkles star's white core is beside the star (measured with the stars, `sparkles_systems`; it only happens to lie near 1/π).
 #[allow(clippy::approx_constant)]
 #[doc(hidden)]
@@ -333,7 +319,7 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 		spread: 27.8,
 		drag: 0.1,
 		radius: 1.0,
-		size: vec![(0.0, size), (1.0, size + 2.0 * SMOKE_LIFE)],
+		size: vec![(0.0, size), (1.0, smoke_most(size))],
 		transparency: vec![(0.0, fade(0.17)), (0.08, fade(0.82)), (0.2, fade(0.97)), (0.3, fade(1.0)), (0.674, fade(1.0)), (1.0, fade(0.115))],
 		rotation: (-120.0, 120.0),
 		rot_speed: (-10.0, 10.0),
@@ -549,6 +535,19 @@ struct Placement {
 	wind: Vec3,
 }
 
+/// The box a system's particles leave from.
+fn spawn_box(system: &System, scale: f32) -> Vec3 {
+	if system.sphere {
+		Vec3::splat((2.0 * system.radius * scale).max(1e-3))
+	} else if system.outwards {
+		Vec3::splat(1e-3)
+	} else if system.spawn != Vec3::ZERO {
+		2.0 * system.spawn * scale
+	} else {
+		Vec3::splat(2.0 * system.radius * scale)
+	}
+}
+
 /// A ParticleEmitter drawing `system` of the effect `referent` at `placement` in `color` (sRGB).
 fn emitter(document: &Document, referent: Ref, class: &str, system: System, placement: &Placement, color: Vec3) -> ParticleEmitter {
 	let system = tune(class, system);
@@ -567,15 +566,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 	ParticleEmitter {
 		path,
 		cframe: frame,
-		size: if system.sphere {
-			Vec3::splat((2.0 * system.radius * scale).max(1e-3))
-		} else if system.outwards {
-			Vec3::splat(1e-3)
-		} else if system.spawn != Vec3::ZERO {
-			2.0 * system.spawn * scale
-		} else {
-			Vec3::splat(2.0 * system.radius * scale)
-		},
+		size: spawn_box(&system, scale),
 		attachment: system.radius <= 0.0 && system.spawn == Vec3::ZERO && !system.outwards && !system.sphere,
 		enabled,
 		rate: system.rate,
@@ -630,6 +621,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		size_seconds: system.size_seconds,
 		alpha_ramp: system.alpha_ramp,
 		reckoned: None,
+		reference: Some(Reference { speed: system.speed.1, largest: system.size.iter().map(|&(_, value)| value).fold(0.0, f32::max), rise: system.rise, spawn: spawn_box(&system, 1.0) }),
 		spin_texture: system.spin_texture,
 		wind,
 		layers: None,
@@ -683,15 +675,12 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				warnings.push(format!("{}: Fire outside a part or attachment (not drawn)", document.path_of(referent)));
 				return Vec::new();
 			};
-			// Size scales the particles and where they leave from; Heat and Size their speed and rise
-			// (`fire_motion`)
-			let size = props::f32(instance, "Size", 5.0).clamp(2.0, 30.0);
-			let heat = props::f32(instance, "Heat", 9.0).clamp(-25.0, 25.0);
-			let (speed, rise) = fire_motion(size, heat);
+			let size = fire_size(instance);
+			let (scale, speed, rise) = shares(instance);
 			let placement = Placement {
 				frame,
 				mount: parent,
-				scale: size / 5.0,
+				scale,
 				speed,
 				rise,
 				enabled: props::bool(instance, "Enabled", true),
@@ -729,20 +718,19 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				warnings.push(format!("{}: Smoke outside a part or attachment (not drawn)", document.path_of(referent)));
 				return Vec::new();
 			};
-			// RiseVelocity is the puffs' speed (`smoke_system`)
-			let rise = props::f32(instance, "RiseVelocity", 1.0).clamp(-25.0, 25.0);
+			let (scale, speed, rise) = shares(instance);
 			let placement = Placement {
 				frame,
 				mount: parent,
-				scale: 1.0,
-				speed: rise,
-				rise: 0.0,
+				scale,
+				speed,
+				rise,
 				enabled: props::bool(instance, "Enabled", true),
 				time_scale: props::time_scale(instance),
 				faded: 0.0,
 				wind: super::particles::global_wind(document),
 			};
-			let size = props::f32(instance, "Size", 1.0).clamp(0.1, 100.0);
+			let size = smoke_size(instance);
 			let system = smoke_system(size, props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
 			reckon("smoke", size, vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))])
 		}
@@ -777,5 +765,31 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 			reckon("explosion", 0.0, explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect())
 		}
 		_ => Vec::new(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// What a playback goes by for an effect that isn't drawn, and for one set to something else before, is what `read` gives.
+	#[test]
+	fn a_lasting_effects_systems_are_those_a_playback_counts_on() {
+		for class in ["Fire", "Sparkles", "Smoke"] {
+			for (size, other) in [(5.0, 9.0), (2.5, -20.0), (17.0, 25.0)] {
+				let effect = rbx_dom_weak::InstanceBuilder::new(class).with_property("Size", size).with_property("Heat", other).with_property("RiseVelocity", other);
+				let part = rbx_dom_weak::InstanceBuilder::new("Part").with_property("CFrame", rbx_dom_weak::types::CFrame::identity()).with_child(effect);
+				let document = Document::new(rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel").with_child(part)));
+				let instance = document.dom.descendants().find(|instance| instance.class == class).unwrap();
+				let emitters = read(&document, instance.referent(), instance, &mut Vec::new());
+				let systems: Vec<_> = emitters.iter().map(|emitter| (emitter.path.rsplit('#').next().unwrap(), emitter.rate, emitter.lifetime.0.max(emitter.lifetime.1))).collect();
+				assert_eq!(systems, in_scene::lasting(class), "{class}");
+				for emitter in &emitters {
+					let sent = emitter.reference.unwrap().sent(instance);
+					let sends = emitter.sends();
+					assert_eq!((sent.speed, sent.largest, sent.rise, sent.spawn), (sends.speed, sends.largest, sends.acceleration.y, emitter.size), "{}", emitter.path);
+				}
+			}
+		}
 	}
 }

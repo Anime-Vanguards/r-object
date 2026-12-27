@@ -2248,6 +2248,168 @@
 		assert!(held.iter().all(|&(actions, states)| actions < 180 && states < 8 * 180), "{held:?}");
 	}
 
+	/// Emitters switched and given another TimeScale in every frame, out of view for most of them or in and out of it all the time, keep few of those
+	/// sets, whether they are drawn, were taken out of the world or never were in it: a ParticleEmitter, a Fire, a Smoke and a Sparkles. Their
+	/// particles are the whole recording's, bit for bit, the scene resolved anew in between too.
+	#[test]
+	fn an_emitter_switched_in_every_frame_keeps_few_of_its_switches() {
+		let part = |name: &str, others: bool| {
+			let part = InstanceBuilder::new("Part").with_name(name).with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 8.0f32));
+			["Fire", "Smoke", "Sparkles"].into_iter().filter(|_| others).fold(part, |part, class| part.with_child(InstanceBuilder::new(class)))
+		};
+		let one = model(vec![InstanceBuilder::new("Model").with_name("World").with_child(part("Drawn", false))]);
+		let all = model(vec![InstanceBuilder::new("Model").with_name("World").with_children(["Drawn", "Parked", "Never"].map(|name| part(name, true)))]);
+		let parents = [String::new()];
+		let time = |i: i32| i as f32 * 0.11;
+		// by the emitter's own properties, or by actions that reach what is under each part
+		let set = |under: bool, frame: i32, scale: f32| {
+			let on = frame % 5 != 0;
+			if under {
+				["Drawn", "Parked", "Never"].map(|name| serde_json::json!({"at": time(frame), "target": format!("World.{name}"), "enabled": on, "timeScale": scale})).to_vec()
+			} else {
+				vec![serde_json::json!({"at": time(frame), "target": "World.Drawn.Dust", "set": {"Enabled": on, "TimeScale": scale}})]
+			}
+		};
+		// (in the view until frame 60 and from 1150 on, and with `turns` in every other frame between 300 and 1000)
+		let run = |mode: super::Mode, under: bool, seen_from: bool, turns: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=1200 {
+				let mut actions = set(under, i, (i % 7) as f32 / 7.0 + 0.1);
+				// (a set that comes a frame late, and the scene resolved anew from the actions kept)
+				if [350, 351, 352, 900, 1162].contains(&i) {
+					actions.splice(0..0, set(under, i - 1, 0.77));
+				}
+				live.anew |= [351, 700, 900, 1156, 1163, 1180].contains(&i);
+				if [40, 1155].contains(&i) {
+					actions.push(serde_json::json!({"at": time(i), "target": "World.Drawn.Dust", "emit": 3}));
+				}
+				if under {
+					let moved = [(0, "Never", ""), (1170, "Never", "World"), (100, "Parked", ""), (1160, "Parked", "World")];
+					actions.extend(moved.iter().filter(|(at, ..)| *at == i).map(|(_, name, parent)| serde_json::json!({"at": time(i), "target": format!("World.{name}"), "parent": parent})));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let away = (60..1150).contains(&i) && !(turns && (300..1000).contains(&i) && i % 2 == 0);
+				let x = if away { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(if under { all.as_slice() } else { one.as_slice() }),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					camera: if seen_from { &camera } else { b"[]" },
+					..Default::default()
+				}).unwrap();
+				seen.push(live.frame().unwrap().particles.iter().map(|emitter| {
+					let births = emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.index, birth.born.to_bits(), birth.spawned.to_bits())).collect::<Vec<_>>();
+					(births, emitter.clocks.0.to_bits(), emitter.clocks.1.to_bits())
+				}).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.6);
+				held.push((live.playback.actions.len(), live.kept.as_ref().map_or([0; 2], |(state, ..)| [state.held()[1], state.clock_events()])));
+			}
+			(seen, held, live.remade())
+		};
+		let mut wrong = Vec::new();
+		for (under, seen_from, turns) in [(false, true, false), (true, true, false), (true, true, true), (false, false, false), (true, false, false)] {
+			let (whole, ..) = run(super::Mode::Anew, under, seen_from, turns);
+			let case = format!("under {under}, seen from {seen_from}, turns {turns}");
+			let last = &whole[1150][0].0;
+			if last.len() < 12 || (seen_from && !turns && last[0].0 >= time(60)) {
+				wrong.push(format!("{case}: {last:?}"));
+			}
+			// (six systems a part)
+			let drawn = [50, 500, 1165, 1200].map(|i| whole[i].len());
+			let emitted = whole[1200].iter().map(|(births, ..)| births.len()).collect::<Vec<_>>();
+			if under && (drawn != [12, 6, 12, 18] || emitted.contains(&0)) {
+				wrong.push(format!("{case}: {drawn:?} emitters, with {emitted:?} particles"));
+			}
+			let (seen, held, remade) = run(super::Mode::Kept, under, seen_from, turns);
+			if let Some(i) = (0..whole.len()).find(|&i| seen[i] != whole[i]) {
+				wrong.push(format!("{case}, frame {i}: {:?}, not {:?}", seen[i], whole[i]));
+			}
+			let most = |of: fn(&(usize, [usize; 2])) -> usize| held.iter().map(of).max().unwrap();
+			let (actions, states, switches) = (most(|held| held.0), most(|held| held.1[0]), most(|held| held.1[1]));
+			if remade < 4 || actions >= 24 * if under { 3 } else { 1 } || states >= 24 * if under { 24 } else { 1 } || switches >= 600 {
+				wrong.push(format!("{case}: resolved anew {remade} times, {actions} actions, {states} states and {switches} switches held"));
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// An emitter behind the camera is in the view or out of it by the Size it has in each frame, however often it was set to something: one that
+	/// grows into it for a while shows what it emitted then, one that shrinks out of it keeps its particles, and so do the flames of two Fires,
+	/// whose sparks don't get that large. A Size that comes a frame late counts from its frame.
+	#[test]
+	fn an_emitter_is_seen_by_the_size_it_had_in_each_frame() {
+		let sequence = |value: f32| rbx_dom_weak::types::NumberSequence { keypoints: [0.0, 1.0].map(|time| rbx_dom_weak::types::NumberSequenceKeypoint::new(time, value, 0.0)).to_vec() };
+		let part = |name: &str, dust: f32, fire: f32| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 48.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 20.0f32)
+				.with_property("Speed", rbx_dom_weak::types::NumberRange::new(1.0, 1.0))
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(15.0, 15.0))
+				.with_property("Size", sequence(dust)))
+			.with_child(InstanceBuilder::new("Fire").with_property("Size", fire));
+		let bytes = model(vec![part("Grows", 0.4, 2.0), part("Shrinks", 20.0, 30.0)]);
+		let parents = [String::new(), String::new()];
+		let time = |i: i32| i as f32 / 64.0;
+		let run = |mode: super::Mode, every: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			(0..=700).map(|i| {
+				let size = |at: i32, target: &str, large: bool| {
+					let (dust, fire) = if large { (20.0, 30.0) } else { (0.4, 2.0) };
+					[("Dust", dust), ("Fire", fire)].map(|(name, size)| serde_json::json!({"at": time(at), "target": format!("{target}.{name}"), "set": {"Size": size}}))
+				};
+				let mut actions = Vec::new();
+				match i {
+					400 => actions.extend(size(400, "Grows", true).into_iter().chain(size(400, "Shrinks", false))),
+					// (what frame 464 sets)
+					465 => actions.extend(size(464, "Grows", false)),
+					_ => {}
+				}
+				if every {
+					actions.extend(["Grows", "Shrinks"].map(|target| serde_json::json!({"at": time(i), "target": target, "timeScale": if i % 2 == 0 { 1.0 } else { 0.75 }})));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					camera: if i == 0 { br#"[{"at":0,"cframe":[0,0,40,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"[]" },
+					..Default::default()
+				}).unwrap();
+				let seen = live.frame().unwrap().particles.iter().map(|emitter| {
+					let births = emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.born.to_bits(), birth.spawned.to_bits()));
+					(emitter.path.clone(), births.collect::<Vec<_>>())
+				}).collect::<Vec<_>>();
+				live.forget_before_all(time(i) - 0.5);
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let mut wrong = Vec::new();
+		for every in [false, true] {
+			let whole = run(super::Mode::Anew, every);
+			assert_eq!(whole[700].len(), 6);
+			for (path, births) in &whole[700] {
+				let (first, last) = births.first().zip(births.last()).map_or((f32::NAN, f32::NAN), |(first, last)| (first.0, last.0));
+				let right = if path.ends_with("#sparks") {
+					births.is_empty()
+				} else if path.contains("Grows") {
+					first >= time(400) && first < time(420) && last <= time(464)
+				} else {
+					last <= time(400) && births.len() > if path.ends_with("Dust") { 90 } else { 30 }
+				};
+				if !right {
+					wrong.push(format!("{path}, every {every}: {} from {first} to {last}", births.len()));
+				}
+			}
+			let seen = run(super::Mode::Kept, every);
+			if let Some(i) = (0..whole.len()).find(|&i| seen[i] != whole[i]) {
+				wrong.push(format!("every {every}, frame {i}: {:?}, not {:?}", seen[i], whole[i]));
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
 	#[test]
 	fn a_sweep_before_a_queued_emit_keeps_the_first_rate_pose() {
 		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")

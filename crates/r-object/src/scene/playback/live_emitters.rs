@@ -34,8 +34,8 @@ pub(super) const NEED_MARGIN: f32 = 1.0 / 120.0;
 #[derive(Default)]
 pub(super) struct LiveEmitters {
 	slots: Vec<Slot>,
-	/// Each emitter's first slot, found when one is asked for ([`LiveEmitters::mask`]) and again once the slots changed
-	slot_of: std::cell::OnceCell<HashMap<Ref, usize>>,
+	/// Each emitter's slot, found when one is asked for ([`LiveEmitters::slot`]) and again once the slots changed
+	slot_of: std::cell::OnceCell<HashMap<(Ref, u64), usize>>,
 	beams: Vec<BeamSlot>,
 	trails: Vec<TrailSlot>,
 }
@@ -285,18 +285,43 @@ impl LiveEmitters {
 		}
 	}
 
-	/// The view an emitter is drawn with.
-	pub(super) fn mask(&self, referent: Ref) -> Option<Arc<super::Timeline>> {
+	/// The view an emitter is drawn with, by its instance and which of its systems it is ([`system_key`]).
+	pub(super) fn mask(&self, emitter: (Ref, u64)) -> Option<Arc<super::Timeline>> {
+		self.slots[self.slot(emitter)?].kept.view.as_ref()?.mask()
+	}
+
+	/// None: it isn't drawn. Its view, if it has one.
+	pub(super) fn view(&mut self, emitter: (Ref, u64)) -> Option<Option<&mut live::ViewScan>> {
+		let slot = self.slot(emitter)?;
+		Some(self.slots[slot].kept.view.as_mut())
+	}
+
+	pub(super) fn views(&self) -> impl Iterator<Item = (Ref, &live::ViewScan)> {
+		self.slots.iter().filter_map(|slot| Some((slot.referent?, slot.kept.view.as_ref()?)))
+	}
+
+	/// Their views, for a resolution made anew: each Rate's scan takes along what it had seen.
+	pub(super) fn take_views(&mut self) -> Vec<((Ref, u64), live::ViewScan)> {
+		self.slots.iter_mut().filter_map(|slot| {
+			let (referent, view) = (slot.referent?, slot.kept.view.take()?);
+			if let Some(rate) = &mut slot.kept.rate {
+				rate.mask = view.mask();
+			}
+			Some(((referent, slot.system), view))
+		}).collect()
+	}
+
+	fn slot(&self, emitter: (Ref, u64)) -> Option<usize> {
 		let slot_of = self.slot_of.get_or_init(|| {
 			let mut slot_of = HashMap::with_capacity(self.slots.len());
 			for (index, slot) in self.slots.iter().enumerate() {
 				if let Some(referent) = slot.referent {
-					slot_of.entry(referent).or_insert(index);
+					slot_of.entry((referent, slot.system)).or_insert(index);
 				}
 			}
 			slot_of
 		});
-		self.slots[*slot_of.get(&referent)?].kept.view.as_ref()?.mask()
+		slot_of.get(&emitter).copied()
 	}
 
 	/// Its emitters' Rate scans and births and its trails' scans, for a resolution made anew ([`super::Scans`]).
@@ -308,7 +333,9 @@ impl LiveEmitters {
 				births.insert((referent, slot.system), drawn);
 			}
 			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
-				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
+				if let Some(view) = &slot.kept.view {
+					rate.mask = view.mask();
+				}
 				scans.insert((referent, slot.system), rate);
 			}
 		}
@@ -402,7 +429,7 @@ impl Resolved<'_> {
 			let Some(made) = burst.into_iter().chain(worked.frames.get(worked.bursts)).copied().reduce(f32::min) else { continue };
 			// Out of the viewer's view, or at TimeScale 0, a birth doesn't age. Where sets place it, it is kept as drawn from
 			// the longest life on (`Kept::drawn`), so its part's sets needn't be, and what it was emitted with is kept so too
-			// (`Kept::born`); the emitter's switches and clock are read back to its birth.
+			// (`Kept::born`); the emitter's Emits and Clears are read back to its birth.
 			let settled = made.max(self.time - LONGEST_LIFE);
 			let earliest = if worked.historical || worked.told { settled } else { made };
 			let oldest = earliest - NEED_MARGIN;
@@ -730,7 +757,7 @@ impl Resolved<'_> {
 			self.timelines.get(&referent).unwrap_or(&empty)
 		} else {
 			let view = slot.kept.view.as_mut()?;
-			let (timeline, revised) = view.advance(self, live, || self.timelines.get(&referent).unwrap_or(&empty), emitter, mount, size_channel, None, worked.version);
+			let (timeline, revised) = view.advance(self, live, document, || self.timelines.get(&referent).unwrap_or(&empty), emitter, mount, size_channel, None, worked.version);
 			if revised {
 				// Old bursts also carry both clocks. Rebuild them and the Rate accumulator together.
 				slot.kept.rate = None;

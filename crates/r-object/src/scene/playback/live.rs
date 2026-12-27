@@ -22,7 +22,7 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use super::{
 	Action, Channel, ChannelState, Document, Emit, Event, Movers, Mover, PathCache, Paths, Playback, PreparedViewer, Resolved, StateEvents, StateTouched, Timeline, TimelineSink, Track, TrailAnchor, Burst,
-	descendants, effect_events, file_timeline, masked, out_of_world_timeline, props, quantize, rest_cframe, system_key, track_key, world_runs, world_spans,
+	descendants, effect_events, file_timeline, out_of_world_timeline, props, quantize, rest_cframe, system_key, track_key, world_runs, world_spans,
 };
 
 /// What a live scene's resolution keeps beside its own fields ([`Resolved::live`]).
@@ -64,6 +64,12 @@ pub(super) struct Extra {
 	pub(super) needs: parking_lot::Mutex<Needs>,
 	/// Burst ordinals and particle counts before the last compacted clear.
 	pub(super) prior: HashMap<Ref, (u64, u64)>,
+	/// The channels the last take gave a value for a frame drawn before, by index, and the first such frame: only those a view goes by
+	/// ([`super::Ways`])
+	late_sets: HashMap<usize, f32>,
+	/// The frames before this are swept ([`LiveState::begin_sweep`]): what an emitter's view is worked out from can be forgotten there, and
+	/// what was seen stays.
+	swept: f32,
 }
 
 /// How far back the last frame's live particles read ([`Resolved::live_particles`]): an emitter worked out again reads its
@@ -75,7 +81,7 @@ pub(super) struct Needs {
 	pub(super) tracks: HashMap<usize, f32>,
 	/// By instance (each emitter, and the instances its place is worked out from): the same
 	pub(super) refs: HashMap<Ref, f32>,
-	/// By emitter: its oldest live birth, for its switches and its clock. Older than in `refs` where sets no longer
+	/// By emitter: its oldest live birth, for its Emits and Clears. Older than in `refs` where sets no longer
 	/// place it ([`Resolved::live_particles`])
 	pub(super) own: HashMap<Ref, f32>,
 	/// By emitter: its oldest live birth, but none older than the longest life, for what its particles keep of the emitter's own
@@ -131,24 +137,23 @@ const DYNAMIC_BORDER_BAND: f32 = 1.0;
 /// outside [`DYNAMIC_BORDER_BAND`] keep the exact same visibility under ULP-level `(inv, cframe)` drift,
 /// and re-evaluates only the few border frames.
 struct DynamicViewState {
-	/// Non-`(inv, cframe)` inputs (track, size channel index, the particles' way, the part's size).
-	base_key: [u32; 19],
-	/// Reference `inv * cframe` from when the scan started at frame 0.
+	track: usize,
+	/// Reference `inv * cframe` from when the scan started.
 	ref_local: Affine3A,
-	/// Max `||(inv_k * cframe_k).translation - ref_local.translation||` over all frames scanned since frame 0.
+	/// Max `||(inv_k * cframe_k).translation - ref_local.translation||` over all frames scanned since.
 	max_local_drift: f32,
-	/// Max `||(inv_k * cframe_k).matrix3 - ref_local.matrix3||_F` over all frames scanned since frame 0.
+	/// Max `||(inv_k * cframe_k).matrix3 - ref_local.matrix3||_F` over all frames scanned since.
 	max_turn: f32,
-	/// Max [`crate::scene::particles::Way::reach`] of the box over `0..scan.frames`: a turn moves its middle and its
+	/// Max [`crate::scene::particles::Way::reach`] of the box over the frames scanned: a turn moves its middle and its
 	/// sides by less than four times that.
 	max_reach: f32,
-	/// Max `||inv.matrix3||_F * ||cframe.translation|| + ||inv.translation||` over all frames scanned since frame 0.
+	/// Max `||inv.matrix3||_F * ||cframe.translation|| + ||inv.translation||` over all frames scanned since.
 	max_cf_scale: f32,
-	/// Max `||tracks[track].pose(frame).matrix3||_F` over `0..scan.frames`.
+	/// Max `||tracks[track].pose(frame).matrix3||_F` over them.
 	max_p_mat_norm: f32,
-	/// Max `||tracks[track].pose(frame).translation||` over `0..scan.frames`.
+	/// Max `||tracks[track].pose(frame).translation||` over them.
 	max_p_trans_norm: f32,
-	/// Past frames `(grid_index, viewer_index, seen)` within [`DYNAMIC_BORDER_BAND`] of any frustum plane.
+	/// Past frames not swept yet, `(grid_index, viewer_index, seen)`, within [`DYNAMIC_BORDER_BAND`] of any frustum plane.
 	border_frames: Vec<(usize, usize, bool)>,
 }
 
@@ -160,10 +165,12 @@ fn mat3a_frob(m: glam::Mat3A) -> f32 {
 /// An emitter's view as [`Resolved::watched_timeline`] works it out, through the frames scanned so far.
 pub(super) struct ViewScan {
 	take: u64,
-	/// What it was worked out for: the emitter's reach and frame, bit for bit ([`view_key`])
+	/// What it was worked out for: the emitter's frame, bit for bit ([`view_key`])
 	key: Vec<u32>,
-	/// Cached `(way, a static emitter's box)` valid while `key` holds.
-	cached_way: Option<(crate::scene::particles::Way, (Vec3, Vec3))>,
+	/// The channels it goes by ([`Resolved::sent_by`])
+	sent_by: Vec<usize>,
+	/// The emitter's way now, and the box of one that stands still and that nothing changes
+	cached_way: Option<(crate::scene::particles::Way, Option<(Vec3, Vec3)>)>,
 	/// Margin-verified state for incremental `TrailAnchor::Dynamic` scanning.
 	dynamic: Option<DynamicViewState>,
 	/// The grid's frames scanned
@@ -177,6 +184,8 @@ pub(super) struct ViewScan {
 	view: Vec<(f32, f32, usize)>,
 	/// The timeline masked, the version of the emitter's it was masked from and how much of the view it holds
 	masked: Option<(Arc<Timeline>, u64, usize)>,
+	/// What the clocks seen through it go on from ([`LiveState::fold_clocks`])
+	folded: Option<Arc<super::Folded>>,
 }
 
 /// What a take changed of a [`LiveState`]'s resolution, which [`LiveState::apply`] sets in the document drawn.
@@ -622,6 +631,35 @@ fn birth_property(name: &str) -> bool {
 	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
 }
 
+/// Whether a live scene's timelines keep what an instance's switches and TimeScales were once their actions are forgotten
+/// ([`LiveScans::clocks`]): the emitters'.
+fn keeps_clock(document: &Document, referent: Ref) -> bool {
+	document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles"))
+}
+
+/// Whether an action switches effects or sets their TimeScale.
+#[doc(hidden)]
+pub fn sets_clock(action: &Action) -> bool {
+	action.enabled.is_some() || action.time_scale.is_some() || action.set.keys().any(|name| clock_property(name))
+}
+
+fn clock_property(name: &str) -> bool {
+	matches!(name, "Enabled" | "TimeScale")
+}
+
+/// The emitters that an effect lasting until it is switched off draws with: which of its systems each is ([`system_key`]), its particles a second
+/// before anything changes its Rate, and the longest one lives.
+fn lasting_emitters(instance: &rbx_dom_weak::Instance) -> Vec<(u64, f32, f32)> {
+	if instance.class == "ParticleEmitter" {
+		return vec![(0, super::Rates::of_file(instance).file, crate::scene::particles::longest_lifetime(instance))];
+	}
+	crate::scene::legacy::lasting(instance.class.as_str()).iter().map(|&(name, rate, longest)| (super::system_named(name), rate, longest)).collect()
+}
+
+/// How many switches, TimeScales or turns in and out of the view an emitter's clocks go through before they go on from a frame behind them
+/// ([`LiveState::fold_clocks`]).
+const FOLDED_FROM: usize = 256;
+
 /// A write already resolved beyond the last recorded frame. Indices stay valid
 /// when old actions are forgotten, since channels and references are append-only.
 enum Pending {
@@ -643,6 +681,11 @@ pub struct LiveScans {
 	calls: Vec<(Ref, Vec<Burst>, Vec<f32>)>,
 	/// The frame the removed parentings go through, and when each effect was in the world up to it ([`world_spans`])
 	worlds: Option<(f32, WorldSpans)>,
+	/// The frame the removed switches and TimeScales go through, and each emitter's up to it (a timeline of nothing else)
+	clocks: Option<(f32, Vec<(Ref, Timeline)>)>,
+	/// The emitters' views and whether each was drawn at the last frame, and the frames that stand of them ([`Extra::swept`])
+	views: Vec<((Ref, u64), ViewScan, bool)>,
+	swept: f32,
 }
 
 /// A recording's resolution a live scene extends take by take (module docs).
@@ -677,6 +720,8 @@ pub struct LiveState {
 	calls_through: Option<f32>,
 	/// Frame through which [`Resolved::out_of_world`] owns parentings removed from the recording.
 	parents_through: Option<f32>,
+	/// Frame through which the emitters' timelines own switches and TimeScales removed from the recording.
+	clocks_through: Option<f32>,
 	/// Each parented instance's parent at the latest frame (by its index in [`Resolved::parents`])
 	targets: Vec<Ref>,
 	/// The instances under each parent that are not its in the file, by their index in [`Resolved::parents`]
@@ -747,6 +792,8 @@ impl LiveState {
 			new_channels: false,
 			needs: Default::default(),
 			prior: Default::default(),
+			late_sets: Default::default(),
+			swept: f32::NEG_INFINITY,
 		}));
 		let alias_of = resolved.channels.iter().enumerate().filter_map(|(index, channel)| channel.alias.map(|alias| ((channel.referent, alias), index))).collect();
 		let mut state = Self {
@@ -767,6 +814,7 @@ impl LiveState {
 			pending: Vec::new(),
 			calls_through: None,
 			parents_through: None,
+			clocks_through: None,
 			targets: Vec::new(),
 			moved_in: HashMap::new(),
 			mover_index: HashMap::new(),
@@ -906,8 +954,29 @@ impl LiveState {
 	#[doc(hidden)]
 	pub fn into_live_scans(mut self, file: &Document) -> LiveScans {
 		let mut calls = Vec::new();
-		let mut prior = self.resolved.live.as_mut().map(|live| std::mem::take(&mut live.prior)).unwrap_or_default();
+		let (mut prior, mut views, mut swept) = (HashMap::new(), Vec::new(), f32::NEG_INFINITY);
+		if let Some(live) = self.resolved.live.as_mut() {
+			(prior, swept) = (std::mem::take(&mut live.prior), live.swept);
+			views.extend(live.views.get_mut().drain().map(|(key, view)| (key, view, false)));
+			views.extend(live.emitters.get_mut().take_views().into_iter().map(|(key, view)| (key, view, true)));
+		}
 		let mut removed = HashMap::new();
+		let clocks = self.clocks_through.map(|through| {
+			let r = &self.resolved;
+			let clocks = r.timelines.iter().filter(|(id, _)| keeps_clock(file, **id)).map(|(id, timeline)| {
+				let raw = r.out_of_world.get(id).map_or(timeline, |(raw, _)| raw);
+				let clock = Timeline {
+					enabled: raw.enabled[..raw.enabled.partition_point(|&(at, _)| at <= through)].to_vec(),
+					// (a TimeScale counts from the frame before the one it is set in: [`super::quantize_step`])
+					time_scale: raw.time_scale[..raw.time_scale.partition_point(|&(at, _)| at < through)].to_vec(),
+					spawn_scale: raw.spawn_scale[..raw.spawn_scale.partition_point(|&(at, _)| at <= through)].to_vec(),
+					folded: raw.folded.clone(),
+					..Default::default()
+				};
+				(*id, clock)
+			});
+			(through, clocks.collect())
+		});
 		if let Some(through) = self.calls_through {
 			let r = &mut self.resolved;
 			for (&id, timeline) in &mut r.timelines {
@@ -946,21 +1015,61 @@ impl LiveState {
 			(through, self.resolved.out_of_world.iter().map(|(&id, (_, spans))| (id, before(spans))).filter(|(_, spans)| spans.len() > 1).collect())
 		});
 		let mut scans = self.into_scans();
-		for (&id, scan) in scans.scans.iter_mut().map(|((id, _), scan)| (id, scan)).chain(&mut scans.rate_prefixes) {
+		for (&(id, _), scan) in scans.scans.iter_mut().chain(&mut scans.rate_prefixes) {
 			if let Some(&n) = removed.get(&id) {
 				scan.burst_rates = scan.burst_rates.split_off(n.min(scan.burst_rates.len()));
 			}
 		}
-		LiveScans { scans, through, prior, calls, worlds }
+		LiveScans { scans, through, prior, calls, worlds, clocks, views, swept }
 	}
 
 	/// Splice by frame, never by count. A retained mixed action may have
 	/// replayed some of the prefix. World spans are applied to raw calls once.
 	#[doc(hidden)]
 	pub fn resume(&mut self, kept: LiveScans, file: &Document, playback: &Playback) {
+		let clocks = kept.clocks.map(|(through, clocks)| {
+			// (one that comes later than anything a sweep leaves out)
+			let late = playback.actions[kept.scans.actions.min(playback.actions.len())..].iter().any(|action| sets_clock(action) && self.action_frame(action.at) <= through);
+			(through, late, clocks)
+		});
+		let newest = kept.scans.grid.last().copied().unwrap_or(f32::NEG_INFINITY);
+		let corrected = playback.actions[kept.scans.actions.min(playback.actions.len())..].iter().any(|action| self.action_frame(action.at) <= newest);
 		let r = &mut self.resolved;
+		let goes_on = kept.scans.grid.len() <= r.grid.len() && kept.scans.grid.iter().zip(&r.grid).all(|(a, b)| a.to_bits() == b.to_bits());
 		r.resume(kept.scans, playback);
 		let start = -r.playback.prewarm;
+		if let Some(live) = r.live.as_mut() {
+			if goes_on {
+				live.swept = kept.swept;
+			}
+			let stand = r.grid.partition_point(|&frame| frame < live.swept);
+			let views = live.views.get_mut();
+			for (key, mut view, drawn) in kept.views.into_iter().filter(|((id, _), ..)| r.timelines.contains_key(id)) {
+				// (one that isn't drawn can't be looked at again until it is: only where something came late)
+				view.taken_up(if !goes_on { 0 } else if drawn || corrected { stand } else { usize::MAX }, &r.grid, &r.playback.viewer);
+				views.insert(key, view);
+			}
+		}
+		if let Some((through, late, clocks)) = clocks {
+			self.clocks_through = Some(through);
+			for (id, clock) in clocks {
+				let Some(timeline) = r.timelines.get_mut(&id) else { continue };
+				let go_on = |now: &mut Timeline| {
+					let cut = clock.folded.as_ref().map(|folded| folded.cut);
+					now.enabled = spliced(clock.enabled, &now.enabled, |at| at <= through, late, cut);
+					now.time_scale = spliced(clock.time_scale, &now.time_scale, |at| at < through, late, cut);
+					now.spawn_scale = spliced(clock.spawn_scale, &now.spawn_scale, |at| at <= through, late, cut);
+					now.folded = clock.folded;
+				};
+				if let Some((raw, spans)) = r.out_of_world.get_mut(&id) {
+					go_on(raw);
+					*timeline = out_of_world_timeline(raw, spans, false, start);
+				} else {
+					go_on(timeline);
+					*timeline = std::mem::take(timeline).with_curves(start);
+				}
+			}
+		}
 		if let Some((through, worlds)) = kept.worlds {
 			self.parents_through = Some(through);
 			for (id, mut spans) in worlds {
@@ -1069,7 +1178,11 @@ impl LiveState {
 				*live.needs.get_mut() = needs;
 			}
 		}
-		cut.min(r.time)
+		let cut = cut.min(r.time);
+		if let Some(live) = r.live.as_mut() {
+			live.swept = live.swept.max(cut - FORGET_MARGIN);
+		}
+		cut
 	}
 
 	/// Latest eligible frame. A raw time before the cut can land on a retained frame.
@@ -1087,9 +1200,9 @@ impl LiveState {
 		let r = &self.resolved;
 		let needs = r.live.as_ref().map(|live| live.needs.lock());
 		// Subtree actions resolve on the file, including with a single applied document.
-		let mut scopes = HashMap::new();
+		let (mut scopes, mut clock_scopes) = (HashMap::new(), HashMap::new());
 		if let Some(needs) = &needs {
-			for (&id, &floor) in needs.refs.iter().chain(&needs.own) {
+			let widen = |scopes: &mut HashMap<Ref, f32>, id: Ref, floor: f32| {
 				let mut at = id;
 				while at.is_some() {
 					let held = scopes.entry(at).or_insert(f32::INFINITY);
@@ -1101,6 +1214,13 @@ impl LiveState {
 						Some(overlay) if overlay.in_applied => overlay.file_parent(document, at),
 						_ => document.dom.get_by_ref(at).map_or(Ref::none(), |instance| instance.parent()),
 					};
+				}
+			};
+			for (&id, &floor) in needs.refs.iter().chain(&needs.own) {
+				widen(&mut scopes, id, floor);
+				// (the emitters' timelines keep their own switches and clocks)
+				if r.timelines.contains_key(&id) && !keeps_clock(document, id) {
+					widen(&mut clock_scopes, id, floor);
 				}
 			}
 		}
@@ -1130,20 +1250,25 @@ impl LiveState {
 			if action.parent.is_some() && since(last_placed) {
 				return true;
 			}
-			let effect = call || action.enabled.is_some() || action.time_scale.is_some();
-			let read = |name: &&String| birth_property(name) || super::live_emitters::born_with(name);
-			if !effect && !action.set.keys().any(|name| read(&name)) {
+			let clock = sets_clock(action);
+			let read = |name: &&String| !clock_property(name) && (birth_property(name) || super::live_emitters::born_with(name));
+			let sets = action.set.keys().any(|name| read(&name));
+			if !call && !clock && !sets {
 				return false;
 			}
 			targets().is_none_or(|ids| ids.iter().any(|&id| {
-				let scope = if effect || action.class.is_some() { scopes.get(&id).copied().unwrap_or(f32::INFINITY) } else { f32::INFINITY };
-				let floor = needs.as_ref().map_or(scope, |needs| {
-					if effect {
-						needs.floor(scope, None, Some(id))
-					} else {
-						action.set.keys().filter(read).map(|name| needs.floor_of(scope, id, name)).fold(scope, f32::min)
+				let within = |scopes: &HashMap<Ref, f32>| scopes.get(&id).copied().unwrap_or(f32::INFINITY);
+				let mut floor = if call || (sets && action.class.is_some()) { within(&scopes) } else { f32::INFINITY };
+				if let Some(needs) = &needs {
+					if call {
+						floor = needs.floor(floor, None, Some(id));
+					} else if sets {
+						floor = action.set.keys().filter(read).map(|name| needs.floor_of(floor, id, name)).fold(floor, f32::min);
 					}
-				});
+					if clock {
+						floor = floor.min(within(&clock_scopes)).min(needs.all.unwrap_or(f32::INFINITY));
+					}
+				}
 				floor < f32::INFINITY && self.last_frame_before(floor).is_none_or(|at| action.at - 1e-5 > at)
 			}))
 		}
@@ -1270,37 +1395,39 @@ impl LiveState {
 		true
 	}
 
-	/// The same for a changed Rate: the emitter's scan taken on to the last frame before `cut` stands for what is forgotten.
+	/// The same for a changed Rate: the scan of each of the effect's emitters taken on to the last frame before `cut` stands for what is forgotten.
 	/// Not where its clock is no number (a TimeScale of NaN in the file, the only one that isn't 0 to 1): no Rate gives births on it.
 	fn checkpoint_rate(&mut self, document: &Document, referent: Ref, cut: f32) {
 		let r = &mut self.resolved;
-		let Some(channel) = r.rate_channels.get(&referent).map(|&index| &r.channels[index]) else { return };
-		let Some(instance) = document.dom.get_by_ref(referent).filter(|instance| instance.class == "ParticleEmitter") else { return };
+		let Some(instance) = document.dom.get_by_ref(referent) else { return };
 		let end = r.frames.partition_point(|&frame| frame < cut - FORGET_MARGIN && frame + 1e-6 < r.time);
-		if end == 0 || r.rate_prefixes.get(&referent).is_some_and(|scan| scan.index >= end) {
-			return;
-		}
+		let Some(&time) = r.frames[..end].last() else { return };
 		let Some(base) = r.timelines.get(&referent) else { return };
-		let mask = r.live.as_ref().filter(|_| !r.playback.viewer.is_empty())
-			.and_then(|live| live.emitters.lock().mask(referent).or_else(|| live.views.lock().get(&(referent, 0))?.mask()));
-		let timeline = mask.as_deref().unwrap_or(base);
 		let start = -r.playback.prewarm;
-		if !timeline.time_curve.valid_for(start) || !timeline.time_curve.monotonic {
-			return;
+		for (system, rate, longest) in lasting_emitters(instance) {
+			let key = (referent, system);
+			if r.rate_prefixes.get(&key).is_some_and(|scan| scan.index >= end) {
+				continue;
+			}
+			let mask = r.live.as_ref().filter(|_| !r.playback.viewer.is_empty())
+				.and_then(|live| live.emitters.lock().mask(key).or_else(|| live.views.lock().get(&key)?.mask()));
+			let timeline = mask.as_deref().unwrap_or(base);
+			if !timeline.time_curve.valid_for(start) || !timeline.time_curve.monotonic {
+				continue;
+			}
+			// (one that has never been in the world has no spans yet: [`LiveState::parented`])
+			let never = (self.world.get(&referent) == Some(&false) && !r.out_of_world.contains_key(&referent))
+				.then(|| out_of_world_timeline(timeline, &[(start, false)], false, start));
+			let timeline = never.as_ref().unwrap_or(timeline);
+			// (without a channel of its own the Lifetime is the file's)
+			let longest = if r.channel_by_key.contains_key(&(referent, "Lifetime")) { crate::render::particles::LONGEST_LIFE } else { longest };
+			let rates = r.rate_channels.get(&referent).map_or(super::Rates { channel: None, file: rate }, |&index| super::Rates::of(&r.channels[index]));
+			let mut scan = r.rate_prefixes.remove(&key).map_or_else(|| super::RateScan::new(time, rates.file, longest), |scan| scan.taken_up(timeline, start));
+			let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
+			scan.step(&r.frames[..end], timeline, start, timeline.particle_time(start, time), cleared, longest, rates, true, |_, _, _, _| {});
+			(scan.time, scan.longest) = (time, longest);
+			r.rate_prefixes.insert(key, scan);
 		}
-		let time = r.frames[end - 1];
-		// (without a channel of its own the Lifetime is the file's)
-		let longest = if r.channel_by_key.contains_key(&(referent, "Lifetime")) {
-			crate::render::particles::LONGEST_LIFE
-		} else {
-			crate::scene::particles::longest_lifetime(instance)
-		};
-		let rates = super::Rates::of(channel);
-		let mut scan = r.rate_prefixes.remove(&referent).map_or_else(|| super::RateScan::new(time, rates.file, longest), |scan| scan.taken_up(timeline, start));
-		let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
-		scan.step(&r.frames[..end], timeline, start, timeline.particle_time(start, time), cleared, longest, rates, true, |_, _, _, _| {});
-		(scan.time, scan.longest) = (time, longest);
-		r.rate_prefixes.insert(referent, scan);
 	}
 
 	/// [`LiveState::checkpoint_beams`] for the changed Rates, whichever actions go: a rebuild loses their emitters' switches too.
@@ -1312,6 +1439,93 @@ impl LiveState {
 		}
 	}
 
+	/// An emitter that was switched, given a TimeScale, or in and out of the view many times goes on from the last frame before `cut`: its clocks as
+	/// they stood there, and its Rate's scan through there, stand for all of it. So what it holds of them has a limit, whether it is drawn or not.
+	#[doc(hidden)]
+	pub fn fold_clocks(&mut self, document: &Document, cut: f32) {
+		let r = &mut self.resolved;
+		let end = r.frames.partition_point(|&frame| frame < cut - FORGET_MARGIN && frame + 1e-6 < r.time);
+		let Some(&at) = r.frames[..end].last() else { return };
+		let (start, frames) = (-r.playback.prewarm, r.grid.len());
+		let watched = !r.playback.viewer.is_empty();
+		let Some(live) = r.live.as_mut() else { return };
+		let mut long: HashSet<Ref> = r.timelines.iter()
+			.filter(|(id, timeline)| r.out_of_world.get(*id).map_or(*timeline, |(raw, _)| raw).clock_events_before(at) >= FOLDED_FROM)
+			.map(|(&id, _)| id)
+			.collect();
+		let turned = |view: &ViewScan| view.turns_before(at) >= FOLDED_FROM;
+		long.extend(live.views.get_mut().iter().filter(|(_, view)| turned(view)).map(|(&(id, _), _)| id));
+		long.extend(live.emitters.get_mut().views().filter(|(_, view)| turned(view)).map(|(id, _)| id));
+		'emitters: for id in long {
+			if !keeps_clock(document, id) {
+				continue;
+			}
+			let r = &mut self.resolved;
+			let (Some(instance), Some(live), Some(base)) = (document.dom.get_by_ref(id), r.live.as_mut(), r.timelines.get(&id)) else { continue };
+			let emitters: Vec<(Ref, u64)> = lasting_emitters(instance).into_iter().map(|(system, ..)| (id, system)).collect();
+			if watched {
+				let version = live.version(id);
+				for &emitter in &emitters {
+					match live.emitters.get_mut().view(emitter) {
+						Some(Some(view)) if view.stands(version, frames) => {}
+						// (drawn, and not worked out for this frame yet: the next sweep)
+						Some(_) => continue 'emitters,
+						None => live.views.get_mut().entry(emitter).or_insert_with(ViewScan::new).pass_over(&r.grid, &r.playback.viewer, base, version, start),
+					}
+				}
+			}
+			self.checkpoint_rate(document, id, cut);
+			let r = &mut self.resolved;
+			let Some(timeline) = r.timelines.get_mut(&id) else { continue };
+			let mut read: Vec<f32> = timeline.emits.iter().map(|burst| burst.at).collect();
+			for emitter in &emitters {
+				match r.rate_prefixes.get(emitter) {
+					Some(scan) if scan.index >= end => read.extend(scan.live.iter().map(|birth| birth.frame).chain(scan.newest.map(|(at, ..)| at))),
+					_ if timeline.time_curve.monotonic => continue 'emitters,
+					// (a clock that is no number: Rate gives no births on it)
+					_ => {}
+				}
+			}
+			let held = match r.out_of_world.get_mut(&id) {
+				Some((raw, spans)) => {
+					*raw = std::mem::take(raw).with_curves(start);
+					raw.fold(at, &read);
+					*timeline = out_of_world_timeline(raw, spans, false, start);
+					raw.clock_events_before(at)
+				}
+				None => {
+					timeline.fold(at, &read);
+					timeline.clock_events_before(at)
+				}
+			};
+			assert!(held < FOLDED_FROM, "an emitter's clocks go on from {at} with {held} changes before it");
+			if watched && let Some(live) = r.live.as_mut() {
+				for emitter in &emitters {
+					let drawn = live.emitters.get_mut().view(*emitter).flatten();
+					let Some(view) = drawn.or_else(|| live.views.get_mut().get_mut(emitter)) else { continue };
+					view.fold(at, &read);
+					let held = view.turns_before(at);
+					assert!(held < FOLDED_FROM, "an emitter's view goes on from {at} with {held} turns before it");
+				}
+			}
+			self.clocks_through = Some(self.clocks_through.map_or(at, |old| old.max(at)));
+		}
+	}
+
+	/// The most switches, TimeScales or turns in and out of the view that an emitter holds (tests).
+	#[doc(hidden)]
+	pub fn clock_events(&self) -> usize {
+		let r = &self.resolved;
+		let of = |timeline: &Timeline| timeline.clock_events_before(f32::INFINITY).max(timeline.time_curve.knots.len()).max(timeline.spawn_curve.knots.len());
+		let seen = |view: &ViewScan| view.mask().map_or(0, |mask| of(&mask)).max(view.view.len());
+		let views = r.live.as_ref().map_or(0, |live| {
+			let drawn = live.emitters.lock().views().map(|(_, view)| seen(view)).max();
+			drawn.max(live.views.lock().values().map(seen).max()).unwrap_or(0)
+		});
+		let raw = r.out_of_world.values().map(|(raw, _)| of(raw));
+		r.timelines.values().map(of).chain(raw).max().unwrap_or(0).max(views)
+	}
+
 	#[doc(hidden)]
 	pub fn beam_prefix_count(&self) -> usize {
 		self.resolved.beam_prefixes.len()
@@ -1321,8 +1535,8 @@ impl LiveState {
 	#[doc(hidden)]
 	pub fn forget_channel(&mut self, document: &Document, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
-			// (no birth reads the Rate)
-			(Some(live), Some(channel)) if channel.property != "Rate" && (self.resolved.fast || birth_property(channel.property)) => live.needs.lock().floor_of(cut, channel.referent, channel.property),
+			// (no birth reads the Rate, and an emitter's timeline keeps its switches and clock)
+			(Some(live), Some(channel)) if channel.property != "Rate" && !(clock_property(channel.property) && keeps_clock(document, channel.referent)) && (self.resolved.fast || birth_property(channel.property)) => live.needs.lock().floor_of(cut, channel.referent, channel.property),
 			_ => cut,
 		};
 		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
@@ -1338,10 +1552,11 @@ impl LiveState {
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
 	/// actions it took in and those that reach under their targets are counted and named as they are now.
-	/// `calls` and `parents`: the frame the sweep went through, where it took emits or clears, and parentings.
+	/// `calls`, `parents` and `clocks`: the frame the sweep went through, where it took emits or clears, parentings, and
+	/// switches or TimeScales.
 	#[doc(hidden)]
-	pub fn forgot_actions(&mut self, kept: &[bool], calls: Option<f32>, parents: Option<f32>) {
-		for (through, at) in [(&mut self.calls_through, calls), (&mut self.parents_through, parents)] {
+	pub fn forgot_actions(&mut self, kept: &[bool], calls: Option<f32>, parents: Option<f32>, clocks: Option<f32>) {
+		for (through, at) in [(&mut self.calls_through, calls), (&mut self.parents_through, parents), (&mut self.clocks_through, clocks)] {
 			if let Some(at) = at {
 				*through = Some(through.map_or(at, |old| old.max(at)));
 			}
@@ -1787,6 +2002,7 @@ impl LiveState {
 		let fast = self.resolved.fast;
 		// (for each emitter the first)
 		let mut late_rates: HashMap<Ref, f32> = HashMap::new();
+		let mut late_sets: HashMap<usize, f32> = HashMap::new();
 		for &index in &channels {
 			let channel = &mut self.resolved.channels[index];
 			if let Some(alias) = channel.alias {
@@ -1802,7 +2018,15 @@ impl LiveState {
 			{
 				late_rates.insert(channel.referent, at);
 			}
+			if (crate::scene::particles::SENT_BY.contains(&channel.property) || crate::scene::legacy::SENT_BY.contains(&channel.property))
+				&& let Some(at) = channel.events[channel.done..].iter().map(|&(at, _)| at).filter(|&at| at <= prev_time + 1e-6).reduce(f32::min)
+			{
+				late_sets.insert(index, at);
+			}
 			extend(channel, &self.resolved.grid, fast);
+		}
+		if let Some(live) = self.resolved.live.as_mut() {
+			live.late_sets = late_sets;
 		}
 		grown.channels.extend(channels);
 		// parentings and references, in time order (stably, as resolving sorts them)
@@ -1885,8 +2109,8 @@ impl LiveState {
 					match lens {
 						Some(lens) => {
 							let scales = timeline.time_scale.len() != lens[1] || timeline.spawn_scale.len() != lens[2];
-							merge(timeline, lens);
-							if scales {
+							let behind = merge(timeline, lens);
+							if scales && !(behind && timeline.extend_curves(lens, start)) {
 								*timeline = std::mem::take(timeline).with_curves(start);
 							}
 						}
@@ -2807,23 +3031,55 @@ fn in_world(file: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], parent_by_ref: 
 }
 
 /// A timeline's lists after events were added at their ends (`lens`: their lengths before): each in time order, the
-/// new ones after the old ones at one time, as resolving sorts them all.
-fn merge(timeline: &mut Timeline, lens: [usize; 6]) {
-	fn merged<T>(list: &mut [T], from: usize, at: impl Fn(&T) -> f32) {
+/// new ones after the old ones at one time, as resolving sorts them all. Whether the new TimeScales all came behind the
+/// old ones.
+fn merge(timeline: &mut Timeline, lens: [usize; 6]) -> bool {
+	fn merged<T>(list: &mut [T], from: usize, at: impl Fn(&T) -> f32) -> bool {
 		if from >= list.len() {
-			return;
+			return true;
 		}
 		list[from..].sort_by(|a, b| at(a).total_cmp(&at(b)));
-		if from > 0 && at(&list[from]) < at(&list[from - 1]) {
+		let behind = from == 0 || at(&list[from]) >= at(&list[from - 1]);
+		if !behind {
 			list.sort_by(|a, b| at(a).total_cmp(&at(b)));
+		}
+		behind
+	}
+	// (what comes for a frame its clocks have let go of counts from the first they have not)
+	if let Some(cut) = timeline.folded.as_ref().map(|folded| folded.cut) {
+		timeline.enabled[lens[0]..].iter_mut().for_each(|event| event.0 = event.0.max(cut));
+		for event in timeline.time_scale[lens[1]..].iter_mut().chain(&mut timeline.spawn_scale[lens[2]..]) {
+			event.0 = event.0.max(cut);
 		}
 	}
 	merged(&mut timeline.enabled, lens[0], |event| event.0);
-	merged(&mut timeline.time_scale, lens[1], |event| event.0);
-	merged(&mut timeline.spawn_scale, lens[2], |event| event.0);
+	let behind = merged(&mut timeline.time_scale, lens[1], |event| event.0) & merged(&mut timeline.spawn_scale, lens[2], |event| event.0);
 	merged(&mut timeline.emits, lens[3], |burst| burst.at);
 	merged(&mut timeline.clears, lens[4], |&clear| clear);
 	merged(&mut timeline.offsets, lens[5], |event| event.0);
+	behind
+}
+
+/// An emitter's switches or TimeScales after its scene was resolved anew: `kept`, those up to the frame its sweeps went
+/// through (`held`), then those of the actions left (`now`). `late`: some action came since for a frame before that, so what
+/// `kept` hasn't is put in too, no earlier than the frame its clocks go on from (`cut`).
+fn spliced<T: Copy + PartialEq>(mut kept: Vec<(f32, T)>, now: &[(f32, T)], held: impl Fn(f32) -> bool, late: bool, cut: Option<f32>) -> Vec<(f32, T)> {
+	let (before, after) = now.split_at(now.partition_point(|&(at, _)| held(at)));
+	if late {
+		let first = cut.and(kept.first()).map_or(f32::NEG_INFINITY, |&(at, _)| at);
+		for &(at, value) in before {
+			if (cut.is_some() && at <= first) || kept.contains(&(at, value)) {
+				continue;
+			}
+			let index = match cut {
+				Some(cut) if at < cut => kept.partition_point(|&(other, _)| other < cut),
+				_ => kept.partition_point(|&(other, _)| other <= at),
+			};
+			kept.insert(index, (cut.map_or(at, |cut| at.max(cut)), value));
+		}
+	}
+	kept.extend_from_slice(after);
+	kept
 }
 
 /// A channel's states on through its new events ([`Channel::finalize`] for the events after those its states follow),
@@ -2967,13 +3223,12 @@ impl Paths<'_> {
 	}
 }
 
-/// What an emitter's view is worked out for, bit for bit: whether it stands still, where (its anchor: its frame, or its
-/// track and its place on it), its size channel and its particles' way.
-pub(super) fn view_key(r: &Resolved<'_>, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Vec<u32> {
-	let mut key: Vec<u32> = Vec::with_capacity(48);
-	key.push(u32::from(mount.source.is_none() && matches!(mount.anchor, TrailAnchor::Static { .. }) && size_channel.is_none()));
+/// What an emitter's view is worked out for, bit for bit, besides what it is set to: where it stands (its anchor: its frame, or its track and its
+/// place on it).
+pub(super) fn view_key(mount: super::EmitterFrames<'_>) -> Vec<u32> {
+	let mut key: Vec<u32> = Vec::with_capacity(32);
 	match *mount.anchor {
-		_ if mount.source.is_some() => key.extend([4, u32::MAX]),
+		_ if mount.source.is_some() => key.push(4),
 		TrailAnchor::Tracked { track, local } => {
 			key.extend([1, track as u32]);
 			key.extend(local.to_cols_array().map(f32::to_bits));
@@ -2984,13 +3239,10 @@ pub(super) fn view_key(r: &Resolved<'_>, emitter: &crate::scene::particles::Part
 			key.extend(cframe.to_cols_array().map(f32::to_bits));
 		}
 		TrailAnchor::Static { cframe } => {
-			key.extend([3, u32::MAX]);
+			key.push(3);
 			key.extend(cframe.to_cols_array().map(f32::to_bits));
 		}
 	}
-	key.push(size_channel.and_then(|channel| r.channel_by_key.get(&(channel.referent, channel.property)).map(|&index| index as u32)).unwrap_or(u32::MAX));
-	key.extend(emitter.way().bits());
-	key.extend([emitter.size.x, emitter.size.y, emitter.size.z].map(f32::to_bits));
 	key
 }
 
@@ -2999,13 +3251,12 @@ impl Resolved<'_> {
 	/// through the new frames (from where a track's new keys may have moved the emitter), the same as working it out over
 	/// the whole grid each frame.
 	#[allow(clippy::too_many_arguments)]
-	pub(super) fn watched_live(&self, live: &Extra, referent: Ref, base: &Timeline, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Arc<Timeline> {
+	pub(super) fn watched_live(&self, live: &Extra, document: &Document, referent: Ref, base: &Timeline, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Arc<Timeline> {
 		let view_key_of = (referent, system_key(emitter));
-		let key = view_key(self, emitter, mount, size_channel);
 		let version = live.version(referent);
 		let mut views = live.views.lock();
 		let scan = views.entry(view_key_of).or_insert_with(ViewScan::new);
-		scan.advance(self, live, || base, emitter, mount, size_channel, Some(key), version).0.clone()
+		scan.advance(self, live, document, || base, emitter, mount, size_channel, Some(view_key(mount)), version).0.clone()
 	}
 }
 
@@ -3014,13 +3265,72 @@ impl ViewScan {
 		self.masked.as_ref().map(|(timeline, _, _)| timeline.clone())
 	}
 
-	pub(super) fn new() -> Self {
-		ViewScan { take: 0, key: Vec::new(), cached_way: None, dynamic: None, frames: 0, viewer: 0, last_viewer: usize::MAX, last_seen: 0.0, view: Vec::new(), masked: None }
+	/// Whether what is seen of its emitter is worked out through all the grid's `frames`, for its timeline's `version`.
+	fn stands(&self, version: u64, frames: usize) -> bool {
+		self.frames == frames && self.masked.as_ref().is_some_and(|&(_, at, turns)| at == version && turns == self.view.len())
 	}
 
-	/// Scans the view on through the frames not scanned yet, from where a track's new keys may have moved the emitter
-	/// or from the first frame where it was worked out for another `key` ([`view_key`]; None: the caller knows it is the
-	/// same), and returns a borrowed reference to the masked timeline (`base`'s at `version`, masked again only when
+	/// How many turns in and out of the view it holds that came before `cut`.
+	fn turns_before(&self, cut: f32) -> usize {
+		self.view.partition_point(|&(from, ..)| from < cut)
+	}
+
+	/// Goes on from `cut` ([`Timeline::fold`]), with the last turn before it.
+	fn fold(&mut self, cut: f32, read: &[f32]) {
+		let gone = self.turns_before(cut).saturating_sub(1);
+		if let Some((masked, _, turns)) = &mut self.masked {
+			self.folded = Some(Arc::make_mut(masked).fold(cut, read));
+			self.view.drain(..gone);
+			*turns -= gone;
+		}
+	}
+
+	pub(super) fn new() -> Self {
+		ViewScan {
+			take: 0, key: Vec::new(), sent_by: Vec::new(), cached_way: None, dynamic: None, frames: 0, viewer: 0, last_viewer: usize::MAX, last_seen: 0.0, view: Vec::new(), masked: None,
+			folded: None,
+		}
+	}
+
+	/// Goes back to the first `frames` of the `grid`, or none of the frames after them scanned.
+	fn go_back(&mut self, frames: usize, grid: &[f32], viewer: &[super::ViewerKey]) {
+		self.frames = self.frames.min(frames);
+		self.view.truncate(self.view.partition_point(|&(_, _, start)| start < self.frames));
+		self.viewer = self.frames.checked_sub(1).map_or(0, |last| viewer.partition_point(|key| key.at <= grid[last] + 1e-4).saturating_sub(1));
+		self.last_viewer = usize::MAX;
+	}
+
+	/// Taken up by a resolution made anew on the same `grid`: of what it saw the first `frames` stand.
+	fn taken_up(&mut self, frames: usize, grid: &[f32], viewer: &[super::ViewerKey]) {
+		self.go_back(frames, grid, viewer);
+		self.key.clear();
+		(self.take, self.cached_way, self.dynamic, self.masked) = (0, None, None, None);
+	}
+
+	/// Goes on through the frames since its emitter was drawn: it isn't ([`super::Held`]), so nothing was seen of it.
+	fn pass_over(&mut self, grid: &[f32], viewer: &[super::ViewerKey], base: &Timeline, version: u64, start: f32) {
+		if self.frames < grid.len() {
+			if self.view.last().is_none_or(|&(_, seen, _)| seen != 0.0) {
+				self.view.push((self.frames.checked_sub(1).map_or(f32::NEG_INFINITY, |last| grid[last]), 0.0, self.frames));
+			}
+			self.frames = grid.len();
+			self.go_back(grid.len(), grid, viewer);
+			self.dynamic = None;
+		}
+		if !self.stands(version, grid.len()) {
+			self.masked = Some((Arc::new(self.seen(base, start)), version, self.view.len()));
+		}
+	}
+
+	/// `base` as far as it was in the view.
+	fn seen(&self, base: &Timeline, start: f32) -> Timeline {
+		let view: Vec<(f32, f32)> = self.view.iter().map(|&(from, seen, _)| (from, seen)).collect();
+		Timeline::watched(base, &view, self.folded.as_ref(), start)
+	}
+
+	/// Scans the view on through the frames not scanned yet, from where a track's new keys may have moved the emitter or a set came late for,
+	/// or from the first frame not swept where it was worked out for another `key` ([`view_key`]; None: the caller knows it and what the
+	/// emitter is set to are the same), and returns a borrowed reference to the masked timeline (`base`'s at `version`, masked again only when
 	/// either changed) with zero `Arc` refcount churn. The flag says whether a
 	/// previously stepped interval needs its births and clocks rebuilt.
 	#[allow(clippy::too_many_arguments)]
@@ -3028,6 +3338,7 @@ impl ViewScan {
 		&'a mut self,
 		r: &Resolved<'_>,
 		live: &Extra,
+		document: &Document,
 		base: impl FnOnce() -> &'b Timeline,
 		emitter: &crate::scene::particles::ParticleEmitter,
 		mount: super::EmitterFrames<'_>,
@@ -3038,8 +3349,10 @@ impl ViewScan {
 		let anchor = mount.anchor;
 		let viewer = &r.playback.viewer;
 		let prepared_viewer = &live.prepared_viewer;
+		let referent = emitter.referent.unwrap_or(Ref::none());
 		let scan = self;
-		// from where its frames are to be scanned again
+		// from where its frames are to be scanned again, none of them swept
+		let stand = r.grid.partition_point(|&frame| frame < live.swept).min(scan.frames);
 		let mut from = scan.frames;
 		// A key appended at the last drawn timestamp replaces the camera for
 		// that frame, including the interval that led to it.
@@ -3052,26 +3365,35 @@ impl ViewScan {
 		// the view may have missed an earlier change, even at the same pose.
 		if live.take.saturating_sub(scan.take) > 1 {
 			from = 0;
-			scan.cached_way = None;
 			scan.dynamic = None;
 		}
 		scan.take = live.take;
+		if key.is_some() || live.new_channels {
+			scan.sent_by = r.sent_by(document, referent);
+			scan.cached_way = None;
+		}
+		if !live.late_sets.is_empty() {
+			let size = size_channel.and_then(|channel| r.channel_by_key.get(&(channel.referent, channel.property)));
+			for index in scan.sent_by.iter().chain(size) {
+				if let Some(&at) = live.late_sets.get(index) {
+					from = from.min(r.grid.partition_point(|&frame| frame + 1e-6 < at));
+				}
+			}
+		}
+		let still = mount.source.is_none() && matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none() && scan.sent_by.is_empty();
+		let (way, box_still) = scan.cached_way.get_or_insert_with(|| (emitter.way(), None));
+		let mut ways = r.ways(document, emitter, &scan.sent_by, *way, r.time);
+		if let TrailAnchor::Static { cframe } = anchor
+			&& still
+			&& box_still.is_none()
+		{
+			*box_still = Some(ways.bounds(r, mount, None, r.time, cframe));
+			scan.last_viewer = usize::MAX;
+		}
+		let box_still = box_still.filter(|_| still);
 		if mount.source.is_none() && let TrailAnchor::Dynamic { track, inv, cframe } = *anchor
 			&& r.fast
 		{
-			let size_idx = size_channel.and_then(|channel| r.channel_by_key.get(&(channel.referent, channel.property)).copied());
-			let size_dirty = size_idx.is_some_and(|idx| live.channels.contains(&idx));
-			let way = scan.cached_way.filter(|_| key.is_none()).map_or_else(|| emitter.way(), |(way, _)| way);
-			let mut base_key = [0; 19];
-			base_key[..13].copy_from_slice(&way.bits());
-			base_key[13..].copy_from_slice(&[
-				track as u32,
-				size_idx.map_or(u32::MAX, |idx| idx as u32),
-				emitter.size.x.to_bits(),
-				emitter.size.y.to_bits(),
-				emitter.size.z.to_bits(),
-				u32::from(size_channel.is_some()),
-			]);
 			let cur_local = inv * cframe;
 			let cur_cf_scale = mat3a_frob(inv.matrix3) * Vec3::from(cframe.translation).length() + Vec3::from(inv.translation).length();
 			let effective_from = match live.track_from.get(&track) {
@@ -3080,9 +3402,9 @@ impl ViewScan {
 			};
 			let mut reused = false;
 			if let Some(dyn_state) = scan.dynamic.as_mut()
-				&& !size_dirty
-				&& dyn_state.base_key == base_key
+				&& dyn_state.track == track
 			{
+				dyn_state.border_frames.drain(..dyn_state.border_frames.partition_point(|&(j, ..)| j < stand));
 				let local_diff = Vec3::from(cur_local.translation - dyn_state.ref_local.translation).length();
 				let turn_diff = mat3a_frob(cur_local.matrix3 - dyn_state.ref_local.matrix3);
 				let fp_slack = 5e-6 * (1.0 + dyn_state.max_p_mat_norm * (cur_cf_scale + dyn_state.max_cf_scale + dyn_state.max_reach) + dyn_state.max_p_trans_norm);
@@ -3095,8 +3417,7 @@ impl ViewScan {
 							continue;
 						}
 						let frame = r.grid[j];
-						let size = size_channel.and_then(|channel| channel.part_size_at(frame)).unwrap_or(emitter.size);
-						let bounds = way.bounds(&((r.tracks[track].pose(frame) * inv) * cframe), size);
+						let bounds = ways.bounds(r, mount, size_channel, frame, &((r.tracks[track].pose(frame) * inv) * cframe));
 						if prepared_viewer[v_idx].sees(bounds) != was_seen {
 							all_borders_hold = false;
 							break;
@@ -3118,9 +3439,8 @@ impl ViewScan {
 			}
 			if !reused {
 				from = 0;
-				scan.cached_way = Some((way, (Vec3::ZERO, Vec3::ZERO)));
 				scan.dynamic = Some(DynamicViewState {
-					base_key,
+					track,
 					ref_local: cur_local,
 					max_local_drift: 0.0,
 					max_turn: 0.0,
@@ -3135,7 +3455,6 @@ impl ViewScan {
 			scan.dynamic = None;
 			if key.as_ref().is_some_and(|key| *key != scan.key) {
 				from = 0;
-				scan.cached_way = None;
 			} else if mount.source.is_some() {
 				let changed = mount.changed_from(r, live);
 				// Appending a key can change interpolation after the old key. A
@@ -3147,30 +3466,16 @@ impl ViewScan {
 				from = from.min(r.grid.partition_point(|&frame| frame <= moved));
 			}
 		}
+		let from = from.max(stand);
 		let mut previous = None;
 		if from < scan.frames {
 			previous = scan.masked.take().map(|(timeline, _, _)| (timeline, r.grid[scan.frames - 1]));
-			scan.view.truncate(scan.view.partition_point(|&(_, _, start)| start < from));
-			scan.frames = from;
-			scan.viewer = 0;
-			if from > 0 {
-				let frame = r.grid[from - 1];
-				scan.viewer = viewer.partition_point(|key| key.at <= frame + 1e-4).saturating_sub(1);
-			}
-			scan.last_viewer = usize::MAX;
+			scan.go_back(from, &r.grid, viewer);
 		}
 		if let Some(key) = key {
 			scan.key = key;
 		}
-		let (way, static_bounds) = *scan.cached_way.get_or_insert_with(|| {
-			let way = emitter.way();
-			let bounds = match anchor {
-				TrailAnchor::Static { cframe } => way.bounds(cframe, emitter.size),
-				_ => (Vec3::ZERO, Vec3::ZERO),
-			};
-			(way, bounds)
-		});
-		let static_emitter = mount.source.is_none() && matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
+		let held = r.held(document, referent);
 		let mut track_cursor = if scan.frames < r.grid.len() {
 			match *anchor {
 				TrailAnchor::Tracked { track, .. } | TrailAnchor::Dynamic { track, .. } => {
@@ -3188,10 +3493,12 @@ impl ViewScan {
 			while scan.viewer + 1 < viewer.len() && viewer[scan.viewer + 1].at <= frame + 1e-4 {
 				scan.viewer += 1;
 			}
-			let seen = if static_emitter {
+			let seen = if !held.at(r, frame) {
+				0.0
+			} else if let Some(bounds) = box_still {
 				if scan.viewer != scan.last_viewer {
 					scan.last_viewer = scan.viewer;
-					scan.last_seen = if prepared_viewer[scan.viewer].sees(static_bounds) { 1.0 } else { 0.0 };
+					scan.last_seen = if prepared_viewer[scan.viewer].sees(bounds) { 1.0 } else { 0.0 };
 				}
 				scan.last_seen
 			} else if let TrailAnchor::Dynamic { track, inv, cframe } = *anchor
@@ -3200,9 +3507,10 @@ impl ViewScan {
 				let p = r.tracks[track].pose_cursor(frame, &mut track_cursor);
 				dyn_state.max_p_mat_norm = dyn_state.max_p_mat_norm.max(mat3a_frob(p.matrix3));
 				dyn_state.max_p_trans_norm = dyn_state.max_p_trans_norm.max(Vec3::from(p.translation).length());
-				let size = size_channel.and_then(|channel| channel.part_size_at(frame)).unwrap_or(emitter.size);
+				let at = (p * inv) * cframe;
+				let (way, size) = ways.placed(r, mount, size_channel, frame, &at);
 				dyn_state.max_reach = dyn_state.max_reach.max(way.reach(size));
-				let bounds = way.bounds(&((p * inv) * cframe), size);
+				let bounds = way.bounds(&at, size);
 				let depth = prepared_viewer[scan.viewer].depth_in(bounds);
 				let visible = depth > 0.0;
 				if depth.abs() <= DYNAMIC_BORDER_BAND {
@@ -3215,7 +3523,7 @@ impl ViewScan {
 					TrailAnchor::Static { cframe } => *cframe,
 					moving => moving.sample_cursor(&r.tracks, frame, &mut track_cursor),
 				};
-				let bounds = way.bounds(&at, mount.size_at(r, emitter, size_channel, frame));
+				let bounds = ways.bounds(r, mount, size_channel, frame, &at);
 				if prepared_viewer[scan.viewer].sees(bounds) { 1.0 } else { 0.0 }
 			};
 			let from = if index == 0 { f32::NEG_INFINITY } else { r.grid[index - 1] };
@@ -3246,20 +3554,7 @@ impl ViewScan {
 				return (&scan.masked.as_ref().expect("checked above").0, false);
 			}
 		}
-		let view: Vec<(f32, f32)> = scan.view.iter().map(|&(from, seen, _)| (from, seen)).collect();
-		let masked_timeline = Arc::new(
-			Timeline {
-				enabled: base.enabled.clone(),
-				time_scale: masked(&base.time_scale, &view),
-				spawn_scale: masked(&base.spawn_scale, &view),
-				emits: base.emits.clone(),
-				clears: base.clears.clone(),
-				offsets: base.offsets.clone(),
-				time_curve: Default::default(),
-				spawn_curve: Default::default(),
-			}
-			.with_curves(-r.playback.prewarm),
-		);
+		let masked_timeline = Arc::new(scan.seen(base, start));
 		let revised = previous.is_some_and(|(old, end)| !old.same_clocks_before(&masked_timeline, end));
 		scan.masked = Some((masked_timeline, version, scan.view.len()));
 		(&scan.masked.as_ref().expect("populated above").0, revised)

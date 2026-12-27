@@ -876,6 +876,7 @@ impl Live {
 		}
 		self.forgetting.calls += 1;
 		if self.forgetting.calls.is_multiple_of(FORGET_SWEEP as u64) {
+			state.fold_clocks(&self.document, cut);
 			forgot.actions = self.forget_actions_mode(cut, false);
 		}
 		forgot
@@ -914,6 +915,7 @@ impl Live {
 		for index in 0..state.channel_count() {
 			forgot.states += state.forget_channel(&self.document, index, cut, true);
 		}
+		state.fold_clocks(&self.document, cut);
 		forgot.actions = self.forget_actions_mode(cut, true);
 		forgot
 	}
@@ -1010,6 +1012,7 @@ impl Live {
 		let dropped = actions.iter().zip(&kept).filter_map(|(action, &keep)| (!keep).then_some(action));
 		let calls = dropped.clone().any(|action| action.emit.is_some() || action.clear).then_some(last);
 		let parents = dropped.clone().any(|action| action.parent.is_some()).then_some(last);
+		let clocks = dropped.clone().any(super::playback::live::sets_clock).then_some(last);
 		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
 			return 0;
 		}
@@ -1022,7 +1025,7 @@ impl Live {
 		if eager {
 			self.playback.actions.shrink_to_fit();
 		}
-		state.forgot_actions(&kept, calls, parents);
+		state.forgot_actions(&kept, calls, parents, clocks);
 		forgotten
 	}
 

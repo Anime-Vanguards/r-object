@@ -4895,6 +4895,52 @@
 	}
 
 	#[test]
+	fn a_timeline_that_let_go_of_its_past_has_the_clocks_it_had() {
+		let start = -0.4f32;
+		let scale = |i: usize| (i * 7 % 11) as f32 / 10.0;
+		let at = |i: usize| i as f32 * 0.017;
+		// (a TimeScale set in a frame counts from the one before)
+		let events = |range: std::ops::Range<usize>| {
+			let enabled = range.clone().map(|i| (at(i), i % 3 != 0)).collect::<Vec<_>>();
+			let time_scale = range.clone().map(|i| (at(i.saturating_sub(1)), scale(i))).collect::<Vec<_>>();
+			(enabled, time_scale, range.map(|i| (at(i), scale(i))).collect::<Vec<_>>())
+		};
+		let of = |end: usize| {
+			let (enabled, mut time_scale, mut spawn_scale) = events(0..end);
+			time_scale.insert(0, (start, 0.3));
+			spawn_scale.insert(0, (start, 0.3));
+			Timeline { enabled, time_scale, spawn_scale, ..Default::default() }.with_curves(start)
+		};
+		let view: Vec<(f32, f32)> = std::iter::once((f32::NEG_INFINITY, 1.0)).chain((1..60).map(|turn| (turn as f32 * 0.151, (turn % 2) as f32))).collect();
+		let read: Vec<f32> = [0, 3, 4, 90, 211, 298].map(at).into_iter().chain([-0.2, 1.2345]).collect();
+		let same = |a: &Timeline, b: &Timeline, cut: f32, note: &str| {
+			for t in read.iter().copied().chain((0..700).map(|i| cut + i as f32 * 0.013)) {
+				assert_eq!([a.particle_time(start, t), a.spawn_time(start, t)].map(f32::to_bits), [b.particle_time(start, t), b.spawn_time(start, t)].map(f32::to_bits), "{note} at {t}");
+				assert!(t < cut || a.enabled_at(t) == b.enabled_at(t), "{note} at {t}");
+			}
+			assert!(a.same_clocks_before(b, 100.0) && b.same_clocks_before(a, 100.0), "{note}");
+		};
+		let (mut kept, mut seen) = (of(300), Timeline::watched(&of(300), &view, None, start));
+		// twice, the second time from the first, with what comes after put behind it
+		for (cut, from, end) in [(at(299), 300, 420), (at(414), 420, 500)] {
+			kept.fold(cut, &read);
+			let folded = seen.fold(cut, &read);
+			assert!(kept.time_scale.len() < 12 && kept.time_curve.knots.len() < 20 && kept.enabled.len() < 12, "{kept:?}");
+			let (whole, was) = (of(end), kept.lens());
+			let (enabled, time_scale, spawn_scale) = events(from..end);
+			kept.enabled.extend(enabled);
+			kept.time_scale.extend(time_scale);
+			kept.spawn_scale.extend(spawn_scale);
+			let anew = kept.clone().with_curves(start);
+			assert!(kept.extend_curves(was, start));
+			assert_eq!(kept, anew);
+			same(&kept, &whole, cut, "its own");
+			seen = Timeline::watched(&kept, &view, Some(&folded), start);
+			same(&seen, &Timeline::watched(&whole, &view, None, start), cut, "seen");
+		}
+	}
+
+	#[test]
 	fn fast_curve_channel_and_incremental_scans_match_fresh_resolution() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
