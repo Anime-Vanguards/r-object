@@ -46,7 +46,7 @@ Every preset except `current`, and an orbit camera without a `target`, frames th
 
 `--views current` sees what the place's Camera does: its CFrame, the field of view its FieldOfViewMode holds (vertical, diagonal or
 along the longer side, 1 to 120 degrees), or with ProjectionType Orthographic the OrthographicSize studs its OrthographicMode
-names. A Camera without an OrthographicSize spans 50 studs (our own choice: the documentation gives no default), and ViewStretch
+names. A Camera without an OrthographicSize spans 35 studs, as a new Camera does, and ViewStretch
 is not drawn. Videos do not take it yet.
 
 Direct camera options draw the field of view as given, so clamp a raw Roblox `Camera` value to the client's 1–120° range first.

@@ -241,12 +241,12 @@ pub struct Layer {
 	pub rot_speed: (f32, f32),
 }
 
-/// A new emitter's DetailContent: the default cloud.
+/// A new emitter's DetailContent: the default cloud (this and the noise below: Studio 0.751, studio-automation new_instance_defaults).
 #[doc(hidden)]
-pub const DEFAULT_DETAIL_CONTENT: &str = "rbxassetid://122825750317644";
+pub const DEFAULT_DETAIL_CONTENT: &str = "rbxassetid://114817445425875";
 /// A new emitter's WarpContent: the default noise.
 #[doc(hidden)]
-pub const DEFAULT_WARP_CONTENT: &str = "rbxassetid://109051681185542";
+pub const DEFAULT_WARP_CONTENT: &str = "rbxassetid://136564188360271";
 
 /// An emitter's layers: a layer draws where it is enabled and its Content names a texture, a property the file leaves
 /// out read as a new emitter has it (see [`Layers`]); None where neither draws and AlphaErosion is 0 throughout.
@@ -840,8 +840,8 @@ mod tests {
 		assert_eq!(read(emitter()), None);
 		assert_eq!(read(emitter().with_property("DetailContent", Content::from_uri("rbxassetid://1"))), None, "a layer not enabled");
 		let defaults = read(emitter().with_property("DetailEnabled", true).with_property("WarpEnabled", true)).expect("enabled layers with nothing else");
-		assert_eq!(defaults.detail.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://122825750317644", constant(1.0))));
-		assert_eq!(defaults.warp.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://109051681185542", constant(1.0))));
+		assert_eq!(defaults.detail.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://114817445425875", constant(1.0))));
+		assert_eq!(defaults.warp.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://136564188360271", constant(1.0))));
 		assert_eq!((defaults.base_warp.clone(), defaults.detail_warp.clone()), (constant(1.0), constant(1.0)));
 		let detail = read(emitter().with_property("DetailEnabled", true).with_property("DetailContent", Content::from_uri("rbxassetid://1"))).expect("an enabled detail");
 		assert_eq!(detail.detail.as_ref().map(|layer| layer.texture.as_str()), Some("rbxassetid://1"));

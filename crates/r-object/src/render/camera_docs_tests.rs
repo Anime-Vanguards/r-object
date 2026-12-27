@@ -251,6 +251,14 @@ fn a_vertical_orthographic_size_is_the_views_height() {
 	ortho_mode(0, |_, height| height);
 }
 
+/// A Camera that keeps no OrthographicSize spans what a new one does: 35 studs (Studio 0.751, studio-automation new_instance_defaults).
+#[test]
+fn an_orthographic_camera_without_a_size_spans_a_new_cameras() {
+	let studio = Studio::without_an_install("camera-orthographic-default");
+	let across = square(&studio, 7.0, &[("ProjectionType", Enum::from_u32(1).into())], 200, 200).across();
+	assert!(across.iter().all(|&pixels| close(pixels, 40.0)), "{across:?}");
+}
+
 /// Enum.OrthographicMode.Horizontal: "The screen's horizontal axis will span exactly OrthographicSize studs."
 #[test]
 fn a_horizontal_orthographic_size_is_the_views_width() {

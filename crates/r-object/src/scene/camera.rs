@@ -39,8 +39,8 @@ pub enum OrthographicMode {
 	MaxAxis,
 }
 
-/// What a Camera that keeps no OrthographicSize spans, studs (the docs give no default).
-const ORTHOGRAPHIC_SIZE: f32 = 50.0;
+/// What a Camera that keeps no OrthographicSize spans, studs: a new Camera's (Studio 0.751, studio-automation new_instance_defaults).
+const ORTHOGRAPHIC_SIZE: f32 = 35.0;
 
 fn default_size() -> f32 {
 	ORTHOGRAPHIC_SIZE
