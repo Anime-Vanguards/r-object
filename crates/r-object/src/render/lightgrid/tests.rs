@@ -319,6 +319,21 @@ pub(crate) use in_test_kit::block;
 		}
 	}
 
+	/// What a voxel keeps back of the sky for the light entering it, in a Roblox client (studio-automation 3d-light/lane-sky-pairs, Roblox 0.751): the
+	/// fields of [`parts_in_one_voxel_add_up_as_recorded`] and those drawn by lot, both takes, each field's middle voxel solved from a plate's
+	/// trilinear light between the open plate and the closed one, in 255ths. The readings lie within 0.4 of a whole number.
+	#[test]
+	fn a_voxel_keeps_back_whole_255ths_as_recorded() {
+		let recorded: [(u8, u8); 24] = [
+			(14, 203), (15, 199), (17, 193), (26, 165), (27, 163), (29, 157), (30, 153), (34, 143), (38, 133), (39, 130), (45, 116), (48, 110),
+			(53, 100), (54, 98), (59, 88), (60, 87), (64, 80), (65, 78), (66, 77), (68, 73), (70, 70), (72, 67), (76, 61), (93, 41),
+		];
+		let off = recorded.map(|(light, kept)| i32::from(kept_back(light)) - i32::from(kept));
+		assert!(off.iter().all(|off| off.abs() <= 1), "{off:?}");
+		assert_eq!(off.iter().filter(|&&off| off == 0).count(), 17, "{off:?}");
+		assert_eq!((kept_back(0), kept_back(255)), (255, 0));
+	}
+
 	#[test]
 	fn an_upright_sheet_fills_part_of_its_voxels() {
 		// lg-specular: an 80 x 40 x 0.5-stud wall darkens the open grid in front of it; slats
@@ -1543,7 +1558,7 @@ pub(crate) use in_test_kit::block;
 					}
 					for z in 0..nz {
 						for x in 0..nx {
-							expected[x + nx * (y + ny * z)] = ((1.0 - (1.0 - f32::from(entering[x + nx * z]) / 255.0).powi(4)) * 255.0).round() as u8;
+							expected[x + nx * (y + ny * z)] = 255 - ((1.0 - f64::from(entering[x + nx * z]) / 255.0).powi(4) * 255.0 + 1e-9).floor() as u8;
 						}
 					}
 					expected_kept[nx * nz * y..nx * nz * (y + 1)].copy_from_slice(&entering);

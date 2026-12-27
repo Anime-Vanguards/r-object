@@ -2349,10 +2349,20 @@ fn entering_from(above: &[u8], layer: &[f32], x: usize, z: usize, [nx, nz]: [usi
 	entering_at(passed, x, z, floors, under_floor)
 }
 
-/// The visibility stored for each step of the light entering a voxel: 1 - (1 - L)^4, of 255.
+/// The visibility stored for each step of the light entering a voxel: 1 - (1 - L)^4, what it keeps back cut down to whole 255ths as a
+/// part's cover is. Recorded on 24 steps between 14 and 93 of 255 (studio-automation 3d-light/lane-sky-pairs): 17 as stored here, the others 1 off;
+/// rounded to the nearest 255th 8, the others too dark. The open floor of 3d-light/lane-sky-floor is 0.45 of 255
+/// off (rms) by it, 0.53 by the nearest.
 fn visibilities() -> &'static [u8; 256] {
 	static STORED: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
-	STORED.get_or_init(|| std::array::from_fn(|light| ((1.0 - (1.0 - light as f32 / 255.0).powi(4)) * 255.0).round() as u8))
+	STORED.get_or_init(|| std::array::from_fn(|light| 255 - kept_back(light as u8)))
+}
+
+/// The share of the sky, of 255, that a voxel with `light` of 255 entering it keeps back ([`visibilities`]).
+#[doc(hidden)]
+pub fn kept_back(light: u8) -> u8 {
+	let closed = u64::from(255 - light);
+	(closed.pow(4) / 255u64.pow(3)) as u8
 }
 
 /// Visibility per voxel (0..255, X fastest, then Y, then Z) from transmissions (X fastest, then Z,
