@@ -685,7 +685,9 @@ impl Renderer {
 							let file = directory.join(key.file_name());
 							let bytes = image.file_bytes();
 							let room = room.filter(|_| chrome).is_none_or(|room| room.take(bytes.len() as u64));
-							let written = if !stable || !room || revision == UNBUILT { Ok(()) } else { crate::output::write_atomic(&file, &bytes).inspect(|_| publish(&images_folder(&revision), &file)) };
+							// (letters come back as pixels from an in-process r-interface too, whose images are never looked for on disk)
+							let unread = in_memory && image.letters.is_some();
+							let written = if !stable || !room || unread || revision == UNBUILT { Ok(()) } else { crate::output::write_atomic(&file, &bytes).inspect(|_| publish(&images_folder(&revision), &file)) };
 							written_ns.fetch_add(writing.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 							let problem = written.err().map(|error| format!("{}: caching its GUI texture: {error:#}", gui.path));
 							Some((key, image, stable, problem))

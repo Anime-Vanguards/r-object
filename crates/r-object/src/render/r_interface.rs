@@ -276,7 +276,8 @@ pub trait InProcess: Send + Sync {
 	/// One render as r-interface's render service does a `/render` with `"pixels": "rgba"` and `"files": false`: `argv` the engine
 	/// arguments (`--repo`, `--roots`, `--model` or `--fixture`, the view, `--background transparent`), `out` its output
 	/// directory, `offline` no downloads. Its result as the service answers it (`width`, `height`, `summary`,
-	/// `renderErrors`, `phases`) and the straight-alpha RGBA rows.
+	/// `renderErrors`, `phases`) and the straight-alpha RGBA rows. When a world GUI shows text it leaves `scene.json`, and
+	/// `glyphs.json` and `glyphs.png` when that has a glyph, in `out`: the text's letters are placed by them (gui_letters `Page::read`).
 	fn render(&self, argv: &[String], out: &Path, offline: bool) -> Result<(serde_json::Value, Vec<u8>)>;
 	/// [`InProcess::render`] left on the GPU of the device r-object draws with: its result and a texture of what it drew, the
 	/// premultiplied RGBA8 its frame target held, in a texture of its own the next render does not draw over (bound and
@@ -1217,8 +1218,10 @@ fn render_atlas(
 ) -> Result<(Vec<Image>, Report)> {
 	let started = Instant::now();
 	let profile = std::env::var_os("R_OBJECT_PROFILE").is_some();
-	// (an in-process r-interface takes the atlas in memory: nothing is written)
-	if let Some(drawn) = render_atlas_in_memory(requests, cells, (width, height), (scale, glyph_scale), offline) {
+	let letters = requests.iter().any(|request| request.letters);
+	// (an in-process r-interface takes the atlas in memory: nothing is written. Not one with letters: they are read from the files
+	// beside its rows, and a picture that stays on the GPU has none)
+	if !letters && let Some(drawn) = render_atlas_in_memory(requests, cells, (width, height), (scale, glyph_scale), offline) {
 		let (summary, texture, built) = drawn?;
 		if profile {
 			// (the lines the call through a file prints, the model's build and the call apart)
@@ -1265,9 +1268,10 @@ fn render_atlas(
 		eprintln!("profile: r-interface atlas {width}x{height} of {} GUIs built in {:.1} ms (directory {:.1}, staging {:.1}, model {:.1}, write {:.1}, clear {:.1})", requests.len(), started.elapsed().as_secs_f64() * 1000.0, ms(started, staging), ms(staging, modelling), ms(modelling, writing), ms(writing, wrote), ms(wrote, Instant::now()));
 	}
 	let call = Instant::now();
-	let atlas = Atlas { model: &model_path, viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: &out, offline, play: None, letters: requests.iter().any(|request| request.letters) };
-	// (an in-process r-interface leaves what it drew on the GPU)
-	let (summary, pixels, texture, how) = match direct::render_on_gpu(r_interface, &atlas) {
+	let atlas = Atlas { model: &model_path, viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: &out, offline, play: None, letters };
+	// (an in-process r-interface leaves what it drew on the GPU, but for letters)
+	let on_gpu = if letters { None } else { direct::render_on_gpu(r_interface, &atlas) };
+	let (summary, pixels, texture, how) = match on_gpu {
 		Some(drawn) => {
 			let (summary, texture) = drawn?;
 			(summary, None, Some(texture), "in process, on the GPU")
@@ -1323,7 +1327,7 @@ fn render_atlas(
 	if (atlas_width, atlas_height) != (width, height) {
 		bail!("r-interface drew the GUI atlas at {atlas_width}x{atlas_height}, expected {width}x{height}");
 	}
-	let page = atlas.letters.then(|| super::gui_letters::Page::read(&out)).flatten();
+	let page = if letters { super::gui_letters::Page::read(&out).with_context(|| format!("r-interface at {} ({how}) drew a text in the world without its letters", r_interface.display()))? } else { None };
 	let mut images = Vec::with_capacity(requests.len());
 	for (index, &(w, h)) in sizes.iter().enumerate() {
 		let (cell_x, cell_y) = cells[index];

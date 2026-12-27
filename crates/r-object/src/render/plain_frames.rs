@@ -107,7 +107,10 @@ impl InProcess for PlainFrames {
 		"unbuilt".into()
 	}
 
-	fn render(&self, argv: &[String], _out: &Path, _offline: bool) -> Result<(serde_json::Value, Vec<u8>)> {
+	fn render(&self, argv: &[String], out: &Path, _offline: bool) -> Result<(serde_json::Value, Vec<u8>)> {
+		// (it draws no text, and says so: a scene without a glyph)
+		std::fs::create_dir_all(out)?;
+		std::fs::write(out.join("scene.json"), "{}")?;
 		let option = |name: &str| argv.iter().position(|arg| arg == name).and_then(|at| argv.get(at + 1)).with_context(|| format!("no {name} in {argv:?}"));
 		let scale: f64 = option("--scale")?.parse()?;
 		let (width, height) = option("--viewport")?.split_once('x').context("the viewport")?;

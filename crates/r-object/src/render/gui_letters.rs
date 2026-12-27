@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 /// One letter of a GUI's text: a rect of the GUI's image (its texels) and what of the sheet of letters lies over it.
@@ -236,14 +237,19 @@ fn metrics(font: &Value, ppem: f64) -> (f64, f64) {
 type Index<'a> = HashMap<([u64; 4], &'a str), usize>;
 
 impl Page {
-	/// What r-interface left in `out`; None from one that writes no letters, or of a picture without any. Its service writes them only
-	/// when it is asked to (r_interface `direct::request`).
-	pub(super) fn read(out: &Path) -> Option<Self> {
-		let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(out.join(name)).ok()?).ok();
+	/// What r-interface left in `out`: None of a picture without a glyph, which has a scene and no atlas. An error when it left no
+	/// scene, or something else than it writes: the text would be one flat image, and nobody would know. Its service writes them only
+	/// when it is asked to (r_interface `direct::request`), and an r-interface in this process beside its rows.
+	pub(super) fn read(out: &Path) -> Result<Option<Self>> {
+		let json = |name: &str| -> Result<Value> { serde_json::from_slice(&std::fs::read(out.join(name)).with_context(|| name.to_string())?).with_context(|| name.to_string()) };
+		let scene = json("scene.json")?;
+		if !out.join("glyphs.json").exists() {
+			return Ok(None);
+		}
 		let atlas = json("glyphs.json")?;
-		let (width, height, rgba) = crate::output::decode_png(&out.join("glyphs.png")).ok()?;
+		let (width, height, rgba) = crate::output::decode_png(&out.join("glyphs.png")).context("glyphs.png")?;
 		let coverage = rgba.chunks_exact(4).map(|texel| texel[3]).collect();
-		Self::of(&json("scene.json")?, &atlas, [width, height], coverage)
+		Ok(Self::of(&scene, &atlas, [width, height], coverage))
 	}
 
 	fn of(scene: &Value, atlas: &Value, [width, height]: [u32; 2], coverage: Vec<u8>) -> Option<Self> {
@@ -795,6 +801,24 @@ mod tests {
 		assert_eq!((sheet.width, sheet.height), (SHEET_WIDTH, h - 2 * 15));
 		let texels = |x: u32| sheet.rgba[(31 - 18 + x) as usize * 4..][..4].to_vec();
 		assert_eq!([18, 25, 26, 30].map(texels), [18, 25, 26, 30].map(|x| vec![255, 255, 255, across(x)]));
+	}
+
+	/// A picture with no scene beside it is an error: its text could only be one flat image, and nobody would know. A scene without
+	/// a glyph has nothing to place.
+	#[test]
+	fn a_text_without_its_letters_is_an_error() {
+		let out = std::env::temp_dir().join(format!("r-object-gui-letters-{}", std::process::id()));
+		std::fs::create_dir_all(&out).unwrap();
+		let read = |files: &[(&str, &str)]| {
+			for (name, text) in files {
+				std::fs::write(out.join(name), text).unwrap();
+			}
+			Page::read(&out).map(|page| page.is_some()).map_err(|error| format!("{error:#}"))
+		};
+		assert!(read(&[]).unwrap_err().contains("scene.json"));
+		assert_eq!(read(&[("scene.json", "{}")]), Ok(false));
+		assert!(read(&[("glyphs.json", "{}")]).unwrap_err().contains("glyphs.png"));
+		std::fs::remove_dir_all(&out).unwrap();
 	}
 
 	/// Text of 112 GUI pixels on a SurfaceGui: its letters are those of 100, stretched over whole pixels. The "i" of the scene board's
