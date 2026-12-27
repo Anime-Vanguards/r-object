@@ -3588,6 +3588,72 @@
 		}
 	}
 
+	/// A trail's points kept for a later resolution are worked out again where a tween that came since moves its part at a
+	/// frame they already cover.
+	#[test]
+	fn a_tween_that_comes_late_moves_a_kept_trails_points() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let mut end = |name: &str, y: f32| model.child(arm, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * y))));
+		let (top, bottom) = (end("Top", 1.0), end("Bottom", -1.0));
+		model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(top)).with_property("Attachment1", Variant::Ref(bottom)));
+		let mut document = model.into_document();
+		let points = |scene: &Scene| scene.trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>();
+		let slide = |at: f32, x: f32| Tween { target: "Fx.Arm".into(), property: "Position".into(), at, duration: 0.25, easing: Some("Linear".into()), to: Some(serde_json::json!([x, 0, 0])), ..Default::default() };
+		let mut playback = Playback { frames: Some((0..=20).map(|i| i as f32 / 64.0).collect()), tweens: vec![slide(0.0, 16.0)], ..Default::default() };
+		let kept = playback.resolve_at(&document, 0.3125).unwrap();
+		let before = points(&drawn_scene(&kept, &mut document));
+		let scans = kept.into_scans(0);
+		playback.tweens.push(slide(0.25, 80.0));
+		playback.frames.as_mut().unwrap().push(21.0 / 64.0);
+		let mut later = playback.resolve_at(&document, 21.0 / 64.0).unwrap();
+		later.resume(scans, &playback);
+		let found = points(&drawn_scene(&later, &mut document));
+		let expected = points(&drawn_scene(&playback.resolve_at(&document, 21.0 / 64.0).unwrap(), &mut document));
+		assert!(before.last().unwrap().1.x < 17.0 && expected.iter().any(|point| point.0 <= 0.3125 && point.1.x > 20.0), "{before:?} {expected:?}");
+		assert_eq!(found, expected);
+	}
+
+	/// A motion of a Model carries the particles of a Fire in an attachment right under it as it carries a ParticleEmitter's
+	/// there: each stays where the attachment was when it came.
+	#[test]
+	fn a_fire_in_an_attachment_under_a_moved_model_leaves_its_particles_behind() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let shift = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		for primary in [false, true] {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+			if primary {
+				model.set(model.model, "PrimaryPart", Variant::Ref(arm));
+			}
+			let tip = model.child(model.model, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(shift(1.0))));
+			model.child(tip, InstanceBuilder::new("Fire").with_name("Fire"));
+			model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32));
+			let mut document = model.into_document();
+			let playback = Playback {
+				motion: vec![Motion {
+					target: "Fx".into(),
+					keys: [0.0, 1.0].map(|at| MotionKey { at, cframe: transform_cframe(&shift(20.0 * at)).to_vec(), easing: Some("Linear".into()), ..Default::default() }).into(),
+					..Default::default()
+				}],
+				..Default::default()
+			};
+			let scene = drawn_scene(&playback.resolve_at(&document, 0.75).unwrap(), &mut document);
+			for name in ["Fire", "Dust"] {
+				let births: Vec<_> = scene.particles.iter().filter(|emitter| emitter.path.contains(name)).flat_map(|emitter| emitter.births.as_ref().unwrap().iter()).collect();
+				assert!(births.len() > 10, "{name}: {}", births.len());
+				for birth in births {
+					assert!((birth.cframe.translation.x - 1.0 - 20.0 * birth.at).abs() < 0.02, "{name}, PrimaryPart {primary}: born at {} at x {}", birth.at, birth.cframe.translation.x);
+				}
+			}
+		}
+	}
+
 	/// Trail.Attachment0 and Attachment1 (create.roblox.com/docs/reference/engine/classes/Trail):
 	/// changing either removes the segments already drawn, even if the next view sees the original pair.
 	#[test]

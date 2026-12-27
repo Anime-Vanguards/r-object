@@ -593,7 +593,7 @@ impl AttachmentFrames {
 }
 
 /// By the name a write has in the recording: `Position`, `Orientation` and `Rotation` too, which move the `CFrame`.
-fn changes_place(name: &str) -> bool {
+pub(super) fn changes_place(name: &str) -> bool {
 	matches!(name, "CFrame" | "Position" | "Orientation" | "Rotation" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
 }
 
@@ -603,7 +603,7 @@ pub(super) fn places(action: &Action) -> bool {
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "RotSpeed")
+	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1")
 }
 
 /// A write already resolved beyond the last recorded frame. Indices stay valid
@@ -1040,8 +1040,8 @@ impl LiveState {
 					retain(id, birth.frame);
 				}
 			}
-			for scan in r.trails.lock().values() {
-				r.trail_needs(document, scan, &mut needs);
+			for (&trail, scan) in r.trails.lock().iter() {
+				r.trail_needs(document, trail, scan, &mut needs);
 			}
 			if let Some(live) = r.live.as_mut() {
 				*live.needs.get_mut() = needs;

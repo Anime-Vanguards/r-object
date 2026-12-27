@@ -2728,6 +2728,8 @@ struct Settings {
 	frames: Option<Vec<f32>>,
 	/// Whether it has an action or a tween (events the grid times)
 	events: bool,
+	/// How many tweens it has
+	tweens: usize,
 	/// The latest of its actions' and tweens' moments, ten seconds on ([`Playback::latest`]); None without any
 	events_latest: Option<f32>,
 }
@@ -2741,6 +2743,7 @@ impl Settings {
 			device: playback.device.clone(),
 			frames: playback.frames.clone(),
 			events: !playback.actions.is_empty() || !playback.tweens.is_empty(),
+			tweens: playback.tweens.len(),
 			events_latest: playback.events_latest(),
 		}
 	}
@@ -4120,8 +4123,9 @@ pub struct Scans {
 	grid: Vec<f32>,
 	scans: std::collections::HashMap<(Ref, u64), RateScan>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
-	/// How many of the playback's actions they were made with
+	/// How many of the playback's actions and tweens they were made with
 	actions: usize,
+	tweens: usize,
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 }
 
@@ -4134,7 +4138,7 @@ impl Resolved<'_> {
 		if let Some(live) = self.live {
 			live.emitters.into_inner().into_scans(&mut scans, &mut trails);
 		}
-		Scans { grid: self.frames, scans, trails, actions, beam_prefixes: self.beam_prefixes }
+		Scans { tweens: self.playback.tweens, grid: self.frames, scans, trails, actions, beam_prefixes: self.beam_prefixes }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -4158,9 +4162,13 @@ impl Resolved<'_> {
 		}
 		*self.scans.get_mut() = kept.scans;
 		*self.trails.get_mut() = kept.trails;
-		// (a place written since, late for a frame scanned already)
-		let placed_from = playback.actions[kept.actions.min(playback.actions.len())..].iter()
-			.filter(|action| live::places(action)).map(|action| quantize(&self.grid, action.at)).fold(f32::INFINITY, f32::min);
+		// (a place written since, late for a frame scanned already: such a trail is scanned again from the first frame, so
+		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left)
+		let sets = playback.actions[kept.actions.min(playback.actions.len())..].iter().filter(|action| live::places(action)).map(|action| quantize(&self.grid, action.at));
+		let tweens = playback.tweens[kept.tweens.min(playback.tweens.len())..].iter().filter(|tween| live::changes_place(&tween.property))
+			// (keys give the place before the first of them too)
+			.map(|tween| if tween.keys.is_empty() { quantize(&self.grid, tween.at) } else { f32::NEG_INFINITY });
+		let placed_from = sets.chain(tweens).fold(f32::INFINITY, f32::min);
 		self.trails.get_mut().retain(|_, scan| scan.goes_on(placed_from));
 	}
 }
@@ -5436,18 +5444,15 @@ impl Resolved<'_> {
 		let empty_timeline = Timeline::default();
 		let timeline = self.timelines.get(&trail.referent).unwrap_or(&empty_timeline);
 		let (attachment0, attachment1, now0, now1) = (trail.attachment0, trail.attachment1, trail.cframe0, trail.cframe1);
-		let place = |end: TrailEnd, attachment: Ref, now: Affine3A, t: f32| match end {
-			TrailEnd::Anchored(anchor) => anchor.sample(&self.tracks, t),
-			TrailEnd::Written => self.birth_frame(document, attachment, t).unwrap_or(now),
+		// (none while its attachment has no parent: out of the world it is nowhere)
+		let place = |end: TrailEnd, attachment: Ref, t: f32| match end {
+			TrailEnd::Anchored(anchor) => Some(anchor.sample(&self.tracks, t)),
+			TrailEnd::Written => self.birth_frame(document, attachment, t),
 		};
-		let sample = |t: f32| -> TrailPoint {
-			TrailPoint {
-				time: t,
-				position0: Vec3::from(place(end0, attachment0, now0, t).translation),
-				position1: Vec3::from(place(end1, attachment1, now1, t).translation),
-				starts_strip: false,
-			}
-		};
+		let between = |t: f32, place0: Affine3A, place1: Affine3A| TrailPoint { time: t, position0: Vec3::from(place0.translation), position1: Vec3::from(place1.translation), starts_strip: false };
+		let sample = |t: f32| Some(between(t, place(end0, attachment0, t)?, place(end1, attachment1, t)?));
+		// (a trail is drawn only while it has both)
+		let head_at = |t: f32| between(t, place(end0, attachment0, t).unwrap_or(now0), place(end1, attachment1, t).unwrap_or(now1));
 		let middle = |point: &TrailPoint| (point.position0 + point.position1) * 0.5;
 		let moved = |from: &TrailPoint, to: &TrailPoint| from.position0.distance(to.position0).max(from.position1.distance(to.position1));
 		// MinLength as it stood at each frame: "changing this property will only affect new segments that are drawn; any old
@@ -5540,7 +5545,12 @@ impl Resolved<'_> {
 				continue;
 			}
 			idx += 1;
-			let mut point = sample(frame);
+			// with an attachment out of the world it takes no point, and starts a new strip once both are back
+			let Some(mut point) = sample(frame) else {
+				fresh = true;
+				points.extend(pending.take());
+				continue;
+			};
 			if min_at(frame) > 0.0 {
 				// the point following the attachments moves with them, or a new one starts there
 				let point = match pending.take() {
@@ -5577,7 +5587,7 @@ impl Resolved<'_> {
 		if let Some(mut following) = pending {
 			// the point following the attachments is the head, as old as when it was made
 			if timeline.enabled_at(time) && !stopping {
-				let now = sample(time);
+				let now = head_at(time);
 				following.position0 = now.position0;
 				following.position1 = now.position1;
 			}
@@ -5587,7 +5597,7 @@ impl Resolved<'_> {
 			&& let Some(last) = points.last()
 			&& last.time < time - 1e-6
 		{
-			let head = sample(time);
+			let head = head_at(time);
 			if moved(last, &head) > 1e-4 {
 				points.push(head);
 			}

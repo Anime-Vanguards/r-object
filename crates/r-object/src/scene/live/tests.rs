@@ -2277,6 +2277,79 @@
 		}
 	}
 
+	/// A move that comes a frame late has a trail's points worked out again: its own switches, Clears and MinLength of that
+	/// while count there, and so does a part that carried an end of it only in between. While an attachment is out of the
+	/// world the trail takes no point.
+	#[test]
+	fn a_late_move_finds_a_live_trails_switches_and_parents() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", at(0.0, 0.0));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		let trail = InstanceBuilder::new("Trail").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+			.with_property("Lifetime", 0.5f32).with_property("Enabled", true);
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("Set").with_children([part("Arm").with_children([a, b, trail]), part("Left"), part("Right")])]);
+		let parents = [String::new()];
+		let act = |frame: usize, target: &str, what: serde_json::Value| {
+			let mut action = serde_json::json!({"at": frame as f32 / 64.0, "target": target});
+			action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			(frame, action)
+		};
+		let moves = |frame: usize, x: f32| {
+			["Set.Arm", "Set.Left", "Set.Right"].into_iter().enumerate()
+				.map(|(i, name)| act(frame, name, serde_json::json!({"set": {"Position": [x * (i + 1) as f32, 20 * i, 0]}})).1).collect::<Vec<_>>()
+		};
+		let read = |scene: &Scene| scene.trails.iter().flat_map(|trail| trail.points.iter().map(|point| (point.time, point.position0, point.position1, point.starts_strip))).collect::<Vec<_>>();
+		let run = |own: &[(usize, serde_json::Value)], mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=60 {
+				let mut actions = match i {
+					44 => vec![],
+					45 => [moves(44, 90.0), moves(45, 45.0)].concat(),
+					_ => moves(i, i as f32),
+				};
+				actions.extend(own.iter().filter(|(frame, _)| *frame == i).map(|(_, action)| action.clone()));
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(read(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0 - 0.1).states;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten)
+		};
+		let (trail, tip) = ("Set.Arm.Trail", "Set.Arm.B");
+		let on = |on: bool| serde_json::json!({"enabled": on});
+		let min_length = |length: f32| serde_json::json!({"set": {"MinLength": length}});
+		let under = |parent: &str| serde_json::json!({"parent": parent});
+		let clear = || serde_json::json!({"clear": true});
+		let plain = run(&[], super::Mode::Anew, true).0;
+		for (name, own) in [
+			("off and on", vec![act(15, trail, on(false)), act(20, trail, on(true))]),
+			("cleared", vec![act(20, trail, clear())]),
+			("cleared and off", vec![act(20, trail, clear()), act(20, trail, on(false))]),
+			("a longer MinLength", vec![act(15, trail, min_length(3.0)), act(25, trail, min_length(0.0))]),
+			("a parent in between", vec![act(16, tip, under("Set.Left")), act(22, tip, under("Set.Right"))]),
+			("an attachment out of the world", vec![act(20, tip, under("")), act(30, tip, under("Set.Arm"))]),
+		] {
+			let whole = run(&own, super::Mode::Anew, true).0;
+			assert!(whole[45] != plain[45] && whole[14] == plain[14], "{name}");
+			if name.ends_with("world") {
+				assert!(whole[20..30].iter().all(Vec::is_empty), "{:?}", whole[25]);
+				let back: Vec<_> = whole[40].iter().map(|point| ((point.0 * 64.0).round(), point.3)).collect();
+				assert!(back.contains(&(19.0, false)) && back.contains(&(30.0, true)) && !back.iter().any(|point| (20.0..30.0).contains(&point.0)), "{back:?}");
+			}
+			for fast in [true, false] {
+				assert!(run(&own, super::Mode::Check, fast).0 == whole, "{name}, both, fast {fast}");
+				let (seen, forgotten) = run(&own, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{name}, kept, fast {fast}, frame {i}");
+				}
+				assert!(forgotten > 25, "{name}: {forgotten} forgotten");
+			}
+		}
+	}
+
 	/// A live effect's switch and TimeScale put back to the file's value, or added to, count for its particles as the plain values do.
 	#[test]
 	fn a_live_effect_s_switch_and_time_scale_are_put_back() {

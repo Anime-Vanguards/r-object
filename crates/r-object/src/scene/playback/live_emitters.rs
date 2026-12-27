@@ -346,22 +346,7 @@ impl Resolved<'_> {
 						if !super::props::is_a(instance, "Model") || super::props::is_a(instance, "WorldRoot") || (moved && !models.insert(at)) {
 							continue;
 						}
-						let mut fallback = self.birth_primary(document, at, oldest).is_none();
-						if let Some((initial, changes)) = self.reference_steps(at, "PrimaryPart") {
-							// The primary at the floor and every later choice can
-							// support a retained birth or its velocity samples.
-							let end = changes.partition_point(|&(time, _)| time <= oldest);
-							retain(changes[..end].last().map_or(initial, |&(_, part)| part));
-							for &(_, part) in &changes[end..] {
-								retain(part);
-								fallback |= crate::scene::beams::primary_part(document, part).is_none();
-							}
-						}
-						if fallback && self.birth_pose(document, at, "WorldPivotData", oldest).is_none() {
-							for &(part, _) in &self.birth_bounds(document, at).parts {
-								retain(part);
-							}
-						}
+						self.model_supports(document, at, oldest, &mut retain);
 					}
 					if !moved {
 						break;
@@ -374,31 +359,84 @@ impl Resolved<'_> {
 			}
 		}
 		// (trails are drawn before: their scans are this frame's)
-		for scan in emitters.trails.iter().filter_map(|slot| slot.scan.as_ref()) {
-			self.trail_needs(document, scan, &mut needs);
+		for slot in &emitters.trails {
+			if let Some(scan) = &slot.scan {
+				self.trail_needs(document, slot.referent, scan, &mut needs);
+			}
+		}
+		// one not drawn now, an attachment of it out of the world, goes on from its scan when it is back
+		for (&trail, scan) in self.trails.lock().iter().filter(|(_, scan)| scan.time > self.time - crate::scene::trails::LONGEST_LIFE) {
+			self.trail_needs(document, trail, scan, &mut needs);
 		}
 		*live.needs.lock() = needs;
 		(substeps, kept)
 	}
 
+	/// What can carry a Model from `oldest` on: the PrimaryPart it is given by then and every later one, and where it has
+	/// none and no pivot the parts its box is around.
+	fn model_supports(&self, document: &Document, model: Ref, oldest: f32, retain: &mut impl FnMut(Ref)) {
+		let mut fallback = self.birth_primary(document, model, oldest).is_none();
+		if let Some((initial, changes)) = self.reference_steps(model, "PrimaryPart") {
+			// The primary at the floor and every later choice can
+			// support a retained birth or its velocity samples.
+			let end = changes.partition_point(|&(time, _)| time <= oldest);
+			retain(changes[..end].last().map_or(initial, |&(_, part)| part));
+			for &(_, part) in &changes[end..] {
+				retain(part);
+				fallback |= crate::scene::beams::primary_part(document, part).is_none();
+			}
+		}
+		if fallback && self.birth_pose(document, model, "WorldPivotData", oldest).is_none() {
+			for &(part, _) in &self.birth_bounds(document, model).parts {
+				retain(part);
+			}
+		}
+	}
+
 	/// How far back a trail whose attachments are set or tweened reads: a write that comes late has it scanned again. Its
 	/// oldest point can be from long ago (a trail that is off or stands still makes no new ones), but none older than the
 	/// longest Lifetime is drawn, whatever Lifetime the playback gives it later.
-	pub(super) fn trail_needs(&self, document: &Document, scan: &TrailScan, needs: &mut live::Needs) {
-		let Some(first) = scan.points.first() else { return };
-		let first = first.time.max(self.time - crate::scene::trails::LONGEST_LIFE);
-		let oldest = first - NEED_MARGIN;
-		for (end, attachment) in [(scan.end0, scan.attachment0), (scan.end1, scan.attachment1)] {
-			if !matches!(end, super::TrailEnd::Written) {
+	pub(super) fn trail_needs(&self, document: &Document, trail: Ref, scan: &TrailScan, needs: &mut live::Needs) {
+		if !scan.written() {
+			return;
+		}
+		let floor = |at: f32| at.max(self.time - crate::scene::trails::LONGEST_LIFE) - NEED_MARGIN;
+		let first = scan.points.first().map(|point| point.time);
+		// its own switches and MinLength back to there too, and to the Clear that took what was before
+		let cleared = self.timelines.get(&trail).and_then(|timeline| timeline.last_clear(self.time));
+		if let Some(own) = first.into_iter().chain(cleared).reduce(f32::min).map(floor) {
+			let from = needs.refs.entry(trail).or_insert(own);
+			*from = from.min(own);
+		}
+		let Some(oldest) = first.map(floor) else { return };
+		// everything that carried an attachment since, a parent it had only for a while too
+		let mut open: Vec<Ref> = [(scan.end0, scan.attachment0), (scan.end1, scan.attachment1)].into_iter()
+			.filter(|(end, _)| matches!(end, super::TrailEnd::Written)).map(|(_, attachment)| attachment).collect();
+		let mut seen = std::collections::HashSet::new();
+		while let Some(at) = open.pop() {
+			if at.is_none() || !seen.insert(at) {
 				continue;
 			}
-			for at in [scan.time.max(first), first].into_iter().flat_map(|frame| self.birth_chain(document, attachment, frame)) {
-				let from = needs.refs.entry(at).or_insert(oldest);
+			let from = needs.refs.entry(at).or_insert(oldest);
+			*from = from.min(oldest);
+			if let Some(track) = self.birth_track(at) {
+				let from = needs.tracks.entry(track).or_insert(oldest);
 				*from = from.min(oldest);
-				if let Some(track) = self.birth_track(at) {
-					let from = needs.tracks.entry(track).or_insert(oldest);
-					*from = from.min(oldest);
-				}
+			}
+			// (up from it as [`Resolved::birth_chain`] goes at one frame)
+			let Some(instance) = document.dom.get_by_ref(at) else { continue };
+			if super::props::is_a(instance, "BasePart") || super::props::is_a(instance, "WorldRoot") {
+				continue;
+			}
+			if super::props::is_a(instance, "Model") {
+				open.extend(self.birth_primary(document, at, oldest));
+				self.model_supports(document, at, oldest, &mut |part| open.push(part));
+				continue;
+			}
+			open.push(self.birth_parent(document, at, oldest));
+			if let Some(&index) = self.parent_by_ref.get(&at) {
+				let changes = &self.parents[index].1;
+				open.extend(changes[changes.partition_point(|&(time, _)| time <= oldest)..].iter().map(|&(_, parent)| parent));
 			}
 		}
 	}
