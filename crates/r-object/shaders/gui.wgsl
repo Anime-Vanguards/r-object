@@ -532,11 +532,12 @@ fn fs_gui_overlay(input: GuiOutput) -> @location(0) vec4<f32> {
 }
 
 // One draw of a name over a head (guis.rs `name_quads`): its letters' coverage, read at the pixel's centre, in the draw's own
-// colour at its own opacity. A client's opacity comes out in whole 255ths, half a one up, and is blended over the picture as it is, not
-// multiplied into the colour first (0.751, scene board name-tags laid-down and head-ball: 0.86 and 0.84 of the pixels under the names are the
-// client's to the byte so, 0.73 and 0.71 with the opacity as it falls, 0.67 and 0.66 with the colour multiplied and rounded).
+// colour at its own opacity, blended over the picture as it is, not multiplied into the colour first (0.751, scene board name-tags laid-down and
+// head-ball: 0.86 and 0.84 of the pixels under the names are the client's to the byte, 0.67 and 0.66 with the colour multiplied and rounded).
+// A client's opacity counts in whole 255ths, 0.53 of one and more up: the card's own step on the way into an 8-bit picture, so it is left to
+// it. Rounded here, a half and more up, up to 28 pixels of a tile are a step off (fade-100-at-96 and -98, fade-50-at-46), without it 16.
 @fragment
 fn fs_gui_name(input: GuiOutput) -> @location(0) vec4<f32> {
 	let coverage = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0).a;
-	return vec4<f32>(input.letter.rgb, floor(coverage * input.letter.a * 255.0 + 0.5) / 255.0);
+	return vec4<f32>(input.letter.rgb, coverage * input.letter.a);
 }
