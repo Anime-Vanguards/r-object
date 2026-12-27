@@ -8,8 +8,10 @@
 //! executable, and the render service runs a copy of r-object named by its build, so the first service
 //! after every build compiled them all again (3.7-5.1 s; 0.12-0.19 s from the driver's cache). A
 //! pipeline cache of r-object's own (`<state dir>/pipelines/<adapter and driver>`, Vulkan's) keeps them
-//! across builds. A run with `R_OBJECT_SHADER_DIR` keeps a file of its own for what that folder holds
-//! ([`CacheFile::locate`]), never the one the other runs read. Without it, every process of a shader variant's
+//! across builds, a file for each set of shaders ([`CacheFile::locate`]): one file for all of them held every shader
+//! version the machine had drawn with (61 MB, 3 MB of it the running build's), and each process kept it all in the
+//! driver, and twice more while saving it. A run with `R_OBJECT_SHADER_DIR` keeps a file of its own for what that
+//! folder holds, never the one the other runs read. Without it, every process of a shader variant's
 //! board run compiled its pipelines again where the driver's cache had not kept the last process's yet
 //! (2026-12-19, a variant run of 100 board scenes drawn four ways: 32 to 400 of its 400 processes spent over a
 //! second each compiling; 6 to 8 with this cache).
@@ -596,13 +598,50 @@ fn pipeline_cache_file(state: &std::path::Path, name: &str) -> PathBuf {
 #[doc(hidden)]
 pub const MAX_PIPELINE_CACHE: usize = 64 << 20;
 
-/// What the cache files of every shader folder ([`CacheFile::locate`]) may take together in a state dir: past it the
+/// A build's cache file starts from the newest other set of shaders' up to this size ([`CacheFile::seed`]): the pipelines
+/// whose shaders didn't change are then not compiled again, and what the older sets left behind stays small.
+const MAX_CACHE_SEED: u64 = 8 << 20;
+
+/// What the cache files of every set of shaders ([`CacheFile::locate`]) may take together in a folder: past it the
 /// least recently used go ([`prune_shader_dir_caches`]), so a lane trying hundreds of variants keeps the last few dozen.
 const MAX_SHADER_DIR_CACHES: u64 = MAX_PIPELINE_CACHE as u64;
 
 /// Whether r-object keeps its pipelines on disk at all (`R_OBJECT_PIPELINE_CACHE=0` turns it off).
 fn pipeline_cache_on() -> bool {
 	!std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0")
+}
+
+/// Which shaders a device draws with, for the name of its cache file ([`CacheFile::locate`]).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum CacheShaders<'a> {
+	/// The build's own (render::shader_dir `SHADERS`)
+	Built,
+	/// A folder's (`R_OBJECT_SHADER_DIR`)
+	Folder(&'a std::path::Path),
+	/// Whatever they are: the one file every build shared before (`R_OBJECT_PIPELINE_CACHE=shared`)
+	Any,
+}
+
+impl<'a> CacheShaders<'a> {
+	/// This process's, `folder` being its `R_OBJECT_SHADER_DIR`.
+	fn of_process(folder: Option<&'a std::path::Path>) -> Self {
+		match folder {
+			Some(dir) => Self::Folder(dir),
+			None if std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "shared") => Self::Any,
+			None => Self::Built,
+		}
+	}
+}
+
+/// The build's own shaders' tag, as a folder holding them has it ([`shader_dir_tag`]).
+fn built_shaders_tag() -> &'static str {
+	static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+	TAG.get_or_init(|| {
+		let mut shaders = super::shader_dir::SHADERS.to_vec();
+		shaders.sort();
+		shaders_tag(shaders.iter().map(|(name, text)| (*name, text.as_bytes())))
+	})
 }
 
 /// Names what the shaders in `dir` are: a hash of every `.wgsl` file's name and bytes there, so the folder edited,
@@ -618,8 +657,13 @@ fn shader_dir_tag(dir: &std::path::Path) -> String {
 		}
 	}
 	files.sort();
+	shaders_tag(files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())))
+}
+
+/// A hash of every shader's name and bytes, in the order given (sorted by name).
+fn shaders_tag<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
 	let mut hash = blake3::Hasher::new();
-	for (name, bytes) in &files {
+	for (name, bytes) in files {
 		hash.update(&(name.len() as u64).to_le_bytes());
 		hash.update(name.as_bytes());
 		hash.update(&(bytes.len() as u64).to_le_bytes());
@@ -628,7 +672,7 @@ fn shader_dir_tag(dir: &std::path::Path) -> String {
 	hash.finalize().to_hex().as_str()[..16].to_owned()
 }
 
-/// Whether `name` is a shader folder's cache file ([`CacheFile::locate`]): `<key>-shaders-<16 hex digits>`, with no
+/// Whether `name` is one set of shaders' cache file ([`CacheFile::locate`]): `<key>-shaders-<16 hex digits>`, with no
 /// extension (a write's temporary has one).
 #[doc(hidden)]
 pub fn is_shader_dir_cache(name: &str) -> bool {
@@ -640,26 +684,42 @@ pub fn is_shader_dir_cache(name: &str) -> bool {
 pub struct CacheFile {
 	#[doc(hidden)]
 	pub file: PathBuf,
-	/// `pipelines/<key>`, the file every run without `R_OBJECT_SHADER_DIR` shares, read from the state dir or the content
-	/// store; `None` for a shader folder's own file, read from `file` alone
+	/// The file's name in the state dir or the content store, for the runs without `R_OBJECT_SHADER_DIR`, read from
+	/// either; `None` for a shader folder's own file, read from `file` alone
 	#[doc(hidden)]
 	pub shared: Option<String>,
 }
 
 impl CacheFile {
 	/// The file in `state` for an adapter and driver whose cache key is `key` (wgpu::util::pipeline_cache_key):
-	/// `pipelines/<key>`, or with `shaders` (`R_OBJECT_SHADER_DIR`) `pipelines/<key>-shaders-<tag>` in the state dir
-	/// alone ([`shader_dir_tag`]). A shader variant's pipelines then never go into the file the other runs read (nor the
-	/// content store), and other shaders, or the same folder edited, keep a file of their own.
+	/// `pipelines/<key>-shaders-<tag>`, the tag naming what the shaders are ([`shaders_tag`]), so a build with other
+	/// shaders, or a folder of them edited, keeps a file of its own and no process loads another's pipelines. A shader
+	/// folder's stays in the state dir alone, never in the content store.
 	#[doc(hidden)]
-	pub fn locate(state: &std::path::Path, key: &str, shaders: Option<&std::path::Path>) -> Self {
-		match shaders {
-			None => {
-				let name = format!("pipelines/{key}");
-				Self { file: pipeline_cache_file(state, &name), shared: Some(name) }
-			}
-			Some(dir) => Self { file: state.join("pipelines").join(format!("{key}-shaders-{}", shader_dir_tag(dir))), shared: None },
-		}
+	pub fn locate(state: &std::path::Path, key: &str, shaders: CacheShaders<'_>) -> Self {
+		let name = match shaders {
+			CacheShaders::Built => format!("pipelines/{key}-shaders-{}", built_shaders_tag()),
+			CacheShaders::Any => format!("pipelines/{key}"),
+			CacheShaders::Folder(dir) => return Self { file: state.join("pipelines").join(format!("{key}-shaders-{}", shader_dir_tag(dir))), shared: None },
+		};
+		Self { file: pipeline_cache_file(state, &name), shared: Some(name) }
+	}
+
+	/// What a build's file that doesn't exist yet starts from: the newest file beside it of the same adapter and driver
+	/// and other shaders, of those up to `limit` bytes. `None` for a shader folder's file.
+	#[doc(hidden)]
+	pub fn seed(&self, limit: u64) -> Option<Vec<u8>> {
+		self.shared.as_ref()?;
+		let own = self.file.file_name()?.to_str()?;
+		let (key, _) = own.rsplit_once("-shaders-")?;
+		let newest = std::fs::read_dir(self.file.parent()?)
+			.ok()?
+			.flatten()
+			.filter(|entry| entry.file_name().to_str().is_some_and(|name| name != own && is_shader_dir_cache(name) && name.rsplit_once("-shaders-").is_some_and(|(other, _)| other == key)))
+			.filter_map(|entry| Some((entry.metadata().ok()?, entry.path())))
+			.filter(|(meta, _)| meta.is_file() && meta.len() <= limit)
+			.max_by_key(|(meta, _)| meta.modified().ok())?;
+		std::fs::read(newest.1).ok().filter(|data| data.len() as u64 <= limit)
 	}
 
 	/// Whether the file is past [`MAX_PIPELINE_CACHE`].
@@ -678,9 +738,9 @@ impl CacheFile {
 	}
 }
 
-/// Marks the shader folder's cache file `used` as just used, and deletes the least recently used of the others beside
-/// it while all of them together take more than `budget` bytes. Only shader folders' files go ([`is_shader_dir_cache`]):
-/// never the shared file, nor a write's temporary.
+/// Marks the cache file `used` as just used, and deletes the least recently used of the others beside it while all of
+/// them together take more than `budget` bytes. Only files named by their shaders go ([`is_shader_dir_cache`]): never
+/// the one of [`CacheShaders::Any`], nor a write's temporary.
 #[doc(hidden)]
 pub fn prune_shader_dir_caches(used: &std::path::Path, budget: u64) {
 	if let Ok(file) = std::fs::File::options().write(true).open(used) {
@@ -794,13 +854,17 @@ fn small_memory() -> bool {
 	std::env::var("R_OBJECT_MEMORY_HINTS").is_ok_and(|value| value == "small")
 }
 
+fn small_blocks() -> wgpu::MemoryHints {
+	wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) }
+}
+
 /// The allocator's block sizes devices are made with (`R_OBJECT_MEMORY_HINTS`).
 fn memory_hints() -> wgpu::MemoryHints {
 	match std::env::var("R_OBJECT_MEMORY_HINTS").ok().as_deref() {
 		Some("performance") => wgpu::MemoryHints::Performance,
 		// (for a service that draws small scenes for long, tools/board/loop.py's: the first block of staging memory alone is 16 MiB
 		// of the process's own)
-		Some("small") => wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) },
+		Some("small") => small_blocks(),
 		// The allocator's shared blocks from 16 MiB doubling up to 128 MiB (Performance: 128 to 512):
 		// each memory type's first block is committed as soon as anything small lands in it (a
 		// 200-byte staging buffer at device creation, a uniform, a 64 x 64 image's textures), and a
@@ -975,6 +1039,19 @@ impl Gpu {
 		Self::with_memory_hints(memory_hints())
 	}
 
+	/// The device of a process that draws stills or counts what a scene costs, and ends: small blocks and little staging, as
+	/// `R_OBJECT_MEMORY_HINTS=small` has them. Sixty frames of a recorded ultimate counted: 175 MB of memory on average
+	/// against 212, 226 against 257 at most, the same processor time. A clip's process gains next to nothing.
+	/// `R_OBJECT_MEMORY_HINTS` with any other value (`default`) gives what [`Gpu::new`] does.
+	pub fn for_stills() -> Result<Self> {
+		if std::env::var_os("R_OBJECT_MEMORY_HINTS").is_some() {
+			return Self::new();
+		}
+		let gpu = Self::with_memory_hints(small_blocks())?;
+		gpu.hold_uploads_to(SMALL_UPLOAD_BYTES);
+		Ok(gpu)
+	}
+
 	/// Reads the persisted driver pipeline cache bytes for `found` from disk without creating a GPU
 	/// device (zero VRAM allocations): the file [`CacheFile::locate`] names. Returns `None` when the cache is disabled,
 	/// unsupported, missing, or oversized (`> MAX_PIPELINE_CACHE`).
@@ -984,7 +1061,8 @@ impl Gpu {
 		}
 		let key = wgpu::util::pipeline_cache_key(&found.adapter.get_info())?;
 		let state = crate::output::state_dir();
-		let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
+		let folder = super::shader_dir::dir();
+		let located = CacheFile::locate(&state, &key, CacheShaders::of_process(folder.as_deref()));
 		if located.oversized() {
 			return None;
 		}
@@ -1068,12 +1146,15 @@ impl Gpu {
 		let request_device_ms = t_dev.elapsed().as_secs_f64() * 1000.0;
 		let adapter_info = adapter.get_info();
 		let mut read_len = 0;
+		let mut seeded = false;
 		let t_cache = Instant::now();
 		let (pipeline_cache, cache_file) = if features.contains(wgpu::Features::PIPELINE_CACHE)
 			&& let Some(key) = wgpu::util::pipeline_cache_key(&adapter_info)
 		{
 			let state = crate::output::state_dir();
-			let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
+			let folder = super::shader_dir::dir();
+			let shaders = CacheShaders::of_process(folder.as_deref());
+			let located = CacheFile::locate(&state, &key, shaders);
 			let file = located.file.clone();
 			let preloaded = preloaded_cache.filter(|data| data.len() <= MAX_PIPELINE_CACHE);
 			let owned_data;
@@ -1086,11 +1167,15 @@ impl Gpu {
 					remove_cache_file(&file);
 					None
 				} else {
-					located.read(&state)
+					located.read(&state).or_else(|| {
+						let seed = located.seed(MAX_CACHE_SEED);
+						seeded = seed.is_some();
+						seed
+					})
 				};
 				owned_data.as_deref()
 			};
-			if located.shared.is_none() {
+			if !matches!(shaders, CacheShaders::Any) {
 				prune_shader_dir_caches(&file, MAX_SHADER_DIR_CACHES);
 			}
 			read_len = data.map_or(0, <[u8]>::len);
@@ -1110,7 +1195,8 @@ impl Gpu {
 		// Do not call `cache.get_data()` synchronously on startup (exporting a large Vulkan cache
 		// added 60-120 ms to every cold start and standby wake). `CacheSaves::save` detects driver
 		// rejection lazily when `get_data()` returns < written / 2.
-		let written = read_len;
+		// Another file's bytes are not in this one yet: the first save writes it.
+		let written = if seeded { 0 } else { read_len };
 		let timeline = if adapter_info.backend == wgpu::Backend::Vulkan { Timeline::new(&adapter, &device) } else { None };
 		let tracker = Arc::new(Tracker {
 			state: Mutex::new(Track::default()),

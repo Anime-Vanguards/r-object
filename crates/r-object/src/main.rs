@@ -1246,7 +1246,7 @@ fn render(mut args: RenderArgs) -> Result<()> {
 	let run_in_process = || -> Result<serde_json::Value> {
 		r_object::work_here();
 		r_object::memory_checkpoint("start");
-		let gpu = Arc::new(Gpu::new()?);
+		let gpu = Arc::new(Gpu::for_stills()?);
 		r_object::memory_checkpoint("GPU device");
 		let renderer = Renderer::new(gpu, assets(args.offline)?)?;
 		r_object::memory_checkpoint("renderer");
@@ -2152,7 +2152,8 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		texture_starts: Vec::new(),
 	};
 	let run_in_process = || -> Result<serde_json::Value> {
-		let gpu = Arc::new(Gpu::new()?);
+		r_object::work_here();
+		let gpu = Arc::new(Gpu::for_stills()?);
 		let renderer = Renderer::new(gpu, assets(args.offline)?)?;
 		let value = serde_json::to_value(job::run(&renderer, &SceneCache::default(), &job)?)?;
 		report_held(&renderer);

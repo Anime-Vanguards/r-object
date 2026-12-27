@@ -748,25 +748,10 @@ impl Document {
 
 	/// A copy of the document with the same referents, so a scene extracted from this one names the
 	/// copy's instances too (a clip's threads each change a copy of the document its scene came
-	/// from; a file read again gets new referents).
+	/// from; a file read again gets new referents). The two share every instance neither has changed
+	/// (vendor/rbx_dom_weak).
 	pub fn copy(&self) -> Document {
-		let builder = |instance: &rbx_dom_weak::Instance| {
-			InstanceBuilder::new(instance.class)
-				.with_referent(instance.referent())
-				.with_name(instance.name.clone())
-				.with_properties(instance.properties.iter().map(|(name, value)| (*name, value.clone())))
-		};
-		let root = self.dom.root();
-		let mut dom = WeakDom::new(builder(root));
-		// parents before their children, children in their order
-		let mut queue: std::collections::VecDeque<Ref> = root.children().iter().copied().collect();
-		while let Some(referent) = queue.pop_front() {
-			if let Some(instance) = self.dom.get_by_ref(referent) {
-				dom.insert(instance.parent(), builder(instance));
-				queue.extend(instance.children().iter().copied());
-			}
-		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom: self.dom.clone(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Whether a file it was read from holds a BodyColors.

@@ -122,7 +122,7 @@
 		let root = fixture.path();
 		let state = root.join("state");
 		let key = "wgpu_pipeline_cache_vulkan_4318_9989";
-		let shared = CacheFile::locate(&state, key, None);
+		let shared = CacheFile::locate(&state, key, CacheShaders::Any);
 		assert_eq!(shared.file, state.join("pipelines").join(key));
 		assert!(write_cache_file(&shared.file, &[1u8; 4096]));
 		let shared_time = std::fs::metadata(&shared.file).unwrap().modified().unwrap();
@@ -137,7 +137,7 @@
 		let copy = folder("copy", "const SOFT_OCCLUSION: f32 = 0.874;");
 		std::fs::write(copy.join("notes.txt"), "not a shader").unwrap();
 		let variant = folder("variant", "const SOFT_OCCLUSION: f32 = 0.870;");
-		let (a, b, c) = (CacheFile::locate(&state, key, Some(&stock)), CacheFile::locate(&state, key, Some(&copy)), CacheFile::locate(&state, key, Some(&variant)));
+		let (a, b, c) = (CacheFile::locate(&state, key, CacheShaders::Folder(&stock)), CacheFile::locate(&state, key, CacheShaders::Folder(&copy)), CacheFile::locate(&state, key, CacheShaders::Folder(&variant)));
 		assert_eq!(a.file, b.file, "a copy of a folder uses its file");
 		assert_ne!(a.file, c.file, "other shaders keep another file");
 		for located in [&a, &c] {
@@ -147,7 +147,7 @@
 			assert!(is_shader_dir_cache(located.file.file_name().unwrap().to_str().unwrap()));
 		}
 		std::fs::write(stock.join("mesh.wgsl"), "const SOFT_OCCLUSION: f32 = 0.875;").unwrap();
-		assert_ne!(CacheFile::locate(&state, key, Some(&stock)).file, a.file, "an edited folder keeps another file");
+		assert_ne!(CacheFile::locate(&state, key, CacheShaders::Folder(&stock)).file, a.file, "an edited folder keeps another file");
 		// a variant's whole life: nothing to read, saved, read back, an overgrown one reset, the rest pruned
 		assert_eq!(a.read(&state), None);
 		assert!(write_cache_file(&a.file, &[2u8; 8192]));
@@ -160,6 +160,45 @@
 		assert!(a.file.is_file() && !c.file.exists(), "the file in use is kept, the other pruned");
 		assert_eq!(std::fs::read(&shared.file).unwrap(), vec![1u8; 4096], "the shared file keeps its bytes");
 		assert_eq!(std::fs::metadata(&shared.file).unwrap().modified().unwrap(), shared_time, "and is never written");
+	}
+
+	/// A build's file is named by the shaders it holds, as a folder of the same shaders would be, and never is the one all
+	/// builds shared; a build whose file isn't there yet starts from the newest small file of the same adapter and driver.
+	#[test]
+	fn a_build_keeps_the_pipelines_of_its_own_shaders() {
+		let fixture = FixtureState::new("built-shaders-cache");
+		let root = fixture.path();
+		let state = root.join("state");
+		let key = "wgpu_pipeline_cache_vulkan_4318_9989";
+		let name = |located: &CacheFile| located.file.file_name().unwrap().to_str().unwrap().to_owned();
+		let built = CacheFile::locate(&state, key, CacheShaders::Built);
+		assert!(is_shader_dir_cache(&name(&built)) && built.shared.is_some());
+		assert_ne!(name(&built), key);
+		let folder = root.join("shaders");
+		std::fs::create_dir_all(&folder).unwrap();
+		for (file, text) in crate::render::shader_dir::SHADERS {
+			std::fs::write(folder.join(file), text).unwrap();
+		}
+		assert_eq!(name(&CacheFile::locate(&state, key, CacheShaders::Folder(&folder))), name(&built), "the same shaders, the same name");
+
+		let dir = state.join("pipelines");
+		std::fs::create_dir_all(&dir).unwrap();
+		let own = CacheFile { file: dir.join(format!("{key}-shaders-0000000000000001")), shared: Some("unread".to_owned()) };
+		assert_eq!(own.seed(1000), None, "nothing to start from");
+		for (file, fill, len, age) in [
+			(key.to_owned(), 1u8, 10usize, 1u64),
+			(format!("{key}-shaders-0000000000000002"), 2, 100, 300),
+			(format!("{key}-shaders-0000000000000003"), 3, 100, 200),
+			(format!("{key}-shaders-0000000000000004"), 4, 5000, 100),
+			(format!("{key}-shaders-0000000000000005.tmp7-0"), 5, 100, 50),
+			("wgpu_pipeline_cache_vulkan_4318_1-shaders-0000000000000006".to_owned(), 6, 100, 50),
+		] {
+			std::fs::write(dir.join(&file), vec![fill; len]).unwrap();
+			let file = std::fs::File::options().write(true).open(dir.join(&file)).unwrap();
+			file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+		}
+		assert_eq!(own.seed(1000).as_deref(), Some(&[3u8; 100][..]), "the newest small one of this adapter and driver");
+		assert_eq!(CacheFile { shared: None, ..own }.seed(1000), None, "a shader folder's starts empty");
 	}
 
 	/// Shader folders' cache files past their budget lose the least recently used first; the one in use counts as just

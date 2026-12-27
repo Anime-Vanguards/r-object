@@ -1,0 +1,16 @@
+# rbx_dom_weak
+
+This is rbx_dom_weak 4.2.0 from crates.io (MIT) with one change, and without its tests. `WeakDom` can be cloned: the
+clone has the same instances under the same referents, each shared with the original (`Arc`) until one of the two changes
+it. A clip's threads each change a copy of the place, and only the changed instances take memory again. The changes are
+in `src/dom.rs` and the `Clone` of `src/instance.rs`. The rest of this file is the crate's own.
+
+[![rbx_dom_weak on crates.io](https://img.shields.io/crates/v/rbx_dom_weak.svg)](https://crates.io/crates/rbx_dom_weak)
+[![rbx_dom_weak docs](https://img.shields.io/badge/docs-docs.rs-orange.svg)](https://docs.rs/rbx_dom_weak)
+
+More details about this crate are available on [the rbx-dom GitHub](https://github.com/rojo-rbx/rbx-dom#readme).
+
+Weakly-typed implementation of Roblox's DOM, used for representing instances in external tools.
+
+## Coverage
+Because rbx_dom_weak is weakly-typed, it doesn't need to be updated when new instances are added to Roblox. It does, however, have to be updated when new datatypes like `Vector3int16` are added.

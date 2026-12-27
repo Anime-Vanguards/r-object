@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, keys_apart, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, pack_maps, smooth_union, smoothed_key, sort_point, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach};
 pub use in_light::EnvironmentMaps;
@@ -3228,7 +3228,7 @@ impl Renderer {
 	#[doc(hidden)]
 	pub fn pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) -> Pipelines {
 		let pipelines = Pipelines::new(&self.gpu.device, self.gpu.pipeline_cache.as_ref(), Default::default(), self.gpu.bindless_texture_capacity(), self.gpu.is_software());
-		for key in keys_apart(scene, view_samples(request, self.two_samples)) {
+		for key in in_draw::keys_apart(scene, view_samples(request, self.two_samples)) {
 			pipelines.get(key);
 		}
 		if scene.is_none() {

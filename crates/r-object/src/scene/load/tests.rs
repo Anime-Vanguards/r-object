@@ -510,6 +510,42 @@
 			assert_eq!((&other.name, other.parent(), other.children(), other.properties.len()), (&instance.name, instance.parent(), instance.children(), instance.properties.len()));
 		}
 	}
+	/// A copy shares every instance with the document it was made from until one of the two changes it, and a change to
+	/// either is never the other's.
+	#[test]
+	fn a_copy_shares_what_neither_document_changes() {
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
+
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("Transparency", 0.25f32);
+		let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Workspace").with_children([part("A"), part("B"), part("C")])));
+		let mut document = super::Document::new(dom);
+		let [a, b, c] = document.roots[..] else { panic!("three roots: {:?}", document.roots) };
+		let mut copy = document.copy();
+		let shared = |document: &super::Document, copy: &super::Document, referent| std::ptr::eq(document.dom.get_by_ref(referent).unwrap(), copy.dom.get_by_ref(referent).unwrap());
+		assert!([a, b, c].iter().all(|&part| shared(&document, &copy, part)));
+
+		let transparency = |document: &super::Document, referent| match document.dom.get_by_ref(referent).unwrap().properties.get(&ustr("Transparency")) {
+			Some(Variant::Float32(value)) => *value,
+			other => panic!("{other:?}"),
+		};
+		copy.dom.get_by_ref_mut(a).unwrap().properties.insert(ustr("Transparency"), Variant::Float32(1.0));
+		document.dom.get_by_ref_mut(b).unwrap().properties.insert(ustr("Transparency"), Variant::Float32(0.5));
+		assert_eq!((transparency(&document, a), transparency(&copy, a)), (0.25, 1.0));
+		assert_eq!((transparency(&document, b), transparency(&copy, b)), (0.5, 0.25));
+		assert!(!shared(&document, &copy, a) && !shared(&document, &copy, b) && shared(&document, &copy, c));
+
+		// taken out of the copy, moved and added there: the document has its children as they were
+		let workspace = document.dom.get_by_ref(c).unwrap().parent();
+		copy.dom.destroy(c);
+		copy.dom.transfer_within(b, a);
+		let added = copy.dom.insert(workspace, part("D"));
+		assert_eq!(document.dom.get_by_ref(workspace).unwrap().children(), [a, b, c]);
+		assert_eq!(copy.dom.get_by_ref(workspace).unwrap().children(), [a, added]);
+		assert_eq!((document.dom.get_by_ref(b).unwrap().parent(), copy.dom.get_by_ref(b).unwrap().parent()), (workspace, a));
+		assert!(document.dom.get_by_ref(c).is_some() && document.dom.get_by_ref(added).is_none() && copy.dom.get_by_ref(c).is_none());
+	}
+
 	/// A place and a model as Roblox archives: read as what they hold, the values the archive keeps in
 	/// objects of their own back in their properties.
 	#[test]

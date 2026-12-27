@@ -6,7 +6,7 @@
 //! The work frames share is done once: the model is read once, and a playback that only emits (an
 //! effect played by its emitters' attributes) has its scene extracted once, each
 //! frame then working out its particles and trails alone; any other playback gives each thread a
-//! document of its own, its changes undone after every moment. Scenes are built ahead on every core while the GPU draws,
+//! copy of the document, which holds what the thread changed alone, its changes undone after every moment. Scenes are built ahead on every core while the GPU draws,
 //! and the encoder takes each frame while the next one draws.
 
 use std::collections::HashMap;
@@ -960,7 +960,12 @@ pub struct Builder<'a> {
 	fixed: Option<Arc<FixedInput>>,
 	#[doc(hidden)]
 	pub lit: Option<(Document, Scene)>,
-	/// Otherwise documents for threads to take, change, put back as they were and return.
+	/// Otherwise the document as it was read: each thread's is a copy of it, which shares every instance the playback
+	/// doesn't change (a map read again for each of a dozen threads was 30 MB and 130 ms each).
+	base: Option<Document>,
+	/// What the first frame's document kept of the stretches no moment changes, for the other threads to go on from
+	first_roots: Mutex<Option<scene::extract::RootReuse>>,
+	/// And documents for threads to take, change, put back as they were and return.
 	#[doc(hidden)]
 	pub documents: Mutex<Vec<Document>>,
 	/// Whether the model holds SurfaceGuis or BillboardGuis, whose images are found for several
@@ -996,6 +1001,8 @@ impl<'a> Builder<'a> {
 			lent: false,
 			fixed: None,
 			lit: None,
+			base: None,
+			first_roots: Mutex::new(None),
 			documents: Mutex::new(Vec::new()),
 			guis: false,
 			fades: Vec::new(),
@@ -1040,6 +1047,9 @@ impl<'a> Builder<'a> {
 			let scene = builder.extracted(&document)?;
 			builder.lit = Some((document, scene));
 		} else {
+			if !a_document_per_thread() {
+				builder.base = Some(document.copy());
+			}
 			builder.documents.lock().push(document);
 		}
 		Ok(builder)
@@ -1174,13 +1184,17 @@ impl<'a> Builder<'a> {
 		let mut document = match (taken, &self.lit) {
 			(Some(document), _) => document,
 			(None, Some((template, _))) => template.copy(),
-			(None, None) => self.document()?.0,
+			(None, None) => match &self.base {
+				Some(base) => base.copy(),
+				None => self.document()?.0,
+			},
 		};
 		let resolved = resolved_for(&document, earlier)?;
 		// Initialize RootReuse on the unmutated base document before apply_state so every thread
 		// builds the exact same stretch and leaf-part index regardless of which frame it starts on.
 		if self.lit.is_none() && kept.is_some() && reuse != Reuse::Off && roots.is_none() {
-			roots = Some(scene::extract::RootReuse::new(&document, &resolved.touched()));
+			let first = self.first_roots.lock().clone();
+			roots = Some(first.unwrap_or_else(|| scene::extract::RootReuse::new(&document, &resolved.touched())));
 		}
 		// a document whose state failed half-way is dropped, not reused
 		let undo = resolved.apply_state(&mut document)?;
@@ -1214,6 +1228,11 @@ impl<'a> Builder<'a> {
 			Default::default()
 		};
 		undo.restore(&mut document);
+		if self.base.is_some()
+			&& let Some(roots) = &roots
+		{
+			self.first_roots.lock().get_or_insert_with(|| roots.clone());
+		}
 		match kept {
 			Some(kept) => kept.lock().push(Kept { document: Some(document), resolved, roots }),
 			None => self.documents.lock().push(document),
@@ -1424,6 +1443,12 @@ fn take_kept<'s>(kept: &Mutex<Vec<Kept<'s>>>, time: f32) -> Option<Kept<'s>> {
 		.or_else(|| list.iter().enumerate().min_by(|(_, a), (_, b)| a.resolved.time().total_cmp(&b.resolved.time())))
 		.map(|(index, _)| index)?;
 	Some(list.swap_remove(best))
+}
+
+/// Whether each of a clip's threads reads the input again for a document that shares nothing
+/// (`R_OBJECT_DOCUMENT_PER_THREAD=1`), as before copies shared their instances.
+fn a_document_per_thread() -> bool {
+	std::env::var("R_OBJECT_DOCUMENT_PER_THREAD").as_deref() == Ok("1")
 }
 
 /// What [`scene_reuse`] and [`frame_reuse`] are set to.

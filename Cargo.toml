@@ -159,6 +159,11 @@ opt-level = 1
 [profile.iter.package.r-object-archive]
 opt-level = 1
 
+# rbx_dom_weak 4.2.0 with one change: a copy of a document shares the instances neither has changed
+# (vendor/rbx_dom_weak/README.md)
+[patch.crates-io]
+rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
+
 # Slower whole-program build for distribution and benchmarks
 [profile.dist]
 inherits = "release"

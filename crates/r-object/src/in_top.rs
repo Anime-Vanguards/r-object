@@ -16,9 +16,24 @@ pub fn init_threads() {
 pub fn work_here() {
 	static ONCE: std::sync::Once = std::sync::Once::new();
 	ONCE.call_once(|| {
+		give_freed_memory_back();
 		cap_memory();
 		init_threads();
 	});
+}
+
+/// Freed pages go back to the system after 10 ms, not the allocator's second: a clip frees its scenes, shaders and pictures
+/// all the while. Two seconds at 1440p of a recorded place, three runs each: 702 MB held on average against 760, 5.8 s of
+/// processor time against 5.7.
+/// `MIMALLOC_PURGE_DELAY` sets another delay (1000 is the allocator's own).
+fn give_freed_memory_back() {
+	#[cfg(windows)]
+	{
+		/// `mi_option_purge_delay` (mimalloc.h)
+		const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+		// SAFETY: sets a number, which the environment's keeps its place before
+		unsafe { libmimalloc_sys::mi_option_set_default(PURGE_DELAY, 10) };
+	}
 }
 
 /// Has a crash the process cannot report itself (an access violation in a driver, say) say so on stderr

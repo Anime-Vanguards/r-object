@@ -23,6 +23,8 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
 
 ## Code adapted from other projects
 
+- `vendor/rbx_dom_weak`: [rbx_dom_weak](https://github.com/rojo-rbx/rbx-dom) 4.2.0 by Lucien Greathouse, Micah Reid and Ken
+  Loeffler, licensed MIT, with the change its README names.
 - `crates/r-object-mesh/src/union.rs`: the union mesh data layouts are adapted from
   [rbx_mesh](https://github.com/krakow10/rbx_mesh) by krakow10, licensed MIT OR Apache-2.0; used here
   under its MIT license, below (the license names no holder; the crate's author is krakow10).

@@ -183,14 +183,21 @@ struct FrameChanges {
 
 /// A clip's document's walk cut into stretches, the entries of those that read only their own
 /// instances as last walked, and what the moment's state had changed in them then
-/// ([`extract_reusing`]).
+/// ([`extract_reusing`]). A clone goes on from what is kept so far, for a document that is a copy of this one's
+/// ([`Document::copy`]: the same referents); the stretches and the parts are shared.
+#[derive(Clone)]
 pub struct RootReuse {
-	units: Vec<Unit>,
+	stretches: Arc<Stretches>,
 	pieces: Vec<Option<(Signature, Piece)>>,
-	/// The kept stretch each instance is in
-	unit_of: FastMap<Ref, usize>,
 	/// Eligible self-contained leaf `BasePart`s inside dirty subtrees, cached by `(parent, sig)`.
 	leaf_parts: FastMap<Ref, Option<(Ref, Signature, LeafPiece)>>,
+}
+
+/// What of a [`RootReuse`] no moment changes
+struct Stretches {
+	units: Vec<Unit>,
+	/// The kept stretch each instance is in
+	unit_of: FastMap<Ref, usize>,
 	/// Maps each leaf `BasePart` and its descendants to that leaf `BasePart`'s referent.
 	leaf_of: FastMap<Ref, Ref>,
 	/// Parents that hold a `Humanoid` child in the base document (parts under them are limbs).
@@ -285,13 +292,14 @@ impl RootReuse {
 				}
 			}
 		}
-		Self { pieces: vec![None; units.len()], units, unit_of, leaf_parts, leaf_of, humanoid_parents, joints: super::bones::Joints::new(document) }
+		let pieces = vec![None; units.len()];
+		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, joints: super::bones::Joints::new(document) }), pieces, leaf_parts }
 	}
 
 	/// The base document's joints ([`super::bones::Joints`]).
 	#[doc(hidden)]
 	pub fn joints(&self) -> &super::bones::Joints {
-		&self.joints
+		&self.stretches.joints
 	}
 
 	/// What `undo`'s moment changed in each kept stretch and leaf part. A changed parent counts in
@@ -304,16 +312,16 @@ impl RootReuse {
 			extra_humanoid_parents: Default::default(),
 			non_leaf: Default::default(),
 			reparented: false,
-			joints_hold: self.joints.hold(undo.changes()),
+			joints_hold: self.stretches.joints.hold(undo.changes()),
 		};
 		for change in undo.changes() {
 			match change {
 				super::playback::Change::Property(referent, name) => {
-					if let Some(&unit) = self.unit_of.get(&referent) {
+					if let Some(&unit) = self.stretches.unit_of.get(&referent) {
 						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
 						out.units.entry(unit).or_default().push((referent, name, value));
 					}
-					if let Some(&leaf) = self.leaf_of.get(&referent)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&referent)
 						&& document.dom.get_by_ref(leaf).is_some_and(|instance| instance.parent().is_some())
 					{
 						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
@@ -326,9 +334,9 @@ impl RootReuse {
 				super::playback::Change::Parent(referent, old) => {
 					out.reparented = true;
 					let new = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
-					if self.unit_of.contains_key(&referent) || self.unit_of.contains_key(&old) || self.unit_of.contains_key(&new) {
+					if self.stretches.unit_of.contains_key(&referent) || self.stretches.unit_of.contains_key(&old) || self.stretches.unit_of.contains_key(&new) {
 						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
-						let mut units: [Option<usize>; 3] = [self.unit_of.get(&referent).copied(), self.unit_of.get(&old).copied(), self.unit_of.get(&new).copied()];
+						let mut units: [Option<usize>; 3] = [self.stretches.unit_of.get(&referent).copied(), self.stretches.unit_of.get(&old).copied(), self.stretches.unit_of.get(&new).copied()];
 						if units[1] == units[0] {
 							units[1] = None;
 						}
@@ -349,13 +357,13 @@ impl RootReuse {
 					}
 					// Any child reparented out of or into a leaf part invalidates that leaf; a new
 					// child arriving inside a leaf also forces walking its children on this frame.
-					if let Some(&leaf) = self.leaf_of.get(&old)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&old)
 						&& leaf != referent
 					{
 						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
 						out.leaves.entry(leaf).or_default().push(entry);
 					}
-					if let Some(&leaf) = self.leaf_of.get(&new)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&new)
 						&& leaf != referent
 					{
 						out.non_leaf.insert(leaf);
@@ -370,7 +378,7 @@ impl RootReuse {
 
 	/// How many stretches of the walk are kept.
 	pub fn count(&self) -> usize {
-		self.units.iter().filter(|unit| matches!(unit, Unit::Tree { kept: true, .. })).count()
+		self.stretches.units.iter().filter(|unit| matches!(unit, Unit::Tree { kept: true, .. })).count()
 	}
 }
 
@@ -545,7 +553,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	};
 	// (the joints a clip's base document has, while the moment changes none)
 	let mut own = match (&reuse, &changes) {
-		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.joints),
+		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.stretches.joints),
 		_ => Skeletons::default(),
 	};
 	let (skeletons, parts_only) = match shared {
@@ -567,7 +575,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let unit_count = match reuse.as_ref() {
 		Some(reuse) => {
 			fallback_units = Vec::new();
-			reuse.units.len()
+			reuse.stretches.units.len()
 		}
 		None => {
 			fallback_units = roots.iter().map(|&root| Unit::Tree { root, kept: false }).collect();
@@ -578,7 +586,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let mut plan: Vec<(usize, bool)> = Vec::with_capacity(unit_count);
 	let mut order = Vec::new();
 	let mut spans: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
-	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.units);
+	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.stretches.units);
 	// (a stretch is where the file has it: once the moment reparents anything, one now out of the world is left
 	// out, and one that a whole stretch above it now walks through)
 	let moved: Option<(FastSet<Ref>, FastSet<Ref>)> = changes.as_ref().is_some_and(|changes| changes.reparented).then(|| {
@@ -665,7 +673,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		};
 		// what a kept stretch's walk adds, with what the moment changed in it
 		let unit = match reuse.as_ref() {
-			Some(reuse) => reuse.units[index],
+			Some(reuse) => reuse.stretches.units[index],
 			None => fallback_units[index],
 		};
 		let keep = matches!(unit, Unit::Tree { kept: true, .. });
@@ -684,7 +692,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			{
 				let parent = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 				let parent_clean = *clean_parents.entry(parent).or_insert_with(|| {
-					if reuse.humanoid_parents.contains(&parent) || changes.extra_humanoid_parents.contains(&parent) {
+					if reuse.stretches.humanoid_parents.contains(&parent) || changes.extra_humanoid_parents.contains(&parent) {
 						return false;
 					}
 					let mut current = parent;
