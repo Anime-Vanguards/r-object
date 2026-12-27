@@ -507,6 +507,54 @@ fn opaque_content_stays_none_and_is_reported() {
 	assert_eq!(scene.report.restored_values, 0);
 }
 
+/// `place_with_opaque_content` with other names: `class` for MeshPart, `property` for MeshContent, whose chunk is there `times` times.
+fn place_with_names(class: &str, property: &str, times: usize) -> Vec<u8> {
+	let place = place_with_opaque_content(&blob(40, 120), Some("content-1"), true);
+	let (list, end) = scene::chunks(&place).unwrap();
+	let mut out = place[..scene::HEADER_LEN].to_vec();
+	for chunk in &list {
+		let mut scratch = Vec::new();
+		let payload = scene::data(&place, chunk, &mut scratch, usize::MAX).unwrap();
+		// both kinds of chunk start with the class id and a name
+		let (old, name, times) = match &chunk.name {
+			b"INST" => ("MeshPart", class, 1),
+			b"PROP" => ("MeshContent", property, times),
+			_ => ("", "", 0),
+		};
+		let mut reader = Reader::new(payload);
+		if times == 0 || reader.u32("class").unwrap() == u32::MAX || reader.sized("name").unwrap() != old.as_bytes() {
+			out.extend_from_slice(&place[chunk.whole.clone()]);
+			continue;
+		}
+		let mut renamed = payload[..4].to_vec();
+		scene::push_sized(&mut renamed, name.as_bytes());
+		renamed.extend_from_slice(reader.rest());
+		for _ in 0..times {
+			write_chunk(&mut out, &chunk.name, &renamed).unwrap();
+		}
+	}
+	out.extend_from_slice(&place[end..]);
+	let mut lines = place_lines(&out);
+	lines.push(format!(r#"{{"kind":"content","objectDigest":"{}"}}"#, digest(&blob(40, 120))));
+	archive(&lines, &[&out, &blob(40, 120)])
+}
+
+/// A report holds a class's name for each of its properties: a name longer than any of Roblox's is refused, a class's and a property's
+/// alike, before it is copied
+#[test]
+fn a_name_longer_than_a_name_may_be_is_refused() {
+	let long = |length: usize| "a".repeat(length);
+	for (class, property) in [(255, 11), (8, 255)] {
+		let report = unwrap(&place_with_names(&long(class), &long(property), 3)).unwrap().report;
+		assert_eq!(report.embedded_content, vec![EmbeddedContent { class: long(class), property: long(property), values: 1, bytes: 120 }; 3]);
+	}
+	for (class, property, what) in [(256, 11, "class name"), (8, 256, "property name")] {
+		let error = unwrap(&place_with_names(&long(class), &long(property), 3)).unwrap_err();
+		assert!(matches!(error, Error::Scene(_)), "{error}");
+		assert!(error.to_string().contains(what) && error.to_string().len() < 200, "{error}");
+	}
+}
+
 #[test]
 fn references_this_reader_cannot_honour_are_errors_not_guesses() {
 	let envelope = blob(40, 120);

@@ -779,6 +779,11 @@
 				"Roblox archive: objects/00ff is in no content record",
 			]
 		);
+		// (a hundred of each, then how many more)
+		let many = r_object_archive::Report { embedded_content: vec![report.embedded_content[0].clone(); 103], warnings: vec!["odd".into(); 101], ..Default::default() };
+		let counted = super::archive_notes(&many);
+		assert_eq!((counted.len(), &*counted[100], &*counted[201]), (202, "Roblox archive: 3 more properties with values kept as content objects; read as empty", "Roblox archive: 1 more warning(s)"));
+		assert_eq!(super::archive_notes(&r_object_archive::Report { warnings: vec!["odd".into(); 100], ..Default::default() }).len(), 100);
 		let mut model = ModelBuilder::new("M");
 		model.part(&PartSpec::default());
 		let mut document = model.into_document();

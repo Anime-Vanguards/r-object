@@ -165,12 +165,16 @@ pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 }
 
 /// What an archive's reader reports, as a document's notes: content kept as opaque objects reads as
-/// empty (nothing documents the objects' layout), and whatever else it could not check.
+/// empty (nothing documents the objects' layout), and whatever else it could not check. Of each kind the first [`ARCHIVE_NOTES`], then a
+/// count of the rest.
 #[doc(hidden)]
 pub fn archive_notes(report: &r_object_archive::Report) -> Vec<String> {
+	const ARCHIVE_NOTES: usize = 100;
+	let rest = |count: usize, what: &str| count.checked_sub(ARCHIVE_NOTES).filter(|&rest| rest > 0).map(|rest| format!("Roblox archive: {rest} more {what}"));
 	let mut notes: Vec<String> = report
 		.embedded_content
 		.iter()
+		.take(ARCHIVE_NOTES)
 		.map(|content| {
 			format!(
 				"{}.{}: {} value{} kept in the archive as content objects ({} bytes) that have no documented layout; read as empty",
@@ -182,7 +186,9 @@ pub fn archive_notes(report: &r_object_archive::Report) -> Vec<String> {
 			)
 		})
 		.collect();
-	notes.extend(report.warnings.iter().map(|warning| format!("Roblox archive: {warning}")));
+	notes.extend(rest(report.embedded_content.len(), "properties with values kept as content objects; read as empty"));
+	notes.extend(report.warnings.iter().take(ARCHIVE_NOTES).map(|warning| format!("Roblox archive: {warning}")));
+	notes.extend(rest(report.warnings.len(), "warning(s)"));
 	notes
 }
 

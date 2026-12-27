@@ -45,6 +45,9 @@ pub(crate) const TYPE_SHARED_STRING: u8 = 0x1C;
 pub(crate) const TYPE_CONTENT: u8 = 0x22;
 /// The longest identity a version 2 reference may carry.
 const MAX_IDENTITY: usize = 269;
+/// The longest name of a class or a property, in bytes. Roblox's longest are under 100. A report holds a class's name for each of its
+/// properties, so a name can't be as long as its chunk.
+const MAX_NAME: usize = 255;
 
 /// What flattening an archive's scene did.
 #[derive(Debug, Clone, Default)]
@@ -335,10 +338,19 @@ pub(crate) struct Class {
 	pub(crate) count: usize,
 }
 
+/// The name of a class or a property (`what`), no longer than [`MAX_NAME`].
+fn read_name(reader: &mut Reader, what: &str) -> Result<String> {
+	let name = reader.sized(what)?;
+	if name.len() > MAX_NAME {
+		return Err(invalid(format!("{what} is {} bytes long, past the {MAX_NAME} a name may have", name.len())));
+	}
+	Ok(String::from_utf8_lossy(name).into_owned())
+}
+
 pub(crate) fn read_inst(payload: &[u8]) -> Result<(u32, Class)> {
 	let mut chunk = Reader::new(payload);
 	let id = chunk.u32("an INST chunk")?;
-	let name = String::from_utf8_lossy(chunk.sized("an INST chunk's class name")?).into_owned();
+	let name = read_name(&mut chunk, "an INST chunk's class name")?;
 	chunk.u8("an INST chunk")?;
 	let count = chunk.u32("an INST chunk")? as usize;
 	// each instance has a four-byte referent, so a count the chunk cannot hold is corrupt
@@ -630,7 +642,7 @@ pub(crate) fn flatten<'a>(scene: &'a [u8], scene_digest: &str, archive: &Archive
 		let payload = data(scene, chunk, &mut scratch, limits.max_chunk_bytes)?;
 		let mut reader = Reader::new(payload);
 		let class_id = reader.u32("a PROP chunk")?;
-		let property = reader.sized("a PROP chunk's property name")?;
+		let property_name = read_name(&mut reader, "a PROP chunk's property name")?;
 		// a chunk that ends after the name carries no values; readers skip it
 		if reader.remaining() == 0 {
 			outputs.push(verbatim);
@@ -643,7 +655,6 @@ pub(crate) fn flatten<'a>(scene: &'a [u8], scene_digest: &str, archive: &Archive
 			continue;
 		}
 		let class = classes.get(&class_id).ok_or_else(|| invalid(format!("a PROP chunk names class id {class_id}, which has no INST chunk")))?;
-		let property_name = String::from_utf8_lossy(property).into_owned();
 		if tag != TAG_EMBEDDED {
 			return Err(Error::Unsupported(format!(
 				"property {}.{property_name} carries metadata tag {tag:#04x}, which this reader cannot restore",
