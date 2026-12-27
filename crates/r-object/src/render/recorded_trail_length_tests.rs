@@ -13,7 +13,7 @@ use super::beams::BeamVertex;
 use super::recorded_trail_turn_tests::{Shown, trail_between};
 use crate::scene::Trail;
 
-const STRETCH: u32 = 0;
+pub(super) const STRETCH: u32 = 0;
 pub(super) const WRAP: u32 = 1;
 const STATIC: u32 = 2;
 
@@ -44,12 +44,17 @@ pub(super) fn trail(ends: Ends, mode: u32, texture_length: f32, max_length: f32)
 
 /// How far along its image each layer of a ribbon is that covers a point, seen from straight ahead.
 pub(super) fn images_at(ribbon: &[BeamVertex], point: Vec2) -> impl Iterator<Item = f32> {
+	places_at(ribbon, point).map(|[along, _]| along)
+}
+
+/// Where in its image, along and across the ribbon, each layer of it is that covers a point, seen from straight ahead.
+pub(super) fn places_at(ribbon: &[BeamVertex], point: Vec2) -> impl Iterator<Item = [f32; 2]> {
 	ribbon.chunks_exact(3).filter_map(move |triangle| {
 		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangle[corner].position).truncate());
 		let area = (b - a).perp_dot(c - a);
 		let shares = [(b - point).perp_dot(c - point), (c - point).perp_dot(a - point), (a - point).perp_dot(b - point)].map(|part| part / area);
 		let sum = |channel: usize| (0..3).map(|corner| triangle[corner].uvq[channel] * shares[corner]).sum::<f32>();
-		shares.iter().all(|share| *share >= 0.0).then(|| sum(0) / sum(2))
+		shares.iter().all(|share| *share >= 0.0).then(|| [sum(0) / sum(2), sum(1) / sum(2)])
 	})
 }
 

@@ -6,7 +6,9 @@
 
 use glam::{Vec2, Vec3};
 
-use super::recorded_trail_length_tests::{Ends, WRAP, images_at, trail};
+use super::recorded_trail_length_tests::{Ends, STRETCH, WRAP, images_at, places_at, trail};
+use super::recorded_trail_turn_tests::Shown;
+use crate::scene::Trail;
 
 /// Attachments so far above and below the middle of the Trail after each step.
 fn wide(half: [f32; 7]) -> Ends {
@@ -43,4 +45,42 @@ fn a_trails_stripes_stay_as_far_apart_where_it_narrows() {
 			assert!((image - stripe).abs() < 0.015, "trail {index}: {image} instead of {stripe} at {along}");
 		}
 	}
+}
+
+/// Across a Trail its texture lies flat over each segment's two triangles as well, so where it narrows the image's middle leaves the
+/// Trail's, and in a segment that runs to a tip meets its outline half way: a texture that is white in the half of the image on
+/// Attachment0's side, from recordings of our own, two takes that are the same to the pixel, seen from straight ahead and 400 studs off.
+#[test]
+fn a_trails_image_leaves_its_middle_where_it_narrows() {
+	let (closes, opens) = ([1.8, 1.5, 1.2, 0.9, 0.6, 0.3, 0.0], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8]);
+	// one segment from 3.6 studs wide to a tip
+	let one: Ends = [1.8, -1.8].map(|up| std::array::from_fn(|step| if step == 0 { Vec2::new(-4.5, up) } else { Vec2::new(4.5, 0.0) }));
+	// each Trail, FaceCamera, points in studs, and whether Studio shows white there: with the image's middle on the Trail's it would
+	// be the opposite at each
+	#[rustfmt::skip]
+	let trails: [(Ends, bool, Shown); 10] = [
+		(wide(opens), false, &[([-3.66, 0.08], false), ([4.06, 0.05], false), ([0.45, 0.05], false), ([2.25, 0.11], false)]),
+		(wide(closes), false, &[([0.78, -0.04], true), ([-4.02, -0.04], true), ([4.06, -0.04], true), ([-1.97, -0.04], true)]),
+		(wide(OPENS), false, &[([-0.96, 0.05], false), ([4.0, 0.05], false), ([-3.99, 0.05], false), ([2.01, 0.05], false)]),
+		(one, false, &[([-2.25, -0.32], true), ([3.69, -0.07], true), ([0.72, -0.63], true), ([-0.72, -0.07], true)]),
+		(wide(closes.map(|half| -half)), false, &[([-3.72, 0.08], true), ([4.06, 0.05], true), ([0.48, 0.05], true), ([2.28, 0.08], true)]),
+		(wide(opens), true, &[([3.6, 0.05], false), ([-4.05, 0.05], false), ([-0.44, 0.05], false), ([-2.25, 0.11], false)]),
+		(wide(closes), true, &[([-3.87, -0.04], true), ([4.03, -0.04], true), ([0.51, -0.04], true), ([-2.03, -0.04], true)]),
+		(wide(OPENS), true, &[([3.66, 0.05], false), ([-3.99, 0.05], false), ([-0.5, 0.05], false), ([-2.25, 0.08], false)]),
+		(one, true, &[([1.88, -0.29], true), ([-3.62, -0.07], true), ([-0.9, -0.56], true), ([3.44, -0.11], true)]),
+		(wide(closes.map(|half| -half)), true, &[([0.72, -0.04], true), ([-4.02, -0.04], true), ([4.09, -0.04], true), ([-1.94, -0.04], true)]),
+	];
+	let mut wrong = Vec::new();
+	for (index, (ends, face_camera, seen)) in trails.into_iter().enumerate() {
+		let trail = Trail { face_camera, ..trail(ends, STRETCH, 1.0, 0.0) };
+		let mut ribbon = Vec::new();
+		super::trails::triangles(&trail, Vec3::Z * 400.0, &mut ribbon);
+		assert!(!ribbon.is_empty(), "trail {index} isn't drawn");
+		for &(point, white) in seen {
+			if places_at(&ribbon, point.into()).any(|[_, across]| across < 0.5) != white {
+				wrong.push((index, point));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "wrong points: {wrong:?}");
 }

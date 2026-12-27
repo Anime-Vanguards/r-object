@@ -14,7 +14,7 @@
 
 struct BeamInput {
 	@location(0) position: vec3<f32>,
-	// (u along, v across) · q and q
+	// (u along, v across) · q and q, a trail's q 1
 	@location(1) uvq: vec3<f32>,
 	@location(2) color: vec4<f32>,
 	@location(3) params: vec4<f32>,
@@ -42,7 +42,7 @@ fn vs_beam(input: BeamInput) -> BeamOutput {
 
 @fragment
 fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
-	// projective over each segment's trapezoid (v is the fraction across the local width); the image
+	// projective over each segment's trapezoid, a trail's flat over its two triangles (v is the fraction across the local width); the image
 	// runs down along the beam from Attachment0 and across from the side v = 0 (beam-texture: arrow,
 	// triangle; a character's ring follows the vertical band in its image)
 	let uv = input.uvq.xy / input.uvq.z;
