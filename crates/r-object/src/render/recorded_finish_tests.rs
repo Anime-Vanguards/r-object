@@ -129,7 +129,13 @@ fn recorded_basepart_reflectance_1_on_smoothplastic() {
 	]);
 }
 
-static TRANSPARENCY: Shot = Shot::installed("audit-transparency", [0.0, 26.632, 31.739], [0.0, 0.0, 0.0], 50.0);
+/// The opaque Glass block's texture starts where a recording has it. Its faint scratches are up to 5 of 255 darker than what is around them,
+/// and Studio starts a part's texture anew each time it makes one (`materials::texture_start`), so a point that reads clear glass in the
+/// recording can lie on a scratch at another start. The starts of five of the scene's six recordings, the one the levels below are from
+/// first: 2026-12-25-064733-3d4355, 2026-12-25-182255-2a6ca1, 2026-12-24-091011-d76ef4, 2026-12-26-093146-165279 and
+/// 2026-12-26-202902-42a630. At its start the scratches of each lie within 0.1 pixel of r-object's. The sixth, 2026-12-24-181742-6b4daf,
+/// shows no scratches: its Glass was recorded before its texture had loaded.
+static TRANSPARENCY: Shot = Shot::installed("audit-transparency", [0.0, 26.632, 31.739], [0.0, 0.0, 0.0], 50.0).starting_as_recorded([-12.0, 2.0, -3.0], [[14, 41], [22, 23], [13, 61], [11, 9], [39, 11]]);
 
 /// Decides "BasePart.Transparency 0 on Plastic". About BasePart.Transparency. One block of a grid, four materials by five
 /// transparencies, under Roblox's default sky. Points: middle; upper left; upper right; lower left; lower right.
