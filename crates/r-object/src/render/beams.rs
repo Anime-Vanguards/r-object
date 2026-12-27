@@ -22,6 +22,11 @@ const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 /// Brightness-1 beam displays 223 of 255).
 pub const BEAM_RADIANCE: f32 = 1.935;
 
+/// A segment's two triangles, for beams and trails: corners 0 and 1 are one row's sides, 2 and 3 the next row's. They meet along
+/// the line from the first row's second side to the next row's first, which shows wherever a segment is no parallelogram: its
+/// image is bent there (recorded_segment_split_tests).
+pub(super) const SEGMENT: [usize; 6] = [0, 1, 2, 1, 3, 2];
+
 /// The beam pipelines (per MSAA sample count, each made the first time a beam or a trail draws with
 /// it), their texture bind group layout and sampler.
 pub struct BeamPipelines {
@@ -68,13 +73,12 @@ impl BeamPipelines {
 	}
 
 	/// Shared static quad-strip `u32` index buffer covering up to 1024 beam segments (`6,144` indices = 24 KB).
-	/// Exact triangle vertex order per segment `s`: `(2s, 2s+1, 2s+3)` and `(2s, 2s+3, 2s+2)` matching `[a, b, d, a, d, c]`.
+	/// Exact triangle vertex order per segment `s`: [`SEGMENT`]'s corners from vertex `2s` on, as [`triangles`] has them.
 	pub fn strip_ib(&self) -> &wgpu::Buffer {
 		self.strip_ib.get_or_init(|| {
 			let mut indices = Vec::with_capacity(1024 * 6);
 			for s in 0..1024u32 {
-				let base = s * 2;
-				indices.extend_from_slice(&[base, base + 1, base + 3, base, base + 3, base + 2]);
+				indices.extend(SEGMENT.map(|corner| s * 2 + corner as u32));
 			}
 			self.maker.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
 				label: Some("beam strip ib"),
@@ -482,8 +486,8 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		rows.push((vertex(point + side * half_width, 0.0), vertex(point - side * half_width, 1.0)));
 	}
 	for pair in rows.windows(2) {
-		let ((a, b), (c, d)) = (pair[0], pair[1]);
-		out.extend_from_slice(&[a, b, d, a, d, c]);
+		let corners = [pair[0].0, pair[0].1, pair[1].0, pair[1].1];
+		out.extend(SEGMENT.map(|corner| corners[corner]));
 	}
 	(start + end) * 0.5 + back * beam.z_offset
 }

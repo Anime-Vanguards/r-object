@@ -41,7 +41,7 @@
 			triangles(&beam, eye, Vec3::Z, &mut vertices);
 			assert_eq!(vertices.len(), beam.segments as usize * 6);
 			for quad in vertices.chunks_exact(6) {
-				for (a, b) in [(0, 1), (5, 2)] {
+				for (a, b) in [(0, 1), (2, 4)] {
 					let across = Vec3::from(quad[a].position) - Vec3::from(quad[b].position);
 					assert!(across.normalize().distance(expected) < 1e-5);
 				}
@@ -82,7 +82,7 @@
 			for (i, row) in curve.rows.iter().enumerate() {
 				let dir = side(row.point, row.tangent);
 				assert!(dir.distance(back.cross(Vec3::X)) < 1e-5);
-				let [a, b] = if i == 0 { [0, 1] } else { [i * 6 - 1, i * 6 - 4] };
+				let [a, b] = if i == 0 { [0, 1] } else { [i * 6 - 4, i * 6 - 2] };
 				for (index, sign, v) in [(a, 1.0, 0.0), (b, -1.0, row.q)] {
 					let vertex = vertices[index];
 					let pos = row.point + dir * (sign * row.half_width) + back * beam.z_offset;
@@ -165,8 +165,8 @@
 		// the curve does turn back before its end
 		assert!(middles.windows(2).any(|pair| pair[1] < pair[0]), "{middles:?}");
 		for (index, quad) in out.chunks(6).enumerate() {
-			// [a, b, d, a, d, c]: a and b one row's sides, c and d the next row's
-			let (a, b, d, c) = (position(&quad[0]), position(&quad[1]), position(&quad[2]), position(&quad[5]));
+			// [a, b, c, b, d, c]: a and b one row's sides, c and d the next row's
+			let (a, b, c, d) = (position(&quad[0]), position(&quad[1]), position(&quad[2]), position(&quad[4]));
 			assert!((a - b).dot(c - d) > 0.0, "quad {index} twists: {a} {b} / {c} {d}");
 		}
 	}

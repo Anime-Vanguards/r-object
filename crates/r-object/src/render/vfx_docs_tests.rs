@@ -75,7 +75,7 @@ type Row = [BeamVertex; 2];
 
 fn rows(vertices: &[BeamVertex]) -> Vec<Row> {
 	let mut rows: Vec<Row> = vertices.chunks(6).map(|quad| [quad[0], quad[1]]).collect();
-	rows.extend(vertices.chunks(6).next_back().map(|quad| [quad[5], quad[2]]));
+	rows.extend(vertices.chunks(6).next_back().map(|quad| [quad[2], quad[4]]));
 	rows
 }
 
@@ -405,7 +405,7 @@ fn a_beam_facing_the_camera_shows_its_whole_width_from_everywhere() {
 			let mut vertices = Vec::new();
 			super::beams::triangles(&beam, eye, eye.normalize(), &mut vertices);
 			let side_on = vertices.chunks(6).map(|quad| {
-				let along = (Vec3::from(quad[2].position) - Vec3::from(quad[1].position)).normalize();
+				let along = (Vec3::from(quad[4].position) - Vec3::from(quad[1].position)).normalize();
 				let sight = (Vec3::from(quad[0].position) - eye).normalize();
 				along.cross(sight).length() / (vertices.len() / 6) as f32
 			});

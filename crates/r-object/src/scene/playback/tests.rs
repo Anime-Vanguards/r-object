@@ -4377,7 +4377,7 @@
 				assert_eq!(vertices.len(), 12);
 				let (length, width, repeats) = if t == 1.0 { (12.0, 2.0, 4.0) } else { (8.0, 1.0, if t == 0.25 { 4.0 } else { 3.0 }) };
 				for (i, vertex) in vertices.iter().enumerate() {
-					let (end, v) = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (1.0, 0.0)][i % 6];
+					let (end, v) = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)][i % 6];
 					let f = ((i / 6) as f32 + end) * 0.5;
 					let q = width + (3.0 - width) * f;
 					assert_eq!(vertex.position, [length * f, q * (0.5 - v), 0.0]);
