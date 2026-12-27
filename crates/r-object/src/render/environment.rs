@@ -10,7 +10,6 @@ use rayon::prelude::*;
 
 #[doc(hidden)]
 pub use r_object_scene::render::environment::in_scene;
-use in_scene::moon_from_sun;
 pub use in_scene::{moon_direction, sun_direction};
 
 /// Linear RGB radiance images for the six cube faces in API order (+X, -X, +Y, -Y, +Z, -Z).
@@ -734,7 +733,7 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 	let hours = clock_time.rem_euclid(24.0);
 	let night_sky = Vec3::splat(NIGHT_SKY_LIGHT * diffuse_scale.clamp(0.0, 1.0).powi(2));
 	let sun = sun_direction(clock_time, latitude_degrees);
-	let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_from_sun(sun) } else { sun };
+	let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
 	if SUN_HOURS.contains(&hours) {
 		return DirectLight { direction, strength: (table3(&SUN_STRENGTH, hours) * SUN_BY_DAY).max(night_sky) };
 	}
@@ -744,7 +743,7 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 	}
 	// Between the two strength curves the directional part of the sky light still reaches exposed faces.
 	// Clouds still read the direction with no direct light. Preserve their previous input in that case.
-	let direction = if night_sky == Vec3::ZERO { moon_from_sun(sun) } else { direction };
+	let direction = if night_sky == Vec3::ZERO { moon_direction(clock_time, latitude_degrees) } else { direction };
 	DirectLight { direction, strength: night_sky }
 }
 
@@ -1398,6 +1397,25 @@ mod tests {
 			(9.25, 10.0, [0.641_129_4, 0.731_068_1, -0.233_436_58]),
 		] {
 			assert_eq!(sun_direction(clock, latitude), Vec3::from(recorded), "{clock} at {latitude}");
+		}
+	}
+
+	/// `Lighting:GetMoonDirection()` in 32 bits, from the same sessions.
+	#[test]
+	fn the_moons_direction_is_the_clients_to_the_last_bit() {
+		for (clock, latitude, recorded) in [
+			(14.5, 38.0, [0.589_367_8, -0.768_078_57, 0.250_401_44]),
+			(12.0, 38.0, [6.309_226e-7, -0.968_143_8, 0.250_394_7]),
+			(19.0, 38.0, [0.935_149_6, 0.250_572_38, 0.250_416_82]),
+			(0.0, 20.0, [-8.725_971_4e-8, 0.998_134_8, -0.061_048_523]),
+			(21.0, 41.733, [0.671_594_26, 0.671_593_9, 0.312_926_17]),
+			(8.0, -75.0, [0.128_001, 0.073_901_385, -0.989_016_83]),
+			(9.0, -60.0, [-0.080_052_7, -0.080_052_76, -0.993_570_9]),
+			(14.0, -90.0, [-0.199_365_26, 0.345_310_33, -0.917_068_36]),
+			(22.0, 20.0, [0.499_068_83, 0.864_412_8, -0.060_997_62]),
+			(17.107, 41.733, [0.923_941_25, -0.220_042_97, 0.312_911_3]),
+		] {
+			assert_eq!(moon_direction(clock, latitude), Vec3::from(recorded), "{clock} at {latitude}");
 		}
 	}
 

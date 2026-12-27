@@ -12,16 +12,35 @@ use glam::Vec3;
 // differently from the same clock time passed to direct_light at run time.
 #[inline(never)]
 pub fn sun_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
+	let (hour, tilt) = hour_and_tilt(clock_time, latitude_degrees);
+	let (x, y) = (hour.sin(), -hour.cos());
+	let one_long = 1.0 / (y * y + x * x).sqrt();
+	tilted((x, y), (-y * one_long, x * one_long), tilt)
+}
+
+/// `Lighting:GetMoonDirection()`: across from the sun on its circle. It is no exact mirror of it: half a turn is added to the hour in 32
+/// bits, and the line the circle tilts about isn't made one long first. That gives all 188 directions recorded beside the sun's to the
+/// last bit; the sun's mirrored in X and Y gives none, up to 3.3e-7 off.
+#[inline(never)]
+pub fn moon_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
+	let (hour, tilt) = hour_and_tilt(clock_time, latitude_degrees);
+	let hour = hour + std::f32::consts::PI;
+	let (x, y) = (hour.sin(), -hour.cos());
+	tilted((x, y), (-y, x), tilt)
+}
+
+/// How far the clock has turned the sun from midnight, and the season less the latitude, both in radians.
+fn hour_and_tilt(clock_time: f32, latitude_degrees: f32) -> (f32, f32) {
 	use std::f32::consts::{PI, TAU};
 	// (an hour in 32 bits is up to 0.0035 seconds off the whole second it stands for)
 	let seconds = (f64::from(clock_time) * 3_600.0 + 0.005).floor();
 	let season = 23.5_f64.to_radians() * (seconds / 86_400.0 / 182.6282 * std::f64::consts::PI).cos();
-	let tilt = (season - f64::from(latitude_degrees * PI / 180.0)) as f32;
-	let hour = TAU * seconds as f32 / 86_400.0;
-	let (x, y) = (hour.sin(), -hour.cos());
-	// The circle tilts about the line in it square to the sun: a rotation matrix from that axis, one long, and the tilt.
-	let one_long = 1.0 / (y * y + x * x).sqrt();
-	let (axis_x, axis_y) = (-y * one_long, x * one_long);
+	(TAU * seconds as f32 / 86_400.0, (season - f64::from(latitude_degrees * PI / 180.0)) as f32)
+}
+
+/// A place on the circle round the Z axis with the circle tilted about the line in it square to that place: the rotation matrix of
+/// that axis and the tilt, times the place.
+fn tilted((x, y): (f32, f32), (axis_x, axis_y): (f32, f32), tilt: f32) -> Vec3 {
 	let (sin, cos) = (tilt.sin(), tilt.cos());
 	let rest = 1.0 - cos;
 	let across = axis_x * axis_y * rest;
@@ -30,14 +49,4 @@ pub fn sun_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
 		across * x + (axis_y * axis_y * rest + cos) * y,
 		-(axis_y * sin) * x + axis_x * sin * y,
 	)
-}
-
-/// `Lighting:GetMoonDirection()`: the sun's direction mirrored in X and Y.
-pub fn moon_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
-	moon_from_sun(sun_direction(clock_time, latitude_degrees))
-}
-
-#[doc(hidden)]
-pub fn moon_from_sun(sun: Vec3) -> Vec3 {
-	Vec3::new(-sun.x, -sun.y, sun.z)
 }
