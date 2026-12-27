@@ -3490,6 +3490,33 @@ mod tests {
 		}
 	}
 
+	/// A character in a recording's ViewportFrame draws by the recording's format as one in the world does: from version 2 on a painted limb
+	/// keeps its paint, before it every limb has its BodyColors' colour
+	#[test]
+	fn a_character_in_a_recordings_viewport_frame_is_drawn_by_its_format() {
+		use rbx_dom_weak::types::{Color3, Color3uint8};
+		let mut model = ModelBuilder::new("Scene");
+		let part = model.part(&PartSpec::default());
+		let gui = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Adornee", part));
+		let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+		let rig = model.child(frame, InstanceBuilder::new("Model").with_name("Rig"));
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		for (name, color) in [("Head", Color3uint8::new(255, 0, 0)), ("Torso", Color3uint8::new(0, 0, 255))] {
+			model.child(rig, InstanceBuilder::new("Part").with_name(name).with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_property("Color", color));
+		}
+		let red = Color3::new(1.0, 0.0, 0.0);
+		model.child(rig, InstanceBuilder::new("BodyColors").with_property("HeadColor3", red).with_property("TorsoColor3", red));
+		let document = model.into_document();
+		for (version, torso) in [(None, Vec3::X), (Some(2), Vec3::Z)] {
+			let mut document = document.copy();
+			crate::scene::Playback { play: true, playback_version: version, ..Default::default() }.played_on(&mut document);
+			let scene = crate::scene::extract::extract(&document);
+			let parts = &scene.guis[0].viewports[0].scene.parts;
+			let color = |name: &str| parts.iter().find(|part| part.path.ends_with(name)).unwrap().color;
+			assert_eq!((color("Head"), color("Torso")), (Vec3::X, torso), "{version:?}");
+		}
+	}
+
 	/// What cuts a ViewportFrame's world: which of the objects that hold it, at which numbers its content asks r-interface where it
 	/// laid them out, and what a ScrollingFrame's bars leave of it there.
 	#[test]

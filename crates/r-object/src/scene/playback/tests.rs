@@ -410,6 +410,16 @@
 		shown(serde_json::json!({ "play": true }), &[(1.0, red, red), (2.0, red, red), (3.0, red, yellow)]);
 	}
 
+	/// An overlay's format goes over the file's, and one that gives none leaves it
+	#[test]
+	fn an_overlays_format_goes_over_the_files() {
+		let format = |version: Option<u32>| Playback { playback_version: version, ..Default::default() };
+		for (file, overlay, resolved) in [(None, Some(2), Some(2)), (Some(2), None, Some(2)), (Some(2), Some(3), Some(3)), (Some(2), Some(1), Some(1)), (None, None, None)] {
+			let playback = Playback::resolve_source(Some(&format(file)), None, Some(&format(overlay)), None).unwrap().unwrap();
+			assert_eq!(playback.playback_version, resolved, "{file:?} under {overlay:?}");
+		}
+	}
+
 	/// A recording that holds two colours of a limb at one moment draws the later one, whichever a BodyColors wrote
 	#[test]
 	fn a_recorded_limb_written_twice_at_once_draws_the_last_colour() {
