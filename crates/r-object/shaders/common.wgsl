@@ -219,10 +219,12 @@ const VOXEL_FULL: f32 = 255.0 / VOXEL_STEPS;
 const VOXEL_LIGHT_PARTICLES: f32 = 0.966;
 const VOXEL_LIGHT_SURFACES: f32 = VOXEL_LIGHT_SURFACES_SOFT;
 // what of them surfaces take under LightingStyle Soft, near and far: all of it, whatever the environment scales, with no loss to
-// the surface's reflection. On the floors above one step is 0.04738 of light over the albedo, 0.04737 to 0.04742 at
-// EnvironmentDiffuseScale and EnvironmentSpecularScale 0 and 1 (-scales-01, -scales-10, -scales-11), white, grey or coloured, so a
-// lamp of Brightness 1 gives 1.9753 where voxel_color holds 1.98.
-const VOXEL_LIGHT_SURFACES_SOFT: f32 = 0.9976;
+// the surface's reflection. A lamp of Brightness 1 gives 1.9832 of light over the albedo where voxel_color holds 1.98, one step
+// 0.04757: on the floors of 3d-light/lane-voxel-colors and -scales-01, white and grey, it comes out at 1.9832 to 1.9839 below 0.3 of
+// light, from 0.3 to 0.7 and above. They are seen from 291 to 367 studs, where Lighting's fog (FogEnd 100000, `linear_fog`) keeps 0.4 %
+// of the light back and adds 0.0046: 1.9753 was read with that fog left in. The floors under a lamp of r-object's soft-lamp recordings,
+// 30 studs off, were 0.4 to 0.5 % too dark with it.
+const VOXEL_LIGHT_SURFACES_SOFT: f32 = 1.0016;
 
 // what one voxel centred at `centre` holds of `light` (its kind passed along)
 fn voxel_inject(light: Light, kind: u32, centre: vec3<f32>) -> f32 {

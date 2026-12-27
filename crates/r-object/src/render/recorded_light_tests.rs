@@ -443,6 +443,25 @@ fn a_soft_lamps_light_comes_in_steps_as_recorded() {
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
 }
 
+/// Under LightingStyle Soft a white PointLight of Brightness 1 gives a surface 1.9832 of light over its albedo (common.wgsl
+/// VOXEL_LIGHT_SURFACES_SOFT): a grey SmoothPlastic floor 6 studs under one of Range 16 and Brightness 0.88 with no other light, seen from
+/// 319 studs up through Roblox's default fog (studio-automation 3d-light/lane-voxel-colors, the place's Technology Voxel, Studio 0.751;
+/// means of 48x48 pixels round points `dx` and `dz` studs from the lamp). With 1.9753 every point was 0.3 to 0.5 of 255 darker.
+#[test]
+fn a_soft_lamp_gives_a_floor_as_much_light_as_recorded() {
+	let lamp = Vec3::new(-222.0, 34.0, -94.0);
+	let parts = [PartSpec { color: [163; 3], cast_shadow: false, ..floor(lamp - Vec3::Y * 7.0, Vec3::new(60.0, 2.0, 60.0)) }];
+	let mut scene = night_with(&parts, &[point(lamp.x, lamp.y, lamp.z, 0.88, 16.0, WHITE, true)], &[]);
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	let (eye, target) = (Vec3::new(-62.0, 319.29, 2.01), Vec3::new(-62.0, 32.0, 2.0));
+	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
+	let recorded = [(0.0, 0.0, 159.816), (8.0, 0.0, 143.756), (0.0, 8.0, 144.31), (8.0, 8.0, 113.997), (-8.0, -8.0, 114.214), (12.0, 0.0, 110.173), (12.0, 8.0, 75.777), (16.0, 0.0, 57.546)];
+	let points = recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])).collect();
+	assert_means(0.25, &Picture::of(&drawn, VIEW.0), 48, eye, target, 45.0, points);
+}
+
 /// What a lamp gives the voxels round it to the last recorded step (common.wgsl VOXEL_FADE_START, _END, _LENGTH, VOXEL_STEPS): of the 2,072
 /// different voxels read off white and grey floors 6 studs under single white PointLights without parts (studio-automation
 /// 3d-light/lane-voxel-fade, -fade-far, -colors, -scales-01, Technology Voxel, Studio 0.751) the ones that leave the constants the least
