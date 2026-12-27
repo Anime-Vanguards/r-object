@@ -2,6 +2,29 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-27: 209 more scenes are measured, 50 of them match
+
+These scenes had no recording whose textures were known to be loaded. Each now has two, from separate sessions of one Roblox build. 911 of 3,995 match, against
+861 before: 2,869 differ (2,710 before) and 215 aren't measured (424 before). It is the same r-object (f441afcc). No other scene moves and no limit changes, so
+the 50 more matches come from measuring, not from better drawing.
+
+- **Scenes with Plastic (122):** 6 match, 116 differ. 59 of the misses have no tile that is far off.
+  - Names over heads (58 differ): the letters are slightly bolder than Roblox's and sit a fraction of a pixel off. Health bars look the same. Four of the 58 show no
+    name; in those only the character's edges are off.
+  - Two models of one name (name-tags/two-overlapping, three-depths): r-object writes "Hamburgefonstiv~2" over the second. The
+    "~2" is how the recording it draws from tells them apart; it isn't part of the name.
+  - Plastic's fine grain sits in the right place with about the right strength in the three blocks measured, but isn't the same pixel for pixel. In decals/fuzz-15, a
+    block with a Texture on its top, r-object draws no grain at all.
+  - avatars/fuzz-14: a glowing ball worn at the waist is missing.
+- **Materials from before 2022 (63):** 41 match, 22 differ. DiamondPlate and Foil are too light, and Foil sparkles where Roblox's doesn't. Plastic's grain has the right
+  strength on an opaque block but a different pattern, and is too strong on a reflecting one.
+- **Terrain and sky (15):** sky/horizon matches. The 14 terrain and water scenes differ: r-object's ground is smaller at its edges than Roblox's, and a ball of terrain is
+  much smaller. Terrain's textures can't be confirmed one by one, so these pictures count because they agree with earlier ones from Studio.
+- **Glass at lower quality levels (8):** levels 16 and 18 match, levels 1 to 13 differ.
+- **One more:** sorting/crossed-from-place, which is recorded from its place file, differs by a few pixels where the two panes meet the floor.
+- **Held back (3):** name-tags/name-at-6, characters/composited-white and composited-orange. One picture shows a character that hadn't finished loading, and a lone R6 torso
+  is dark in some sessions and coloured in others. They are recorded again.
+
 ## 2026-12-27: 85 scenes with random particles get a verdict
 
 Fires, smoke, sparkles and explosions look different each time Roblox draws them, so most of these scenes had no verdict. They are now judged by many pictures
