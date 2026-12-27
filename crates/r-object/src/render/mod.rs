@@ -509,6 +509,15 @@ pub struct RenderStats {
 	pub room_refused: usize,
 }
 
+impl RenderStats {
+	/// Takes over what a ViewportFrame's world, drawn for this picture, warned of and could not load.
+	pub(crate) fn take_world(&mut self, world: RenderStats) {
+		self.warnings.extend(world.warnings);
+		self.missing.extend(world.missing);
+		self.any_missing |= world.any_missing;
+	}
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[doc(hidden)]

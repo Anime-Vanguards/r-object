@@ -1,7 +1,7 @@
 //! A render job: what to load, which views to draw, where to write them. The CLI runs jobs in
 //! process; the render service runs many at once against one warm renderer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -748,6 +748,16 @@ fn render_in_groups(renderer: &Renderer, scene: &Scene, requests: &[ViewRequest]
 	Ok((images, stats.unwrap_or_default()))
 }
 
+/// Adds the lines of `more` that `lines` has not, each once, in their order.
+fn add_new(lines: &mut Vec<String>, more: Vec<String>) {
+	if more.is_empty() {
+		return;
+	}
+	let mut seen: HashSet<&str> = lines.iter().map(String::as_str).collect();
+	let new: Vec<bool> = more.iter().map(|line| seen.insert(line)).collect();
+	lines.extend(more.into_iter().zip(new).filter_map(|(line, new)| new.then_some(line)));
+}
+
 /// Adds a further draw's stats to a job's: the first as they are, the next ones' times and counts added up.
 fn add_stats(stats: &mut Option<RenderStats>, more: RenderStats) {
 	match stats.as_mut() {
@@ -771,16 +781,8 @@ fn add_stats(stats: &mut Option<RenderStats>, more: RenderStats) {
 			stats.gui_ms += more.gui_ms;
 			stats.particles += more.particles;
 			stats.untrusted_stamp_hashes = stats.untrusted_stamp_hashes.max(more.untrusted_stamp_hashes);
-			for missing in more.missing {
-				if !stats.missing.contains(&missing) {
-					stats.missing.push(missing);
-				}
-			}
-			for warning in more.warnings {
-				if !stats.warnings.contains(&warning) {
-					stats.warnings.push(warning);
-				}
-			}
+			add_new(&mut stats.missing, more.missing);
+			add_new(&mut stats.warnings, more.warnings);
 			stats.gui_report.merge(&more.gui_report);
 		}
 	}
@@ -2344,6 +2346,18 @@ mod tests {
 			)
 		});
 		assert_eq!(written.unwrap(), (0..10).map(|i| i * 2).collect::<Vec<_>>());
+	}
+
+	/// The views of a job of several draws list what they miss and warn of once each, in the order met.
+	#[test]
+	fn stats_of_further_draws_add_only_new_lines() {
+		let lines = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+		let mut stats = None;
+		for (missing, warnings) in [(vec!["b", "a"], vec![]), (vec!["a", "c", "c"], vec!["x"]), (vec![], vec!["y", "x"]), (vec!["d", "b"], vec![])] {
+			add_stats(&mut stats, RenderStats { missing: lines(&missing), warnings: lines(&warnings), ..Default::default() });
+		}
+		let stats = stats.unwrap();
+		assert_eq!((stats.missing, stats.warnings), (lines(&["b", "a", "c", "d"]), lines(&["x", "y"])));
 	}
 
 	/// `ViewRequest::layers_only` is internal to cost passes and cannot be enabled via JSON input.

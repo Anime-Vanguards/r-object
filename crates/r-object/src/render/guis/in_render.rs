@@ -1283,9 +1283,7 @@ impl Renderer {
 				let sub_clip = world_clip(format!("{}#f{at}", gui.path));
 				match self.render_viewport(&viewport.scene, &picture, sub_clip.as_deref()) {
 					Ok((mut images, world)) => {
-						stats.warnings.extend(world.warnings);
-						stats.missing.extend(world.missing);
-						stats.any_missing |= world.any_missing;
+						stats.take_world(world);
 						if let Some(texture) = images.pop().and_then(|image| image.texture) {
 							let view = texture.create_view(&Default::default());
 							worlds.entry(index).or_default().pictures.push(Picture { texture: Some(texture), view, framed: at, image: None });
@@ -1342,9 +1340,7 @@ impl Renderer {
 			let sub_clip = world_clip(format!("{}#w", gui.path));
 			match self.render_viewport(&viewport.scene, &window, sub_clip.as_deref()) {
 				Ok((mut images, world)) => {
-					stats.warnings.extend(world.warnings);
-					stats.missing.extend(world.missing);
-					stats.any_missing |= world.any_missing;
+					stats.take_world(world);
 					if let Some(image) = images.pop()
 						&& let Some(texture) = image.texture
 					{
