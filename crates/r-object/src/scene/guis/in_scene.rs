@@ -342,8 +342,7 @@ impl Pictured {
 			}
 		}
 		if let Some(grid) = grid.filter(|grid| *grid > 0.0) {
-			let snap = |edge: f32| (edge * grid + 0.5).floor() / grid;
-			let [left, top, right, bottom] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]].map(snap);
+			let [left, top, right, bottom] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]].map(|edge| on_pixel(edge, grid));
 			rect = [left, top, right - left, bottom - top];
 		}
 		(rect[2] > 0.0 && rect[3] > 0.0).then_some(ImagePlace { rect, uv })

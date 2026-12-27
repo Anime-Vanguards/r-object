@@ -46,7 +46,7 @@ fn what_holds_a_viewport_frame_cuts_its_world() {
 		let cell = model.child(gui, object("Frame", [CELL, CELL, 240, 240]));
 		let holder = holders.into_iter().fold(cell, |parent, holder| model.child(parent, holder));
 		let stand = Affine3A::look_at_rh(Vec3::new(0.0, 3.0, 14.0), Vec3::ZERO, Vec3::Y).inverse();
-		let frame = object("ViewportFrame", place).with_property("Ambient", rgb([200; 3])).with_property("LightColor", rgb([140; 3])).with_property("CameraCFrame", cframe(stand)).with_property("CameraFieldOfView", 40.0f32);
+		let frame = object("ViewportFrame", place).with_property("Ambient", rgb([200; 3])).with_property("LightColor", rgb([140; 3])).with_property("CameraCFrame", cframe(stand)).with_property("CameraFieldOfView", 40.0f32.to_radians());
 		let frame = model.child(holder, frame);
 		let turned = Affine3A::from_rotation_translation(glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, 0.6, 0.0), Vec3::new(-2.0, 0.6, 0.0));
 		let parts: Vec<Ref> = [

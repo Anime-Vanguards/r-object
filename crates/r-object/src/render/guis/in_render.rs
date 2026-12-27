@@ -97,7 +97,12 @@ impl Moment {
 			draw.corners = draw.corners_in(self.key.extent());
 		}
 		draw.key = self.key;
-		draw.numbers = Some(gui.numbered().iter().map(|numbered| self.frames.iter().position(|frame| frame == numbered)).collect());
+		// (a frame that also cuts others is there twice, laid out at one place: its first number)
+		let mut numbers: HashMap<rbx_dom_weak::types::Ref, usize, foldhash::fast::RandomState> = Default::default();
+		for (number, &frame) in self.frames.iter().enumerate() {
+			numbers.entry(frame).or_insert(number);
+		}
+		draw.numbers = Some(gui.numbered().iter().map(|numbered| numbers.get(numbered).copied()).collect());
 		for at in 0..draw.framed.len() {
 			let number = draw.number(draw.framed[at].viewport);
 			draw.framed[at].over = number.and_then(|number| self.overs.iter().find(|(viewport, _)| *viewport == number)).and_then(|(_, over)| *over);

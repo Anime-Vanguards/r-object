@@ -1112,7 +1112,7 @@ impl FramedDraw {
 		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(Some(texture), number)));
 		let grid = draw.key.glyph_scale().unwrap_or(texture.fit.scale);
 		let [x, y, width, height] = placed.rect;
-		let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| if viewport.rotation == 0.0 { (edge * grid + 0.5).floor() / grid } else { edge });
+		let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| if viewport.rotation == 0.0 { crate::scene::guis::in_scene::on_pixel(edge, grid) } else { edge });
 		let drawn = [left, top, right - left, bottom - top];
 		if !(drawn[2] > 0.0 && drawn[3] > 0.0) {
 			return None;

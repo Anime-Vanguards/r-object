@@ -2633,6 +2633,160 @@ use crate::render::gui_letters::Look;
 		}
 	}
 
+	/// Two frames one under the other in a ScrollingFrame with both its bars, all at half size by a UIScale (in
+	/// [`laid_out_view`]): the frames are twice as wide as it, and the second ends below it. With the scene, the frames as in
+	/// [`laid_out_frames`], where the ScrollingFrame is, and what its bars leave of it.
+	fn scrolled_frames() -> (Scene, Vec<LaidOutFrame>, [f32; 4], [f32; 4]) {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{CFrame, Color3, Enum, Matrix3, UDim, UDim2, Variant, Vector3};
+
+		let at = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let mut model = ModelBuilder::new("Scene");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+		let screen = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_name("Shop"));
+		let scrolling = InstanceBuilder::new("ScrollingFrame")
+			.with_property("Position", at(100, 100))
+			.with_property("Size", at(400, 300))
+			.with_property("CanvasSize", at(800, 420))
+			.with_property("ScrollBarThickness", 20i32)
+			.with_property("ScrollBarImageColor3", Color3::new(0.0, 0.0, 0.0))
+			.with_property("BackgroundTransparency", 1.0f32)
+			.with_property("BorderSizePixel", 0i32);
+		let scrolling = model.child(screen, scrolling);
+		model.child(scrolling, InstanceBuilder::new("UIScale").with_property("Scale", 0.5f32));
+		model.child(scrolling, InstanceBuilder::new("UIListLayout").with_property("Padding", UDim::new(0.0, 20)).with_property("SortOrder", Enum::from_u32(0)));
+		const COLORS: [[u8; 3]; 2] = [[255, 0, 0], [0, 0, 255]];
+		for (name, color) in ["A", "B"].into_iter().zip(COLORS) {
+			let frame = InstanceBuilder::new("ViewportFrame").with_name(name).with_property("Size", at(800, 200)).with_property("BackgroundColor3", Color3::new(0.5, 0.5, 0.5)).with_property("BorderSizePixel", 0i32);
+			let frame = model.child(scrolling, frame);
+			let part = model.part(&PartSpec { name: "Block".into(), size: glam::Vec3::splat(4.0), color, cast_shadow: false, ..Default::default() });
+			model.dom.transfer_within(part, frame);
+			let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 10.0), Matrix3::identity())).with_property("FieldOfView", 40.0f32));
+			model.set(frame, "CurrentCamera", Variant::Ref(camera));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		assert_eq!((scene.guis.len(), scene.guis[0].viewports.len()), (1, 2), "{:?}", scene.warnings);
+		let expected = vec![([100.0, 100.0, 400.0, 100.0], 0.5, COLORS[0]), ([100.0, 210.0, 400.0, 100.0], 0.5, COLORS[1])];
+		(scene, expected, [100.0, 100.0, 200.0, 150.0], [100.0, 100.0, 190.0, 140.0])
+	}
+
+	/// In an image of [`scrolled_frames`], the frames' grey backgrounds and their worlds end where the bars begin (`window`): each
+	/// part is 69 pixels a side in the middle of its frame, both cut at the right and the second at the bottom too.
+	fn assert_cut_by_the_bars(rgba: &[u8], window: [f32; 4]) {
+		let pixel = |x: usize, y: usize| -> [i32; 3] { std::array::from_fn(|channel| rgba[(y * 800 + x) * 4 + channel] as i32) };
+		let (right, bottom) = ((window[0] + window[2]) as usize, (window[1] + window[3]) as usize);
+		for (x, y) in [(103, 103), (right - 4, 103), (103, bottom - 4)] {
+			assert!(pixel(x, y).iter().all(|channel| (100..160).contains(channel)), "a background at {x}, {y}: {:?}", pixel(x, y));
+		}
+		for (color, top, end) in [([255, 0, 0], 116, 184), ([0, 0, 255], 226, bottom)] {
+			let own = |p: [i32; 3]| (0..3).all(|channel| if color[channel] > 128 { p[channel] > 150 } else { p[channel] < 90 });
+			let (mut low, mut high) = ([usize::MAX; 2], [0usize; 2]);
+			for (x, y) in (0..600).flat_map(|y| (0..800).map(move |x| (x, y))).filter(|&(x, y)| own(pixel(x, y))) {
+				(low, high) = ([low[0].min(x), low[1].min(y)], [high[0].max(x + 1), high[1].max(y + 1)]);
+			}
+			let near = |a: usize, b: usize| a.abs_diff(b) <= 2;
+			assert!(near(low[0], 266) && near(low[1], top) && near(high[1], end), "the part of colour {color:?} at {low:?}..{high:?}, not at 266, {top} and down to {end}");
+			assert!(high[0] == right && high[1] <= bottom, "the part of colour {color:?} at {low:?}..{high:?}, not cut at {right}, {bottom}");
+		}
+	}
+
+	/// The worlds in a scaled ScrollingFrame end where its bars begin, by where its GUI's image says it was laid out.
+	#[test]
+	fn worlds_in_a_scrolling_frame_end_at_its_bars() {
+		let state = FixtureState::new("scrolled-frames");
+		let renderer = state.renderer();
+		let request = laid_out_view();
+		let camera = request.camera.place(None, request.width, request.height);
+		let (scene, expected, holder, window) = scrolled_frames();
+		let gui = &scene.guis[0];
+		assert_eq!(gui.numbered().len(), 3, "its two frames and what cuts them");
+		let holds = |[x, y, w, h]: [f32; 4], column: u32, row: u32| (x..x + w).contains(&(column as f32 + 0.5)) && (y..y + h).contains(&(row as f32 + 0.5));
+		let mut images = Vec::new();
+		for draw in plan(&scene, &camera, &request) {
+			let (columns, rows) = r_interface::image_size(draw.key.canvas(), draw.key.scale(), draw.key.margin());
+			for key in draw.keys() {
+				// the GUI's own image: the frames' grey backgrounds, cut, and where all three are; what draws over a frame: nothing
+				let own = key == draw.key;
+				let mut rgba = Vec::new();
+				for row in 0..rows {
+					for column in 0..columns {
+						let shown = own && holds(window, column, row) && expected.iter().any(|(rect, ..)| holds(*rect, column, row));
+						rgba.extend(if shown { [128, 128, 128, 255] } else { [0; 4] });
+					}
+				}
+				let mut image = GuiImage::from_rgba(columns, rows, rgba).unwrap();
+				if own {
+					let laid = |rect: [f32; 4]| Some(crate::scene::guis::Laid { rect, scale: 0.5 });
+					let mut frames: Vec<Option<crate::scene::guis::Laid>> = gui.viewports.iter().map(|viewport| laid(expected[laid_out_index(viewport, &expected)].0)).collect();
+					frames.push(laid(holder));
+					image.frames = Some(super::super::gui_files::Frames::from(frames));
+				}
+				images.push((key, Arc::new(image), false));
+			}
+		}
+		let (image, _) = view_with_images(&renderer, &scene, &request, images);
+		assert_cut_by_the_bars(&image.rgba, window);
+	}
+
+	/// The same through the r-interface R_OBJECT_R_INTERFACE names, which draws the backgrounds and says where it laid the frames
+	/// and the ScrollingFrame out: its own bars leave the same room. Skipped as the test below.
+	#[test]
+	fn worlds_in_a_scrolling_frame_end_at_its_bars_through_r_interface() {
+		if r_interface::drawn_in_process() {
+			eprintln!("skipped: this process draws its GUIs in process (another test's stand-in for r-interface)");
+			return;
+		}
+		let Some(found) = r_interface::locate().filter(|_| std::env::var_os("R_OBJECT_R_INTERFACE").is_some_and(|value| !value.is_empty())) else {
+			eprintln!("skipped: R_OBJECT_R_INTERFACE names no r-interface");
+			return;
+		};
+		let state = FixtureState::new("scrolled-frames-r-interface");
+		let renderer = state.renderer();
+		let request = laid_out_view();
+		let (scene, expected, _, window) = scrolled_frames();
+		let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		assert!(stats.warnings.iter().all(|warning| warning.starts_with("nothing to frame")), "r-interface at {}: {:?}", found.display(), stats.warnings);
+		let camera = request.camera.place(None, request.width, request.height);
+		let draws = plan(&scene, &camera, &request);
+		let textures = renderer.gui_textures_reported(&scene, &draws.iter().collect::<Vec<_>>(), &mut Vec::new(), &mut HashMap::new());
+		let (draw, gui) = (&draws[0], &scene.guis[0]);
+		let texture = textures.get(&draw.key).map(Arc::as_ref);
+		assert_eq!(draw.windows(gui, texture)[&gui.viewports[0].clips[0].holder], window, "what the bars leave");
+		for (number, viewport) in gui.viewports.iter().enumerate() {
+			assert_eq!(laid(texture, number).map(|laid| laid.rect), Some(expected[laid_out_index(viewport, &expected)].0));
+		}
+		assert_cut_by_the_bars(&images[0].rgba, window);
+	}
+
+	/// An older image kept in view doesn't say where it would have what holds a frame only since then: that cuts nothing until the
+	/// next image, while what the image knows still cuts.
+	#[test]
+	fn what_an_older_image_does_not_know_cuts_nothing_yet() {
+		use crate::scene::guis::in_scene::{Clip, Placement, Viewport};
+		use rbx_dom_weak::types::Ref;
+		let (scene, ..) = scrolled_frames();
+		let request = laid_out_view();
+		let mut draw = plan(&scene, &request.camera.place(None, request.width, request.height), &request).remove(0);
+		let (since, known) = (Ref::new(), Ref::new());
+		let place = |offset: f32| Placement { size: [0.0, 50.0, 0.0, 50.0], position: [0.0, offset, 0.0, offset], anchor: [0.0; 2] };
+		let mut gui = bare_gui("Shop", scene.guis[0].kind.clone());
+		gui.viewports = vec![Viewport {
+			placement: vec![place(10.0), place(5.0), place(0.0)],
+			clips: vec![Clip { depth: 1, holder: since, bars: None }, Clip { depth: 2, holder: known, bars: None }],
+			..scene.guis[0].viewports[0].clone()
+		}];
+		assert_eq!(gui.numbered(), [gui.viewports[0].frame, since, known]);
+		// (no image says where anything is here: each lies where it places itself)
+		let rects = |draw: &GuiDraw| {
+			let windows = draw.windows(&gui, None);
+			[since, known].map(|holder| windows.get(&holder).copied())
+		};
+		assert_eq!(rects(&draw), [Some([10.0, 10.0, 50.0, 50.0]), Some([15.0, 15.0, 50.0, 50.0])]);
+		draw.numbers = Some(vec![Some(0), None, Some(1)]);
+		assert_eq!(rects(&draw), [None, Some([15.0, 15.0, 50.0, 50.0])]);
+	}
+
 	/// The same scenes drawn through the r-interface R_OBJECT_R_INTERFACE names: each world's rect is the rect r-interface drew
 	/// its frame's background in, found in the picture, and its part lies on that background alone. Skipped unless the variable
 	/// names one (not whichever r-interface happens to be beside the checkout or on the PATH), or when this process draws its
