@@ -164,7 +164,8 @@ struct Light {
 	// x the first of the light's six shadow map layers, -1 without Shadows, y 1 with Shadows, z how
 	// far behind a SurfaceLight's face its shadow is cast from, w its faces' texels a side
 	shadow: vec4<f32>,
-	// what its voxels give (`voxel_light`): rgb 1.98 · Brightness · Color², w how far they reach
+	// what its voxels give (`voxel_light`): rgb 1.98 · Brightness · Color² (Color as
+	// `voxel_channel` has it), w how far they reach
 	voxel_color: vec4<f32>,
 	// x 1 when far surfaces take its voxels, 0 for a light placed with a playback; y what its shadow's depth
 	// goes over (the longest Range of the shadowed lights at its position, a SurfaceLight's from its shadow's point);

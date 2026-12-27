@@ -30,7 +30,7 @@ pub struct LightData {
 	#[doc(hidden)]
 	pub shadow: [f32; 4],
 	/// What its voxels give particles, beams, trails and far surfaces (common.wgsl `voxel_light`):
-	/// rgb 1.98 · Brightness · Color², w how far from the light they reach
+	/// rgb 1.98 · Brightness · Color², Color as `voxel_channel` has it, w how far from the light they reach
 	#[doc(hidden)]
 	pub voxel_color: [f32; 4],
 	/// x: 1 when far surfaces take its voxels, 0 for a light placed with a playback (light-latency);
