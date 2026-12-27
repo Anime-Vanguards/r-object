@@ -269,7 +269,7 @@ impl Studio {
 	}
 
 	fn view(&self, scene: &Scene, background: f32) -> (Vec<u8>, Vec<String>) {
-		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([background; 3]), bloom: false, ..Default::default() };
+		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 }, background: Background::Light([background; 3]), bloom: false, ..Default::default() };
 		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 		(images[0].rgba.clone(), stats.missing)
 	}

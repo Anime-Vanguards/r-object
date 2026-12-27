@@ -68,7 +68,7 @@ impl Bench {
 			width: WIDTH,
 			height: HEIGHT,
 			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -30.0], target: [0.0; 3], fov: 40.0 },
-			background: Background::Color([background; 3]),
+			background: Background::Light([background; 3]),
 			bloom: false,
 			..Default::default()
 		};

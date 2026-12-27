@@ -218,6 +218,9 @@ enum Pass {
 	NearRows,
 	/// A premultiplied layer (the level binding) over the source
 	Over,
+	/// Over a flat background: what the scene covers as a picture, and that picture as the alpha of the scene's
+	Cover,
+	Covered,
 	/// BlurEffect: the blurred level mixed with the scene
 	BlurOut,
 	/// SunRaysEffect: where the sky shows, how much of each pixel's way to the sun is open sky, then the rays
@@ -313,6 +316,8 @@ impl PostPipelines {
 				Pass::NearSpread => "fs_dof_near_spread",
 				Pass::NearRows => "fs_dof_near_rows",
 				Pass::Over => "fs_post_over",
+				Pass::Cover => "fs_post_cover",
+				Pass::Covered => "fs_post_covered",
 				Pass::BlurOut => "fs_post_blur_out",
 				Pass::SunRaysSky => "fs_sun_rays_sky",
 				Pass::SunRaysOpen => "fs_sun_rays_open",
@@ -499,11 +504,14 @@ pub struct PostPasses<'a> {
 	pipelines: &'a Lazy<PostPipelines>,
 	views: Vec<wgpu::TextureView>,
 	passes: Vec<(wgpu::BindGroup, &'a wgpu::RenderPipeline, usize)>,
+	/// The pictures hold the light of a flat background under the scene ([`super::Background::Color`]): their rgb is all the light of
+	/// a pixel and their alpha what the scene covers of it
+	flat: bool,
 }
 
 impl<'a> PostPasses<'a> {
-	pub fn new(pipelines: &'a Lazy<PostPipelines>) -> Self {
-		Self { pipelines, views: Vec::new(), passes: Vec::new() }
+	pub fn new(pipelines: &'a Lazy<PostPipelines>, flat: bool) -> Self {
+		Self { pipelines, views: Vec::new(), passes: Vec::new(), flat }
 	}
 
 	fn target(&mut self, lease: &Lease, label: &str, (width, height): (u32, u32), format: wgpu::TextureFormat) -> usize {
@@ -526,7 +534,8 @@ impl<'a> PostPasses<'a> {
 	}
 
 	#[allow(clippy::too_many_arguments)]
-	fn pass(&mut self, lease: &Lease, pipeline: &'a wgpu::RenderPipeline, source: &wgpu::TextureView, uniform: PostUniform, mid: &wgpu::TextureView, near: &wgpu::TextureView, depth: &wgpu::TextureView, target: usize) {
+	fn pass(&mut self, lease: &Lease, pipeline: &'a wgpu::RenderPipeline, source: &wgpu::TextureView, mut uniform: PostUniform, mid: &wgpu::TextureView, near: &wgpu::TextureView, depth: &wgpu::TextureView, target: usize) {
+		uniform.lens[2] = f32::from(self.flat);
 		let buffer = lease.buffer("post params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 		let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("post"),
@@ -631,9 +640,27 @@ impl<'a> PostPasses<'a> {
 	}
 
 	/// The field alone: the scene target `color` (premultiplied √x, `size` render pixels) blurred by its
-	/// `depth`, into a new target of the same kind; returns its index.
+	/// `depth`, into a new target of the same kind; returns its index. Over a flat background what the scene covers is
+	/// blurred by the same passes, so a pixel is as covered as the scene's light reaches it.
 	#[allow(clippy::too_many_arguments)]
 	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
+		let blurred = self.field_of(lease, color, depth, size, focus, view, filler);
+		if !self.flat {
+			return blurred;
+		}
+		let cover = self.target(lease, "dof cover", size, HDR_FORMAT);
+		self.pass(lease, self.pipelines.pipeline(Pass::Cover), color, PostUniform::default(), filler, filler, depth, cover);
+		let cover = self.views[cover].clone();
+		let cover = self.field_of(lease, &cover, depth, size, focus, view, filler);
+		let (blurred, cover) = (self.views[blurred].clone(), self.views[cover].clone());
+		let output = self.target(lease, "dof covered", size, HDR_FORMAT);
+		self.pass(lease, self.pipelines.pipeline(Pass::Covered), &blurred, PostUniform::default(), &cover, filler, depth, output);
+		output
+	}
+
+	/// [`Self::field`]'s passes on one picture; its alpha is 1.
+	#[allow(clippy::too_many_arguments)]
+	fn field_of(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let focus = [focus[0], focus[1], focus[2], if has_near_layer(focus) { focus[3] } else { 0.0 }];
 		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, 0.0, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
 		let far = if focus[2] > 0.0 { self.far_level(lease, color, depth, size, uniform, filler) } else { filler.clone() };

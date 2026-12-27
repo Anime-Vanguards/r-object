@@ -61,7 +61,7 @@ fn a_flush_forcefield_glows_alike_up_to_the_edges_of_what_it_touches() {
 	let scene = crate::scene::extract::extract(&model.into_document());
 	// 4 studs are 30.4 of the 64 pixels across the wall's front: pixels 17 to 46 are covered whole
 	let fov = 2.0 * (4.0f32 / 30.4 * 32.0 / 10.0).atan().to_degrees();
-	let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov }, background: Background::Color([1.0; 3]), bloom: false, ..Default::default() };
+	let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov }, background: Background::Light([1.0; 3]), bloom: false, ..Default::default() };
 	let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 	let green = |x: usize, y: usize| images[0].rgba[(y * 64 + x) * 4 + 1];
 	let middle = green(32, 32);

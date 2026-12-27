@@ -14,8 +14,12 @@ pub enum Background {
 	/// Alpha 0: a PNG with straight alpha, over black the image of a black background (light that
 	/// covers nothing tints what is behind it; notes/render.md "Transparent backgrounds").
 	Transparent,
-	/// A flat sRGB colour (0..1).
+	/// A flat sRGB colour (0..1), shown as it is wherever the scene covers nothing.
 	Color([f32; 3]),
+	/// Tests: a colour (0..1, squared) as light behind the scene, exposed and through the tone curve like the scene's own.
+	#[doc(hidden)]
+	#[serde(skip)]
+	Light([f32; 3]),
 	/// A ViewportFrame's target: cleared to its background, an sRGB colour (0..1) at an opacity (1 -
 	/// BackgroundTransparency), and written as a PNG with straight alpha. Studio averages its samples'
 	/// colours as they are, so a part's edge mixes the clear colour in at full strength whatever its
@@ -147,6 +151,7 @@ impl ViewRequest {
 			Background::Transparent => (1, [0; 4]),
 			Background::Color([r, g, b]) => (2, [r.to_bits(), g.to_bits(), b.to_bits(), 0]),
 			Background::Frame { color: [r, g, b], alpha } => (3, [r.to_bits(), g.to_bits(), b.to_bits(), alpha.to_bits()]),
+			Background::Light([r, g, b]) => (4, [r.to_bits(), g.to_bits(), b.to_bits(), 0]),
 		};
 		ViewKey {
 			width: *width,

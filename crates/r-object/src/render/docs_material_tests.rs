@@ -72,7 +72,7 @@ impl Bench {
 
 	/// The scene from 10 studs before the face at -Z, nothing missing.
 	fn picture(&self, scene: &Scene, background: f32) -> Picture {
-		self.view(scene, ViewRequest { background: Background::Color([background; 3]), ..front() })
+		self.view(scene, ViewRequest { background: Background::Light([background; 3]), ..front() })
 	}
 
 	fn view(&self, scene: &Scene, request: ViewRequest) -> Picture {

@@ -290,7 +290,7 @@ fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32>
 	// 8 pixels a stud
 	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
 	// a background's colour is squared to light
-	let behind = Background::Color([BEHIND_THE_BAR.sqrt(); 3]);
+	let behind = Background::Light([BEHIND_THE_BAR.sqrt(); 3]);
 	let request = ViewRequest { width: 644, height: 404, background: behind, bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
 	let mut model = ModelBuilder::new("Docs");
 	let bar = model.part(&board("Bar", Vec3::new(-0.75, 0.0, 0.5), Vec3::new(2.0, 60.0, 1.0), [0; 3]));

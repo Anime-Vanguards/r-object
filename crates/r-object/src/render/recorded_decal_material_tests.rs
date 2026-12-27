@@ -56,7 +56,7 @@ fn a_decal_on_a_file_mesh_shines_by_its_parts_own_material() {
 	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 60.0], target: [0.0; 3], fov: 24.0 };
 	let project = camera.place(None, width, height).view_projection(width as f32 / height as f32);
 	// (white behind them, so that a ball that isn't drawn reads as none)
-	let request = ViewRequest { width, height, camera, background: Background::Color([1.0; 3]), bloom: false, ..Default::default() };
+	let request = ViewRequest { width, height, camera, background: Background::Light([1.0; 3]), bloom: false, ..Default::default() };
 	let pixels = kit.render(&scene, &request);
 	for ([x, y], material, textured, recorded) in balls {
 		for ((right, up), studio) in POINTS.into_iter().zip(recorded) {

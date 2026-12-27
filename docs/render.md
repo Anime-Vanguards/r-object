@@ -56,7 +56,7 @@ Tip: Appending `#lod=N` to a mesh URI forces LOD level `N` from that mesh file's
 - `--size WxH`: output dimensions in pixels (default `1536x1536`).
 - `--supersample N`: render at `N`x resolution (1 to 4) and downsample.
 - `--msaa 1|4`: multisample antialiasing level.
-- `--background sky|transparent|#rrggbb`: background mode.
+- `--background sky|transparent|#rrggbb`: background mode. A colour is drawn as asked for wherever nothing covers it, whatever the exposure, a `ColorCorrectionEffect` or the bloom make of light. Behind Glass, see-through parts and additive effects it still lies as light. Light that covers nothing (`LightEmission`) hides the colour by its brightness, as with `transparent`.
 - `--no-bloom`: disable bloom post-processing.
 - `--no-billboards` (job JSON: `"noBillboards"`): leave out every `BillboardGui`, the tags, counters and name plates a game floats over its world, for a clean shot of a map. `SurfaceGui`s stay, as they are drawn on parts (signs, a moon); to leave out a single GUI or part, use `--parent "<path>="`.
 

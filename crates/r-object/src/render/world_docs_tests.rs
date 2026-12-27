@@ -70,7 +70,7 @@ fn dark(pixel: [i32; 3]) -> bool {
 
 fn looking(studio: &Studio, scene: &Scene, camera: CameraSpec, background: f32) -> Shot {
 	super::plain_frames::draw();
-	let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera, background: Background::Color([background; 3]), bloom: false, gui_scale: Some(1.0), ..Default::default() };
+	let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera, background: Background::Light([background; 3]), bloom: false, gui_scale: Some(1.0), ..Default::default() };
 	let (images, _) = studio.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 	Shot(images[0].rgba.clone())
 }

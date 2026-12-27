@@ -3,10 +3,10 @@
 	#[test]
 	fn mobile_opaque_resolve_leaves_other_display_transforms_on_the_full_pipeline() {
 		use super::super::ResolveUniform;
-		let plain = ResolveUniform { params: [0.5, 1.0, 1.0, 0.0], correction: [0.0; 4], tint: [1.0; 4], bloom: [1.0; 4], rays: [0.0, 0.0, 0.0, 0.9] };
+		let plain = ResolveUniform { params: [0.5, 1.0, 1.0, 0.0], correction: [0.0; 4], tint: [1.0; 4], bloom: [1.0; 4], rays: [0.0, 0.0, 0.0, 0.9], background: [0.0; 4] };
 		assert_eq!(plain.pipeline(true), Key::ResolveOpaque);
 		assert_eq!(plain.pipeline(false), Key::Resolve);
-		for (curve, supersample, alpha) in [(0.0, 1.0, 0.0), (2.0, 1.0, 0.0), (1.0, 2.0, 0.0), (1.0, 1.0, 1.0), (1.0, 1.0, 2.0)] {
+		for (curve, supersample, alpha) in [(0.0, 1.0, 0.0), (2.0, 1.0, 0.0), (1.0, 2.0, 0.0), (1.0, 1.0, 1.0), (1.0, 1.0, 2.0), (1.0, 1.0, 3.0)] {
 			assert_eq!(ResolveUniform { params: [0.5, curve, supersample, alpha], ..plain }.pipeline(true), Key::Resolve);
 		}
 		assert_eq!(ResolveUniform { correction: [0.0, 0.0, 0.0, 1.0], ..plain }.pipeline(true), Key::Resolve);

@@ -9,7 +9,8 @@ struct PostParams {
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
 	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
-	// orthographic one's, render::camera PULL)
+	// orthographic one's, render::camera PULL); z 1 where the picture holds the light of a flat background under it
+	// (Background::Color): its rgb is all the light of a pixel, its alpha what the scene hides of it
 	lens: vec4<f32>,
 	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers and z the most √x it takes of one and holds; fs_post_far has
 	// its own
@@ -53,12 +54,17 @@ fn light_on_scene(uv: vec2<f32>) -> vec3<f32> {
 	return glow + textureSampleLevel(level_near, post_sampler, uv, 0.0).rgb * post.blur.z;
 }
 
+// How much of that light a pixel takes that hides so much of the background: over a flat background, which shows as its own colour, the hidden share
+fn takes_light(covered: f32) -> f32 {
+	return select(1.0, saturate(covered), post.lens.z > 0.5);
+}
+
 // The sharp picture a BlurEffect under Size 12 mixes in: the scene with that light on it, as premultiplied √x
 @fragment
 fn fs_post_lit(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let scene = textureLoad(source, vec2<i32>(input.clip.xy), 0);
 	let uv = input.clip.xy / vec2<f32>(textureDimensions(source));
-	return half_stored(vec4<f32>(sqrt(scene.rgb * scene.rgb + light_on_scene(uv)), scene.a));
+	return half_stored(vec4<f32>(sqrt(scene.rgb * scene.rgb + light_on_scene(uv) * takes_light(scene.a)), scene.a));
 }
 
 // BlurEffect's level: each texel the mean √x of the texels.x by texels.y render pixels it covers, read bilinearly where those are
@@ -80,7 +86,7 @@ fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 	}
 	let scene = sum / f32(taps.x * taps.y);
-	let lit = sqrt(scene.rgb * scene.rgb + light_on_scene(input.clip.xy * covered / size));
+	let lit = sqrt(scene.rgb * scene.rgb + light_on_scene(input.clip.xy * covered / size) * takes_light(scene.a));
 	return half_stored(vec4<f32>(min(lit, vec3<f32>(post.texels.z)), scene.a));
 }
 
@@ -109,6 +115,9 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let sharp = textureLoad(source, vec2<i32>(input.clip.xy), 0);
 	let level = textureSampleLevel(level_mid, post_sampler, input.clip.xy / vec2<f32>(textureDimensions(source)), 0.0);
 	let light = mix(vec4<f32>(premultiplied_radiance(sharp), sharp.a), vec4<f32>(premultiplied_radiance(level), level.a), post.blur.x);
+	if (post.lens.z > 0.5) {
+		return half_stored(vec4<f32>(sqrt(light.rgb), light.a));
+	}
 	let straight = select(vec3<f32>(0.0), light.rgb / light.a, light.a > 1e-5);
 	return half_stored(vec4<f32>(sqrt(straight) * light.a, light.a));
 }
@@ -159,6 +168,9 @@ fn dof_near_amount(pixel: vec2<i32>) -> f32 {
 }
 
 fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
+	if (post.lens.z > 0.5) {
+		return texel.rgb * texel.rgb;
+	}
 	// the scene target holds premultiplied √x
 	let straight = select(vec3<f32>(0.0), texel.rgb / texel.a, texel.a > 1e-5);
 	return straight * straight * texel.a;
@@ -505,4 +517,18 @@ fn fs_post_over(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let below = textureLoad(source, pixel, 0);
 	let layer = textureSampleLevel(level_mid, post_sampler, input.clip.xy / (vec2<f32>(textureDimensions(level_mid)) * max(post.texels.x, 1.0)), 0.0);
 	return half_stored(vec4<f32>(layer.rgb + below.rgb * (1.0 - layer.a), layer.a + below.a * (1.0 - layer.a)));
+}
+
+// What the scene covers of each pixel, as light: a picture the depth of field spreads as it spreads the scene
+@fragment
+fn fs_post_cover(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return half_stored(vec4<f32>(vec3<f32>(sqrt(saturate(textureLoad(source, vec2<i32>(input.clip.xy), 0).a))), 1.0));
+}
+
+// The depth of field's picture with what is covered of it (`level_mid`, that spread picture) as its alpha
+@fragment
+fn fs_post_covered(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(input.clip.xy);
+	let covered = textureLoad(level_mid, pixel, 0).r;
+	return half_stored(vec4<f32>(textureLoad(source, pixel, 0).rgb, saturate(covered * covered)));
 }
