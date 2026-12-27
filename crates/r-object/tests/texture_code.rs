@@ -22,6 +22,9 @@ const OUTSIDE: &[&str] = &[
 	"self.assets.fetch",
 	// in the file's name
 	"self.gpu.supports_bc",
+	// whether Roblox refuses a material's normal map: no file is kept of what is made beside a refused one (texels::Made::lasting)
+	"refused_for_good",
+	"self.assets.local_only",
 ];
 
 /// `source` without its tests, comments and string literals.
