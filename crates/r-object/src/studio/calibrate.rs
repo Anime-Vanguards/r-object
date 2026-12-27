@@ -2226,7 +2226,7 @@ pub fn tintmask_ramp() -> Result<Experiment> {
 	let cases: [(&str, [u8; 3], [f32; 3]); 2] = [("warm", [204, 128, 77], [0.3, 0.6, 0.9]), ("dark", [56, 43, 31], [0.25, 0.2, 0.22])];
 	const STEPS: usize = 8;
 	// in an editable-images folder: r-object decodes them as the EditableImages Studio and the client draw (with the
-	// square, render::is_editable_image_uri), not as uploaded maps
+	// square, scene::is_editable_image_uri), not as uploaded maps
 	let images = output::state_dir().join("inputs").join("editable-images").join("tintmask-ramp");
 	let mut model = ModelBuilder::new("TintMaskRamp");
 	let mut probes = Vec::new();
@@ -2293,7 +2293,7 @@ pub fn tintmask_emission() -> Result<Experiment> {
 	use rbx_dom_weak::types::{Color3, ContentId, Enum};
 
 	// in an editable-images folder: r-object decodes them as the EditableImages Studio and the client draw (with the
-	// square, render::is_editable_image_uri), not as uploaded maps
+	// square, scene::is_editable_image_uri), not as uploaded maps
 	let images = output::state_dir().join("inputs").join("editable-images").join("tintmask-emission");
 	let mut model = ModelBuilder::new("TintMaskEmission");
 	let mut probes = Vec::new();

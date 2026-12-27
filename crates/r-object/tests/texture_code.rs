@@ -10,6 +10,9 @@ use std::path::Path;
 const OUTSIDE: &[&str] = &[
 	// which asset a key stands for (texels::raw_key asks it whether a key gets RAW_PREFIX): the key is in the file's name
 	"downloads::key_source",
+	// whether a file is an EditableImage's or a copy of one: the kept file's name says which (texture_files::local_name)
+	"scene::is_editable_image_uri",
+	"scene::is_image_copy_uri",
 	// types
 	"Renderer",
 	// the row alignment and extent of the file's layout: wgpu's constants

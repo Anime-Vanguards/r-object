@@ -2,7 +2,8 @@
 //! Where a Highlight shows on a part whose SurfaceAppearance is in AlphaMode Transparency, and what such a part hides of another's,
 //! against an unmodified Studio, recorded through its documented scripting API and screen captures (studio-public-api
 //! highlight-cutout: cards.luau, edges.luau, columns.luau and vertex-alpha.luau, two takes each in Edit mode from separate sessions and
-//! one on a play test's client; cards-far.luau, one on the client; Studio 0.751.0.7511605), graphics quality level 21.
+//! one on a play test's client; cards-far.luau, one on the client; Studio 0.751.0.7511605), graphics quality level 21. The cards with an
+//! EditableImage: studio-automation fixtures/cut-out-highlights.luau, two takes on a client of 0.751, the second one mirrored.
 
 use super::fixture_state::{FixtureState, file_uri};
 use super::*;
@@ -219,6 +220,55 @@ fn a_cut_outs_highlight_reads_the_map_s_alpha_alone() {
 	let red = stage.red(model, 1.0, &points);
 	let shown: Vec<_> = expected.iter().zip(red).map(|(&(name, behind, x, _), red)| (name, behind, x, red)).collect();
 	assert_eq!(shown, expected, "the card, whether the Highlight is on a box behind it, studs from its middle, and whether it shows");
+}
+
+/// Under a ResampleMode of Pixelated an EditableImage's alpha does nothing in AlphaMode Transparency: Roblox draws the card in one colour
+/// at every alpha of the recording (0 and 255 in turn, and the eight below), its Highlight covers all of it in either DepthMode, and it
+/// hides all of an Occluded one behind it. Under Default the same picture is cut: its Highlight shows at 65, 80, 95, 96, 128 and 255, and
+/// the one behind it at 40, 64, 65, 80 and 95.
+#[test]
+fn a_pixelated_editable_image_has_no_holes() {
+	const RECORDED: [u8; 8] = [40, 64, 65, 80, 95, 96, 128, 255];
+	let stage = Stage::new("highlight-cutout-editable");
+	std::fs::create_dir_all(stage.state.path().join("editable-images")).unwrap();
+	let recorded = stage.picture("editable-images/recorded.png", 8, |x| RECORDED[x]);
+	let in_turn = stage.picture("editable-images/in-turn.png", 8, |x| if x % 2 == 0 { 0 } else { 255 });
+	let whole = stage.picture("editable-images/whole.png", 8, |_| 255);
+	let card = |model: &mut ModelBuilder, at: Vec3, map: &str, pixelated: bool| {
+		let resample = Enum::from_u32(u32::from(pixelated));
+		let appearance = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", ContentId::from(map)).with_property("AlphaMode", Enum::from_u32(TRANSPARENCY)).with_property("ResampleMode", resample);
+		stage.card_of(model, at, 0.0, SMOOTH_PLASTIC, &stage.mesh, appearance)
+	};
+
+	let mut model = ModelBuilder::new("Plain");
+	let places = [Vec3::new(0.0, 4.0, 0.0), Vec3::ZERO, Vec3::new(0.0, -4.0, 0.0)];
+	for (at, map) in places.into_iter().zip([&whole, &recorded, &in_turn]) {
+		card(&mut model, at, map, true);
+	}
+	let points: Vec<_> = places.into_iter().flat_map(columns).collect();
+	let colors = stage.colors(model, 1.0, &points);
+	assert!(colors[0][0] > 60, "the card draws, {:?}", colors[0]);
+	// (to a level of 255: the three cards stand at three heights in the light)
+	assert!(colors.iter().all(|color| (0..3).all(|channel| color[channel].abs_diff(colors[0][channel]) <= 1)), "one colour at every alpha: {colors:?}");
+
+	for (name, map, pixelated, own, behind) in [
+		("Pixelated", &recorded, true, [true; 8], [false; 8]),
+		("Pixelated, 0 and 255 in turn", &in_turn, true, [true; 8], [false; 8]),
+		("Default", &recorded, false, RECORDED.map(|alpha| alpha > 64), RECORDED.map(|alpha| alpha < 96)),
+	] {
+		let points: Vec<_> = columns(Vec3::ZERO).collect();
+		for depth_mode in [OCCLUDED, ALWAYS_ON_TOP] {
+			let mut model = ModelBuilder::new("Own");
+			let part = card(&mut model, Vec3::ZERO, map, pixelated);
+			model.child(part, highlight(depth_mode));
+			assert_eq!(stage.red(model, 1.0, &points), own, "{name}: its own Highlight, DepthMode {depth_mode}");
+		}
+		let mut model = ModelBuilder::new("Behind");
+		card(&mut model, Vec3::ZERO, map, pixelated);
+		let back = model.part(&PartSpec { name: "Behind".into(), cframe: Affine3A::from_translation(Vec3::Z), size: Vec3::new(8.0, 2.4, 0.5), cast_shadow: false, ..Default::default() });
+		model.child(back, highlight(OCCLUDED));
+		assert_eq!(stage.red(model, 1.0, &points), behind, "{name}: a Highlight behind it");
+	}
 }
 
 /// A MaterialVariant's AlphaMode doesn't cut a Highlight: a Part under one with holes takes it whole, as in Studio

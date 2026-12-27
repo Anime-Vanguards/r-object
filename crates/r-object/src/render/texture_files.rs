@@ -94,8 +94,8 @@ pub fn name(key: &str, usage: TextureUse, bc: bool) -> String {
 pub fn local_name(uri: &str, bytes: &[u8], usage: TextureUse, bc: bool) -> String {
 	let content = blake3::hash(bytes).to_hex();
 	let kind = match uri {
-		_ if super::texels::is_image_copy_uri(uri) => "local:v1:image-copy",
-		_ if super::texels::is_editable_image_uri(uri) => "local:v1:editable",
+		_ if crate::scene::is_image_copy_uri(uri) => "local:v1:image-copy",
+		_ if crate::scene::is_editable_image_uri(uri) => "local:v1:editable",
 		_ => "local:v1",
 	};
 	name(&format!("{kind}\n{content}"), usage, bc)

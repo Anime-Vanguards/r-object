@@ -46,7 +46,7 @@
 			let names = [&image, &copy, &file].map(|uri| local_name(uri, &bytes, usage, true));
 			assert!(names[0] != names[1] && names[1] != names[2], "{usage:?}: each is kept under a name of its own");
 		}
-		let is_copy = super::super::texels::is_image_copy_uri;
+		let is_copy = crate::scene::is_image_copy_uri;
 		assert!(is_copy(&copy) && is_copy(r"file://C:\state\editable-images\copies\1-0.png") && !is_copy(&image) && !is_copy(&file));
 	}
 

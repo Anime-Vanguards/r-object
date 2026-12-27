@@ -15,6 +15,7 @@
 
 use anyhow::Result;
 
+use crate::scene::{is_editable_image_uri, is_image_copy_uri};
 
 /// What a texture is sampled as. All are uploaded raw (UNORM): the shader decodes colour itself (a
 /// square, or sRGB for a SurfaceAppearance's map). Normal and single-channel maps from RGBA8 sources are
@@ -79,21 +80,6 @@ impl Made {
 	pub fn into_image(self) -> r_object_image::Image {
 		self.image
 	}
-}
-
-/// A `file://` snapshot written for an `EditableImage` (which the client decodes with the square
-/// rather than the sRGB curve on a `SurfaceAppearance` colour map).
-#[doc(hidden)]
-pub fn is_editable_image_uri(uri: &str) -> bool {
-	uri.starts_with("file://") && (uri.contains("/editable-images/") || uri.contains("\\editable-images\\"))
-}
-
-/// An [`is_editable_image_uri`] that is the copy `AssetService:CreateDataModelContentAsync` makes of an `EditableImage`: it is in
-/// `editable-images/copies`. The copy has mipmaps where the image has none: a one-texel check at 2.4 texels to a pixel shows even on
-/// a MeshPart and a Decal, and as a pattern again in an `EditableImage` made from the copy (studio-automation parity-inbox-129).
-#[doc(hidden)]
-pub fn is_image_copy_uri(uri: &str) -> bool {
-	uri.starts_with("file://") && (uri.contains("/editable-images/copies/") || uri.contains("\\editable-images\\copies\\"))
 }
 
 /// An EditableImage drawn as a normal map keeps its blue channel as the normal's z: a Roblox client lights such a map

@@ -395,7 +395,7 @@ use wgpu::util::DeviceExt;
 
 use crate::scene::guis::fnv1a;
 use crate::scene::terrain::old_materials;
-use crate::scene::{Geometry, LightKind, Materials, Part, Scene};
+use crate::scene::{Geometry, LightKind, Materials, Part, Scene, is_editable_image_uri};
 use crate::render::in_light::lit_ribbons;
 use camera::Camera;
 use environment::CubeImage;
@@ -403,7 +403,6 @@ use gpu::Gpu;
 use materials::MaterialParams;
 use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT_FORMAT, Pipelines, SHADOW_FORMAT, SUN_MOMENTS_FORMAT};
 use resources::{Cache, GpuMesh, GpuTexture, TextureUse, Weighed};
-use texels::is_editable_image_uri;
 use texture_pack::TexturePack;
 use scene_scale::SCENE_CAP;
 

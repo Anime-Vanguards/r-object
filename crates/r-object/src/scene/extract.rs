@@ -1209,6 +1209,19 @@ fn pixelated(instance: &Instance) -> bool {
 	props::enum_value(instance, "ResampleMode", 0) == 1
 }
 
+/// The AlphaMode a SurfaceAppearance draws with. Transparency over an EditableImage draws as Opaque under a ResampleMode of Pixelated:
+/// a Roblox 0.751 client shows such a card's colour at every alpha recorded, 0 to 255, covers all of it with its Highlight and hides
+/// all of an Occluded one behind it, where the same picture under Default is cut (fixtures/cut-out-highlights.luau, two takes). An
+/// image file keeps its holes under both, and so does the copy CreateDataModelContentAsync makes, which wasn't recorded there. Nor
+/// were Overlay and TintMask over an EditableImage: they stay as they are.
+fn appearance_alpha_mode(appearance: &Instance, color_map: Option<&str>) -> u32 {
+	const TRANSPARENCY: u32 = 1;
+	const OPAQUE: u32 = 3;
+	let mode = props::enum_value(appearance, "AlphaMode", 0);
+	let editable = color_map.is_some_and(|map| super::is_editable_image_uri(map) && !super::is_image_copy_uri(map));
+	if mode == TRANSPARENCY && editable && pixelated(appearance) { OPAQUE } else { mode }
+}
+
 /// What a Texture tiles by; none for a Decal.
 fn decal_tiling(decal: &Instance) -> Option<Tiling> {
 	(decal.class == "Texture").then(|| Tiling {
@@ -1555,13 +1568,14 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 			"SurfaceAppearance" | "Decal" | "Texture" if part.shadow_only => {}
 			"Decal" | "Texture" if matches!(part.geometry, Geometry::Truss { .. }) => {}
 			"SurfaceAppearance" => {
+				let color_map = props::content(child, &["ColorMapContent", "ColorMap"]);
 				part.surface_appearance = Some(SurfaceAppearance {
-					color_map: props::content(child, &["ColorMapContent", "ColorMap"]),
+					alpha_mode: appearance_alpha_mode(child, color_map.as_deref()),
+					color_map,
 					normal_map: props::content(child, &["NormalMapContent", "NormalMap"]),
 					metalness_map: props::content(child, &["MetalnessMapContent", "MetalnessMap"]),
 					roughness_map: props::content(child, &["RoughnessMapContent", "RoughnessMap"]),
 					texture_pack: props::content(child, &["TexturePackContent", "TexturePack"]),
-					alpha_mode: props::enum_value(child, "AlphaMode", 0),
 					pixelated: pixelated(child),
 					color: props::color(child, "Color", Vec3::ONE),
 					emissive_mask: props::content(child, &["EmissiveMaskContent", "EmissiveMask"]),
