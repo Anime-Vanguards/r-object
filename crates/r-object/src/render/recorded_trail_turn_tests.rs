@@ -149,3 +149,26 @@ fn a_recordings_rounding_does_not_turn_a_face_camera_trail() {
 	}
 	assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// What is left of a trail once its older points are gone lies as if it had begun there, and a head nearer than MinLength turns the
+/// point before it as far as one a whole segment on (recorded as parity-inbox-157, two takes: a corner cut by MaxLength and one
+/// whose straight expired have the square end of a trail that began at the corner; heads 0.02 to 2.9 studs from the last point at
+/// MinLength 3 draw as at MinLength 0).
+#[test]
+fn a_cut_trail_begins_anew_and_a_short_head_turns_its_end() {
+	let corner: Middles = &[[-3.0, -1.0, 0.0], [-2.0, -1.0, 0.0], [-1.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]];
+	let short_head: Middles = &[[-16.0, 0.0, 0.0], [-12.8, 0.0, 0.0], [-9.6, 0.0, 0.0], [-6.4, 0.0, 0.0], [-3.2, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.02, 0.0]];
+	let cases: [(Middles, f32, usize, Shown); 2] = [
+		(corner, 3.2, 4, &[([0.9, -0.95], true), ([-0.9, -0.95], true), ([0.9, -1.05], false), ([-0.9, -1.05], false), ([-1.05, 0.0], false), ([0.9, 1.9], true)]),
+		(short_head, 0.0, 7, &[([0.4, -0.55], true), ([-1.0, 0.6], true), ([0.4, 0.4], false), ([-0.1, 0.4], false), ([0.0, -0.9], false)]),
+	];
+	for (middles, max_length, points, seen) in cases {
+		let ends = [1.0, -1.0].map(|toward| std::array::from_fn(|step| Vec3::from(middles[step]) + Vec3::Z * toward));
+		let trail = trail_between(ends, InstanceBuilder::new("Trail").with_property("FaceCamera", true).with_property("MaxLength", max_length));
+		assert_eq!(trail.points.len(), points, "MaxLength {max_length}");
+		let mut ribbon: Vec<BeamVertex> = Vec::new();
+		super::trails::triangles(&trail, EYE, &mut ribbon);
+		let wrong: Vec<_> = seen.iter().filter(|(point, covered)| image_at(&ribbon, Vec2::from(*point)).is_some() != *covered).collect();
+		assert!(wrong.is_empty(), "MaxLength {max_length}: {wrong:?}");
+	}
+}
