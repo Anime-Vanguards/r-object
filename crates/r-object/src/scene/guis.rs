@@ -1356,7 +1356,7 @@ fn leaves_viewports_empty(document: &Document, gui: Ref) -> bool {
 	if !(document.play || document.is_place) || in_player_gui(document, own) {
 		return false;
 	}
-	// (r-engine records a PlayerGui's GUI in its Adornee; one that lies in its own Adornee looks the same)
+	// (r-engine records a PlayerGui's GUI in its Adornee. One that lies in its own Adornee looks the same in recordings of r-engine 0.37 and before)
 	!(document.play && props::reference(own, "Adornee") == Some(own.parent()))
 }
 
