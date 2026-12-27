@@ -166,6 +166,44 @@
 		}
 	}
 
+	/// A file's SpecialMesh with a TextureId is a FileMesh whatever MeshType the file keeps for it, and one with a MeshId alone keeps
+	/// it, as Studio opens them, in a binary and an XML file; a recording's keeps the MeshType its game had
+	#[test]
+	fn a_files_special_mesh_with_a_texture_is_a_file_mesh() {
+		use crate::scene::Geometry;
+		use crate::scene::extract::{extract, mesh_type};
+		let part = |name: &str, kind: u32, ids: &[&str]| {
+			let ids: String = ids.iter().map(|id| format!(r#"<Content name="{id}"><url>rbxassetid://1</url></Content>"#)).collect();
+			format!(
+				r#"<Item class="Part" referent="{name}"><Properties><string name="Name">{name}</string></Properties><Item class="SpecialMesh" referent="{name}M"><Properties><token name="MeshType">{kind}</token>{ids}</Properties></Item></Item>"#
+			)
+		};
+		let mut parts = String::new();
+		let mut expected = Vec::new();
+		for kind in [mesh_type::HEAD, mesh_type::SPHERE] {
+			for (ids, read) in [(&["MeshId"][..], kind), (&["TextureId"][..], mesh_type::FILE_MESH), (&["MeshId", "TextureId"][..], mesh_type::FILE_MESH), (&[][..], kind)] {
+				let name = format!("{}{kind}", ["None", "One", "Both"][ids.len()]) + ids.first().unwrap_or(&"");
+				parts.push_str(&part(&name, kind, ids));
+				expected.push((name, kind, read));
+			}
+		}
+		let xml = format!(r#"<roblox version="4"><Item class="Model" referent="Root"><Properties><string name="Name">Meshes</string></Properties>{parts}</Item></roblox>"#);
+		let dom = rbx_xml::from_str_default(&xml).unwrap();
+		let mut binary = Vec::new();
+		rbx_binary::to_writer(&mut binary, &dom, dom.root().children()).unwrap();
+		for bytes in [xml.as_bytes(), binary.as_slice()] {
+			for recorded in [false, true] {
+				let scene = extract(&super::read_bytes_as(bytes, recorded).unwrap());
+				for (name, stored, read) in &expected {
+					let Geometry::Special { mesh_type, .. } = scene.parts.iter().find(|part| part.path.ends_with(name.as_str())).unwrap().geometry else {
+						panic!("{name} has a SpecialMesh");
+					};
+					assert_eq!(mesh_type, if recorded { *stored } else { *read }, "{name}, recorded: {recorded}");
+				}
+			}
+		}
+	}
+
 	/// A content ID's old name and its Content property name one value, either way round, on the class
 	/// that has it and the classes inheriting it; other properties are none.
 	#[test]

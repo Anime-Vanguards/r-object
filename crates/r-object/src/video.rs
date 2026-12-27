@@ -1051,7 +1051,7 @@ impl<'a> Builder<'a> {
 	}
 
 	fn document_proven(&self) -> Result<(Document, bool, Option<r_object_assets::FileStamp>)> {
-		let mut document = scene::load::read_bytes(&self.bytes)?;
+		let mut document = scene::load::read_bytes_as(&self.bytes, self.playback.play)?;
 		document.play = self.playback.play;
 		document.salt = self.playback.salt.clone();
 		if let Some(select) = self.select {
