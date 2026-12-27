@@ -57,7 +57,7 @@ The render's `summary.json` holds that line as `stats.account` (and the command 
 
 ### Using an account
 
-`ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` lets `r-object` use a Roblox account: the `.ROBLOSECURITY` cookie from `ROBLOX_ASSET_DELIVERY_COOKIE`, `ROBLOSECURITY` or the env files, or an [account broker](#account-broker). It is off by default, only the exact value `1` turns it on, and it is read from the environment alone, so a cookie left in a `.env` file does not turn itself on. r-interface reads the same variable, so one setting covers both tools.
+`ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` lets `r-object` use a Roblox account: the `.ROBLOSECURITY` cookie from `ROBLOX_ASSET_DELIVERY_COOKIE`, `ROBLOSECURITY` or the env files, or an [account broker](#account-broker). It is off by default, only the exact value `1` turns it on, and it is read from the environment alone, so a cookie left in a `.env` file does not turn itself on. r-interface reads the same variable, so one setting covers both tools. A [render service](service.md) keeps the setting it was started with: callers with and without it get a service each.
 
 A cookie gives full access to its account. `r-object` says once that it is using one. An [Open Cloud API key](#open-cloud-api-key) is the better choice wherever it is enough: it can only read assets, and you can revoke it.
 
