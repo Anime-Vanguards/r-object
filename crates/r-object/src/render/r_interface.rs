@@ -1176,7 +1176,7 @@ fn render_atlas_in_memory(
 		Err(error) => return Some(Err(error)),
 	};
 	// (the arguments the file's call has, but --repo and --model: the same view, time and background)
-	let atlas = Atlas { model: Path::new(""), viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: Path::new(""), offline, play: None };
+	let atlas = Atlas { model: Path::new(""), viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: Path::new(""), offline, play: None, letters: false };
 	let mut args = vec!["--roots".to_string(), empty.to_string_lossy().into_owned()];
 	args.extend(atlas.draw_args());
 	let built = started.elapsed();
@@ -1265,7 +1265,7 @@ fn render_atlas(
 		eprintln!("profile: r-interface atlas {width}x{height} of {} GUIs built in {:.1} ms (directory {:.1}, staging {:.1}, model {:.1}, write {:.1}, clear {:.1})", requests.len(), started.elapsed().as_secs_f64() * 1000.0, ms(started, staging), ms(staging, modelling), ms(modelling, writing), ms(writing, wrote), ms(wrote, Instant::now()));
 	}
 	let call = Instant::now();
-	let atlas = Atlas { model: &model_path, viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: &out, offline, play: None };
+	let atlas = Atlas { model: &model_path, viewport: format!("{logical_width}x{logical_height}"), scale: format!("{scale}"), glyph_scale: glyph_scale.map(|glyph_scale| format!("{glyph_scale}")), empty: &empty, out: &out, offline, play: None, letters: requests.iter().any(|request| request.letters) };
 	// (an in-process r-interface leaves what it drew on the GPU)
 	let (summary, pixels, texture, how) = match direct::render_on_gpu(r_interface, &atlas) {
 		Some(drawn) => {
@@ -1323,7 +1323,7 @@ fn render_atlas(
 	if (atlas_width, atlas_height) != (width, height) {
 		bail!("r-interface drew the GUI atlas at {atlas_width}x{atlas_height}, expected {width}x{height}");
 	}
-	let page = requests.iter().any(|request| request.letters).then(|| super::gui_letters::Page::read(&out)).flatten();
+	let page = atlas.letters.then(|| super::gui_letters::Page::read(&out)).flatten();
 	let mut images = Vec::with_capacity(requests.len());
 	for (index, &(w, h)) in sizes.iter().enumerate() {
 		let (cell_x, cell_y) = cells[index];
@@ -1453,7 +1453,7 @@ pub fn chrome_timing(r_interface: &Installation, base: &Path, offline: bool) -> 
 	let empty = plain(&crate::output::state_dir().join("guis").join("project"));
 	std::fs::create_dir_all(&empty)?;
 	let play = Play { device: "desktop", sequence: Some(Sequence { frames: TIMING_FRAMES, images: false }) };
-	let run = Atlas { model: &fixture, viewport: "640x360".into(), scale: "1".into(), glyph_scale: None, empty: &empty, out: &out, offline, play: Some(play) };
+	let run = Atlas { model: &fixture, viewport: "640x360".into(), scale: "1".into(), glyph_scale: None, empty: &empty, out: &out, offline, play: Some(play), letters: false };
 	let call = Instant::now();
 	let (summary, how) = draw_sequence(r_interface, &run)?;
 	let _ = std::fs::remove_dir_all(&out);
@@ -1519,6 +1519,7 @@ pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, o
 		out: &out,
 		offline,
 		play: Some(Play { device: chrome.device, sequence: None }),
+		letters: false,
 	};
 	let call = Instant::now();
 	let (summary, pixels, how) = direct::render_or_node(r_interface, &run)?;
@@ -1581,6 +1582,7 @@ pub fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, base: &
 		out: &out,
 		offline,
 		play: Some(Play { device: chrome.device, sequence: Some(Sequence { frames: chrome.frames, images: true }) }),
+		letters: false,
 	};
 	let call = Instant::now();
 	let (summary, how) = draw_sequence(r_interface, &run)?;
@@ -1636,6 +1638,9 @@ pub struct Atlas<'a> {
 	pub offline: bool,
 	#[doc(hidden)]
 	pub play: Option<Play<'a>>,
+	/// Whether a GUI of it is letters drawn one by one ([`Request::letters`]), which are read from the files it leaves in `out`.
+	#[doc(hidden)]
+	pub letters: bool,
 }
 
 /// A play-mode run (Roblox's own GUI over a recording of play): the client's device, and whether it draws its frames
@@ -2091,8 +2096,17 @@ pub mod direct {
 		render_with_found(r_interface, atlas, found)
 	}
 
+	/// What a `/render` of `atlas` is sent: the pixels come with the answer, and nothing is written to `out` but for a play run and for
+	/// letters (gui_letters `Page::read`). Node has the files written always: without them here, a text in the world was drawn letter by
+	/// letter from the image that started the service and as one picture from every later one.
+	#[doc(hidden)]
+	pub fn request(r_interface: &Path, atlas: &Atlas) -> serde_json::Value {
+		let files = atlas.play.is_some() || atlas.letters;
+		serde_json::json!({"argv": engine_argv(r_interface, atlas), "out": atlas.out.to_string_lossy(), "png": true, "pixels": "rgba", "files": files, "offline": atlas.offline, "env": engine_env()})
+	}
+
 	fn render_with_found(r_interface: &Path, atlas: &Atlas, found: Found) -> Option<(serde_json::Value, Option<(u32, u32, Vec<u8>)>)> {
-		let body = serde_json::json!({"argv": engine_argv(r_interface, atlas), "out": atlas.out.to_string_lossy(), "png": true, "pixels": "rgba", "files": atlas.play.is_some(), "offline": atlas.offline, "env": engine_env()});
+		let body = request(r_interface, atlas);
 		let started = Instant::now();
 		let (status, content_type, mut reply) = post_with(r_interface, "/render", &body, found)?;
 		// the JSON line, then the rows

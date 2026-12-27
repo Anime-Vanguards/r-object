@@ -236,7 +236,8 @@ fn metrics(font: &Value, ppem: f64) -> (f64, f64) {
 type Index<'a> = HashMap<([u64; 4], &'a str), usize>;
 
 impl Page {
-	/// What r-interface left in `out`; None from one that writes no letters, or of a picture without any.
+	/// What r-interface left in `out`; None from one that writes no letters, or of a picture without any. Its service writes them only
+	/// when it is asked to (r_interface `direct::request`).
 	pub(super) fn read(out: &Path) -> Option<Self> {
 		let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(out.join(name)).ok()?).ok();
 		let atlas = json("glyphs.json")?;

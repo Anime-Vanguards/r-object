@@ -220,7 +220,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 	#[test]
 	fn an_atlas_passes_its_glyph_scale_to_r_interface_both_ways() {
 		let (model, empty, out) = (Path::new("atlas.rbxm"), Path::new("project"), Path::new("out"));
-		let atlas = |glyph_scale: Option<&str>| Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: glyph_scale.map(str::to_string), empty, out, offline: false, play: None };
+		let atlas = |glyph_scale: Option<&str>| Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: glyph_scale.map(str::to_string), empty, out, offline: false, play: None, letters: false };
 		let pairs = |args: &[String]| args.windows(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect::<Vec<_>>();
 		let glyphs = atlas(Some("1"));
 		for args in [glyphs.draw_args(), direct::engine_argv(Path::new("r-interface"), &glyphs)] {
@@ -235,12 +235,24 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		assert_eq!(&direct::engine_argv(Path::new("r-interface"), &plain)[..7], ["engine", "--repo", "r-interface", "--roots", "project", "--model", "atlas.rbxm"]);
 	}
 
+	/// A running service is asked to leave its files for a GUI whose letters are read from them, as Node has it do for every render;
+	/// other GUIs are their pixels alone. Without the files a text in the world is one picture instead of its letters.
+	#[test]
+	fn a_running_service_is_asked_for_the_files_letters_are_read_from() {
+		let (model, empty, out) = (Path::new("atlas.rbxm"), Path::new("project"), Path::new("out"));
+		for letters in [true, false] {
+			let atlas = Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: None, empty, out, offline: false, play: None, letters };
+			let body = direct::request(Path::new("r-interface"), &atlas);
+			assert_eq!((&body["files"], &body["pixels"], &body["out"]), (&letters.into(), &"rgba".into(), &"out".into()), "{body}");
+		}
+	}
+
 	/// Roblox's own GUI is a play-mode run of its fixture as the recording's device, at the fixture's frame 60, through Node
 	/// and the service alike.
 	#[test]
 	fn a_play_run_asks_r_interface_for_its_fixture_in_play_mode() {
 		let (fixture, empty, out) = (Path::new("chrome.luau"), Path::new("project"), Path::new("out"));
-		let run = Atlas { model: fixture, viewport: "1280x720".into(), scale: "1".into(), glyph_scale: None, empty, out, offline: false, play: Some(Play { device: "gamepad", sequence: None }) };
+		let run = Atlas { model: fixture, viewport: "1280x720".into(), scale: "1".into(), glyph_scale: None, empty, out, offline: false, play: Some(Play { device: "gamepad", sequence: None }), letters: false };
 		let pairs = |args: &[String]| args.windows(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect::<Vec<_>>();
 		for args in [run.draw_args(), direct::engine_argv(Path::new("r-interface"), &run)] {
 			let pairs = pairs(&args);
@@ -635,7 +647,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			draw_arguments(&mut command, atlas);
 			command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
 		};
-		let atlas = Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: Some("1".into()), empty, out, offline: true, play: None };
+		let atlas = Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: Some("1".into()), empty, out, offline: true, play: None, letters: false };
 		assert_eq!(arguments(&atlas), "render --model atlas.rbxm --viewport 64x40 --scale 6 --glyph-scale 1 --time 0 --background transparent --roots project --no-snapshots --offline");
 		let run = Atlas { glyph_scale: None, offline: false, play: Some(Play { device: "desktop", sequence: Some(Sequence { frames: 40, images: false }) }), ..atlas };
 		assert_eq!(
