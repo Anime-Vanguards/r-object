@@ -4365,7 +4365,8 @@
 					continue;
 				}
 				let beam = &scene.beams[0];
-				let phase = if t < 0.75 { 0.0 } else { 0.25 };
+				// (another attachment at 1 starts it again)
+				let phase = if t == 0.75 { 0.25 } else { 0.0 };
 				assert_eq!(beam.texture_offset, phase, "at {t}");
 				assert_eq!(beam.texture.is_some(), t == 0.25 || t >= 0.625);
 				if beam.texture.is_none() {
@@ -4381,6 +4382,78 @@
 					let q = width + (3.0 - width) * f;
 					assert_eq!(vertex.position, [length * f, q * (0.5 - v), 0.0]);
 					assert_eq!(vertex.uvq, [(repeats * f - phase) * q, v * q, q]);
+				}
+			}
+		}
+	}
+
+	/// A beam's scroll starts again at 0 in the frame it is given another attachment (at the same place, or the two
+	/// swapped, as well), gets one back it had not in the frame before, or is cleared; not where an attachment is set
+	/// again or none within a frame, moved to another part or out of the world for a while. A Roblox client 0.751, 54
+	/// beams at 1.2 cycles a second, a change at step 20 of 40 (beam-scroll, five takes, and beam-ends, two): 0.37 to 0.40
+	/// of a cycle where it starts again, 0.77 to 0.78 where it does not; a SetTextureOffset in the frame of the change
+	/// holds, one before it or while an attachment is none is lost.
+	#[test]
+	fn a_beams_scroll_starts_again_with_another_attachment() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::{Value, json};
+
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec::default());
+		let other = model.part(&PartSpec { name: "Other".into(), ..PartSpec::default() });
+		let mut end = |on: Ref, name: &str, x: f32| model.child(on, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x))));
+		let (a, b) = (end(part, "A", 0.0), end(other, "B", 8.0));
+		end(part, "C", 8.0);
+		model.child(part, InstanceBuilder::new("Beam").with_name("Ray").with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b))
+			.with_property("TextureSpeed", 0.5f32).with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")));
+		let mut document = model.into_document();
+
+		const RAY: &str = "Fx.Part.Ray";
+		let end0 = |at: f32, to: Value| json!({"at": at, "target": RAY, "set": {"Attachment0": to}});
+		let end1 = |at: f32, to: Value| json!({"at": at, "target": RAY, "set": {"Attachment1": to}});
+		let (a, b, c) = (json!("Fx.Part.A"), json!("Fx.Other.B"), json!("Fx.Part.C"));
+		let parent = |at: f32, target: &str, to: &str| json!({"at": at, "target": target, "parent": to});
+		let offset = |at: f32| json!({"at": at, "target": RAY, "textureOffset": 0.125});
+		let clear = |at: f32, target: &str| json!({"at": at, "target": target, "clear": true});
+		// (what happens, its actions, the scroll at frame 8, half a cycle where nothing starts it again)
+		let cases = [
+			("nothing", vec![], 0.5),
+			("another end", vec![end1(0.5, c.clone())], 0.25),
+			("the ends swapped", vec![end0(0.5, b.clone()), end1(0.5, a.clone())], 0.25),
+			("another end and the first again", vec![end1(0.25, c.clone()), end1(0.5, b.clone())], 0.25),
+			("the same end", vec![end1(0.5, b.clone())], 0.5),
+			("none and back within a frame", vec![end1(0.5, json!(null)), end1(0.5, b.clone())], 0.5),
+			("none for a frame", vec![end0(0.5, json!(null)), end0(0.625, a.clone())], 0.1875),
+			("none for longer", vec![end0(0.25, json!(null)), end0(0.5, a.clone())], 0.25),
+			("none from the start", vec![end0(0.0, json!(null)), end0(0.5, a.clone())], 0.25),
+			("an end moved to another part", vec![parent(0.5, "Fx.Other.B", "Fx.Part")], 0.5),
+			("an end out of the world", vec![parent(0.25, "Fx.Other.B", ""), parent(0.5, "Fx.Other.B", "Fx.Other")], 0.5),
+			("an end's part out of the world", vec![parent(0.25, "Fx.Other", ""), parent(0.5, "Fx.Other", "Fx")], 0.5),
+			("the beam on another part", vec![parent(0.5, RAY, "Fx.Other")], 0.5),
+			("the beam out of the world", vec![parent(0.25, RAY, ""), parent(0.5, RAY, "Fx.Part")], 0.25),
+			("a clear", vec![clear(0.5, RAY)], 0.25),
+			("a clear between two frames", vec![clear(0.45, RAY)], 0.25),
+			("a clear of what holds it", vec![clear(0.5, "Fx.Part")], 0.25),
+			("another class's clear", vec![json!({"at": 0.5, "target": "Fx.Part", "class": "ParticleEmitter", "clear": true})], 0.5),
+			("held, then another end", vec![json!({"at": 0.25, "target": RAY, "set": {"TextureSpeed": 0}}), end1(0.5, c.clone())], 0.0),
+			("an offset, then another end", vec![offset(0.25), end1(0.5, c.clone())], 0.25),
+			("an offset, then a clear", vec![offset(0.25), clear(0.5, RAY)], 0.25),
+			("an offset with another end", vec![offset(0.5), end1(0.5, c.clone())], 0.125),
+			("an offset with a clear", vec![offset(0.5), clear(0.5, RAY)], 0.125),
+			("an offset while an end is none", vec![end0(0.25, json!(null)), offset(0.375), end0(0.5, a.clone())], 0.25),
+		];
+		for (what, actions, want) in cases {
+			let playback: Playback = serde_json::from_value(json!({"frames": (0..=8).map(|i| i as f32 / 8.0).collect::<Vec<_>>(), "actions": actions})).unwrap();
+			let mut kept = playback.resolve_at(&document, 0.0).unwrap();
+			// a clip's frames, and back into it
+			for t in (0..=8).chain([3, 5, 4, 8]).map(|i| i as f32 / 8.0) {
+				assert!(kept.at(t));
+				let fresh = playback.resolve_at(&document, t).unwrap();
+				let [clip, alone] = [&kept, &fresh].map(|resolved| drawn_scene(resolved, &mut document).beams.first().map(|beam| beam.texture_offset));
+				assert_eq!(clip, alone, "{what} at {t}");
+				if t == 1.0 {
+					assert_eq!(alone, Some(want), "{what}");
 				}
 			}
 		}

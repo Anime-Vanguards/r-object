@@ -36,7 +36,7 @@ pub struct Action {
 	pub force: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub time_scale: Option<f32>,
-	/// ParticleEmitter:Clear(), Trail:Clear().
+	/// ParticleEmitter:Clear(), Trail:Clear(). A Beam's texture scroll starts again at 0 in its frame.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub clear: bool,
 	/// Beam:SetTextureOffset(offset): where a beam's texture cycle stands from this time on, in cycles; its TextureSpeed goes
