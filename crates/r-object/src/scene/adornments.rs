@@ -19,7 +19,7 @@ use super::{Decal, Geometry, Part, props};
 const SMOOTH_PLASTIC: u32 = 272;
 
 /// The classes drawn
-const DRAWN: [&str; 15] = [
+pub(super) const DRAWN: [&str; 15] = [
 	"SelectionBox",
 	"SelectionSphere",
 	"SurfaceSelection",
