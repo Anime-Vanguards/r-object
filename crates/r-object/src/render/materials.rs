@@ -760,11 +760,14 @@ pub fn color_level(material: u32, use_2022: bool) -> f32 {
 }
 
 /// Whether a built-in material's own normal map runs from -1 at 0 to 1 at 255, so that its flat byte 127 leans a surface by 1/255
-/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal, CeramicTiles and
-/// ClayRoofTiles, the three a client was recorded showing it on. Wood's plates in the same recording fit 127 as no slope better, as
-/// every other map is read; the other materials weren't in it.
+/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal and the eight newest
+/// materials, Cardboard to Rubber. Metal, CeramicTiles and ClayRoofTiles were recorded on turned plates. The others are read off black
+/// blocks in the sun alone (studio-automation 3d-surface/lane-mat-black, 2026-12-24): so read, the light of a pixel is 1.6 % off on
+/// Cardboard, 2.4 on Leather and 1.4 on Rubber, with 127 as no slope 2.7, 4.3 and 3.1, and their mean 2.5, 3.2 and 2.9 % too high. The
+/// pattern alone, its strength left free, fits better too, on Carpet as well; RoofShingles and Plaster can't tell and go with the rest.
+/// A MaterialVariant with Rubber's own two maps fits 127 as no slope, as documented. So do Wood's plates; other materials keep that.
 pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
-	matches!((material, use_2022), (1088, true) | (2306 | 2307, _))
+	matches!((material, use_2022), (1088, true) | (2304..=2311, _))
 }
 
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
@@ -988,10 +991,10 @@ mod tests {
 		}
 	}
 
-	/// A client was recorded showing three materials' normal maps flat between bytes 127 and 128, and Wood's at 127.
+	/// A client was recorded showing Metal's and the newest materials' normal maps flat between bytes 127 and 128, and Wood's at 127.
 	#[test]
 	fn only_the_recorded_materials_normal_maps_are_flat_between_bytes() {
-		for (material, generation, between) in [(1088, true, true), (2306, true, true), (2307, false, true), (1088, false, false), (512, true, false), (272, true, false)] {
+		for (material, generation, between) in [(1088, true, true), (2304, false, true), (2306, true, true), (2307, false, true), (2311, true, true), (1088, false, false), (512, true, false), (272, true, false)] {
 			assert_eq!(normal_flat_between_bytes(material, generation), between, "{material} {generation}");
 		}
 	}

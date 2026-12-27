@@ -74,14 +74,17 @@ static BLACK_BLOCKS: Shot = Shot::new("lane-black-blocks", [0.0, 33.29, 39.673],
 
 /// What a black block's top shows in the sun alone (Brightness 10, exposure +1, no sky) is the sun's highlight: Rubber reflects as much of
 /// it as any other dielectric. With the four fifths it had, fitted under an older, stronger highlight, its top was 15.3 of 255 too dark.
+/// Leather's and Rubber's were 2.2 and 2.1 too bright while byte 127 of their normal maps was read as no slope
+/// (materials::normal_flat_between_bytes).
 /// Recording: automation/3d-surface/lane-mat-black/2026-12-24-140944-36dc68.
 #[test]
 fn black_blocks_show_the_suns_highlight_as_recorded() {
-	const TOPS: [Face; 4] = [
-		// SmoothPlastic, Cardboard, RoofShingles, Rubber
+	const TOPS: [Face; 5] = [
+		// SmoothPlastic, Cardboard, RoofShingles, Leather, Rubber
 		([883, 519, 950, 564], [139.48; 3]),
 		([2313, 860, 2381, 938], [95.15; 3]),
 		([1133, 1023, 1246, 1119], [147.45; 3]),
+		([1390, 1023, 1488, 1119], [149.48; 3]),
 		([1894, 1023, 1992, 1119], [107.67; 3]),
 	];
 	BLACK_BLOCKS.judged(|picture| means(picture, &TOPS));

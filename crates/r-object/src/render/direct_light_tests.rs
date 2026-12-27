@@ -472,7 +472,8 @@ fn a_limb_s_rounded_edge_shines_where_its_normal_has_turned_from_the_eye() {
 /// about the highlight's peak: what turns with a plate is its normal's lean, what doesn't is its strength. 15 plates of 2022 Metal lean by
 /// -2.4 along u and -0.8 along up; their map's mean gives -2.8 and -0.9 so, and 1.1 and 3.0 with 127 as no slope. SmoothPlastic leans by 0.0.
 /// Over the turns the plates' light leaves r-object's by 1.6 % on Metal, 1.3 % on CeramicTiles and 0.4 % on ClayRoofTiles, by 10.8, 4.8 and
-/// 0.7 % with 127 as no slope. Wood's leave it by 1.7 and 1.3 %, so Wood keeps 127.
+/// 0.7 % with 127 as no slope. Wood's leave it by 1.7 and 1.3 %, so Wood keeps 127. The rest of the newest materials are read the same way:
+/// recorded_sun_tests.rs `black_blocks_show_the_suns_highlight_as_recorded` holds Cardboard, RoofShingles, Leather and Rubber to a client's.
 /// Source: studio-automation fleet-1224-ambient/plates-20261225T121106 (Studio 0.751.0.7511587)
 #[test]
 fn a_built_in_normal_map_s_flat_byte_leans_by_half_a_step() {
@@ -580,16 +581,17 @@ fn a_local_light_s_diffuse_light_loses_the_whole_fresnel_term() {
 
 /// The highlight's strength by roughness is a client's: the sunlight on the tops of 24 black blocks of materials whose colour maps let none
 /// of their own colour through, over what the lobe gives at strength 1 (worked out from each material's own maps, packed as Roblox packs
-/// them), beside the mean of r'⁴ there. The rough ones, r'⁴ over 0.3, say it best: Grass 1.726 at 0.569 and Plaster 2.067 at 0.853, where
-/// 1.128 (1 + 0.82 r'⁴) was 1.654 and 1.917.
+/// them), beside the mean of r'⁴ there. The rough ones, r'⁴ over 0.3, say it best: Grass 1.726 at 0.569 and Plaster 2.071 at 0.856, where
+/// 1.128 (1 + 0.82 r'⁴) was 1.654 and 1.920. Cardboard's, RoofShingles', Leather's, Plaster's and Rubber's own normal maps are flat between
+/// bytes 127 and 128 (materials::normal_flat_between_bytes).
 /// Source: studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24 (Brightness 10, no sky, no ambient light)
 #[test]
 fn the_highlight_s_strength_by_roughness_is_the_recorded_one() {
 	// Ice, Metal, Marble, DiamondPlate, Leather, Concrete, Wood, Snow, Slate, Sand, a flat MaterialVariant with Rubber's roughness map, Rubber,
 	// Pebble, the same map under Fabric's normal map, Granite, WoodPlanks, Cardboard, Salt
-	let smooth = [(0.026, 1.072), (0.029, 1.130), (0.083, 1.213), (0.093, 1.176), (0.096, 1.171), (0.102, 1.219), (0.112, 1.227), (0.125, 1.233), (0.132, 1.307), (0.138, 1.289), (0.146, 1.263), (0.148, 1.263), (0.177, 1.268), (0.207, 1.350), (0.216, 1.332), (0.231, 1.352), (0.242, 1.358), (0.250, 1.398)];
+	let smooth = [(0.026, 1.072), (0.029, 1.130), (0.083, 1.213), (0.093, 1.176), (0.096, 1.205), (0.102, 1.219), (0.112, 1.227), (0.125, 1.233), (0.132, 1.307), (0.138, 1.289), (0.146, 1.263), (0.149, 1.285), (0.177, 1.268), (0.207, 1.350), (0.216, 1.332), (0.231, 1.352), (0.241, 1.377), (0.250, 1.398)];
 	// the map under Brick's normal map, RoofShingles, the map under Asphalt's and Carpet's, Grass, Plaster
-	let rough = [(0.315, 1.476), (0.450, 1.617), (0.501, 1.669), (0.522, 1.691), (0.569, 1.726), (0.853, 2.067)];
+	let rough = [(0.315, 1.476), (0.454, 1.633), (0.501, 1.669), (0.522, 1.691), (0.569, 1.726), (0.856, 2.071)];
 	let off = |(fourth, recorded): (f32, f32)| recorded / (materials::HIGHLIGHT_STRENGTH * (1.0 + materials::HIGHLIGHT_ROUGH * fourth)) - 1.0;
 	for block in rough {
 		assert!(off(block).abs() < 0.015, "r'^4 {}: a client's is {:.3} times the law's", block.0, 1.0 + off(block));
