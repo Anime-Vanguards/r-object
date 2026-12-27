@@ -37,8 +37,9 @@ const LOOK: Look = Look { ambient: 0, light: 0, travels: Vec3::NEG_Z, sky: None,
 /// (100 studs off, FieldOfView 5, 240 pixels a frame), and gives the middle of each: flat ones in a row, turned ones where the recordings
 /// have them, 7 by 7 and 1.6 degrees more each.
 struct Frames {
-	state: FixtureState,
+	// (dropped before the folder its assets are in)
 	renderer: Renderer,
+	state: FixtureState,
 }
 
 impl Frames {

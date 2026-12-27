@@ -67,7 +67,7 @@ pub struct ViewportLighting {
 /// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7). Every light there is about
 /// half of Lighting's, as an Ambient (render::environment VIEWPORT_AMBIENT, 1.03 against 1.98) and Neon (VIEWPORT_NEON): under
 /// Lighting's default sky and under a white one a SmoothPlastic part reads 0.50-0.51 of the light it has in the world, a black
-/// one's and a Metal one's reflections too (Studio's edit view, studio-public-api viewport-reflections; 0.5 in a 0.747 client).
+/// one's and a Metal one's reflections too (Studio's edit view, studio-public-api viewport-reflections).
 /// Only the image Reflectance mirrors keeps all of the sky.
 pub const VIEWPORT_SKY: f32 = 0.5;
 
@@ -631,7 +631,7 @@ mod tests {
 		let with_sky = Environment::viewport_frame(ViewportLighting { sky: Some(Sky::default()), ..lighting });
 		// (the docs' ui/viewport-frames: with a Sky, lighting "acts similarly to when Lighting.EnvironmentSpecularScale and
 		// Lighting.EnvironmentDiffuseScale are both set to 1")
-		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (VIEWPORT_SKY, 1.0));
+		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (0.5, 1.0));
 		assert!(with_sky.sky.is_some());
 	}
 

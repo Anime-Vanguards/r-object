@@ -42,6 +42,7 @@ fn kept_light(pixel: vec2<f32>) -> f32 {
 var<private> glass_normal: vec3<f32>;
 var<private> glass_albedo: vec3<f32>;
 var<private> glass_mirrored: vec3<f32>;
+var<private> glass_glow: vec3<f32>;
 var<private> glass_facing: f32;
 var<private> glass_sky: vec3<f32>;
 var<private> glass_glint: vec3<f32>;
@@ -1980,7 +1981,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	color += specular;
 	if (shading == SHADING_GLASS) {
 		glass_normal = n;
-		glass_albedo = surface.albedo;
+		// (a colour past this overflows once lit)
+		glass_albedo = min(surface.albedo, vec3<f32>(1e6));
 		glass_mirrored = prefiltered;
 		if ((frame.counts.w & 8u) != 0u) {
 			// (a ViewportFrame's Glass mirrors its sky sharp: under one white above and black round, its panels tipped up keep all of the white to the edge)
@@ -2010,7 +2012,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			let overlaid = mix(sqrt(instance.color.rgb), sqrt(colour_map * instance.tint.rgb), texel.a);
 			colour_map = overlaid * overlaid;
 		}
-		color += instance.material.rgb * colour_map * emissive_texel;
+		glass_glow = instance.material.rgb * colour_map * emissive_texel;
+		color += glass_glow;
 	}
 	blacked_out = local.blackout;
 	return vec4<f32>(color, alpha);
@@ -2306,7 +2309,7 @@ fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
 	let alpha = select(1.0, input.color.a, (instances[input.instance].flags.y & TEX_VERTEX_ALPHA) != 0u);
 	var shown = grained(sqrt(max(glass_left_sky(input, shaded.rgb), vec3<f32>(0.0))), input);
 	if (instances[input.instance].flags.x == SHADING_GLASS && (frame.counts.w & 8u) != 0u) {
-		shown = framed_glass(input, front_facing, 0.0, vec3<f32>(1.0), vec4<f32>(0.0)).rgb;
+		shown = framed_glass(input, front_facing, 0.0, vec3<f32>(1.0), vec4<f32>(0.0), 1.0).rgb;
 	}
 	return vec4<f32>(shown * select(alpha, 1.0, (frame.counts.w & 32u) != 0u) + frame.planes.yzw * (1.0 - alpha), alpha);
 }
@@ -2682,19 +2685,19 @@ fn glass_colour(input: VertexOutput) -> vec3<f32> {
 // white without a Sky), and on that sky again by the share it reflects of it, whose 2 (1 - T) is left past Transparency 0.5. In display
 // values: its surface at 1 - 2T with the reflection and the highlight, premultiplied before the square root and with the little light
 // every surface in a frame shows (frame.ambient.w), over what is behind it at 2T less that share, tinted by its colour mixed towards
-// white from T 0.5, and white from behind (fixtures/screen-guis.luau "vp-glass-grid" in a 0.747 client: white, pale blue and red Glass at T 0 to 1 over black,
-// grey, white, red and green, under the frame's ambient alone and with its light; panels turned 0 to 77 degrees in Studio's edit view,
-// studio-public-api viewport-reflections: docs/render.md "ViewportFrames"). Opaque in the frame's picture whatever its Transparency: before
+// white from T 0.5, and white from behind (panels turned 0 to 77 degrees in Studio's edit view, studio-public-api viewport-reflections:
+// notes/render.md "ViewportFrames"). `kept` is what a mesh's vertex alpha leaves of the reflection and the highlight where Glass is see-through:
+// not recorded, but at alpha 0 the mesh shows neither. An emissive mask glows as in the world. Opaque in the frame's picture whatever its Transparency: before
 // a clear background too it shows BackgroundColor3 tinted, and nothing of what is under the frame (studio-public-api viewport-background/glass.luau).
 // A view that isn't drawn on that background (bit 5: not a portal's window or a picture without one) keeps what it covers alone.
-fn framed_glass(input: VertexOutput, front_facing: bool, t: f32, c: vec3<f32>, behind: vec4<f32>) -> vec4<f32> {
+fn framed_glass(input: VertexOutput, front_facing: bool, t: f32, c: vec3<f32>, behind: vec4<f32>, kept: f32) -> vec4<f32> {
 	// (its Transparency as a byte, cut down: T 0.5 is 127/255 there, a sliver of its surface still drawn)
 	let byte = floor(t * 255.0 + 1e-3) / 255.0;
 	let cover = saturate(1.0 - 2.0 * byte);
 	let tint = select(vec3<f32>(1.0), mix(c, vec3<f32>(1.0), saturate(2.0 * byte - 1.0)), front_facing);
 	// (n·l and the highlight of the side seen)
 	let lit = max(input.light_or_ao_position.yz * select(-1.0, 1.0, front_facing), vec2<f32>(0.0));
-	let reflected = input.light_or_ao_position.x * min(1.0, 2.0 * (1.0 - byte));
+	let reflected = kept * input.light_or_ao_position.x * min(1.0, 2.0 * (1.0 - byte));
 	var sky = vec3<f32>(0.0);
 	for (var face = 0u; face < 6u; face++) {
 		sky += frame.sky_cube[face].rgb / 6.0;
@@ -2705,7 +2708,7 @@ fn framed_glass(input: VertexOutput, front_facing: bool, t: f32, c: vec3<f32>, b
 	let mirrored = 0.5 * glass_mirrored;
 	// (more than white is kept: half of it still shows white at T 0.25)
 	let surface = mix(glass_albedo, mirrored, instances[input.instance].params.z) * light;
-	let own = cover * (1.0 - reflected) * surface + reflected * mirrored * light + sun * lit.y;
+	let own = cover * ((1.0 - reflected) * surface + glass_glow) + reflected * mirrored * light + kept * sun * lit.y;
 	// at most EXPOSED_CAP once exposed, as every surface (`shade`): its own light, and with what is behind it
 	let most = EXPOSED_CAP / frame.environment.z;
 	let through = (1.0 - cover) * (1.0 - reflected);
@@ -2784,7 +2787,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let d = behind.rgb * behind.rgb;
 	let c = glass_colour(input);
 	if ((frame.counts.w & 8u) != 0u) {
-		return framed_glass(input, front_facing, t, c, behind);
+		return framed_glass(input, front_facing, t, c, behind, select(1.0, input.color.a, (instance.flags.y & TEX_VERTEX_ALPHA) != 0u));
 	}
 	let light = glass_light(t, surface.rgb, c);
 	var color = light.own + light.passed * d;
