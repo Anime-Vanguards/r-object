@@ -1122,6 +1122,14 @@ fn mesh_material(part: &Part, textured: bool, body_part: bool, head: bool) -> u3
 	}
 }
 
+/// The VertexColor that a character's Head shows of its SpecialMesh's, at any Transparency: each channel is held in a byte, floor(256 x)
+/// and 255 from 1 on, so past 1 it is 1, where the same mesh on a part alone gets brighter, and below 0 it wraps: -0.5 looks as 0.5 does
+/// and -1 as 0 (Studio 0.751.0.7511605, studio-public-api character-head-textures: 27 channels from -1e10 to 1.5 on R15 and R6 heads
+/// against heads given the bytes this makes of them, no pixel more than 2 levels apart; a play test's client shows the same).
+fn head_vertex_color(vertex_color: Vec3) -> Vec3 {
+	vertex_color.to_array().map(|channel| f32::from((channel * 256.0).floor().min(255.0) as i64 as u8) / 255.0).into()
+}
+
 /// Whether an R6 character's Head hides its Decals and Textures: its SpecialMesh is a FileMesh tagged NoFace (CollectionService),
 /// and its model has a Humanoid. Studio in Edit shows neither a Decal, whatever its name, nor a Texture on it; untagged, without
 /// the Humanoid, with the tag on the Head or the Decal, or with a MeshType Head under the tag it shows them (the scene board's
@@ -1526,11 +1534,11 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 				texture = props::content(child, &["TextureContent", "TextureId"]);
 				// each channel counts squared (render's `linear`), above 1 and below 0 too, on a ForceField as on any material. The
 				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38. One that is no finite number
-				// counts 0 (render::recorded_vertex_color_tests)
+				// counts 0 (render::recorded_vertex_color_tests). A character's Head holds each in a byte instead ([`head_vertex_color`], below)
 				// It "determines the hue change of the FileMesh.TextureId of a FileMesh" (reference/engine/classes/DataModelMesh): a
 				// BlockMesh and a CylinderMesh have no texture
 				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {
-					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).to_array().map(|channel| if channel.is_finite() { channel.clamp(-1e4, 1e4) } else { 0.0 }).into();
+					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).to_array().map(|channel| if channel.is_finite() { channel } else { 0.0 }).into();
 				}
 				no_face_mesh = mesh_type == mesh_type::FILE_MESH && super::follow::has_tag(child, "NoFace");
 				part.geometry = Geometry::Special {
@@ -1592,7 +1600,7 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		part.decals.clear();
 	}
 	part.texture = texture;
-	part.vertex_color = vertex_color;
+	part.vertex_color = if part.is_head() { head_vertex_color(vertex_color) } else { vertex_color.clamp(Vec3::splat(-1e4), Vec3::splat(1e4)) };
 	if let Some(character) = &character {
 		dress(&mut part, instance.name.as_str(), character);
 	}
@@ -1996,6 +2004,28 @@ mod tests {
 		let warnings = scene(&[("Jacket", true)]);
 		assert_eq!(warnings, ["Avatar.Jacket: layered clothing not fitted to the body as Roblox fits it: r-object draws it as made, so it may hide inside the body or stand off it"]);
 		assert!(scene(&[("Off", false)]).is_empty());
+	}
+
+	/// A Head's VertexColor wraps as a byte does however far below 0 it is; on another part it stops at -1e4 and 1e4.
+	#[test]
+	fn a_heads_vertex_color_wraps_past_ten_thousand_too() {
+		use crate::scene::build::PartSpec;
+		use glam::Vec3;
+		use rbx_dom_weak::types::Vector3;
+
+		let read = |name: &str, channels: Vec3| {
+			let mut model = ModelBuilder::new("Rig");
+			let root = model.model;
+			model.child(root, InstanceBuilder::new("Humanoid"));
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("SpecialMesh").with_property("VertexColor", Vector3::new(channels.x, channels.y, channels.z)));
+			super::extract(&model.into_document()).parts[0].vertex_color
+		};
+		// (-12345.6 is -12345.599609375 as a float: -3160474 in 256ths, 102 as a byte)
+		for (channels, bytes) in [([-12345.6, -10000.3, -70001.25], [102.0, 179.0, 192.0]), ([1.5, -0.5, 0.5], [255.0, 128.0, 128.0]), ([-1e10, 3e38, -3e38], [0.0, 255.0, 0.0]), ([f32::NAN, f32::INFINITY, 1.0], [0.0, 0.0, 255.0])] {
+			assert_eq!(read("Head", channels.into()), Vec3::from(bytes) / 255.0, "{channels:?}");
+		}
+		assert_eq!(read("Hat", Vec3::new(-12345.6, 2.0, 3e38)), Vec3::new(-1e4, 2.0, 1e4));
 	}
 
 	#[test]

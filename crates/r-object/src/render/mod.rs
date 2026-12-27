@@ -1264,18 +1264,10 @@ pub fn drawn_composited(part: &Part) -> bool {
 	let Some(rig) = part.body_part else {
 		return false;
 	};
-	if part.path.rsplit('.').next() == Some("Head") {
+	if part.is_head() {
 		return !matches!(part.geometry, Geometry::Block);
 	}
 	rig == 0 || part.class == "MeshPart"
-}
-
-/// The VertexColor that a character's Head shows of its SpecialMesh's, at any Transparency: each channel is held in a byte, floor(256 x)
-/// and 255 from 1 on, so past 1 it is 1, where the same mesh on a part alone gets brighter, and below 0 it wraps: -0.5 looks as 0.5 does
-/// and -1 as 0 (Studio 0.751.0.7511605, studio-public-api character-head-textures: 27 channels from -1e10 to 1.5 on R15 and R6 heads
-/// against heads given the bytes this makes of them, no pixel more than 2 levels apart; a play test's client shows the same). Extraction stops a channel at -1e4, so one below that is 0 here.
-fn head_vertex_color(vertex_color: Vec3) -> Vec3 {
-	vertex_color.to_array().map(|channel| f32::from((channel * 256.0).floor().min(255.0) as i32 as u8) / 255.0).into()
 }
 
 /// The material a character's classic Head, a Part under a SpecialMesh of MeshType Head or FileMesh, R15 or R6, is drawn as, and a
@@ -1328,8 +1320,7 @@ fn plain_file_mesh(part: &Part) -> bool {
 /// A single plain face can use the head's own UVs and colour map slot. Keep projected, layered and
 /// independently mapped decals on their usual path.
 fn composite_face(part: &Part, decal: &crate::scene::Decal) -> bool {
-	part.body_part.is_some()
-		&& part.path.rsplit('.').next() == Some("Head")
+	part.is_head()
 		&& matches!(part.material, materials::PLASTIC | materials::NEON)
 		&& part.material_variant.is_empty()
 		&& part.transparency == 0.0
@@ -6503,13 +6494,13 @@ impl Renderer {
 			} else {
 				(head_material.unwrap_or(part.material), params)
 			};
-			// an R15 character's Head shows the stored colour at Transparency 0 as any part does, but its shadow is cut
+			// an R15 character's MeshPart Head shows the stored colour at Transparency 0 as any part does, but its shadow is cut
 			// by the alpha there as past it (automation/rules/texture-alpha, a 0.751 client: a red Head's MeshPart under
 			// a tan image at alpha 0, 128 or 255 reads the image's 147 / 103.8 / 56, and at alpha 0 casts no shadow,
 			// where an Accessory's Handle casts the whole one). A Head drawn by a SpecialMesh casts the whole one too (studio-public-api
 			// character-head-textures, all three takes: the wall behind a clear picture's head at 76 / 120 / 146, lit at 192 / 202 / 209)
-			let special_head = part.body_part.is_some() && matches!(part.geometry, Geometry::Special { .. }) && part.path.rsplit('.').next() == Some("Head");
-			let head_cutout = transparency == 0.0 && part.body_part == Some(1) && !special_head && part.path.rsplit('.').next() == Some("Head");
+			let special_head = matches!(part.geometry, Geometry::Special { .. }) && part.is_head();
+			let head_cutout = transparency == 0.0 && part.body_part == Some(1) && !special_head && part.is_head();
 			// a character's Head shows its SpecialMesh's texture over its Color by the alpha at Transparency 0, as a
 			// SurfaceAppearance in AlphaMode Overlay does (TEX_ALPHA_OVERLAY), VertexColor tinting both; the same
 			// SpecialMesh on a part alone, and an R6 or R15 Head's MeshPart (texture-alpha r6-*, r15-*), show the stored colour
@@ -6517,7 +6508,6 @@ impl Renderer {
 			// character-head-textures, two Edit sessions and a play test's client in 0.751.0.7511605, a clear texel at 132 / 147 / 140 where
 			// the Color alone shows 136 / 151 / 144 and the part alone 9 / 17 / 22)
 			let head_overlay = part_texture && transparency == 0.0 && special_head;
-			let vertex_color = if special_head { head_vertex_color(part.vertex_color) } else { part.vertex_color };
 			// its alpha is coverage past the part's opaque Transparency alone, there times 1 - Transparency (the
 			// shadows' cut too: shadow_cutout); up to it a Roblox client draws the stored colour under any alpha,
 			// alpha 0 included, and Color nowhere (fixtures/texture-alpha.luau in a 0.747 client: (204, 153, 102)
@@ -6565,8 +6555,8 @@ impl Renderer {
 				// colour (squared; specialmesh-placement "vc-*"); without a texture VertexColor does nothing; a
 				// character's Head's shows over the part colour, which VertexColor tints too (head_overlay; studio-public-api
 				// character-head-textures)
-				(None, Geometry::Special { .. }) if head_overlay => linear(part.color * vertex_color) * COMPOSITED_ALBEDO,
-				(None, Geometry::Special { .. }) if part.texture.is_some() => linear(vertex_color),
+				(None, Geometry::Special { .. }) if head_overlay => linear(part.color * part.vertex_color) * COMPOSITED_ALBEDO,
+				(None, Geometry::Special { .. }) if part.texture.is_some() => linear(part.vertex_color),
 				// Plastic body parts, R6 and R15, heads too, draw their colour as a colour texture would,
 				// 2.9 % darker (character-light: r-object / Studio 0.996-1.002 with it, 1.023-1.032 without,
 				// under flat Ambient, OutdoorAmbient and the sun alone; humanoid-parts: "Torso" flat-lit
@@ -6578,7 +6568,7 @@ impl Renderer {
 			// mesh.wgsl)
 			let base = if grey {
 				// (tinted by a SpecialMesh's VertexColor as an image is)
-				linear(Vec3::splat(128.0 / 255.0)) * if matches!(part.geometry, Geometry::Special { .. }) { linear(vertex_color) } else { Vec3::ONE }
+				linear(Vec3::splat(128.0 / 255.0)) * if matches!(part.geometry, Geometry::Special { .. }) { linear(part.vertex_color) } else { Vec3::ONE }
 			} else if part_texture && part.class == "MeshPart" {
 				Vec3::ONE
 			} else {
@@ -6589,7 +6579,7 @@ impl Renderer {
 			// at 0.71 (0.504)); a SpecialMesh's VertexColor a character's Head's texture (head_overlay)
 			let tint = match (&part.surface_appearance, &part.geometry) {
 				(Some(appearance), _) if appearance.alpha_mode == 0 => linear(appearance.color),
-				(None, Geometry::Special { .. }) if head_overlay => linear(vertex_color),
+				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
 			};
 			// Normally the material and Organic noise offsets. An R6 face's place on the head's texels (R6_FACE).

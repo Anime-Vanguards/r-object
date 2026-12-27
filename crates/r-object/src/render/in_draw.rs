@@ -425,7 +425,7 @@ pub fn head_mesh(part: &Part, scale: Vec3) -> (std::borrow::Cow<'static, str>, V
 	let size = part.size * scale.abs();
 	let width = size.x.min(size.z);
 	let height = size.y;
-	if part.body_part.is_some() && part.path.rsplit('.').next() == Some("Head") && height < width && height > 0.0 {
+	if part.is_head() && height < width && height > 0.0 {
 		let inset = (1.0 - height / width) * 0.5 / HEAD_SCALE;
 		if inset > 0.0 && inset <= MAX_HEAD_INSET {
 			return (format!("{HEAD_MESH}#inset={inset}").into(), Vec3::splat(width * HEAD_SCALE));

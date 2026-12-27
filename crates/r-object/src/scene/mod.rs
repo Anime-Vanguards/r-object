@@ -567,7 +567,7 @@ pub struct Part {
 	pub double_sided: bool,
 	/// `MeshPart.TextureID` / `SpecialMesh.TextureId`.
 	pub texture: Option<String>,
-	/// `SpecialMesh.VertexColor` (multiplies the mesh texture), 1,1,1 otherwise.
+	/// `SpecialMesh.VertexColor` (multiplies the mesh texture), 1,1,1 otherwise; a character's Head's as the bytes it holds it in.
 	pub vertex_color: Vec3,
 	pub surface_appearance: Option<SurfaceAppearance>,
 	pub decals: Vec<Decal>,
@@ -608,6 +608,11 @@ impl Part {
 	/// The `Enum.Material` value its Decals and Textures shine by: the part's own, whatever its mesh is drawn as.
 	pub fn decal_material(&self) -> u32 {
 		self.own_material.unwrap_or(self.material)
+	}
+
+	/// Whether it is the Head of a Humanoid's character, R6 or R15.
+	pub fn is_head(&self) -> bool {
+		self.body_part.is_some() && self.path.rsplit('.').next() == Some("Head")
 	}
 }
 
