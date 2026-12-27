@@ -92,6 +92,8 @@ struct Plate {
 	use_2022: bool,
 	/// a normal map of one direction, its x and y
 	normal: Option<(u8, u8)>,
+	/// that normal map is an EditableImage's, its z 255
+	editable: bool,
 	/// how many degrees the mesh's own normals lean from its face toward the sun, away from the camera, as a smoothed mesh's do
 	leans: f32,
 }
@@ -106,11 +108,11 @@ struct Place {
 }
 
 fn maps(color: u8, metalness: u8, roughness: u8) -> Plate {
-	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, own: false, variant: false, use_2022: true, normal: None, leans: 0.0 }
+	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, own: false, variant: false, use_2022: true, normal: None, editable: false, leans: 0.0 }
 }
 
 fn part(material: u32, color: u8) -> Plate {
-	Plate { maps: None, material, color, decal: false, own: false, variant: false, use_2022: true, normal: None, leans: 0.0 }
+	Plate { maps: None, material, color, decal: false, own: false, variant: false, use_2022: true, normal: None, editable: false, leans: 0.0 }
 }
 
 fn sun() -> Vec3 {
@@ -163,11 +165,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
 	// (the maps are black or white alone: their decode does not matter)
-	let slope = match (plate.maps, plate.normal) {
-		(Some(_), Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 127.0 - 1.0,
-		(None, Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0,
-		_ => Vec2::ZERO,
-	};
+	let slope = plate.normal.map_or(Vec2::ZERO, |(nx, ny)| Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0);
 	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
 	let n = toward_sun(view, (x * slope.x + y * slope.y + normal * up).normalize(), plate.leans);
 	let half = (view + sun()).normalize();
@@ -220,7 +218,14 @@ impl Kit {
 	}
 
 	fn image(&self, rgb: [u8; 3]) -> String {
-		let path = self.state.path().join(format!("{}-{}-{}.png", rgb[0], rgb[1], rgb[2]));
+		self.image_in("", rgb)
+	}
+
+	/// The same image in a folder of the kit's.
+	fn image_in(&self, folder: &str, rgb: [u8; 3]) -> String {
+		let folder = self.state.path().join(folder);
+		std::fs::create_dir_all(&folder).unwrap();
+		let path = folder.join(format!("{}-{}-{}.png", rgb[0], rgb[1], rgb[2]));
 		crate::output::write_png(&path, 8, 8, &[rgb[0], rgb[1], rgb[2], 255].repeat(64), false).unwrap();
 		file_uri(&path)
 	}
@@ -267,9 +272,10 @@ impl Kit {
 			let gray = |level: u8| ContentId::from(self.image([level; 3]).as_str());
 			let mut surface = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", gray(color)).with_property("MetalnessMap", gray(metalness)).with_property("RoughnessMap", gray(roughness)).with_property("AlphaMode", Enum::from_u32(0));
 			if let Some((nx, ny)) = plate.normal {
-				let slope = Vec2::new(nx as f32, ny as f32) / 127.0 - 1.0;
-				let blue = (((1.0 - slope.length_squared()).sqrt() + 1.0) * 127.0).round() as u8;
-				surface = surface.with_property("NormalMap", ContentId::from(self.image([nx, ny, blue]).as_str()));
+				let slope = Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0;
+				let blue = (((1.0 - slope.length_squared()).sqrt() + 1.0) * 127.5).round() as u8;
+				let map = if plate.editable { self.image_in("editable-images", [nx, ny, 255]) } else { self.image([nx, ny, blue]) };
+				surface = surface.with_property("NormalMap", ContentId::from(map.as_str()));
 			}
 			model.child(part, surface);
 		} else if plate.own {
@@ -401,8 +407,7 @@ fn the_sun_s_highlight_on_glass_is_wider_than_its_roughness() {
 	}
 }
 
-/// A normal map leans a surface by its texel, 127 of 255 being none of it, and a SurfaceAppearance without one leaves it
-/// as it is.
+/// A SurfaceAppearance's normal map leans a surface by its texel, and one without a normal map leaves it as it is.
 #[test]
 fn normal_maps_lean_as_documented() {
 	let kit = Kit::new("normals");
@@ -482,6 +487,32 @@ fn a_built_in_normal_map_s_flat_byte_leans_by_half_a_step() {
 		// (3 degrees off, on the lobe's steepest slope, where 1/255 is a sixth of the light)
 		let metal = Plate { normal: Some((EVEN_METAL[1][0], EVEN_METAL[1][1])), ..part(1088, 255) };
 		kit.check("2022 Metal", metal, Place { view: 40.0, turn: 3.0, about }, 1.0, 0.04);
+	}
+}
+
+/// A SurfaceAppearance's normal map runs from -1 at 0 to 1 at 255, uploaded or an EditableImage, so its flat byte 127 leans a mesh by 1/255
+/// against u and against up. Roblox's page for SurfaceAppearance.NormalMap has 127 as exactly 0 and a uniform (127, 127, 255) as flat; the
+/// recordings don't. Measured, in two takes each: one uploaded map with relief (2022 Metal's own) and EditableImages of (127, 127, 255) and
+/// (125, 129, 255) on SurfaceAppearances, and the same uploaded map in a MaterialVariant, which leans by 0.4 and 2.1 thousandths where the
+/// map's mean gives 1.1 and 3.0 with 127 as no slope: a variant keeps 127 (docs_material_tests `a_variants_normal_map_of_127_is_flat`).
+/// Read as the plates above; the same mesh without a normal map leans by 0.0.
+/// Source: studio-automation fleet-1224-ambient/uploaded-20261227T004525 and fleet-1224-ambient/appearance-20261227T095000 (Studio
+/// 0.751.0.7511587)
+#[test]
+fn a_surface_appearance_s_flat_byte_leans_by_half_a_step() {
+	// a map's mean x and y, and how a client's meshes with it lean along u and along up, in thousandths
+	const RECORDED: [([f32; 2], [f32; 2]); 3] = [([127.139, 127.383], [-3.4, -1.6]), ([127.0, 127.0], [-3.8, -3.8]), ([125.0, 129.0], [-19.1, 11.5])];
+	for (bytes, leans) in RECORDED {
+		let off = |flat: f32| bytes.iter().zip(leans).map(|(byte, lean)| ((byte / flat - 1.0) * 1000.0 - lean).abs()).fold(0.0, f32::max);
+		assert!(off(127.5) < 0.8 && off(127.0) > 3.0, "a map of {bytes:?} leans by {leans:?}: {} off with 127.5 as no slope, {} with 127", off(127.5), off(127.0));
+	}
+	let kit = Kit::new("appearance-normals");
+	for about in [0.0, 90.0, 180.0, 270.0] {
+		// (the recorded meshes' roughness, 45 of 255, 3 degrees off, where 1/255 is a fifth of the light)
+		let place = Place { view: 40.0, turn: 3.0, about };
+		for (what, normal, editable) in [("an uploaded flat map", (127, 127), false), ("a flat EditableImage", (127, 127), true), ("an EditableImage of (125, 129)", (125, 129), true)] {
+			kit.check(what, Plate { normal: Some(normal), editable, ..maps(0, 0, 45) }, place, 0.0, 0.05);
+		}
 	}
 }
 

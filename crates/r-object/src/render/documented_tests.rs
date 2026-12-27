@@ -345,25 +345,28 @@ fn a_decals_normal_map_turns_its_surface() {
 }
 
 /// SurfaceAppearance.NormalMap: "This range is stretched slightly from -1 to 1 so that a byte value of 127 maps to exactly 0.", and "A
-/// uniform (127, 127, 255) image translates to a completely flat normal map".
+/// uniform (127, 127, 255) image translates to a completely flat normal map". A Roblox client draws neither: such a map leans the surface
+/// by 1/255 against u and against up, and (128, 128, 255) by as much the other way (direct_light_tests
+/// `a_surface_appearance_s_flat_byte_leans_by_half_a_step` names the recordings).
 #[test]
-fn a_normal_map_of_127_127_255_is_flat() {
+fn a_normal_map_of_127_127_255_leans_by_half_a_step_unlike_its_page() {
 	let studio = Studio::new("flat-normal");
 	let quad = studio.file("quad.mesh", &super::vertex_colour_tests::quad_mesh([255; 4]));
-	let (color, flat) = (studio.flat("color.dds", [255; 4]), studio.flat("flat.dds", [127, 127, 255, 255]));
-	let shown = |normal: bool, spun: f32| {
+	let color = studio.flat("color.dds", [255; 4]);
+	let [below, above] = [127, 128].map(|byte| studio.flat(&format!("flat-{byte}.dds"), [byte, byte, 255, 255]));
+	let shown = |normal: Option<&ContentId>, quarters: usize| {
 		let mut model = ModelBuilder::new("Docs");
 		// the sun grazes the quad, where a normal off by 1/255 shows most
 		let sun = super::environment::sun_direction(9.0, 30.0);
 		let across = sun.cross(Vec3::Y).normalize();
 		let facing = (across + sun * 0.03).normalize();
-		let turned = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::NEG_Z, if facing.z < 0.0 { facing } else { (sun * 0.03 - across).normalize() }) * Quat::from_rotation_z(spun));
+		let turned = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::NEG_Z, if facing.z < 0.0 { facing } else { (sun * 0.03 - across).normalize() }) * Quat::from_rotation_z(quarters as f32 * std::f32::consts::FRAC_PI_2));
 		let body = model.part(&PartSpec { class: "MeshPart", name: "Quad".into(), size: Vec3::new(4.0, 4.0, 0.001), cframe: turned, ..Default::default() });
 		model.set(body, "MeshId", quad.clone());
 		model.set(body, "InitialSize", Vector3::new(4.0, 4.0, 0.0));
 		let mut appearance = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", color.clone());
-		if normal {
-			appearance = appearance.with_property("NormalMap", flat.clone());
+		if let Some(map) = normal {
+			appearance = appearance.with_property("NormalMap", map.clone());
 		}
 		model.child(body, appearance);
 		let picture = studio.red(model, 0.0, |environment| {
@@ -372,11 +375,11 @@ fn a_normal_map_of_127_127_255_is_flat() {
 		});
 		pixel(&picture, 48, 48)
 	};
-	// turned half round in its own plane it leans the same way only if it doesn't lean
-	let half = std::f32::consts::PI;
-	let (none, flat) = ([shown(false, 0.0), shown(false, half)], [shown(true, 0.0), shown(true, half)]);
-	assert!(none[0] > 30, "lit: {none:?}");
-	assert!(none.iter().chain(&flat).all(|lit| (lit - none[0]).abs() <= 1), "no map {none:?}, a flat one {flat:?}");
+	// turned in its own plane by quarters, it changes only if it leans
+	let [none, low, high] = [None, Some(&below), Some(&above)].map(|map| std::array::from_fn::<i32, 4, _>(|quarters| shown(map, quarters)));
+	assert!(none[0] > 30 && none.iter().all(|lit| (lit - none[0]).abs() <= 1), "lit, and level without a map: {none:?}");
+	assert!(low.iter().max().unwrap() - low.iter().min().unwrap() > 5, "a map of 127 leans it: {low:?}, without one {none:?}");
+	assert!((0..4).all(|quarters| (high[quarters] - low[(quarters + 2) % 4]).abs() <= 2), "128 leans it as far the other way: {high:?}, 127 {low:?}");
 }
 
 /// BasePart.Reflectance: "a value of 1 indicates the part should fully reflect. Reflectance is not affected by Transparency unless the

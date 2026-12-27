@@ -10572,6 +10572,11 @@ impl Renderer {
 					material.flags |= TEX_EMISSIVE_RED;
 				}
 				material.key = MaterialKey { color, normal, metalness, roughness, emissive, clamped: false };
+				// its normal map runs from -1 at 0 to 1 at 255, uploaded or an EditableImage, where a MaterialVariant's 127 is no slope
+				// (direct_light_tests `a_surface_appearance_s_flat_byte_leans_by_half_a_step`)
+				if material.key.normal.is_some() {
+					material.flags |= TEX_PACK_NORMAL;
+				}
 				if material.key.color.is_some() {
 					// sRGB like the material maps (close-up comparisons: within 8 of 255 on 78 % of
 					// a ship exterior's pixels instead of 70 %, 92 % instead of 88 % on a character);

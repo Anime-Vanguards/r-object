@@ -1336,9 +1336,10 @@ fn shading_term(bit: u32) -> bool {
 // A normal map's bytes go from -1 at 0 through exactly 0 at 127
 const NORMAL_RANGE: f32 = 255.0 / 127.0;
 
-// ...but some built-in materials' own from -1 at 0 to 1 at 255, so their flat byte 127 leans by 1/255 against u and against up
-// (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step` names the recordings, render::materials
-// normal_flat_between_bytes the materials)
+// ...but some built-in materials' own and a SurfaceAppearance's from -1 at 0 to 1 at 255, so their flat byte 127 leans by 1/255 against u and
+// against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step` and
+// `a_surface_appearance_s_flat_byte_leans_by_half_a_step` name the recordings,
+// render::materials normal_flat_between_bytes the materials)
 fn normal_range(flags: u32) -> f32 {
 	return select(NORMAL_RANGE, 2.0, (flags & TEX_PACK_NORMAL) != 0u);
 }
