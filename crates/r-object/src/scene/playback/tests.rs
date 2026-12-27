@@ -5118,6 +5118,53 @@
 		assert_eq!(doc.dom.root().children(), initial_root_children.as_slice(), "root must have no leftover staging folder");
 	}
 
+	/// A TimeScale that is not a number is 0, in the file and in an action: no particles by Rate, and a live scene goes on with it
+	/// from frame to frame.
+	#[test]
+	fn a_time_scale_that_is_not_a_number_is_zero() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.stream, birth.index, birth.born.to_bits(), birth.spawned.to_bits())).collect::<Vec<_>>();
+		let draw = |in_file: f32, set: Option<f32>| {
+			let mut model = ModelBuilder::new("Fx");
+			let core = model.part(&PartSpec { name: "Core".into(), ..PartSpec::default() });
+			model.child(core, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("TimeScale", in_file).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
+			let mut document = model.into_document();
+			let playback = |last: usize| {
+				let frame = |index: usize| index as f32 / 60.0;
+				Playback {
+					time: frame(last),
+					frames: Some((0..=last).map(frame).collect()),
+					actions: set.map(|scale| Action { at: 0.0, target: "Fx.Core.Dust".into(), time_scale: Some(scale), ..Default::default() }).into_iter().collect(),
+					..Default::default()
+				}
+			};
+			let mut drawn = vec![births(&drawn_scene(&playback(33).resolve(&document).unwrap(), &mut document))];
+			let start = playback(30);
+			let (mut live, mut overlay) = LiveState::new_in_place(&start, &mut document, start.time, true, true).unwrap();
+			live.resolved().apply_history(&document, &mut crate::scene::extract::extract(&document));
+			for last in 31..=33 {
+				overlay.switch_to_file(&mut document);
+				let grown = live.grow(&playback(last), &document, &[], &[], &[]).unwrap();
+				assert_eq!(grown.anew, None);
+				overlay.switch_to_applied(&mut document);
+				live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				assert_eq!(live.resolved().apply_history_timed(&document, &mut scene).emitters_kept, 1, "TimeScale {in_file}, set to {set:?}, frame {last}");
+				drawn.push(births(&scene));
+			}
+			drawn
+		};
+		let one = draw(1.0, None);
+		assert!(one[0].len() > 25, "{}", one[0].len());
+		assert_eq!(draw(f32::NAN, None), draw(0.0, None));
+		assert_eq!(draw(f32::NAN, None), vec![Vec::new(); 4]);
+		assert_eq!(draw(1.0, Some(f32::NAN)), draw(1.0, Some(0.0)));
+		assert_eq!([f32::NAN, f32::NEG_INFINITY, -1.0, 0.5, 2.0, f32::INFINITY].map(crate::scene::props::time_scale_of), [0.0, 0.0, 0.0, 0.5, 1.0, 1.0]);
+	}
+
 	/// Frame times any length of time apart: an emitter draws the first 4,096 of the particles its Rate counts up between them, the same
 	/// in a still, a clip and a live scene.
 	#[test]

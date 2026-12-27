@@ -81,7 +81,13 @@ pub fn fade_keys(keys: &mut [(f32, f32, f32)], modifier: f32) {
 
 /// An effect's TimeScale: from 0, frozen, to 1, its normal speed.
 pub fn time_scale(instance: &Instance) -> f32 {
-	f32(instance, "TimeScale", 1.0).clamp(0.0, 1.0)
+	time_scale_of(f32(instance, "TimeScale", 1.0))
+}
+
+/// The TimeScale an effect runs at where `value` is set: held to 0 to 1. One that is not a number is 0: a Roblox client draws none
+/// of such an emitter's Rate particles, from the file or set by a script (studio-automation inbox-emit, 2026-12-27, two takes).
+pub fn time_scale_of(value: f32) -> f32 {
+	if value.is_nan() { 0.0 } else { value.clamp(0.0, 1.0) }
 }
 
 pub fn i32(instance: &Instance, name: &str, fallback: i32) -> i32 {

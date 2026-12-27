@@ -2480,7 +2480,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 	// a script's `effect.Enabled = false` or `effect.TimeScale = 0`: the target's own (or, with a class, every such effect's
 	// at or under it), as [`StateEvents::add`] sets them
 	let set_enabled = action.set.get("Enabled").and_then(|value| value.as_bool());
-	let set_scale = action.set.get("TimeScale").and_then(|value| value.as_f64()).map(|scale| (scale as f32).clamp(0.0, 1.0));
+	let set_scale = action.set.get("TimeScale").and_then(|value| value.as_f64()).map(|scale| props::time_scale_of(scale as f32));
 	if set_enabled.is_some() || set_scale.is_some() {
 		for referent in set_on(action, document, paths.get(&action.target)?, reach) {
 			let Some(instance) = document.dom.get_by_ref(referent) else {
@@ -2534,7 +2534,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			if let Some(scale) = action.time_scale
 				&& does_scale
 			{
-				let scale = scale.clamp(0.0, 1.0);
+				let scale = props::time_scale_of(scale);
 				timeline.time_scale.push((quantize_step(grid, action.at), scale));
 				timeline.spawn_scale.push((at, scale));
 			}
@@ -3793,7 +3793,7 @@ impl Playback {
 						}
 					}
 					if let Some(ts) = action.time_scale {
-						state.time_scale_events.push((at, ts.clamp(0.0, 1.0)));
+						state.time_scale_events.push((at, props::time_scale_of(ts)));
 					}
 					if instance.class == "ParticleEmitter"
 						&& let Some(mode) = by_attributes
@@ -3834,7 +3834,7 @@ impl Playback {
 							state.rate_events.push((at, rate.max(0.0)));
 						}
 						if let Some(scale) = number("TimeScale", state.time_scale_events[0].1) {
-							state.time_scale_events.push((at, scale.clamp(0.0, 1.0)));
+							state.time_scale_events.push((at, props::time_scale_of(scale)));
 						}
 					}
 				}
@@ -3892,7 +3892,7 @@ impl Playback {
 					if prop == "Rate" && state.class == "ParticleEmitter" {
 						state.rate_events.push((end_at, end_val.max(0.0)));
 					} else if prop == "TimeScale" {
-						state.time_scale_events.push((end_at, end_val.clamp(0.0, 1.0)));
+						state.time_scale_events.push((end_at, props::time_scale_of(end_val)));
 					} else if prop == "Enabled" {
 						state.enabled.extend(on_from.map(|from| (from, true)));
 						state.enabled.push((end_at, end_val != 0.0));
