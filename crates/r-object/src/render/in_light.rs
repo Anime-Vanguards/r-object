@@ -44,6 +44,14 @@ pub struct LightData {
 	pub blackout: [f32; 4],
 }
 
+impl LightData {
+	/// Where it is and how far its voxels reach round there, a SurfaceLight's face's half extents added.
+	#[doc(hidden)]
+	pub fn voxel_reach(&self) -> (Vec3, f32) {
+		(Vec3::new(self.position[0], self.position[1], self.position[2]), self.voxel_color[3] + self.right[3] + self.up[3])
+	}
+}
+
 /// Where a view's sun shadow maps reach ([`view_sun_cascades`]): its quality's, none under `RObjectNoSunShadowMaps`.
 #[doc(hidden)]
 pub fn sun_reach(quality: &crate::quality::Quality, environment: &crate::scene::Environment) -> Option<crate::quality::SunReach> {

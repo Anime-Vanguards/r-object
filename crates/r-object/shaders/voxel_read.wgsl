@@ -26,7 +26,7 @@ fn voxel_lights(position: vec3<f32>) -> vec3<f32> {
 		return field.rgb;
 	}
 	var lit = vec3<f32>(0.0);
-	for (var i = 0u; i < frame.counts.x; i++) {
+	for (var i = 0u; i < frame.counts.y; i++) {
 		lit += voxel_light(lights[i], position, (frame.counts.w & 2u) != 0u);
 	}
 	return lit;

@@ -52,6 +52,24 @@
 		assert_eq!(view_extent(spread, visible, frustum, lights), Some(extent));
 	}
 
+	/// Lights out of the view that a large particle takes some from never shrink the field of the view's own: two of them 500 studs aside of a wall
+	/// would make its box stop short of it.
+	#[test]
+	fn lights_out_of_the_view_take_nothing_of_its_own_field() {
+		let visible = Some((Vec3::new(-450.0, -450.0, -462.0), Vec3::new(450.0, 450.0, -458.0)));
+		let frustum = |depth: f32| (Vec3::new(-depth, -depth, -depth), Vec3::new(depth, depth, 0.0));
+		let own = [(Vec3::new(0.0, 0.0, -440.0), 60.0)];
+		let extent = |lights: &[(Vec3, f32)]| view_extent(Some((Vec3::new(-300.0, -300.0, -110.0), Vec3::new(300.0, 300.0, -90.0))), visible, frustum, || lights.iter().copied());
+		let (alone, all) = (extent(&own), extent(&[own[0], (Vec3::new(500.0, 500.0, -100.0), 280.0), (Vec3::new(-500.0, -500.0, -100.0), 280.0)]));
+		let kept = alone.expect("the wall by its lamp fits");
+		assert!(all.is_none_or(|all| !all.holds(&kept)), "all of them: {all:?}");
+		assert_eq!(grown(alone, all), alone);
+		// one near by grows it, and one alone makes it
+		let near = extent(&[own[0], (Vec3::new(70.0, 0.0, -440.0), 40.0)]);
+		assert!(near.is_some_and(|near| near != kept && near.holds(&kept)), "{near:?}");
+		assert_eq!((grown(alone, near), grown(None, near)), (near, near));
+	}
+
 	/// What each voxel of a column from `min` lets past going up or down, for a lamp at `lamp` reaching 32 studs.
 	fn open_column(grid: &LocalFillers, min: Vec3, voxels: usize, lamp: Vec3) -> Vec<f32> {
 		let dims = [1, voxels, 1];

@@ -77,6 +77,12 @@ impl Extent {
 		Some((size.x as u64 * size.y as u64 * size.z as u64 <= MOST_VOXELS).then_some(Extent { origin: first.as_ivec3(), size }).ok_or(()))
 	}
 
+	/// Whether every voxel of `other` is in it.
+	#[doc(hidden)]
+	pub fn holds(&self, other: &Extent) -> bool {
+		self.origin.cmple(other.origin).all() && (self.origin + self.size).cmpge(other.origin + other.size).all()
+	}
+
 	fn voxels(&self) -> u32 {
 		(self.size.x * self.size.y * self.size.z) as u32
 	}
@@ -406,6 +412,16 @@ pub fn view_extent<I: Iterator<Item = (Vec3, f32)>>(effects: Option<(Vec3, Vec3)
 		}
 	}
 	with(fits).and_then(Result::ok).or_else(effects_alone)
+}
+
+/// The field of a view whose particles take the light of lights out of it too (`particles::lights_aside`): the one all of them make (`all`), but
+/// never one that holds less than its own lights' (`own`), as a larger box may have to stop nearer to the camera ([`view_extent`]).
+#[doc(hidden)]
+pub fn grown(own: Option<Extent>, all: Option<Extent>) -> Option<Extent> {
+	match (own, all) {
+		(Some(own), Some(all)) if !all.holds(&own) => Some(own),
+		(own, all) => all.or(own),
+	}
 }
 
 /// The box `points` span, grown by `margin` (None without any).

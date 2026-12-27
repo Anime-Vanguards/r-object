@@ -3313,6 +3313,7 @@ impl Renderer {
 			let _ = self.particles.pipeline(samples, true, false);
 			let _ = self.particles.target_cap(samples);
 			let _ = self.particles.target_cap_quad(samples);
+			let _ = self.particles.light_pictures();
 		}));
 		jobs.push(Box::new(move || {
 			let _ = self.beams.pipeline(samples);
@@ -8179,7 +8180,7 @@ impl Renderer {
 			frame.light_cluster_view = Vec4::from((-Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z), 0.0)).into();
 			frame.planes[0] = camera.far_share();
 		}
-		frame.counts = [light_count, 0, 0, 0];
+		frame.counts = [light_count, light_count, 0, 0];
 		frame.viewport = [width as f32, height as f32, 1.0 / width as f32, 1.0 / height as f32];
 		frame.sky_specular_colour = sky_specular_colour();
 		frame.specular_fade = specular_fade();
@@ -8379,7 +8380,6 @@ impl Renderer {
 			light.shadow[3] = shadow_size as f32;
 		}
 		let shadow_matrices: Vec<Mat4> = shadow_lights.iter().flat_map(light_shadow_matrices_at).collect();
-		let lights_buffer = (!lights.is_empty()).then(|| lease.buffer("lights", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&lights)));
 		spans.mark("lights");
 		let shadow_start = Instant::now();
 		let shadow_maps = (!shadow_lights.is_empty()).then(|| {
@@ -8746,6 +8746,11 @@ impl Renderer {
 			}
 		};
 		spans.mark("hidden");
+		// after them the lights out of the view that its large particles take some from: only those read them, by the voxels
+		let reached = lights.len();
+		lights.extend(particles::lights_aside(&particle_view.pictures, &prepared.lights, &places, camera.stand()));
+		frame.counts[1] = lights.len() as u32;
+		let lights_buffer = (!lights.is_empty()).then(|| lease.buffer("lights", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&lights)));
 		// the lights' voxels where those with LightInfluence read them, baked once (voxel_field), as far
 		// from the camera as they take any (VOXEL_LIGHT_REACH)
 		let lit = voxel_field::union(voxel_field::union(particle_view.lit, beam_view.lit), trail_view.lit).map(|(low, high)| {
@@ -8756,7 +8761,7 @@ impl Renderer {
 		// reach (6 studs out along their normal, short of the far surfaces' distance: mesh.wgsl `local_lights`), as far out as
 		// one field holds them (voxel_field::view_extent)
 		let surfaces_read = soft || far_start < LOCAL_LIGHT_FAR_START;
-		let surfaces_lit = (surfaces_read && lights_buffer.is_some()).then(|| {
+		let surfaces_lit = (surfaces_read && reached > 0).then(|| {
 			let reads = |&(centre, radius): &(Vec3, f32)| soft || camera.distance(centre) + radius >= far_start;
 			if gpu_driven.is_some() {
 				voxel_field::surfaces(prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).map(|draw| draw.bound).filter(reads), camera.stand())
@@ -8764,12 +8769,14 @@ impl Renderer {
 				voxel_field::surfaces(visible_draws.iter().map(|draw| draw.bound).filter(reads), camera.stand())
 			}
 		}).flatten();
-		let reaches = || lights.iter().map(|light| (Vec3::new(light.position[0], light.position[1], light.position[2]), light.voxel_color[3] + light.right[3] + light.up[3]));
-		let extent = lights_buffer.as_ref().and_then(|_| voxel_field::view_extent(lit, surfaces_lit, |depth| {
+		let extent_of = |lights: &[LightData]| voxel_field::view_extent(lit, surfaces_lit, |depth| {
 			// grown by the read's offset: a surface at its edge reads 6 studs out of it
 			let (low, high) = voxel_field::frustum_box(&camera, aspect, depth);
 			(low - voxel_field::SURFACE_READ, high + voxel_field::SURFACE_READ)
-		}, reaches));
+		}, || lights.iter().map(LightData::voxel_reach));
+		let extent = extent_of(&lights[..reached]);
+		// (the ones out of the view grow the field, but take nothing in it from the view's own)
+		let extent = if lights.len() > reached { voxel_field::grown(extent, extent_of(&lights)) } else { extent };
 		let baked = extent.zip(lights_buffer.as_ref()).map(|(extent, lights_buffer)| {
 			let baker = self.voxel_field.get_or_init(|| {
 				let _making = pipelines::making(&self.gpu.pipelines_made, &"voxel field");
@@ -8878,6 +8885,8 @@ impl Renderer {
 		let opaque_group = glass_copy_view.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow), occlusion, scene_color: &self.defaults.black.view }));
 		// the depth pass binds the frame without the texture it draws into
 		let depth_group = scene_depth.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, ..self.plain_frame_views() }));
+		// (with the group of the depth pass, which reads nothing the view has yet to draw)
+		self.draw_light_pictures(&mut encoder, &mut particle_view, depth_group.as_ref().unwrap_or(&frame_group), lease, &profile);
 
 		spans.mark("frame groups");
 		let flat = request.flat_background();
@@ -9830,6 +9839,7 @@ impl Renderer {
 							if trans_state != wanted {
 								pass.set_pipeline(self.particles.pipeline(samples, draw.cross_fades, false));
 								if !matches!(trans_state, TransState::Particle(_, _)) {
+									pass.set_bind_group(2, self.light_pictures_of(&particle_view), &[]);
 									pass.set_vertex_buffer(0, buffer.slice(..));
 								}
 								if draw.indexed && !matches!(trans_state, TransState::Particle(_, true)) {

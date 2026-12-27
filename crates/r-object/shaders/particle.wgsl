@@ -18,6 +18,9 @@
 @group(1) @binding(3) var warp_texture: texture_2d<f32>;
 @group(1) @binding(4) var layer_sampler: sampler;
 
+// the view's large particles' light (`fs_light_picture`)
+@group(2) @binding(0) var light_pictures: texture_2d<f32>;
+
 struct ParticleInput {
 	@location(0) position: vec3<f32>,
 	// this corner in the current flipbook frame (xy) and the next (zw)
@@ -32,6 +35,8 @@ struct ParticleInput {
 	@location(5) extra: vec4<f32>,
 	// the emitter's ZOffset
 	@location(6) z_offset: f32,
+	// what its light is read by (`carried_light`)
+	@location(12) lit: vec4<f32>,
 }
 
 // A particle's layers at this corner (render::particles::LayerVertex, a buffer of their own): where it reads the detail
@@ -54,6 +59,7 @@ struct ParticleOutput {
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
+	@location(6) lit: vec4<f32>,
 	// what the fog leaves of it at its corner (fog_kept)
 	@location(12) kept: f32,
 }
@@ -67,6 +73,7 @@ struct LayeredOutput {
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
+	@location(6) lit: vec4<f32>,
 	@location(7) layer_uv: vec4<f32>,
 	@location(8) local: vec4<f32>,
 	@location(9) @interpolate(flat) warp_base: vec4<f32>,
@@ -76,7 +83,7 @@ struct LayeredOutput {
 }
 
 fn plain_output(input: LayeredOutput) -> ParticleOutput {
-	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.kept);
+	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.lit, input.kept);
 }
 
 @vertex
@@ -106,6 +113,7 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	output.params = input.params;
 	output.world_position = input.position;
 	output.extra = input.extra;
+	output.lit = input.lit;
 	// Lighting's fog is worked out at the four corners and carried between them, not at each pixel as over a beam:
 	// a square of Size 2 seven studs off in a black fog to 10 keeps 0.178 of its light all the way up its middle and
 	// 0.193 to 0.163 across it, straight, where its pixels' own distances give 0.215 to 0.223 and 0.232 to 0.198
@@ -120,7 +128,71 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 @vertex
 fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutput {
 	let plain = particle_vertex(input);
-	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer, plain.kept);
+	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer, plain.kept);
+}
+
+// How many texels across and down the picture of its light is that a particle is drawn with: 8 at graphics quality levels 15 to 21 (a client
+// takes 4 at levels 8 to 14 and 2 at 1 to 7, r-object 8 at each). render::particles::in_light::LIGHT_TEXELS
+const LIGHT_TEXELS: f32 = 8.0;
+
+// The light on a particle. A client works it out as a picture of LIGHT_TEXELS across and down, each texel by the light at its own middle, and
+// draws the picture over the square with its outermost texels' middles at the edges, in straight lines from one middle to the next. So a
+// particle takes its light a little nearer its centre than it draws, and a big one beside small lamps shows the texels, turned with its
+// Rotation and stretched with its Squash (soft-lights: grid-lamps, grid-shade).
+// `lit` (render::particles::in_light::carried): a small particle's holds where this pixel reads the light, its w 0. A larger one's holds its
+// place in the particle's picture, in texels (xy), and which of `light_pictures` that is (z), its w 1.
+fn carried_light(lit: vec4<f32>) -> vec3<f32> {
+	if (lit.w < 0.5) {
+		return light_there(lit.xyz);
+	}
+	let size = vec2<f32>(textureDimensions(light_pictures));
+	let index = round(lit.z);
+	let across = size.x / LIGHT_TEXELS;
+	let row = floor((index + 0.5) / across);
+	// (a pixel at the particle's edge has its middle past it: held to the picture, not to run into the next one)
+	let texel = vec2<f32>(index - row * across, row) * LIGHT_TEXELS + clamp(lit.xy, vec2<f32>(0.5), vec2<f32>(LIGHT_TEXELS - 0.5));
+	return textureSampleLevel(light_pictures, linear_sampler, texel / size, 0.0).rgb;
+}
+
+// What lights a particle that takes its light at `read_at`: as beams (shadow.wgsl `even_light`), but by the light grid alone, its voxel sun
+// too, and by the local lights' voxels
+fn light_there(read_at: vec3<f32>) -> vec3<f32> {
+	let lit = even_light(read_at, light_grid_sun(read_at, vec3<f32>(0.0)));
+	if (camera_distance(frame, read_at) < VOXEL_LIGHT_REACH) {
+		return lit + voxel_lights(read_at) * VOXEL_LIGHT_PARTICLES;
+	}
+	return lit;
+}
+
+struct LightPicture {
+	@builtin(position) clip: vec4<f32>,
+	// where the square's corners take their light (render::particles::in_light::LightPicture), round from the first
+	@location(0) @interpolate(flat) first: vec3<f32>,
+	@location(1) @interpolate(flat) second: vec3<f32>,
+	@location(2) @interpolate(flat) third: vec3<f32>,
+	@location(3) @interpolate(flat) fourth: vec3<f32>,
+}
+
+// Each large particle's picture into its LIGHT_TEXELS square of their texture, row by row
+@vertex
+fn vs_light_picture(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32, @location(0) first: vec4<f32>, @location(1) second: vec4<f32>, @location(2) third: vec4<f32>, @location(3) fourth: vec4<f32>) -> LightPicture {
+	// (the first two corners' w: how many pictures it holds across and down)
+	let across = u32(first.w);
+	let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
+	let place = (vec2<f32>(f32(index % across), f32(index / across)) + corner) / vec2<f32>(first.w, second.w);
+	return LightPicture(vec4<f32>(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0), first.xyz, second.xyz, third.xyz, fourth.xyz);
+}
+
+// One texel of it. A client works out where only the square's corners take their light, and goes in straight lines between them over two
+// triangles, which meet from the first corner to the third. So a particle hundreds of studs wide beside the camera takes it much nearer than 6
+// studs to itself, its corners being far to a side (soft-lights: lamp-aside).
+@fragment
+fn fs_light_picture(input: LightPicture) -> @location(0) vec4<f32> {
+	let at = fract(input.clip.xy / LIGHT_TEXELS);
+	let across = select(input.third - input.fourth, input.second - input.first, at.x >= at.y);
+	let down = select(input.fourth - input.first, input.third - input.second, at.x >= at.y);
+	// (the most a half float holds)
+	return vec4<f32>(min(light_there(input.first + across * at.x + down * at.y), vec3<f32>(65504.0)), 1.0);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -217,15 +289,9 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	let soft = saturate(abs(gap) / max(input.soft_depth, 1e-4));
 	let alpha = saturate(input.color.a * particle_coverage(input, texel)) * soft;
 	let opacity = saturate(input.color.a) * soft;
-	// lit like beams (shadow.wgsl `even_light`), but by the light grid alone, its voxel sun too, and by the local lights'
-	// voxels, all read 6 studs towards the camera (light-particle-field)
 	var lit = vec3<f32>(0.0);
 	if (input.params.y > 0.0) {
-		let read_at = input.world_position + normalize(frame.camera_position.xyz - input.world_position) * LIGHT_GRID_OFFSET;
-		lit = even_light(read_at, light_grid_sun(read_at, vec3<f32>(0.0)));
-		if (camera_distance(frame, read_at) < VOXEL_LIGHT_REACH) {
-			lit += voxel_lights(read_at) * VOXEL_LIGHT_PARTICLES;
-		}
+		lit = carried_light(input.lit);
 	}
 	let weight = sqrt(input.params.y);
 	// capped per channel like transparent Neon once the texture's alpha is in, before Transparency: √x
