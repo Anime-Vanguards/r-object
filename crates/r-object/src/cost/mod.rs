@@ -932,15 +932,19 @@ fn softened(turned: f32) -> bool {
 }
 
 /// What tells a GUI object with rounded corners from others drawn alike, none for square ones: its Size and its UICorner's
-/// radius (client 0.751: two of one size and radius share a draw, of two sizes or radii not). A shader rounds them, so no
+/// four radii (client 0.751: two of one size and radius share a draw, of two sizes or radii not). A shader rounds them, so no
 /// quads soften their edges.
 fn corner(document: &Document, object: &rbx_dom_weak::Instance) -> Option<String> {
 	let corner = object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| child.class == "UICorner")?;
-	let radius = match props::get(corner, "CornerRadius") {
-		Some(rbx_dom_weak::types::Variant::UDim(radius)) => [radius.scale, radius.offset as f32],
-		_ => [0.0, 8.0],
+	// what it holds itself (props::get falls back to the class's default): a file read holds the corners' own radii, into
+	// which its CornerRadius went, a scene that is built or played may hold the CornerRadius
+	let held = |name: &str| match corner.properties.get(&rbx_dom_weak::ustr(name)) {
+		Some(rbx_dom_weak::types::Variant::UDim(radius)) => Some([radius.scale, radius.offset as f32]),
+		_ => None,
 	};
-	(radius != [0.0, 0.0]).then(|| format!("{radius:?} {:?}", props::udim2(object, "Size")))
+	let whole = held("CornerRadius").unwrap_or([0.0, 8.0]);
+	let radii = ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"].map(|name| held(name).unwrap_or(whole));
+	(radii != [[0.0; 2]; 4]).then(|| format!("{radii:?} {:?}", props::udim2(object, "Size")))
 }
 
 /// The Thickness past which a UIStroke with round joins draws a square frame's corners apart from its sides (client 0.751:
@@ -2669,7 +2673,10 @@ mod tests {
 	const WOOD: u32 = 512;
 
 	fn analyze(model: ModelBuilder) -> (Analysis, Scene) {
-		let document = model.into_document();
+		analyze_document(model.into_document())
+	}
+
+	fn analyze_document(document: Document) -> (Analysis, Scene) {
 		let scene = crate::scene::extract::extract(&document);
 		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
@@ -3229,6 +3236,41 @@ mod tests {
 		assert_eq!(shown(vec![scrolling([0.0, 2.0]).with_property("ScrollBarThickness", 0i32)]), (1, 1));
 		assert_eq!(shown(vec![scrolling([0.0, 2.0]).with_property("ScrollingEnabled", false)]), (1, 1));
 		assert_eq!(shown(vec![scrolling([2.0, 2.0]).with_property("ScrollingDirection", Enum::from_u32(2))]), (4, 4), "down only");
+	}
+
+	/// A file read holds a UICorner's radius in its four corners, whether it was written with them or with a CornerRadius.
+	#[test]
+	fn a_files_rounded_gui_objects_share_a_draw_by_the_radii_of_their_corners() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		const CORNERS: [&str; 4] = ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"];
+		let rounded = |side: i32, radii: &[(&str, i32)]| {
+			let corner = radii.iter().fold(InstanceBuilder::new("UICorner"), |corner, &(name, radius)| corner.with_property(name, UDim::new(0.0, radius)));
+			let frame = InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", UDim2::new(UDim::new(0.0, side), UDim::new(0.0, side)));
+			frame.with_child(corner)
+		};
+		let shown = |objects: Vec<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("World");
+			let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+			model.child(player_gui, InstanceBuilder::new("ScreenGui").with_children(objects));
+			let document = crate::scene::load::read_bytes(&model.to_rbxm().unwrap()).unwrap();
+			let count = view(&analyze_document(document).0).passes.get(&Pass::Ui2d).copied().unwrap_or_default();
+			(count.draws, count.triangles / 2)
+		};
+		let all = |radius: i32| CORNERS.map(|name| (name, radius));
+		for (how, eight, nine, square) in [("CornerRadius", vec![("CornerRadius", 8)], vec![("CornerRadius", 9)], vec![("CornerRadius", 0)]), ("the corners", all(8).to_vec(), all(9).to_vec(), all(0).to_vec())] {
+			assert_eq!(shown(vec![rounded(60, &eight), rounded(60, &eight)]), (1, 2), "{how}: one radius");
+			assert_eq!(shown(vec![rounded(60, &eight), rounded(60, &nine)]), (2, 2), "{how}: two radii");
+			assert_eq!(shown(vec![rounded(60, &square), rounded(90, &square)]), (1, 2), "{how}: square corners of two sizes");
+		}
+		for corner in 0..4 {
+			let mut other = all(8);
+			other[corner].1 = 9;
+			assert_eq!(shown(vec![rounded(60, &all(8)), rounded(60, &other)]), (2, 2), "another {}", CORNERS[corner]);
+			let mut one = all(0);
+			one[corner].1 = 8;
+			assert_eq!(shown(vec![rounded(60, &one), rounded(90, &one)]), (2, 2), "{} alone", CORNERS[corner]);
+		}
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.
