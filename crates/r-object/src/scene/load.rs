@@ -275,10 +275,10 @@ fn fold_content_ids(dom: &mut WeakDom, reading: &Reading) {
 	}
 }
 
-/// Makes each SpecialMesh with a texture a FileMesh, whatever MeshType its file keeps for it. In Studio a new TextureId (or MeshId)
-/// turns its mesh into one, and a file's properties are set in the order of their names, the MeshType between the two: a MeshId alone
-/// leaves the file's MeshType. Measured in Studio 0.751 on Sphere and Head meshes with a MeshId, a TextureId, both and neither, in an
-/// opened .rbxl and an opened .rbxlx and through SerializationService.
+/// Makes each SpecialMesh with a texture a FileMesh, whatever MeshType its file keeps for it; a MeshId alone leaves the file's MeshType.
+/// Measured in Studio 0.751 on Sphere and Head meshes with a MeshId, a TextureId, both and neither, in an opened .rbxl and an opened
+/// .rbxlx and through SerializationService. It fits reading the properties in the order of their names, the MeshType between the two,
+/// where a new TextureId (or MeshId) turns its mesh into a FileMesh.
 fn file_mesh_types(dom: &mut WeakDom) {
 	let texture = rbx_dom_weak::ustr("TextureContent");
 	let textured: Vec<Ref> = dom.descendants().filter(|instance| instance.class == "SpecialMesh" && instance.properties.get(&texture).is_some_and(holds_content)).map(|instance| instance.referent()).collect();

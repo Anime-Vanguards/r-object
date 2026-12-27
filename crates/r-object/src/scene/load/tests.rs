@@ -204,6 +204,30 @@
 		}
 	}
 
+	/// A file's SpecialMesh shows its texture whatever MeshType the file keeps, on a character's Head and on a part alone: it is read
+	/// as a FileMesh, the one MeshType that shows one. A recording's under another MeshType shows none, as in the running game.
+	#[test]
+	fn a_files_textured_special_mesh_shows_its_texture() {
+		use crate::scene::extract::{extract, mesh_type};
+		for kind in 0..=13 {
+			for name in ["Head", "Hat"] {
+				for id in ["TextureId", "TextureContent"] {
+					let id = match id {
+						"TextureId" => r#"<Content name="TextureId"><url>rbxasset://textures/face.png</url></Content>"#,
+						_ => r#"<Content name="TextureContent"><uri>rbxasset://textures/face.png</uri></Content>"#,
+					};
+					let xml = format!(
+						r#"<roblox version="4"><Item class="Model" referent="Rig"><Properties><string name="Name">Rig</string></Properties><Item class="Humanoid" referent="H"></Item><Item class="Part" referent="P"><Properties><string name="Name">{name}</string></Properties><Item class="SpecialMesh" referent="M"><Properties><token name="MeshType">{kind}</token>{id}</Properties></Item></Item></Item></roblox>"#
+					);
+					for recorded in [false, true] {
+						let scene = extract(&super::read_bytes_as(xml.as_bytes(), recorded).unwrap());
+						assert_eq!(scene.parts[0].texture.is_some(), !recorded || kind == mesh_type::FILE_MESH, "MeshType {kind} on a {name}, {id}, recorded: {recorded}");
+					}
+				}
+			}
+		}
+	}
+
 	/// A content ID's old name and its Content property name one value, either way round, on the class
 	/// that has it and the classes inheriting it; other properties are none.
 	#[test]
