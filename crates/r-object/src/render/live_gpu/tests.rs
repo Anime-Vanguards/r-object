@@ -2,7 +2,7 @@
 	use crate::render::fixture_state::FixtureState;
 	use crate::render::lightgrid::tests::block;
 	use crate::render::{light_box, lightgrid};
-	use crate::scene::{Framing, Part, Scene};
+	use crate::scene::{Framing, Geometry, Part, Scene};
 
 	/// A particle keeps the Speed it was emitted with, so a live view draws one sent into it from outside also once a script has set its
 	/// emitter's Speed to 0: 60 studs left of the view, sent right at 60 studs/s, in its middle after a second.
@@ -258,6 +258,59 @@
 		}
 		assert_eq!(renderer.framing_bounds(&scene(1, 20.0)), Some(low_ground(10.0)));
 		assert_eq!(renderer.framing_bounds(&scene(0, 2_048.0)), Some((Vec3::new(-1_024.0, -16.0, -1_024.0), Vec3::new(1_024.0, 0.0, 1_024.0))));
+	}
+
+	/// A clip's moment in which only the ground shows, before a thing comes or once it is gone or faded out, doesn't widen the
+	/// box of the moments that show it; in a clip that never shows more the ground is framed whole, as in a still.
+	#[test]
+	fn a_moment_of_the_ground_alone_leaves_a_clips_frame() {
+		let state = FixtureState::new("clip-ground-alone");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let part = |at: Vec3, size: Vec3| Arc::new(Part { path: "P".into(), cframe: Affine3A::from_translation(at), size, seed: 1, ..block(Vec3::ZERO, Vec3::ONE) });
+		let scene = |parts: Vec<Arc<Part>>| Scene { parts, ..Default::default() };
+		let ground = part(Vec3::Y * -8.0, Vec3::new(2_048.0, 16.0, 2_048.0));
+		let house = part(Vec3::Y * 10.0, Vec3::splat(20.0));
+		let mut faded = house.clone();
+		Arc::make_mut(&mut faded).transparency = 1.0;
+		let with = scene(vec![ground.clone(), house.clone()]);
+		let without = [scene(vec![ground.clone()]), scene(vec![ground.clone(), faded])];
+		let framed = |scenes: &[&Scene]| clip_box(scenes.iter().map(|scene| drawn(&renderer, scene)).collect());
+		let house = Some((Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 20.0, 10.0)));
+		assert_eq!(framed(&[&with]), house);
+		for bare in &without {
+			assert_eq!(framed(&[bare, &with, bare]), house);
+			assert_eq!(framed(&[bare, bare]), renderer.framing_bounds(bare));
+			assert_eq!(subject_box(&renderer, bare), renderer.framing_bounds(bare));
+			assert!(framed(&[bare]).unwrap().1.x > 1_000.0);
+		}
+		// (a moment without any part adds nothing either way)
+		assert_eq!(framed(&[&scene(Vec::new()), &with]), house);
+	}
+
+	/// A disc or a ring that grows has the shape of a ground once it is large enough, but no moment that shows another part has
+	/// it: the clip is framed for all of it.
+	#[test]
+	fn a_growing_disc_is_framed_at_its_largest() {
+		let state = FixtureState::new("clip-growing-disc");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// (an exact quarter turn: the disc's top is as high at every size)
+		let on_its_side = Affine3A::from_mat3(glam::Mat3::from_cols(Vec3::Y, Vec3::NEG_X, Vec3::Z));
+		let part = |geometry: Geometry, cframe: Affine3A, size: Vec3| Arc::new(Part { path: "P".into(), geometry, cframe, size, seed: 1, ..block(Vec3::ZERO, Vec3::ONE) });
+		let disc = |across: f32| part(Geometry::Cylinder, on_its_side, Vec3::new(1.0, across, across));
+		let scene = |parts: Vec<Arc<Part>>| Scene { parts, ..Default::default() };
+		let framed = |scenes: &[Scene]| clip_box(scenes.iter().map(|scene| drawn(&renderer, scene)).collect()).unwrap();
+		let grown = [100.0, 200.0, 300.0, 400.0, 500.0].map(|across| scene(vec![disc(across)]));
+		let (low, high) = framed(&grown);
+		assert!((low + Vec3::new(250.0, 0.5, 250.0)).abs().max_element() < 0.01 && (high - Vec3::new(250.0, 0.5, 250.0)).abs().max_element() < 0.01, "{low} {high}");
+		// a thing beside it at first doesn't make it a ground
+		let thing = part(Geometry::Block, Affine3A::from_translation(Vec3::Y * 10.0), Vec3::splat(20.0));
+		assert!(framed(&[scene(vec![disc(100.0), thing]), scene(vec![disc(500.0)])]).1.x > 249.9);
+		// nor does a baseplate under it, which is a ground at every moment
+		let baseplate = part(Geometry::Block, Affine3A::from_translation(Vec3::Y * -8.5), Vec3::new(2_048.0, 16.0, 2_048.0));
+		let (low, high) = framed(&[100.0, 200.0, 300.0, 400.0, 500.0].map(|across| scene(vec![baseplate.clone(), disc(across)])));
+		assert!(low.x < -249.9 && low.z < -249.9 && high.x > 249.9 && high.z > 249.9, "{low} {high}");
 	}
 
 	/// Which grounds the camera leaves out: every large, flat and level one under what stands on them; not one they lie under, nor
