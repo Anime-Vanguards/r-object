@@ -383,6 +383,30 @@ class Recordings(unittest.TestCase):
 				self.assertEqual(crop.getpixel((0, 0)), (255, 0, 0))
 			board.check_render_settings(self.case, out, {"view": [324, 224]})
 
+	def test_a_case_may_name_its_view_and_where_its_frame_lies_in_it(self):
+		from PIL import Image
+		import loop
+		self.case.update(view=[324, 224], at=[0, 44])
+		meta = self.take("refs/default", 1).with_suffix(".json")
+		for wrong in ({}, {"view": [324, 224]}, {"view": [324, 224], "centre_of_view": True}, {"view": [324, 224], "frame_at": [2, 22]},
+				{"view": [640, 360], "frame_at": [0, 44]}):
+			meta.write_text(json.dumps(wrong))
+			with self.subTest(wrong=wrong), self.assertRaisesRegex(SystemExit, r"is not the frame at \[0, 44\]"):
+				board.recorded_view(self.case)
+		meta.write_text(json.dumps({"view": [324, 224], "frame_at": [0, 44], "device_scale": 1.5}))
+		self.assertEqual(board.recorded_view(self.case), (324, 224))
+		self.assertEqual(board.render_camera(self.case, (324, 224)), {"mode": "lookAt", **self.case["camera"]})     # (the whole view's camera)
+		image = Image.new("RGB", (324, 224))
+		image.putpixel((0, 44), (255, 0, 0))
+		image.save(self.root / "render.png")
+		process = mock.Mock(returncode=0, stdout=json.dumps({"views": [{"file": str(self.root / "render.png")}]}), stderr="")
+		with mock.patch.object(board, "r_object_script", return_value=""), mock.patch.object(board.subprocess, "run", return_value=process):
+			self.assertIsNone(board.render_case(self.case, "unused", self.root / "run")[1])
+		with Image.open(self.root / "run/shapes/x.png") as frame:
+			self.assertEqual((frame.size, frame.getpixel((0, 0))), ((320, 180), (255, 0, 0)))
+		board.check_render_settings(self.case, self.root / "run")
+		self.assertEqual((loop.read_view(self.case, self.root).shape, loop.read_view(self.case, self.root)[0, 0, 0]), ((180, 320, 3), 255))
+
 	def test_wrong_or_unreadable_final_png_cannot_stand_even_for_an_unused_flat(self):
 		self.inputs()
 		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}

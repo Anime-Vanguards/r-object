@@ -150,8 +150,7 @@ def load_ids(c, view_dir):
 	parts = json.loads((view_dir / "parts.json").read_text(encoding="utf-8"))
 	rgb = np.asarray(Image.open(ids_png).convert("RGB"), dtype=np.int64)
 	ids = rgb[..., 0] + 256 * rgb[..., 1] + 65536 * rgb[..., 2]
-	size = board.recorded_view(c) or tuple(c["size"])
-	x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
+	x, y = board.frame_at(c, board.recorded_view(c) or tuple(c["size"]))
 	ids = ids[y:y + c["size"][1], x:x + c["size"][0]]
 	return ids, {i + 1 for i, part in enumerate(parts) if part["path"].split(".")[-1] in FLOOR_NAMES}
 

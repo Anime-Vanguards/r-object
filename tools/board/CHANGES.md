@@ -2,6 +2,19 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-27: eight scenes of a SurfaceAppearance's normal map, cut from an earlier recording
+
+The board grows by eight scenes with its next score, from 3,995 to 4,003. The scenes it had keep their keys, takes and results.
+
+- **What they are:** a level square under the sun alone, its SurfaceAppearance made of one-colour EditableImages, the normal map (127, 127, 255). A client leans such
+  a square by 1/255 where Roblox's page calls the map flat. Two squares, each turned by 0, 90, 180 and 270 degrees.
+- **How they were recorded:** two sessions held these two squares at the same place, with other plates around them. Take 1 comes from the first session, take 2 from the
+  second one's pass in the opposite order. All four pictures of a scene (two passes in each session) are the same in every pixel of the frame.
+- **A new kind of frame:** the squares do not lie in the middle of their recording, so a case may now name the view it is cut from and the frame's corner in it
+  (`view` and `at`). r-object draws that whole view and is cut the same way.
+- **What they hold:** drawn with 127.5 as no slope, all eight match. With 127, as before, all eight differ.
+- **What they don't hold:** an uploaded normal map with relief. Ten such squares were in the second session only; they follow as scenes of their own once a second session has them.
+
 ## 2026-12-27: 209 more scenes are measured, 50 of them match
 
 These scenes had no recording whose textures were known to be loaded. Each now has two, from separate sessions of one Roblox build. 911 of 3,995 match, against

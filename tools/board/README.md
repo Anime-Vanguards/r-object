@@ -43,7 +43,9 @@ A scene matches when r-object differs from the client no more than the client di
 (`page.mjs`). Studio's view cannot be made as small as most cases' frames, so a take may be the centre of a slightly larger
 view, drawn with the wider field of view that puts the case's frame there; its `.json` says so (`view`, `centre_of_view`).
 `render` then draws that same view with r-object and cuts its frame the same way, so whatever follows the view's size is
-drawn for the same view on both sides. Takes cut from views of different sizes do not stand for one another. A frame whose last two pictures, 30 frames apart, differ on more than 0.1 % of their pixels is marked
+drawn for the same view on both sides. Takes cut from views of different sizes do not stand for one another. Where a recording's
+subject is not in its middle, the case names the view and the frame's corner in it (`case(..., view=, at=)`): its camera then shows the
+whole view, and its takes' `.json` must say the same `view` and `frame_at`. A frame whose last two pictures, 30 frames apart, differ on more than 0.1 % of their pixels is marked
 unsettled and isn't measured. A recording session draws the same check scene at its start and after every 20 scenes; takes
 between two check pictures that differ on more than 0.2 % of their pixels are rejected and recorded again. The check scene
 clears everything a case's own reset clears, the camera's children and the board's FogColor included: a ColorCorrectionEffect

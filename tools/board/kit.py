@@ -174,14 +174,15 @@ def shows_gui(scene, context):
 
 
 def case(name, world=None, light=None, cam=CAM, services=None, actions=None, size=(640, 360), quality=21, settle=None, frames=None, scene="world",
-		time=None, gui=None, place_file=None, **context):
+		time=None, gui=None, place_file=None, view=None, at=None, **context):
 	"""One board case. `world` is a list of instance specs, `light` Lighting pairs (lighting()), `cam` a camera().
 	`frames`: how many frames 30 apart the client takes after `settle` frames (the last is kept, and must agree with
 	the one before): 3, or 1 at night or for what never stops moving; `settle` by default puts the last at KEPT_AT. `time`: the
 	moment r-object's side is drawn (render --time, seconds after the build; 0 when not given). The client's moment is its
 	capture's, so a case with motion stops it in its builder (a task that freezes it after so many frames) and has r-object
 	drawn past that moment. `gui`: whether the case shows GUI (shows_gui decides when not given). `place_file`: a place in
-	tools/board/places whose Workspace is the scene (scenes/place.luau; r-object draws the file itself), with no `world`."""
+	tools/board/places whose Workspace is the scene (scenes/place.luau; r-object draws the file itself), with no `world`. `view`, `at`:
+	for a frame that is not the centre of what was recorded, the size of the whole view, which `cam` shows, and the frame's corner in it."""
 	if frames is None:
 		frames = 1 if at_night(light) else 3
 	ctx = dict(context)
@@ -202,6 +203,9 @@ def case(name, world=None, light=None, cam=CAM, services=None, actions=None, siz
 		assert world is None and scene == "world", f"{name}: a place file is the whole scene"
 		out["scene"] = "place"
 		out["place_file"] = place_file
+	if view is not None:
+		assert all(0 <= corner and corner + n <= whole for corner, n, whole in zip(at, size, view)), f"{name}: its frame lies outside its view"
+		out["view"], out["at"] = list(view), list(at)
 	if time is not None:
 		out["time"] = float(time)
 	if shows_gui(scene, ctx) if gui is None else gui:

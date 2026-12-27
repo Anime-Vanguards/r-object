@@ -571,13 +571,13 @@ def draw_each(r_object, jobs, change, use, gui=False, ids=False, until=None):
 
 
 def read_view(c, folder):
-	"""r-object's picture of a case as board.render_case keeps it: the case's frame, cut from the centre of the view drawn."""
+	"""r-object's picture of a case as board.render_case keeps it: the case's frame, cut from the view drawn."""
 	import numpy as np
 	from PIL import Image
 	with Image.open(folder / "render.png") as picture:
 		view = np.asarray(picture.convert("RGB"))
 	w, h = c["size"]
-	x, y = (view.shape[1] - w) // 2, (view.shape[0] - h) // 2
+	x, y = board.frame_at(c, (view.shape[1], view.shape[0]))
 	return view[y:y + h, x:x + w]
 
 

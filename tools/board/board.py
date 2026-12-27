@@ -135,8 +135,9 @@ def case_key(c):
 	"""What decides a case's pixels: its scene's sources, Context, camera, size, quality, settle and frames."""
 	body = {"prelude": code(source("_board")), "builder": code(source(c["scene"])), "context": c["context"],
 		"camera": c["camera"], "size": c["size"], "quality": c["quality"], "settle": c["settle"], "frames": c["frames"]}
-	if "time" in c:
-		body["time"] = c["time"]
+	for name in ("time", "view", "at"):
+		if name in c:
+			body[name] = c[name]
 	if c.get("place_file"):
 		body["place_file"] = hashlib.sha256((PLACES / c["place_file"]).read_bytes()).hexdigest()
 	if c.get("gui"):
@@ -343,7 +344,8 @@ def render_camera(c, size):
 	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
 	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
 	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
-	if size != tuple(c["size"]):
+	# (a case that names its view gives the camera of the whole of it)
+	if size != tuple(c["size"]) and "view" not in c:
 		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
 		if cam["fov"] > 120.0:
 			raise ValueError(f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}")
@@ -609,7 +611,7 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 			if size == tuple(c["size"]):
 				shutil.copyfile(view, png)
 			else:
-				x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
+				x, y = frame_at(c, size)
 				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
 		share_frame(png)
 		drawn_with = note_drawn_with(d.parent, programs, r_object, env)
@@ -679,9 +681,11 @@ def recorded_scale(c):
 def recorded_view(c):
 	"""The size of the view a case's recorded frames were cut from the centre of (their .json's `view`, with
 	`centre_of_view`), or None: no takes, or frames that are the whole view. Takes cut from views of different sizes do
-	not stand for one another, so a case that has them is refused."""
+	not stand for one another, so a case that has them is refused. A case may name its view and where its frame lies in it
+	(kit.case `view`, `at`): each of its takes must say the same (`view`, `frame_at`)."""
+	named = tuple(c["view"]) if "view" in c else None
 	if CLIENT is None:
-		return None
+		return named
 	views = set()
 	size = list(c["size"])
 	quality = c["quality"]
@@ -694,18 +698,29 @@ def recorded_view(c):
 		settings = meta.get("client_settings") or {}
 		if settings.get("render_quality_set_by_tool", quality) != quality:
 			raise SystemExit(f"board: {take} has a different render_quality_set_by_tool than {quality}")
+		if named:
+			if (meta.get("view"), meta.get("frame_at")) != (c["view"], c["at"]):
+				raise SystemExit(f"board: {take} is not the frame at {c['at']} of a {named[0]}x{named[1]} view")
+			continue
 		view = meta.get("view", size)
 		centre = meta.get("centre_of_view", False)
 		if (not isinstance(view, list) or len(view) != 2 or any(type(v) is not int or v < n for v, n in zip(view, size))
 				or type(centre) is not bool or (centre and "view" not in meta) or (view != size and not centre)):
 			raise SystemExit(f"board: {take} has no centred {size[0]}x{size[1]} frame in view {view}")
 		views.add(tuple(view))
+	if named:
+		return named
 	if len(views) > 1:
 		raise SystemExit(f"board: {c['group']}/{c['name']} has takes cut from views of different sizes ({sorted(views)})")
 	view = next(iter(views), None)
 	if view is not None and ((view[0] - c["size"][0]) % 2 or (view[1] - c["size"][1]) % 2):
 		raise SystemExit(f"board: {c['group']}/{c['name']} was recorded from a {view[0]}x{view[1]} view, which has no centred {c['size'][0]}x{c['size'][1]} frame")
 	return None if view is None or view == tuple(c["size"]) else view
+
+
+def frame_at(c, view):
+	"""The corner of a case's frame in a view of that size: the one the case names, or that of the frame in its centre."""
+	return tuple(c["at"]) if "at" in c else ((view[0] - c["size"][0]) // 2, (view[1] - c["size"][1]) // 2)
 
 
 def render_size(c, size):
@@ -1016,10 +1031,9 @@ def load_frame(c, path):
 		return img
 	img = img.copy()
 	# (the boxes are at device scale 1 from the view's top-left: scaled with the recorded device scale, then moved by the
-	# frame's offset in its view when the frame is the centre of a larger one)
+	# frame's offset in its view when the frame is cut from a larger one)
 	scale = recorded_scale(c)
-	view = recorded_view(c) or tuple(c["size"])
-	ox, oy = (view[0] - c["size"][0]) // 2, (view[1] - c["size"][1]) // 2
+	ox, oy = frame_at(c, recorded_view(c) or tuple(c["size"]))
 	for x, y, w, h in CLIENT_ICONS:
 		x0, y0 = max(0, round(x * scale) - ox), max(0, round(y * scale) - oy)
 		img[y0:y0 + round(h * scale), x0:x0 + round(w * scale)] = CLIENT_ICON_FILL
@@ -1464,7 +1478,7 @@ def _score_case(c, run, held=None):
 	import numpy as np
 	tk, png = sides(c, run, held)
 	out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(tk), "size": list(c["size"]), "quality": c["quality"]}
-	# (the view both sides were drawn at, when the frames are the centre of a larger one: recorded_view)
+	# (the view both sides were drawn at, when the frames are cut from a larger one: recorded_view)
 	if held is None and recorded_view(c):
 		out["view"] = list(recorded_view(c))
 	starts = held is None and texture_starts(c)
