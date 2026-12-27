@@ -211,6 +211,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_segment_split_tests;
     #[cfg(test)]
+    mod recorded_trail_flat_tests;
+    #[cfg(test)]
     mod recorded_trail_length_tests;
     #[cfg(test)]
     mod recorded_trail_turn_tests;
