@@ -16,7 +16,8 @@
 //! five are those (Shot::starting_as_recorded). It counts only where each of Studio's takes passes too and where the rule refuses,
 //! for that very block, every other material of its scene, a flat face, noise, the lit face without a texture and the texture at 1.5 and 2 times
 //! its size. The rule and its points were fixed before the first recording it judges (fixtures/recorded/faces.json holds the
-//! averages, as the program that judged the recordings wrote them).
+//! averages, as the program that judged the recordings wrote them). Where a block's top and front don't both pass so, the same
+//! rule asks each by itself, and faces.json names the one that does.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -192,7 +193,7 @@ fn misses(ours: &[Color], studio: &[Color]) -> (Vec<String>, f64) {
 	(words, (0..ours.len()).map(off).fold(0.0, f64::max))
 }
 
-/// The block of `case` ("<scene> | <case>", a key of fixtures/recorded/faces.json) looks as Studio draws it, by its faces.
+/// The block of `case` ("<scene> | <case>", a key of fixtures/recorded/faces.json) looks as Studio draws it, by the faces recorded there.
 #[track_caller]
 pub(super) fn shows_faces(shot: &'static Shot, case: &str) {
 	shows_faces_of(shot, &[case], &["top", "front", "ball"], MEASURES);
@@ -230,19 +231,13 @@ pub(super) fn shows_faces_of(shot: &'static Shot, cases: &[&str], faces: &[&str]
 mod tests {
 	use super::*;
 
-	/// A test that names faces nobody recorded says so where it is ignored: run, it fails whatever r-object draws.
+	/// A test that names faces nobody recorded fails whatever r-object draws, and where it is ignored nobody sees why.
 	#[test]
-	fn every_case_has_its_recorded_faces_or_says_that_it_has_none() {
-		let source = include_str!("recorded_materials_tests.rs").replace("\r\n", "\n");
-		let mut named = 0;
-		for test in source.split("#[test]\n").skip(1) {
-			let Some((_, rest)) = test.split_once("\tshows_faces(") else { continue };
-			let case = rest.split('"').nth(1).expect("a case");
-			let says = test.lines().any(|line| line.starts_with("#[ignore") && line.contains("are not in fixtures/recorded/faces.json"));
-			assert_eq!(blocks().contains_key(case), !says, "{case}");
-			named += 1;
-		}
-		assert!(named > 30, "{named} cases found");
+	fn every_case_has_its_recorded_faces() {
+		let named: Vec<&str> = include_str!("recorded_materials_tests.rs").split('"').filter(|text| text.starts_with("audit-") && text.contains(" | ")).collect();
+		assert!(named.len() > 45, "{} cases found", named.len());
+		let without: Vec<&&str> = named.iter().filter(|case| !blocks().contains_key(**case)).collect();
+		assert!(without.is_empty(), "fixtures/recorded/faces.json has no faces of {without:?}");
 	}
 
 	/// A lit face 64 x 64 whose texture is stripes `wide` points wide, `strong` levels to either side.
