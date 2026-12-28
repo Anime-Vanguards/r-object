@@ -3347,7 +3347,9 @@ impl Renderer {
 			}
 		}));
 		jobs.push(Box::new(move || {
-			let _ = self.pipelines.shadow_cutout(&self.gpu.device);
+			for double_sided in [false, true] {
+				let _ = self.pipelines.shadow_cutout(&self.gpu.device, double_sided);
+			}
 		}));
 		jobs.push(Box::new(move || {
 			let _ = self.pipelines.ao_history(&self.gpu.device);
@@ -7918,16 +7920,17 @@ impl Renderer {
 				}
 				// those whose colour map's alpha cuts their shadow, through it (`fs_shadow_cutout`)
 				let cutouts = self.shadow_cutouts(groups, in_cascade());
-				if !cutouts.is_empty() {
-					let pipelines = self.pipelines.shadow_cutout(&self.gpu.device);
-					for (double_sided, pipeline) in [(false, &pipelines[0]), (true, &pipelines[1])] {
-						pass.set_pipeline(pipeline);
-						let mut runs = runs::Runs::new(1);
-						for (draw, group) in cutouts.iter().filter(|(draw, _)| draw.double_sided == double_sided) {
-							runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(group));
-						}
-						runs.finish(&mut pass);
+				for double_sided in [false, true] {
+					let mut sided = cutouts.iter().filter(|(draw, _)| draw.double_sided == double_sided).peekable();
+					if sided.peek().is_none() {
+						continue;
 					}
+					pass.set_pipeline(self.pipelines.shadow_cutout(&self.gpu.device, double_sided));
+					let mut runs = runs::Runs::new(1);
+					for (draw, group) in sided {
+						runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(group));
+					}
+					runs.finish(&mut pass);
 				}
 				self.draw_decal_shadows(&mut pass, groups, in_cascade(), pipelines::DecalShadowPass::Sun);
 			}
@@ -8283,16 +8286,17 @@ impl Renderer {
 						runs.finish(&mut pass);
 					}
 					let cutouts = self.shadow_cutouts(groups, in_cascade.iter().copied());
-					if !cutouts.is_empty() {
-						let pipelines = self.pipelines.shadow_cutout(device);
-						for (double_sided, pipeline) in [(false, &pipelines[0]), (true, &pipelines[1])] {
-							pass.set_pipeline(pipeline);
-							let mut runs = runs::Runs::new(1);
-							for (draw, group) in cutouts.iter().filter(|(draw, _)| draw.double_sided == double_sided) {
-								runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(group));
-							}
-							runs.finish(&mut pass);
+					for double_sided in [false, true] {
+						let mut sided = cutouts.iter().filter(|(draw, _)| draw.double_sided == double_sided).peekable();
+						if sided.peek().is_none() {
+							continue;
 						}
+						pass.set_pipeline(self.pipelines.shadow_cutout(device, double_sided));
+						let mut runs = runs::Runs::new(1);
+						for (draw, group) in sided {
+							runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(group));
+						}
+						runs.finish(&mut pass);
 					}
 					self.draw_decal_shadows(&mut pass, groups, in_cascade.iter().copied(), pipelines::DecalShadowPass::Sun);
 				}

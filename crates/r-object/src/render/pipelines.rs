@@ -524,9 +524,9 @@ pub struct Pipelines {
 	/// A live view's kept local-light faces: their depth put back from the static casters' and cleared
 	/// under a scissor (render::kept_shadows)
 	kept_light_depth: OnceLock<[wgpu::RenderPipeline; 2]>,
-	/// The sun's shadow passes for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), made the
-	/// first time one casts: single- and double-sided
-	shadow_cutout: OnceLock<[wgpu::RenderPipeline; 2]>,
+	/// The sun's shadow passes for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), single- and
+	/// double-sided, each made the first time one casts
+	shadow_cutout: [OnceLock<wgpu::RenderPipeline>; 2],
 	/// The Highlights' mask on cut-out parts ([`Pipelines::highlight_cutout`]), made the first time one has a Highlight or
 	/// stands in a view with an Occluded one
 	highlight_cutout: OnceLock<HighlightCutout>,
@@ -854,7 +854,7 @@ impl Pipelines {
 			point_shadow_blur: OnceLock::new(),
 			point_shadow_moments: OnceLock::new(),
 			kept_light_depth: OnceLock::new(),
-			shadow_cutout: OnceLock::new(),
+			shadow_cutout: Default::default(),
 			highlight_cutout: OnceLock::new(),
 			decal_shadow: Default::default(),
 			clouds: OnceLock::new(),
@@ -1405,31 +1405,29 @@ impl Pipelines {
 		})
 	}
 
-	/// The sun's shadow passes for parts whose colour map's alpha cuts their shadow (`vs_shadow_cutout`,
-	/// `fs_shadow_cutout`), as `Key::SunDepthFront` and `Key::SunDepth` draw the rest: [single-sided, double-sided].
-	pub fn shadow_cutout(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 2] {
-		self.shadow_cutout.get_or_init(|| {
-			let _making = making(&self.made, &"shadow cutout");
-			let pipeline = |cull: Option<wgpu::Face>| {
-				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-					label: Some("shadow cutout"),
-					layout: Some(&self.mesh_pipeline_layout),
-					vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow_cutout"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-					primitive: sun_depth_primitive(device, cull),
-					depth_stencil: Some(wgpu::DepthStencilState {
-						format: SHADOW_FORMAT,
-						depth_write_enabled: true,
-						depth_compare: sun_depth_order(device).0,
-						stencil: Default::default(),
-						bias: Default::default(),
-					}),
-					multisample: Default::default(),
-					fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_cutout"), targets: &[], compilation_options: Default::default() }),
-					multiview: None,
-					cache: self.cache.as_ref(),
-				})
-			};
-			[pipeline(Some(wgpu::Face::Back)), pipeline(None)]
+	/// The sun's shadow pass for parts whose colour map's alpha cuts their shadow (`vs_shadow_cutout`,
+	/// `fs_shadow_cutout`), as `Key::SunDepthFront` and, for `double_sided` ones, `Key::SunDepth` draw the rest.
+	pub fn shadow_cutout(&self, device: &wgpu::Device, double_sided: bool) -> &wgpu::RenderPipeline {
+		self.shadow_cutout[usize::from(double_sided)].get_or_init(|| {
+			let label = ("shadow cutout", double_sided);
+			let _making = making(&self.made, &label);
+			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+				label: Some("shadow cutout"),
+				layout: Some(&self.mesh_pipeline_layout),
+				vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow_cutout"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+				primitive: sun_depth_primitive(device, (!double_sided).then_some(wgpu::Face::Back)),
+				depth_stencil: Some(wgpu::DepthStencilState {
+					format: SHADOW_FORMAT,
+					depth_write_enabled: true,
+					depth_compare: sun_depth_order(device).0,
+					stencil: Default::default(),
+					bias: Default::default(),
+				}),
+				multisample: Default::default(),
+				fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_cutout"), targets: &[], compilation_options: Default::default() }),
+				multiview: None,
+				cache: self.cache.as_ref(),
+			})
 		})
 	}
 

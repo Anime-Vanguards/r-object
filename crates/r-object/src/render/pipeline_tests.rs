@@ -44,6 +44,18 @@
 		assert!(renderer.pipelines.is_made(Key::Transparent(samples, false)) || renderer.pipelines.is_made(Key::Transparent(samples, true)), "{:?}", renderer.pipelines.made_keys());
 		assert!(made() > count);
 	}
+	/// The cut-out shadows of single-sided parts and of double-sided ones each have a pipeline that is made when first drawn with.
+	#[test]
+	fn a_cut_out_shadow_makes_the_pipeline_of_its_sides() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let pipelines = super::pipelines::Pipelines::new(&gpu.device, None, gpu.pipelines_made.clone(), 0, gpu.is_software());
+		let made = || gpu.pipelines_made.load(std::sync::atomic::Ordering::Acquire);
+		let single = pipelines.shadow_cutout(&gpu.device, false).clone();
+		assert_eq!((made(), pipelines.shadow_cutout(&gpu.device, false) == &single), (1, true));
+		assert!(pipelines.shadow_cutout(&gpu.device, true) != &single);
+		assert_eq!(made(), 2);
+	}
+
 	/// Water draws with entries of its own: at a WaterTransparency of 0 with the opaque parts, and only past it with the copy of the
 	/// opaque scene that Glass reads.
 	#[test]
