@@ -258,7 +258,7 @@ fn a_part_is_transparent_just_past_transparency_0_01() {
 
 /// The sun's floor under a card 6 studs up (from between the card and its shadow), or a shadowed PointLight's
 /// 4 studs over the card; the levels of a view of that floor.
-fn shadow_scene(kit: &Kit, card: Option<(Kind, Option<&str>, f32, bool)>, lamp: bool) -> (Scene, ViewRequest) {
+pub(super) fn shadow_scene(kit: &Kit, card: Option<(Kind, Option<&str>, f32, bool)>, lamp: bool) -> (Scene, ViewRequest) {
 	held_shadow_scene(kit, card, Holder::Alone, lamp)
 }
 
@@ -396,27 +396,6 @@ fn a_parts_own_texture_cuts_its_shadow_past_opaque_transparency_and_editable_mes
 		([560, 1010], [68.44, 67.89, 69.67]), // lit floor, left
 		([2320, 1010], [68.56, 67.89, 69.67]), // lit floor, right
 	]);
-}
-
-/// A MeshPart's vertex alpha cuts its shadow as its texture's does: whole up to Transparency 0.01, cut past it
-/// (fixtures/texture-alpha.luau in a Roblox 0.747 client). r-object cast the full shadow at any vertex alpha.
-/// Not measured: a file mesh's vertex alpha has no allowed stand-in (an EditableMesh's casts no shadow at all).
-#[test]
-fn a_meshparts_vertex_alpha_cuts_its_shadow_past_opaque_transparency() {
-	let kit = Kit::new("shadow-vertex-alpha");
-	for lamp in [false, true] {
-		let by = if lamp { "a PointLight" } else { "the sun" };
-		let draw = |card: Option<(Kind, Option<&str>, f32, bool)>| {
-			let (scene, request) = shadow_scene(&kit, card, lamp);
-			kit.render(&scene, &request)
-		};
-		let none = draw(None);
-		let opaque = draw(Some((Kind::MeshPart, None, 0.0, false)));
-		let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.0, false))));
-		assert!(dark > 0.95, "{by}, vertex alpha 0 at Transparency 0: {dark} of the card's shadow dark; all of it expected");
-		let (_, lit) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.3, false))));
-		assert!(lit > 0.95, "{by}, vertex alpha 0 at Transparency 0.3: {lit} of the card's shadow lit; all of it expected");
-	}
 }
 
 /// A part of a Humanoid's model takes its own texture's alpha as coverage at any Transparency over 0, where one alone keeps
@@ -685,40 +664,94 @@ fn a_kits_texture_alpha_in_a_viewport_frame() {
 	}
 }
 
-/// Under a SurfaceAppearance in AlphaMode Transparency a MeshPart's vertex alpha cuts its shadow at Transparency 0
-/// too, though its colour takes it only past scene::OPAQUE_TRANSPARENCY; in Overlay it casts whole there
-/// (fixtures/character-transparency.luau "vs" in a Roblox 0.747 client: the quad's cells at vertex alpha 64 and 0
-/// under an opaque map cast nothing at 0 and 0.005 in Transparency, all four in Overlay). Not measured: a file mesh's
-/// vertex alpha has no allowed stand-in (an EditableMesh's MeshPart casts no shadow at all).
+static FILE_MESH_ALPHA_SUN: Shot = Shot::installed("doc-file-mesh-alpha-sun", [0.0, 58.0, 22.0], [0.0, 50.0, 0.0], 50.0);
+
+/// The sun's shadow of a file mesh whose vertex alpha is 0 at every vertex, at Transparency 0, 0.01,
+/// 0.02 and 0.3.
+/// Recording: automation/3d-surface/doc-file-mesh-alpha-sun/2026-12-28-045137-e4b767 and
+/// 2026-12-28-045920-131c48 (studio-automation), the mean of both. Needs Roblox's default sky from an install.
 #[test]
-fn a_surface_appearances_transparency_cuts_its_shadow_by_the_vertex_alpha_at_0() {
-	let kit = Kit::new("sa-vertex-alpha");
-	let opaque_map = kit.map(255, 255);
-	let draw = |card: Option<(Kind, Option<u32>)>| {
-		let (mut scene, request) = shadow_scene(&kit, card.map(|(kind, _)| (kind, None, 0.0, false)), false);
-		if let Some((_, Some(mode))) = card {
-			let card = scene.parts.iter().position(|part| part.path.ends_with("Card")).unwrap();
-			let part = Arc::make_mut(&mut scene.parts[card]);
-			part.surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
-				color_map: Some(opaque_map.clone()),
-				normal_map: None,
-				metalness_map: None,
-				roughness_map: None,
-				texture_pack: None,
-				alpha_mode: mode,
-				color: Vec3::ONE,
-				emissive_mask: None,
-				emissive_strength: 1.0,
-				emissive_tint: Vec3::ONE,
-			});
-		}
-		kit.render(&scene, &request)
-	};
-	let none = draw(None);
-	let opaque = draw(Some((Kind::MeshPart, None)));
-	let (_, lit) = split(&none, &opaque, &draw(Some((Kind::Clear, Some(1)))));
-	assert!(lit > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Transparency, Transparency 0: {lit} of the card's shadow lit; all of it expected");
-	let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, Some(0)))));
-	assert!(dark > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Overlay, Transparency 0: {dark} of the card's shadow dark; all of it expected");
+fn a_file_meshs_vertex_alpha_cuts_its_shadow_under_the_sun() {
+	FILE_MESH_ALPHA_SUN.shows_in_threes(&[
+		([543, 815], [29.56, 29.0, 30.0]), // Transparency 0, 0 studs from the middle
+		([580, 815], [29.44, 29.0, 30.0]), // Transparency 0, 0.5 studs from the middle
+		([618, 815], [29.44, 29.0, 30.0]), // Transparency 0, 1 studs from the middle
+		([992, 815], [29.44, 29.0, 30.0]), // Transparency 0.01, 0 studs from the middle
+		([1029, 815], [29.44, 29.0, 30.0]), // Transparency 0.01, 0.5 studs from the middle
+		([1066, 815], [29.44, 29.0, 30.0]), // Transparency 0.01, 1 studs from the middle
+		([1440, 815], [177.0, 176.33, 179.0]), // Transparency 0.02, 0 studs from the middle
+		([1477, 815], [177.0, 176.33, 179.0]), // Transparency 0.02, 0.5 studs from the middle
+		([1515, 815], [177.0, 176.33, 179.0]), // Transparency 0.02, 1 studs from the middle
+		([1888, 815], [177.0, 176.22, 179.0]), // Transparency 0.3, 0 studs from the middle
+		([1926, 815], [177.0, 176.22, 179.0]), // Transparency 0.3, 0.5 studs from the middle
+		([1963, 815], [177.0, 176.22, 179.0]), // Transparency 0.3, 1 studs from the middle
+		([2337, 815], [29.56, 29.0, 30.0]), // plain block, 0 studs from the middle
+		([2374, 815], [29.44, 29.0, 30.0]), // plain block, 0.5 studs from the middle
+		([2412, 815], [29.44, 29.0, 30.0]), // plain block, 1 studs from the middle
+		([560, 1010], [177.0, 176.67, 179.0]), // lit floor, left
+		([2320, 1010], [177.0, 176.67, 179.0]), // lit floor, right
+	]);
+}
+
+static FILE_MESH_ALPHA_LAMP: Shot = Shot::installed("doc-file-mesh-alpha-lamp", [0.0, 58.0, 22.0], [0.0, 50.0, 0.0], 50.0);
+
+/// A PointLight's shadow of a file mesh whose vertex alpha is 0 at every vertex, at Transparency 0,
+/// 0.01, 0.02 and 0.3.
+/// Recording: automation/3d-surface/doc-file-mesh-alpha-lamp/2026-12-28-045155-3eaf4c and
+/// 2026-12-28-045908-da8a32 (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn a_file_meshs_vertex_alpha_cuts_its_shadow_under_a_lamp() {
+	FILE_MESH_ALPHA_LAMP.shows_in_threes(&[
+		([550, 810], [29.44, 29.0, 30.0]), // Transparency 0, 0 studs from the middle
+		([615, 810], [29.56, 29.0, 30.0]), // Transparency 0, 0.5 studs from the middle
+		([680, 810], [29.44, 29.0, 30.0]), // Transparency 0, 1 studs from the middle
+		([732, 810], [29.56, 29.0, 30.0]), // Transparency 0, 1.4 studs from the middle
+		([995, 810], [29.44, 29.0, 30.0]), // Transparency 0.01, 0 studs from the middle
+		([1060, 810], [29.33, 29.0, 30.0]), // Transparency 0.01, 0.5 studs from the middle
+		([1125, 810], [29.44, 29.0, 30.0]), // Transparency 0.01, 1 studs from the middle
+		([1177, 810], [29.44, 29.0, 30.0]), // Transparency 0.01, 1.4 studs from the middle
+		([1440, 810], [255.0, 254.0, 255.0]), // Transparency 0.02, 0 studs from the middle
+		([1505, 810], [252.0, 252.0, 252.0]), // Transparency 0.02, 0.5 studs from the middle
+		([1570, 810], [233.11, 232.56, 233.78]), // Transparency 0.02, 1 studs from the middle
+		([1622, 810], [158.11, 157.22, 160.0]), // Transparency 0.02, 1.4 studs from the middle
+		([1885, 810], [255.0, 254.0, 255.0]), // Transparency 0.3, 0 studs from the middle
+		([1950, 810], [252.0, 252.0, 252.22]), // Transparency 0.3, 0.5 studs from the middle
+		([2015, 810], [233.22, 232.78, 234.22]), // Transparency 0.3, 1 studs from the middle
+		([2067, 810], [159.89, 159.0, 161.67]), // Transparency 0.3, 1.4 studs from the middle
+		([2330, 810], [30.0, 29.0, 30.0]), // plain block, 0 studs from the middle
+		([2395, 810], [30.0, 29.0, 30.0]), // plain block, 0.5 studs from the middle
+		([2460, 810], [30.0, 29.0, 30.0]), // plain block, 1 studs from the middle
+		([2512, 810], [30.0, 29.0, 30.0]), // plain block, 1.4 studs from the middle
+		([560, 1010], [29.44, 29.0, 30.0]), // floor out of the lamps' reach, left
+		([2320, 1010], [29.44, 29.0, 30.0]), // floor out of the lamps' reach, right
+	]);
+}
+
+static FILE_MESH_ALPHA_APPEARANCE: Shot = Shot::installed("doc-file-mesh-alpha-appearance", [0.0, 58.0, 22.0], [0.0, 50.0, 0.0], 50.0);
+
+/// The sun's shadow of a file mesh whose vertex alpha is 0 at every vertex, under an opaque
+/// SurfaceAppearance in AlphaMode Overlay and Transparency, each at Transparency 0 and 0.005.
+/// Recording: automation/3d-surface/doc-file-mesh-alpha-appearance/2026-12-28-045211-d5b0c6 and
+/// 2026-12-28-045855-a22647 (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn a_file_meshs_vertex_alpha_cuts_its_shadow_under_a_surface_appearance() {
+	FILE_MESH_ALPHA_APPEARANCE.shows_in_threes(&[
+		([543, 815], [29.56, 29.0, 30.0]), // Overlay at 0, 0 studs from the middle
+		([580, 815], [29.44, 29.0, 30.0]), // Overlay at 0, 0.5 studs from the middle
+		([618, 815], [29.44, 29.0, 30.0]), // Overlay at 0, 1 studs from the middle
+		([992, 815], [29.44, 29.0, 30.0]), // Overlay at 0.005, 0 studs from the middle
+		([1029, 815], [29.44, 29.0, 30.0]), // Overlay at 0.005, 0.5 studs from the middle
+		([1066, 815], [29.44, 29.0, 30.0]), // Overlay at 0.005, 1 studs from the middle
+		([1440, 815], [177.0, 176.33, 179.0]), // Transparency at 0, 0 studs from the middle
+		([1477, 815], [177.0, 176.33, 179.0]), // Transparency at 0, 0.5 studs from the middle
+		([1515, 815], [177.0, 176.33, 179.0]), // Transparency at 0, 1 studs from the middle
+		([1888, 815], [177.0, 176.22, 179.0]), // Transparency at 0.005, 0 studs from the middle
+		([1926, 815], [177.0, 176.22, 179.0]), // Transparency at 0.005, 0.5 studs from the middle
+		([1963, 815], [177.0, 176.22, 179.0]), // Transparency at 0.005, 1 studs from the middle
+		([2337, 815], [29.56, 29.0, 30.0]), // plain block, 0 studs from the middle
+		([2374, 815], [29.44, 29.0, 30.0]), // plain block, 0.5 studs from the middle
+		([2412, 815], [29.44, 29.0, 30.0]), // plain block, 1 studs from the middle
+		([560, 1010], [177.0, 176.67, 179.0]), // lit floor, left
+		([2320, 1010], [177.0, 176.67, 179.0]), // lit floor, right
+	]);
 }

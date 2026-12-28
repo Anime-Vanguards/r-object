@@ -1,8 +1,10 @@
 //! Checks of r-object's own drawing against itself: no Roblox recording or docs back them, so they are no parity case (the
 //! parity page's Measured rules row leaves them out). They guard the renderer's internals: depth-of-field layers, the sun's
-//! cascade atlas, the quality levels' sample counts and switches, the parts' cluster boxes, and a sky of images of unlike shapes or alpha.
+//! cascade atlas, the quality levels' sample counts and switches, the parts' cluster boxes, a sky of images of unlike shapes
+//! or alpha, and the shadow of a mesh of its own with vertex alpha.
 
 use super::fixture_state::FixtureState;
+use super::texture_alpha_tests::{Kind, Kit, shadow_scene, split};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
@@ -778,4 +780,65 @@ fn a_sky_of_a_wide_and_a_tall_image_draws() {
 		shown.sort_unstable();
 		assert!(shown.iter().zip([60, 60, 60, 60, 120, 200]).all(|(shown, wanted)| shown.abs_diff(wanted) <= 1), "each image fills its face: {shown:?}");
 	}
+}
+
+/// A MeshPart's vertex alpha cuts its shadow as its texture's does: whole up to Transparency 0.01, cut past it
+/// (fixtures/texture-alpha.luau in a Roblox 0.747 client). r-object cast the full shadow at any vertex alpha.
+/// What Roblox shows is held by texture_alpha_tests' `a_file_meshs_vertex_alpha_cuts_its_shadow_under_the_sun` and
+/// `a_file_meshs_vertex_alpha_cuts_its_shadow_under_a_lamp`; this checks the same on a mesh of r-object's own.
+#[test]
+fn a_meshparts_vertex_alpha_cuts_its_shadow_past_opaque_transparency() {
+	let kit = Kit::new("shadow-vertex-alpha");
+	for lamp in [false, true] {
+		let by = if lamp { "a PointLight" } else { "the sun" };
+		let draw = |card: Option<(Kind, Option<&str>, f32, bool)>| {
+			let (scene, request) = shadow_scene(&kit, card, lamp);
+			kit.render(&scene, &request)
+		};
+		let none = draw(None);
+		let opaque = draw(Some((Kind::MeshPart, None, 0.0, false)));
+		let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.0, false))));
+		assert!(dark > 0.95, "{by}, vertex alpha 0 at Transparency 0: {dark} of the card's shadow dark; all of it expected");
+		let (_, lit) = split(&none, &opaque, &draw(Some((Kind::Clear, None, 0.3, false))));
+		assert!(lit > 0.95, "{by}, vertex alpha 0 at Transparency 0.3: {lit} of the card's shadow lit; all of it expected");
+	}
+}
+
+/// Under a SurfaceAppearance in AlphaMode Transparency a MeshPart's vertex alpha cuts its shadow at Transparency 0
+/// too, though its colour takes it only past scene::OPAQUE_TRANSPARENCY; in Overlay it casts whole there
+/// (fixtures/character-transparency.luau "vs" in a Roblox 0.747 client: the quad's cells at vertex alpha 64 and 0
+/// under an opaque map cast nothing at 0 and 0.005 in Transparency, all four in Overlay). What Roblox shows is held by
+/// texture_alpha_tests' `a_file_meshs_vertex_alpha_cuts_its_shadow_under_a_surface_appearance`; this checks the same on a mesh of
+/// r-object's own.
+#[test]
+fn a_surface_appearances_transparency_cuts_its_shadow_by_the_vertex_alpha_at_0() {
+	let kit = Kit::new("sa-vertex-alpha");
+	let opaque_map = kit.map(255, 255);
+	let draw = |card: Option<(Kind, Option<u32>)>| {
+		let (mut scene, request) = shadow_scene(&kit, card.map(|(kind, _)| (kind, None, 0.0, false)), false);
+		if let Some((_, Some(mode))) = card {
+			let card = scene.parts.iter().position(|part| part.path.ends_with("Card")).unwrap();
+			let part = Arc::make_mut(&mut scene.parts[card]);
+			part.surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
+				color_map: Some(opaque_map.clone()),
+				normal_map: None,
+				metalness_map: None,
+				roughness_map: None,
+				texture_pack: None,
+				alpha_mode: mode,
+				color: Vec3::ONE,
+				emissive_mask: None,
+				emissive_strength: 1.0,
+				emissive_tint: Vec3::ONE,
+			});
+		}
+		kit.render(&scene, &request)
+	};
+	let none = draw(None);
+	let opaque = draw(Some((Kind::MeshPart, None)));
+	let (_, lit) = split(&none, &opaque, &draw(Some((Kind::Clear, Some(1)))));
+	assert!(lit > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Transparency, Transparency 0: {lit} of the card's shadow lit; all of it expected");
+	let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, Some(0)))));
+	assert!(dark > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Overlay, Transparency 0: {dark} of the card's shadow dark; all of it expected");
 }
