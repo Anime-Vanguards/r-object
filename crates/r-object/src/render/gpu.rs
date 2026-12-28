@@ -1055,6 +1055,7 @@ impl Gpu {
 	/// The device of a run that draws nothing: a cost report from the scene alone (`--no-pixels` without images). It is no GPU's: no
 	/// driver is loaded, and what is made on it takes no memory. Drawing on it is an error ([`Gpu::draws`]).
 	/// `R_OBJECT_COUNTING_DEVICE=gpu` gives what [`Gpu::for_stills`] does.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub fn counting() -> Result<Self> {
 		if std::env::var("R_OBJECT_COUNTING_DEVICE").is_ok_and(|value| value == "gpu") {
 			return Self::for_stills();

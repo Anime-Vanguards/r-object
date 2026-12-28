@@ -46,8 +46,7 @@ rbx_dom_weak = "4.2.0"
 rbx_reflection = "7.0.1"
 rbx_reflection_database = "3.0.2"
 rbx_xml = "3.0.1"
-# (noop: the device of a run that draws nothing, render::gpu::Gpu::counting)
-wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters", "noop"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters"] }
 # Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
 ash = { version = "0.38", default-features = false }
 dhat = { version = "0.3" }

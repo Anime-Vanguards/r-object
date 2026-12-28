@@ -32,8 +32,10 @@ png = { workspace = true }
 crc32fast = { workspace = true }
 wgpu = { workspace = true }
 
+# (noop: the device of a run that draws nothing, render::gpu::Gpu::counting. In a browser it would bring all of wgpu-core, which
+# nothing else there uses)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+wgpu = { workspace = true, features = ["dx12", "noop", "vulkan"] }
 libloading = { workspace = true }
 
 # A browser draws with its own WebGPU (docs/web.md). Its objects belong to one thread; a build without atomics has
