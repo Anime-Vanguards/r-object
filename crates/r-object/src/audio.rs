@@ -4013,10 +4013,29 @@ fn mp3_layout(bytes: &[u8]) -> Option<Mp3Layout> {
 	(frames > 0).then_some(Mp3Layout { rate: first.rate, channels: first.channels, frames: frames * per_frame, silent })
 }
 
+/// The least and the most of a voice's drift between two moments, as the mix takes it ([`Voice::mix`]).
+fn drift_between(drift: &[DriftPoint], from: f64, to: f64) -> (f64, f64) {
+	let first = drift.partition_point(|point| point.time <= from).saturating_sub(1);
+	let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+	for (index, point) in drift.iter().enumerate().skip(first) {
+		if index > first && point.time >= to {
+			break;
+		}
+		let until = drift.get(index + 1).map_or(to, |next| next.time.min(to));
+		for time in [if index == first { from } else { point.time }, until] {
+			let at = point.drift + point.rate * (time - point.time);
+			range = (range.0.min(at), range.1.max(at));
+		}
+	}
+	if range.0 <= range.1 { range } else { (0.0, 0.0) }
+}
+
 /// Computes the frame window `[start, end)` needed from an asset for `spans` in `clip`, or `None` when
 /// decoding the whole asset is cheaper (small assets `<= WHOLE_DECODE_BYTES`, or spans covering most of
-/// the asset). Returns `Some((full, full))` when every span ends before the clip.
-fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, usize)> {
+/// the asset). Returns `Some((full, full))` when every span ends before the clip. A placed voice's Doppler (`drifts`, by voice)
+/// moves its playhead ahead of or behind where its rows put it, and the window with it.
+#[doc(hidden)]
+pub fn needed_window(bytes: &[u8], spans: &[&Span], drifts: &HashMap<u64, Vec<DriftPoint>>, clip: &Clip) -> Option<(usize, usize)> {
 	let vorbis = vorbis_info(bytes);
 	let mp3 = if vorbis.is_some() || bytes.starts_with(b"OggS") { None } else { mp3_layout(bytes) };
 	let (rate, channels, full_frames, exact_frames) = match (vorbis, mp3) {
@@ -4040,6 +4059,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 		if c_from >= c_to {
 			continue;
 		}
+		let drift = play.spatial.as_ref().and_then(|_| drifts.get(&span.voice));
+		let (behind, ahead) = drift.map_or((0.0, 0.0), |drift| drift_between(drift, clip.time(c_from), clip.time(c_to)));
 		if let Some(exact) = exact_frames {
 			let length = exact as f64 / rate as f64;
 			let (start, end) = match play.playback_region {
@@ -4055,8 +4076,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 			if play.speed <= 0.0 {
 				continue;
 			}
-			let at_first = position + (clip.time(c_from) - span.from) * play.speed;
-			let at_last = position + (clip.time(c_to - 1) - span.from) * play.speed;
+			let at_first = position + (clip.time(c_from) - span.from) * play.speed + behind;
+			let at_last = position + (clip.time(c_to - 1) - span.from) * play.speed + ahead;
 			let (lo_sec, hi_sec) = if looped {
 				if at_last < loop_end {
 					(at_first, at_last)
@@ -4086,8 +4107,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 				max_frame = max_frame.max(hi);
 				continue;
 			}
-			let at_first = position + (clip.time(c_from) - span.from) * play.speed;
-			let at_end = position + (clip.time(c_to) - span.from) * play.speed;
+			let at_first = position + (clip.time(c_from) - span.from) * play.speed + behind;
+			let at_end = position + (clip.time(c_to) - span.from) * play.speed + ahead;
 			if play.looped {
 				// Starting from frame 0 ensures that if the asset is shorter than `hi`, EOF delivers
 				// the whole file so wrapping stays exact.
@@ -4329,7 +4350,8 @@ struct CacheEntry {
 #[doc(hidden)]
 pub struct SourceCache {
 	entries: Mutex<HashMap<[u8; 32], CacheEntry>>,
-	inflight: Mutex<HashMap<[u8; 32], Arc<Mutex<()>>>>,
+	#[doc(hidden)]
+	pub inflight: Mutex<HashMap<[u8; 32], Arc<Mutex<()>>>>,
 	tick: AtomicU64,
 	budget: u64,
 }
@@ -4355,7 +4377,8 @@ impl SourceCache {
 			return Ok(hit);
 		}
 		let turn = self.inflight.lock().entry(key).or_default().clone();
-		let result = {
+		// (a closure: a decode that fails still gives up its turn below)
+		let result = (|| {
 			let _turn = turn.lock();
 			if let Some(hit) = self.lookup(&key, window) {
 				Ok(hit)
@@ -4372,7 +4395,7 @@ impl SourceCache {
 				}
 				Ok(source)
 			}
-		};
+		})();
 		let mut inflight = self.inflight.lock();
 		if Arc::strong_count(&turn) == 2 {
 			inflight.remove(&key);
@@ -4638,9 +4661,11 @@ impl Sound {
 				let started = std::time::Instant::now();
 				let prepared = prepare(request, &stop);
 				(prepared, started.elapsed().as_secs_f64() * 1000.0)
-			})
-			.ok();
-		Sound { thread, immediate: None, cancel }
+			});
+		match thread {
+			Ok(thread) => Sound { thread: Some(thread), immediate: None, cancel },
+			Err(error) => Sound { thread: None, immediate: Some(Prepared::Done { report: AudioReport { warnings: vec![format!("no thread for the sound: {error}")], ..Default::default() }, tracks: Vec::new() }), cancel },
+		}
 	}
 
 	/// The tracks put into the clip's file (`video`) and its copies' (`copies`: those written, each with
@@ -4662,15 +4687,9 @@ impl Sound {
 		copies: &[(PathBuf, bool)],
 		pending_mp4: Option<crate::video::PendingMp4>,
 	) -> Result<(Option<AudioReport>, f64)> {
-		let (prepared, made_ms) = if let Some(immediate) = self.immediate.take() {
-			(immediate, 0.0)
-		} else if let Some(thread) = self.thread.take() {
-			thread.join().unwrap_or_else(|_| (Prepared::Done { report: AudioReport { warnings: vec!["the sound's thread panicked".into()], ..Default::default() }, tracks: Vec::new() }, 0.0))
-		} else {
-			if let Some(pending) = pending_mp4 {
-				pending.finish_video_only()?;
-			}
-			return Ok((None, 0.0));
+		let (prepared, made_ms) = match self.thread.take() {
+			Some(thread) => thread.join().unwrap_or_else(|_| (Prepared::Done { report: AudioReport { warnings: vec!["the sound's thread panicked".into()], ..Default::default() }, tracks: Vec::new() }, 0.0)),
+			None => (self.immediate.take().unwrap_or(Prepared::Nothing), 0.0),
 		};
 		let (mut report, tracks) = match prepared {
 			Prepared::Nothing => {
@@ -4842,7 +4861,7 @@ fn prepare(request: Request, cancel: &AtomicBool) -> Prepared {
 					}
 					let source = match &fetched[index] {
 						Ok(asset) => {
-							let window = needed_window(&asset.bytes, &spans_by_id[index], clip);
+							let window = needed_window(&asset.bytes, &spans_by_id[index], &log.drifts, clip);
 							let got = match cache {
 								Some(cache) => cache.get_or_decode(ffmpeg, &asset.bytes, window),
 								None => decode_window(ffmpeg, &asset.bytes, window).map(Arc::new),

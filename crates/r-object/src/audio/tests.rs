@@ -574,6 +574,42 @@ fn source_cache_reuses_decodes_bounds_memory_and_releases_on_relief() {
 	assert!(freed > 0 && cache.entry_count() == 0 && cache.bytes() == 0);
 }
 
+/// An asset that cannot be decoded leaves nothing behind in the cache.
+#[test]
+fn a_failed_decode_gives_up_its_turn() {
+	let cache = SourceCache::with_budget(400_000);
+	assert!(cache.get_or_decode(Path::new("no-such-ffmpeg"), TWO, None).is_err());
+	assert_eq!((cache.entry_count(), cache.inflight.lock().len()), (0, 0));
+}
+
+/// The part of a long asset decoded for a clip holds every moment a moving voice plays in it, ahead of its rows or behind them.
+#[test]
+fn a_moving_voices_window_goes_with_its_doppler() {
+	// 2,000 frames of MPEG 1 Layer III, 128 kbps, 44.1 kHz, mono: 52 s
+	let mut frame = vec![0u8; 417];
+	frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC4]);
+	let bytes = frame.repeat(2_000);
+	let (rows, listener) = moving_log(true, 0, false);
+	let mut log = spans(&rows, Version::Two);
+	place(&rows, &listener, &mut log);
+	let placed = &log.spans[0];
+	let clip = Clip::new(4.0, 1.0, 60, 30.0);
+	let whole = Span { from: 0.0, to: 20.0, play: Play { position: 10.0, speed: 1.0, looped: false, playback_region: None, loop_region: None, ..placed.play.clone() }, ..placed.clone() };
+	let turning = vec![DriftPoint { time: 0.0, drift: 0.0, rate: 0.5 }, DriftPoint { time: 5.0, drift: 2.5, rate: -1.0 }];
+	for drift in [vec![], vec![DriftPoint { time: 0.0, drift: 0.0, rate: 0.5 }], vec![DriftPoint { time: 0.0, drift: 0.0, rate: -0.5 }], turning] {
+		let at = |time: f64| {
+			let point = drift.iter().rev().find(|point| point.time <= time);
+			(10.0 + time + point.map_or(0.0, |point| point.drift + point.rate * (time - point.time))) * 44_100.0
+		};
+		let (first, end) = needed_window(&bytes, &[&whole], &[(whole.voice, drift.clone())].into_iter().collect(), &clip).expect("a part of it");
+		for step in 0..=200 {
+			let position = at(4.0 + f64::from(step) * 0.01);
+			assert!(first as f64 <= position && position < end as f64, "{drift:?}: {position} in {first}..{end}");
+		}
+		assert!(end - first < 4 * 44_100, "{drift:?}: {first}..{end}");
+	}
+}
+
 #[test]
 fn memory_admission_estimate_counts_heard_assets() {
 	let log = fixture();
