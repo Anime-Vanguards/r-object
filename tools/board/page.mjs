@@ -97,13 +97,17 @@ export function caseResults(c) {
 	if (stars) lines.push("The stars as a whole: how many there are, how bright and how large they are and how they are spread over the sky, as close as Roblox's recordings are to each other");
 	const wrong = c.stars?.outside;
 	if (wrong) differ.push([lines.length - 1, `They differ in ${wrong.join(', ')}`]);
-	else if (c.reason && !textures?.outside.length) {
+	else if (c.reason && !textures?.outside.length && !fit?.detail?.outside) {
 		differ.push(...lines.map((_, i) => [i, i === 0 ? differsText(c.reason, `${c.group}/${c.name}`) : null]));
 	} else {
 		const s = c.tiles;
 		if (s.crowded) differ.push([1, `Too many in ${s.crowded} of ${s.count} squares: up to ${count(s.mostPast[0])}, where ${Math.floor(s.mostPast[1])} may be off`]);
 		if (s.far) differ.push([2, `Too far in ${s.far} of ${s.count} squares: up to ${s.furthest[0]} of 255, where ${s.furthest[1]} is allowed`]);
-		if (fit && (fit.failing > FIT_FAILING * fit.windows || fit.median > FIT_MEDIAN)) differ.push([3, `${fit.failing} of ${fit.windows} windows fit worse than that, and the middle one fits ${fit.median} times as badly as the recordings do`]);
+		const misfit = [];
+		if (fit && (fit.failing > FIT_FAILING * fit.windows || fit.median > FIT_MEDIAN)) misfit.push(`${fit.failing} of ${fit.windows} windows fit worse than that, and the middle one fits ${fit.median} times as badly as the recordings do`);
+		// (a part of the windows' check: board.py DETAIL_LOW, DETAIL_HIGH)
+		if (fit?.detail?.outside) misfit.push(`r-object draws ${fit.detail.r_object < Math.min(...fit.detail.takes) ? 'less' : 'more'} fine detail there than Roblox's recordings show`);
+		if (misfit.length) differ.push([3, misfit.join('. ')]);
 		if (textures?.outside.length) differ.push([texturesAt, texturesText(textures.outside, `${c.group}/${c.name}`)]);
 	}
 	if ((c.status === 'matches') !== (differ.length === 0)) {
@@ -147,12 +151,10 @@ const DIFFERS = [
 	[/^r-object drew nothing\b/, 'r-object drew no picture'],
 	[/r-object's script stopped before the scene was finished\b/, 'r-object stopped before the scene was finished'],
 	[/^the client's takes differ on many pixels\b.*\br-object differs from them outside those pixels too\b/, "r-object's picture also differs where Roblox's recordings agree with each other"],
-	[/^r-object draws (more|less) fine detail\b/, (m) => `r-object draws ${m[1]} fine detail than Roblox's recordings show`],
 ];
 function differsText(reason, name) {
 	for (const [shape, say] of DIFFERS) {
-		const m = shape.exec(reason);
-		if (m) return typeof say === 'string' ? say : say(m);
+		if (shape.test(reason)) return say;
 	}
 	throw new Error(`board: ${name} differs with "${reason.slice(0, 80)}", which tools/board/page.mjs has no sentence for: add it to DIFFERS`);
 }

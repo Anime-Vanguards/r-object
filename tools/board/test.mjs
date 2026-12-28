@@ -79,6 +79,14 @@ test('a scene where the client varies is also judged by its windows\' fit, a fou
 	const tiles = caseResults(scene('materials', 'e', { ...varying, status: 'differs', tiles: far, fit: { windows: 112, failing: 0, median: 1, worst: 1, own: 4 } }));
 	assert.deepEqual(tiles.differ.map((d) => d[0]), [2]);
 	assert.throws(() => caseResults(scene('materials', 'd', { ...varying, fit: { windows: 112, failing: 12, median: 1, worst: 3, own: 4 } })), /checks say otherwise/);
+	// (too little detail where the recordings vary is that check's alone, whatever reason board.json gives with it)
+	const detail = { r_object: 4.1, takes: [9.8, 10.2], outside: true };
+	const blurred = caseResults(scene('materials', 'f', { ...varying, status: 'differs', reason: "r-object draws less fine detail where the client's takes vary (4.1 against the takes' 9.8-10.2) than the window fit allows",
+		fit: { windows: 112, failing: 0, median: 1, worst: 1, own: 4, detail } }));
+	assert.deepEqual(blurred.differ, [[3, "r-object draws less fine detail there than Roblox's recordings show"]]);
+	const also = caseResults(scene('materials', 'g', { ...varying, status: 'differs', tiles: far, fit: { windows: 112, failing: 0, median: 1, worst: 1, own: 4, detail: { ...detail, r_object: 30 } } }));
+	assert.deepEqual(also.differ.map((d) => d[0]), [2, 3]);
+	assert.match(also.differ[1][1], /more fine detail/);
 });
 
 test('a scene that differs for a reason of its own fails all three checks, with a sentence of the page\'s list', () => {
