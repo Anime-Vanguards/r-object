@@ -1054,6 +1054,9 @@ impl Renderer {
 		}
 		if let Some(resized) = resized_parts {
 			parts = resized.into_iter().map(|part| part.expect("every part slot filled")).collect();
+		}
+		// (what loaded when it was tried again is missing no more: held to be, every later frame compared every part)
+		if cache.any_missing && (!full_reprepare.is_empty() || !same_len) {
 			cache.any_missing = cache.had_failures.iter().any(|&f| f);
 		}
 		if let Some(edits) = live_edits {
