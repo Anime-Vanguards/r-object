@@ -65,15 +65,47 @@ pub const GPU_MS_PER_UNIT: f64 = 4.3 / 10.14;
 /// frame, in turn with the same held still, but for those from `shadow_draw_ms` to `lamp_waiting_ms`, fitted to eight recordings of a game and to 22 readings
 /// of lamps (notes/cost.md "What motion costs").
 ///
-/// What interface adds, from `screens_ms` on: read in that client with hundreds of a kind put in and out of a view of nothing in turn, and fitted to seven
-/// HUDs of a game. With the prices of pictures below those HUDs at rest come out 4.3 % off on average (notes/cost.md "What interface costs").
-pub const DESKTOP: Desktop = Desktop { frame_ms: 1.39, draw_ms: 0.000_5, part_draw_ms: 0.003, part_ms: 0.000_066, group_ms: 0.000_95, emitter_ms: 0.0025, particle_ms: 0.000_184, beam_ms: 0.0027, mover_ms: 0.000_85, shadows_ms: 0.11, shadow_draw_ms: 0.001_7, lamp_map_ms: 0.002_2, lamp_part_ms: 0.000_028, lamp_waiting_ms: 0.007_7, emitters_changed_ms: 0.085, emitter_changed_ms: 0.014_7, picture_changed_ms: 0.008_1, mesh_changed_ms: 0.003_8, faded_ms: 0.005_8, screens_ms: 0.05, gui_ms: 0.001_2, gui_triangle_ms: 0.000_09, remake: REMAKE, name_ms: 0.003, viewport_ms: 0.009, viewport_changed_ms: 0.023, viewport_part_ms: 0.003_17, gui_changed_ms: 0.004_7 };
+/// What interface adds, from `screens` on: read in that client with hundreds of a kind put in and out of a view of nothing in turn, and with the
+/// ScreenGuis of a game ([`SCREENS`], [`REMAKE`]; notes/cost.md "What interface costs").
+pub const DESKTOP: Desktop = Desktop { frame_ms: 1.39, draw_ms: 0.000_5, part_draw_ms: 0.003, part_ms: 0.000_066, group_ms: 0.000_95, emitter_ms: 0.0025, particle_ms: 0.000_184, beam_ms: 0.0027, mover_ms: 0.000_85, shadows_ms: 0.11, shadow_draw_ms: 0.001_7, lamp_map_ms: 0.002_2, lamp_part_ms: 0.000_028, lamp_waiting_ms: 0.007_7, emitters_changed_ms: 0.085, emitter_changed_ms: 0.014_7, picture_changed_ms: 0.008_1, mesh_changed_ms: 0.003_8, faded_ms: 0.005_8, screens: SCREENS, gui_ms: 0.001_2, gui_triangle_ms: 0.000_09, remake: REMAKE, name_ms: 0.003, viewport_ms: 0.010_6, viewport_changed_ms: 0.023, viewport_part_ms: 0.003_17, gui_changed_ms: 0.004_7 };
 
-/// Where a ScreenGui draws a picture again in another run. A thousand images of one picture took .280 ms over an
-/// empty view including the .050 ms of a screen, two pictures in turn .380 ms. How much the first of each
-/// takes isn't clear, so it keeps the price of any draw.
-const REPEATED_PICTURE_DRAW_MS: f64 = 0.000_1;
-const PICTURE_TRIANGLE_MS: f64 = 0.000_115;
+/// What the ScreenGuis of a view cost a desktop PC's CPU at rest, in ms: one fit of client 0.751's 19 grids of 1 to 2,000 of a kind and 35 different screens
+/// of a game at 1920 x 1080 and 1280 x 720, whole and one ScreenGui at a time (notes/cost.md "What interface costs"). The grids come out 3.2 % off at the
+/// median, the screens 8.2 %, 14 of them within 5 % and 21 within 10 %; two readings of one screen lie 12 to 24 us apart.
+pub const SCREENS: Screens = Screens {
+	view_ms: 0.03,
+	again_ms: 0.000_076,
+	rounded_ms: 0.000_226,
+	gradient_ms: 0.000_33,
+	plain_ms: 0.000_065,
+	picture_ms: 0.000_133,
+	letters_ms: 0.000_095,
+	own_ms: 0.000_053,
+	soft_ms: 0.000_008,
+	shadow_ms: 0.001_45,
+};
+
+/// The prices of what ScreenGuis draw ([`SCREENS`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Screens {
+	/// A view in which any draws.
+	pub view_ms: f64,
+	/// A draw that looks like one of the two before it, of whatever ScreenGui, in place of [`Desktop::draw_ms`]: pictures by their file, letters all alike,
+	/// rounded corners by their size and radius, and what joins no other draw (a UIStroke, a CanvasGroup, a ViewportFrame) all alike too.
+	pub again_ms: f64,
+	/// More of a draw with rounded corners, and of an object with a UIGradient.
+	pub rounded_ms: f64,
+	pub gradient_ms: f64,
+	/// A triangle of a plain background, of a picture or a scroll bar, of a letter, and of what joins no other draw.
+	pub plain_ms: f64,
+	pub picture_ms: f64,
+	pub letters_ms: f64,
+	pub own_ms: f64,
+	/// One that softens an edge of what is turned.
+	pub soft_ms: f64,
+	/// A UIShadow with all of its triangles.
+	pub shadow_ms: f64,
+}
 
 /// What a ScreenGui holds and shows, as far as it costs the client to make it again (`super::gui_content`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,15 +131,20 @@ pub struct GuiContent {
 	pub shadows: u32,
 	/// The quads of sliced pictures past the first of each.
 	pub slices: u32,
+	/// How many different looks its draws have ([`Screens::again_ms`]).
+	pub looks: u32,
 }
 
 /// What each of a ScreenGui's [`GuiContent`] costs the CPU as the client makes it again, in ms ([`REMAKE`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Remake {
-	/// The ScreenGui itself, whatever it holds.
+	/// A frame in which any ScreenGui is made again.
+	pub frame_ms: f64,
+	/// The ScreenGui itself, whatever it holds and whether or not it starts a draw.
 	pub screen_ms: f64,
-	/// In place of screen_ms where all its quads joined other ScreenGuis' draws.
-	pub shared_screen_ms: f64,
+	/// Each kind it shows of pictures, texts, strokes round a frame, gradients, corners and shadows; and each look its draws have.
+	pub kind_ms: f64,
+	pub look_ms: f64,
 	pub outside_ms: f64,
 	pub object_ms: f64,
 	pub holder_ms: f64,
@@ -127,16 +164,9 @@ pub struct Remake {
 }
 
 impl Remake {
+	/// One ScreenGui's, without [`Remake::frame_ms`].
 	pub fn ms(&self, content: &GuiContent) -> f64 {
-		self.screen_ms + self.held_ms(content)
-	}
-
-	pub(super) fn shared_ms(&self, content: &GuiContent) -> f64 {
-		self.shared_screen_ms + self.held_ms(content)
-	}
-
-	fn held_ms(&self, content: &GuiContent) -> f64 {
-		let kinds = [
+		let held = [
 			(self.object_ms, content.objects),
 			(self.holder_ms, content.holders),
 			(self.background_ms, content.backgrounds),
@@ -151,7 +181,7 @@ impl Remake {
 			(self.shadow_ms, content.shadows),
 			(self.slice_ms, content.slices),
 		];
-		let sum = kinds.iter().map(|&(ms, count)| ms * f64::from(count)).sum::<f64>();
+		let sum = held.iter().map(|&(ms, count)| ms * f64::from(count)).sum::<f64>();
 		// A background alone doesn't make a second kind. Neither do a text's own stroke or a picture's slices.
 		let shown = [content.pictures, content.texts, content.strokes, content.gradients, content.corners, content.shadows];
 		let kinds = shown.into_iter().filter(|&count| count > 0).count();
@@ -167,14 +197,15 @@ impl Remake {
 		} else {
 			0.0
 		};
-		sum + extra + f64::from(content.outside) * self.outside_ms
+		self.screen_ms + kinds as f64 * self.kind_ms + f64::from(content.looks) * self.look_ms + sum + extra + f64::from(content.outside) * self.outside_ms
 	}
 }
 
-/// What making a ScreenGui again costs a desktop PC's CPU: fitted to grids of 200 to 1,000 of a kind in client 0.751, in turn with the same at rest (notes/cost.md
-/// "What interface costs"). `mixed` is from 600 things of six kinds in turn. Its extent, the cost of visiting what lies outside
-/// the window and that of sharing a draw are estimates. Seven HUDs of a game at 1920 x 1080 come out 5 % off on average and 12 % at most.
-pub const REMAKE: Remake = Remake { screen_ms: 0.012_2, shared_screen_ms: 0.002_3, outside_ms: 0.000_2, object_ms: 0.000_48, holder_ms: 0.000_31, background_ms: 0.000_05, picture_ms: 0.000_66, text_ms: 0.001_39, glyph_ms: 0.000_117, text_stroke_ms: 0.000_2, stroke_glyph_ms: 0.000_116, stroke_ms: 0.000_69, gradient_ms: 0.001_37, corner_ms: 0.000_47, shadow_ms: 0.000_73, slice_ms: 0.000_14, mixed: 1.3 };
+/// What making a ScreenGui again costs a desktop PC's CPU: what each of a kind costs is from grids of 200 to 1,000 of it in client 0.751, in turn with the same at
+/// rest; what the frame, each ScreenGui, each kind and look in it and their mix cost is one fit of 21 such grids and 36 screens of a game, whole
+/// and one ScreenGui at a time (notes/cost.md "What interface costs"). The grids come out 2.4 % off at the median, the screens 4.9 %, 18 of them within
+/// 5 % and 27 within 10 %.
+pub const REMAKE: Remake = Remake { frame_ms: 0.02, screen_ms: 0.001_4, kind_ms: 0.006, look_ms: 0.000_65, outside_ms: 0.000_01, object_ms: 0.000_48, holder_ms: 0.000_31, background_ms: 0.000_05, picture_ms: 0.000_66, text_ms: 0.001_39, glyph_ms: 0.000_117, text_stroke_ms: 0.000_2, stroke_glyph_ms: 0.000_116, stroke_ms: 0.000_69, gradient_ms: 0.001_37, corner_ms: 0.000_47, shadow_ms: 0.000_73, slice_ms: 0.000_14, mixed: 1.26 };
 
 /// A desktop PC's render CPU prices ([`DESKTOP`]).
 #[derive(Clone, Copy, Debug)]
@@ -213,11 +244,11 @@ pub struct Desktop {
 	pub mesh_changed_ms: f64,
 	/// A part given another Transparency, on top of `mover_ms`.
 	pub faded_ms: f64,
-	/// A view in which any ScreenGui draws.
-	pub screens_ms: f64,
+	/// What the ScreenGuis draw.
+	pub screens: Screens,
 	/// A BillboardGui or SurfaceGui in the view.
 	pub gui_ms: f64,
-	/// A triangle of either or of a ScreenGui, but not one that softens the edge of what is turned. Screen pictures have prices of their own.
+	/// A triangle of either, of a name or a health bar, but not one that softens the edge of what is turned.
 	pub gui_triangle_ms: f64,
 	/// A ScreenGui that draws with anything in it changed, made again whole ([`super::motion::guis_changed`]).
 	pub remake: Remake,
@@ -299,11 +330,9 @@ pub struct Profile {
 	pub mesh_changed_ms: f64,
 	pub faded_ms: f64,
 	/// What interface adds at rest and as it changes, the desktop's alone too ([`DESKTOP`]); a phone's GUIs cost their draws and triangles.
-	pub screens_ms: f64,
+	pub screens: Screens,
 	pub gui_ms: f64,
 	pub gui_triangle_ms: f64,
-	pub picture_triangle_ms: f64,
-	pub repeated_picture_draw_ms: f64,
 	pub remake: Remake,
 	pub name_ms: f64,
 	pub viewport_ms: f64,
@@ -341,11 +370,9 @@ impl Profile {
 				picture_changed_ms: DESKTOP.picture_changed_ms,
 				mesh_changed_ms: DESKTOP.mesh_changed_ms,
 				faded_ms: DESKTOP.faded_ms,
-				screens_ms: DESKTOP.screens_ms,
+				screens: DESKTOP.screens,
 				gui_ms: DESKTOP.gui_ms,
 				gui_triangle_ms: DESKTOP.gui_triangle_ms,
-				picture_triangle_ms: PICTURE_TRIANGLE_MS,
-				repeated_picture_draw_ms: REPEATED_PICTURE_DRAW_MS,
 				remake: DESKTOP.remake,
 				name_ms: DESKTOP.name_ms,
 				viewport_ms: DESKTOP.viewport_ms,
@@ -379,11 +406,9 @@ impl Profile {
 				picture_changed_ms: 0.0,
 				mesh_changed_ms: 0.0,
 				faded_ms: 0.0,
-				screens_ms: 0.0,
+				screens: Screens::default(),
 				gui_ms: 0.0,
 				gui_triangle_ms: 0.0,
-				picture_triangle_ms: 0.0,
-				repeated_picture_draw_ms: DRAW_MS,
 				remake: Remake::default(),
 				name_ms: 0.0,
 				viewport_ms: 0.0,
@@ -564,8 +589,9 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 	let motion_source = "Stats.RenderCPUFrameTime in client 0.751 on that PC, 1 to 200 of a kind changed every frame in turn with the same held still";
 	let shadow_source = "fitted to Stats.RenderCPUFrameTime over eight recordings of a game played again in that client, each half second beside the same picture held still, and over 22 readings of lamps; the other prices given";
 	let gui_source = "Stats.RenderCPUFrameTime in client 0.751 on that PC with hundreds of them put in and out of a view of nothing in turn";
-	let hud_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over seven HUDs of a game, now 4.3 % off on average with pictures priced apart";
-	let remake_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over grids of 200 to 1,000 of a kind, one frame beside them moved every frame. Seven HUDs at 1920 x 1080 come out 5 % off on average and 12 % at most";
+	let hud_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 19 grids of 1 to 2,000 of a kind and 35 screens of a game: the grids 3.2 % off at the median, the screens 8.2 %";
+	let remake_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over grids of 200 to 1,000 of a kind, one frame beside them moved every frame";
+	let whole_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 21 such grids and 36 screens of a game: the grids 2.4 % off at the median, the screens 4.9 %";
 	let gpu_source = "fitted to Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21: 8.1 % off a view on average; other cards are faster or slower";
 	vec![
 		Price { key: "frame", value: Some(profile.frame_ms), unit: "desktop CPU render ms a frame, whatever is drawn", basis: Basis::Fitted, source: cpu_source },
@@ -588,14 +614,23 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "pictureChanged", value: Some(profile.picture_changed_ms), unit: "desktop CPU render ms per Decal or Texture given another picture, colour or transparency (timelines)", basis: Basis::Measured, source: motion_source },
 		Price { key: "meshChanged", value: Some(profile.mesh_changed_ms), unit: "desktop CPU render ms per SpecialMesh scaled or changed (timelines)", basis: Basis::Measured, source: motion_source },
 		Price { key: "faded", value: Some(profile.faded_ms), unit: "desktop CPU render ms more per part given another Transparency (timelines)", basis: Basis::Measured, source: motion_source },
-		Price { key: "screens", value: Some(profile.screens_ms), unit: "desktop CPU render ms more of a frame in which any ScreenGui draws", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screens", value: Some(profile.screens.view_ms), unit: "desktop CPU render ms more of a frame in which any ScreenGui draws", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenDrawAgain", value: Some(profile.screens.again_ms), unit: "desktop CPU render ms per draw of a ScreenGui that looks like one of the two before it, instead of draw", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenRounded", value: Some(profile.screens.rounded_ms), unit: "desktop CPU render ms more per draw of a ScreenGui with rounded corners", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenGradient", value: Some(profile.screens.gradient_ms), unit: "desktop CPU render ms more per object of a ScreenGui with a UIGradient", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenPlainTriangle", value: Some(profile.screens.plain_ms), unit: "desktop CPU render ms per triangle of a ScreenGui's backgrounds", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenPictureTriangle", value: Some(profile.screens.picture_ms), unit: "desktop CPU render ms per triangle of a ScreenGui's pictures and scroll bars", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenLetterTriangle", value: Some(profile.screens.letters_ms), unit: "desktop CPU render ms per triangle of a ScreenGui's letters (two a glyph)", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenOwnTriangle", value: Some(profile.screens.own_ms), unit: "desktop CPU render ms per triangle of a ScreenGui's UIStrokes, CanvasGroups, ViewportFrames and sliced pictures with rounded corners", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenSoftTriangle", value: Some(profile.screens.soft_ms), unit: "desktop CPU render ms per triangle that softens an edge of what a ScreenGui draws turned", basis: Basis::Fitted, source: hud_source },
+		Price { key: "screenShadow", value: Some(profile.screens.shadow_ms), unit: "desktop CPU render ms per UIShadow of a ScreenGui, with all of its triangles", basis: Basis::Measured, source: gui_source },
 		Price { key: "gui", value: Some(profile.gui_ms), unit: "desktop CPU render ms per BillboardGui or SurfaceGui in the view", basis: Basis::Measured, source: gui_source },
-		Price { key: "guiTriangle", value: Some(profile.gui_triangle_ms), unit: "desktop CPU render ms per triangle of a ScreenGui, BillboardGui, SurfaceGui, name or health bar (two a glyph, ten a name's; the soft edges of turned objects left out)", basis: Basis::Measured, source: gui_source },
-		Price { key: "pictureTriangle", value: Some(profile.picture_triangle_ms), unit: "desktop CPU render ms per triangle of a screen picture instead of guiTriangle, leaving out soft edges and rounded corners", basis: Basis::Fitted, source: "1,000 images of one picture in a ScreenGui against a view of nothing, in client 0.751" },
-		Price { key: "repeatedPictureDraw", value: Some(profile.repeated_picture_draw_ms), unit: "desktop CPU render ms per later draw of a picture in the same ScreenGui instead of draw", basis: Basis::Fitted, source: "1,000 images of two pictures in turn against as many alike, in client 0.751" },
-		Price { key: "remakeScreen", value: Some(profile.remake.screen_ms), unit: "desktop CPU render ms per changed ScreenGui that starts a draw (timelines)", basis: Basis::Fitted, source: remake_source },
-		Price { key: "remakeSharedScreen", value: Some(profile.remake.shared_screen_ms), unit: "desktop CPU render ms per changed ScreenGui with all its quads in other screens' draws (timelines)", basis: Basis::Anchored, source: "100 ScreenGuis of eleven frames in one draw, one frame moved in each" },
-		Price { key: "remakeOutside", value: Some(profile.remake.outside_ms), unit: "desktop CPU render ms per GuiObject outside the view or clipped away in a changed ScreenGui (timelines)", basis: Basis::Estimated, source: "rounded from the median time per object left after the shown content of six individual ScreenGuis at 1280 x 720" },
+		Price { key: "guiTriangle", value: Some(profile.gui_triangle_ms), unit: "desktop CPU render ms per triangle of a BillboardGui, SurfaceGui, name or health bar (two a glyph, ten a name's; the soft edges of turned objects left out)", basis: Basis::Measured, source: gui_source },
+		Price { key: "remakeFrame", value: Some(profile.remake.frame_ms), unit: "desktop CPU render ms more of a timeline's frame in which anything in any ScreenGui changed", basis: Basis::Fitted, source: whole_source },
+		Price { key: "remakeScreen", value: Some(profile.remake.screen_ms), unit: "desktop CPU render ms per ScreenGui with anything in it changed (timelines)", basis: Basis::Fitted, source: whole_source },
+		Price { key: "remakeKind", value: Some(profile.remake.kind_ms), unit: "desktop CPU render ms per kind of picture, text, frame stroke, gradient, corner or shadow that a ScreenGui with anything in it changed shows (timelines)", basis: Basis::Fitted, source: whole_source },
+		Price { key: "remakeLook", value: Some(profile.remake.look_ms), unit: "desktop CPU render ms per different look of the draws of a ScreenGui with anything in it changed (timelines)", basis: Basis::Fitted, source: whole_source },
+		Price { key: "remakeOutside", value: Some(profile.remake.outside_ms), unit: "desktop CPU render ms per GuiObject outside the view or clipped away in a changed ScreenGui (timelines)", basis: Basis::Fitted, source: "2,000 frames out of the view, each by itself or under one parent, against as many of another ScreenGui" },
 		Price { key: "remakeObject", value: Some(profile.remake.object_ms), unit: "desktop CPU render ms per shown GuiObject of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeHolder", value: Some(profile.remake.holder_ms), unit: "desktop CPU render ms per shown GuiObject that holds others, more, of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeBackground", value: Some(profile.remake.background_ms), unit: "desktop CPU render ms per shown background of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },

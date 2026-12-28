@@ -1029,8 +1029,8 @@ pub fn run(
 				let motion = before.as_ref().map(|(at, before)| {
 					let set = resolved.changed_since(*at);
 					let mut motion = guis_changed(document, &set, |gui| {
-						let &covers = analysis.screen_areas.get(&gui)?;
-						Some(super::gui_content(document, gui, &super::Area::screen(preset.gui_size(), covers, &pictures), &set))
+						let &(covers, looks) = analysis.screen_areas.get(&gui)?;
+						Some(prices::GuiContent { looks, ..super::gui_content(document, gui, &super::Area::screen(preset.gui_size(), covers, &pictures), &set) })
 					});
 					motion.changes.extend(now.changes(before, &set));
 					let Motion { moved, shadows, lit, .. } = now.since(before, &mut held, clock, sun, lamps);

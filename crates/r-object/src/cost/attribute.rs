@@ -22,7 +22,7 @@ use super::ids::InstanceIds;
 use super::motion::{Change, Motion};
 use super::pixels::ViewPixels;
 use super::prices::{self, Preset, Quality};
-use super::{Analysis, Kind, Pass, ViewCost};
+use super::{Analysis, Kind, Pass, QuadKind, SHADOW, ScreenDraw, ViewCost};
 use crate::render::camera::Camera;
 use crate::scene::load::Document;
 use crate::scene::{Scene, props};
@@ -81,7 +81,7 @@ pub struct Work {
 	pub particles: f64,
 	/// Beams and trails in the view.
 	pub beams: f64,
-	/// 1 for the view itself where a ScreenGui draws (`prices::Desktop::screens_ms`).
+	/// 1 for the view itself where a ScreenGui draws (`prices::Screens::view_ms`).
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub screens: f64,
 	/// BillboardGuis and SurfaceGuis in the view.
@@ -90,12 +90,9 @@ pub struct Work {
 	/// The triangles of the ScreenGuis, BillboardGuis, SurfaceGuis, names and health bars but those that soften the edges of what is turned; `triangles` holds them all.
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub gui_triangles: f64,
-	/// Of gui_triangles, those of ordinary pictures on screen, also left without the soft edges.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub picture_triangles: f64,
-	/// Of draws, those of a picture already drawn in that ScreenGui.
-	#[serde(default, skip_serializing_if = "is_zero")]
-	pub repeated_picture_draws: f64,
+	/// What the draws of ScreenGuis cost by, apart from their number; counted for a desktop alone.
+	#[serde(default, skip_serializing_if = "ScreenWork::is_empty")]
+	pub screen_draws: ScreenWork,
 	/// ViewportFrames that a ScreenGui draws.
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub viewports: f64,
@@ -141,8 +138,7 @@ impl Default for Work {
 			screens: 0.0,
 			guis: 0.0,
 			gui_triangles: 0.0,
-			picture_triangles: 0.0,
-			repeated_picture_draws: 0.0,
+			screen_draws: ScreenWork::default(),
 			viewports: 0.0,
 			names: 0.0,
 			movers: 0.0,
@@ -183,8 +179,7 @@ impl Work {
 		self.screens += other.screens;
 		self.guis += other.guis;
 		self.gui_triangles += other.gui_triangles;
-		self.picture_triangles += other.picture_triangles;
-		self.repeated_picture_draws += other.repeated_picture_draws;
+		self.screen_draws = self.screen_draws.with(&other.screen_draws, |a, b| a + b);
 		self.viewports += other.viewports;
 		self.names += other.names;
 		self.movers += other.movers;
@@ -219,8 +214,7 @@ impl Work {
 			screens: self.screens * by,
 			guis: self.guis * by,
 			gui_triangles: self.gui_triangles * by,
-			picture_triangles: self.picture_triangles * by,
-			repeated_picture_draws: self.repeated_picture_draws * by,
+			screen_draws: self.screen_draws.each(|count| count * by),
 			viewports: self.viewports * by,
 			names: self.names * by,
 			movers: self.movers * by,
@@ -261,8 +255,7 @@ impl Work {
 			screens: r(self.screens, 0.01),
 			guis: r(self.guis, 0.01),
 			gui_triangles: r(self.gui_triangles, 0.01),
-			picture_triangles: r(self.picture_triangles, 0.01),
-			repeated_picture_draws: r(self.repeated_picture_draws, 0.01),
+			screen_draws: self.screen_draws.each(|count| r(count, 0.01)),
 			viewports: r(self.viewports, 0.01),
 			names: r(self.names, 0.01),
 			movers: r(self.movers, 0.01),
@@ -279,8 +272,8 @@ impl Work {
 	/// GPU wait share added only when the profile has GPU calibration (otherwise `gpu_ms` is `None`).
 	fn priced(mut self, units: f64, profile: &prices::Profile) -> Work {
 		self.gpu_units += units;
-		self.cpu_ms += (self.draws - self.repeated_picture_draws) * profile.draw_ms
-			+ self.repeated_picture_draws * profile.repeated_picture_draw_ms
+		self.cpu_ms += (self.draws - self.screen_draws.again) * profile.draw_ms
+			+ self.screen_draws.ms(&profile.screens)
 			+ self.triangles / 1000.0 * profile.kilo_triangle_ms
 			+ self.parts * profile.part_ms
 			+ self.frames * profile.frame_ms
@@ -289,10 +282,9 @@ impl Work {
 			+ self.emitters * profile.emitter_ms
 			+ self.particles * profile.particle_ms
 			+ self.beams * profile.beam_ms
-			+ self.screens * profile.screens_ms
+			+ self.screens * profile.screens.view_ms
 			+ self.guis * profile.gui_ms
-			+ (self.gui_triangles - self.picture_triangles) * profile.gui_triangle_ms
-			+ self.picture_triangles * profile.picture_triangle_ms
+			+ (self.gui_triangles - self.screen_draws.triangles) * profile.gui_triangle_ms
 			+ self.viewports * profile.viewport_ms
 			+ self.names * profile.name_ms
 			+ self.movers * profile.mover_ms
@@ -306,6 +298,96 @@ impl Work {
 			self.ms = self.cpu_ms;
 		}
 		self
+	}
+}
+
+/// What the draws of ScreenGuis cost a desktop's CPU by ([`prices::Screens`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenWork {
+	/// Of `gui_triangles`, all of theirs.
+	pub triangles: f64,
+	/// Of the draws, those that look like one of the two before them.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub again: f64,
+	/// Those with rounded corners.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub rounded: f64,
+	/// The objects with a UIGradient.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub gradients: f64,
+	/// Of the triangles, those of backgrounds, of pictures and scroll bars, of letters, and of what joins no other draw.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub plain_triangles: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub picture_triangles: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub letter_triangles: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub own_triangles: f64,
+	/// Beside them, those that soften the edges of what is turned.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub soft_triangles: f64,
+	/// UIShadows, whose triangles are in none of the kinds above.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub shadows: f64,
+}
+
+impl ScreenWork {
+	/// One draw's: `hard` triangles and `soft` ones.
+	fn of(draw: ScreenDraw, hard: f64, soft: f64) -> Self {
+		let one = |counts: bool| f64::from(u8::from(counts));
+		let of = |kind: QuadKind| if draw.kind == kind { hard } else { 0.0 };
+		let shadow = draw.kind == QuadKind::Shadow;
+		Self {
+			triangles: hard,
+			again: one(draw.again),
+			rounded: one(draw.rounded),
+			gradients: f64::from(draw.gradients),
+			plain_triangles: of(QuadKind::Plain),
+			picture_triangles: of(QuadKind::Picture),
+			letter_triangles: of(QuadKind::Letters),
+			own_triangles: of(QuadKind::Own),
+			soft_triangles: if shadow { 0.0 } else { soft },
+			shadows: if shadow { (hard + soft) / f64::from(2 * SHADOW.all) } else { 0.0 },
+		}
+	}
+
+	/// Each count with the other's.
+	fn with(&self, other: &ScreenWork, of: impl Fn(f64, f64) -> f64) -> ScreenWork {
+		ScreenWork {
+			triangles: of(self.triangles, other.triangles),
+			again: of(self.again, other.again),
+			rounded: of(self.rounded, other.rounded),
+			gradients: of(self.gradients, other.gradients),
+			plain_triangles: of(self.plain_triangles, other.plain_triangles),
+			picture_triangles: of(self.picture_triangles, other.picture_triangles),
+			letter_triangles: of(self.letter_triangles, other.letter_triangles),
+			own_triangles: of(self.own_triangles, other.own_triangles),
+			soft_triangles: of(self.soft_triangles, other.soft_triangles),
+			shadows: of(self.shadows, other.shadows),
+		}
+	}
+
+	fn each(&self, of: impl Fn(f64) -> f64) -> ScreenWork {
+		self.with(self, |count, _| of(count))
+	}
+
+	fn is_empty(&self) -> bool {
+		*self == ScreenWork::default()
+	}
+
+	/// All but the draws that look like none of the two before them and the view's own share.
+	fn ms(&self, prices: &prices::Screens) -> f64 {
+		self.again * prices.again_ms
+			+ self.rounded * prices.rounded_ms
+			+ self.gradients * prices.gradient_ms
+			+ self.plain_triangles * prices.plain_ms
+			+ self.picture_triangles * prices.picture_ms
+			+ self.letter_triangles * prices.letters_ms
+			+ self.own_triangles * prices.own_ms
+			+ self.soft_triangles * prices.soft_ms
+			+ self.shadows * prices.shadow_ms
 	}
 }
 
@@ -327,6 +409,9 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 	if motion.changes.iter().any(|&(_, change)| change == Change::Emitter) {
 		once += profile.emitters_changed_ms;
 	}
+	if motion.changes.iter().any(|(gui, change)| *change == Change::Screen && motion.screens.contains_key(gui)) {
+		once += profile.remake.frame_ms;
+	}
 	shared.cpu_ms += once;
 	shared.ms += once;
 	// (a GUI that draws nothing in this view costs nothing as it changes)
@@ -338,10 +423,10 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 			Change::Picture => profile.picture_changed_ms,
 			Change::Mesh => profile.mesh_changed_ms,
 			Change::Fade => profile.faded_ms,
-			// A ScreenGui with no draw of its own can have joined another ScreenGui's draw.
+			// (one with no draw of its own can have joined another's; one that shows nothing is not among them)
 			Change::Screen => {
 				let Some(content) = motion.screens.get(&owner) else { continue };
-				if shown(owner) { profile.remake.ms(content) } else { profile.remake.shared_ms(content) }
+				profile.remake.ms(content)
 			}
 			Change::Gui if !shown(owner) => continue,
 			Change::Gui => profile.gui_changed_ms,
@@ -619,9 +704,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 			let hard = triangles.saturating_sub(gui.soft.into()) as f64;
 			entry.gui_triangles += hard;
 			entry.viewports += f64::from(gui.viewports);
-			if preset.uses_desktop_pricing() && let Some(repeated) = gui.repeated_picture {
-				entry.picture_triangles += hard;
-				entry.repeated_picture_draws += f64::from(u8::from(repeated));
+			if preset.uses_desktop_pricing() && let Some(draw) = gui.screen {
+				entry.screen_draws = entry.screen_draws.with(&ScreenWork::of(draw, hard, gui.soft.into()), |a, b| a + b);
 			}
 		}
 		if let Some(&(_, bar)) = analysis.name_tags.get(&(index as usize)) {
@@ -1050,80 +1134,107 @@ mod tests {
 		}
 	}
 
-	/// The HUDs of seven moments of a game, rebuilt and put in and out in client 0.751 at 1920 x 1080: their draws and triangles, those that soften edges, the
-	/// render CPU ms each adds at rest, what it adds on top while one frame in each of its ScreenGuis moves (two sessions' mean), and what they hold, in
-	/// [`prices::GuiContent`]'s order (notes/cost.md "What interface costs"). These earlier figures group each HUD under one screen.
-	#[test]
-	fn desktop_prices_land_on_the_measured_huds() {
+	/// What ScreenGuis add to a view at rest: by their draws, those of them that look like one of the two before them, the triangles of their backgrounds,
+	/// pictures and letters and of what draws alone, those that soften edges, the objects with a UIGradient and the draws with rounded corners.
+	fn screens_ms([draws, again, plain, picture, letter, own, soft, gradients, rounded]: [f64; 9]) -> f64 {
 		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
-		let (mut priced, mut measured, mut off) = (0.0f64, 0.0f64, 0.0f64);
-		let huds = [
-			("fight 1", 130.0, 1056.0, 24.0, 0.234f64, 0.621f64, [265, 103, 32, 81, 25, 132, 26, 133, 24, 55, 38]),
-			("fight 2", 195.0, 1696.0, 192.0, 0.222, 0.777, [447, 174, 36, 137, 34, 165, 33, 162, 40, 62, 64]),
-			("fight 3", 156.0, 882.0, 0.0, 0.219, 0.723, [366, 152, 29, 113, 17, 50, 15, 44, 37, 57, 58]),
-			("ultimate 2", 172.0, 1406.0, 136.0, 0.298, 0.740, [417, 171, 34, 118, 31, 128, 30, 125, 39, 53, 62]),
-			("ultimate 3", 246.0, 6420.0, 3864.0, 0.41, 1.778, [1072, 293, 37, 639, 31, 128, 30, 125, 66, 56, 71]),
-			("ultimate 4", 205.0, 3506.0, 1456.0, 0.273, 1.110, [639, 212, 35, 297, 32, 129, 31, 126, 57, 54, 67]),
-			("ultimate 5", 205.0, 4642.0, 2288.0, 0.357, 1.314, [763, 212, 35, 421, 32, 129, 31, 126, 57, 54, 67]),
-		];
-		for (name, draws, triangles, soft, rest, change, held) in huds {
-			let gui = Ref::new();
-			let work = Work { screens: 1.0, draws, triangles, gui_triangles: triangles - soft, ..Work::empty_for(&profile) }.priced(0.0, &profile);
-			assert!((work.ms - rest).abs() < 0.07, "{name}: {:.3} ms, measured {rest}", work.ms);
-			(priced, measured) = (priced + work.ms, measured + rest);
-			let [objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners] = held;
-			let content = prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, ..Default::default() };
-			let mut view = ViewWork { name: name.into(), by_instance: HashMap::from([(gui, work)]), total: work };
-			// (and a ScreenGui that draws nothing)
-			let nothing = Ref::new();
-			add_motion(&mut view, &Motion { changes: vec![(gui, Change::Screen), (nothing, Change::Screen)], screens: HashMap::from([(gui, content)]), ..Default::default() }, &profile);
-			assert!(!view.by_instance.contains_key(&nothing));
-			let added = view.total.ms - work.ms;
-			assert!((added / change - 1.0).abs() < 0.18, "{name}, changing: {added:.3} ms, measured {change}");
-			off += (added / change - 1.0).abs() / huds.len() as f64;
-		}
-		assert!((priced / measured - 1.0).abs() < 0.05, "{priced:.2} ms in all, measured {measured:.2}");
-		assert!(off < 0.09, "changing they are {off:.3} off on average");
+		let triangles = plain + picture + letter + own;
+		let screen_draws = ScreenWork { triangles, again, rounded, gradients, plain_triangles: plain, picture_triangles: picture, letter_triangles: letter, own_triangles: own, soft_triangles: soft, shadows: 0.0 };
+		Work { screens: 1.0, draws, triangles: triangles + soft, gui_triangles: triangles, screen_draws, ..Work::empty_for(&profile) }.priced(0.0, &profile).ms
 	}
 
-	/// In client 0.751 a second run of a screen picture costs less than a draw in the world. The seven HUDs below cost
-	/// what they add to a view of nothing at 1920 x 1080 (the mean of three sessions), their pictures already loaded.
+	/// Grids of one kind against a view of nothing in client 0.751, each the mean of up to nine readings (notes/cost.md "What interface costs"): a thousand
+	/// draws cost little where each looks like the last or the one before it.
 	#[test]
-	fn the_draws_of_the_same_picture_again_cost_less() {
+	fn grids_at_rest_cost_by_the_looks_of_their_draws() {
+		for (name, counts, measured) in [
+			("2,000 frames", [1.0, 0.0, 4000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.285f64),
+			("500 frames", [1.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.1),
+			("1,000 of one picture", [1.0, 0.0, 0.0, 2000.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.28),
+			("1,000 of two pictures in turn", [1000.0, 998.0, 0.0, 2000.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.38),
+			("300 of one picture", [1.0, 0.0, 0.0, 600.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.114),
+			("300 of two pictures in turn", [300.0, 298.0, 0.0, 600.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.136),
+			("400 texts of 26 letters", [5.0, 4.0, 0.0, 0.0, 20800.0, 0.0, 0.0, 0.0, 0.0], 1.997),
+			("400 texts of 5 letters", [1.0, 0.0, 0.0, 0.0, 4000.0, 0.0, 0.0, 0.0, 0.0], 0.375),
+			("77 texts of 26 letters", [1.0, 0.0, 0.0, 0.0, 4004.0, 0.0, 0.0, 0.0, 0.0], 0.407),
+			("800 texts of a letter", [1.0, 0.0, 0.0, 0.0, 1600.0, 0.0, 0.0, 0.0, 0.0], 0.172),
+			("a text of 2,000 letters", [1.0, 0.0, 0.0, 0.0, 3932.0, 0.0, 0.0, 0.0, 0.0], 0.428),
+			("200 texts of 26 letters, outlined", [11.0, 10.0, 0.0, 0.0, 52000.0, 0.0, 0.0, 0.0, 0.0], 4.94),
+			("200 texts of 26 letters with a UIStroke", [5.0, 4.0, 0.0, 0.0, 20800.0, 0.0, 0.0, 0.0, 0.0], 2.141),
+			("500 frames, 400 with corners", [400.0, 399.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0], 0.214),
+			("500 frames with a UIStroke", [1000.0, 998.0, 1000.0, 0.0, 0.0, 4000.0, 0.0, 0.0, 0.0], 0.376),
+			("500 frames with a UIGradient", [500.0, 499.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 500.0, 0.0], 0.296),
+			("500 frames that clip one each", [1000.0, 999.0, 2000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.229),
+		] {
+			let ms = screens_ms(counts);
+			assert!((ms / measured - 1.0).abs() < 0.1, "{name}: {ms:.3} ms, measured {measured}");
+		}
 		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
-		let screen = |draws, gui_triangles, repeated_picture_draws, picture_triangles| {
-			Work { screens: 1.0, draws, gui_triangles, repeated_picture_draws, picture_triangles, ..Work::empty_for(&profile) }.priced(0.0, &profile).ms
-		};
-		assert!((screen(1.0, 2000.0, 0.0, 2000.0) / 0.280 - 1.0).abs() < 0.01);
-		assert!((screen(1000.0, 2000.0, 998.0, 2000.0) / 0.380 - 1.0).abs() < 0.01);
-		let huds = [
-			(130.0, 1056.0, 24.0, 46.0, 148.0, 0.1944),
-			(195.0, 1696.0, 192.0, 65.0, 256.0, 0.2466),
-			(156.0, 882.0, 0.0, 62.0, 208.0, 0.1988),
-			(172.0, 1406.0, 112.0, 53.0, 222.0, 0.2307),
-			(246.0, 6420.0, 3808.0, 81.0, 1150.0, 0.4131),
-			(205.0, 3506.0, 1560.0, 56.0, 580.0, 0.2986),
-			(205.0, 4642.0, 2448.0, 56.0, 828.0, 0.3665),
+		for (shadows, draws, measured) in [(50.0, 1.0, 0.1f64), (200.0, 2.0, 0.33)] {
+			let screen_draws = ScreenWork { triangles: 16.0 * shadows, shadows, ..Default::default() };
+			let ms = Work { screens: 1.0, draws, triangles: 108.0 * shadows, gui_triangles: 16.0 * shadows, screen_draws, ..Work::empty_for(&profile) }.priced(0.0, &profile).ms;
+			assert!((ms / measured - 1.0).abs() < 0.05, "{shadows} UIShadows: {ms:.3} ms, measured {measured}");
+		}
+	}
+
+	/// The screens of seven moments of a game, rebuilt and put in and out of a view of nothing in client 0.751, at 1920 x 1080 and six of them at 1280 x 720:
+	/// the mean of two to seven readings each, of which two lie 12 to 24 us apart.
+	#[test]
+	fn a_games_screens_at_rest_land_on_what_they_add() {
+		let large = [
+			("ultimate 1", [133.0, 58.0, 72.0, 150.0, 530.0, 288.0, 24.0, 52.0, 22.0], 0.203f64),
+			("fight 2", [198.0, 42.0, 68.0, 280.0, 654.0, 512.0, 192.0, 53.0, 27.0], 0.249),
+			("fight 3", [159.0, 39.0, 54.0, 232.0, 188.0, 416.0, 0.0, 48.0, 23.0], 0.199),
+			("ultimate 2", [175.0, 39.0, 62.0, 240.0, 506.0, 496.0, 112.0, 45.0, 24.0], 0.237),
+			("ultimate 3", [249.0, 72.0, 68.0, 1168.0, 506.0, 880.0, 3808.0, 48.0, 27.0], 0.431),
+			("ultimate 4", [208.0, 60.0, 64.0, 598.0, 510.0, 784.0, 1560.0, 46.0, 25.0], 0.305),
+			("ultimate 5", [208.0, 60.0, 64.0, 846.0, 510.0, 784.0, 2448.0, 46.0, 25.0], 0.355),
 		];
-		let off = huds.map(|(draws, triangles, soft, repeated, pictures, measured)| (screen(draws, triangles - soft, repeated, pictures) / measured - 1.0).abs());
-		assert!(off.iter().all(|&x| x < 0.08) && off.iter().sum::<f64>() / 7.0 < 0.05, "{off:.3?}");
-		assert!(off.iter().filter(|&&x| x <= 0.05).count() >= 4, "{off:.3?}");
+		let small = [
+			("ultimate 1", [17.0, 6.0, 10.0, 26.0, 242.0, 32.0, 0.0, 3.0, 2.0], 0.086f64),
+			("fight 2", [63.0, 7.0, 24.0, 88.0, 456.0, 176.0, 192.0, 11.0, 7.0], 0.116),
+			("fight 3", [27.0, 3.0, 20.0, 24.0, 0.0, 144.0, 0.0, 8.0, 6.0], 0.06),
+			("ultimate 3", [96.0, 17.0, 26.0, 240.0, 328.0, 208.0, 792.0, 13.0, 8.0], 0.186),
+			("ultimate 4", [67.0, 9.0, 26.0, 90.0, 328.0, 208.0, 192.0, 13.0, 8.0], 0.159),
+			("ultimate 5", [67.0, 9.0, 26.0, 90.0, 328.0, 208.0, 112.0, 13.0, 8.0], 0.124),
+		];
+		let (mut priced, mut read) = (0.0, 0.0);
+		for (name, counts, measured) in large {
+			let ms = screens_ms(counts);
+			assert!((ms / measured - 1.0).abs() < 0.1, "{name}: {ms:.3} ms, measured {measured}");
+			(priced, read) = (priced + ms, read + measured);
+		}
+		assert!((priced / read - 1.0).abs() < 0.01, "{priced:.3} ms in all, measured {read:.3}");
+		for (name, counts, measured) in small {
+			let ms = screens_ms(counts);
+			assert!((ms - measured).abs() < 0.037, "{name} at 1280 x 720: {ms:.3} ms, measured {measured}");
+		}
+	}
+
+	/// What a frame costs more in which one ScreenGui with that content is made again.
+	fn again_ms(content: prices::GuiContent) -> f64 {
+		let remake = prices::DESKTOP.remake;
+		remake.frame_ms + remake.ms(&content)
 	}
 
 	/// Grids of one kind, in client 0.751 (the mean of the sessions that had each). Count the clear holder and the frame moving beside it too.
 	#[test]
 	fn grids_of_one_kind_cost_their_own_price() {
-		let remake = prices::DESKTOP.remake;
 		for (name, objects, pictures, texts, glyphs, strokes, gradients, measured) in [
-			("pictures", 400, 400, 0, 0, 0, 0, 0.48),
+			("two pictures in turn", 400, 400, 0, 0, 0, 0, 0.485f64),
 			("labels of 1", 400, 0, 400, 400, 0, 0, 0.814),
 			("labels of 10", 400, 0, 400, 4000, 0, 0, 1.236),
 			("strokes", 400, 0, 0, 0, 400, 0, 0.529),
 			("gradients", 400, 0, 0, 0, 0, 400, 0.814),
 		] {
-			let content = prices::GuiContent { objects: objects + 2, holders: 1, pictures, texts, glyphs, strokes, gradients, backgrounds: 1 + objects - pictures - texts, ..Default::default() };
-			let ms = remake.ms(&content);
-			assert!((ms / measured - 1.0).abs() < 0.06, "{name}: {ms:.3} ms, measured {measured}");
+			let looks = 1 + pictures.min(2) + (texts + strokes).min(1);
+			let ms = again_ms(prices::GuiContent { objects: objects + 2, holders: 1, pictures, texts, glyphs, strokes, gradients, backgrounds: 1 + objects - pictures - texts, looks, ..Default::default() });
+			assert!((ms / measured - 1.0).abs() < 0.05, "{name}: {ms:.3} ms, measured {measured}");
+		}
+		// a screen of one frame, and 2,000 frames out of the view beside it, each by itself or under one parent
+		for (outside, measured) in [(0, 0.023f64), (2000, 0.035), (2000, 0.044)] {
+			let ms = again_ms(prices::GuiContent { objects: 1, backgrounds: 1, outside, looks: 1, ..Default::default() });
+			assert!((ms - measured).abs() < 0.01, "{outside} outside: {ms:.3} ms, measured {measured}");
 		}
 	}
 
@@ -1131,10 +1242,8 @@ mod tests {
 	/// group of frames left at rest and one moving beside them (client 0.751).
 	#[test]
 	fn plain_frames_held_together_keep_their_price() {
-		let remake = prices::DESKTOP.remake;
-		for (objects, steady_frames, measured, limit) in [(502, 500, 0.352, 0.05), (501, 0, 0.253, 0.11), (1002, 1000, 0.609, 0.16), (2002, 2000, 1.404, 0.05)] {
-			let held = prices::GuiContent { objects, steady_frames, holders: 1, backgrounds: objects - 1, ..Default::default() };
-			let ms = remake.ms(&held);
+		for (objects, steady_frames, measured, limit) in [(502, 500, 0.352f64, 0.05), (501, 0, 0.253, 0.15), (1002, 1000, 0.609, 0.15), (2002, 2000, 1.404, 0.05)] {
+			let ms = again_ms(prices::GuiContent { objects, steady_frames, holders: 1, backgrounds: objects - 1, looks: 1, ..Default::default() });
 			assert!((ms / measured - 1.0).abs() < limit, "{objects}: {ms:.3} ms, measured {measured}");
 		}
 	}
@@ -1143,14 +1252,12 @@ mod tests {
 	/// in turn, one for the blocks). And 400 sliced pictures with six pieces each, five sessions.
 	#[test]
 	fn the_mix_costs_more_even_in_blocks_but_little_more_for_its_holders() {
-		let remake = prices::DESKTOP.remake;
-		for (depth, measured) in [(0, 1.224), (0, 1.258), (5, 3.740)] {
-			let held = prices::GuiContent { objects: 602 + 600 * depth, holders: 1 + 600 * depth, backgrounds: 301, gradients: 100, strokes: 100, pictures: 100, texts: 100, glyphs: 1000, text_strokes: 100, stroke_glyphs: 1000, ..Default::default() };
-			let ms = remake.ms(&held);
-			assert!((ms / measured - 1.0).abs() < 0.05, "{depth} deep: {ms:.3} ms, measured {measured}");
+		for (depth, measured, limit) in [(0, 1.224f64, 0.05), (0, 1.258, 0.05), (5, 3.740, 0.1)] {
+			let ms = again_ms(prices::GuiContent { objects: 602 + 600 * depth, holders: 1 + 600 * depth, backgrounds: 301, gradients: 100, strokes: 100, pictures: 100, texts: 100, glyphs: 1000, text_strokes: 100, stroke_glyphs: 1000, looks: 4, ..Default::default() });
+			assert!((ms / measured - 1.0).abs() < limit, "{depth} deep: {ms:.3} ms, measured {measured}");
 		}
-		let slices = prices::GuiContent { objects: 402, holders: 1, backgrounds: 1, pictures: 400, slices: 2000, ..Default::default() };
-		assert!((remake.ms(&slices) / 0.743 - 1.0).abs() < 0.02);
+		let slices = again_ms(prices::GuiContent { objects: 402, holders: 1, backgrounds: 1, pictures: 400, slices: 2000, looks: 2, ..Default::default() });
+		assert!((slices / 0.743 - 1.0).abs() < 0.04, "{slices:.3} ms");
 	}
 
 	/// 100 ScreenGuis of eleven frames, all one draw, one frame moving in each (client 0.751).
@@ -1160,70 +1267,64 @@ mod tests {
 		let guis = [(); 100].map(|()| Ref::new());
 		let work = Work { draws: 1.0, ..Work::empty_for(&profile) };
 		let mut view = ViewWork { name: "shared".into(), by_instance: HashMap::from([(guis[0], work)]), total: work };
-		let content = prices::GuiContent { objects: 11, backgrounds: 11, ..Default::default() };
-		let changes = guis.iter().map(|&gui| (gui, Change::Screen)).collect();
+		let content = prices::GuiContent { objects: 11, backgrounds: 11, looks: 1, ..Default::default() };
+		// (and one that shows nothing)
+		let nothing = Ref::new();
+		let changes = guis.iter().chain([&nothing]).map(|&gui| (gui, Change::Screen)).collect();
 		let screens = guis.iter().map(|&gui| (gui, content)).collect();
 		add_motion(&mut view, &Motion { changes, screens, ..Default::default() }, &profile);
-		assert!((view.total.ms / 0.824 - 1.0).abs() < 0.01);
+		assert!(!view.by_instance.contains_key(&nothing));
+		assert!((view.total.ms / 0.824 - 1.0).abs() < 0.03, "{:.3} ms", view.total.ms);
 		assert_eq!(view.total.changes, 100.0);
 		assert_eq!(view.total.draws, 1.0);
 	}
 
-	/// The earlier approximation with the contents taken together and every screen charged in full.
+	/// The screens of seven moments of a game with one small frame moved in each of their ScreenGuis every frame, in client 0.751 at 1920 x 1080 and six of them
+	/// at 1280 x 720: what that adds to the same at rest, the mean of two to seven readings. Of each ScreenGui, what it holds in the order of
+	/// [`prices::GuiContent`] from objects to corners, then what lies outside the view and the looks of its draws.
 	#[test]
-	fn the_huds_of_a_game_come_out_within_a_tenth() {
-		let remake = prices::DESKTOP.remake;
-		let huds = [
-			(4, [265, 103, 32, 81, 25, 132, 26, 133, 55, 38, 24], 0.620),
-			(5, [447, 174, 36, 137, 34, 165, 33, 162, 62, 64, 40], 0.775),
-			(4, [366, 152, 29, 113, 17, 50, 15, 44, 57, 58, 37], 0.699),
-			(5, [417, 171, 34, 118, 31, 128, 30, 125, 53, 62, 39], 0.720),
-			(5, [1072, 293, 37, 639, 31, 128, 30, 125, 56, 71, 66], 1.724),
-			(5, [639, 212, 35, 297, 32, 129, 31, 126, 54, 67, 57], 1.095),
-			(5, [763, 212, 35, 421, 32, 129, 31, 126, 54, 67, 57], 1.292),
+	fn a_games_screens_cost_what_they_hold_as_they_change() {
+		type Held = [u32; 13];
+		let pictures = |count: u32| -> Held { [count + 1, 0, 1, count, 0, 0, 0, 0, 0, 0, 0, 0, 1] };
+		let one: Held = [2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+		let two: Held = [4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+		let labels: Held = [62, 14, 1, 24, 18, 82, 18, 82, 0, 0, 0, 0, 23];
+		let more: Held = [222, 85, 1, 104, 18, 82, 18, 82, 0, 0, 0, 0, 29];
+		let longer: Held = [62, 14, 1, 24, 18, 114, 18, 114, 0, 0, 0, 0, 23];
+		let huds: [(&str, f64, f64, Vec<Held>); 13] = [
+			("ultimate 1", 0.617, 0.05, vec![pictures(6), [197, 83, 32, 48, 16, 121, 17, 122, 22, 52, 34, 3, 16], [59, 19, 2, 27, 9, 11, 9, 11, 2, 3, 4, 0, 9], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]),
+			("fight 2", 0.8, 0.1, vec![pictures(9), longer, [374, 158, 37, 104, 16, 51, 15, 48, 40, 62, 64, 0, 37], two, one]),
+			("fight 3", 0.682, 0.05, vec![pictures(9), [345, 145, 30, 102, 15, 36, 13, 30, 37, 56, 58, 0, 29], [13, 7, 1, 2, 2, 14, 2, 14, 0, 1, 0, 0, 4], one]),
+			("ultimate 2", 0.714, 0.12, vec![pictures(7), labels, [346, 155, 35, 87, 13, 46, 12, 43, 39, 53, 62, 0, 36], two, one]),
+			("ultimate 3", 1.758, 0.05, vec![pictures(7), more, [841, 206, 38, 528, 13, 46, 12, 43, 66, 56, 71, 0, 52], two, one]),
+			("ultimate 4", 1.118, 0.05, vec![pictures(7), labels, [568, 196, 36, 266, 14, 47, 13, 44, 57, 54, 67, 0, 47], two, one]),
+			("ultimate 5", 1.299, 0.05, vec![pictures(7), labels, [692, 196, 36, 390, 14, 47, 13, 44, 57, 54, 67, 0, 47], two, one]),
+			("ultimate 1, small", 0.168, 0.12, vec![pictures(6), [22, 16, 1, 0, 1, 58, 2, 59, 1, 0, 1, 178, 2], [31, 12, 2, 13, 2, 2, 2, 2, 2, 3, 4, 28, 9], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]),
+			("fight 2, small", 0.379, 0.1, vec![pictures(9), longer, [126, 79, 15, 20, 0, 0, 0, 0, 12, 14, 19, 248, 12], two, one]),
+			("fight 3, small", 0.206, 0.05, vec![pictures(9), [104, 68, 13, 12, 0, 0, 0, 0, 10, 12, 17, 241, 11], [4, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1], one]),
+			("ultimate 3, small", 0.672, 0.1, vec![pictures(7), more, [141, 88, 17, 22, 0, 0, 0, 0, 14, 16, 22, 700, 14], two, one]),
+			("ultimate 4, small", 0.46, 0.1, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 428, 13], two, one]),
+			("ultimate 5, small", 0.432, 0.05, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 552, 13], two, one]),
 		];
-		let off = huds.map(|(screens, [objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, gradients, corners, strokes], measured)| {
-			let content = prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, gradients, corners, strokes, ..Default::default() };
-			(remake.ms(&content) + f64::from(screens - 1) * remake.screen_ms) / measured - 1.0
-		});
-		assert!(off.iter().all(|off| off.abs() < 0.1) && off.iter().map(|off| off.abs()).sum::<f64>() / 7.0 < 0.05, "{off:.3?}");
-	}
-
-	/// Client 0.751 at 1920 x 1080, the mean of three sessions. Count each ScreenGui apart, including the frame that moved in
-	/// each, in the order of GuiContent from objects to corners. Three start draws. The others only share them.
-	#[test]
-	fn seven_huds_charged_screen_by_screen() {
-		let remake = prices::DESKTOP.remake;
-		let held = |[objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners]: [u32; 11]| {
-			prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, ..Default::default() }
-		};
-		let shared = |objects, holders| remake.shared_ms(&prices::GuiContent { objects, holders, backgrounds: 1, ..Default::default() });
-		let both = shared(4, 2) + shared(2, 0);
-		let labels = [62, 14, 1, 24, 18, 82, 18, 82, 0, 0, 0];
-		let huds = [
-			(6, [197, 83, 32, 48, 16, 121, 17, 122, 22, 52, 34], 3, [59, 19, 2, 27, 9, 11, 9, 11, 2, 3, 4], shared(3, 1), 0.620),
-			(9, [374, 158, 37, 104, 16, 51, 15, 48, 40, 62, 64], 0, [62, 14, 1, 24, 18, 114, 18, 114, 0, 0, 0], both, 0.775),
-			(9, [345, 145, 30, 102, 15, 36, 13, 30, 37, 56, 58], 0, [13, 7, 1, 2, 2, 14, 2, 14, 0, 1, 0], shared(2, 0), 0.699),
-			(7, [346, 155, 35, 87, 13, 46, 12, 43, 39, 53, 62], 0, labels, both, 0.720),
-			(7, [841, 206, 38, 528, 13, 46, 12, 43, 66, 56, 71], 0, [222, 85, 1, 104, 18, 82, 18, 82, 0, 0, 0], both, 1.724),
-			(7, [568, 196, 36, 266, 14, 47, 13, 44, 57, 54, 67], 0, labels, both, 1.095),
-			(7, [692, 196, 36, 390, 14, 47, 13, 44, 57, 54, 67], 0, labels, both, 1.292),
-		];
-		let off = huds.map(|(pictures, main, outside, other, joined, measured)| {
-			let first = prices::GuiContent { objects: pictures + 1, pictures, backgrounds: 1, ..Default::default() };
-			let main = prices::GuiContent { outside, ..held(main) };
-			let ms = remake.ms(&first) + remake.ms(&main) + remake.ms(&held(other)) + joined;
-			(ms / measured - 1.0).abs()
-		});
-		assert!(off.iter().all(|&x| x < 0.12) && off.iter().sum::<f64>() / 7.0 < 0.05, "{off:.3?}");
-		assert!(off.iter().filter(|&&x| x <= 0.05).count() >= 5, "{off:.3?}");
+		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
+		for (name, measured, limit, screens) in huds {
+			let screens: HashMap<Ref, prices::GuiContent> = screens
+				.into_iter()
+				.map(|[objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside, looks]| {
+					(Ref::new(), prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside, looks, ..Default::default() })
+				})
+				.collect();
+			let mut view = ViewWork { name: name.into(), by_instance: HashMap::new(), total: Work::empty_for(&profile) };
+			add_motion(&mut view, &Motion { changes: screens.keys().map(|&gui| (gui, Change::Screen)).collect(), screens, ..Default::default() }, &profile);
+			assert!((view.total.ms / measured - 1.0).abs() < limit, "{name}: {:.3} ms, measured {measured}", view.total.ms);
+		}
 	}
 
 	/// Twenty ViewportFrames at rest, of a block or of fifty each, add .23 to .28 ms in client 0.751 (four readings, two sessions).
 	#[test]
 	fn viewport_frames_at_rest_cost_more_than_their_quad() {
 		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
-		let ms = Work { screens: 1.0, draws: 20.0, triangles: 40.0, gui_triangles: 40.0, viewports: 20.0, ..Work::empty_for(&profile) }.priced(0.0, &profile).ms;
+		let ms = screens_ms([20.0, 19.0, 0.0, 0.0, 0.0, 40.0, 0.0, 0.0, 0.0]) + 20.0 * profile.viewport_ms;
 		assert!((ms / 0.247 - 1.0).abs() < 0.05, "{ms:.3} ms");
 	}
 
@@ -1314,10 +1415,11 @@ mod tests {
 		let of = |gui: Ref| (work.by_instance[&gui].triangles, work.by_instance[&gui].gui_triangles, work.by_instance[&gui].guis);
 		assert_eq!((of(turned), of(plain), of(billboard)), ((10.0, 2.0, 0.0), (2.0, 2.0, 0.0), (4.0, 4.0, 1.0)));
 		assert_eq!((work.total.screens, work.total.guis, work.total.gui_triangles), (1.0, 1.0, 14.0));
-		assert_eq!((work.total.repeated_picture_draws, work.total.picture_triangles), (1.0, 6.0));
-		assert_eq!((work.by_instance[&repeated].repeated_picture_draws, work.by_instance[&repeated].picture_triangles), (1.0, 4.0));
-		assert_eq!((work.by_instance[&turned].repeated_picture_draws, work.by_instance[&turned].picture_triangles), (0.0, 2.0));
-		assert_eq!(work.by_instance[&billboard].picture_triangles, 0.0);
+		// (five draws: the picture, a frame, the picture, a frame, the picture)
+		assert_eq!(work.total.screen_draws, ScreenWork { triangles: 10.0, again: 3.0, plain_triangles: 4.0, picture_triangles: 6.0, soft_triangles: 8.0, ..Default::default() });
+		assert_eq!(work.by_instance[&turned].screen_draws, ScreenWork { triangles: 2.0, picture_triangles: 2.0, soft_triangles: 8.0, ..Default::default() });
+		assert_eq!(work.by_instance[&repeated].screen_draws, ScreenWork { triangles: 6.0, again: 3.0, plain_triangles: 2.0, picture_triangles: 4.0, ..Default::default() });
+		assert!(work.by_instance[&billboard].screen_draws.is_empty());
 	}
 
 	/// A wall takes the draws of what stands behind it, not the CPU time of its emitters, beams and groups of parts; and the copies of one batch are a

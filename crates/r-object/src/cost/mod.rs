@@ -543,8 +543,8 @@ pub struct Analysis {
 	tall: f32,
 	/// Each ScreenGui's, BillboardGui's and SurfaceGui's items ([`Quads`]).
 	gui_items: HashMap<usize, GuiItem>,
-	/// Each ScreenGui that drew, including those whose quads all joined another one's draw.
-	screen_areas: HashMap<rbx_dom_weak::types::Ref, crate::scene::guis::ScreenArea>,
+	/// Each ScreenGui that drew, including those whose quads all joined another one's draw, and how many looks its quads have ([`GuiTexture::look`]).
+	screen_areas: HashMap<rbx_dom_weak::types::Ref, (crate::scene::guis::ScreenArea, u32)>,
 	/// The name tags' items (the name's, and apart the health bar's), for what a camera shows of them.
 	name_tags: HashMap<usize, (crate::scene::guis::NameTag, bool)>,
 	/// The parts under a Highlight that the scene leaves out as unseen, by their items.
@@ -1059,13 +1059,13 @@ fn worn(part: &Part, document: &Document) -> bool {
 }
 
 /// What one GUI quad draws with: Roblox starts a new draw where the texture changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum GuiTexture {
 	Plain,
 	Image(String),
 	ScrollBar(&'static str),
 	/// A background or image with rounded corners: only one of the same size and radius shares its draw.
-	Rounded(String),
+	Rounded(Box<GuiTexture>, String),
 	/// Text of any font: the glyphs share one atlas.
 	Glyphs,
 	/// The large letters of a BillboardGui, of any font ([`Area::large_text`]).
@@ -1096,24 +1096,66 @@ impl GuiTexture {
 	fn corners(&self, quads: u32) -> u32 {
 		if *self == GuiTexture::Shadow { quads / SHADOW.all * SHADOW_CORNERS } else { quads * 4 }
 	}
+
+	fn kind(&self) -> QuadKind {
+		match self {
+			GuiTexture::Plain | GuiTexture::Break => QuadKind::Plain,
+			GuiTexture::Image(_) | GuiTexture::ScrollBar(_) => QuadKind::Picture,
+			GuiTexture::Glyphs | GuiTexture::LargeGlyphs | GuiTexture::LargeOutlines => QuadKind::Letters,
+			GuiTexture::Own(_) => QuadKind::Own,
+			GuiTexture::Shadow => QuadKind::Shadow,
+			GuiTexture::Rounded(of, _) => of.kind(),
+		}
+	}
+
+	/// What makes a draw's look, by which one after another of the same costs little: what joins no other draw looks alike all the same.
+	fn look(&self) -> &GuiTexture {
+		static OWN: GuiTexture = GuiTexture::Own(0);
+		if matches!(self, GuiTexture::Own(_)) { &OWN } else { self }
+	}
 }
 
-/// The GUI of one draw, the triangles that cost next to nothing, the ViewportFrames in it and whether its picture
-/// has already drawn somewhere else on that screen. Only a screen picture has the last of these.
+/// The kinds of quads whose triangles cost the CPU differently on a screen ([`prices::Screens`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuadKind {
+	Plain,
+	/// Pictures and the pieces of scroll bars.
+	Picture,
+	Letters,
+	/// UIStrokes, CanvasGroups, ViewportFrames and the pieces of a sliced picture with corners.
+	Own,
+	Shadow,
+}
+
+/// The GUI of one draw, the triangles that cost next to nothing and the ViewportFrames in it, and what else a ScreenGui's draw costs by.
 struct GuiItem {
 	gui: rbx_dom_weak::types::Ref,
 	soft: u32,
 	viewports: u32,
-	repeated_picture: Option<bool>,
+	screen: Option<ScreenDraw>,
+}
+
+/// What a draw on a screen costs by ([`prices::Screens`]).
+#[derive(Clone, Copy, Debug)]
+struct ScreenDraw {
+	kind: QuadKind,
+	/// Whether one of the two draws before it looks the same, whatever ScreenGui they are of.
+	again: bool,
+	/// Whether its corners are rounded.
+	rounded: bool,
+	/// The objects with a UIGradient in it.
+	gradients: u32,
 }
 
 /// Quads that draw together, and how many of them cost the CPU next to nothing: those that soften the edges of what is turned
-/// ([`softened`]), and most of a UIShadow's. `viewports`: the ViewportFrames among them. `reach`: the box they lie in on their canvas.
+/// ([`softened`]), and most of a UIShadow's. `viewports`: the ViewportFrames among them. `gradients`: the objects with a UIGradient that begin
+/// among them. `reach`: the box they lie in on their canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Quads {
 	all: u32,
 	soft: u32,
 	viewports: u32,
+	gradients: u32,
 	reach: Option<Reach>,
 }
 
@@ -1121,7 +1163,7 @@ impl Quads {
 	/// `own` quads in a box of the canvas, with four more round each where their edges are `softened`.
 	fn of(own: u32, softened: bool, reach: Reach) -> Self {
 		let soft = if softened { 4 * own } else { 0 };
-		Self { all: own + soft, soft, viewports: 0, reach: Some(reach) }
+		Self { all: own + soft, soft, viewports: 0, gradients: 0, reach: Some(reach) }
 	}
 }
 
@@ -1130,6 +1172,7 @@ impl std::ops::AddAssign for Quads {
 		self.all += other.all;
 		self.soft += other.soft;
 		self.viewports += other.viewports;
+		self.gradients += other.gradients;
 		self.reach = both(self.reach, other.reach);
 	}
 }
@@ -1176,7 +1219,7 @@ fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, Quads))>) 
 		// (a text longer than a buffer takes as many as it needs)
 		while texture.corners(count.all) > BUFFER {
 			let part = Quads { all: BUFFER / 4, soft: count.soft.min(BUFFER / 4), ..count };
-			(count.all, count.soft) = (count.all - part.all, count.soft - part.soft);
+			(count.all, count.soft, count.gradients) = (count.all - part.all, count.soft - part.soft, 0);
 			runs.push((root, texture.clone(), part));
 		}
 		held += texture.corners(count.all);
@@ -1358,6 +1401,9 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	}
 	gui_strokes(document, object, text_object, z, &place, reach, quads);
 	if shaded {
+		if let Some((_, _, first)) = quads.get_mut(before + 1) {
+			first.gradients = 1;
+		}
 		end_apart(quads, before, z);
 	}
 	let clips = screen && props::bool(object, "ClipsDescendants", class == "ScrollingFrame");
@@ -1388,7 +1434,7 @@ fn end_apart(quads: &mut Vec<(i32, GuiTexture, Quads)>, before: usize, z: i32) {
 /// A UIShadow's quads: 54 at any BlurRadius from 0 to 300, Spread, Offset, Transparency (1 too), size (none too), corner and turn, and those
 /// of all objects in one draw (client 0.751, one case at a time). They cost the CPU as much as eight of a frame's
 /// (200 of them .33 ms, 50 .10).
-const SHADOW: Quads = Quads { all: 54, soft: 46, viewports: 0, reach: None };
+const SHADOW: Quads = Quads { all: 54, soft: 46, viewports: 0, gradients: 0, reach: None };
 
 /// The UIShadows of a GUI object, drawn beneath it.
 fn shadows(document: &Document, object: &rbx_dom_weak::Instance) -> usize {
@@ -2142,18 +2188,17 @@ impl Analysis {
 		let quads = screens.iter().enumerate().flat_map(|(screen, &(_, referent, _, covers))| {
 			let ordered = ordered_quads(document, referent, true, 0.0, &area(covers));
 			if !ordered.is_empty() {
-				screen_areas.insert(referent, covers);
+				let looks: HashSet<_> = ordered.iter().map(|(_, texture, _)| texture.look()).filter(|&look| *look != GuiTexture::Break).collect();
+				screen_areas.insert(referent, (covers, looks.len() as u32));
 			}
 			ordered.into_iter().map(move |quad| (screen, quad))
 		});
-		let mut seen = HashSet::new();
-		for (screen, texture, quads) in texture_runs(quads) {
+		let runs = texture_runs(quads);
+		for (at, &(screen, ref texture, quads)) in runs.iter().enumerate() {
 			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
-			let repeated_picture = match texture {
-				GuiTexture::Image(image) => Some(!seen.insert((screen, image))),
-				_ => None,
-			};
-			gui_items.insert(items.len(), GuiItem { gui: screens[screen].1, soft: quads.soft * 2, viewports: quads.viewports, repeated_picture });
+			let again = runs[at.saturating_sub(2)..at].iter().any(|(_, before, _)| before.look() == texture.look());
+			let draw = ScreenDraw { kind: texture.kind(), again, rounded: matches!(texture, GuiTexture::Rounded(..)), gradients: quads.gradients };
+			gui_items.insert(items.len(), GuiItem { gui: screens[screen].1, soft: quads.soft * 2, viewports: quads.viewports, screen: Some(draw) });
 			items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads.all * 2, base, false, f32::INFINITY, true));
 		}
 		let mut surface_faces = HashMap::new();
@@ -2186,7 +2231,7 @@ impl Analysis {
 						}
 						let base = ItemBase { bounds: (anchor - Vec3::splat(radius), anchor + Vec3::splat(radius)), center: anchor, path: path.clone() };
 						billboard_guis.insert(items.len(), (referent, billboard.clone(), reach));
-						gui_items.insert(items.len(), GuiItem { gui: referent, soft: quads.soft * 2, viewports: quads.viewports, repeated_picture: None });
+						gui_items.insert(items.len(), GuiItem { gui: referent, soft: quads.soft * 2, viewports: quads.viewports, screen: None });
 						items.push(effect(Kind::Billboard, Pass::Ui, 1, quads.all * 2, base, false, max_distance, props::bool(instance, "AlwaysOnTop", false)));
 					}
 				} else if let Some(&(surface, max_distance, always)) = surfaces.get(&referent) {
@@ -2196,7 +2241,7 @@ impl Analysis {
 					for quads in gui_runs(document, referent, &Area::canvas(surface.canvas, pictures)) {
 						let base = ItemBase { bounds, center: surface.point(0.5, 0.5), path: path.clone() };
 						surface_faces.insert(items.len(), (surface.point(0.5, 0.5), surface.normal()));
-						gui_items.insert(items.len(), GuiItem { gui: referent, soft: quads.soft * 2, viewports: quads.viewports, repeated_picture: None });
+						gui_items.insert(items.len(), GuiItem { gui: referent, soft: quads.soft * 2, viewports: quads.viewports, screen: None });
 						items.push(effect(Kind::Surface, Pass::Ui, 1, quads.all * 2, base, false, max_distance, always));
 					}
 				}
@@ -4584,6 +4629,45 @@ mod tests {
 		assert_eq!(view(&analysis).passes[&Pass::Ui2d], Count { draws: 1, triangles: 2200 });
 	}
 
+	/// What each draw of a screen costs by: frames alike but for their corners, strokes, a gradient, letters and shadows, each looked at beside the two draws
+	/// before it, on through the next ScreenGui.
+	#[test]
+	fn a_screens_draws_are_told_apart_by_their_looks() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let mut model = ModelBuilder::new("World");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let side = UDim::new(0.0, 50);
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", UDim2::new(side, side));
+		let round = |radius: i32| frame().with_child(InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, radius)));
+		let first = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_children([
+			round(8), round(12), round(8), round(12), frame().with_child(InstanceBuilder::new("UIStroke")), frame().with_child(InstanceBuilder::new("UIStroke")),
+		]));
+		let label = InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Size", UDim2::new(side, side)).with_property("Text", "ab");
+		let second = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_property("DisplayOrder", 1i32).with_children([
+			frame().with_child(InstanceBuilder::new("UIGradient")), frame().with_child(InstanceBuilder::new("UIShadow")), label,
+		]));
+		let (analysis, _) = analyze(model);
+		let mut draws: Vec<_> = analysis.gui_items.iter().map(|(&at, item)| (at, item)).collect();
+		draws.sort_by_key(|&(at, _)| at);
+		let told: Vec<_> = draws.iter().map(|(_, item)| (item.gui == first, item.screen.unwrap())).map(|(first, draw)| (first, draw.kind, draw.again, draw.rounded, draw.gradients)).collect();
+		assert_eq!(told, [
+			(true, QuadKind::Plain, false, true, 0),
+			(true, QuadKind::Plain, false, true, 0),
+			(true, QuadKind::Plain, true, true, 0),
+			(true, QuadKind::Plain, true, true, 0),
+			(true, QuadKind::Plain, false, false, 0),
+			(true, QuadKind::Own, false, false, 0),
+			(true, QuadKind::Plain, true, false, 0),
+			(true, QuadKind::Own, true, false, 0),
+			(false, QuadKind::Plain, true, false, 1),
+			(false, QuadKind::Shadow, false, false, 0),
+			(false, QuadKind::Plain, true, false, 0),
+			(false, QuadKind::Letters, false, false, 0),
+		]);
+		assert_eq!((analysis.screen_areas[&first].1, analysis.screen_areas[&second].1), (4, 3));
+	}
+
 	/// Draw and remake use the same positions and slice margins. An object outside the view may have a child in it.
 	#[test]
 	fn a_changed_screen_costs_its_shown_pieces_and_the_visit_to_what_lies_outside() {
@@ -4612,7 +4696,7 @@ mod tests {
 		let content = gui_content(&document, document.dom.root_ref(), &area, &HashSet::new());
 		assert_eq!(content, prices::GuiContent { outside: 2, objects: 4, holders: 1, backgrounds: 2, pictures: 1, slices: 5, texts: 1, glyphs: 10, ..Default::default() });
 		let shown = prices::GuiContent { outside: 0, ..content };
-		assert!((prices::REMAKE.ms(&content) - prices::REMAKE.ms(&shown) - 0.0004).abs() < 1e-10);
+		assert!((prices::REMAKE.ms(&content) - prices::REMAKE.ms(&shown) - 2.0 * prices::REMAKE.outside_ms).abs() < 1e-10);
 	}
 
 	/// The 2D draws and triangles of a ScreenGui's objects in a view of 1920 x 1080.
