@@ -473,12 +473,14 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 
 	#[test]
 	fn slots_are_reused_and_never_shared() {
-		let first = Slot::take();
-		let second = Slot::take();
+		// (slots of its own: another test's call may take one of the process's, or give it back, in between)
+		static OWN: parking_lot::Mutex<Vec<bool>> = parking_lot::Mutex::new(Vec::new());
+		let first = Slot::take_of(&OWN);
+		let second = Slot::take_of(&OWN);
 		assert_ne!(first.0, second.0);
 		let index = first.0;
 		drop(first);
-		assert_eq!(Slot::take().0, index, "a free slot is taken again");
+		assert_eq!(Slot::take_of(&OWN).0, index, "a free slot is taken again");
 	}
 
 	/// A checkout is named as r-interface names itself however it was found: the one beside r-object's is found through

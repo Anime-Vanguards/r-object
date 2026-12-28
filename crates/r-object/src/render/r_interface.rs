@@ -752,25 +752,30 @@ pub fn pack(sizes: &[(u32, u32)], align: u32) -> (Vec<(u32, u32)>, u32, u32) {
 	(cells, width, y + row_height + GAP)
 }
 
-/// Work directories kept between r-interface calls: `<base>/work/<pid>-<slot>`, one per call running at once.
+/// Which of the work directories kept between r-interface calls are taken: `<base>/work/<pid>-<slot>`, one per call running at once.
 /// r-interface's service keys the images it decoded by their path in the output directory, so an atlas drawn
 /// in the same directory as the last finds them decoded (a game mode's telegraphs: 130 ms of a
 /// 320 ms call went to decoding the same images again in a new directory).
 static SLOTS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
 
 #[doc(hidden)]
-pub struct Slot(#[doc(hidden)] pub usize);
+pub struct Slot(#[doc(hidden)] pub usize, &'static Mutex<Vec<bool>>);
 
 impl Slot {
 	#[doc(hidden)]
 	pub fn take() -> Self {
-		let mut slots = SLOTS.lock();
+		Self::take_of(&SLOTS)
+	}
+
+	#[doc(hidden)]
+	pub fn take_of(all: &'static Mutex<Vec<bool>>) -> Self {
+		let mut slots = all.lock();
 		let index = slots.iter().position(|taken| !taken).unwrap_or_else(|| {
 			slots.push(false);
 			slots.len() - 1
 		});
 		slots[index] = true;
-		Slot(index)
+		Slot(index, all)
 	}
 
 	fn directory(&self, base: &Path) -> PathBuf {
@@ -780,7 +785,7 @@ impl Slot {
 
 impl Drop for Slot {
 	fn drop(&mut self) {
-		SLOTS.lock()[self.0] = false;
+		self.1.lock()[self.0] = false;
 	}
 }
 
