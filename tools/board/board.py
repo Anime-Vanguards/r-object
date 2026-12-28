@@ -2121,15 +2121,15 @@ def main():
 	for name in ("list", "render", "score", "check"):
 		s = sub.add_parser(name)
 		s.add_argument("--groups", type=lambda v: set(v.split(",")), default=None)
-		s.add_argument("--limit", type=int, default=0)
-		s.add_argument("--per-group", type=int, default=0, help="only every k-th case of each group, this many")
 		s.add_argument("--run", default="main")
 		if name in ("render", "score"):
+			s.add_argument("--per-group", type=int, default=0, help="only every k-th case of each group, this many")
 			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
 			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source, optional directory}, keys: [...]}: those scenes' frames from that recording")
 			s.add_argument("--texture-starts", action="store_true", help="draw each scene's textures where one of its takes shows them (take-<n>.start.json beside it, starts.py)")
 		if name == "render":
 			s.add_argument("--r-object", required=True)
+			s.add_argument("--limit", type=int, default=0, help="only the first so many cases")
 			s.add_argument("--parallel", type=int, default=2)
 		if name == "score":
 			s.add_argument("--frames", action="store_true")
