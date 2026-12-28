@@ -890,6 +890,8 @@ fn x264_threads(width: u32, height: u32) -> u32 {
 	if width as u64 * height as u64 >= 6_000_000 { 8 } else { 6 }
 }
 
+const WITHOUT_X264: &str = "R_OBJECT_VIDEO_ENCODER=x264: this r-object is built without x264 (the x264 feature, vendor/x264)";
+
 /// Whether an MP4 is encoded in the process ([`crate::x264`], built into this r-object): unless
 /// `R_OBJECT_VIDEO_ENCODER` names one of ffmpeg's (`libx264`, `h264_nvenc`) or `R_OBJECT_VIDEO_X264=veryfast`
 /// asks for the old arguments. `R_OBJECT_VIDEO_ENCODER=x264` insists on it.
@@ -900,7 +902,7 @@ fn x264_in_process(format: VideoFormat) -> Result<bool> {
 	let choice = std::env::var("R_OBJECT_VIDEO_ENCODER").unwrap_or_else(|_| "auto".into());
 	match choice.as_str() {
 		"auto" => Ok(cfg!(r_object_x264) && !x264_veryfast()),
-		"x264" if !cfg!(r_object_x264) => bail!("R_OBJECT_VIDEO_ENCODER=x264: this r-object is built without x264 (the x264 feature, vendor/x264)"),
+		"x264" if !cfg!(r_object_x264) => bail!(WITHOUT_X264),
 		"x264" if x264_veryfast() => bail!("R_OBJECT_VIDEO_ENCODER=x264 takes r-object's preset: R_OBJECT_VIDEO_X264=veryfast goes through ffmpeg"),
 		"x264" => Ok(true),
 		_ => Ok(false),
@@ -916,7 +918,9 @@ pub fn video_encoder(format: VideoFormat, ffmpeg: &Path, listed: &str, width: u3
 	// libx264's fast preset beats NVENC here at every size measured (4K, 240 frames: 968 against 1,324
 	// ms; 1080p clips 122-153 against 296-341 ms): hardware only when asked for
 	let hardware = match choice {
-		"auto" | "x264" => false,
+		"auto" => false,
+		// (built in, it never comes to ffmpeg: [`x264_in_process`])
+		"x264" => bail!(WITHOUT_X264),
 		"libx264" => return listed.lines().any(|line| line.split_whitespace().nth(1) == Some("libx264")).then_some("libx264").context("ffmpeg has no libx264 encoder"),
 		"h264_nvenc" => true,
 		_ => bail!("R_OBJECT_VIDEO_ENCODER: auto, x264, libx264 or h264_nvenc (got {choice:?})"),

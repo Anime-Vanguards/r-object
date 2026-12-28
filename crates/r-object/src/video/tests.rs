@@ -730,6 +730,8 @@
 		assert_eq!(video_encoder(VideoFormat::Mp4, missing, listed, 3840, 2160, "h264_nvenc").unwrap(), "libx264");
 		assert_eq!(video_encoder(VideoFormat::Mp4, missing, listed, 1920, 1080, "auto").unwrap(), "libx264");
 		assert!(video_encoder(VideoFormat::Mp4, missing, listed, 1920, 1080, "unknown").is_err());
+		// r-object's own x264 is never ffmpeg's instead: an r-object without it says so
+		assert!(video_encoder(VideoFormat::Mp4, missing, listed, 1920, 1080, "x264").unwrap_err().to_string().contains("built without x264"));
 	}
 
 	#[test]
