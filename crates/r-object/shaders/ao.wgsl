@@ -20,10 +20,11 @@ struct AoParams {
 	// view depth and w its width (studs)
 	extra: vec4<f32>,
 	// x the weight no occlusion has in the last pass (1 / stud); y and z how alike two steps in 1 / depth are over which the blur goes
-	// on (`runs_on`), y in 1 / stud^2; w unused
+	// on (`runs_on`), y in 1 / stud^2; w how much less a sample counts the less of the normal lies in its
+	// slice, 0 for a view of one frame (`one_frame`)
 	across: vec4<f32>,
 	// x the camera's near plane over its far one, 0 without one; y the frames of a Roblox client a result stands for, 1 or 24; z the power
-	// of a sample's place along the spiral in its distance; w unused
+	// of a sample's place along the spiral in its distance; w how much more one straight up or down counts than one to the side
 	planes: vec4<f32>,
 }
 
@@ -188,12 +189,28 @@ const START: f32 = 0.7058;
 fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32, start: f32) -> f32 {
 	let turns = i32(ao.params.w);
 	let reach = 1.0 / (ao.params.y * ao.params.y);
+	// the eye's ray and what stands square to it and the normal, across and down the picture
+	let eye = normalize(origin);
+	let square = cross(eye, n);
+	let wide = normalize(ao.right.xyz);
+	let tall = -normalize(ao.up.xyz);
+	let eye_over = vec2<f32>(dot(eye, wide), dot(eye, tall));
+	let square_over = vec2<f32>(dot(square, wide), dot(square, tall));
 	var sum = 0.0;
 	for (var i = 0; i < SAMPLES; i++) {
 		let place = f32(i) + phase;
 		let radius = raised(max(place, 0.0) / f32(SAMPLES), ao.planes.z) * ao.right.w + CLOSEST;
 		let angle = TURN * place + start;
-		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
+		let way = vec2<f32>(cos(angle), sin(angle));
+		var share = 1.0;
+		if (ao.across.w > 0.0) {
+			// how much of the normal lies in the slice, the plane through the eye's ray and the sample's way over the picture
+			let along = dot(way, eye_over);
+			let out = dot(way, square_over);
+			let within = sqrt(max(0.0, 1.0 - out * out / max(1.0 - along * along, 1e-6)));
+			share = 1.0 - ao.across.w * (1.0 - within) + ao.planes.w * (way.y * way.y - 0.5);
+		}
+		var offset = way * radius;
 		for (var turn = 0; turn < turns; turn++) {
 			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
 			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
@@ -204,7 +221,7 @@ fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f3
 			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
 			let v = point(at, extent, there) - origin;
 			let d2 = max(dot(v, v), 1e-12);
-			sum += raised(max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z), ao.extra.x) * max(0.0, 1.0 - d2 * reach);
+			sum += share * raised(max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z), ao.extra.x) * max(0.0, 1.0 - d2 * reach);
 			offset = select(vec2<f32>(-offset.y, offset.x), -offset, turns == 2);
 		}
 	}
@@ -217,8 +234,9 @@ fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f3
 // frames in the cycle isn't known and changes nothing here. (`phase` holds the shifts' mean already.) A client keeps the results as 16-bit
 // floats, moves them 1/32 of the way to each new frame's and cuts what is past the last bit: 1/2048 from a half up, 1/4096 below. So a kept
 // result rises no more once a frame's is less than KEPT over it, and any frame's under it takes it down. It settles where the frames' whole KEPTs
-// over and under it even out: where one frame in many is darker, up to KEPT below the others.
-const KEPT: f32 = 32.0 / 2048.0;
+// over and under it even out: where one frame in many is darker, up to KEPT below the others. KEPT is 1.13 times those 32 bits, measured: the least that
+// takes 5 of 255 off beside a recorded part that one frame in 24 sees, and the hanging blocks' shade (render::ao `SETTLED`) asks for no less.
+const KEPT: f32 = 1.13 * 32.0 / 2048.0;
 const FRAMES: i32 = 24;
 fn settled(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32) -> f32 {
 	var frames: array<f32, FRAMES>;

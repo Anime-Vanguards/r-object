@@ -135,24 +135,13 @@ fn faint_edge_off(name: &str) -> [f64; 2] {
 /// The faint outer edge of the shade on the same wall and floor, 3 to 9 of 255 deep. Roblox sees each place of the samples' spiral two opposite
 /// ways in a frame and settles over 24 of them. A recording of 2026-12-24.
 ///
-/// On this floor the edge is about a quarter of a level too dark. Under the eight lights recorded, from 255 down to the weakest, those rows are 0.30, 0.43, 0.20,
-/// 0.28, 0.22, 0.25, 0.27 and 0.26 darker than Roblox's. Over all recorded views the faint part of the shade is right to 0.05 on average (notes/render.md).
+/// On this floor the edge is about a quarter of a level too dark, 0.24 under the light 255. Before a sample's share went by its slice of the normal, those rows were
+/// 0.30, 0.43, 0.20, 0.28, 0.22, 0.25, 0.27 and 0.26 darker than Roblox's under the eight lights recorded, from 255 down to the weakest (notes/render.md).
 #[test]
-#[ignore = "known failing: 1 of 2 differ: the floor's rows 296 to 301 are 155.38 of 255, in Roblox 155.68, 0.302 off for the 0.3 allowed on the graphics card it was measured on; waiting for a weight of the samples that fits this floor and the other recorded views alike"]
 fn the_faint_edge_of_the_shade_settles_on_two_samples_a_place() {
 	for (off, (rows, roblox)) in faint_edge_off("edge").into_iter().zip(FAINT_EDGE) {
 		assert!(off.abs() < 0.3, "rows {rows:?}: {:.2} of 255, in Roblox {roblox}", roblox + off);
 	}
-}
-
-/// Holds the test above where it is while it is known to fail: the floor's rows may get no further off, and once they are clearly within its 0.3 its mark has to
-/// go, and this test with it. That is asked for from 0.25 on: devices round differently, and the software renderer has them 0.294 off already.
-#[test]
-fn the_faint_edge_of_the_shade_gets_no_further_off() {
-	let [wall, floor] = faint_edge_off("edge-held");
-	assert!(wall.abs() < 0.3, "the wall's rows are {wall:.3} of 255 off Roblox's");
-	assert!(floor.abs() < 0.32, "the floor's rows are {floor:.3} of 255 off Roblox's, further than the 0.302 known");
-	assert!(floor.abs() >= 0.25, "the floor's rows are {floor:.3} of 255 off Roblox's, well within the 0.3 allowed: take \"known failing\" off the test above and remove this one");
 }
 
 /// A bar 1.5 studs before a wall leaves the same shade beside it 12 and 400 studs away, where a pixel shows as much of the wall. The
@@ -193,16 +182,17 @@ fn the_blur_repeats_the_last_pixel_before_an_edge() {
 }
 
 /// A wall 9, 5 and 3.5 studs behind a small plate, 12 studs from the camera. At 9 and 5 studs only one sample in many meets the plate, and
-/// Roblox's shade settles over its frames on one flat step: a white wall reads 222.17 and 222.00 of 255 beside the plate and 224 in the open,
-/// which through the noise and the whole steps of its scene target is a shade of 251 of 255. That lies on the border of two levels of a white
-/// wall here, so these two walls are grey under a light of 253: 251 is 156.0 there, 250 and 252 are 155.4 and 156.6. At 3.5 studs, near the
-/// end of the shade's reach, the three pixels beside the plate read 210.82 of a white wall. Recordings of 2026-12-24.
+/// Roblox's shade settles over its frames on one flat step: a white wall reads 222.17 and 222.00 of 255 beside the plate and 224 in the open.
+/// A client's flat gray tiles under the same light (studio-automation tone-bloom, 2026-12-19) tell which shade that is: 250 of 255 shows 222 and
+/// 251 shows 223. So it is 250 in every pixel at 5 studs, and in five of six at 9, where the others have 251. That lies near the border of two levels of a white wall here, so
+/// these two walls are grey under a light of 253: 250 is 155.4 there, 251 and 252 are 156.0 and 156.6. At 3.5 studs, near the end of the shade's
+/// reach, the three pixels beside the plate read 210.82 of a white wall. Recordings of 2026-12-24.
 #[test]
 fn a_wall_far_behind_a_plate_settles_on_the_darker_frames() {
 	const WHITE: (u32, u8, f64) = (0xffff_ffff, 255, 224.0);
 	const GREY: (u32, u8, f64) = (0xff99_9999, 253, 158.4);
 	let fov = 2.0 * (20f32.to_radians().tan() * 404.0 / 360.0).atan().to_degrees();
-	for (gap, (colour, light, whole), columns, roblox) in [(9.0, GREY, 4..=11, 156.0), (5.0, GREY, 12..=19, 156.0), (3.5, WHITE, 1..=3, 210.82)] {
+	for (gap, (colour, light, whole), columns, roblox) in [(9.0, GREY, 4..=11, 155.5), (5.0, GREY, 12..=19, 155.4), (3.5, WHITE, 1..=3, 210.82)] {
 		let away: f32 = 12.0 - gap;
 		// (the plate covers the same 202 columns at either distance)
 		let side = 1.213_233_3 * away / 3.0;
@@ -213,5 +203,21 @@ fn a_wall_far_behind_a_plate_settles_on_the_darker_frames() {
 		let edge = 322 + (202.0 / (fov.to_radians() / 2.0).tan() * (side / 2.0) / (away - 0.025) - 0.5).ceil() as usize;
 		let ours = mean(&green, 150..=254, edge + columns.start()..=edge + columns.end());
 		assert!((ours - roblox).abs() < 0.6, "{gap} studs behind the plate, {columns:?} columns beside it: {ours:.2} of 255, in Roblox {roblox}");
+	}
+}
+
+/// A grey block 4 studs wide hanging 0.5 or 1.5 studs over a grey floor, turned 25 degrees and seen from 35 degrees above: the picture's rows 202 to 215
+/// at its near lower edge, and two further down. What shades the floor there lies up the picture from it. With every sample's slice counting alike, however
+/// little of the floor's normal lies in it, the rows are 1.1 and 1.0 of 255 off (rms), up to 1.9 and 1.7 too dark. A recording of 2026-12-27.
+#[test]
+fn a_block_hanging_over_a_floor_shades_it_less_from_across_its_slice() {
+	let near = [158.1, 154.6, 149.4, 136.0, 132.7, 117.7, 114.8, 101.1, 100.8, 100.6, 110.5, 109.7, 117.0, 115.9, 133.3, 148.8];
+	let high = [159.4, 158.4, 155.0, 147.1, 144.6, 136.5, 133.5, 125.9, 124.5, 124.3, 130.7, 129.9, 134.1, 133.2, 142.4, 151.4];
+	for (gap, eye, roblox) in [(0.5, 4.515, near), (1.5, 5.515, high)] {
+		let blocks = [block("Floor", [0.0, -1.0, 0.0], [400.0, 2.0, 400.0], 0.0), block("Block", [0.0, gap + 1.0, -7.2341], [4.0, 2.0, 3.0], 25.0)];
+		let green = drawn(&format!("hanging-{gap}"), &blocks, eye, 35.0, 50.0);
+		let off: Vec<f64> = (202..=215).chain([222, 232]).zip(roblox).map(|(row, roblox)| mean(&green, row..=row, 310..=333) - roblox).collect();
+		let rms = (off.iter().map(|off| off * off).sum::<f64>() / off.len() as f64).sqrt();
+		assert!(rms < 0.8, "{gap} studs over the floor its rows are {rms:.2} of 255 off Roblox's: {off:.1?}");
 	}
 }
