@@ -372,7 +372,9 @@ pub fn sun_rays(effects: &[PostEffect]) -> Option<(f32, f32)> {
 			}
 		}
 	}
-	(intensity > 0.0).then_some((intensity, strongest.1.clamp(0.0, 1.0)))
+	// (a file can hold any float: a Spread that is no number counts as 0, where every pixel would come out as none)
+	let spread = if strongest.1.is_nan() { 0.0 } else { strongest.1.clamp(0.0, 1.0) };
+	(intensity > 0.0).then_some((intensity, spread))
 }
 
 /// The rays' colour per unit Intensity with the sun `elevation` degrees up.

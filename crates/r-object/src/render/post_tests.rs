@@ -177,6 +177,14 @@ fn black_sky(post: &Post) -> Environment {
 // The right half of the sky is blocked all the way to the sun. At 2x and above, sampling only
 // the upper left of the depth buffer used to leave both sides equally bright.
 #[test]
+fn sun_rays_of_a_spread_that_is_no_number_draw_as_the_narrowest() {
+	use crate::scene::environment::PostEffect;
+	let rays = |spread: f32| super::post::sun_rays(&[PostEffect::SunRays { intensity: 0.25, spread }]);
+	assert_eq!(rays(f32::NAN), rays(0.0));
+	assert_eq!(rays(7.0), Some((0.25, 1.0)));
+}
+
+#[test]
 fn supersampling_keeps_the_wall_in_the_way_of_sun_rays() {
 	let post = Post::new();
 	let mut model = ModelBuilder::new("Rays");
