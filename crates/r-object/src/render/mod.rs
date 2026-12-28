@@ -8795,7 +8795,7 @@ impl Renderer {
 		spans.mark("uniforms");
 		let mut particle_missing = Vec::new();
 		let aspect = width as f32 / height as f32;
-		let mut particle_view = self.particle_geometry_fast(scene, &prepared.particles, indirect_scene, &camera, aspect, quality.particle_rate, &mut particle_missing, lease);
+		let mut particle_view = self.particle_geometry_fast(scene, &prepared.particles, indirect_scene, &camera, aspect, quality.particle_budget, &mut particle_missing, lease);
 		spans.mark("particles");
 		let mut beam_view = self.beam_geometry_fast(scene, indirect_scene, &camera, aspect);
 		spans.mark("beams");

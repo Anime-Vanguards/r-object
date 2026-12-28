@@ -3,7 +3,7 @@
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Color3, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Variant, Vector3};
+use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Variant, Vector3};
 
 use super::fixture_state::{FixtureState, file_uri};
 use super::camera::{Camera, CameraSpec};
@@ -546,6 +546,39 @@ fn fog_takes_a_particle_by_its_corners_and_a_beam_by_its_pixels() {
 	let (square, beam) = (seen("ParticleEmitter"), seen("Beam"));
 	assert!(square[0] > 5 && square.iter().all(|level| (level - square[0]).abs() <= 1), "{square:?}");
 	assert!(beam[0] > beam[1] + 8 && beam[1] > beam[2] + 60 && beam[0] > square[0] + 60, "{beam:?} and {square:?}");
+}
+
+/// A low graphics quality level leaves an emitter its whole Rate until the scene's emitters keep more particles alive together than the level's
+/// budget, and then thins them all alike (crate::quality::Quality::particle_share, recorded in a Roblox 0.751 client). 400 white squares alone
+/// are the same at levels 1 and 16; before 10,000 black ones about a quarter of them is left at level 1 and all at 16.
+#[test]
+fn a_low_quality_level_thins_particles_past_the_scenes_budget_alone() {
+	let studio = Studio::new("particle-budget");
+	let blank = ContentId::from(studio.flat("white", [255; 4]).as_str());
+	let shown = |crowd: usize, level: u32| -> f32 {
+		let mut model = ModelBuilder::new("Docs");
+		for index in 0..=crowd {
+			// (the first in front, white, the others behind it)
+			let (z, rate, color) = if index == 0 { (0.0, 80.0f32, Color3::new(1.0, 1.0, 1.0)) } else { (3.0, 400.0, Color3::new(0.0, 0.0, 0.0)) };
+			let holder = model.part(&PartSpec { name: format!("Holder{index}"), cframe: Affine3A::from_translation(Vec3::Z * z), size: Vec3::new(4.0, 4.0, 0.1), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			let size = NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.04, 0.0), NumberSequenceKeypoint::new(1.0, 0.04, 0.0)] };
+			let emitter = InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 0.0f32).with_property("Texture", blank.clone()).with_property("Size", size);
+			let emitter = emitter.with_property("Rate", rate).with_property("Lifetime", NumberRange::new(5.0, 5.0)).with_property("Speed", NumberRange::new(0.0, 0.0));
+			model.child(holder, emitter.with_property("Color", ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, color), ColorSequenceKeypoint::new(1.0, color)] }));
+		}
+		let scene = lit(model, |_| {});
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 };
+		// (neither level smooths edges, so a square is as many pixels at both)
+		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera, background: Background::Light([0.0; 3]), bloom: false, quality: Some(level), ..Default::default() };
+		let (images, _) = studio.renderer.render(&scene, &[request]).unwrap();
+		images[0].rgba.iter().step_by(4).map(|&red| red as f32).sum()
+	};
+	let whole = shown(0, 16);
+	assert!(whole > 10_000.0, "the squares show: {whole}");
+	for (crowd, level, share) in [(0, 1, 1.0), (5, 16, 1.0), (5, 1, 0.234)] {
+		let left = shown(crowd, level) / whole;
+		assert!((left - share).abs() < 0.08, "{crowd} emitters behind, level {level}: {left} of the light, {share} expected");
+	}
 }
 
 /// A square far larger than the view fades with its Size, from 6, 60 or 600 studs alike, because Lighting's fog takes it at its corners, √2 Size from

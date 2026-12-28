@@ -2089,7 +2089,7 @@ pub fn offset_clipped(view: &Mat4, z_offset: f32, corners: &[Vec3; 4]) -> bool {
 /// mist, beside and behind a first-person camera as much as before it, counted 160-345 views where
 /// the view showed a fraction of that), less what the far Rate thins.
 /// The emitter makes `rate` of what its Rate emits (a graphics quality level's share,
-/// crate::quality::Quality::particle_rate). Its particles stand `follow_off` from where they are, following the camera
+/// crate::quality::Quality::particle_share). Its particles stand `follow_off` from where they are, following the camera
 /// (moved here rather than in a copy of an entire burst).
 #[doc(hidden)]
 pub fn coverage_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, aspect: f32, rate: f32, follow_off: Vec3) -> f32 {
@@ -2214,6 +2214,14 @@ pub fn thinned(share: f32, draw: f32) -> f32 {
 	((top - draw) / margin).clamp(0.0, 1.0)
 }
 
+/// How many particles an emitter's Rate keeps alive once it has run for their Lifetime: what a graphics quality level's budget counts
+/// (crate::quality::Quality::particle_share). Counted from the two properties, so nothing thins as a scene starts. Recorded with every
+/// emitter in view and within 130 studs: that one out of view or farther off counts whole too is assumed.
+#[doc(hidden)]
+pub fn kept_alive(emitter: &ParticleEmitter) -> f32 {
+	if emitter.enabled { emitter.rate.max(0.0) * (emitter.lifetime.0 + emitter.lifetime.1).max(0.0) / 2.0 } else { 0.0 }
+}
+
 /// Appends the particles' quads seen from `camera`, as two triangles each, in their order; `keep` below 1 draws that
 /// share of them (`thinned`); with `view` (the frame's view-projection) leaving out those no pixel of the view can show
 /// ([`off_view`]).
@@ -2223,9 +2231,8 @@ pub fn quads(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera,
 }
 
 /// [`quads`] where the emitter makes `rate` of what its Rate emits: a graphics quality level's share
-/// (crate::quality::Quality::particle_rate: the client's Rate 300 emitter made 0.100 of level 21's at levels 1
-/// and 2, 0.240 at 5, 0.480 at 10, 0.765 at 16, within 1 % of max(level, 2) / 21, and `Emit(300)` 300 at every
-/// level), thinned as the far Rate is (by each particle's fixed draw, bursts kept whole). With `layers`, for an emitter
+/// (crate::quality::Quality::particle_share, by what the scene's emitters keep alive together, [`kept_alive`]),
+/// thinned as the far Rate is (by each particle's fixed draw, bursts kept whole). With `layers`, for an emitter
 /// with layers, each particle also writes its vertices' [`LayerVertex`] there, one for one with `out`'s, but for
 /// a layer that did not load ([`particle_layers`]).
 #[allow(clippy::too_many_arguments)]

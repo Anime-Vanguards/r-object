@@ -138,7 +138,7 @@ impl super::super::Renderer {
 		indirect_scene: &super::super::indirect::IndirectScene,
 		camera: &Camera,
 		aspect: f32,
-		rate: f32,
+		budget: f32,
 		missing: &mut Vec<String>,
 		lease: &super::super::reuse::Lease,
 	) -> ViewParticles {
@@ -152,6 +152,9 @@ impl super::super::Renderer {
 		let aspect_safe = aspect.max(1e-3);
 		let view_proj = camera.view_projection(aspect);
 		let side_planes = super::super::indirect::frustum_planes(view_proj);
+
+		// what the graphics quality level leaves of every Rate, by how many particles they all keep alive
+		let rate = if budget.is_finite() { crate::quality::Quality::particle_share(budget, scene.particles.iter().map(kept_alive).sum()) } else { 1.0 };
 
 		// O(emitters) mathematically conservative upper bound on total viewport coverage + frustum cull.
 		let mut upper_cov = 0.0f32;

@@ -1235,6 +1235,12 @@
 	}
 
 	#[test]
+	fn an_emitter_keeps_its_rate_times_its_mean_lifetime_alive() {
+		let kept = |enabled, rate, lifetime| kept_alive(&ParticleEmitter { enabled, rate, lifetime, ..emitter() });
+		assert_eq!([kept(true, 400.0, (5.0, 5.0)), kept(true, 10.0, (1.0, 3.0)), kept(true, 0.0, (5.0, 5.0)), kept(false, 400.0, (5.0, 5.0))], [2000.0, 20.0, 0.0, 0.0]);
+	}
+
+	#[test]
 	fn coverage_counts_what_is_on_screen() {
 		let camera = super::super::camera::CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0, 0.0, 0.0], fov: 20.0 }.place(None, 100, 100);
 		let at = |x: f32, z: f32, size: f32| {

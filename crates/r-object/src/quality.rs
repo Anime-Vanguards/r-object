@@ -75,8 +75,11 @@ pub struct Quality {
 	pub glass_refraction: bool,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
-	/// The share of what an emitter's Rate emits that it makes (`Emit` bursts in full).
-	pub particle_rate: f32,
+	/// How many particles the Rates of the scene's emitters may keep alive together before each makes less ([`Quality::particle_share`]):
+	/// 1,806 + 624 a level, a line through levels 1, 2 and 5 that foretold the share at 3 and 7 within 0.02 (recorded in a Roblox 0.751
+	/// client, `a_level_makes_what_its_budget_of_particles_leaves_of_every_rate_as_recorded`). 6,550 alive are whole at 8, 10 and 21. No
+	/// recording has more, so from 9 to 20 the line is only carried on, and 21 has no budget.
+	pub particle_budget: f32,
 }
 
 /// The sun's shadow maps under PrioritizeLightingQuality true (the `coverage` station: rails 6 studs up
@@ -283,7 +286,7 @@ impl Quality {
 			},
 			glass_refraction: level >= 16,
 			sun_rays_depth_of_field: level >= 16,
-			particle_rate: level.max(2) as f32 / TOP as f32,
+			particle_budget: if level < TOP { 1_806.0 + 624.0 * level as f32 } else { f32::INFINITY },
 		}
 	}
 
@@ -291,6 +294,12 @@ impl Quality {
 	/// scene's Lighting ([`Quality::for_environment`]), which is this one under those.
 	pub fn top() -> Self {
 		Self::new(TOP, false, true)
+	}
+
+	/// What every emitter makes of its Rate where the scene's together keep `alive` particles and the level has this `budget` for them:
+	/// all of it up to the budget, and past it budget / alive, slow and fast emitters alike.
+	pub fn particle_share(budget: f32, alive: f32) -> f32 {
+		if alive > budget { budget / alive } else { 1.0 }
 	}
 
 	/// What a scene's Lighting (its LightingStyle and PrioritizeLightingQuality) draws at `level`.
@@ -309,7 +318,7 @@ mod tests {
 		assert_eq!(top.sun_shadows, Some(SunReach { full: 587.5, gone: 587.5 }));
 		assert_eq!((top.light_reach, top.shading_radius), ([f32::INFINITY; 2], f32::INFINITY));
 		assert!(top.specular && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
-		assert_eq!((top.glow, top.msaa, top.particle_rate), (2, 4, 1.0));
+		assert_eq!((top.glow, top.msaa, top.particle_budget), (2, 4, f32::INFINITY));
 		// the shadow maps: none below 8, gone by 66 at 9 (full to 59), 587.5 from 19
 		assert_eq!(Quality::new(7, false, true).sun_shadows, None);
 		assert_eq!(Quality::new(9, false, true).sun_shadows, Some(SunReach { full: 59.0, gone: 66.0 }));
@@ -375,12 +384,40 @@ mod tests {
 		assert!(!Quality::new(19, false, true).ambient_occlusion && Quality::new(20, false, true).ambient_occlusion);
 		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 2, 4]);
 		assert!(!Quality::new(15, false, true).glass_refraction && Quality::new(16, false, true).sun_rays_depth_of_field);
-		// Rate: max(level, 2) / 21 (Rate 300 for 2.7 s: 0.100 of 21's at 1 and 2, 0.240 at 5, 0.480 at 10)
-		for (level, share) in [(1, 0.0952), (2, 0.0952), (5, 0.238), (10, 0.476), (16, 0.762)] {
-			assert!((Quality::new(level, false, true).particle_rate - share).abs() < 0.001, "level {level}");
-		}
 		// out of range: 0 as 1, above 21 as 21
 		assert_eq!(Quality::new(0, false, true), Quality::new(1, false, true));
 		assert_eq!(Quality::new(30, false, true), top);
+	}
+
+	/// What a Roblox 0.751 client made of every emitter's Rate at a graphics quality level, in two takes: white squares that stand still, counted
+	/// from above against Rate x Lifetime or level 21's (studio-automation fl-review-ro-share). The thirteen emitters of 6,550 alive have Rates
+	/// of 10 to 400 at Lifetimes of 0.5, 5 and 20 and all the same share, from 60 studs (levels 2, 3, 7, 8) and from 120 (1 and 5). Neither the
+	/// Rate, nor how many emitters there are, nor how many particles are born counts: one emitter of 300 a second for 5 s, 52 of 5 for 5 s and
+	/// four of 335 for 1.25 s are whole at level 1, one of 330 for 20 s is not. An `Emit` burst is whole beside all of them. An older client (0.747,
+	/// fixtures/quality-levels.luau) showed 0.10, 0.24 and 0.48 of a Rate of 300 at levels 1, 5 and 10; this one makes all of such a Rate.
+	#[test]
+	fn a_level_makes_what_its_budget_of_particles_leaves_of_every_rate_as_recorded() {
+		let recorded: [(u32, f32, [f32; 2]); 14] = [
+			(1, 6550.0, [0.364, 0.377]),
+			(2, 6550.0, [0.466, 0.460]),
+			(3, 6550.0, [0.561, 0.547]),
+			(5, 6550.0, [0.754, 0.745]),
+			(7, 6550.0, [0.927, 0.945]),
+			(8, 6550.0, [1.024, 1.038]),
+			(1, 6600.0, [0.374, 0.367]),
+			(5, 6600.0, [0.746, 0.737]),
+			(1, 1500.0, [1.017, 0.999]),
+			(5, 1500.0, [1.017, 1.000]),
+			(1, 1300.0, [0.981, 0.999]),
+			(5, 1300.0, [1.047, 1.026]),
+			(1, 1675.0, [1.012, 0.991]),
+			(5, 1675.0, [1.013, 0.996]),
+		];
+		for (level, alive, takes) in recorded {
+			let share = Quality::particle_share(Quality::new(level, false, true).particle_budget, alive);
+			let client = (takes[0] + takes[1]) / 2.0;
+			assert!((share - client).abs() < 0.04, "level {level}, {alive} alive: {share}, the client {client}");
+		}
+		assert_eq!(Quality::particle_share(Quality::top().particle_budget, 100_000.0), 1.0);
 	}
 }
