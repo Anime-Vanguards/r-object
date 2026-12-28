@@ -171,6 +171,23 @@
 		assert!(drawn.vertices.iter().all(|vertex| Vec3::from(vertex.normal).dot(faces.into()).abs() > 0.99), "{:?}, {faces:?}", drawn.vertices[0].normal);
 	}
 
+	/// A normal that is no number, is infinite, or is too long to have a length is missing: its vertex takes its faces'.
+	#[test]
+	fn a_normal_without_a_finite_length_is_a_missing_one() {
+		let mut mesh = r_object_mesh::decode_mesh(&crate::render::vertex_colour_tests::quad_mesh([255; 4])).expect("a mesh");
+		mesh.indices.truncate(6);
+		mesh.lods.clear();
+		let faces = from_mesh(&mesh).vertices[0].normal;
+		for broken in [[f32::NAN, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0], [0.0, f32::NEG_INFINITY, 1.0], [1e20, 0.0, 0.0], [1e-5, 0.0, 0.0]] {
+			mesh.normals.fill(broken);
+			let drawn = from_mesh(&mesh);
+			assert!(drawn.vertices.iter().all(|vertex| Vec3::from(vertex.normal).dot(faces.into()).abs() > 0.99), "{broken:?}: {:?}, {faces:?}", drawn.vertices[0].normal);
+		}
+		// (any other length is a direction as it is)
+		mesh.normals.fill([0.0, 1e10, 0.0]);
+		assert_eq!(from_mesh(&mesh).vertices[0].normal, [0.0, 1.0, 0.0]);
+	}
+
 	/// Every triangle vertex of a clustered mesh lies inside at least one cluster box ([`CpuMesh::shadow_clusters`]),
 	/// tiny meshes return no clusters, and non-finite vertices fall back to empty.
 	#[test]

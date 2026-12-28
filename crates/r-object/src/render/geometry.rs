@@ -929,7 +929,8 @@ pub const NO_NORMAL: Vec3 = Vec3::splat(-0.577_350_26);
 
 /// Gives vertices without a normal, where the file brings none or a broken one, the area-weighted normal of their faces.
 fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
-	let broken: Vec<bool> = vertices.iter().map(|vertex| !(Vec3::from(vertex.normal).length_squared() > 1e-8)).collect();
+	let whole = |normal: Vec3| normal.length_squared().is_finite() && normal.length_squared() > 1e-8;
+	let broken: Vec<bool> = vertices.iter().map(|vertex| !whole(vertex.normal.into())).collect();
 	if !broken.iter().any(|&broken| broken) {
 		return;
 	}
