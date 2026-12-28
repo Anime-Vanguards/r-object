@@ -20,6 +20,7 @@ import collections
 import concurrent.futures as futures
 import contextlib
 import difflib
+import dis
 import functools
 import hashlib
 import hmac
@@ -770,7 +771,8 @@ def write_picture(run, c, frame, name=None):
 def settle(rows, some, frame_of, cases, r_object, change, flats, kept=None, ref_of=None):
 	"""The matches among the scenes `some` that board.score_case refuses for textures their takes may lack (reference's `ask`) are none here
 	either: each is drawn without its textures with the same change, as board.py's loaded check wants (board.loaded_floor). `kept` (Rows) has
-	the answers of those that are drawn already, and gets the others'. `ref_of`(k): a scene's reference, where it is not to be the newest one."""
+	the answers of those that are drawn already, and gets the others'. `ref_of`(k): a scene's reference, where it is not to be the newest one.
+	A scene whose untextured render could not be drawn has no verdict: it leaves `rows`. Returns the errors of those."""
 	some = {k: rows[k] for k in some if rows[k]["status"] == "matches"}
 
 	def why_not(name, folder):
@@ -784,14 +786,16 @@ def settle(rows, some, frame_of, cases, r_object, change, flats, kept=None, ref_
 	refused = {name: kept.found[name] for name in names if kept and name in kept.found}
 	found, errors = draw_each(r_object, {name: flats[name] for name in names if name not in refused}, change, why_not)[:2]
 	refused.update(found)
+	undrawn = {k: f"its untextured render: {errors[f'{k}-flat']}" for k in some if f"{k}-flat" in errors}
+	for k in undrawn:
+		del rows[k], some[k]
 	for k, row in some.items():
 		why = refused.get(f"{k}-flat", None if f"{k}-flat" in flats else "its untextured render is not drawn")
 		if board.variants_unverified(cases[k]):
 			why = why or "it draws a MaterialVariant, whose own images no check of the recorder covers yet"
-		if f"{k}-flat" in errors:
-			row.update(status="not drawn", why=errors[f"{k}-flat"])
-		elif why:
+		if why:
 			row.update(status="excluded", why=f"texture load unverified: {why}")
+	return undrawn
 
 
 # --- the store ----------------------------------------------------------------------------------------------------------------------
@@ -846,11 +850,28 @@ def board_cases():
 	return cases
 
 
+def functions_of(*roots):
+	"""The functions of this file that `roots` are made of: themselves and every one they call, however deep."""
+	found, left = [], list(roots)
+	while left:
+		f = left.pop(0)
+		if f in found:
+			continue
+		found.append(f)
+		codes = [f.__code__]
+		while codes:  # (what is called in a comprehension or a function inside another is in a code object of its own)
+			code = codes.pop()
+			codes += [c for c in code.co_consts if inspect.iscode(c)]
+			# (names of globals only: `co_names` holds attributes too, and `text.split` is not this file's `split`)
+			left += [g for g in (globals().get(i.argval) for i in dis.get_instructions(code) if i.opname == "LOAD_GLOBAL") if inspect.isfunction(g) and g.__module__ == __name__]
+	return found
+
+
 def rule_mark():
 	"""What the kept references and baselines were made with: the source of board.py, of classes.py, of stars.py and of the functions here that make
-	and hold them."""
+	and hold them (a scene's job, its frame, its reference, its row, its pixels by class), with all that those call."""
 	files = [Path(f).read_text(encoding="utf-8") for f in (board.__file__, classes.__file__, stars.__file__)]
-	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in (job_of, planes, tile_limits, limits, reference, hold, window_fit, held, never_held, night_held)]).encode()).hexdigest()[:16]
+	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in functions_of(job_of, frame_from, reference, held, split)]).encode()).hexdigest()[:16]
 
 
 RULE = rule_mark()
@@ -1152,7 +1173,7 @@ def cmd_prepare(a):
 			if fit is not None:
 				fits[k] = fit
 	with state(out / "state"):
-		settle(rows, [k for k in rows if rows[k]["ask"]], lambda k: load(out / "frames" / f"{k}.bin")["frame"], cases, exe, {}, flats)
+		errors.update(settle(rows, [k for k in rows if rows[k]["ask"]], lambda k: load(out / "frames" / f"{k}.bin")["frame"], cases, exe, {}, flats))
 	lap("matches with textures judged")
 	base = {"name": name, "commit": a.commit, "refs": refs, "exe": str(exe), "published": run, "made": time.strftime("%Y-%m-%d %H:%M"), "rule": RULE,
 		"engine": board.MACHINE.get("rEngineSha"), "seconds": times, "errors": errors, "again": again, "jobs": jobs, "flats": flats, "fits": fits, "scenes": rows}
@@ -1530,7 +1551,7 @@ def change_of(a, exe):
 def cmd_check(a):
 	start = time.monotonic()
 	folder, base = base_kept(a.base)
-	was, left, sample = base["scenes"], 0, None
+	was, left, guis, sample = base["scenes"], 0, 0, None
 	exe = Path(a.r_object or base["exe"]).resolve()
 	if a.keys:
 		named = {r["scene"]: k for k, r in was.items()}
@@ -1549,7 +1570,8 @@ def cmd_check(a):
 		wanted = [k for k, r in was.items() if a.all or r["gui"]]
 	else:
 		wanted = chosen(was, a.scenes, [weigher(a.cls, a.term), weigher(a.cls)] if a.term else [weigher(a.cls)], a.whole)
-		guard = [k for k in was if was[k]["status"] == "matches" and k not in set(wanted)]
+		guis = sum(r["gui"] for r in was.values())
+		guard = [k for k in was if was[k]["status"] == "matches" and not was[k]["gui"] and k not in set(wanted)]
 		wanted += [k for k in guard if was[k]["how"] == "tiles"]
 		left = len(guard) - sum(was[k]["how"] == "tiles" for k in guard)
 	change, said = change_of(a, exe)
@@ -1580,8 +1602,8 @@ def cmd_check(a):
 		print(f"drawn afresh: {sum(k in kept.before for k in rows)} of these scenes had a kept picture, {len(others)} of them are other pictures now")
 		for k in others:
 			print(f"  ANOTHER PICTURE {sized(rows[k])}; the kept one: {kept.before[k]['past']} px, {kept.before[k]['status']}")
-	if left:
-		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
+	if left or guis:
+		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and {guis} scenes with GUI: --all has them")
 	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card; r-object held {MOST[0]} MB at most, {STARTED[0]} processes")
 	if a.json:
 		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "drawn_with": run, "fresh": a.fresh, "other_pictures": [was[k]["scene"] for k in others], "missing": [was[k]["scene"] for k in wanted if k not in rows], "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
@@ -1636,7 +1658,7 @@ def hold_all(a, folder, base, exe, change, wanted, kept, until):
 			again += twice
 			waited, drew = waited + w, drew + d
 	rows = {k: kept.found[k] for k in wanted if k in kept.found}
-	settle(rows, [k for k in rows if was[k]["ask"]], kept.frame, cases, exe, change, base["flats"], kept, lambda k: reference_of(base, k))
+	errors.update(settle(rows, [k for k in rows if was[k]["ask"]], kept.frame, cases, exe, change, base["flats"], kept, lambda k: reference_of(base, k)))
 	if a.frames:
 		Path(a.frames).mkdir(parents=True, exist_ok=True)
 		for k in rows:

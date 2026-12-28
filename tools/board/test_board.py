@@ -2175,7 +2175,7 @@ class Loop(unittest.TestCase):
 				use(k, None)
 			return 0, {}, [], 0.0, 0.0
 		with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(loop, HOME=Path(folder), published=lambda: None, board_cases=lambda: dict.fromkeys("abc"),
-				reference_of=reference, draw_each=draw_each, frame_from=lambda c, pictures: np.zeros((3, 2, 2), dtype=np.uint8), settle=lambda *a: None,
+				reference_of=reference, draw_each=draw_each, frame_from=lambda c, pictures: np.zeros((3, 2, 2), dtype=np.uint8), settle=lambda *a: {},
 				held=lambda ref, frame: ({"status": "matches"}, None, None)):
 			kept = loop.Rows({}, dict.fromkeys("abc", "1"))
 			rows, errors, *_ = loop.hold_all(types.SimpleNamespace(judge=False, frames=None), Path(folder), base, None, {}, ["a", "b", "c"], kept, None)
@@ -2540,6 +2540,42 @@ class Loop(unittest.TestCase):
 					loop.cmd_check(check)
 				with mock.patch.object(loop, "SMALL_VERSION", loop.SMALL_VERSION + 1), self.assertRaisesRegex(KeyError, "it went on"):
 					loop.cmd_check(check)
+
+	def test_a_match_whose_untextured_render_fails_is_an_error_and_not_lost(self):
+		import loop
+		import numpy as np
+		rows = {k: {"scene": k, "status": "matches"} for k in "ab"} | {"c": {"scene": "c", "status": "differs"}}
+		drawn = lambda exe, jobs, change, use, **_: ({"b-flat": None}, {"a-flat": "no device"}, ["a-flat"], 0.0, 0.0)
+		with mock.patch.multiple(loop, draw_each=drawn), mock.patch.object(board, "variants_unverified", lambda c: False):
+			errors = loop.settle(rows, list(rows), lambda k: np.zeros((3, 2, 2), dtype=np.uint8), dict.fromkeys("abc", {}), "exe", {}, {"a-flat": {}, "b-flat": {}})
+		self.assertEqual(errors, {"a": "its untextured render: no device"})
+		self.assertEqual({k: r["status"] for k, r in rows.items()}, {"b": "matches", "c": "differs"})
+
+	def test_the_rule_mark_covers_every_function_the_figures_come_from(self):
+		import loop
+		names = {f.__name__ for f in loop.functions_of(loop.job_of, loop.frame_from, loop.reference, loop.held, loop.split)}
+		self.assertLessEqual({"job_of", "planes", "read_view", "frame_from", "tile_sums", "tile_limits", "limits", "reference", "hold", "window_fit", "held", "never_held", "night_held", "split"}, names)
+		self.assertNotIn("draw_each", names)
+		mark = loop.rule_mark()
+		source = loop.inspect.getsource
+		with mock.patch.object(loop.inspect, "getsource", lambda f: source(f) + ("# edited" if f is loop.tile_sums else "")):
+			self.assertNotEqual(loop.rule_mark(), mark)
+
+	def test_a_default_check_leaves_the_scenes_with_gui_out(self):
+		import argparse
+		import loop
+		row = {"scene": "shapes/a", "half": "fit", "status": "matches", "how": "tiles", "apart": 0.0, "gui": False, "whole": None, "past": 0}
+		was = {"a": row, "b": {**row, "gui": True}, "c": {**row, "how": "windows"}}
+		asked = {}
+
+		def marks(base, wanted):
+			asked["wanted"] = wanted
+			raise KeyError("it went on")
+		check = argparse.Namespace(base=None, r_object="exe", keys=None, small=False, all=False, gui=False, scenes=300, cls=None, term=None, whole=None, shaders=None, set=None)
+		with mock.patch.multiple(loop, base_kept=lambda _: (Path("."), {"scenes": was}), board_cases=lambda: was, drawn_with=lambda *_: {}, marks_of=marks):
+			with self.assertRaisesRegex(KeyError, "it went on"):
+				loop.cmd_check(check)
+		self.assertEqual(asked["wanted"], ["a"])
 
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop
