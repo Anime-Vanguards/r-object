@@ -2888,11 +2888,11 @@ const GLASS_REFLECTION: f32 = 1.6;
 // on all of them, blue the furthest, white Glass's too
 const GLASS_TINT_FLOOR: f32 = 0.5;
 const GLASS_DIRECT_FRESNEL: f32 = 0.8;
-// What a Reflectance's mirror image shows of the sky for each unit of light on the part: the mean over the tops and fronts of SmoothPlastic's
-// and Plastic's blocks at Reflectance 0.5 beside the same at 0, red, green and blue (0.497 to 0.524, a mean of twelve sure to 0.002;
-// studio-public-api 3d-surface/reflectance-materials-2022 and -pre-2022). It was seen first on the balls of studio-automation
-// audit-reflectance (recorded_mirror_tests `a_reflectance_is_lit_as_the_part_is`), which 0.5 leaves 0.7 to 0.9 % too dark
-const MIRROR_SHARE: f32 = 0.5044;
+// What a Reflectance's mirror image shows of the sky for each unit of light on the part, read off the scene board's SmoothPlastic ball at Reflectance
+// 0.9 and 1 beside the same at 0 (36,000 pixels): 0.5040, 0.5037 and 0.5036 by red, green and blue, and 0.504 at Reflectance 0.5 (studio-automation
+// board/sim-53d9d2c color/SmoothPlastic-reflectance-*). The balls of audit-reflectance, not used for it, give 0.5037 too (recorded_mirror_tests
+// `a_reflectance_is_lit_as_the_part_is`)
+const MIRROR_SHARE: f32 = 0.5037;
 fn glass_reflection(t: f32) -> f32 {
 	return GLASS_REFLECTION * min(0.5, max(1.0 - t, 0.0));
 }
