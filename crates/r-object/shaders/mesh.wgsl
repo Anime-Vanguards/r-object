@@ -2121,7 +2121,8 @@ fn water_plane(input: VertexOutput, front_facing: bool) -> WaterPlane {
 }
 
 struct Water {
-	// its own colour, lit
+	// its WaterColor, linear, and its own colour, lit
+	albedo: vec3<f32>,
 	body: vec3<f32>,
 	// the sky it reflects, and the share of the light that gives way to it
 	sky: vec3<f32>,
@@ -2137,6 +2138,7 @@ fn shade_water(input: VertexOutput, plane: WaterPlane) -> Water {
 	// (WaterColor is in the vertices, a colour of the part's own in the instance)
 	let albedo = select(instance.color.rgb, input.color.rgb * input.color.rgb, (instance.flags.y & TEX_VERTEX_COLOR) != 0u);
 	var water: Water;
+	water.albedo = albedo;
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	// (its light is its outer face's, from below too)
 	let outer = normalize(input.world_normal);
@@ -2203,6 +2205,15 @@ fn water_light(water: Water, opacity: f32, behind: vec3<f32>) -> vec3<f32> {
 	return mix(mix(behind, water.body, opacity), water.sky, water.share) + water.glint;
 }
 
+// What a camera in the water sees where the sky would be: no sky, clouds or sun, but one flat colour. It is what Roblox's scene target
+// holds when it is cleared to the linear WaterColor, as it counts √light up to EXPOSED_CAP (recorded straight up at levels 1, 10 and 21, WaterColor
+// (160, 110, 60) at three WaterTransparencies: each channel within 0.7 of 255 at 21. The same at an Ambient of 0 and 0.4, a Brightness
+// of 3, exposures of -1 and +1 and in WaterColor (12, 84, 92), within 1. At midnight Studio shows 0.415 of it, which is not followed:
+// the hours between are not measured)
+fn water_overhead(water: Water) -> vec3<f32> {
+	return EXPOSED_CAP / frame.environment.z * water.albedo * water.albedo;
+}
+
 // Water that shows what is behind it, in the see-through pass over the copy of the opaque scene as Glass is
 @fragment
 fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
@@ -2216,13 +2227,17 @@ fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		at = input.clip.xy;
 	}
 	let through = textureSampleLevel(scene_color, linear_sampler, at / extent, 0.0);
+	var behind = through.rgb * through.rgb;
+	if (!front_facing && textureLoad(scene_depth, vec2<i32>(at), 0) <= 0.0) {
+		behind = water_overhead(water);
+	}
 	var opacity = instances[input.instance].color.a;
 	if (water_is_plain()) {
 		opacity = 1.0 - (1.0 - opacity) * water_plain_share(frame.camera_position.w / max(input.clip.z, 1e-9));
 	} else {
 		opacity = water_opacity(opacity, input.clip, vec2<i32>(at));
 	}
-	let shown = fade(input, vec4<f32>(water_light(water, opacity, through.rgb * through.rgb), 1.0));
+	let shown = fade(input, vec4<f32>(water_light(water, opacity, behind), 1.0));
 	return vec4<f32>(sqrt(max(shown.rgb, vec3<f32>(0.0))), max(through.a, opacity));
 }
 

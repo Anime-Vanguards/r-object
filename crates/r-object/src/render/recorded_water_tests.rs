@@ -260,6 +260,57 @@ fn water_shows_what_is_over_it_from_below() {
 	}
 }
 
+/// A camera in the water sees no sky over it, no clouds and no sun, but one flat colour: the linear WaterColor as Studio's scene target
+/// holds it. It shows as what is behind the water does, by WaterTransparency and quality level (studio-automation water-levels, up, both takes).
+#[test]
+fn the_sky_from_under_water_is_the_waters_colour() {
+	let studio = Studio::without_an_install("water-overhead");
+	for (transparency, quality, shows) in [
+		(0.3, 21, [136, 78, 26]),
+		(0.6, 21, [162, 81, 21]),
+		(1.0, 21, [186, 85, 15]),
+		(0.3, 10, [144, 80, 24]),
+		(0.6, 10, [156, 81, 21]),
+		(1.0, 10, [171, 83, 17]),
+		(1.0, 1, [171, 83, 17]),
+	] {
+		let scene = pool(&studio, BROWN, transparency, 0.0, None, soft_ambient, 0.0);
+		let up = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, -6.0, 0.02], target: [0.0; 3], fov: 50.0 }, ..above(70.0, Some(quality)) };
+		let (images, _) = studio.renderer.render(&scene, &[up]).unwrap();
+		for shown in patches(images[0].rgba.as_chunks::<4>().0) {
+			near(&format!("WaterTransparency {transparency} at level {quality}"), shown, shows, 2);
+		}
+	}
+}
+
+/// Neither the light on the water nor the exposure changes that colour, only the water in front of it (studio-automation water-levels, over, both takes: ClockTime 14,
+/// WaterTransparency 1, no GlobalShadows).
+#[test]
+fn the_light_does_not_change_the_colour_over_the_water() {
+	let studio = Studio::without_an_install("water-overhead-light");
+	for (color, ambient, brightness, exposure, shows) in [
+		(BROWN, 0.8, 0.0, 0.0, [186, 85, 15]),
+		(BROWN, 0.4, 0.0, 0.0, [179, 74, 10]),
+		(BROWN, 0.0, 0.0, 0.0, [177, 70, 8]),
+		(BROWN, 0.8, 0.0, 1.0, [193, 98, 21]),
+		(BROWN, 0.8, 0.0, -1.0, [182, 78, 11]),
+		(BROWN, 0.8, 3.0, 0.0, [202, 114, 30]),
+		([12.0 / 255.0, 84.0 / 255.0, 92.0 / 255.0], 0.8, 0.0, 0.0, [0, 39, 52]),
+		([12.0 / 255.0, 84.0 / 255.0, 92.0 / 255.0], 0.0, 0.0, 0.0, [0, 28, 38]),
+	] {
+		let light = |environment: &mut Environment| {
+			(environment.ambient, environment.outdoor_ambient) = (Vec3::splat(ambient), Vec3::splat(ambient));
+			(environment.brightness, environment.exposure_compensation, environment.clock_time, environment.global_shadows) = (brightness, exposure, 14.0, false);
+		};
+		let scene = pool(&studio, color, 1.0, 0.0, None, light, 0.0);
+		let up = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, -6.0, 0.02], target: [0.0; 3], fov: 50.0 }, ..above(70.0, Some(21)) };
+		let (images, _) = studio.renderer.render(&scene, &[up]).unwrap();
+		for shown in patches(images[0].rgba.as_chunks::<4>().0) {
+			near(&format!("Ambient {ambient}, Brightness {brightness}, ExposureCompensation {exposure}, WaterColor {color:?}"), shown, shows, 2);
+		}
+	}
+}
+
 /// Below graphics quality level 16 water lets about half as much through, less with every stud to the camera, and is mixed as a
 /// see-through part is (studio-automation water-levels, down, far and h80 to h300). How deep a plate lies makes no difference there.
 #[test]

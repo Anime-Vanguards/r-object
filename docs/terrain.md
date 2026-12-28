@@ -97,6 +97,10 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
     0.5525 of its WaterTransparency at the camera, falling in a line to nothing at 250 studs, however deep something lies.
     (Fitted without the views from 120 studs and from 15 degrees over the water, which it meets within one step of 255. The share at 120
     studs had been seen before the fit.)
+  - A camera in the water sees no sky, clouds or sun through its surface, but one flat colour: WaterColor, decoded and squared, times
+    the most light a picture holds. Ambient, OutdoorAmbient, Brightness and ExposureCompensation do not change that colour, only
+    that of the water in front of it (recorded at 14:00). At midnight Studio shows about 0.4 of its light. r-object does not follow that:
+    the hours between are not measured.
   - From below it has the same colours as from above. A SelectionBox under the water shows at every level here. In Studio it shows
     only below 16.
   - WaterReflectance times 0.31 seen from above, up to 1 at grazing views, gives way to the sky.
