@@ -121,6 +121,18 @@ pub struct Tween {
 	pub class: Option<String>,
 }
 
+impl Tween {
+	/// When its value starts to change, and when it ends: `delay` comes before every iteration, and one that repeats for
+	/// ever is counted for its first.
+	#[doc(hidden)]
+	pub fn span(&self) -> (f32, f32) {
+		let from_zero = |seconds: f32| if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+		let (at, delay, duration) = (from_zero(self.at), from_zero(self.delay), from_zero(self.duration));
+		let iterations = if self.repeat_count < 0 { 1.0 } else { self.repeat_count as f32 + 1.0 };
+		(at + delay, at + (delay + duration * if self.reverses { 2.0 } else { 1.0 }) * iterations)
+	}
+}
+
 fn one_second() -> f32 {
 	1.0
 }

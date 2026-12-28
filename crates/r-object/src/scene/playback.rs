@@ -4142,17 +4142,8 @@ impl Playback {
 					}
 				}
 			} else if tween.to.is_some() {
-				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
-				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
-				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
-				let cycle = dur * if tween.reverses { 2.0 } else { 1.0 };
-				let repeats = if tween.repeat_count < 0 {
-					has_infinite_tween = true;
-					1.0
-				} else {
-					tween.repeat_count as f32 + 1.0
-				};
-				tween_end = tween_end.max(at + delay + cycle * repeats + left);
+				has_infinite_tween |= tween.repeat_count < 0;
+				tween_end = tween_end.max(tween.span().1 + left);
 			}
 		}
 		for motion in &self.motion {
@@ -4424,12 +4415,9 @@ impl Playback {
 			let final_val = if let Some(last) = tween.keys.last() {
 				last.value.as_f64().or(last.value.as_bool().map(f64::from)).map(|v| (last.at, v as f32))
 			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64().or(v.as_bool().map(f64::from))) {
-				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
-				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
-				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
-				on_from = (to == 1.0).then_some(at + delay);
-				// each iteration after its delay ([`Running`])
-				Some((at + (delay + dur) * (tween.repeat_count as f32 + 1.0), to as f32))
+				let (starts, ends) = tween.span();
+				on_from = (to == 1.0).then_some(starts);
+				Some((ends, to as f32))
 			} else {
 				None
 			};

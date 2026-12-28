@@ -3821,6 +3821,25 @@
 		assert_eq!(end(&["Fx.Arm.E.Enabled=false@0", "Fx.Arm.E.Rate=50@1", "Fx.Arm.E.Enabled=true@2"], &[]), (6.0, Some(5.0)));
 	}
 
+	/// A repeating tween waits its delay before every iteration, and the end found counts them all.
+	#[test]
+	fn a_playback_ends_after_the_delays_of_every_repeat() {
+		let mut model = crate::scene::build::ModelBuilder::new("Fx");
+		model.part(&crate::scene::build::PartSpec { name: "Arm".into(), ..Default::default() });
+		let mut document = model.into_document();
+		let tween: Tween = serde_json::from_value(serde_json::json!({"target": "Fx.Arm", "property": "Transparency", "to": 1.0, "delay": 1.0, "duration": 0.5, "repeatCount": 4, "easing": "Linear"})).unwrap();
+		let playback = Playback { tweens: vec![tween], ..Default::default() };
+		assert_eq!(playback.natural_end_info(&document).seconds, 7.5);
+		let mut shown = |time: f32| {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let transparency = crate::scene::extract::extract(&document).parts.first().map_or(1.0, |part| part.transparency);
+			undo.restore(&mut document);
+			transparency
+		};
+		assert!(shown(7.25) < 0.75 && shown(7.6) > 0.99, "the fifth iteration runs from 7 to 7.5 s");
+	}
+
 	/// `--set` and `--tween` keep a quoted name's edge spaces, and a path from `game`.
 	#[test]
 	fn a_set_names_an_instance_with_an_edge_space() {
