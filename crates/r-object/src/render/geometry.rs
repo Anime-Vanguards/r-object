@@ -464,6 +464,11 @@ pub fn block() -> CpuMesh {
 
 /// A unit wedge: full bottom and back faces, the slope rising from the bottom-front edge to the
 /// top-back edge (WedgePart, Part with Shape = Wedge).
+///
+/// Its back and its slope are cut into triangles from their top left to their bottom right, as every face of a box, a Ball and a
+/// cylinder: the sun's shadow map rounds the corners, so the cut shows in the shadow (recorded_light_tests
+/// `a_wedges_slope_is_cut_as_recorded`, `a_wedges_back_is_cut_as_recorded`). The bottom's cut is a box's too: with the other one
+/// 3 of the scene board's 77 scenes with a wedge that were open to look at lie further off and none nearer.
 pub fn wedge() -> CpuMesh {
 	// the slope plane (y = z) passes through the origin; this point is below it
 	let mut builder = Builder::with_interior(Vec3::new(0.0, -0.25, 0.25));
@@ -474,10 +479,10 @@ pub fn wedge() -> CpuMesh {
 	let tbl = corner(-1.0, 1.0, 1.0);
 	let tbr = corner(1.0, 1.0, 1.0);
 	let faces: [(u8, &[Vec3]); 5] = [
-		// bottom, back, slope, right and left sides
-		(4, &[bbl, bfl, bfr, bbr]),
-		(2, &[tbr, bbr, bbl, tbl]),
-		(6, &[tbl, bfl, bfr, tbr]),
+		// bottom, back, slope, right and left sides; the quads from their top left, as a box's faces
+		(4, &[bfr, bbr, bbl, bfl]),
+		(2, &[tbl, bbl, bbr, tbr]),
+		(6, &[tbr, bfr, bfl, tbl]),
 		(0, &[tbr, bfr, bbr]),
 		(3, &[tbl, bbl, bfl]),
 	];

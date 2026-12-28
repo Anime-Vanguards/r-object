@@ -1947,10 +1947,57 @@ fn a_shadow_on_a_cylinder_has_the_recorded_grain() {
 		(357, 146, 161), (350, 147, 163), (354, 147, 164), (356, 147, 173), (350, 148, 169), (353, 148, 175), (358, 148, 157), (347, 149, 174),
 		(352, 149, 188), (343, 150, 165), (353, 150, 182), (355, 151, 156),
 	];
-	CYLINDERS.judged(|picture| {
-		let off: Vec<f32> = recorded.iter().map(|&(x, y, red)| f32::from(picture.at(x, y)[0]) - f32::from(red)).collect();
-		let worst = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
-		let misses = if worst < 1.5 { Vec::new() } else { vec![format!("red is {worst} of 255 off at most: {off:?}")] };
-		Verdict { worst, misses, of: off.len() }
-	});
+	CYLINDERS.judged(|picture| each_within_a_level(picture, &recorded));
+}
+
+/// `recorded` without its pixels `aside` where the software renderer draws. It reads single pixels of a shadow's grain a step beside where a graphics
+/// card reads them: 337 of the 260,176 of `a_wedges_slope_is_cut_as_recorded`'s picture are 2 levels and more apart, and 336 with the wedge's faces cut the
+/// other way. A graphics card is held to every pixel.
+fn as_a_card_reads_them(recorded: &[(usize, usize, u8)], aside: &[(usize, usize)]) -> Vec<(usize, usize, u8)> {
+	let software = crate::render::test_gpu().adapter_info.device_type == wgpu::DeviceType::Cpu;
+	assert!(aside.iter().all(|pixel| recorded.iter().any(|&(x, y, _)| (x, y) == *pixel)), "recorded pixels all: {aside:?}");
+	recorded.iter().copied().filter(|&(x, y, _)| !software || !aside.contains(&(x, y))).collect()
+}
+
+/// Whether the red of each of `recorded` (column, row, red) is at most a level off.
+fn each_within_a_level(picture: &Picture, recorded: &[(usize, usize, u8)]) -> Verdict {
+	let off: Vec<f32> = recorded.iter().map(|&(x, y, red)| f32::from(picture.at(x, y)[0]) - f32::from(red)).collect();
+	let worst = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+	let misses = if worst < 1.5 { Vec::new() } else { vec![format!("red is {worst} of 255 off at most: {off:?}")] };
+	Verdict { worst, misses, of: off.len() }
+}
+
+/// A wedge's shadow hangs on the way its back and its slope are cut into two triangles each, as the corners of both are rounded in the sun's
+/// map (geometry::wedge). The slope: 46 pixels of the shadow of a long thin wedge, studio-automation board/sim-53d9d2c shapes/wedge-shape-long, all
+/// that the slope's cut moves by 4 levels and more and that are the same in both takes: column, row, red. Cut from the top left to the bottom
+/// right as a box's faces none is more than 1 off, cut the other way all are 3 to 12 off. Needs Roblox's default sky from an install.
+#[test]
+fn a_wedges_slope_is_cut_as_recorded() {
+	static WEDGE: Shot = Shot::installed_at("board/wedge-slope-shadow.rbxlx", [7.0, 6.0, 9.0], [0.0, 1.5, 0.0], 55.246_198, (644, 404), 21);
+	let recorded: [(usize, usize, u8); 46] = [
+		(334, 273, 161), (334, 274, 161), (329, 345, 162), (333, 345, 151), (327, 346, 166), (331, 346, 157), (334, 346, 157), (329, 347, 162),
+		(330, 347, 164), (331, 347, 157), (332, 347, 154), (335, 347, 154), (331, 348, 162), (333, 349, 157), (328, 353, 164), (329, 353, 161),
+		(331, 355, 156), (335, 355, 152), (332, 356, 153), (333, 356, 150), (335, 356, 152), (337, 356, 148), (333, 357, 155), (334, 357, 147),
+		(338, 357, 147), (342, 357, 153), (334, 358, 153), (335, 358, 151), (336, 358, 150), (342, 358, 153), (332, 359, 157), (333, 359, 149),
+		(334, 359, 147), (338, 359, 146), (339, 359, 152), (340, 359, 150), (341, 359, 154), (343, 359, 152), (338, 360, 153), (340, 360, 155),
+		(341, 360, 148), (342, 360, 153), (343, 360, 155), (341, 361, 157), (344, 362, 151), (345, 362, 154),
+	];
+	// (8 levels off on the software renderer)
+	let recorded = as_a_card_reads_them(&recorded, &[(333, 356)]);
+	WEDGE.judged(|picture| each_within_a_level(picture, &recorded));
+}
+
+/// [`a_wedges_slope_is_cut_as_recorded`] for a wedge's back: 17 pixels beside a wedge between round parts, studio-automation board/sim-53d9d2c
+/// shadows/fuzz-27, all that the back's cut moves by 3 levels and more and that are the same in both takes. Cut the other way all are 2 to 10 off.
+#[test]
+fn a_wedges_back_is_cut_as_recorded() {
+	static WEDGE: Shot = Shot::installed_at("board/wedge-back-shadow.rbxlx", [6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 60.586_254, (644, 404), 21);
+	let recorded: [(usize, usize, u8); 17] = [
+		(260, 198, 143), (261, 200, 140), (259, 203, 196), (260, 203, 189), (263, 204, 154), (262, 205, 193), (261, 206, 200), (263, 206, 191),
+		(264, 206, 146), (260, 207, 205), (261, 207, 203), (262, 207, 201), (263, 207, 196), (265, 208, 140), (266, 211, 179), (265, 212, 200),
+		(273, 213, 174),
+	];
+	// (2 and 4 levels off on the software renderer)
+	let recorded = as_a_card_reads_them(&recorded, &[(264, 206), (260, 207)]);
+	WEDGE.judged(|picture| each_within_a_level(picture, &recorded));
 }
