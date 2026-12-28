@@ -3368,6 +3368,11 @@ impl Renderer {
 			let _ = self.pipelines.kept_light_depth(&self.gpu.device);
 		}));
 		jobs.push(Box::new(move || {
+			for of in [pipelines::DecalShadowPass::Sun, pipelines::DecalShadowPass::Light] {
+				let _ = self.pipelines.decal_shadow(&self.gpu.device, of);
+			}
+		}));
+		jobs.push(Box::new(move || {
 			let _ = self.pipelines.point_shadow(&self.gpu.device);
 		}));
 		jobs.push(Box::new(move || {

@@ -144,6 +144,21 @@
 		assert!(apart.contains(&Key::Glass(samples, false)) && apart.contains(&Key::Transparent(samples, false)), "{apart:?}");
 	}
 
+	/// A live view that has its pipelines made ahead finds those of the decals' shadows there, the sun's and the local lights'.
+	#[test]
+	fn the_shadows_of_decals_are_made_ahead_for_a_live_view() {
+		let state = FixtureState::new("decal-shadow-pipelines");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let renderer = Renderer::new(gpu.clone(), r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) })).expect("a renderer");
+		renderer.prewarm_live_pipelines(4);
+		let made = || gpu.pipelines_made.load(std::sync::atomic::Ordering::Acquire);
+		let ahead = made();
+		for of in [super::pipelines::DecalShadowPass::Sun, super::pipelines::DecalShadowPass::Light] {
+			renderer.pipelines.decal_shadow(&gpu.device, of);
+		}
+		assert_eq!(made(), ahead);
+	}
+
 	/// A clip's frames leave the pipelines they made to the clip's end: the driver's cache is asked for once,
 	/// at [`Renderer::save_clip_pipelines`], not after each frame that made one.
 	#[test]
