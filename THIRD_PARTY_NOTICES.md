@@ -25,6 +25,8 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
 
 - `vendor/rbx_dom_weak`: [rbx_dom_weak](https://github.com/rojo-rbx/rbx-dom) 4.2.0 by Lucien Greathouse, Micah Reid and Ken
   Loeffler, licensed MIT, with the change its README names.
+- `vendor/rbx_binary`: [rbx_binary](https://github.com/rojo-rbx/rbx-dom) 3.0.1 by Lucien Greathouse, Micah Reid and Ken
+  Loeffler, licensed MIT, with the change its README names.
 - `vendor/ustr`: [ustr](https://github.com/anderslanglands/ustr) 1.1.0 by Anders Langlands, licensed BSD-2-Clause-Patent
   (`vendor/ustr/LICENSE.md`), with the change its README names.
 - `crates/r-object-mesh/src/union.rs`: the union mesh data layouts are adapted from

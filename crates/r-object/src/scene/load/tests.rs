@@ -182,6 +182,40 @@
 		}
 	}
 
+	/// A count inside a chunk that the chunk cannot hold is refused like any other damage: no memory is reserved for it. Room for
+	/// these would be tens of gigabytes, and a reservation that fails ends the program.
+	#[test]
+	fn a_count_no_chunk_can_hold_reserves_nothing() {
+		let file = |chunks: &[(&[u8; 4], Vec<u8>)]| {
+			let mut bytes = [&b"<roblox!\x89\xff\x0d\x0a\x1a\x0a"[..], &[0, 0], &1u32.to_le_bytes(), &1u32.to_le_bytes(), &[0; 8]].concat();
+			for (name, payload) in chunks {
+				// (stored as it is: no compressed size)
+				bytes.extend([&name[..], &[0; 4], &(payload.len() as u32).to_le_bytes(), &[0; 4], payload].concat());
+			}
+			bytes
+		};
+		let text = |text: &str| [&(text.len() as u32).to_le_bytes()[..], text.as_bytes()].concat();
+		let most = u32::MAX.to_le_bytes();
+		let class = |count: [u8; 4]| [&[0; 4][..], &text("ParticleEmitter"), &[0], &count, &[0; 4]].concat();
+		let property = |name: &str, kind: u8, value: &[u8]| (b"PROP", [&[0; 4][..], &text(name), &[kind], value].concat());
+		let parents = |count: [u8; 4]| [&[0][..], &count, &[0; 4], &[0, 0, 0, 1]].concat();
+		let one = 1u32.to_le_bytes();
+		let whole = |claims: Vec<(&'static [u8; 4], Vec<u8>)>| {
+			file(&[vec![(b"INST", class(one))], claims, vec![(b"PRNT", parents(one)), (b"END\0", b"</roblox>".to_vec())]].concat())
+		};
+		assert!(super::read_bytes(&whole(vec![])).is_ok());
+		for (what, bytes) in [
+			("metadata", whole(vec![(b"META", most.to_vec())])),
+			("a colour's points", whole(vec![property("Color", 0x16, &most)])),
+			("a size's points", whole(vec![property("Size", 0x15, &most)])),
+			("addresses", whole(vec![property("TextureContent", 0x22, &[&[0; 4][..], &most].concat())])),
+			("instances", file(&[(b"INST", class(most)), (b"PRNT", parents(one)), (b"END\0", b"</roblox>".to_vec())])),
+			("parents", file(&[(b"INST", class(one)), (b"PRNT", parents(most)), (b"END\0", b"</roblox>".to_vec())])),
+		] {
+			assert!(super::read_bytes(&bytes).is_err(), "{what}");
+		}
+	}
+
 	/// Every binary place this repository keeps loads.
 	#[test]
 	fn the_repositorys_own_places_load() {

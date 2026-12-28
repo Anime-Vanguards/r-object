@@ -166,6 +166,8 @@ opt-level = 1
 rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
 # (its table of names starts small: vendor/ustr/README.md)
 ustr = { path = "vendor/ustr" }
+# (it reserves no more memory than a chunk can fill: vendor/rbx_binary/README.md)
+rbx_binary = { path = "vendor/rbx_binary" }
 
 # Slower whole-program build for distribution and benchmarks
 [profile.dist]
