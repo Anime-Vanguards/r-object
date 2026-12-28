@@ -326,20 +326,34 @@ fn effect_key(spec: &EffectSpec) -> String {
 	format!("{}|{}|{:?}", spec.bundle, spec.effect, spec.moving)
 }
 
-/// Every effect's measurement, cached in `<out>/effects.json` (a rerun or a resumed sweep measures
-/// only new effects); the measuring threads are few, each holding one bundle.
+/// What tells an effect from every other in a grid: [`effect_key`], and all that is varied of it when something is.
+fn grid_key(spec: &EffectSpec) -> String {
+	let key = effect_key(spec);
+	let plain = EffectSpec { bundle: spec.bundle.clone(), effect: spec.effect.clone(), moving: spec.moving, at: None, delay: 0.0, keep_height: false, only: None, strip: None, set: Vec::new() };
+	let written = |spec: &EffectSpec| serde_json::to_string(spec).unwrap_or_default();
+	if written(spec) == written(&plain) { key } else { format!("{key}|{}", written(spec)) }
+}
+
+/// Every effect's measurement by [`effect_key`], cached in `<out>/effects.json` with the moments measured (a rerun or a
+/// resumed sweep measures only new effects, and again those that failed: a bundle may have come since); the measuring threads are few, each holding one bundle.
 fn measure_all(effects: &[EffectSpec], moments: &[f32], out: &Path) -> Result<HashMap<String, Result<Measured, String>>> {
 	let path = out.join("effects.json");
 	let mut known: HashMap<String, Result<Measured, String>> = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-	let missing: Vec<&EffectSpec> = effects.iter().filter(|spec| !known.contains_key(&effect_key(spec))).collect();
+	known.retain(|_, measured| measured.is_ok());
+	let kept_key = |spec: &EffectSpec| format!("{}|{moments:?}", effect_key(spec));
+	let missing: Vec<&EffectSpec> = effects.iter().filter(|spec| !known.contains_key(&kept_key(spec))).collect();
+	let mut failed: HashMap<String, Result<Measured, String>> = HashMap::new();
 	if !missing.is_empty() {
 		eprintln!("r-object: vfx-sweep: measuring {} effects", missing.len());
 		let pool = rayon::ThreadPoolBuilder::new().num_threads(6).build()?;
-		let results: Vec<(String, Result<Measured, String>)> = pool.install(|| missing.par_iter().map(|spec| (effect_key(spec), measure(spec, moments).map_err(|error| format!("{error:#}")))).collect());
-		known.extend(results);
+		let results: Vec<(String, Result<Measured, String>)> = pool.install(|| missing.par_iter().map(|spec| (kept_key(spec), measure(spec, moments).map_err(|error| format!("{error:#}")))).collect());
+		for (key, result) in results {
+			let kept = if result.is_ok() { &mut known } else { &mut failed };
+			kept.insert(key, result);
+		}
 		output::write_atomic(&path, serde_json::to_string(&known)?.as_bytes())?;
 	}
-	Ok(known)
+	Ok(effects.iter().filter_map(|spec| known.get(&kept_key(spec)).or_else(|| failed.get(&kept_key(spec))).map(|measured| (effect_key(spec), measured.clone()))).collect())
 }
 
 /// Effects batched for grids: those that fly apart from the rest, by size, `per` to a batch, a batch
@@ -376,7 +390,7 @@ fn plan(spec: &Spec, out: &Path) -> Result<Vec<BatchSpec>> {
 	}
 	let mut grids = Vec::new();
 	for group in groups {
-		let ids: Vec<String> = group.iter().map(|(_, _, effect)| effect_key(effect)).collect();
+		let ids: Vec<String> = group.iter().map(|(_, _, effect)| grid_key(effect)).collect();
 		let hash = ids.join("\n").bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3));
 		grids.push(BatchSpec { name: format!("b{:08x}", hash as u32), effects: group.into_iter().map(|(_, _, effect)| effect.clone()).collect(), grid: true, camera: None, view: spec.view.clone(), lighting: None, ground: None });
 	}
@@ -913,8 +927,10 @@ return #moved"))?;
 		// Studio's play without the effects: the parts where they are at each moment, the sky
 		if spec.bare {
 			studio.luau("for _, instance in _G.__r_object_pristine:GetDescendants() do if instance:IsA(\"ParticleEmitter\") or instance:IsA(\"Trail\") or instance:IsA(\"Beam\") then instance:Destroy() end end return 0")?;
-			let bare = capture(studio, &batch.camera, &timeline, &batch.moments, &script, false)?;
-			for (label, (rgba, _)) in labels.iter().zip(&bare) {
+			let bare = capture(studio, &batch.camera, &timeline, &batch.moments, &script, false);
+			// (the next play of this model, under another lighting say, is of the model with its effects)
+			studio.luau("_G.__r_object_pristine_key = nil return 0")?;
+			for (label, (rgba, _)) in labels.iter().zip(&bare?) {
 				output::write_png(&directory.join(label).join("studio-bare.png"), width, height, rgba, true)?;
 			}
 		}
@@ -1075,4 +1091,52 @@ fn rerender(fresh: &dyn Fn() -> Result<Renderer>, spec: &Spec, out: &Path, only:
 		}
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn effect(json: serde_json::Value) -> EffectSpec {
+		serde_json::from_value(json).unwrap()
+	}
+
+	/// A grid of an effect as it is and one of the same effect varied are two grids, and a plain one keeps its name.
+	#[test]
+	fn a_varied_effect_has_a_grid_of_its_own() {
+		let plain = effect(serde_json::json!({ "bundle": "a.rbxm", "effect": "Fx" }));
+		assert_eq!(grid_key(&plain), effect_key(&plain));
+		let varied = [
+			serde_json::json!({ "bundle": "a.rbxm", "effect": "Fx", "strip": ["Decal"] }),
+			serde_json::json!({ "bundle": "a.rbxm", "effect": "Fx", "only": ["Glow"] }),
+			serde_json::json!({ "bundle": "a.rbxm", "effect": "Fx", "delay": 0.5 }),
+			serde_json::json!({ "bundle": "a.rbxm", "effect": "Fx", "at": [0, 4, 0] }),
+		];
+		let mut keys: std::collections::HashSet<String> = varied.into_iter().map(|json| grid_key(&effect(json))).collect();
+		keys.insert(grid_key(&plain));
+		assert_eq!(keys.len(), 5);
+	}
+
+	/// An effect whose bundle was not there yet is measured once it is; other moments are measured anew.
+	#[test]
+	fn a_failed_measurement_is_not_kept() {
+		use crate::scene::build::PartSpec;
+		let out = std::env::temp_dir().join(format!("r-object-sweep-measure-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&out);
+		std::fs::create_dir_all(&out).unwrap();
+		let bundle = out.join("bundle.rbxm");
+		let spec = effect(serde_json::json!({ "bundle": bundle, "effect": "Bundle.Fx" }));
+		let measured = |moments: &[f32]| measure_all(std::slice::from_ref(&spec), moments, &out).unwrap().remove(&effect_key(&spec)).unwrap();
+		assert!(measured(&[0.1]).is_err());
+		let mut model = ModelBuilder::new("Bundle");
+		let fx = model.child(model.model, rbx_dom_weak::InstanceBuilder::new("Model").with_name("Fx"));
+		let part = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		model.dom.transfer_within(part, fx);
+		std::fs::write(&bundle, model.to_rbxm().unwrap()).unwrap();
+		assert!(measured(&[0.1]).is_ok(), "{:?}", measured(&[0.1]).err());
+		assert!(measured(&[0.1, 0.4]).is_ok());
+		let kept: HashMap<String, serde_json::Value> = serde_json::from_slice(&std::fs::read(out.join("effects.json")).unwrap()).unwrap();
+		assert_eq!(kept.len(), 2);
+		let _ = std::fs::remove_dir_all(&out);
+	}
 }
