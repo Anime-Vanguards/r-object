@@ -62,6 +62,17 @@ fn mean_renders(setup: &particles::Setup, renderer: &Renderer, scene: &scene::Sc
 	output::write_png(&dir.join("r-object-mean.png"), width, height, &mean, true)
 }
 
+/// What a run's render left out or had to say.
+#[cfg(windows)]
+fn tell(experiment: &str, run: &str, stats: &crate::render::RenderStats) {
+	for missing in &stats.missing {
+		eprintln!("r-object: calibrate {experiment}/{run}: missing {missing}");
+	}
+	for warning in &stats.warnings {
+		eprintln!("r-object: calibrate {experiment}/{run}: {warning}");
+	}
+}
+
 #[cfg(windows)]
 pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()> {
 	// long exposures play and average a whole timeline (exposure.rs)
@@ -135,9 +146,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 			scene.materials.use_2022 = session.materials_2022;
 			let request = captured_view(&camera, width, height, session.gui_scale);
 			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request))?;
-			for missing in &stats.missing {
-				eprintln!("r-object: calibrate {}/{}: missing {missing}", experiment.name, run.label);
-			}
+			tell(&experiment.name, &run.label, &stats);
 			let mut image = images.into_iter().next().context("no image")?;
 			timeline::blank(&mut image.rgba, width, timeline::marker_rect(&camera, width, height));
 			if !rerender {
@@ -189,12 +198,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		// meshes draw)
 		let request = captured_view(&camera, width, height, session.gui_scale);
 		let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request))?;
-		for missing in &stats.missing {
-			eprintln!("r-object: calibrate {}/{}: missing {missing}", experiment.name, run.label);
-		}
-		for warning in &stats.warnings {
-			eprintln!("r-object: calibrate {}/{}: {warning}", experiment.name, run.label);
-		}
+		tell(&experiment.name, &run.label, &stats);
 		let image = images.into_iter().next().context("no image")?;
 		write_comparison(&directory, width, height, &captured, &image.rgba, derived_images())?;
 		origin.save(&directory)?;
