@@ -1812,3 +1812,24 @@ fn a_hard_shadow_edge_is_read_on_the_clients_grid_of_rows() {
 		assert!(sorted[11] <= 1.0 && sorted[15] <= 1.5, "levels off the recorded ones from {height} studs, sorted: {sorted:.1?}; by pixel: {off:.1?}");
 	}
 }
+
+/// A shadow that falls on a cylinder has the grain of the depths the sun's map keeps on its facets, which hang on the way each is cut into
+/// two triangles (geometry::cylinder): 28 pixels of a cylinder close under another, studio-automation board/sim-53d9d2c shadows/fuzz-39, both
+/// takes the same: column, row, red. They are all that lie 2 levels and more off there with the facets cut the other way; cut as the Ball's
+/// none is more than 1 off. Needs Roblox's default sky from an install.
+#[test]
+fn a_shadow_on_a_cylinder_has_the_recorded_grain() {
+	static CYLINDERS: Shot = Shot::installed_at("board/cylinder-shadow.rbxlx", [6.0, 7.0, 9.0], [0.0, 0.5, 0.0], 60.586_254, (644, 404), 21);
+	let recorded: [(usize, usize, u8); 28] = [
+		(375, 133, 171), (377, 133, 174), (374, 134, 161), (374, 137, 169), (368, 138, 131), (371, 138, 147), (375, 138, 164), (356, 144, 134),
+		(357, 144, 136), (353, 145, 144), (354, 145, 144), (355, 145, 144), (358, 145, 147), (359, 145, 153), (350, 146, 152), (356, 146, 155),
+		(357, 146, 161), (350, 147, 163), (354, 147, 164), (356, 147, 173), (350, 148, 169), (353, 148, 175), (358, 148, 157), (347, 149, 174),
+		(352, 149, 188), (343, 150, 165), (353, 150, 182), (355, 151, 156),
+	];
+	CYLINDERS.judged(|picture| {
+		let off: Vec<f32> = recorded.iter().map(|&(x, y, red)| f32::from(picture.at(x, y)[0]) - f32::from(red)).collect();
+		let worst = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+		let misses = if worst < 1.5 { Vec::new() } else { vec![format!("red is {worst} of 255 off at most: {off:?}")] };
+		Verdict { worst, misses, of: off.len() }
+	});
+}

@@ -776,6 +776,12 @@ fn box_coordinates(vertices: &mut [Vertex], code: u8) {
 /// 24-point ring. Each side of the pushed square keeps its own vertices, whose material coordinates
 /// are those of the square (the cylinder's box) before the push (material-mapping: 0.9475 of the
 /// box scale across the middle facet, as linear interpolation over the facets gives).
+///
+/// Each facet is cut into two triangles as the Ball's are. The sun's shadow map rounds a corner to 1/256 of a texel and a facet is
+/// about a texel wide there, so the two cuts leave other depths on it, which show as grain where a shadow falls on the cylinder
+/// (recorded_light_tests `a_shadow_on_a_cylinder_has_the_recorded_grain`). Of the scene board's 147 scenes with a cylinder that
+/// were open to look at, 42 come nearer to the client than with the other cut and 6 lie 1 to 5 pixels further off. A cap cut
+/// from a corner instead of the middle, and facets cut in six along the length, are both further off.
 pub fn cylinder(per_side: u32) -> CpuMesh {
 	let mut builder = Builder::new();
 	let ring = circle_ring(per_side);
@@ -799,9 +805,10 @@ pub fn cylinder(per_side: u32) -> CpuMesh {
 			}
 		}
 		for step in 0..per_side {
+			// from the top left of the box's face to its bottom right, as the Ball
 			let a = first + step * 2;
-			builder.triangle(a, a + 2, a + 1);
-			builder.triangle(a + 1, a + 2, a + 3);
+			builder.triangle(a, a + 2, a + 3);
+			builder.triangle(a, a + 3, a + 1);
 		}
 		material_face(&mut builder.mesh.vertices[first as usize..], &square, code);
 	}
