@@ -1028,8 +1028,10 @@ fn subtree_gui_only_mapped(
 		let Some(inst) = dom.get_by_ref_mut(id) else {
 			continue;
 		};
-		for value in inst.properties.values_mut() {
-			if let Variant::Ref(target) = value {
+		// (the other values stay shared: rbx_dom_weak's Properties)
+		let refs: Vec<_> = inst.properties.iter().filter(|(_, value)| matches!(value, Variant::Ref(_))).map(|(name, _)| *name).collect();
+		for name in &refs {
+			if let Some(Variant::Ref(target)) = inst.properties.get_mut(name) {
 				*target = map.get(target).copied().unwrap_or_else(Ref::none);
 			}
 		}

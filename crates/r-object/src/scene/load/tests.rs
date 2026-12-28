@@ -754,6 +754,43 @@
 		assert_eq!(drawn.len(), 4, "each moment differs");
 	}
 
+	/// Instances with the same value under a name hold it once, only where it is the same bit for bit, and a change to one's is
+	/// never the other's; what they have reads in the order of a map that shares nothing.
+	#[test]
+	fn instances_share_the_values_they_have_in_common() {
+		use rbx_dom_weak::types::{Variant, Vector3};
+		use rbx_dom_weak::{InstanceBuilder, UstrMap, WeakDom, ustr};
+
+		let part = |y: f32| InstanceBuilder::new("Part").with_property("Anchored", true).with_property("Size", Vector3::new(4.0, y, 1.0)).with_property("Material", "Wood");
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel").with_children([0.0, 0.0, -0.0, f32::NAN, f32::NAN, 0.0].map(part)));
+		let parts = dom.root().children().to_vec();
+		let value = |dom: &WeakDom, part: usize, name: &str| -> *const Variant { dom.get_by_ref(parts[part]).unwrap().properties.get(&ustr(name)).unwrap() };
+		let height = |dom: &WeakDom, part: usize| match dom.get_by_ref(parts[part]).unwrap().properties.get(&ustr("Size")) {
+			Some(Variant::Vector3(size)) => size.y.to_bits(),
+			_ => panic!("no Size"),
+		};
+		assert!((1..6).all(|part| value(&dom, part, "Anchored") == value(&dom, 0, "Anchored") && value(&dom, part, "Material") == value(&dom, 0, "Material")));
+		assert!([1, 5].iter().all(|&part| value(&dom, part, "Size") == value(&dom, 0, "Size")));
+		assert_eq!(value(&dom, 3, "Size"), value(&dom, 4, "Size"));
+		assert_eq!([0, 2, 3].map(|part| height(&dom, part)), [0.0f32, -0.0, f32::NAN].map(f32::to_bits));
+
+		if let Some(Variant::Vector3(size)) = dom.get_by_ref_mut(parts[0]).unwrap().properties.get_mut(&ustr("Size")) {
+			size.y = 9.0;
+		}
+		dom.get_by_ref_mut(parts[1]).unwrap().properties.insert(ustr("Anchored"), Variant::Bool(false));
+		assert_eq!([0, 1, 5].map(|part| height(&dom, part)), [9.0f32, 0.0, 0.0].map(f32::to_bits));
+		assert_eq!(dom.get_by_ref(parts[0]).unwrap().properties.get(&ustr("Anchored")), Some(&Variant::Bool(true)));
+
+		let database = rbx_reflection_database::get_bundled();
+		let defaults = || database.classes["Part"].default_properties.iter().map(|(name, value)| (ustr(name), value.clone()));
+		let plain: UstrMap<Variant> = defaults().collect();
+		let shared = InstanceBuilder::new("Part").with_properties(defaults());
+		let dom = WeakDom::new(shared);
+		let shared = &dom.root().properties;
+		assert_eq!(shared.len(), plain.len());
+		assert!(shared.keys().eq(plain.keys()) && shared.values().zip(plain.values()).all(|(ours, theirs)| format!("{ours:?}") == format!("{theirs:?}")));
+	}
+
 	/// A copy shares every instance with the document it was made from until one of the two changes it, and a change to
 	/// either is never the other's.
 	#[test]

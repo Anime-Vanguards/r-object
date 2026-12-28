@@ -402,11 +402,11 @@ pub fn vfx_emitter(spec: &str) -> Result<Experiment> {
 			Ok((label.trim().to_string(), sets))
 		})
 		.collect::<Result<_>>()?;
-	let size_estimate = |properties: &rbx_dom_weak::UstrMap<Variant>| match properties.get(&rbx_dom_weak::ustr("Size")) {
+	let size_estimate = match properties.get(&rbx_dom_weak::ustr("Size")) {
 		Some(Variant::NumberSequence(sequence)) => sequence.keypoints.iter().map(|key| key.value + key.envelope.abs()).fold(0.5f32, f32::max),
 		_ => 1.0,
 	};
-	let spacing = (size_estimate(&properties) * 2.5).max(parent_size.map(|size| size.max_element() * 1.5).unwrap_or(0.0)).max(3.0);
+	let spacing = (size_estimate * 2.5).max(parent_size.map(|size| size.max_element() * 1.5).unwrap_or(0.0)).max(3.0);
 	let mut actions = Vec::new();
 	for (index, (label, sets)) in variants.iter().enumerate() {
 		let at = Vec3::new((index as f32 - (variants.len() as f32 - 1.0) * 0.5) * spacing, 4.0, 0.0);

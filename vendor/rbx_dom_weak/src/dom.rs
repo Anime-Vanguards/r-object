@@ -6,6 +6,7 @@ use rbx_types::{Ref, UniqueId, Variant};
 use ustr::ustr;
 
 use crate::instance::{Instance, InstanceBuilder};
+use crate::properties::Properties;
 
 /// Represents a DOM containing one or more Roblox instances.
 ///
@@ -216,7 +217,7 @@ impl WeakDom {
                     parent,
                     name: builder.name,
                     class: builder.class,
-                    properties: builder.properties.into_iter().collect(),
+                    properties: Properties::of_shared(builder.properties),
                 },
             );
 
@@ -559,19 +560,23 @@ impl CloneContext {
                 .get_by_ref_mut(*new_ref)
                 .expect("Cannot rewrite refs on an instance that does not exist");
 
-            for prop_value in instance.properties.values_mut() {
-                if let Variant::Ref(original_ref) = prop_value {
-                    if let Some(new_ref) = self.ref_rewrites.get(original_ref) {
-                        // If the ref points to an instance contained within the
-                        // cloned subtree, rewrite it as the corresponding new ref
-                        *prop_value = Variant::Ref(*new_ref);
-                    } else if !existing_dest_refs.contains(original_ref) {
-                        // If the ref points to an instance that does not exist
-                        // in the destination WeakDom, rewrite it as none
-                        *prop_value = Variant::Ref(Ref::none())
-                    }
+            instance.properties.rewrite(|prop_value| {
+                let original_ref = match prop_value {
+                    Variant::Ref(original_ref) => original_ref,
+                    _ => return None,
+                };
+                if let Some(new_ref) = self.ref_rewrites.get(original_ref) {
+                    // If the ref points to an instance contained within the
+                    // cloned subtree, rewrite it as the corresponding new ref
+                    Some(Variant::Ref(*new_ref))
+                } else if original_ref.is_some() && !existing_dest_refs.contains(original_ref) {
+                    // If the ref points to an instance that does not exist
+                    // in the destination WeakDom, rewrite it as none
+                    Some(Variant::Ref(Ref::none()))
+                } else {
+                    None
                 }
-            }
+            });
         }
     }
 
@@ -586,9 +591,9 @@ impl CloneContext {
             .get_by_ref(original_ref)
             .expect("Cannot clone an instance that does not exist");
 
-        let builder = InstanceBuilder::new(instance.class)
-            .with_name(instance.name.to_string())
-            .with_properties(instance.properties.clone());
+        let mut builder =
+            InstanceBuilder::new(instance.class).with_name(instance.name.to_string());
+        builder.properties = instance.properties.to_shared();
 
         let new_ref = builder.referent;
 

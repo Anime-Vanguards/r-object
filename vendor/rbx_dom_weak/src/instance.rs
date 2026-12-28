@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use rbx_types::{Ref, Variant};
-use ustr::{Ustr, UstrMap};
+use ustr::Ustr;
+
+use crate::properties::{shared, Properties};
 
 /**
 Represents an instance that can be turned into a new
@@ -35,7 +39,7 @@ pub struct InstanceBuilder {
     pub(crate) referent: Ref,
     pub(crate) name: String,
     pub(crate) class: Ustr,
-    pub(crate) properties: Vec<(Ustr, Variant)>,
+    pub(crate) properties: Vec<(Ustr, Arc<Variant>)>,
     pub(crate) children: Vec<InstanceBuilder>,
 }
 
@@ -122,13 +126,15 @@ impl InstanceBuilder {
 
     /// Add a new property to the `InstanceBuilder`.
     pub fn with_property<K: Into<Ustr>, V: Into<Variant>>(mut self, key: K, value: V) -> Self {
-        self.properties.push((key.into(), value.into()));
+        let key = key.into();
+        self.properties.push((key, shared(key, value.into())));
         self
     }
 
     /// Add a new property to the `InstanceBuilder`.
     pub fn add_property<K: Into<Ustr>, V: Into<Variant>>(&mut self, key: K, value: V) {
-        self.properties.push((key.into(), value.into()));
+        let key = key.into();
+        self.properties.push((key, shared(key, value.into())));
     }
 
     /// Check if the `InstanceBuilder` already has a property with the given key.
@@ -144,7 +150,10 @@ impl InstanceBuilder {
         V: Into<Variant>,
         I: IntoIterator<Item = (K, V)>,
     {
-        let props = props.into_iter().map(|(k, v)| (k.into(), v.into()));
+        let props = props.into_iter().map(|(k, v)| {
+            let key = k.into();
+            (key, shared(key, v.into()))
+        });
         self.properties.extend(props);
 
         self
@@ -157,7 +166,10 @@ impl InstanceBuilder {
         V: Into<Variant>,
         I: IntoIterator<Item = (K, V)>,
     {
-        let props = props.into_iter().map(|(k, v)| (k.into(), v.into()));
+        let props = props.into_iter().map(|(k, v)| {
+            let key = k.into();
+            (key, shared(key, v.into()))
+        });
         self.properties.extend(props);
     }
 
@@ -211,7 +223,7 @@ pub struct Instance {
     pub class: Ustr,
 
     /// Any properties stored on the object that are not `Name` or `ClassName`.
-    pub properties: UstrMap<Variant>,
+    pub properties: Properties,
 }
 
 impl Instance {

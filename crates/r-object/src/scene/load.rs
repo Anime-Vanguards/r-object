@@ -377,16 +377,13 @@ pub fn normalize_typed_instance(instance: &mut rbx_dom_weak::Instance) {
 			}
 		}
 	}
-	for value in instance.properties.values_mut() {
-		match value {
-			Variant::CFrame(cf) | Variant::OptionalCFrame(Some(cf)) => {
-				if let Some(id) = cf.orientation.to_basic_rotation_id()
-					&& let Ok(snapped) = rbx_dom_weak::types::Matrix3::from_basic_rotation_id(id)
-				{
-					cf.orientation = snapped;
-				}
-			}
-			_ => {}
+	let frames: Vec<Ustr> = instance.properties.iter().filter(|(_, value)| matches!(value, Variant::CFrame(_) | Variant::OptionalCFrame(Some(_)))).map(|(name, _)| *name).collect();
+	for name in &frames {
+		if let Some(Variant::CFrame(cf) | Variant::OptionalCFrame(Some(cf))) = instance.properties.get_mut(name)
+			&& let Some(id) = cf.orientation.to_basic_rotation_id()
+			&& let Ok(snapped) = rbx_dom_weak::types::Matrix3::from_basic_rotation_id(id)
+		{
+			cf.orientation = snapped;
 		}
 	}
 }
@@ -703,13 +700,18 @@ impl Document {
 		let mut changed = 0;
 		let referents: Vec<Ref> = self.dom.descendants().map(|instance| instance.referent()).collect();
 		for referent in referents {
-			let Some(instance) = self.dom.get_by_ref_mut(referent) else {
+			let Some(instance) = self.dom.get_by_ref(referent) else {
 				continue;
 			};
-			for value in instance.properties.values_mut() {
-				if let Some(resolved) = local_variant(value, &folder) {
-					*value = resolved;
-					changed += 1;
+			// (only what changes is written: the rest stays shared with the document's copies and its other instances)
+			let local: Vec<(Ustr, Variant)> = instance.properties.iter().filter_map(|(name, value)| Some((*name, local_variant(value, &folder)?))).collect();
+			if local.is_empty() {
+				continue;
+			}
+			changed += local.len();
+			if let Some(instance) = self.dom.get_by_ref_mut(referent) {
+				for (name, resolved) in local {
+					instance.properties.insert(name, resolved);
 				}
 			}
 		}
