@@ -109,22 +109,28 @@ pub fn build_info_path(state_dir: &Path, build: &str) -> PathBuf {
 /// What a service is: its binary and the environment settings its pictures and counts depend on.
 /// Online and `--offline` clients of the same build share one service; offline requests pass
 /// `X-R-Object-Offline: 1` and run on an offline handle sharing the GPU device, pipelines and caches.
+/// `offline`: a service that is offline for every request ([`ServeOptions::offline`]), one of its own.
 pub fn service_id(build: &str, offline: bool) -> String {
 	// (with an r-interface program installed or named since, a command gets a service of its own: the one running has the
 	// environment it was started in, and would go on saying that there is none)
 	let program = crate::render::r_interface::locate().filter(|found| found.is_program()).map(|found| (R_INTERFACE_PROGRAM.to_string(), found.display().to_string()));
-	id_of(build, offline, std::env::vars().chain(program))
+	// (`r-object serve --offline`: everyone's network is off in it, so it is none that a command may find)
+	let offline = offline.then(|| (OFFLINE_SERVICE.to_string(), "1".to_string()));
+	id_of(build, std::env::vars().chain(program).chain(offline))
 }
 
 /// What [`service_id`] calls the r-interface program its service draws GUIs with (render::r_interface), beside the settings.
 const R_INTERFACE_PROGRAM: &str = "r-interface program";
+
+/// What [`service_id`] calls a service started `--offline`, beside the settings.
+const OFFLINE_SERVICE: &str = "offline service";
 
 /// The binary of a [`service_id`].
 pub fn build_of(id: &str) -> &str {
 	id.split('+').next().unwrap_or(id)
 }
 
-fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String, String)>) -> String {
+fn id_of(build: &str, environment: impl Iterator<Item = (String, String)>) -> String {
 	let mut id = build.to_string();
 	let mut settings: Vec<(String, String)> = environment.filter(|(name, _)| changes_output(name)).collect();
 	if !settings.is_empty() {
@@ -135,12 +141,12 @@ fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String,
 	id
 }
 
-/// The settings that change what a service draws or counts. Those for the command alone (where it finds
-/// things, how long a service lasts, what it logs) leave a service shareable; a job's own go with the job
+/// The settings that change what a service draws or counts, the Roblox content folder it reads among them. Those for the
+/// command alone (where it finds its own things, how long a service lasts, what it logs) leave a service shareable; a job's own go with the job
 /// ([`crate::CALLER_SETTINGS`], `R_OBJECT_PARTICLE_SALT`).
 fn changes_output(name: &str) -> bool {
-	const NAMES: [&str; 14] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_SCENE_REUSE", "R_OBJECT_SCENE_STEPS", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264", "ROBLOX_ASSET_DELIVERY_USE_COOKIE"];
-	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
+	const NAMES: [&str; 17] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_DECAL_SHADOWS", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_ROBLOX_CONTENT", "R_OBJECT_SCENE_REUSE", "R_OBJECT_SCENE_STEPS", "R_OBJECT_VARIANT_REFUSED_MAPS", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264", "ROBLOX_ASSET_DELIVERY_USE_COOKIE"];
+	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || name == OFFLINE_SERVICE || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
 }
 
 pub struct ServeOptions {
@@ -1383,24 +1389,29 @@ mod tests {
 	#[test]
 	fn a_service_id_holds_what_the_service_answers_for() {
 		let none = || std::iter::empty();
-		let (online, offline) = (id_of("0.1.0-1-2", false, none()), id_of("0.1.0-1-2", true, none()));
+		let online = id_of("0.1.0-1-2", none());
 		assert_eq!(online, "0.1.0-1-2", "a plain service keeps the id older clients know");
-		assert_eq!(online, offline, "online and offline clients share one service per build");
-		assert_eq!(build_of(&offline), "0.1.0-1-2");
 		let set = |name: &str, value: &str| vec![(name.to_string(), value.to_string())].into_iter();
-		let tuned = id_of("0.1.0-1-2", true, set("R_OBJECT_NO_AO", "1"));
-		assert_ne!(tuned, offline);
-		assert_ne!(tuned, id_of("0.1.0-1-2", true, set("R_OBJECT_NO_AO", "2")));
+		let tuned = id_of("0.1.0-1-2", set("R_OBJECT_NO_AO", "1"));
+		assert_ne!(tuned, online);
+		assert_ne!(tuned, id_of("0.1.0-1-2", set("R_OBJECT_NO_AO", "2")));
 		assert_eq!(build_of(&tuned), "0.1.0-1-2");
 		// the command's own business leaves a service shareable
-		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_STATE_DIR", "x")), online);
-		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_NO_SERVICE", "1")), online);
+		assert_eq!(id_of("0.1.0-1-2", set("R_OBJECT_STATE_DIR", "x")), online);
+		assert_eq!(id_of("0.1.0-1-2", set("R_OBJECT_NO_SERVICE", "1")), online);
 		// another r-interface program draws other GUIs
-		assert_ne!(id_of("0.1.0-1-2", false, set(R_INTERFACE_PROGRAM, "r-interface")), online);
+		assert_ne!(id_of("0.1.0-1-2", set(R_INTERFACE_PROGRAM, "r-interface")), online);
 		// the lean mobile shaders draw differently: a client that sets them gets a service of its own
-		assert_ne!(id_of("0.1.0-1-2", false, set("R_OBJECT_MOBILE_FAST", "1")), online);
+		assert_ne!(id_of("0.1.0-1-2", set("R_OBJECT_MOBILE_FAST", "1")), online);
+		// so is a Roblox content folder named once the running service had found none, and each switch the service reads
+		for name in ["R_OBJECT_ROBLOX_CONTENT", "R_OBJECT_DECAL_SHADOWS", "R_OBJECT_VARIANT_REFUSED_MAPS"] {
+			assert_ne!(id_of("0.1.0-1-2", set(name, "0")), online, "{name}");
+		}
+		// one started `--offline` serves nobody online: no command finds it as its build's
+		assert_ne!(service_id("0.1.0-1-2", true), service_id("0.1.0-1-2", false));
+		assert_eq!(build_of(&service_id("0.1.0-1-2", true)), "0.1.0-1-2");
 		// a service without an account reports private assets as missing, and one with it must not serve a caller without
-		assert_ne!(id_of("0.1.0-1-2", false, set("ROBLOX_ASSET_DELIVERY_USE_COOKIE", "1")), online);
+		assert_ne!(id_of("0.1.0-1-2", set("ROBLOX_ASSET_DELIVERY_USE_COOKIE", "1")), online);
 	}
 
 	/// One online service answers `X-R-Object-Offline: 1` requests without touching the network, serves
