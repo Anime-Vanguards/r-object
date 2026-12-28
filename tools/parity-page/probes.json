@@ -210,7 +210,7 @@
 			}
 		},
 		{
-			"probe": "3d-surface/audit-materials-soft-pre-2022",
+			"probe": "3d-surface/audit-materials-soft-pre-2022*",
 			"page": "materials",
 			"cases": [
 				"Material.Plastic, LightingStyle Soft (pre-2022 materials)",
