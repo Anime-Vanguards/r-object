@@ -6331,13 +6331,12 @@ impl Renderer {
 				reused
 					.iter()
 					.enumerate()
-					.filter_map(|(pos, &same)| {
-						(!same).then(|| blend_order::PendingEdit {
-							part: pos as u32,
-							first_draw: offsets[pos].1,
-							draw_count: parts[pos].draws.len() as u32,
-							full: false,
-						})
+					.filter(|&(_, &same)| !same)
+					.map(|(pos, _)| blend_order::PendingEdit {
+						part: pos as u32,
+						first_draw: offsets[pos].1,
+						draw_count: parts[pos].draws.len() as u32,
+						full: false,
 					})
 					.collect()
 			});
