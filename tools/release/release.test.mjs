@@ -14,12 +14,10 @@ import { inventory, normalPackages } from "./licenses.mjs";
 import { checkHome, snapshot, stopServices, watchFolders, withCleanup } from "./smoke.mjs";
 import { notes } from "./notes.mjs";
 
-/** A new temporary folder, removed after the test (kept when it is a git repository, to look at a failure). */
+/** A new temporary folder, removed after the test. */
 function temporaryFolder(t) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "r-object-release-test-"));
-	t.after(() => {
-		if (!fs.existsSync(path.join(root, ".git"))) fs.rmSync(root, { recursive: true, force: true });
-	});
+	t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 	return root;
 }
 
