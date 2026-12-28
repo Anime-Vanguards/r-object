@@ -1637,7 +1637,7 @@ fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culle
 	let mut ranked: Vec<(f32, &Occluder)> = occluders
 		.into_iter()
 		.filter(|occluder| {
-			let local = occluder.inv_cframe.transform_point3(camera.eye).abs();
+			let local = occluder.inv_cframe.transform_point3(camera.stand()).abs();
 			if local.cmple(occluder.size * 0.5).all() || !culler.in_frustum(occluder.bounds) {
 				return false;
 			}
@@ -1987,7 +1987,8 @@ fn breakdown_kind(analysis: &Analysis, batch: &Batch) -> &'static str {
 /// Draws of the sky: one per face of the skybox the view sees, and the sun and moon (each a square
 /// of its angular size) when in view (sky.luau: 1 at FOV 20 looking level, 3 at 70, 7 at 120).
 fn sky(camera: &Camera, aspect: f32, sun: Vec3, moon: Vec3, (sun_size, moon_size): (f32, f32)) -> Count {
-	let culler = Culler::new(&Camera { eye: Vec3::ZERO, world: glam::Affine3A { translation: glam::Vec3A::ZERO, ..camera.world }, ..*camera }, aspect);
+	// (an orthographic view's near plane is as far off as its eye: here the eye is where the camera stands)
+	let culler = Culler::new(&Camera { eye: Vec3::ZERO, world: glam::Affine3A { translation: glam::Vec3A::ZERO, ..camera.world }, near: camera.near - camera.pull, pull: 0.0, ..*camera }, aspect);
 	let mut count = Count::default();
 	const DISTANCE: f32 = 1000.0;
 	for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z] {
@@ -2015,11 +2016,12 @@ impl Analysis {
 	/// itself and only parts what sorts on either side of it).
 	fn sort_in(&self, lists: &mut Lists, culler: &Culler, camera: &Camera, (index, item): (usize, &Item), triangles: Option<u64>) {
 		let depth = culler.depth_of(item.center);
-		let level = item_level(item, camera.eye, camera.fov).0 as u8;
-		let band = if item.cluster == Cluster::Static && item.label.is_some() { distance_band(item.center.distance(camera.eye)) as u8 } else { 0 };
+		let stand = camera.stand();
+		let level = item_level(item, stand, camera.fov).0 as u8;
+		let band = if item.cluster == Cluster::Static && item.label.is_some() { distance_band(item.center.distance(stand)) as u8 } else { 0 };
 		let (near, far) = match self.far_blur {
 			// (Glass and adornments draw once, blurred or not)
-			Some(blur) if !item.glass && item.kind != Kind::Adornment => blur.lists(depth, self.reach(index, item)),
+			Some(blur) if !item.glass && item.kind != Kind::Adornment => blur.lists(depth - camera.pull, self.reach(index, item)),
 			_ => (true, false),
 		};
 		for pass in 0..item.queued {
@@ -2065,8 +2067,11 @@ impl Analysis {
 	/// The cost from one camera (`aspect`: the view's width over its height).
 	pub fn view(&self, name: &str, camera: &Camera, aspect: f32, options: &CostOptions) -> ViewCost {
 		let mut culler = Culler::measured(camera, aspect);
-		// which parts are too far or too small at the quality (crate::quality::drawn)
-		let lod = crate::lod::Lod { quality: self.quality, cull: true };
+		// what goes by the distance from the camera takes it from here: an orthographic camera's eye is far behind it
+		let stand = camera.stand();
+		// which parts are too far or too small at the quality (crate::quality::drawn; none before an orthographic camera,
+		// as the renderer draws it)
+		let lod = crate::lod::Lod { quality: self.quality, cull: camera.pull == 0.0 };
 		let mut occlusion = OcclusionWork::default();
 		// meshes in the view too detailed for their size there (missed occluders)
 		let too_detailed: std::cell::RefCell<Vec<(&Occluder, f32, f32)>> = std::cell::RefCell::new(Vec::new());
@@ -2127,7 +2132,7 @@ impl Analysis {
 			let moved;
 			let (item, offset) = match self.emitters.get(&index).and_then(|emitter| emitter.follow) {
 				Some(follow) => {
-					let offset = follow.offset(camera.eye, look);
+					let offset = follow.offset(stand, look);
 					moved = Item { bounds: (stored.bounds.0 + offset, stored.bounds.1 + offset), center: stored.center + offset, ..stored.clone() };
 					(&moved, offset)
 				}
@@ -2151,7 +2156,7 @@ impl Analysis {
 			// behind the camera whose particles drift forward counted those past its plane, 266 and 184 of
 			// 400 as their spread predicts; one 50 studs back with 56-stud particles none; to the sides of
 			// the view an emitter is kept or culled whole)
-			let in_front = self.emitters.get(&index).map(|emitter| 2 * emitter.particles.iter().filter(|particle| (particle.position + offset - camera.eye).dot(look) > 0.0).count() as u64);
+			let in_front = self.emitters.get(&index).map(|emitter| 2 * emitter.particles.iter().filter(|particle| (particle.position + offset - stand).dot(look) > 0.0).count() as u64);
 			if in_front == Some(0) {
 				culled.frustum += 1;
 				continue;
@@ -2159,14 +2164,14 @@ impl Analysis {
 			// the particle pass takes every emitter in view, hidden or not (o1: emitters behind
 			// a wall lose their own draws, not the pass's)
 			particles_pass += in_front.unwrap_or(0);
-			let distance = if on_screen { 0.0 } else { item.center.distance(camera.eye) };
+			let distance = if on_screen { 0.0 } else { item.center.distance(stand) };
 			if distance > item.max_distance {
 				culled.distance += 1;
 				continue;
 			}
 			// a name tag shows its name, its bar, both or neither (never the local character's own)
 			if let Some((tag, bar)) = self.name_tags.get(&index)
-				&& !tag.shown(camera.eye).is_ok_and(|(name, health)| (if *bar { health } else { name }) > 0.0)
+				&& !tag.shown(stand).is_ok_and(|(name, health)| (if *bar { health } else { name }) > 0.0)
 			{
 				culled.distance += 1;
 				continue;
@@ -2184,8 +2189,8 @@ impl Analysis {
 			// (no wall hides a BillboardGui or a SurfaceGui: client 0.751, both behind one that hid the parts there)
 			let tested = !item.always && !matches!(item.kind, Kind::Billboard | Kind::Surface);
 			occlusion.tested += u64::from(tested);
-			let (level, triangles) = item_level(item, camera.eye, camera.fov);
-			let beam = (item.kind == Kind::Beam).then(|| self.beams.get(&index)).flatten().map(|beam| 2 * u64::from(beam_segments(beam, camera.eye)));
+			let (level, triangles) = item_level(item, stand, camera.fov);
+			let beam = (item.kind == Kind::Beam).then(|| self.beams.get(&index)).flatten().map(|beam| 2 * u64::from(beam_segments(beam, stand)));
 			let triangles = in_front.or(beam).unwrap_or(triangles);
 			if tested && !options.no_occlusion {
 				let group = tested_groups.entry(self.tested_groups[index].get_or_init(|| tested_group(&item.path)).as_str()).or_default();
@@ -2288,8 +2293,8 @@ impl Analysis {
 						visible.invisible_beams += 1;
 					}
 					if let Some(beam) = self.beams.get(&index) {
-						let (mut vertices, back) = (Vec::new(), Vec3::from(camera.world.matrix3.z_axis));
-						crate::render::beams::triangles(beam, camera.eye, back, &mut vertices);
+						let mut vertices = Vec::new();
+						crate::render::beams::triangles_before(beam, camera, &mut vertices);
 						let fill = ribbon_fill(&vertices, camera, aspect);
 						visible.particle_fill += fill;
 						fills.push(EmitterFill { path: item.path.clone(), fill, particles: 0 });
@@ -2398,7 +2403,7 @@ impl Analysis {
 			}
 		}
 		let opportunities = report::opportunities(self, &batches);
-		let level_gains = report::level_gains(self, &batches, camera.eye, camera.fov);
+		let level_gains = report::level_gains(self, &batches, stand, camera.fov);
 		let mut breakdown: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
 		for batch in &batches {
 			let entry = breakdown.entry(breakdown_kind(self, batch)).or_default();
@@ -2419,7 +2424,7 @@ impl Analysis {
 				.not_occluders
 				.iter()
 				.filter(|part| {
-					let local = part.cframe.inverse().transform_point3(camera.eye).abs();
+					let local = part.cframe.inverse().transform_point3(stand).abs();
 					!local.cmple(part.size * 0.5).all() && culler.in_frustum(part.bounds)
 				})
 				.map(|part| (culler.screen_extent(part.bounds).0, part.bounds, &part.cframe, part.size, part.reason.clone(), &part.path))

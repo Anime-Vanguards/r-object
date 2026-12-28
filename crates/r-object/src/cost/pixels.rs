@@ -252,7 +252,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		match item.kind {
 			Kind::Emitter => {
 				let Some(emitter) = analysis.emitters.get(&index) else { continue };
-				let offset = emitter.follow.map(|follow| follow.offset(camera.eye, look)).unwrap_or(Vec3::ZERO);
+				let offset = emitter.follow.map(|follow| follow.offset(camera.stand(), look)).unwrap_or(Vec3::ZERO);
 				let mut source = emitter.emitter.clone();
 				source.cframe.translation += glam::Vec3A::from(offset);
 				let particles: Vec<_> = emitter.particles.iter().map(|particle| crate::render::particles::Particle { position: particle.position + offset, ..*particle }).collect();
@@ -267,7 +267,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			Kind::Beam => {
 				let Some(beam) = analysis.beams.get(&index) else { continue };
 				let mut vertices = Vec::new();
-				crate::render::beams::triangles(beam, camera.eye, back, &mut vertices);
+				crate::render::beams::triangles_before(beam, camera, &mut vertices);
 				triangles.extend(vertices.as_chunks::<3>().0.iter().map(|t| [Vec3::from(t[0].position), Vec3::from(t[1].position), Vec3::from(t[2].position)]));
 			}
 			Kind::Trail => {

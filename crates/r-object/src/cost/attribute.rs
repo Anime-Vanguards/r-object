@@ -482,7 +482,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 	if sun_shadows(scene, quality) {
 		for item in analysis.items.iter().filter(|item| item.kind == Kind::Part && !item.transparent) {
 			let Some(part) = item.part.and_then(|index| scene.parts.get(index).map(|part| (index, part))) else { continue };
-			if !part.1.cast_shadow || crate::lod::box_distance(camera.eye, item.bounds.0, item.bounds.1) > SHADOW_REACH {
+			if !part.1.cast_shadow || crate::lod::box_distance(camera.stand(), item.bounds.0, item.bounds.1) > SHADOW_REACH {
 				continue;
 			}
 			work.entry(owners.part(part.0)).or_default().shadow_triangles += item.triangles[0] as f64;

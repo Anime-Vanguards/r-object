@@ -164,7 +164,7 @@ impl super::super::Renderer {
 			}
 			let summary = &prepared.summaries[index];
 			let Some((pmin, pmax)) = summary.pos_bounds else { continue };
-			let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.eye, forward));
+			let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.stand(), forward));
 			let (pmin, pmax) = (pmin + follow_off, pmax + follow_off);
 			let em_center = Vec3::from(emitter.cframe.translation) + follow_off;
 			let rate_share = super::super::distance_lod(camera.distance(em_center)) * rate;
@@ -227,7 +227,7 @@ impl super::super::Renderer {
 				.iter()
 				.zip(&prepared.particles)
 				.map(|(emitter, list)| {
-					let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.eye, forward));
+					let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.stand(), forward));
 					coverage_at(emitter, list, camera, aspect, rate, follow_off)
 				})
 				.sum();

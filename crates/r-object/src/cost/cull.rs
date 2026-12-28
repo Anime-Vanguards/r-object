@@ -406,10 +406,11 @@ impl Culler {
 
 	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
 		let view = camera.world.inverse();
-		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), 100_000.0);
+		// (as far as 100,000 studs from where the camera stands, which an orthographic one's eye is behind)
+		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), camera.pull + 100_000.0);
 		let clip = projection * Mat4::from(view);
 		let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
-		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
+		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
 		Self {
 			view,
 			projection,

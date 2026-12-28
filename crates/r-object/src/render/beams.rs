@@ -429,13 +429,23 @@ pub fn lod_segments(segments: u32, start: Vec3, end: Vec3, eye: Vec3) -> usize {
 /// the point it sorts by among transparent geometry: midway between its attachments, not the curve's
 /// middle (beam-sort: a U-shaped beam sorts behind glass in front of its bulge), moved by ZOffset.
 pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) -> Vec3 {
+	triangles_seen(beam, eye, (eye, back), out)
+}
+
+/// [`triangles`] before `camera`: its segments by the distance from where it stands, which an orthographic one's eye is far
+/// behind.
+pub fn triangles_before(beam: &Beam, camera: &super::camera::Camera, out: &mut Vec<BeamVertex>) -> Vec3 {
+	triangles_seen(beam, camera.stand(), (camera.eye, camera.world.matrix3.z_axis.into()), out)
+}
+
+fn triangles_seen(beam: &Beam, stand: Vec3, (eye, back): (Vec3, Vec3), out: &mut Vec<BeamVertex>) -> Vec3 {
 	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
 	let start = Vec3::from(a0.translation);
 	let end = Vec3::from(a1.translation);
 	let control = control(beam);
 	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
 	let y0 = rotation0 * Vec3::Y;
-	let segments = lod_segments(beam.segments, start, end, eye);
+	let segments = lod_segments(beam.segments, start, end, stand);
 	let points: Vec<Vec3> = (0..=segments).map(|index| bezier(control, index as f32 / segments as f32)).collect();
 	// distance along the polyline from Attachment0
 	let mut along = Vec::with_capacity(points.len());

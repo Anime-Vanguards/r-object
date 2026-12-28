@@ -133,7 +133,7 @@ pub fn occluding_for(occluders: &[&(Occluder, (Vec3, Vec3))], camera: &Camera, a
 	let envelope = Culler::tests_envelope(&tests);
 	let mut ranked: Vec<(f32, &Occluder)> = Vec::new();
 	for &&(ref occluder, shape_bounds) in occluders {
-		let local = occluder.inv_cframe.transform_point3(camera.eye).abs();
+		let local = occluder.inv_cframe.transform_point3(camera.stand()).abs();
 		if local.cmple(occluder.size * 0.5).all() || !culler.in_frustum(occluder.bounds) {
 			continue;
 		}

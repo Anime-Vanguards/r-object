@@ -1771,7 +1771,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					continue;
 				}
 				// (opacity of the name, of the bar alone)
-				let (name, bar) = match tag.shown(camera.eye) {
+				let (name, bar) = match tag.shown(camera.stand()) {
 					Ok(shown) => shown,
 					Err(reason) => {
 						skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: reason.into() });
@@ -1779,7 +1779,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					}
 				};
 				// (by the camera's distance from the point, whatever the local character's)
-				let size = NameTag::size(relative.length());
+				let size = NameTag::size(camera.distance(anchor));
 				// drawn on the grid a billboard is ([`whole_gui_rows`]): two names of the scene board in a 0.751 client, in a view of
 				// 404 rows at 1.5 pixels a GUI pixel, are 1.0012334 and 1.0012262 times their letters' whole pixels, each within
 				// 0.000004, about the view's middle, where 404 / 403.5 is 1.0012392

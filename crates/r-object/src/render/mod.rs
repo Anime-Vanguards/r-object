@@ -2034,7 +2034,7 @@ fn hidden_effects(scene: &Scene, effects: &[(usize, (Vec3, Vec3))], camera: &Cam
 			if !view.in_frustum(bounds) || depths(bounds).0 >= farthest {
 				return false;
 			}
-			let local = part.cframe.inverse().transform_point3(camera.eye).abs();
+			let local = part.cframe.inverse().transform_point3(camera.stand()).abs();
 			if local.cmple(part.size * 0.5).all() {
 				return false;
 			}
@@ -8541,7 +8541,7 @@ impl Renderer {
 		// takes the lights' voxels: lights_from_voxels)
 		let soft = lights_from_voxels(environment, &quality);
 		let (far_start, far_end) = local_light_far(&quality);
-		let (places, mut lights): (Vec<usize>, Vec<LightData>) = view_lights(&prepared.lights, camera.view_projection(width as f32 / height as f32), camera.eye).into_iter().unzip();
+		let (places, mut lights): (Vec<usize>, Vec<LightData>) = view_lights(&prepared.lights, camera.view_projection(width as f32 / height as f32), camera.stand()).into_iter().unzip();
 		let casts = |light: &LightData| {
 			let position = Vec3::new(light.position[0], light.position[1], light.position[2]);
 			!soft && light.shadow[1] > 0.0 && camera.distance(position) - light.color[3] - light.shadow[2] - light.right[3].max(light.up[3]) < far_end
@@ -8704,7 +8704,8 @@ impl Renderer {
 		frame.color_shift_bottom = Vec4::from((shift_bottom * if environment.global_shadows { COLOR_SHIFT_BOTTOM_SHADOWED } else { 1.0 }, 0.0)).into();
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
 		if environment.viewport.is_none() {
-			frame.cloud_sun = [clouds::sun_cover(&self.assets, camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
+			let stand = camera.stand();
+			frame.cloud_sun = [clouds::sun_cover(&self.assets, stand, sun, environment.clouds.as_ref()), stand.x, stand.z, 0.0];
 		}
 		frame.cloud_sun[3] = scene.time;
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in
@@ -8744,7 +8745,7 @@ impl Renderer {
 			(prepared.environment.specular_levels - 1) as f32,
 		];
 		let light = prepared.light();
-		(frame.light_box_low, frame.light_box_high) = light_box::uniform(light.and_then(|light| light.light_box), light.is_some_and(|light| light.sun_apart), camera.eye);
+		(frame.light_box_low, frame.light_box_high) = light_box::uniform(light.and_then(|light| light.light_box), light.is_some_and(|light| light.sun_apart), camera.stand());
 		if let Some((_, origin, size, sun)) = light.and_then(|light| light.grid.as_ref()) {
 			// (2: the grid carries the sun's light along its direction, which stops the sun past the view's
 			// shadow maps: lightgrid::grid_sun)
