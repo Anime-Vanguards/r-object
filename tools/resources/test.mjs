@@ -137,6 +137,40 @@ test("history prints a table per workload, oldest first, marking steps of more t
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("history reads a folder of downloaded runs, each in its own folder, and shows a run's file and history line as one", () => {
+	const dir = temp("downloaded");
+	const run = (commit, day, written) => ({ date: `2026-01-0${day}T00:00:00Z`, commit, platform: "win32-x64", workloads: { cold: { ioWriteBytes: written << 20 } } });
+	for (const [id, record] of [["101", run("aaaaaaaaa", 1, 100)], ["102", run("bbbbbbbbb", 2, 110)]]) {
+		fs.mkdirSync(path.join(dir, id));
+		fs.writeFileSync(path.join(dir, id, "history.jsonl"), `${JSON.stringify(record)}\n`);
+		fs.writeFileSync(path.join(dir, id, "run.json"), JSON.stringify({ ...record, workloads: { cold: { metrics: record.workloads.cold, runs: [] } } }));
+	}
+	const printed = spawnSync(process.execPath, [path.join(HERE, "history.mjs"), dir, "--metric", "ioWriteBytes"], { encoding: "utf8" });
+	assert.equal(printed.status, 0, printed.stderr);
+	assert.deepEqual(printed.stdout.trim().split("\n").slice(2).map(line => line.split(/\s+/)[2]), ["aaaaaaa", "bbbbbbb"]);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a run file is checked against the baseline of the platform that made it", () => {
+	const dir = temp("check");
+	const [platform, entries] = Object.entries(readBaseline(path.join(HERE, "baseline.json")).platforms)[0];
+	const [id, entry] = Object.entries(entries)[0];
+	// the platform of no machine that runs these tests shows whose baseline is read
+	const verdictOf = (madeOn, written) => {
+		const metrics = { ...entry.metrics, ioWriteBytes: written };
+		const file = path.join(dir, "run.json");
+		fs.writeFileSync(file, JSON.stringify({ suite: "ci", platform: madeOn, commit: "abc", date: "2026-01-01T00:00:00Z", workloads: { [id]: { metrics, runs: [{ exitCode: 0, metrics, folders: [] }] } } }));
+		return spawnSync(process.execPath, [path.join(HERE, "measure.mjs"), "--check", file], { encoding: "utf8" });
+	};
+	const over = verdictOf(platform, 2 ** 40);
+	assert.equal(over.status, 1, over.stdout + over.stderr);
+	assert.match(over.stdout, new RegExp(`the ${platform} baseline`));
+	const elsewhere = verdictOf("plan9-mips", 2 ** 40);
+	assert.equal(elsewhere.status, 0, elsewhere.stdout + elsewhere.stderr);
+	assert.match(elsewhere.stdout, /the plan9-mips baseline/);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("baseline.json names only workloads and metrics that exist, and covers the ci suite on Windows", () => {
 	const baseline = readBaseline(path.join(HERE, "baseline.json"));
 	const ids = new Set(workloads({ args: {} }).map(workload => workload.id));
@@ -167,6 +201,22 @@ test("a measured process tree reports its processes, the data they wrote and the
 	assert.ok(measured.peakWorkingSetMax > 10 << 20, `peak ${measured.peakWorkingSetMax}`);
 	assert.ok(measured.pageFaults > 0 && measured.cpuMs > 0);
 	assert.equal(measured.leftRunning, 0);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a process that ends within lingerMs of its command was shutting down, one that outlives it was left running", { skip: !["win32", "linux"].includes(process.platform) }, async () => {
+	const dir = temp("linger");
+	const script = path.join(dir, "service.mjs");
+	// a command that starts a service and ends while the service still runs for `ms`
+	fs.writeFileSync(script, [
+		"import { spawn } from 'node:child_process';",
+		"const [ms, role] = process.argv.slice(2);",
+		"if (role) setTimeout(() => {}, Number(ms));",
+		"else { spawn(process.execPath, [process.argv[1], ms, 'service'], { detached: true, stdio: 'ignore' }).unref(); setTimeout(() => {}, 500); }",
+	].join("\n"));
+	const left = async (ms, lingerMs) => (await measure({ argv: [process.execPath, script, String(ms)], cwd: dir, env: process.env, log: path.join(dir, "log.txt"), toolsDir: path.join(dir, "tools"), lingerMs })).leftRunning;
+	assert.equal(await left(1500, 10000), 0, "it ended by itself");
+	assert.equal(await left(60000, 300), 1, "it was still running");
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
