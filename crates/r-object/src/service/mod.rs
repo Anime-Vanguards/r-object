@@ -933,19 +933,19 @@ impl Successor {
 			self.over = true;
 			return;
 		}
-		let Some(build) = self.rebuilt(build_of(&state.build)) else {
+		let Some(stamp) = self.rebuilt(build_of(&state.build)) else {
 			return;
 		};
 		self.over = true;
 		let (source, state_dir) = (self.source.clone(), self.state_dir.clone());
-		let _ = std::thread::Builder::new().name("r-object-successor".into()).spawn(move || match client::start_successor(&state_dir, Path::new(&source), &build, false) {
+		let _ = std::thread::Builder::new().name("r-object-successor".into()).spawn(move || match client::start_successor(&state_dir, Path::new(&source), &stamp, false) {
 			Ok(port) => eprintln!("r-object: {source} was rebuilt: its service is on port {port}"),
 			Err(error) => eprintln!("r-object: {source} was rebuilt; starting its service: {error:#}"),
 		});
 	}
 
-	/// The service id of the build the executable now is, once it has been that build, other than
-	/// `running`, at two looks in a row (a build being written is looked at again).
+	/// The size and time that end the id of the build the executable now is ([`build_id`]; its version is the executable's own to say),
+	/// once it has been that build, other than `running`, at two looks in a row (a build being written is looked at again).
 	fn rebuilt(&mut self, running: &str) -> Option<String> {
 		let stamp = |path: &str| -> Option<(u64, u128)> {
 			let meta = std::fs::metadata(path).ok()?;
@@ -956,8 +956,8 @@ impl Successor {
 			self.seen = None;
 			return None;
 		};
-		let build = format!("{}-{}-{}", env!("CARGO_PKG_VERSION"), now.0, now.1);
-		if build == running {
+		let stamp = format!("{}-{}", now.0, now.1);
+		if running.ends_with(&format!("-{stamp}")) {
 			self.seen = None;
 			return None;
 		}
@@ -965,7 +965,7 @@ impl Successor {
 			self.seen = Some(now);
 			return None;
 		}
-		Some(service_id(&build, false))
+		Some(stamp)
 	}
 }
 
@@ -1384,6 +1384,19 @@ mod tests {
 		let mut heard = Vec::new();
 		let result = http::request_hearing_tagged(port, "POST", "/render", header, b"{}", timeout, &mut |note| heard.push(note.to_string()));
 		(result.map(|(status, _, body)| (status, body)), heard)
+	}
+
+	/// An executable written anew is told by its size and time, whatever version the running one has, at the second look in a row.
+	#[test]
+	fn a_rebuilt_executable_is_told_by_its_size_and_time() {
+		let source = std::env::temp_dir().join(format!("r-object-successor-{}", std::process::id()));
+		std::fs::write(&source, b"one").unwrap();
+		let mut successor = Successor { source: source.display().to_string(), state_dir: PathBuf::new(), seen: None, looked: Instant::now(), over: false };
+		let looks = |successor: &mut Successor, running: &str| [successor.rebuilt(running), successor.rebuilt(running)];
+		let [None, Some(stamp)] = looks(&mut successor, "0.1.0-1-2") else { panic!("another build at the second look") };
+		assert!(stamp.starts_with("3-"), "{stamp}");
+		assert_eq!(looks(&mut successor, &format!("0.1.0-{stamp}")), [None, None], "the one that runs");
+		let _ = std::fs::remove_file(&source);
 	}
 
 	#[test]

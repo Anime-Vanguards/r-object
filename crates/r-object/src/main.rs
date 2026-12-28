@@ -476,7 +476,8 @@ enum ServiceCommand {
 	Stop,
 	/// Start this build's service if it is not running (and print its port)
 	Start {
-		/// The offline service: a job sent with --offline only ever runs on one
+		/// Taken for callers that pass it: online and offline jobs share one service, which downloads nothing for a job sent
+		/// with --offline
 		#[arg(long)]
 		offline: bool,
 	},
@@ -485,7 +486,7 @@ enum ServiceCommand {
 	/// few seconds runs a clip's first ~0.5 s at idle clocks; a caller that knows a clip is coming
 	/// (before an export or a recording) runs this first, without waiting for it.
 	Warm {
-		/// The offline service: warm the one the coming job runs on
+		/// Taken for callers that pass it: online and offline jobs share one service
 		#[arg(long)]
 		offline: bool,
 	},

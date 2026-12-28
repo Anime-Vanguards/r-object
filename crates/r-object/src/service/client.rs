@@ -568,17 +568,25 @@ pub(super) fn start_dormant(state_dir: &Path, offline: bool, build: &str, source
 	start_from(state_dir, offline, build, std::env::current_exe().context("locating r-object")?, source, Some(idle), None).map(|info| info.port)
 }
 
-/// The service of a rebuilt executable `source` (its build `build`), started by the service of the
+/// The version `r-object --version` prints (`r-object 0.33.0`).
+fn version_said(said: &[u8]) -> Option<&str> {
+	std::str::from_utf8(said).ok()?.trim().strip_prefix("r-object ").filter(|version| !version.is_empty() && !version.contains(char::is_whitespace))
+}
+
+/// The service of a rebuilt executable `source` (`stamp`: the size and time its build's id ends with), started by the service of the
 /// build before it (service::successor): from its own copy, so that `source` is open only while copied
 /// (a rebuild then removes it as usual), and recorded as started from `source`, so that the one before
 /// it exits once it is up and a later rebuild is noticed. Its executable is started once beforehand,
-/// for the virus scanner to see it before the next call of it waits on that.
-pub fn start_successor(state_dir: &Path, source: &Path, build: &str, offline: bool) -> Result<u16> {
+/// for its version, by which its own calls look for the service (named by the version before, it was found by none of them
+/// after an update), and for the virus scanner to see it before the next call of it waits on that.
+pub fn start_successor(state_dir: &Path, source: &Path, stamp: &str, offline: bool) -> Result<u16> {
 	let mut scan = std::process::Command::new(source);
 	r_object_assets::hide_api_key(&mut scan);
-	scan.arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+	scan.arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
 	crate::render::r_interface::no_window(&mut scan);
-	scan.status().context("starting the rebuilt executable")?;
+	let said = scan.output().context("starting the rebuilt executable")?.stdout;
+	let version = version_said(&said).context("the rebuilt executable did not say its version")?;
+	let build = &service_id(&format!("{version}-{stamp}"), false);
 	let exe = service_binary_of(source, state_dir, build)?;
 	start_from(state_dir, offline, build, exe, Some(std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf()).display().to_string()), None, None).map(|info| info.port)
 }
@@ -1011,6 +1019,15 @@ mod tests {
 		assert!(!held_or_gone(&lock, make(&lock).unwrap_err(), &mut None).unwrap());
 		assert!(!lock.exists());
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// A rebuilt executable's service is named by the version it says of itself: its own calls look for that one.
+	#[test]
+	fn a_successor_is_named_by_the_version_its_executable_says() {
+		assert_eq!(version_said(b"r-object 0.36.0\r\n"), Some("0.36.0"));
+		for said in [&b""[..], b"r-object ", b"r-object 0.36.0 (built today)", b"error"] {
+			assert_eq!(version_said(said), None);
+		}
 	}
 
 	#[test]
