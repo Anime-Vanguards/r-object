@@ -32,8 +32,9 @@ pub fn moon_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
 /// How far the clock has turned the sun from midnight, and the season less the latitude, both in radians.
 fn hour_and_tilt(clock_time: f32, latitude_degrees: f32) -> (f32, f32) {
 	use std::f32::consts::{PI, TAU};
-	// (an hour in 32 bits lies up to 0.0035 seconds beside the whole second it stands for, one added up from a TimeOfDay up to 0.0067)
-	let seconds = (f64::from(clock_time) * 3_600.0 + 0.01).floor();
+	// (an hour in 32 bits lies up to 0.0035 seconds beside the whole second it stands for, one added up from a TimeOfDay up to 0.0067,
+	// and one that a recorded playback holds in five decimals up to 0.0233)
+	let seconds = (f64::from(clock_time) * 3_600.0 + 0.025).floor();
 	let season = 23.5_f64.to_radians() * (seconds / 86_400.0 / 182.6282 * std::f64::consts::PI).cos();
 	(TAU * seconds as f32 / 86_400.0, (season - f64::from(latitude_degrees * PI / 180.0)) as f32)
 }

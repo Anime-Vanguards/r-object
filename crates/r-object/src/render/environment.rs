@@ -1400,8 +1400,8 @@ mod tests {
 		}
 	}
 
-	/// A second of the day is the same sun and moon written as ClockTime or as TimeOfDay, whose hour is rounded twice: 16:02:59 comes out
-	/// 0.0066 seconds under its second.
+	/// A second of the day is the same sun and moon written as ClockTime, as TimeOfDay, whose hour is rounded twice (16:02:59 comes out
+	/// 0.0066 seconds under its second), or in a recorded playback, which keeps five decimals of the hour.
 	#[test]
 	fn a_second_of_the_day_is_one_sun_however_it_is_written() {
 		for second in 0..86_400 {
@@ -1410,6 +1410,11 @@ mod tests {
 			let hours = (f64::from(second) / 3_600.0) as f32;
 			assert_eq!(sun_direction(written, 38.0), sun_direction(hours, 38.0), "the sun at {text}");
 			assert_eq!(moon_direction(written, 38.0), moon_direction(hours, 38.0), "the moon at {text}");
+			for hour in [f64::from(second) / 3_600.0, f64::from(hours)] {
+				let played: f32 = format!("{hour:.5}").parse().expect("an hour");
+				assert_eq!(sun_direction(played, 38.0), sun_direction(hours, 38.0), "the sun at {text}, played as {played}");
+				assert_eq!(moon_direction(played, 38.0), moon_direction(hours, 38.0), "the moon at {text}, played as {played}");
+			}
 		}
 	}
 
