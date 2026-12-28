@@ -673,29 +673,34 @@ fn corner_texel(inst: u32, slot: u32, i: i32, wang: bool) -> vec4<f32> {
 	return studio_mips(inst, slot, at, corners.dx[i], corners.dy[i]);
 }
 
-// A corner's texel of a map in the material's colour: Roblox tints the three texels by the colour map's alpha, as stored, and mixes them
-// then. Tinted once mixed, the dark joints of a slope's Pavement drew up to 18 % too bright over its stones, which take the colour that
-// the joints don't (studio-automation sim-53d9d2c, terrain-Pavement: predicted -0.144 -0.144 -0.156 in the logarithm of the light where it
-// matters, seen -0.118 -0.116 -0.125, nothing fitted). Its alpha is spent: the mix isn't tinted again. A map that holds sRGB (a MaterialVariant's
-// from a file, which Roblox doesn't have) keeps its alpha and is tinted after the mix, once decoded.
-fn tinted_corner(inst: u32, slot: u32, texel: vec4<f32>) -> vec4<f32> {
+// The root of the colour that a material's map takes where its alpha says so
+var<private> stored_tint: vec3<f32>;
+
+// One of the texels of a map that are mixed, a terrain's three corners' or an Organic pattern's two copies', in the material's colour:
+// Roblox tints each by the colour map's alpha, as stored, and mixes them then. Tinted once mixed, the dark joints of a slope's Pavement drew
+// up to 18 % too bright over its stones, which take the colour that the joints don't (studio-automation sim-53d9d2c, terrain-Pavement:
+// predicted -0.144 -0.144 -0.156 in the logarithm of the light where it matters, seen -0.118 -0.116 -0.125, nothing fitted), and so did the
+// gaps between coloured LeafyGrass's leaves (materials/fuzz-04 and five more: this order is nearer to Roblox's picture on 27 of 28 faces).
+// Its alpha is spent: the mix isn't tinted again. A map that holds sRGB (a MaterialVariant's from a file, which Roblox doesn't have) keeps its
+// alpha and is tinted after the mix, once decoded.
+fn tinted_texel(inst: u32, slot: u32, texel: vec4<f32>) -> vec4<f32> {
 	if (slot != MAT_COLOR || (instances[inst].flags.y & (TEX_ALPHA_TINTMASK | TEX_MATERIAL | TEX_SRGB)) != (TEX_ALPHA_TINTMASK | TEX_MATERIAL)) {
 		return texel;
 	}
-	return vec4<f32>(texel.rgb * mix(vec3<f32>(1.0), sqrt(instances[inst].color.rgb), texel.a), 0.0);
+	return vec4<f32>(texel.rgb * mix(vec3<f32>(1.0), stored_tint, texel.a), 0.0);
 }
 
 // A terrain's map at a pixel
 fn terrain_texel(inst: u32, slot: u32, wang: bool) -> vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	if (corners.share.x > 0.0) {
-		sum += corners.share.x * tinted_corner(inst, slot, corner_texel(inst, slot, 0, wang));
+		sum += corners.share.x * tinted_texel(inst, slot, corner_texel(inst, slot, 0, wang));
 	}
 	if (corners.share.y > 0.0) {
-		sum += corners.share.y * tinted_corner(inst, slot, corner_texel(inst, slot, 1, wang));
+		sum += corners.share.y * tinted_texel(inst, slot, corner_texel(inst, slot, 1, wang));
 	}
 	if (corners.share.z > 0.0) {
-		sum += corners.share.z * tinted_corner(inst, slot, corner_texel(inst, slot, 2, wang));
+		sum += corners.share.z * tinted_texel(inst, slot, corner_texel(inst, slot, 2, wang));
 	}
 	return sum;
 }
@@ -920,11 +925,11 @@ fn short_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 		}
 		let texel = told_mips(inst, slot, at, dx, dy, linear && !terrain);
 		if (terrain) {
-			sum += corners.share[i] * tinted_corner(inst, slot, texel);
-		} else if (i == 0) {
+			sum += corners.share[i] * tinted_texel(inst, slot, texel);
+		} else if (!layers.on) {
 			sum = texel;
 		} else {
-			sum = mix(sum, texel, layers.fade);
+			sum = mix(sum, tinted_texel(inst, slot, texel), select(layers.fade, 1.0, i == 0));
 		}
 	}
 	return sum;
@@ -949,8 +954,8 @@ fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 		}
 		return mips(inst, slot, at, layers.dx, layers.dy, linear);
 	}
-	let a = mips(inst, slot, layers.a, layers.dx, layers.dy, linear);
-	let b = mips(inst, slot, layers.b, layers.dx, layers.dy, linear);
+	let a = tinted_texel(inst, slot, mips(inst, slot, layers.a, layers.dx, layers.dy, linear));
+	let b = tinted_texel(inst, slot, mips(inst, slot, layers.b, layers.dx, layers.dy, linear));
 	return mix(a, b, layers.fade);
 }
 
@@ -1488,6 +1493,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if ((flags & TEX_VERTEX_TINT) != 0u) {
 		base *= vertex_tint;
 	}
+	// a union with UsePartColor off shows its source parts' colours, decoded with a square, instead of
+	// the part's (union-sources "chair-partcolor-off-red", "suntemple")
+	if ((flags & TEX_VERTEX_COLOR) != 0u) {
+		base = input.color.rgb * input.color.rgb;
+	}
+	stored_tint = sqrt(base);
 	// Keep the coordinate derivatives above the material branches; maps whose values are unused
 	// need no reads, even though their bind slots still hold the defaults.
 	let coordinates = material_coordinates(input, instance, is_decal);
@@ -1591,11 +1602,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	var emissive_texel = emissive_sample.rgb;
 	if ((flags & TEX_EMISSIVE_RED) != 0u) {
 		emissive_texel = emissive_sample.rrr;
-	}
-	// a union with UsePartColor off shows its source parts' colours, decoded with a square, instead of
-	// the part's (union-sources "chair-partcolor-off-red", "suntemple")
-	if ((flags & TEX_VERTEX_COLOR) != 0u) {
-		base = input.color.rgb * input.color.rgb;
 	}
 	// the colour map as decoded, before the textures' loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)

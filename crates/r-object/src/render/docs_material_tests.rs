@@ -56,13 +56,13 @@ fn flat(color: [u8; 4]) -> Vec<[u8; 4]> {
 }
 
 impl Bench {
-	/// `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
+	/// Square `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
 	pub(super) fn new(images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
 		let Views { renderer, state } = Views::with_studio(files);
 		// Warm the asset cache before drawing. The renderer still uses the folder for textures.
 		for (id, pixels) in images {
 			let uri = format!("rbxassetid://{id}");
-			std::fs::write(cached_file(state.path(), &uri, "bin"), dds(16, pixels)).unwrap();
+			std::fs::write(cached_file(state.path(), &uri, "bin"), dds(pixels.len().isqrt() as u32, pixels)).unwrap();
 			renderer.assets.fetch(&uri).expect("a stand-in");
 		}
 		for (path, _) in files {
@@ -1031,6 +1031,36 @@ fn a_regular_pattern_repeats_tile_by_tile() {
 fn an_organic_pattern_repeats_less() {
 	let alike = one_tile_on(1);
 	assert!(alike < 0.6, "{alike} alike one tile on");
+}
+
+/// An Organic pattern mixes two copies of its maps, each in the part's colour by its own alpha. So a map painted in the colour beforehand
+/// draws the same wall as one that leaves the tint to its alpha. Roblox's LeafyGrass and Grass show the order (studio-automation
+/// sim-53d9d2c, materials/fuzz-04, -08, -10, -25, -29 and -34): with both copies found on 28 faces of parts, it leaves less of the
+/// picture unexplained than a tint after the mix on 27, by up to 10 %, and as much on one of a nearly white part.
+#[test]
+fn a_masks_tint_comes_before_an_organic_patterns_mix() {
+	const WIDTH: usize = 64;
+	let (masked, painted) = ("7000100", "7000101");
+	// (dark stripes that the colour leaves alone between light ones that take it. A map is sRGB and a colour's light its square, so 82, 120 and
+	// 191 have the light of 237 times that of the colour 80, 120 and 200)
+	let stripes = |light: [u8; 4], dark: [u8; 4]| (0..WIDTH * WIDTH).map(|index| if index % WIDTH < WIDTH / 2 { dark } else { light }).collect::<Vec<_>>();
+	let images = [(masked, stripes([237, 237, 237, 255], [128, 128, 128, 0])), (painted, stripes([82, 120, 191, 255], [128, 128, 128, 255])), ("7000000", flat([0, 0, 0, 255]))];
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let wall = |id: &str, alpha_mode: u32, color: [u8; 3]| {
+		let mut place = Place::new().variant("Worn", "Plastic", |builder| {
+			map(builder, "ColorMap", id).with_property("StudsPerTile", 4.0f32).with_property("MaterialPattern", Enum::from_u32(1)).with_property("AlphaMode", Enum::from_u32(alpha_mode))
+		});
+		place.block("Plastic", "Worn", Vec3::ZERO, Vec3::new(40.0, 40.0, 1.0), color, 0.0);
+		// 16 studs of the wall's face, 4 tiles of 64 texels, across 320 pixels
+		let request = ViewRequest { width: 320, height: 320, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -30.36], target: [0.0; 3], fov: 30.0 }, background: Background::Color([0.0; 3]), ..front() };
+		bench.view(&place.scene(flat_light), request).rgba
+	};
+	let (tinted, ready) = (wall(masked, 2, [80, 120, 200]), wall(painted, 3, [255; 3]));
+	let off: Vec<u8> = tinted.as_chunks::<4>().0.iter().zip(ready.as_chunks::<4>().0).map(|(a, b)| (0..3).map(|channel| a[channel].abs_diff(b[channel])).max().unwrap()).collect();
+	let alike = off.iter().filter(|&&off| off <= 3).count();
+	// (a texel's width between two stripes is mixed by the card before any tint, in both orders. Tinted after the mix, half the picture has a
+	// light and a dark stripe over each other in another colour)
+	assert!(alike * 100 >= off.len() * 80, "{alike} of {} pixels alike, {} the furthest", off.len(), off.iter().max().unwrap());
 }
 
 /// MaterialVariant.StudsPerTile: "Larger values for this property will lead to the textures appearing larger, and repeating less
