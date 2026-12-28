@@ -178,6 +178,50 @@ fn a_variant_in_the_sun_draws_the_same_both_ways() {
 	assert!(within_1 >= 0.99, "within 1/255: {within_1:.4}");
 }
 
+/// Under a black sky and no light a block whose MaterialVariant is all metal and smooth (built-in Metal goes to the full shader)
+/// still shows the faint light surfaces mirror at every hour (mesh.wgsl MIRROR_GLOW), bright at ExposureCompensation 5, and the
+/// same both ways.
+#[test]
+fn a_metal_mirrors_the_faint_light_of_the_night_the_same_both_ways() {
+	let bench = Bench::new("night");
+	let image = |name: &str, level: u8| {
+		let path = bench.state.path().join(name);
+		crate::output::write_png(&path, 8, 8, &[level, level, level, 255].repeat(64), true).unwrap();
+		file_uri(&path)
+	};
+	let (black, white) = (image("black.png", 0), image("white.png", 255));
+	let mut model = ModelBuilder::new("Night");
+	model.part(&PartSpec { size: Vec3::splat(8.0), color: [255, 255, 255], material: 1088, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	Arc::make_mut(&mut scene.parts[0]).material_variant = "Mirror".into();
+	scene.materials.variants.push(crate::scene::MaterialVariant {
+		name: "Mirror".into(),
+		base_material: 1088,
+		color_map: Some(white.clone()),
+		normal_map: None,
+		metalness_map: Some(white),
+		roughness_map: Some(black.clone()),
+		emissive_mask: None,
+		texture_pack: None,
+		studs_per_tile: 16.0,
+		pattern: 0,
+		alpha_mode: 3,
+		emissive_strength: 0.0,
+		emissive_tint: Vec3::ONE,
+	});
+	let environment = &mut scene.environment;
+	(environment.brightness, environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale) = (0.0, Vec3::ZERO, Vec3::ZERO, 0.0);
+	(environment.environment_specular_scale, environment.exposure_compensation) = (1.0, 5.0);
+	environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| black.clone()), celestial_bodies_shown: false, star_count: 0, ..Default::default() });
+	let view = ViewRequest { background: Background::Color([0.0; 3]), bloom: false, ..look(Vec3::new(-7.0, 9.0, -7.5), Vec3::ZERO) };
+	let (full, lean) = bench.both(&scene, &view);
+	assert!(bench.renderer.pipelines.is_made(Key::OpaqueSimple(view_samples(&view, bench.renderer.two_samples), false)), "the lean opaque shader drew");
+	let middle = (60 * 160 + 80) * 4;
+	assert!(full[middle + 1] >= 6, "the block mirrors the faint light: {:?}", &full[middle..middle + 3]);
+	let within_1 = share_within(&full, &lean, 1);
+	assert!(within_1 >= 0.99, "within 1/255: {within_1:.4}; the middle {:?} the full way, {:?} the lean", &full[middle..middle + 3], &lean[middle..middle + 3]);
+}
+
 /// What the lean shader leaves to the full one draws as the full path draws it: studded Plastic (its surface types) and a
 /// SurfaceAppearance in TintMask, lit where the occlusion adds nothing, come out the same both ways.
 #[test]

@@ -2498,7 +2498,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 
 	let r = reflect(-v, n);
 	let pref = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb;
-	var spec = pref * frame.sky_specular_colour.rgb * sky_fresnel * sky_spec * sky_reach;
+	var spec = (pref * frame.sky_specular_colour.rgb + MIRROR_GLOW) * sky_fresnel * sky_spec * sky_reach;
 	if (sky_open < 1.0) {
 		spec += (closed_room(r, lod, eff_metal) - LIGHT_GRID_SPECULAR_FLOOR * pref * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_spec * (1.0 - sky_open));
 	}
