@@ -1317,6 +1317,12 @@ impl LiveState {
 		[r.tracks.iter().map(|track| track.keys.len()).sum(), r.channels.iter().map(|channel| channel.states.len()).sum(), r.channels.iter().map(|channel| channel.events.len()).sum()]
 	}
 
+	/// How many emitters that aren't drawn it holds births or flights of (tests).
+	#[doc(hidden)]
+	pub fn parked(&self) -> usize {
+		self.resolved.live.as_ref().map_or(0, |live| live.births.lock().len())
+	}
+
 	/// How many channels it holds.
 	#[doc(hidden)]
 	pub fn channel_count(&self) -> usize {
@@ -1485,9 +1491,17 @@ impl LiveState {
 			}
 			self.checkpoint_rate(document, id, cut);
 			let r = &mut self.resolved;
+			// (and at the frames before what moves its particles changed: [`Resolved::forces`])
+			let forces = r.force_channels.get(&id).into_iter().flatten().flatten().map(|&index| &r.channels[index]);
+			let changed = r.moments(forces, r.time - crate::render::particles::LONGEST_LIFE - super::live_emitters::NEED_MARGIN);
+			let mut read: Vec<f32> = changed.into_iter().filter_map(|t| r.frames.partition_point(|&frame| frame < t - 1e-6).checked_sub(1)).map(|index| r.frames[index]).collect();
 			let Some(timeline) = r.timelines.get_mut(&id) else { continue };
-			let mut read: Vec<f32> = timeline.emits.iter().map(|burst| burst.at).collect();
+			read.extend(timeline.emits.iter().map(|burst| burst.at));
 			for emitter in &emitters {
+				if let Some(live) = r.live.as_mut() {
+					let parked = live.births.get_mut().get(emitter).and_then(|drawn| Some(drawn.flown.cut?.from));
+					read.extend(live.emitters.get_mut().cut(*emitter).or(parked).filter(|from| from.is_finite()));
+				}
 				match r.rate_prefixes.get(emitter) {
 					Some(scan) if scan.index >= end => read.extend(scan.live.iter().map(|birth| birth.frame).chain(scan.newest.map(|(at, ..)| at))),
 					_ if timeline.time_curve.monotonic => continue 'emitters,

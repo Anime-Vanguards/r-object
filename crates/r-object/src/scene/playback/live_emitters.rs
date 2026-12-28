@@ -118,6 +118,8 @@ pub(super) fn born_with(property: &str) -> bool {
 /// what they were emitted with ([`Kept::born`]), and its flights ([`Kept::flown`]).
 #[derive(Default)]
 pub(super) struct Drawn {
+	/// The frame of the latest of its births
+	pub(super) newest: f32,
 	pub(super) births: Births,
 	pub(super) born: Born,
 	pub(super) flown: Flown,
@@ -221,8 +223,9 @@ impl Slot {
 			return None;
 		}
 		let placed_by_sets = self.kept.worked.as_ref().is_some_and(|worked| worked.historical || worked.told);
+		let newest = self.births.iter().map(|birth| birth.at).fold(f32::NEG_INFINITY, f32::max);
 		let (born, flown) = (self.kept.born.take(), std::mem::take(&mut self.kept.flown));
-		(placed_by_sets || born.is_some() || flown.cut.is_some()).then(|| Drawn { births: if placed_by_sets { std::mem::take(&mut self.births) } else { Births::default() }, born, flown })
+		(placed_by_sets || born.is_some() || flown.cut.is_some()).then(|| Drawn { newest, births: if placed_by_sets { std::mem::take(&mut self.births) } else { Births::default() }, born, flown })
 	}
 
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
@@ -293,6 +296,11 @@ impl LiveEmitters {
 	/// The view an emitter is drawn with, by its instance and which of its systems it is ([`system_key`]).
 	pub(super) fn mask(&self, emitter: (Ref, u64)) -> Option<Arc<super::Timeline>> {
 		self.slots[self.slot(emitter)?].kept.view.as_ref()?.mask()
+	}
+
+	/// From when on it has what moves its particles now, where what it had before is folded ([`Flown::cut`]).
+	pub(super) fn cut(&self, emitter: (Ref, u64)) -> Option<f32> {
+		Some(self.slots[self.slot(emitter)?].kept.flown.cut?.from)
 	}
 
 	/// None: it isn't drawn. Its view, if it has one.
@@ -498,14 +506,18 @@ impl Resolved<'_> {
 				*at = at.min(oldest);
 			}
 		}
+		let mut parked = live.births.lock();
+		// (one that left the world is cleared as it goes: none of its particles is there again when it is back)
+		parked.retain(|(id, _), drawn| document.dom.get_by_ref(*id).is_some() && self.timelines.get(id).and_then(|timeline| timeline.last_clear(self.time)).is_none_or(|cleared| drawn.newest >= cleared));
 		// one that left the scene goes on from its last change drawn when it is back ([`Flown::park`])
-		for ((id, _), drawn) in live.births.lock().iter() {
+		for ((id, _), drawn) in parked.iter() {
 			if let Some(cut) = &drawn.flown.cut {
 				let recent = cut.set.max(self.time - LONGEST_LIFE) - NEED_MARGIN;
 				let from = needs.born.entry(*id).or_insert(recent);
 				*from = from.min(recent);
 			}
 		}
+		drop(parked);
 		// (trails are drawn before: their scans are this frame's)
 		for slot in &emitters.trails {
 			if let Some(scan) = &slot.scan {

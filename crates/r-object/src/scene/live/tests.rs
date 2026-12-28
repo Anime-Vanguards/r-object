@@ -2877,14 +2877,17 @@
 
 	/// An emitter on a part that moves in every frame, its Acceleration set in every frame and its LockedToPart now and then, with
 	/// four particles out as its clock stops at 2 s and goes on at 85 s: `still` with the camera away, or with a TimeScale of 0, or
-	/// that with the emitter in a Folder from 5 to 80 s. Its particles in the frames drawn (all, or a few resolved anew), and how
-	/// many actions, states and events each frame held.
+	/// that with the emitter in a Folder from 5 to 80 s. Or it goes on at a tenth ("slow"), with a Drag set now and then, or so with
+	/// the emitter in the Folder ("away") and its Acceleration set to the same again and again. Its particles in the frames drawn
+	/// (all, or a few resolved anew), and how many actions, states and events each frame held.
 	#[allow(clippy::type_complexity)]
 	fn long_still(still: &str, mode: super::Mode, fast: bool) -> (Vec<(usize, Vec<(u64, f32, glam::Vec3, glam::Vec3)>)>, Vec<usize>) {
+		let (away, slow) = (still == "away", ["slow", "away"].contains(&still));
+		let life = if slow { 20.0 } else { 5.0 };
 		let bytes = model(vec![
 			InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
 				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("LockedToPart", true)
-					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(5.0, 5.0))),
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life, life))),
 			InstanceBuilder::new("Folder").with_name("Bin"),
 		]);
 		let parents = [String::new(), String::new()];
@@ -2894,21 +2897,24 @@
 		let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
 		let (mut seen, mut held) = (Vec::new(), Vec::new());
 		for i in 0..=700usize {
-			let mut actions = vec![moved(i, (i % 5) as f64 * 0.5), set(i, "Acceleration", serde_json::json!([(i % 7) as f64 - 2.0, 0, (i % 4) as f64]))];
+			let pull = if away && i >= 30 { [3.0, 0.0, 0.0] } else { [(i % 7) as f64 - 2.0, 0.0, (i % 4) as f64] };
+			let mut actions = vec![moved(i, (i % 5) as f64 * 0.5), set(i, "Acceleration", serde_json::json!(pull))];
 			match i {
 				8 | 10 => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "emit": 2})),
 				// (moves and a set that come a frame late: the first and the last have the scene resolved anew)
 				350 | 670 => actions.insert(0, moved(i - 1, 3.0)),
-				355 => actions.insert(0, set(i - 1, "Acceleration", serde_json::json!([9, 9, 9]))),
-				40 if still == "gone" => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Bin"})),
-				640 if still == "gone" => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Arm"})),
+				355 if !away => actions.insert(0, set(i - 1, "Acceleration", serde_json::json!([9, 9, 9]))),
+				100 | 300 | 500 | 655 if still == "slow" => actions.push(set(i, "Drag", (i as f64 / 1000.0).into())),
+				450 if away => actions.push(set(i, "Drag", 0.2.into())),
+				40 if still == "gone" || away => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Bin"})),
+				640 if still == "gone" || away => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Arm"})),
 				_ => {}
 			}
-			if [12, 22, 31, 35, 660].contains(&i) || still != "gone" && [120, 230, 400, 410].contains(&i) {
+			if [12, 22, 31, 35, 660].contains(&i) || !away && [120, 230, 400, 410].contains(&i) {
 				actions.push(set(i, "LockedToPart", [22, 35, 230, 410].contains(&i).into()));
 			}
 			if still != "unseen" && (i == 16 || i == 680) {
-				actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": usize::from(i == 680)}));
+				actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": if i == 680 { 1.0 } else if slow { 0.1 } else { 0.0 }}));
 			}
 			let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
 			let x = if still == "unseen" && (16..680).contains(&i) { 4000.0 } else { 0.0 };
@@ -2956,10 +2962,186 @@
 		long_still_is_kept("frozen");
 	}
 
+	/// The same at a TimeScale of 0.1, where a particle is out for longer than the longest life of the recording's time.
+	#[test]
+	fn a_slow_flight_takes_a_limited_room() {
+		long_still_is_kept("slow");
+	}
+
 	/// The same for an emitter that leaves the scene and comes back after longer than any particle lives.
 	#[test]
 	fn a_flight_goes_on_when_its_emitter_is_back() {
 		long_still_is_kept("gone");
+	}
+
+	/// The same with its clock running: a property whose sets from a moment are forgotten has what it had as the emitter left.
+	#[test]
+	fn a_slow_flight_goes_on_when_its_emitter_is_back() {
+		long_still_is_kept("away");
+	}
+
+	/// The particles of the first emitter drawn: which each is, its age, place and velocity.
+	fn flying(live: &mut Live) -> Vec<(u64, f32, glam::Vec3, glam::Vec3)> {
+		live.frame().unwrap().particles.first().map_or(Vec::new(), |emitter| crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.age, particle.position, particle.velocity)).collect())
+	}
+
+	fn fly_alike(case: &str, seen: &[(u64, f32, glam::Vec3, glam::Vec3)], whole: &[(u64, f32, glam::Vec3, glam::Vec3)]) {
+		assert_eq!(seen.len(), whole.len(), "{case}");
+		for (seen, whole) in seen.iter().zip(whole) {
+			assert!((seen.0, seen.1) == (whole.0, whole.1) && seen.2.distance(whole.2) < 2e-4 && seen.3.distance(whole.3) < 2e-4, "{case}: {seen:?} and not {whole:?}");
+		}
+	}
+
+	/// An emitter on a still part, and a Folder.
+	fn arm_and_bin(life: f32) -> Vec<u8> {
+		model(vec![
+			InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+					.with_property("Speed", rbx_dom_weak::types::NumberRange::new(10.0, 10.0)).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life, life))),
+			InstanceBuilder::new("Folder").with_name("Bin"),
+		])
+	}
+
+	/// What moves a particle acts for as long as its emitter's clock ran by each, with hundreds of TimeScales between two changes and
+	/// all that is behind forgotten: drawn throughout, in a Folder for a while with changes meanwhile, and with the camera turned away
+	/// in every other frame.
+	#[test]
+	fn a_flight_goes_by_its_clock_however_often_that_changes() {
+		let bytes = arm_and_bin(20.0);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 60.0;
+		let samples = [200, 251, 300, 400, 551, 553, 600, 640];
+		let run = |form: &str, mode: super::Mode, fast: bool| -> Vec<Vec<_>> {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=640usize).filter_map(|i| {
+				let dust = |what: serde_json::Value| {
+					let mut action = serde_json::json!({"at": time(i), "target": "Arm.Dust"});
+					action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+					action
+				};
+				let mut actions = vec![dust(serde_json::json!({"timeScale": if i % 2 == 0 { 1.0 } else { 0.2 }}))];
+				match i {
+					60 => actions.push(dust(serde_json::json!({"emit": 2}))),
+					240 => actions.push(dust(serde_json::json!({"set": {"Acceleration": [0, 0, 6]}}))),
+					288 => actions.push(dust(serde_json::json!({"set": {"Acceleration": [5, 0, 0]}}))),
+					420 => actions.push(dust(serde_json::json!({"set": {"Drag": 0.25}}))),
+					252 if form == "away" => actions.push(dust(serde_json::json!({"parent": "Bin"}))),
+					552 if form == "away" => actions.push(dust(serde_json::json!({"parent": "Arm"}))),
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if form == "turns" && i % 2 == 1 { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				let drawn = (mode != super::Mode::Anew || samples.contains(&i)).then(|| flying(&mut live));
+				live.forget_before_all(time(i) as f32 - 0.05);
+				drawn.filter(|_| samples.contains(&i))
+			}).collect()
+		};
+		let mut wrong = Vec::new();
+		for form in ["drawn", "away", "turns"] {
+			let whole = run(form, super::Mode::Anew, true);
+			assert_eq!(whole.iter().map(Vec::len).collect::<Vec<_>>(), if form == "away" { [2, 2, 0, 0, 0, 2, 2, 2] } else { [2; 8] }, "{form}");
+			for fast in [true, false] {
+				for ((seen, whole), i) in run(form, super::Mode::Kept, fast).iter().zip(&whole).zip(samples) {
+					let case = format!("{form}, fast {fast}, frame {i}");
+					if let Err(error) = std::panic::catch_unwind(|| fly_alike(&case, seen, whole)) {
+						wrong.push(error.downcast_ref::<String>().cloned().unwrap_or_default());
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// A frame from before the change up to which an emitter's flights are folded: its particles are where they were then, and where
+	/// they were going once the recording is there again.
+	#[test]
+	fn a_flight_goes_back_with_the_recording() {
+		let bytes = arm_and_bin(20.0);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 8.0;
+		let run = |mode: super::Mode| -> Vec<Vec<_>> {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			(0..=70usize).map(|i| {
+				let at = if i == 60 { time(30) + 0.03 } else { time(i) };
+				let mut actions = Vec::new();
+				if i < 58 {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "set": {"Acceleration": [(i % 7) as f64 - 2.0, 0, (i % 4) as f64]}}));
+				}
+				if [8, 20].contains(&i) {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "emit": 2}));
+				}
+				if [40, 48].contains(&i) {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "parent": if i == 40 { "Bin" } else { "Arm" }}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				flying(&mut live)
+			}).collect()
+		};
+		let (whole, seen) = (run(super::Mode::Anew), run(super::Mode::Kept));
+		assert_eq!([39, 45, 59, 60, 61, 70].map(|i| whole[i].len()), [4, 0, 4, 4, 4, 4]);
+		assert!((whole[60][0].1 - whole[30][0].1 - 0.03).abs() < 1e-4, "{:?} after {:?}", whole[60][0], whole[30][0]);
+		for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+			fly_alike(&format!("frame {i}"), seen, whole);
+		}
+	}
+
+	/// What a live scene keeps of an emitter that isn't drawn, it keeps for as long as its particles can be there again: one in a
+	/// Folder's stays, one out of the world's doesn't, whatever of it was kept.
+	#[test]
+	fn an_emitter_out_of_the_world_leaves_no_births_behind() {
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(5.0, 5.0)));
+		let names = ["Pulled", "Aged", "Moved", "Binned"];
+		let bytes = model(vec![InstanceBuilder::new("Model").with_name("World").with_children(names.map(part)), InstanceBuilder::new("Folder").with_name("Bin")]);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 16.0;
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=50usize).map(|i| {
+				let mut actions = Vec::new();
+				let mut act = |target: String, what: serde_json::Value| {
+					let mut action = serde_json::json!({"at": time(i), "target": target});
+					action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+					actions.push(action);
+				};
+				for name in names {
+					let (part, dust) = (format!("World.{name}"), format!("World.{name}.Dust"));
+					if i < 12 {
+						match name {
+							"Aged" => act(dust.clone(), serde_json::json!({"set": {"Speed": [i, i]}})),
+							"Moved" => act(part.clone(), serde_json::json!({"set": {"CFrame": [i, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})),
+							_ => act(dust.clone(), serde_json::json!({"set": {"Acceleration": [i, 0, 0]}})),
+						}
+					}
+					if [4, 8, 40].contains(&i) {
+						act(dust.clone(), serde_json::json!({"emit": 2}));
+					}
+					match (i, name) {
+						(14, "Binned") => act(dust, serde_json::json!({"parent": "Bin"})),
+						(14, _) => act(part, serde_json::json!({"parent": ""})),
+						(30, "Pulled") => act(part, serde_json::json!({"parent": "World"})),
+						_ => {}
+					}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let births: Vec<_> = live.frame().unwrap().particles.iter().map(|emitter| emitter.births.as_ref().map_or(0, |births| births.len())).collect();
+				(births, live.kept.as_ref().map_or(0, |(state, ..)| state.parked()))
+			}).collect::<Vec<_>>()
+		};
+		let whole = run(super::Mode::Anew, true);
+		for fast in [true, false] {
+			let seen = run(super::Mode::Kept, fast);
+			for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+				assert_eq!(seen.0, whole.0, "fast {fast}, frame {i}");
+			}
+			let parked = seen.iter().map(|seen| seen.1).collect::<Vec<_>>();
+			// (nothing is set aside where each frame's history is worked out again)
+			assert_eq!([13, 16, 29, 50].map(|i| parked[i]), if fast { [0, 1, 1, 1] } else { [0; 4] }, "fast {fast}: {parked:?}");
+		}
 	}
 
 	/// The same for one that is back after a second, its clock running and what moves its particles changing all along: those out from

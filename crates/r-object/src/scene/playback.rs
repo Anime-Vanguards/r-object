@@ -4775,9 +4775,12 @@ impl Resolved<'_> {
 		self.rate_prefixes = kept.rate_prefixes;
 		self.rate_prefixes.retain(|_, scan| scan.index <= common);
 		if common < kept.grid.len() {
-			// (what the oldest particles were emitted with holds: the sets from then are forgotten)
+			// (what the oldest particles were emitted with holds: the sets from then are forgotten. So do their flights, but where
+			// they were folded up to a set that is still to come, back before it)
+			let time = self.time;
+			let flown = |flown: Flown| if flown.cut.is_none_or(|cut| cut.set <= time + 1e-6) { flown } else { Flown::default() };
 			if let Some(live) = self.live.as_mut() {
-				*live.births.get_mut() = kept.births.into_iter().map(|(key, drawn)| (key, live_emitters::Drawn { births: Births::default(), ..drawn })).collect();
+				*live.births.get_mut() = kept.births.into_iter().map(|(key, drawn)| (key, live_emitters::Drawn { births: Births::default(), flown: flown(drawn.flown), ..drawn })).collect();
 			}
 			return;
 		}
@@ -6115,13 +6118,18 @@ impl Resolved<'_> {
 		let [pull, drag, locked] = self.force_channels.get(&referent)?.map(|index| index.map(|index| &self.channels[index]));
 		// (what the file holds may be a word: [`nonfinite::number`])
 		let number = |value: &serde_json::Value| nonfinite::number(value).map(|value| value as f32);
-		let value = |channel: &Channel, t: f32| channel.at(t).or_else(|| channel.initial.clone());
+		// (one whose sets from then are forgotten: what it was at the cut)
+		let was: flown::Forces = cut.map(|cut| cut.forces).unwrap_or_default();
+		fn held<T>(value: Option<Option<T>>, now: T, was: T) -> T {
+			value.map_or(now, |value| value.unwrap_or(was))
+		}
 		let at = |t: f32| -> flown::Forces {
-			let axes = |value: serde_json::Value| value.as_array().filter(|axes| axes.len() == 3).map(|axes| Vec3::from_array([0, 1, 2].map(|axis| number(&axes[axis]).unwrap_or_default())));
+			let value = |channel: Option<&Channel>| channel.map(|channel| channel.at(t).or_else(|| channel.initial.clone().filter(|_| cut.is_none())));
+			let axes = |value: serde_json::Value| value.as_array().filter(|axes| axes.len() == 3).map(|axes| Vec3::from_array([0, 1, 2].map(|axis| number(&axes[axis]).unwrap_or_default()))).unwrap_or_default();
 			(
-				pull.map_or(emitter.acceleration, |channel| value(channel, t).and_then(axes).unwrap_or_default()),
-				drag.map_or(emitter.drag, |channel| value(channel, t).as_ref().and_then(number).unwrap_or_default()),
-				locked.map_or(emitter.locked_to_part, |channel| value(channel, t).and_then(|value| value.as_bool()).unwrap_or_default()),
+				held(value(pull).map(|value| value.map(axes)), emitter.acceleration, was.0),
+				held(value(drag).map(|value| value.map(|value| number(&value).unwrap_or_default())), emitter.drag, was.1),
+				held(value(locked).map(|value| value.map(|value| value.as_bool().unwrap_or_default())), emitter.locked_to_part, was.2),
 			)
 		};
 		let clock = |from: f32| timeline.particle_time(-self.playback.prewarm, from);
