@@ -324,8 +324,13 @@ impl RootReuse {
 					if let Some(&leaf) = self.stretches.leaf_of.get(&referent)
 						&& document.dom.get_by_ref(leaf).is_some_and(|instance| instance.parent().is_some())
 					{
-						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
+						let instance = document.dom.get_by_ref(referent);
+						let value = instance.and_then(|instance| instance.properties.get(&name).cloned());
 						out.leaves.entry(leaf).or_default().push((referent, name, value));
+						// (an attachment that shows itself at this moment draws a sphere of its own)
+						if instance.is_some_and(super::adornments::is_visible_attachment) {
+							out.non_leaf.insert(leaf);
+						}
 					}
 					if name == "Name" && !self.leaf_parts.contains_key(&referent) {
 						out.dirty_ancestors.insert(referent);
@@ -389,15 +394,8 @@ fn leaf_part_members(document: &Document, root: Ref, named_by: &FastMap<Ref, Vec
 	let mut stack = vec![root];
 	while let Some(current) = stack.pop() {
 		let instance = document.dom.get_by_ref(current)?;
-		if current != root {
-			let class = instance.class.as_str();
-			if props::class_is_a(class, "BasePart")
-				|| props::class_is_a(class, "LayerCollector")
-				|| matches!(class, "Humanoid" | "Bone" | "Highlight" | "Beam" | "Trail" | "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "MaterialVariant")
-				|| (class == "Attachment" && (instance.parent() != root || props::bool(instance, "Visible", false)))
-			{
-				return None;
-			}
+		if current != root && (kept::slot_can_emit(document, instance) || instance.class == "Bone" || instance.class == "Attachment" && instance.parent() != root) {
+			return None;
 		}
 		members.push(current);
 		stack.extend_from_slice(instance.children());
@@ -2960,6 +2958,38 @@ mod reuse_tests {
 			assert!(reused == extract(&document), "at {time} s");
 			let expected = if (1.0..2.0).contains(&time) { 0.5 } else { 0.0 };
 			assert_eq!(reused.parts[0].transparency, expected, "at {time} s");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// What draws a piece of its own under a part that moves with its parent keeps it: a SelectionBox, a handle adornment, an attachment
+	/// a playback shows.
+	#[test]
+	fn a_nested_part_keeps_what_draws_under_it() {
+		use crate::scene::playback::{Playback, spec};
+		let mut model = ModelBuilder::new("Roots");
+		let spec_of = |name: &str, x: f32| PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() };
+		let moving = model.part(&spec_of("Moving", 0.0));
+		for (index, (class, name)) in [("SelectionBox", "Box"), ("BoxHandleAdornment", "Handle"), ("Attachment", "Shown"), ("StringValue", "Plain")].into_iter().enumerate() {
+			let nested = model.part(&spec_of(&format!("Nested{index}"), 4.0 + 4.0 * index as f32));
+			model.dom.transfer_within(nested, moving);
+			let child = model.child(nested, InstanceBuilder::new(class).with_name(name));
+			if index < 2 {
+				model.set(child, "Adornee", Variant::Ref(nested));
+			}
+		}
+		let mut document = model.into_document();
+		document.roots = vec![moving];
+		let set = |text: &str| spec::set(text).unwrap();
+		let playback = Playback { actions: vec![set("Roots.Moving.Transparency=0.5@1"), set("Roots.Moving.Nested2.Shown.Visible=true@2"), set("Roots.Moving.Nested2.Shown.Visible=false@3")], ..Default::default() };
+		let mut reuse: Option<RootReuse> = None;
+		for time in [0.0f32, 0.5, 1.5, 2.5, 3.5, 2.25, 0.25] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			let reused = extract_reusing(&document, reuse, &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			assert!(reused.parts.len() > 5, "the box's and the handle's pieces are drawn");
 			undo.restore(&mut document);
 		}
 	}

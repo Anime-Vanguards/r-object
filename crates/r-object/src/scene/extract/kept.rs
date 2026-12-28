@@ -2424,7 +2424,7 @@ impl KeptWalk {
 /// under its current parent. Classes outside this set (e.g. `Model`, `Folder`, `Script`, `Decal`,
 /// `PointLight`, `Attachment`/`Bone` under a `BasePart` or `Attachment`, undrawn Constraint
 /// subclasses) always produce empty `Entries`.
-fn slot_can_emit(document: &Document, instance: &Instance) -> bool {
+pub(super) fn slot_can_emit(document: &Document, instance: &Instance) -> bool {
 	let class = instance.class.as_str();
 	if props::class_is_a(class, "LayerCollector")
 		|| class == "Humanoid"
