@@ -476,6 +476,8 @@ return function(Context)
 			{ name = "sun", lighting = { Brightness = 3 } },
 			{ name = "outdoor", lighting = { OutdoorAmbient = { 128, 128, 128 } } },
 		}
+	else
+		error(`unknown Context.Phase "{Phase}"`)
 	end
 	Root.Parent = workspace
 	return Layout

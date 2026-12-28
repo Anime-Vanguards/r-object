@@ -20,6 +20,9 @@
 return function(Context)
 	local AssetService = game:GetService("AssetService")
 	local Phase = Context and Context.Phase or "sun"
+	if not table.find({ "sun", "lights", "forest", "sweep" }, Phase) then
+		error(`unknown Context.Phase "{Phase}"`)
+	end
 	local Root = Instance.new("Model")
 	Root.Name = "LeafShadows"
 

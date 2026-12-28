@@ -373,7 +373,7 @@ return function(Context)
 		do
 			local O = Spot(0)
 			Block(G, "x-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				local At = O + Vector3.new(Side * 4, 0, 0)
 				local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }
 				local A0, A1 = Pair(G, `x{Side}-a`, At, Vector3.new(-2.5, -2.5, 0), Vector3.new(2.5, 2.5, 0))
@@ -387,7 +387,7 @@ return function(Context)
 		do
 			local O = Spot(1)
 			Block(G, "p-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				local At = O + Vector3.new(Side * 5, 0, 0)
 				local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }
 				local A0, A1 = Pair(G, `p{Side}-a`, At, Vector3.new(-3, -0.4, 0), Vector3.new(1.5, -0.4, 0))
@@ -402,7 +402,7 @@ return function(Context)
 			local O = Spot(2)
 			Block(G, "s-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
 			local Emit = {}
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				for Row, Sizes in { { 2, 2 }, { 2, 1.6 } } do
 					local At = O + Vector3.new(Side * 4, Row == 1 and 2 or -2, 0)
 					local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }

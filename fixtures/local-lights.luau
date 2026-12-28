@@ -256,6 +256,8 @@ return function(Context)
 				table.insert(Layout, { name = Name, x = Origin.X, y = Origin.Y, z = Origin.Z, lx = At.X, ly = At.Y, lz = At.Z, eye = { Origin.X, Case.Height or 136, Origin.Z - 0.01 }, target = { Origin.X, 0, Origin.Z }, fov = 70, half = Half })
 			end
 		end
+	else
+		error(`unknown Context.Phase "{Phase}"`)
 	end
 	Root.Parent = workspace
 	return Layout

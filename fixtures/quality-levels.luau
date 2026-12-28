@@ -944,7 +944,7 @@ return function(Context)
 		-- standing on the floor, plates, slabs and blocks floating 8 studs up, and blocks and walls whose faces turned from
 		-- the sun (+X) are read up their height; seen straight down from far (past every level's shadow maps) under the sun
 		-- 26 and 70 degrees up, straight overhead and 45 degrees up along X, and from the side away from the sun
-		local function Cell(Name, Corner, Size, Floor, Shape)
+		local function Cell(Name, Corner, Size, Shape)
 			-- a box by its minimum corner (on the 4-stud voxels when the corner and size are multiples of 4)
 			local Part = Block(Name, Size, Corner + Size / 2, PALE)
 			if Shape then
