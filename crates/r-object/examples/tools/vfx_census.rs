@@ -330,25 +330,23 @@ fn vertical(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instanc
 	}
 }
 
-/// An attachment's world position (its part's CFrame times its own, through attachments inside
+/// An attachment's world CFrame (its part's CFrame times its own, through attachments inside
 /// attachments), None outside a part.
-fn attachment_position(dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) -> Option<glam::Vec3> {
+fn attachment_cframe(dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) -> Option<glam::Affine3A> {
 	let attachment = dom.get_by_ref(referent).filter(|instance| props::class_is_a(instance.class.as_str(), "Attachment"))?;
 	let local = props::cframe(attachment, "CFrame").unwrap_or(glam::Affine3A::IDENTITY);
 	let parent = dom.get_by_ref(attachment.parent())?;
-	let world = if props::class_is_a(parent.class.as_str(), "BasePart") {
-		props::cframe(parent, "CFrame")? * local
-	} else if props::class_is_a(parent.class.as_str(), "Attachment") {
-		glam::Affine3A::from_translation(attachment_position(dom, attachment.parent())?) * local
+	if props::class_is_a(parent.class.as_str(), "BasePart") {
+		Some(props::cframe(parent, "CFrame")? * local)
 	} else {
-		return None;
-	};
-	Some(glam::Vec3::from(world.translation))
+		Some(attachment_cframe(dom, attachment.parent())? * local)
+	}
 }
 
 fn beam(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instance) {
 	census.count("beam: total");
-	let ends = (props::reference(instance, "Attachment0").and_then(|end| attachment_position(dom, end)), props::reference(instance, "Attachment1").and_then(|end| attachment_position(dom, end)));
+	let end = |name: &str| props::reference(instance, name).and_then(|end| attachment_cframe(dom, end)).map(|cframe| cframe.translation);
+	let ends = (end("Attachment0"), end("Attachment1"));
 	if let (Some(a), Some(b)) = ends {
 		let apart = a.distance(b);
 		let curved = props::f32(instance, "CurveSize0", 0.0) != 0.0 || props::f32(instance, "CurveSize1", 0.0) != 0.0;
@@ -576,7 +574,8 @@ fn effects(files: &[String]) {
 				let Some(instance) = dom.get_by_ref(child) else {
 					continue;
 				};
-				let path = if prefix.is_empty() { instance.name.to_string() } else { format!("{prefix}.{}", instance.name) };
+				let mut path = prefix.clone();
+				r_object::scene::load::push_segment(&mut path, &instance.name);
 				if props::class_is_a(instance.class.as_str(), "BasePart") || instance.class == "Model" {
 					roots.push((child, path));
 				} else if matches!(instance.class.as_str(), "Folder" | "Configuration") {

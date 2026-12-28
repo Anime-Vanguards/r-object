@@ -938,6 +938,15 @@ fn warm_deduplicates_identical_cdn_content_hashes() {
 	}
 }
 
+/// A thumbnail that Roblox is still making when the waits are over counts as one that could not be fetched.
+#[test]
+fn a_thumbnail_never_made_counts_as_failed() {
+	let thumbs = MockServer::start(|_| Reply::json(r#"{"data":[{"targetId":7,"state":"Pending","imageUrl":""}]}"#));
+	let a = assets(AssetConfig::new(temp_state("warm-pending")), endpoints(&thumbs, &thumbs), true);
+	let report = a.warm(&[crate::Download::Asset("rbxthumb://type=Asset&id=7&w=420&h=420".into())]);
+	assert_eq!((report.downloaded, report.cached, report.failed), (0, 0, 1));
+}
+
 #[test]
 fn warm_batches_rbxthumb_thumbnails_by_kind_and_size() {
 	let cdn = MockServer::start(|r| {

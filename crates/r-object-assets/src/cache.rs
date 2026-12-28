@@ -281,51 +281,72 @@ impl DiskCache {
 	}
 }
 
+/// A file under a temporary name, removed unless it was renamed into place: a full drive or a refused rename leaves none behind.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+	fn drop(&mut self) {
+		if !self.0.as_os_str().is_empty() {
+			let _ = std::fs::remove_file(&self.0);
+		}
+	}
+}
+
 /// A unique temporary name next to `path` (its directory created).
-fn temp_beside(path: &Path) -> std::io::Result<PathBuf> {
+fn temp_beside(path: &Path) -> std::io::Result<Temp> {
 	let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent directory"))?;
 	std::fs::create_dir_all(dir)?;
 	let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("entry");
 	let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
 	let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-	Ok(dir.join(format!(".{name}.{}.{unique}.{nanos}.tmp", std::process::id())))
+	Ok(Temp(dir.join(format!(".{name}.{}.{unique}.{nanos}.tmp", std::process::id()))))
 }
 
 /// Writes `bytes` to a unique temporary file next to `path` and renames it into place. When the
-/// rename fails because another process holds or just replaced the target, an existing target
-/// counts as success (same URI, same content).
+/// rename fails because another process holds the target, one that holds `bytes` already or that another
+/// writer placed meanwhile counts as success; an older one is an error, not the new content.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+	write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+	let before = placed(path);
 	let temp = temp_beside(path)?;
-	{
-		let mut file = std::fs::File::create(&temp)?;
-		file.write_all(bytes)?;
-	}
-	place(&temp, path)
+	write(&mut std::fs::File::create(&temp.0)?)?;
+	place(temp, path, before)
 }
 
 /// Makes `path` another name of the file `source` names (a hard link; a copy where no link can be
 /// made: another volume, a file at the file system's link limit), through a temporary name and a
 /// rename as [`write_atomic`].
 pub(crate) fn link_atomic(source: &Path, path: &Path) -> std::io::Result<()> {
+	let before = placed(path);
 	let temp = temp_beside(path)?;
-	if std::fs::hard_link(source, &temp).is_err()
-		&& let Err(error) = std::fs::copy(source, &temp)
-	{
-		let _ = std::fs::remove_file(&temp);
-		return Err(error);
+	if std::fs::hard_link(source, &temp.0).is_err() {
+		std::fs::copy(source, &temp.0)?;
 	}
-	place(&temp, path)
+	place(temp, path, before)
 }
 
-/// Renames `temp` to `path` (see [`write_atomic`]).
-fn place(temp: &Path, path: &Path) -> std::io::Result<()> {
+/// Which file lies at `path`: its time and size (none: no file there).
+fn placed(path: &Path) -> Option<(SystemTime, u64)> {
+	let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+	Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Renames `temp` to `path`, where `before` lay when its write began (see [`write_atomic`]).
+fn place(mut temp: Temp, path: &Path, before: Option<(SystemTime, u64)>) -> std::io::Result<()> {
 	let mut last_error = None;
 	for attempt in 0..5u32 {
-		match std::fs::rename(temp, path) {
-			Ok(()) => return Ok(()),
+		match std::fs::rename(&temp.0, path) {
+			Ok(()) => {
+				// (its name is free: nothing to remove)
+				temp.0 = PathBuf::new();
+				return Ok(());
+			}
 			Err(e) => {
-				if path.is_file() && attempt > 0 {
-					let _ = std::fs::remove_file(temp);
+				let same = || std::fs::read(path).is_ok_and(|there| std::fs::read(&temp.0).is_ok_and(|new| there == new));
+				if attempt > 0 && placed(path).is_some_and(|now| before != Some(now) || same()) {
 					return Ok(());
 				}
 				last_error = Some(e);
@@ -333,7 +354,6 @@ fn place(temp: &Path, path: &Path) -> std::io::Result<()> {
 			}
 		}
 	}
-	let _ = std::fs::remove_file(temp);
 	Err(last_error.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
@@ -529,6 +549,46 @@ mod tests {
 		assert_eq!(disk.paths(&key), files(&root.join("b/assets"), name));
 		assert_eq!(disk.read_meta(&key).unwrap().uri, "rbxassetid://88?version=3", "what an older build looks for");
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// A write that ends early (a full drive) leaves nothing in the folder, and what was there stays.
+	#[test]
+	fn a_failed_write_leaves_no_temporary_file() {
+		let dir = std::env::temp_dir().join(format!("r-object-assets-failed-write-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let path = dir.join("file.bin");
+		write_atomic(&path, b"old").unwrap();
+		let full = write_atomic_with(&path, |file| {
+			file.write_all(b"half of it")?;
+			Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+		});
+		assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+		// a link to nothing: neither the link nor the copy can be made
+		assert!(link_atomic(&dir.join("none.bin"), &path).is_err());
+		let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+		assert_eq!(left, ["file.bin"]);
+		assert_eq!(std::fs::read(&path).unwrap(), b"old");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A file another program holds open keeps its old content, and the write says so: a refresh reported the old bytes as the new ones.
+	#[cfg(windows)]
+	#[test]
+	fn a_held_file_is_not_said_to_be_replaced() {
+		use std::os::windows::fs::OpenOptionsExt;
+		let dir = std::env::temp_dir().join(format!("r-object-assets-held-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let path = dir.join("file.bin");
+		write_atomic(&path, b"old").unwrap();
+		// (FILE_SHARE_READ alone: nobody may replace or delete it)
+		let held = std::fs::File::options().read(true).share_mode(1).open(&path).unwrap();
+		assert!(write_atomic(&path, b"new").is_err());
+		write_atomic(&path, b"old").unwrap();
+		drop(held);
+		write_atomic(&path, b"new").unwrap();
+		assert_eq!(std::fs::read(&path).unwrap(), b"new");
+		assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

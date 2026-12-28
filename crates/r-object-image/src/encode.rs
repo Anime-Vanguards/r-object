@@ -663,8 +663,8 @@ mod tests {
 			}
 		}
 		// Full mip-chain bit-for-bit comparison (including non-multiple-of-4 mip levels down to 1x1)
-		for (width, height) in [(16, 8), (12, 12), (20, 12), (4, 4)] {
-			let seed = (width * 0x9e37_79b9) ^ (height * 0x85eb_ca6b);
+		for (width, height) in [(16u32, 8u32), (12, 12), (20, 12), (4, 4)] {
+			let seed = width.wrapping_mul(0x9e37_79b9) ^ height.wrapping_mul(0x85eb_ca6b);
 			let mut img = Image::from_rgba8(width, height, noise((width * height * 4) as usize, seed));
 			crate::generate_mips(&mut img);
 			let bc4 = encode_bc4(&img).unwrap();

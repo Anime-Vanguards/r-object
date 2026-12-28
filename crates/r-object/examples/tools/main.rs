@@ -26,7 +26,6 @@ tools!(
 	extract_model,
 	fetch_asset,
 	fetch_image,
-	filter_model,
 	gpu_probe,
 	gpu_start,
 	grep_model,
@@ -111,6 +110,11 @@ fn main() -> ExitCode {
 			ExitCode::from(2)
 		}
 	}
+}
+
+/// The first `most` characters of `text`: a cut at a byte can lie inside a character, and panics.
+fn clipped(text: &str, most: usize) -> &str {
+	text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
 }
 
 fn usage() -> String {

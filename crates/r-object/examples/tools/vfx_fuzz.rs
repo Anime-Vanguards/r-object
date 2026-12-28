@@ -496,14 +496,14 @@ pub fn main() -> anyhow::Result<()> {
 		let mut unhighlighted = effect.clone();
 		unhighlighted.highlights.clear();
 		let checked = draw(&renderer, &unhighlighted);
-		match (&first, &control, &again) {
-			(Ok(first), Ok(control), Ok(again)) => {
+		match (&first, &control, &again, &checked) {
+			(Ok(first), Ok(control), Ok(again), Ok(checked)) => {
 				let differ = first.chunks(4).zip(again.chunks(4)).filter(|(a, b)| a != b).count();
 				if differ > 0 {
 					notes.push(format!("drawn differently twice: {differ} pixels"));
 				}
 				// light that is not a finite number (R_OBJECT_NAN_CHECK draws it magenta)
-				let magenta = checked.as_ref().map(|image| image.chunks(4).filter(|pixel| pixel[..3] == [255, 0, 255]).count()).unwrap_or(0);
+				let magenta = checked.chunks(4).filter(|pixel| pixel[..3] == [255, 0, 255]).count();
 				if magenta > 0 {
 					notes.push(format!("{magenta} pixels of non-finite light"));
 				}
@@ -519,7 +519,7 @@ pub fn main() -> anyhow::Result<()> {
 				}
 			}
 			_ => {
-				for result in [&first, &control, &again] {
+				for result in [&first, &control, &again, &checked] {
 					if let Err(error) = result {
 						notes.push(error.clone());
 					}

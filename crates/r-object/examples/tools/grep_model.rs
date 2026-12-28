@@ -22,18 +22,20 @@ pub fn main() -> anyhow::Result<()> {
 				Variant::BinaryString(bytes) => String::from_utf8_lossy(bytes.as_ref()).to_string(),
 				_ => continue,
 			};
-			let lower = text.to_lowercase();
-			let mut start = 0;
-			while let Some(position) = lower[start..].find(&needle) {
-				let at = start + position;
-				let from = lower[..at].char_indices().rev().nth(context).map(|(i, _)| i).unwrap_or(0);
-				let to = (at + needle.len() + context).min(text.len());
-				let to = (to..=text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
-				let snippet: String = text[from..to].chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+			// lower case can be longer or shorter than the text: which of its characters each byte of it stands for
+			let characters: Vec<char> = text.chars().collect();
+			let (mut lower, mut of) = (String::new(), Vec::new());
+			for (index, character) in characters.iter().enumerate() {
+				lower.extend(character.to_lowercase());
+				of.resize(lower.len(), index);
+			}
+			for (at, found) in lower.match_indices(&needle).filter(|(_, found)| !found.is_empty()) {
+				let (first, last) = (of[at], of[at + found.len() - 1]);
+				let shown = &characters[first.saturating_sub(context)..(last + 1 + context).min(characters.len())];
+				let snippet: String = shown.iter().map(|&c| if c == '\n' { ' ' } else { c }).collect();
 				if seen.insert(snippet.clone()) {
 					println!("{}.{name}: {snippet}", document.path_of(referent));
 				}
-				start = at + needle.len();
 			}
 		}
 	}

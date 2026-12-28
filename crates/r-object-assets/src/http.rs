@@ -186,7 +186,8 @@ fn host_of(url: &str) -> String {
 /// Resolves a `Location` header against the URL that returned it.
 fn resolve_location(base: &str, location: &str) -> Option<String> {
 	let location = location.trim();
-	if location.contains("://") {
+	// (a URL in a relative one's query is not its own scheme)
+	if location.split_once("://").is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#'])) {
 		return Some(location.to_string());
 	}
 	let origin = origin_of(base)?;
@@ -801,6 +802,8 @@ mod tests {
 		assert_eq!(resolve_location(base, "//c.example/y").as_deref(), Some("https://c.example/y"));
 		assert_eq!(resolve_location(base, "/z").as_deref(), Some("https://a.example/z"));
 		assert_eq!(resolve_location(base, "w").as_deref(), Some("https://a.example/one/w"));
+		assert_eq!(resolve_location(base, "/login?next=https://b.example/x").as_deref(), Some("https://a.example/login?next=https://b.example/x"));
+		assert_eq!(resolve_location(base, "login?next=https://b.example/x").as_deref(), Some("https://a.example/one/login?next=https://b.example/x"));
 	}
 
 	#[test]

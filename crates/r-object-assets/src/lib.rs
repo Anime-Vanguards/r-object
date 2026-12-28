@@ -1078,9 +1078,8 @@ impl Assets {
 			size: bytes.len(),
 			kind: sniff_kind(&bytes).to_string(),
 		};
-		// A cache write failure does not fail the fetch
-		let _ = self.inner.disk.write(key, &bytes, &meta);
-		if config.refresh {
+		// A cache write failure does not fail the fetch; the disk then still has the old content
+		if self.inner.disk.write(key, &bytes, &meta).is_ok() && config.refresh {
 			self.inner.refreshed.lock().insert(key.to_string());
 		}
 		Ok(Fetched { uri: uri.to_string(), bytes, source: Source::Network })

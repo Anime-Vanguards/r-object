@@ -224,6 +224,8 @@ impl Assets {
 				}
 			}
 		}
+		// thumbnails still being made when the waits ran out
+		report.failed += round.len();
 		report
 	}
 

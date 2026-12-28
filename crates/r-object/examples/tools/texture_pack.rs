@@ -3,20 +3,14 @@
 // cargo run -p r-object --release --example tools -- texture_pack <out dir> [--full] <asset id>...
 use std::path::PathBuf;
 
+use r_object::render::texture_pack::tag;
 use r_object_assets::{AssetConfig, Assets};
-
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-	let open = format!("<{name}>");
-	let start = text.find(&open)? + open.len();
-	let end = text[start..].find('<')? + start;
-	Some(text[start..end].trim())
-}
 
 pub fn main() -> anyhow::Result<()> {
 	let mut args = std::env::args().skip(1);
 	let out = PathBuf::from(args.next().expect("out dir"));
 	std::fs::create_dir_all(&out)?;
-	let assets = Assets::new(AssetConfig { repo_dir: Some(std::env::current_dir()?), ..AssetConfig::default() });
+	let assets = Assets::new(AssetConfig { repo_dir: Some(std::env::current_dir()?), ..AssetConfig::new(r_object::output::state_dir()) });
 	let mut full = false;
 	for id in args {
 		if id == "--full" {

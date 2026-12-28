@@ -30,7 +30,8 @@ pub struct TexturePack {
 }
 
 /// A tag's text (the tag may carry attributes: `<usage version="1">3</usage>`).
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+#[doc(hidden)]
+pub fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 	let open = format!("<{name}");
 	let mut from = 0;
 	let start = loop {
