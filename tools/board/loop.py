@@ -432,10 +432,11 @@ def state_of(kept):
 		folders[:] = [f for f in folders if f not in ("services", "work")]
 		to = mine / Path(root).relative_to(kept)
 		to.mkdir(parents=True, exist_ok=True)
-		shared = to.relative_to(mine).parts[:1] in (("assets",), ("textures",))  # (named by what they hold, never written again: 300 MB)
+		# (named by what they hold and never written again, 300 MB; and the kept GUIs, 2,800 small files: a new one is written beside and renamed over)
+		shared = to.relative_to(mine).parts[:1] in (("assets",), ("textures",))
 		for f in files:
 			try:
-				(os.link if shared else shutil.copy2)(Path(root) / f, to / f)
+				(os.link if shared or f.endswith(".gui") else shutil.copy2)(Path(root) / f, to / f)
 			except OSError:
 				shutil.copy2(Path(root) / f, to / f)
 	try:

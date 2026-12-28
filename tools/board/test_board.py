@@ -1824,7 +1824,9 @@ class Loop(unittest.TestCase):
 				with loop.state_of(kept) as mine:
 					self.assertEqual(loop.STATE[0], mine)
 					self.assertEqual(there(mine), files)
-					(mine / "guis/r/a.gui").write_bytes(b"drawn anew")
+					# (a kept GUI is a link to the baseline's: r-object writes a new one beside it and renames that over it, output::write_atomic)
+					(mine / "guis/r/a.tmp1-0").write_bytes(b"drawn anew")
+					(mine / "guis/r/a.tmp1-0").replace(mine / "guis/r/a.gui")
 					(mine / "guis/r/b.gui").write_bytes(b"another")
 					(mine / "gpu.json").write_bytes(b"[]")
 				self.assertFalse(mine.exists())
