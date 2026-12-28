@@ -274,10 +274,10 @@ impl CpuVolumes {
 /// r-object's own volume ([`own`]) for the install's file at `path` (in small letters), where no install has it: a DX10 DDS
 /// file of an R8 3D texture with its levels, as [`read_volume`] reads it.
 pub(super) fn stand_in(path: &str) -> Option<Vec<u8>> {
-	let (shape, detail) = own::volumes();
+	// (by the file's name first: this is asked about every built-in file, and making the volumes takes a fast computer's browser 40 ms)
 	let volume = match path {
-		"sky/clouds.dds" => shape,
-		"sky/clouddetail3d.dds" => detail,
+		"sky/clouds.dds" => &own::volumes().0,
+		"sky/clouddetail3d.dds" => &own::volumes().1,
 		_ => return None,
 	};
 	let [width, height, depth] = volume.size;
@@ -359,7 +359,14 @@ mod tests {
 			let (size, levels) = read_volume(&stand_in(path).expect("a stand-in")).expect("an R8 volume");
 			assert_eq!((size, &levels), (volume.size, &volume.levels), "{path}");
 		}
+	}
+
+	/// The volumes are made for their own two files alone, not for any other built-in file that is asked for.
+	#[test]
+	fn another_file_makes_no_volumes() {
+		let before = own::ASKED.get();
 		assert!(stand_in("sky/other.dds").is_none());
+		assert_eq!(own::ASKED.get(), before);
 	}
 
 	#[test]
