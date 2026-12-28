@@ -36,6 +36,12 @@ const ROWS: [Row; 7] = [
 	(2.0, 3.01, 0.25, levels(&[(3, 2), (21, 4), (48, 4), (81, 4), (114, 4), (145, 4), (170, 1)])),
 ];
 
+/// Windows' software renderer (WARP) cuts each of a stack's fifty sums down to a number that the target's half floats hold, where a graphics
+/// card takes the nearest one. By calculation a stack of three steps a beam or more ends up to 3 levels of 255 lower for it, 64.1, 141.5 and
+/// 167.6 for 64.7, 144.5 and 168.4, and one of two steps 47.0 for 47.6: it shows 64, 142, 168 and 47. That is two levels or more under the
+/// recorded ones on these stacks alone, by row and stack, and only there they aren't compared.
+const CUT_ON_WARP: [(usize, usize); 8] = [(1, 20), (1, 21), (5, 20), (6, 18), (6, 19), (6, 20), (6, 21), (6, 22)];
+
 /// Studs between two stacks, and how many of them stand side by side.
 const APART: f32 = 0.42;
 const ACROSS: usize = 12;
@@ -84,8 +90,9 @@ fn a_faint_beam_adds_its_light_in_whole_steps() {
 	let white = ContentId::from(studio.flat("white", [255; 4]).as_str());
 	// the camera looks along +Z from 10 studs off at 30 degrees: +X is to the left
 	let pixels = SIDE as f32 / (2.0 * 10.0 * 15f32.to_radians().tan());
+	let software = crate::render::test_gpu().adapter_info.device_type == wgpu::DeviceType::Cpu;
 	let mut off = Vec::new();
-	for (exposure, opacity, brightness, recorded) in ROWS {
+	for (row, (exposure, opacity, brightness, recorded)) in ROWS.into_iter().enumerate() {
 		let scene = lit(stacks(&white, 50, |stack| ((12.0 + 243.0 * stack as f32 / 23.0).round() / 255.0, opacity / 255.0, brightness)), |environment| {
 			environment.exposure_compensation = exposure;
 			// (the fog's share as recorded, the stacks 100 studs off and the wall 120 with the default FogEnd: its light on the black wall is
@@ -95,6 +102,9 @@ fn a_faint_beam_adds_its_light_in_whole_steps() {
 		let picture = studio.picture(&scene, 0.0);
 		for (stack, level) in recorded.into_iter().enumerate() {
 			let Some(level) = level else { continue };
+			if software && CUT_ON_WARP.contains(&(row, stack)) {
+				continue;
+			}
 			let at = place(stack);
 			let (x, y) = ((SIDE as f32 * 0.5 - at.x * pixels) as usize, (SIDE as f32 * 0.5 - at.y * pixels) as usize);
 			let ours = picture[(y * SIDE + x) * 4 + 1] as i32;
