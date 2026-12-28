@@ -377,7 +377,7 @@ own. `classes.py` shows which causes a build still gets wrong, over a fixed samp
 python tools/board/classes.py --r-object <r-object.exe> --run <name>
 ```
 
-It draws each scene as `render` does, and again without shadows, without ambient occlusion and with part ids, and puts
+It draws each scene as `render` does, its untextured floor included, and again without shadows, without ambient occlusion and with part ids, and puts
 every pixel past the floor in one class: sun shadow, AO, open floor, sky, part edges or part faces (the order and the tests
 are in its header). For each class it prints the pixels, how many scenes would match with that class alone put right (the
 recorded pixels put in), how many that class alone keeps from matching once everything else is right, and the scenes with

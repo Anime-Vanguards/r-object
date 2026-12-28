@@ -652,7 +652,20 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 		materials.unlink(missing_ok=True)
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
-		return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
+		said = (p.stderr or p.stdout)[-400:]
+		if p.returncode:
+			return c, f"r-object failed ({p.returncode}): {said}"
+		return c, f"r-object ended well, but its picture could not be kept ({err!r}). It printed: {said}"
+
+
+def draw_scene(c, r_object, out):
+	"""A case as score_case wants it: its frame and, beside it as <key>-flat.png, a textured case's untextured floor (flat_case)."""
+	got = render_case(c, r_object, out)
+	if not got[1] and needs_flat(c):
+		flat_err = render_case(flat_case(c), r_object, out)[1]
+		if flat_err:
+			return c, f"its untextured floor: {flat_err}"
+	return got
 
 
 # --- the Roblox takes ---
@@ -1020,13 +1033,7 @@ def cmd_render(a):
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
 		def draw(c):
 			gate.wait()
-			got = render_case(c, a.r_object, out)
-			# (a textured case's untextured floor, flat_case: drawn beside it as <key>-flat.png)
-			if not got[1] and needs_flat(c):
-				flat_err = render_case(flat_case(c), a.r_object, out)[1]
-				if flat_err:
-					return c, f"its untextured floor: {flat_err}"
-			return got
+			return draw_scene(c, a.r_object, out)
 
 		for c, err in pool.map(draw, cases):
 			if err:

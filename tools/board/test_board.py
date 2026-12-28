@@ -1800,6 +1800,38 @@ class Classes(unittest.TestCase):
 				self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
 
 
+	def test_a_textured_scene_is_drawn_with_its_untextured_floor_and_counted(self):
+		import numpy as np
+		from PIL import Image
+		import classes
+		rng = np.random.default_rng(7)
+		flat = np.full((180, 320, 3), 150, dtype=np.uint8)
+		take = np.clip(flat.astype(np.int16) + rng.integers(-30, 31, (180, 320, 1)), 0, 255).astype(np.uint8)
+		mine = take.copy()
+		mine[100:140, 100:160] += 40
+		brick = {"props": [["Material", {"$e": "Enum.Material.Brick"}]]}
+		case = {"group": "shapes", "name": "wall", "key": "t" * 24, "size": [320, 180], "quality": 21, "context": {"world": [brick]}}
+		late = {**case, "name": "late", "key": "u" * 24}
+
+		def render(c, r_object, out, extra=(), extra_env=None, folder=None):
+			name = c.get("draw_key", c["key"])
+			(out / c["group"]).mkdir(parents=True, exist_ok=True)
+			Image.fromarray(flat if "draw_key" in c else mine).save(out / c["group"] / f"{name}.png")
+			return c, None
+		with tempfile.TemporaryDirectory() as folder:
+			root, said = Path(folder), io.StringIO()
+			made_up_takes(root, case, [take] * 2)
+			made_up_takes(root, late, [flat] * 2)  # (recorded before its texture loaded)
+			(root / "sample.json").write_text(json.dumps({"scenes": ["shapes/wall", "shapes/late"]}), encoding="utf-8")
+			with mock.patch.multiple(board, CACHE=root, RUNS=root / "runs", CLIENT={"id": "made-up"}, all_cases=lambda: [case, late], render_case=render), \
+					mock.patch.dict(classes.VARIANTS), mock.patch.multiple(classes, sunless_shaders=lambda *_: root, load_ids=lambda *_: (np.full((180, 320), 2), {1})), \
+					mock.patch.object(sys, "argv", ["classes.py", "--r-object", "exe", "--run", "r", "--sample", str(root / "sample.json")]), contextlib.redirect_stdout(said):
+				classes.main()
+			rows = json.loads((root / "runs" / "r.classes.json").read_text(encoding="utf-8"))["scenes"]
+		self.assertEqual((rows[0]["status"], rows[0]["alone"]["part faces"], rows[0]["blocks"]["part faces"]), ("differs", True, True))
+		self.assertRegex(said.getvalue(), r"shapes/late: \w+: .+")
+
+
 class Loop(unittest.TestCase):
 	"""loop.py holds a frame to the board's rule: what it says is what score_case says."""
 

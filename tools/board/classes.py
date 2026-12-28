@@ -3,7 +3,8 @@
     python tools/board/classes.py --r-object <r-object.exe> --run <name> [--sample tools/board/classes-sample.json]
         [--parallel 2] [--top 5]
 
-Each scene of the sample is drawn four times with the build: as the board draws it, with the sun's shadow lifted (the
+Each scene of the sample is drawn four times with the build: as the board draws it (a textured one's untextured floor beside it, which
+score_case holds its takes to), with the sun's shadow lifted (the
 build's own shaders from `r-object shaders`, sun_shade letting all of the sun through, by R_OBJECT_SHADER_DIR), without
 ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids).
 GlobalShadows stays as the scene sets it, so what else it switches (the light grid's sky occlusion) stays in every drawing.
@@ -20,7 +21,8 @@ Every pixel past the board's floor (the rule in board.py, unchanged) then takes 
 The oracle then puts the recorded take 1's own pixels into the frame for one class, or for every class but one, and judges
 the frame again: how many scenes a class alone would flip, and how many it alone keeps from matching once the rest is right.
 Every verdict is board.py's score_case (judge(): a frame put right is written under a scratch run and scored there); this
-file only counts pixels and sorts them into classes. A scene the board does not score as matching or differing is left out. A scene whose recorded takes
+file only counts pixels and sorts them into classes. A scene the board does not score as matching or differing is left out of the
+counts and listed with the reason. A scene whose recorded takes
 differ from each other on STEADY_SHARE of their pixels or more (textures placed anew each session, glare, stars) is counted
 apart: its pixels cannot be closed one by one, so the table gives them their own rows and the scenes with the most of a class
 are ranked among the steady ones only. Prints the tables and writes BOARD_RUNS/<run>.classes.json. A tool for seeing which
@@ -28,6 +30,7 @@ cause a change moves, not a test.
 """
 import argparse
 import json
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -175,8 +178,10 @@ def main():
 
 	def draw(job):
 		c, variant = job
-		extra, env = VARIANTS.get(variant, ([], None))
 		runs[variant].mkdir(parents=True, exist_ok=True)
+		if not variant:
+			return c, variant, board.draw_scene(c, a.r_object, runs[variant])[1]
+		extra, env = VARIANTS[variant]
 		# (load_ids reads the part ids from the folder r-object draws into)
 		folder = runs[variant] / c["group"] if variant == "ids" else None
 		return c, variant, board.render_case(c, a.r_object, runs[variant], extra, env, folder)[1]
@@ -198,8 +203,10 @@ def main():
 		png = lambda v: runs[v] / c["group"] / f"{c['key']}.png"  # noqa: E731
 		r, noshadow, noao = (board.load_frame(c, png(v)) for v in ("", "noshadow", "noao"))
 		ids, floor_ids = load_ids(c, runs["ids"] / c["group"] / c["key"])
-		row["status"] = status = board.score_case(c, runs[""])["status"]
+		scored = board.score_case(c, runs[""])
+		row["status"] = status = scored["status"]
 		if status in board.UNSCORED:
+			row["why"] = scored.get("reason", "")
 			continue
 		past = past_mask(frames, r)
 		apart = np.zeros(past.shape, dtype=bool)
@@ -210,6 +217,10 @@ def main():
 		cls = classify(r, noshadow, noao, ids, floor_ids)
 		row.update(past=int(past.sum()), classes={name: int((past & (cls == i)).sum()) for i, name in enumerate(CLASSES)})
 		if status not in MATCHING:
+			flat = png("").with_name(f"{c['key']}-flat.png")
+			if flat.exists():  # (a frame put right is of the same scene: its takes are held to the same floor)
+				(scratch / c["group"]).mkdir(parents=True, exist_ok=True)
+				shutil.copyfile(flat, scratch / c["group"] / flat.name)
 			row["alone"], row["blocks"] = oracle(c, frames, r, cls, past, scratch)
 
 	judged = [row for row in rows if "past" in row and "classes" in row]
@@ -235,8 +246,8 @@ def main():
 		print(f"most {name} (fixable): " + ", ".join(f"{row['scene']} {row['classes'][name]}" for row in top if row["classes"][name]))
 	print("takes apart: " + ", ".join(f"{row['scene']} {row['takes_apart']:.1%}" for row in sorted(unsteady, key=lambda r: -r["takes_apart"])))
 	for row in rows:
-		if row.get("status", "").startswith("not judged"):
-			print(f"{row['scene']}: {row['status']}")
+		if row not in judged:
+			print(f"{row['scene']}: {row['status']}" + (f": {row['why']}" if row.get("why") else ""))
 	out = board.RUNS / f"{a.run}.classes.json"
 	out.write_text(json.dumps({"run": a.run, "classes": CLASSES, "scenes": rows}, indent=1), encoding="utf-8")
 	print(f"per scene: {out}")
