@@ -364,10 +364,10 @@ impl EffectRoots {
 	}
 }
 
-/// A path's lineage read back from the path ([`crate::scene::load::split_path`]): what `Document::lineage`
+/// A path's lineage read back from the path ([`crate::scene::load::path_steps`]): what `Document::lineage`
 /// gives for the instance at it, when its paths are written alike.
 fn path_lineage(path: &str) -> Option<Vec<String>> {
-	let segments = crate::scene::load::split_path(path).ok()?;
+	let segments = crate::scene::load::path_steps(path).ok()?;
 	let mut joined = String::new();
 	Some(segments.iter().map(|name| crate::scene::load::push_segment(&mut joined, name).clone()).collect())
 }

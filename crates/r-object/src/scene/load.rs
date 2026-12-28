@@ -925,7 +925,7 @@ impl Document {
 		}
 		let root = self.dom.root_ref();
 		for (top, path) in tops.into_iter().zip(parents) {
-			let parent = if path.trim().is_empty() {
+			let parent = if trim_path(path).is_empty() {
 				root
 			} else {
 				super::playback::resolve(self, path)?.first().copied().with_context(|| format!("no instance {path:?} to put a fragment under"))?
@@ -1021,7 +1021,7 @@ impl Document {
 	/// (`Workspace.Map.House`, or `House.Door` in a model). A segment holding dots can be quoted:
 	/// `Folder["Item.Name"]`.
 	pub fn select(&mut self, path: &str) -> Result<()> {
-		let segments = split_path(path)?;
+		let segments = steps_in(&self.dom, path)?;
 		let mut current = self.dom.root_ref();
 		for segment in &segments {
 			let instance = self.dom.get_by_ref(current).context("broken DOM")?;
@@ -1102,14 +1102,25 @@ impl Document {
 	}
 }
 
-/// A name as one step of a dotted path, as [`split_path`] reads it back: quoted (`["a.b"]`, or with
-/// single quotes when it holds a double one) when a dot or bracket would split it, edge spaces would
+/// A name as one step of a dotted path, as [`path_steps`] reads it back: quoted (`["a.b"]`, or with
+/// single quotes when it holds a double one, or as `[=[a.b]=]` when either quote would end it early) when a dot or bracket would split it, edge spaces would
 /// be trimmed, or it is empty, as r-engine writes a playback's paths (r-engine's record::segment). One game's assets
 /// hold such names: `Exp4 [5]`.
 pub fn path_segment(name: &str) -> String {
 	if name.is_empty() || name.contains(['.', '[', ']']) || name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace) {
-		let quote = if name.contains('"') { '\'' } else { '"' };
-		format!("[{quote}{name}{quote}]")
+		if !name.contains('"') {
+			format!("[\"{name}\"]")
+		} else if !name.contains("']") {
+			format!("['{name}']")
+		} else if !name.contains("\"]") {
+			format!("[\"{name}\"]")
+		} else {
+			let mut level = "=".to_string();
+			while format!("{name}]").contains(&format!("]{level}]")) {
+				level.push('=');
+			}
+			format!("[{level}[{name}]{level}]")
+		}
 	} else {
 		name.to_string()
 	}
@@ -1125,16 +1136,31 @@ pub fn push_segment<'a>(path: &'a mut String, name: &str) -> &'a String {
 	path
 }
 
+/// A path without the spaces around it. Other white space there is of a name: r-engine writes a name ending in a tab, a
+/// line break or a no-break space as it is.
 #[doc(hidden)]
-pub fn split_path(path: &str) -> Result<Vec<String>> {
+pub fn trim_path(path: &str) -> &str {
+	path.trim_matches(' ')
+}
+
+/// The names of a path's steps ([`path_segment`]). A quoted one ends where its quote and a `]` follow, so that it can
+/// hold quotes itself.
+#[doc(hidden)]
+pub fn path_steps(path: &str) -> Result<Vec<String>> {
 	let mut segments = Vec::new();
-	let mut rest = path.trim();
+	let mut rest = trim_path(path);
 	while !rest.is_empty() {
 		if let Some(after) = rest.strip_prefix('[') {
-			let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'').context("expected a quoted name after [")?;
-			let end = after[1..].find(quote).context("unterminated quoted name")? + 1;
-			segments.push(after[1..end].to_string());
-			rest = after[end + 1..].strip_prefix(']').context("expected ] after a quoted name")?;
+			let level = after.len() - after.trim_start_matches('=').len();
+			let (start, end) = match after[level..].chars().next() {
+				Some('[') if level > 0 => (level + 1, format!("]{}]", &after[..level])),
+				Some(quote @ ('"' | '\'')) if level == 0 => (1, format!("{quote}]")),
+				_ => bail!("expected a quoted name after ["),
+			};
+			let name = &after[start..];
+			let length = name.find(&end).with_context(|| format!("unterminated quoted name: expected {end}"))?;
+			segments.push(name[..length].to_string());
+			rest = &name[length + end.len()..];
 		} else {
 			let end = rest.find(['.', '[']).unwrap_or(rest.len());
 			if end > 0 {
@@ -1144,9 +1170,33 @@ pub fn split_path(path: &str) -> Result<Vec<String>> {
 		}
 		rest = rest.strip_prefix('.').unwrap_or(rest);
 	}
+	Ok(segments)
+}
+
+/// [`path_steps`] of a path typed as Roblox code writes one: a leading `game` is the DataModel, no step.
+#[doc(hidden)]
+pub fn split_path(path: &str) -> Result<Vec<String>> {
+	let mut segments = path_steps(path)?;
 	if segments.first().is_some_and(|first| first == "game") {
 		segments.remove(0);
 	}
 	Ok(segments)
+}
+
+/// [`split_path`] for a path in `dom`: a leading `game` is the DataModel unless an instance at the root is called that
+/// and holds the next step, as the paths of a recording name it.
+#[doc(hidden)]
+pub fn steps_in(dom: &WeakDom, path: &str) -> Result<Vec<String>> {
+	let mut steps = path_steps(path)?;
+	if steps.first().is_some_and(|first| first == "game") {
+		let named = |parent: Ref, name: &str| -> Vec<Ref> {
+			let children = dom.get_by_ref(parent).map_or(&[][..], |parent| parent.children());
+			children.iter().copied().filter(|&child| name == "*" || dom.get_by_ref(child).is_some_and(|child| child.name == name)).collect()
+		};
+		if !named(dom.root_ref(), "game").into_iter().any(|own| steps.get(1).is_none_or(|next| !named(own, next).is_empty())) {
+			steps.remove(0);
+		}
+	}
+	Ok(steps)
 }
 

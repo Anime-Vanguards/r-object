@@ -34,7 +34,7 @@ r-object video Effect.rbxm \
 
 **CLI value syntax:** numbers, `true`/`false`, `#rrggbb`, `r,g,b` (0–1), JSON arrays matching playback JSON (`[0.3,0,0.3,0]` for `UDim2`, `[[0,1,0],[1,0,0]]` for `NumberSequence`), plain strings, or `initial` (reset to the value saved in the file).
 
-**Instance paths:** dotted paths from the file root. `*` matches all children (`Lighting.*`). Quote names containing dots, brackets, or leading/trailing spaces (e.g., `Impact.FX03["Exp4 [5]"]`), matching `r-object` and `r-engine` path formatting.
+**Instance paths:** dotted paths from the file root. `*` matches all children (`Lighting.*`). Quote names containing dots, brackets, or leading/trailing spaces (e.g., `Impact.FX03["Exp4 [5]"]`; `['say "hi".']` for a name with double quotes, `[=[...]=]` for one that would end either early), matching `r-object` and `r-engine` path formatting. A leading `game` is the DataModel, unless a top-level instance has that name and holds the next step.
 
 ## Animating Lighting and Clouds
 

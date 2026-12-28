@@ -310,10 +310,10 @@ impl<'d> Paths<'d> {
 			return Ok(found.clone());
 		}
 		let document = self.document;
-		if path.trim().is_empty() {
+		if super::load::trim_path(path).is_empty() {
 			return Ok(document.roots.clone());
 		}
-		let segments = super::load::split_path(path)?;
+		let segments = super::load::steps_in(&document.dom, path)?;
 		let mut current = vec![document.dom.root_ref()];
 		for segment in &segments {
 			let mut next = Vec::new();
@@ -351,7 +351,7 @@ impl<'d> Paths<'d> {
 
 	/// An action's new parent: the first instance at `path`, or none for "" and "nil".
 	fn parent(&self, path: &str) -> Result<Ref> {
-		let path = path.trim();
+		let path = super::load::trim_path(path);
 		if path.is_empty() || path == "nil" {
 			return Ok(Ref::none());
 		}
@@ -1235,7 +1235,7 @@ fn tween_cycle(tween: &Tween) -> f32 {
 /// A TrussPart's Style keeps its name here ([`StateEvents::channel`] knows both), but a value that is none of its is left out too.
 fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut unread::Unread) -> Option<Vec<(&'static str, serde_json::Value)>> {
 	let instance = document.dom.get_by_ref(referent)?;
-	let mut left_out = || unread.add(&format!("{}.{name}", path_of(document, referent)), &shown(value));
+	let mut left_out = || unread.add(&format!("{}.{name}", document.path_of(referent)), &shown(value));
 	if instance.class == "TrussPart" && matches!(name, "Style" | "style") {
 		let taken = is_style(value);
 		if !taken {
@@ -1316,7 +1316,7 @@ fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections:
 fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut unread::Unread) -> Vec<std::sync::Arc<Tween>> {
 	let replaced = document.dom.get_by_ref(referent).and_then(|instance| super::load::replaced(instance.class.as_str(), &tween.property));
 	if tween.keys.is_empty() && replaced.is_some_and(|replaced| replaced.old == VariantType::BrickColor) {
-		unread.add_tween(&format!("{}.{}", path_of(document, referent), tween.property), "Color");
+		unread.add_tween(&format!("{}.{}", document.path_of(referent), tween.property), "Color");
 		return Vec::new();
 	}
 	let mut moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value, unread);
@@ -1590,7 +1590,7 @@ impl Channel {
 		if nonfinite::taken(instance, property, value).is_none() {
 			return Ok(());
 		}
-		self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{property}", path_of(document, self.referent)))?;
+		self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{property}", document.path_of(self.referent)))?;
 		Ok(())
 	}
 
@@ -1939,21 +1939,6 @@ fn of_class(document: &Document, targets: Vec<Ref>, class: Option<&str>) -> Vec<
 /// Atmosphere.
 fn environment_class(class: &str) -> bool {
 	matches!(class, "Sky" | "Atmosphere" | "BloomEffect" | "BlurEffect" | "ColorCorrectionEffect" | "ColorGradingEffect" | "DepthOfFieldEffect" | "SunRaysEffect")
-}
-
-/// An instance's dotted path from the file's root, for messages.
-fn path_of(document: &Document, referent: Ref) -> String {
-	let mut names = Vec::new();
-	let mut current = referent;
-	while let Some(instance) = document.dom.get_by_ref(current) {
-		if current == document.dom.root_ref() {
-			break;
-		}
-		names.push(instance.name.clone());
-		current = instance.parent();
-	}
-	names.reverse();
-	names.join(".")
 }
 
 /// The classes `enabled` turns on and off: effects, lights, Highlights, and post effects (with a Sky
@@ -2990,9 +2975,9 @@ impl StateEvents {
 				if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_reference(instance, name)) {
 					let named = match value {
 						serde_json::Value::Null => Ref::none(),
-						serde_json::Value::String(path) if path.trim().is_empty() || path.trim() == "nil" => Ref::none(),
-						serde_json::Value::String(path) => paths.get(path)?.first().copied().with_context(|| format!("playback: {}.{name}: no instance {path:?}", path_of(document, referent)))?,
-						other => bail!("playback: {}.{name} is an instance reference: the path of the instance it names, or null for none, not {}", path_of(document, referent), shown(other)),
+						serde_json::Value::String(path) if matches!(super::load::trim_path(path), "" | "nil") => Ref::none(),
+						serde_json::Value::String(path) => paths.get(path)?.first().copied().with_context(|| format!("playback: {}.{name}: no instance {path:?}", document.path_of(referent)))?,
+						other => bail!("playback: {}.{name} is an instance reference: the path of the instance it names, or null for none, not {}", document.path_of(referent), shown(other)),
 					};
 					let name = interned(name);
 					let refs = &mut self.refs;
@@ -3006,13 +2991,13 @@ impl StateEvents {
 					}
 					continue;
 				}
-				let time = if is_time(document, referent, name) { Some(time_value(name, value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?) } else { None };
+				let time = if is_time(document, referent, name) { Some(time_value(name, value).with_context(|| format!("playback: {}.{name}", document.path_of(referent)))?) } else { None };
 				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, time.as_ref().unwrap_or(value)) else {
 					continue;
 				};
 				let facet = Facet::of(document, referent, name);
 				if facet.is_some() {
-					Facet::check(&value).with_context(|| format!("playback: {}.{name}", path_of(document, referent)))?;
+					Facet::check(&value).with_context(|| format!("playback: {}.{name}", document.path_of(referent)))?;
 				}
 				let name = if facet.is_some() { "CFrame" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
@@ -3031,7 +3016,7 @@ impl StateEvents {
 			let parent = paths.parent(path)?;
 			for &referent in &own {
 				if parent.is_some() && descendants(document, referent).contains(&parent) {
-					bail!("playback: {} cannot go under {path:?}, which is in it", path_of(document, referent));
+					bail!("playback: {} cannot go under {path:?}, which is in it", document.path_of(referent));
 				}
 				let parents = &mut self.parents;
 				let idx = *self.parent_by_ref.entry(referent).or_insert_with(|| {
@@ -4312,7 +4297,7 @@ impl Playback {
 			states.insert(
 				referent,
 				State {
-					path: path_of(document, referent),
+					path: document.path_of(referent),
 					class: class.to_string(),
 					initial_in_world,
 					initial_enabled,
@@ -4594,7 +4579,7 @@ impl Playback {
 			{
 				let Tween { property, to, keys, .. } = std::sync::Arc::make_mut(&mut tween);
 				for value in to.iter_mut().chain(keys.iter_mut().map(|key| &mut key.value)) {
-					*value = time_value(property, value).with_context(|| format!("playback: {}.{property}", path_of(document, referent)))?;
+					*value = time_value(property, value).with_context(|| format!("playback: {}.{property}", document.path_of(referent)))?;
 				}
 			}
 			let tween = &tween;
@@ -4609,7 +4594,7 @@ impl Playback {
 				let facet = Facet::of(document, referent, &tween.property);
 				if facet.is_some() {
 					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
-						Facet::check(value).with_context(|| format!("playback: {}.{}", path_of(document, referent), tween.property))?;
+						Facet::check(value).with_context(|| format!("playback: {}.{}", document.path_of(referent), tween.property))?;
 					}
 				}
 				let index = state.channel(document, referent, if facet.is_some() { "CFrame" } else { &tween.property });
@@ -5168,7 +5153,7 @@ impl Resolved<'_> {
 						Some(cached) => cached.clone(),
 						None => {
 							let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-							let converted = channel.primary_variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+							let converted = channel.primary_variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", document.path_of(channel.referent), channel.property))?;
 							// (a relative local path set is read where the document's are)
 							let converted = document.local_content(converted);
 							let _ = primary.set(converted.clone());
@@ -5182,7 +5167,7 @@ impl Resolved<'_> {
 							None => {
 								let computed = match document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias_name)).cloned()) {
 									Some(old) => {
-										let converted = channel.alias_variant(value, &old).with_context(|| format!("playback: {}.{alias_name}", path_of(document, channel.referent)))?;
+										let converted = channel.alias_variant(value, &old).with_context(|| format!("playback: {}.{alias_name}", document.path_of(channel.referent)))?;
 										Some(document.local_content(converted))
 									}
 									None => None,
@@ -5202,7 +5187,7 @@ impl Resolved<'_> {
 				continue;
 			};
 			let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-			let converted = channel.primary_variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+			let converted = channel.primary_variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", document.path_of(channel.referent), channel.property))?;
 			// (a relative local path set is read where the document's are)
 			let converted = document.local_content(converted);
 			undo.set(document, channel.referent, channel.property, converted);
@@ -5210,7 +5195,7 @@ impl Resolved<'_> {
 			if let Some(alias) = channel.alias
 				&& let Some(old) = document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias)).cloned())
 			{
-				let converted = channel.alias_variant(&value, &old).with_context(|| format!("playback: {}.{alias}", path_of(document, channel.referent)))?;
+				let converted = channel.alias_variant(&value, &old).with_context(|| format!("playback: {}.{alias}", document.path_of(channel.referent)))?;
 				let converted = document.local_content(converted);
 				undo.set(document, channel.referent, alias, converted);
 			}
@@ -7058,23 +7043,6 @@ pub mod spec {
 		}
 	}
 
-	/// An instance path from its segments, quoting those that hold a dot.
-	fn join_path(segments: &[String]) -> String {
-		let mut path = String::new();
-		for segment in segments {
-			if segment.contains(['.', '[', ']']) {
-				let quote = if segment.contains('"') { '\'' } else { '"' };
-				path.push_str(&format!("[{quote}{segment}{quote}]"));
-			} else {
-				if !path.is_empty() {
-					path.push('.');
-				}
-				path.push_str(segment);
-			}
-		}
-		path
-	}
-
 	/// `<path>.<Property>[+|-]=<value>`: the instance path, the property and the value (with `+=` or
 	/// `-=`, added to the property's value then).
 	fn assignment(text: &str) -> Result<(String, String, serde_json::Value)> {
@@ -7087,8 +7055,9 @@ pub mod spec {
 				None => (left, None),
 			},
 		};
-		let mut segments = crate::scene::load::split_path(left)?;
-		if segments.len() < 2 {
+		let mut segments = crate::scene::load::path_steps(left)?;
+		// (`game.<Property>` names no instance)
+		if segments.len() < 2 || segments.len() == 2 && left.trim_start().starts_with("game.") {
 			bail!("{text:?}: name the instance and the property, <path>.<Property>");
 		}
 		let property = segments.pop().unwrap_or_default();
@@ -7096,7 +7065,11 @@ pub mod spec {
 			Some(sign) => serde_json::json!({ "add": scaled(&value(right), sign) }),
 			None => value(right),
 		};
-		Ok((join_path(&segments), property, value))
+		let mut target = String::new();
+		for segment in &segments {
+			crate::scene::load::push_segment(&mut target, segment);
+		}
+		Ok((target, property, value))
 	}
 
 	fn scaled(value: &serde_json::Value, by: f64) -> serde_json::Value {
@@ -7160,7 +7133,7 @@ pub mod spec {
 	pub fn parent(text: &str) -> Result<Action> {
 		let (rest, seconds) = at(text)?;
 		let (target, parent) = rest.split_once('=').with_context(|| format!("{text:?}: <path>=<new parent path>[@<seconds>]"))?;
-		Ok(Action { at: seconds, target: target.trim().to_string(), parent: Some(parent.trim().to_string()), ..Default::default() })
+		Ok(Action { at: seconds, target: crate::scene::load::trim_path(target).to_string(), parent: Some(crate::scene::load::trim_path(parent).to_string()), ..Default::default() })
 	}
 }
 

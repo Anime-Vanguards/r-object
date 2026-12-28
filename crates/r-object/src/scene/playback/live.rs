@@ -1391,7 +1391,7 @@ impl LiveState {
 		let mut stack = Vec::new();
 		for (path, class, subtree) in scopes {
 			// StateEvents::add already resolved these paths on the file, before any overlay.
-			if path.trim().is_empty() {
+			if super::super::load::trim_path(path).is_empty() {
 				stack.extend_from_slice(&document.roots);
 			} else if let Some(targets) = self.paths.found.get(path) {
 				stack.extend_from_slice(targets);
@@ -1632,7 +1632,7 @@ impl LiveState {
 		if matches!(action.emit, Some(Emit::Mode(_))) {
 			self.unsupported = Some("emits by attributes");
 		}
-		let wild = |path: &str| path.trim().is_empty() || path.contains('*');
+		let wild = |path: &str| super::super::load::trim_path(path).is_empty() || path.contains('*');
 		if wild(&action.target) || action.parent.as_deref().is_some_and(|path| path.contains('*')) || action.set.values().any(|value| value.as_str().is_some_and(|text| text.contains('*'))) {
 			self.wildcards = true;
 		}
@@ -3040,7 +3040,7 @@ fn mover_ref(mover: Mover) -> Ref {
 /// came in its take changes nothing an earlier take worked out (what it parents has no state, timeline or parenting from
 /// before, and nothing else is under it), and resolving takes each parenting in its time order whichever take it came in.
 fn parents_only(action: &Action) -> bool {
-	let wild = |path: &str| path.trim().is_empty() || path.contains('*');
+	let wild = |path: &str| super::super::load::trim_path(path).is_empty() || path.contains('*');
 	action.parent.as_deref().is_some_and(|parent| !parent.contains('*'))
 		&& !wild(&action.target)
 		&& action.set.is_empty()

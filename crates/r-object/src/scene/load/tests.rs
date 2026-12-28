@@ -604,6 +604,48 @@
 		assert_eq!(split_path("['x.y']").unwrap(), ["x.y"]);
 	}
 
+	/// Whatever an instance is called, its path reads back to its name; so do the names r-engine writes bare that end in
+	/// white space other than a space.
+	#[test]
+	fn any_name_reads_back_from_its_path() {
+		use super::{path_segment, path_steps, push_segment};
+		let names = ["a.\"b'c", "\"]", "']", "\"]']", "\"]']]=]", "\"]']]=", "a.b\"", "a.b'", "tab\t", "line\n", "\u{a0}", " ", "", "[x]", "=[", "game", "plain"];
+		for name in names {
+			let mut path = String::new();
+			for step in ["Fx", name, "Part"] {
+				push_segment(&mut path, step);
+			}
+			assert_eq!(path_steps(&path).unwrap(), ["Fx", name, "Part"], "{path}");
+			assert_eq!(path_steps(&path_segment(name)).unwrap(), [name], "{name:?}");
+		}
+		assert_eq!(path_steps("Fx.Part\t").unwrap(), ["Fx", "Part\t"]);
+		assert_eq!(path_steps(" Fx.Part ").unwrap(), ["Fx", "Part"]);
+		for broken in ["[x]", "[\"x", "[=x", "[[x]]", "[=[x]]"] {
+			assert!(path_steps(broken).is_err(), "{broken}");
+		}
+	}
+
+	/// A top-level instance called `game` is found by its path, and `game` stays the DataModel before anything else.
+	#[test]
+	fn an_instance_called_game_is_found_by_its_path() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let own = dom.insert(root, InstanceBuilder::new("Folder").with_name("game").with_child(InstanceBuilder::new("Part").with_name("Block")));
+		let other = dom.insert(root, InstanceBuilder::new("Part").with_name("Other"));
+		let mut whole = Vec::new();
+		rbx_binary::to_writer(&mut whole, &dom, &[own, other]).unwrap();
+		let mut document = super::read_bytes(&whole).unwrap();
+		let find = |path: &str| crate::scene::playback::resolve(&document, path).unwrap().iter().map(|&found| document.path_of(found)).collect::<Vec<_>>();
+		assert_eq!(find("game.Block"), ["game.Block"]);
+		assert_eq!(find("game"), ["game"]);
+		assert_eq!(find("game.*"), ["game.Block"]);
+		assert_eq!(find("game.Other"), ["Other"]);
+		assert_eq!(find("game.game"), ["game"]);
+		document.select("game.Block").unwrap();
+		assert_eq!(document.path_of(document.roots[0]), "game.Block");
+	}
+
 	#[test]
 	fn a_model_is_given_the_light_it_is_drawn_in() {
 		use crate::scene::Environment;

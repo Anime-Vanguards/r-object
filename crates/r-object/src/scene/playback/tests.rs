@@ -3821,6 +3821,17 @@
 		assert_eq!(end(&["Fx.Arm.E.Enabled=false@0", "Fx.Arm.E.Rate=50@1", "Fx.Arm.E.Enabled=true@2"], &[]), (6.0, Some(5.0)));
 	}
 
+	/// `--set` and `--tween` keep a quoted name's edge spaces, and a path from `game`.
+	#[test]
+	fn a_set_names_an_instance_with_an_edge_space() {
+		let target = |text: &str| spec::set(text).unwrap().target;
+		assert_eq!(target(r#"Fx["Arm "].Transparency=1"#), r#"Fx["Arm "]"#);
+		assert_eq!(target(r#"Fx[""].Transparency=1"#), r#"Fx[""]"#);
+		assert_eq!(target("game.Fx.Transparency=1"), "game.Fx");
+		assert_eq!(spec::tween(r#"Fx["Arm "].Transparency=1"#).unwrap().target, r#"Fx["Arm "]"#);
+		assert!(spec::set("game.Transparency=1").is_err() && spec::set("Transparency=1").is_err());
+	}
+
 	/// TweenService on a boolean: true at every step but one that stands at false.
 	#[test]
 	fn a_boolean_is_true_until_a_tween_stands_at_false() {

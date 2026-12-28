@@ -210,10 +210,10 @@ pub type Births = std::sync::Arc<std::collections::VecDeque<Birth>>;
 /// child: `Lighting.*`, all that is in Lighting); the empty path is everything drawn (the document's
 /// roots).
 pub fn resolve(document: &Document, path: &str) -> Result<Vec<Ref>> {
-	if path.trim().is_empty() {
+	if super::super::load::trim_path(path).is_empty() {
 		return Ok(document.roots.clone());
 	}
-	let segments = super::super::load::split_path(path)?;
+	let segments = super::super::load::steps_in(&document.dom, path)?;
 	let mut current = vec![document.dom.root_ref()];
 	for segment in &segments {
 		let mut next = Vec::new();
