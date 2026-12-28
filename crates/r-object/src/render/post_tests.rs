@@ -280,7 +280,9 @@ fn a_flat_background_shows_the_colour_asked_for() {
 	let part = |name: &str, x: f32, color: [u8; 3], material: u32, transparency: f32| PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(3.0, 3.0, 1.0), color, material, transparency, ..Default::default() };
 	model.part(&part("Red", -4.0, [200, 40, 40], 272, 0.0));
 	model.part(&part("Neon", 0.0, [255; 3], 288, 0.0));
-	model.part(&part("Green", 4.0, [40, 200, 40], 272, 0.5));
+	// (dark enough that its light is under a half too: a pixel hides at least as much as its brightest channel shows, resolve.wgsl fs_background_share.
+	// At 200 it hid 0.514, and whether the halves below came out within 2 was up to the last bit of a renderer)
+	model.part(&part("Green", 4.0, [40, 150, 40], 272, 0.5));
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	let mut draw = |effects: &[PostEffect], exposure: f32, background: Background, supersample: u32, msaa: u32| {
 		scene.environment = Environment { effects: effects.to_vec(), exposure_compensation: exposure, ..flat(1.0) };
