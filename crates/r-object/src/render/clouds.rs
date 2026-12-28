@@ -90,7 +90,8 @@ fn tuned() -> Tuning {
 				_ => return false,
 			};
 			*field = value;
-		}
+			true
+		});
 		tuning
 	})
 }
@@ -259,12 +260,16 @@ impl CpuVolume {
 	}
 }
 
-/// The shape and detail volumes on the CPU, read once.
-fn cpu_volumes(assets: &r_object_assets::Assets) -> Option<&'static (CpuVolume, CpuVolume)> {
-	static VOLUMES: std::sync::OnceLock<Option<(CpuVolume, CpuVolume)>> = std::sync::OnceLock::new();
-	VOLUMES.get_or_init(|| Some((CpuVolume::read(assets, "sky/clouds.dds")?, CpuVolume::read(assets, "sky/cloudDetail3D.dds")?))).as_ref()
-}
+/// The shape and detail volumes on the CPU, read once for each renderer, whose assets may be another folder's.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct CpuVolumes(std::sync::OnceLock<Option<(CpuVolume, CpuVolume)>>);
 
+impl CpuVolumes {
+	fn get(&self, assets: &r_object_assets::Assets) -> Option<&(CpuVolume, CpuVolume)> {
+		self.0.get_or_init(|| Some((CpuVolume::read(assets, "sky/clouds.dds")?, CpuVolume::read(assets, "sky/cloudDetail3D.dds")?))).as_ref()
+	}
+}
 
 /// r-object's own volume ([`own`]) for the install's file at `path` (in small letters), where no install has it: a DX10 DDS
 /// file of an R8 3D texture with its levels, as [`read_volume`] reads it.

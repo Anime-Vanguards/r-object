@@ -1813,6 +1813,8 @@ pub struct RendererInner {
 	/// Studio's cloud volume, loaded the first time a view draws Terrain Clouds ([`clouds`]), or why it
 	/// could not be
 	clouds: std::sync::OnceLock<Result<clouds::Volumes, String>>,
+	/// The same on the CPU, for the sun they cover
+	cloud_cover: clouds::CpuVolumes,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
 	#[doc(hidden)]
 	pub detail_maps: Mutex<Option<detail::DetailCache>>,
@@ -3254,6 +3256,7 @@ impl Renderer {
 				layers: std::sync::OnceLock::new(),
 				voxel_field: std::sync::OnceLock::new(),
 				clouds: std::sync::OnceLock::new(),
+				cloud_cover: Default::default(),
 				detail_maps: Mutex::new(None),
 				staging: texture_files::Staging::new(),
 				recent_keys: Mutex::default(),
@@ -8705,7 +8708,7 @@ impl Renderer {
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
 		if environment.viewport.is_none() {
 			let stand = camera.stand();
-			frame.cloud_sun = [clouds::sun_cover(&self.assets, stand, sun, environment.clouds.as_ref()), stand.x, stand.z, 0.0];
+			frame.cloud_sun = [clouds::sun_cover(&self.cloud_cover, &self.assets, stand, sun, environment.clouds.as_ref()), stand.x, stand.z, 0.0];
 		}
 		frame.cloud_sun[3] = scene.time;
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in

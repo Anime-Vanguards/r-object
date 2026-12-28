@@ -49,6 +49,16 @@ fn studio() -> Views {
 	Views::with_studio(&files)
 }
 
+/// Each renderer's sun is covered by the clouds of its own content folder, also when another in the process has read its own first.
+#[test]
+fn each_renderers_sun_is_covered_by_its_own_clouds() {
+	let clouds = crate::scene::environment::Clouds { cover: 0.6, density: 1.0, color: Vec3::ONE };
+	let of = |texel: u8| Views::with_studio(&[("sky/clouds.dds", volume(8, 8, |_| texel)), ("sky/cloudDetail3D.dds", volume(8, 8, |_| 128))]);
+	let cover = |views: &Views| crate::render::clouds::sun_cover(&Default::default(), &views.renderer.assets, Vec3::ZERO, Vec3::Y, Some(&clouds));
+	let (thick, none) = (of(0), of(255));
+	assert!(cover(&thick) > 0.1 && cover(&none) == 0.0, "{} and {}", cover(&thick), cover(&none));
+}
+
 /// A view from the origin along `direction` of the sky's own values: a skybox texel reads as its image holds it.
 fn towards(direction: Vec3, fov: f32, side: u32) -> ViewRequest {
 	// (a little off the axis: a camera looking straight up has no up of its own)
