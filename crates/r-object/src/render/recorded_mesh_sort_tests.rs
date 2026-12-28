@@ -163,7 +163,8 @@ fn an_untextured_forcefield_file_mesh_draws_among_what_blends() {
 		}
 	}
 	let pixels = stage.pixels(model, vec![], [0.0, 0.0, 80.0], &points);
-	let shows = pixels.iter().map(|pixel| pixel[0] > pixel[2] / 2).collect::<Vec<_>>();
+	// (a pane that shows has over a third of the blue, with an install's sky and without; one that doesn't, an eighth or less)
+	let shows = pixels.iter().map(|pixel| pixel[0] > pixel[2] / 4).collect::<Vec<_>>();
 	assert_eq!(shows, [true, false, true, false, false, true], "the pane behind and the one before, over the ForceField at 0 and 0.3 and over SmoothPlastic: {pixels:?}");
 }
 
