@@ -292,10 +292,10 @@ fn ortho_mode(mode: u32, pixels: impl Fn(f32, f32) -> f32) {
 
 /// Camera.ViewStretch: "Stretches the axis of the view not pinned by the current FieldOfViewMode or OrthographicMode."; "This lets you
 /// stretch the other axis so that pixels are not square, by a ratio of up to 2:1.": r-object leaves the property alone (docs/render.md).
-/// Not measured (not-recordable): Roblox puts ViewStretch back to 1 as soon as a script sets it, so no picture shows a stretched view.
-/// (2, 0.5 and 1.5, set by a script, read back 1 and the three pictures aren't stretched: studio-harness
+/// Roblox puts ViewStretch back to 1 as soon as a script sets it: 2, 0.5 and 1.5, set by a script, read back 1 and the pictures aren't
+/// stretched (recorded_camera_tests.rs draws the three scenes at the recorded points; also studio-harness
 /// 3d-draw/doc-camera-viewstretch-vertical-2/2026-12-24-080722-92a5fe, -vertical-0-5/2026-12-24-080853-f5f6bf and
-/// -maxaxis-1-5/2026-12-24-080938-2f835f, and our own automation tool's of the same scenes, two takes each.)
+/// -maxaxis-1-5/2026-12-24-080938-2f835f).
 #[test]
 fn a_view_stretch_a_script_sets_does_nothing() {
 	let studio = Studio::without_an_install("camera-view-stretch-set");

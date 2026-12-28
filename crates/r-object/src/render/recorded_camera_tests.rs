@@ -140,3 +140,93 @@ fn camera_a_part_inside_camera_nearplanez() {
 		([1900, 130], [81.0, 168.0, 208.0]),
 	]);
 }
+
+static CAMERA_VIEWSTRETCH_VERTICAL_2: Shot = Shot::installed_through_its_camera("doc-camera-viewstretch-vertical-2");
+
+/// Camera.ViewStretch 2 with FieldOfViewMode.Vertical, set by a script: the view isn't stretched. Points: nine across the image in two
+/// rows, on the red, white and blue blocks and the floor. Recording:
+/// automation/3d-draw/doc-camera-viewstretch-vertical-2/2026-12-24-070320-08493a and 2026-12-24-074944-ab27a5 (studio-automation), the
+/// first read. Needs Roblox's default sky from an install.
+#[test]
+fn camera_viewstretch_vertical_2() {
+	CAMERA_VIEWSTRETCH_VERTICAL_2.shows(&[
+		([400, 700], [116.375, 142.0, 168.0]),
+		([660, 700], [113.4375, 138.625, 165.625]),
+		([920, 700], [110.125, 136.125, 164.0]),
+		([1180, 700], [147.9375, 183.0625, 195.0]),
+		([1440, 700], [148.0, 183.125, 195.0]),
+		([1700, 700], [148.0, 183.3125, 195.0]),
+		([1960, 700], [106.0, 133.0, 162.0]),
+		([2220, 700], [106.375, 133.125, 162.875]),
+		([2480, 700], [107.4375, 134.0, 163.0]),
+		([400, 1000], [117.3125, 138.0, 165.0]),
+		([660, 1000], [147.125, 48.375, 42.625]),
+		([920, 1000], [148.0, 74.625, 82.0]),
+		([1180, 1000], [147.25, 183.0, 195.0]),
+		([1440, 1000], [147.4375, 183.0, 195.0]),
+		([1700, 1000], [147.875, 183.0, 195.0]),
+		([1960, 1000], [40.8125, 99.0625, 203.0]),
+		([2220, 1000], [31.0, 80.0, 201.8125]),
+		([2480, 1000], [103.0, 126.0625, 156.625]),
+	]);
+}
+
+static CAMERA_VIEWSTRETCH_VERTICAL_0_5: Shot = Shot::installed_through_its_camera("doc-camera-viewstretch-vertical-0-5");
+
+/// Camera.ViewStretch 0.5 with FieldOfViewMode.Vertical, set by a script: the view isn't stretched. Points: nine across the image in
+/// two rows, on the red, white and blue blocks and the floor. Recording:
+/// automation/3d-draw/doc-camera-viewstretch-vertical-0-5/2026-12-24-070333-6264d0 and 2026-12-24-074909-98c3f7 (studio-automation),
+/// the first read. Needs Roblox's default sky from an install.
+#[test]
+fn camera_viewstretch_vertical_0_5() {
+	CAMERA_VIEWSTRETCH_VERTICAL_0_5.shows(&[
+		([400, 700], [116.375, 142.0, 168.0]),
+		([660, 700], [113.4375, 138.625, 165.625]),
+		([920, 700], [110.125, 136.125, 164.0]),
+		([1180, 700], [147.9375, 183.0625, 195.0]),
+		([1440, 700], [148.0, 183.125, 195.0]),
+		([1700, 700], [148.0, 183.3125, 195.0]),
+		([1960, 700], [106.0, 133.0, 162.0]),
+		([2220, 700], [106.375, 133.125, 162.875]),
+		([2480, 700], [107.4375, 134.0, 163.0]),
+		([400, 1000], [117.3125, 138.0, 165.0]),
+		([660, 1000], [147.125, 48.375, 42.625]),
+		([920, 1000], [148.0, 74.625, 82.0]),
+		([1180, 1000], [147.25, 183.0, 195.0]),
+		([1440, 1000], [147.4375, 183.0, 195.0]),
+		([1700, 1000], [147.875, 183.0, 195.0]),
+		([1960, 1000], [40.8125, 99.0625, 203.0]),
+		([2220, 1000], [31.0, 80.0, 201.8125]),
+		([2480, 1000], [103.0, 126.0625, 156.625]),
+	]);
+}
+
+static CAMERA_VIEWSTRETCH_MAXAXIS_1_5: Shot = Shot::installed_through_its_camera("doc-camera-viewstretch-maxaxis-1-5");
+
+/// Camera.ViewStretch 1.5 with FieldOfViewMode.MaxAxis, set by a script: the view isn't stretched. Points: nine across the image in two
+/// rows, on the red, white and blue blocks and the floor. Recording:
+/// automation/3d-draw/doc-camera-viewstretch-maxaxis-1-5/2026-12-24-070349-46764e and 2026-12-24-074832-0bb95c (studio-automation), the
+/// first read. Needs Roblox's default sky from an install.
+#[test]
+fn camera_viewstretch_maxaxis_1_5() {
+	CAMERA_VIEWSTRETCH_MAXAXIS_1_5.shows(&[
+		([400, 700], [116.375, 142.0, 168.0]),
+		([660, 700], [113.4375, 138.625, 165.625]),
+		([920, 700], [110.125, 136.125, 164.0]),
+		([1180, 700], [147.9375, 183.0625, 195.0]),
+		([1440, 700], [148.0, 183.125, 195.0]),
+		([1700, 700], [148.0, 183.3125, 195.0]),
+		([1960, 700], [106.0, 133.0, 162.0]),
+		([2220, 700], [106.375, 133.125, 162.875]),
+		([2480, 700], [107.4375, 134.0, 163.0]),
+		([400, 1000], [117.3125, 138.0, 165.0]),
+		([660, 1000], [147.125, 48.375, 42.625]),
+		([920, 1000], [148.0, 74.625, 82.0]),
+		([1180, 1000], [147.25, 183.0, 195.0]),
+		([1440, 1000], [147.4375, 183.0, 195.0]),
+		([1700, 1000], [147.875, 183.0, 195.0]),
+		([1960, 1000], [40.8125, 99.0625, 203.0]),
+		([2220, 1000], [31.0, 80.0, 201.8125]),
+		([2480, 1000], [103.0, 126.0625, 156.625]),
+	]);
+}
