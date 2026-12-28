@@ -1814,7 +1814,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		return vec4<f32>(shown * shown, alpha);
 	}
 
-	// Part.Reflectance (reflectance): a mirror image of the sky lit by half the diffuse light there,
+	// Part.Reflectance (reflectance): a mirror image of the sky lit by MIRROR_SHARE of the diffuse light there,
 	// blended over the diffuse shading (direct and sky specular stay on top); metals show none
 	// (the mask is a MaterialVariant's MetalnessMap alone: a part with a SurfaceAppearance has no Reflectance left to mask, as in Studio)
 	// Its docs page gives the map no effect at EnvironmentSpecularScale zero.
@@ -1967,13 +1967,16 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// rest (1 - Reflectance) of the cube without; white's the sky's own light, black's 0.5 of it)
 			image = prefiltered * glass_tint;
 		} else {
-			let sun_light = frame.sun_color.rgb * shadow * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
+			// the sun's light too gives up what its highlight reflects, as on the part's own colour (direct_light)
+			let between = v + frame.sun_direction.xyz;
+			let sun_f = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * schlick_rise(max(dot(v, between / max(length(between), 1e-4)), 0.0));
+			let sun_light = (vec3<f32>(1.0) - surface.sky_share * sun_f) * frame.sun_color.rgb * shadow * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
 			// (the ambient and the sky's light as the ambient occlusion leaves them: a ball and a block of Reflectance 0.5 in Studio keep, beside a floor, the same share of
 			// the mirrored sky as of the ambient light, 0.48-1.00 within 0.01)
 			// the mirrored sky is lit as the part's own colour is: its sky light gives up what the sky specular on top reflects (color/SmoothPlastic-reflectance-*'s
 			// balls at Reflectance 0.5, 0.9 and 1 were 1.3-2.1 % too bright in red, 1.4-2.7 % in green and 3.0-3.8 % in blue without it)
 			let image_kd = vec3<f32>(1.0) - sky_specular * sky_fresnel * sky_loss;
-			image = prefiltered * 0.5 * (flat_ambient * occlusion + image_kd * sky_irradiance * (frame.environment.x * occlusion) + sun_light);
+			image = prefiltered * MIRROR_SHARE * (flat_ambient * occlusion + image_kd * sky_irradiance * (frame.environment.x * occlusion) + sun_light);
 			// (never less than the little light every surface in a frame shows, as its own colour; 0 elsewhere)
 			image = max(image, vec3<f32>(frame.ambient.w));
 		}
@@ -2694,6 +2697,11 @@ const GLASS_REFLECTION: f32 = 1.6;
 // recordings' spread, summed; on 184 other cases with Glass whose two recordings agree 0.48 is closer in 22 and further in 7
 const GLASS_TINT_FLOOR: f32 = 0.48;
 const GLASS_DIRECT_FRESNEL: f32 = 0.8;
+// What a Reflectance's mirror image shows of the sky for each unit of light on the part: the mean over the tops and fronts of SmoothPlastic's
+// and Plastic's blocks at Reflectance 0.5 beside the same at 0, red, green and blue (0.497 to 0.524, a mean of twelve sure to 0.002;
+// studio-public-api 3d-surface/reflectance-materials-2022 and -pre-2022). It was seen first on the balls of studio-automation
+// audit-reflectance (recorded_mirror_tests `a_reflectance_is_lit_as_the_part_is`), which 0.5 leaves 0.7 to 0.9 % too dark
+const MIRROR_SHARE: f32 = 0.5044;
 fn glass_reflection(t: f32) -> f32 {
 	return GLASS_REFLECTION * min(0.5, max(1.0 - t, 0.0));
 }

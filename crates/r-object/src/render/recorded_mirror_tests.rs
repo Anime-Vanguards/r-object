@@ -13,6 +13,7 @@
 //! independent match. The scenes are lit by Roblox's default sky, which r-object reads from the user's own install
 //! (recorded_scenes.rs).
 
+use super::recorded_finish_tests::REFLECTANCE;
 use super::recorded_scenes::{Shot, Verdict};
 
 static THE_LAST_LIGHT_BEFORE_DUSK: Shot = Shot::installed("lane-sky-balls-clock-17-75", [64.0, 22.0, -46.0], [64.0, 20.0, -64.0], 50.0);
@@ -167,6 +168,59 @@ fn one_small_image_dims_the_whole_mirrored_sky() {
 			verdict.worst = verdict.worst.max(off);
 			if off > 2.0 {
 				verdict.misses.push(format!("{at:?}: {level:.1}, by Studio's share {due:.1}"));
+			}
+		}
+		verdict
+	});
+}
+
+/// A Reflectance's mirror image is lit as the part's own colour is, by the sun as by the sky: SmoothPlastic balls of Reflectance 0.25, 0.5
+/// and 1 lie as far from Studio's as the ball of Reflectance 0 beside them does, in the sun and in the shade (the mean of each side's
+/// pixels, within 0.2 of 255; r-object has them within 0.12). Without the rule the sun's side was up to 0.8 too bright, for the image kept the
+/// sunlight that the highlight on top reflects, and the shaded one up to 0.6 too dark, for the image showed 0.5 of the sky a unit of light
+/// (mesh.wgsl MIRROR_SHARE). Recordings: automation/3d-surface/audit-reflectance/2026-12-24-090959-2eca62 and
+/// 2026-12-24-181804-f4c782 (studio-automation), the first read, 0.03 apart at most. Needs Roblox's default sky from an install.
+#[test]
+fn a_reflectance_is_lit_as_the_part_is() {
+	const RADIUS: i32 = 44;
+	// where each ball's middle is in row 621, its Reflectance, and Studio's levels in the sun and in the shade
+	const BALLS: [(i32, f32, [[f32; 3]; 2]); 4] = [
+		(1209, 0.0, [[164.204, 183.069, 198.792], [114.492, 150.413, 174.055]]),
+		(1363, 0.25, [[155.188, 185.096, 207.475], [109.044, 157.044, 186.642]]),
+		(1517, 0.5, [[143.798, 187.007, 214.584], [102.840, 162.885, 196.576]]),
+		(1670, 1.0, [[108.604, 188.899, 224.650], [86.737, 172.342, 211.620]]),
+	];
+	REFLECTANCE.judged(|picture| {
+		// each side's mean less Studio's
+		let off = |middle: i32, studio: [[f32; 3]; 2]| {
+			let (mut sums, mut counts) = ([[0.0f64; 3]; 2], [0.0f64; 2]);
+			for down in -RADIUS..=RADIUS {
+				for right in -RADIUS..=RADIUS {
+					// (the sun is up on the left; a strip between the sides is left out)
+					let side = match -(55 * right + 83 * down) {
+						661.. => 0,
+						..=-1101 => 1,
+						_ => continue,
+					};
+					if right * right + down * down <= RADIUS * RADIUS {
+						let pixel = picture.at((middle + right) as usize, (621 + down) as usize);
+						sums[side] = std::array::from_fn(|channel| sums[side][channel] + f64::from(pixel[channel]));
+						counts[side] += 1.0;
+					}
+				}
+			}
+			[0, 1].map(|side| std::array::from_fn::<f32, 3, _>(|channel| (sums[side][channel] / counts[side]) as f32 - studio[side][channel]))
+		};
+		let plain = off(BALLS[0].0, BALLS[0].2);
+		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: 6 };
+		for (middle, reflectance, studio) in &BALLS[1..] {
+			for (side, (drawn, plain)) in ["in the sun", "in the shade"].into_iter().zip(off(*middle, *studio).into_iter().zip(plain)) {
+				let beside: [f32; 3] = std::array::from_fn(|channel| drawn[channel] - plain[channel]);
+				let worst = beside.iter().fold(0.0f32, |worst, off| worst.max(off.abs()));
+				verdict.worst = verdict.worst.max(worst);
+				if worst > 0.2 {
+					verdict.misses.push(format!("Reflectance {reflectance} {side}: {beside:.2?} off beside the plain ball"));
+				}
 			}
 		}
 		verdict

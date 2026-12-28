@@ -6,7 +6,7 @@
 
 use super::recorded_scenes::{Balls, Shot};
 
-static REFLECTANCE: Shot = Shot::installed("audit-reflectance", [0.0, 39.948, 47.608], [0.0, 0.0, 0.0], 50.0);
+pub(super) static REFLECTANCE: Shot = Shot::installed("audit-reflectance", [0.0, 39.948, 47.608], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "BasePart.Reflectance 0 on Plastic". About BasePart.Reflectance. One block of a grid, six materials by
 /// Reflectance 0, 0.25, 0.5 and 1, under Roblox's default sky. Points: middle; left; right; upper; lower. Recording:
