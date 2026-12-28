@@ -619,11 +619,10 @@ pub fn brdf_lut(size: u32) -> Vec<[f32; 2]> {
 	// this table and goes with it)
 	let samples = 512;
 	// (a column's texels share their roughness, so its half vectors)
-	let halves: Vec<Vec<Vec3>> = (0..size).into_par_iter().map(|x| ggx_halves((x as f32 + 0.5) / size as f32, samples)).collect();
-	(0..size * size)
-		.into_par_iter()
-		.map(|index| split_sum_over(&halves[(index % size) as usize], ((index % size) as f32 + 0.5) / size as f32, ((index / size) as f32 + 0.5) / size as f32))
-		.collect()
+	let at = |index: u32| (index as f32 + 0.5) / size as f32;
+	let angles: Vec<f32> = (0..size).map(at).collect();
+	let columns: Vec<Vec<[f32; 2]>> = (0..size).into_par_iter().map(|x| split_sums_over(&ggx_halves(at(x), samples), at(x), &angles)).collect();
+	(0..size as usize).flat_map(|y| columns.iter().map(move |column| column[y])).collect()
 }
 
 /// A side of [`brdf_table`], in texels
@@ -641,31 +640,36 @@ pub fn brdf_table() -> &'static [u16] {
 	TABLE.get_or_init(|| table)
 }
 
-/// The GGX half vectors about +Z that [`split_sum_over`] sums over at a roughness.
+/// The GGX half vectors about +Z that [`split_sums_over`] sums over at a roughness.
 fn ggx_halves(roughness: f32, samples: u32) -> Vec<Vec3> {
 	(0..samples).map(|sample| importance_sample_ggx(hammersley(sample, samples), roughness, Vec3::Z)).collect()
 }
 
-/// One entry of [`brdf_lut`]: (scale, bias) of F0 at a roughness and N·V, over the roughness' half vectors
-/// ([`ggx_halves`]).
-fn split_sum_over(halves: &[Vec3], roughness: f32, n_dot_v: f32) -> [f32; 2] {
-	let v = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
+/// A column of [`brdf_lut`]: (scale, bias) of F0 at a roughness and each of the N·V, over the roughness' half vectors
+/// ([`ggx_halves`]). One half vector after another for all the angles, in a loop over plain numbers without a branch, which the
+/// compiler works out several angles at a time: a light under the surface counts for nothing by its N·L of 0, not by a condition.
+fn split_sums_over(halves: &[Vec3], roughness: f32, angles: &[f32]) -> Vec<[f32; 2]> {
 	let a2 = (roughness * roughness).powi(2);
-	let (mut a, mut b) = (0.0f32, 0.0f32);
-	for &h in halves {
-		let l = 2.0 * v.dot(h) * h - v;
-		let n_dot_l = l.z;
-		if n_dot_l > 0.0 {
-			let n_dot_h = h.z.max(1e-6);
-			let v_dot_h = v.dot(h).max(0.0);
-			let g = 2.0 * n_dot_v * n_dot_l / (n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt() + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
+	// the view's x (it lies in the xz plane), and the light's side of the visibility's divisor over its N·L
+	let across: Vec<f32> = angles.iter().map(|n_dot_v| (1.0 - n_dot_v * n_dot_v).sqrt()).collect();
+	let light_side: Vec<f32> = angles.iter().map(|n_dot_v| (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt()).collect();
+	let (mut scales, mut biases) = (vec![0.0f32; angles.len()], vec![0.0f32; angles.len()]);
+	// (`f32::max` takes a browser twice as long: it has to mind a NaN)
+	let positive = |cosine: f32| if cosine > 0.0 { cosine } else { 0.0 };
+	for h in halves {
+		let n_dot_h = h.z.max(1e-6);
+		for ((((scale, bias), &n_dot_v), &across), &light_side) in scales.iter_mut().zip(&mut biases).zip(angles).zip(&across).zip(&light_side) {
+			let v_dot_h = across * h.x + n_dot_v * h.z;
+			let n_dot_l = positive(2.0 * v_dot_h * h.z - n_dot_v);
+			let v_dot_h = positive(v_dot_h);
+			let g = 2.0 * n_dot_v * n_dot_l / (n_dot_l * light_side + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
 			let g_vis = g * v_dot_h / (n_dot_h * n_dot_v);
 			let fc = (1.0 - v_dot_h).powi(5);
-			a += (1.0 - fc) * g_vis;
-			b += fc * g_vis;
+			*scale += (1.0 - fc) * g_vis;
+			*bias += fc * g_vis;
 		}
 	}
-	[a / halves.len() as f32, b / halves.len() as f32]
+	scales.iter().zip(&biases).map(|(scale, bias)| [scale / halves.len() as f32, bias / halves.len() as f32]).collect()
 }
 
 /// How much of the sun's disc shows by its height (the sine of it), as a share of its weight over the sky's √ radiance: all of it
@@ -1784,11 +1788,11 @@ mod tests {
 	/// rough one less, and neither ever more than the light there is.
 	#[test]
 	fn split_sum_keeps_its_bounds() {
-		for n_dot_v in [0.1f32, 0.5, 1.0] {
-			let [a, b] = split_sum_over(&ggx_halves(0.001, 4096), 0.001, n_dot_v);
+		let angles = [0.1f32, 0.5, 1.0];
+		let [smooth, rough] = [0.001, 1.0].map(|roughness| split_sums_over(&ggx_halves(roughness, 4096), roughness, &angles));
+		for (n_dot_v, ([a, b], [rough_a, rough_b])) in angles.into_iter().zip(smooth.into_iter().zip(rough)) {
 			let rise = (1.0 - n_dot_v).powi(5);
 			assert!((a + b - 1.0).abs() < 0.01 && (b - rise).abs() < 0.01, "smooth, n·v {n_dot_v}: {a} {b}");
-			let [rough_a, rough_b] = split_sum_over(&ggx_halves(1.0, 4096), 1.0, n_dot_v);
 			assert!(rough_a > 0.0 && rough_b >= 0.0 && rough_a + rough_b < a + b, "rough, n·v {n_dot_v}: {rough_a} {rough_b}");
 		}
 	}
