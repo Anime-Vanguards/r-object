@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MESH_FLAT_EXTENT, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, sun_caster_side, sun_texel, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, loaded_mesh_local, thin_mesh_scale, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, sun_caster_side, sun_texel, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach, view_planes};
 pub use in_light::EnvironmentMaps;
@@ -2247,23 +2247,6 @@ fn ambient_occlusion_enabled() -> bool {
 fn nan_check() -> bool {
 	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ENABLED.get_or_init(|| std::env::var_os("R_OBJECT_NAN_CHECK").is_some())
-}
-
-/// The thinnest a SpecialMesh draws along an axis, in studs: a Scale of 0 on an axis draws this thin (the scene board's six
-/// *-zero-scale scenes in a 0.751 client: nothing of the mesh to see, no pixel more than 15 of 255 off; any tiny value does).
-const THINNEST_MESH: f32 = 1e-6;
-
-/// A SpecialMesh's drawn scale, each axis at least [`THINNEST_MESH`] thick (a negative one keeps its sign). A Scale of 0
-/// on an axis flattens the mesh into a plate whose model matrix has no inverse, so its normal matrix (the inverse
-/// transpose) came out NaN and r-object drew the plate as NaN light: white, blooming. A Roblox client draws the plate in the
-/// part's colour, lit as a face turned along the flattened axis (the scene board's meshes/Brick-zero-scale,
-/// Sphere-zero-scale and the Wedge, Head and Torso ones, client 0.747: Scale (1, 0, 1) draws an orange plate lit as an
-/// upward face, 210/169/128 where r-object drew 255/255/255), which is the inverse transpose's limit as the scale goes to 0:
-/// a face's normal turns to the flattened axis.
-#[doc(hidden)]
-pub fn thin_mesh_scale(scale: Vec3) -> Vec3 {
-	let thin = |value: f32| if value.abs() >= THINNEST_MESH { value } else if value < 0.0 { -THINNEST_MESH } else { THINNEST_MESH };
-	Vec3::new(thin(scale.x), thin(scale.y), thin(scale.z))
 }
 
 /// The key a scene's preparation is kept under (`Preparations`), none for a live scene: live skinning
@@ -5315,10 +5298,7 @@ impl Renderer {
 			Geometry::Wedge => (primitive(Primitive::Wedge), Affine3A::from_scale(size), false),
 			Geometry::CornerWedge => (primitive(Primitive::CornerWedge), Affine3A::from_scale(size), false),
 			Geometry::Cone => (primitive(Primitive::Cone), Affine3A::from_scale(size), false),
-			Geometry::MeshPart { mesh, initial_size, .. } => {
-				// the mesh's own origin at the part, scaled by Size / InitialSize; an absent InitialSize
-				// counts as (1, 1, 1) (mesh-origin; notes/mesh.md "Placement in Studio"), and so does an
-				// axis of a flat mesh no deeper than MESH_FLAT_EXTENT
+			Geometry::MeshPart { mesh, .. } => {
 				let gpu_mesh = self.load_mesh(mesh)?;
 				if self.mesh_stream().is_some() && part.skeleton.is_some()
 					&& let Err(error) = self.load_skin_source(mesh)
@@ -5326,20 +5306,13 @@ impl Renderer {
 				{
 					return Err(error);
 				}
-				let reference = Vec3::select(initial_size.cmpgt(Vec3::splat(MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE);
-				(gpu_mesh, Affine3A::from_scale(size / reference), true)
+				let local = loaded_mesh_local(part, gpu_mesh.bounds);
+				(gpu_mesh, local, true)
 			}
-			Geometry::Union { asset, mesh_data, initial_size, smoothing, .. } => {
+			Geometry::Union { asset, mesh_data, smoothing, .. } => {
 				let gpu_mesh = self.load_union(asset.as_deref(), mesh_data.as_ref(), *smoothing)?;
-				let (min, max) = gpu_mesh.bounds;
-				let extent = (max - min).max(Vec3::splat(1e-6));
-				let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { extent };
-				// r-engine's REngineMesh lies in the part's own frame at its InitialSize (r_object_mesh's rengine.rs), not
-				// centred on its bounds: centred, a union of a 4-stud cube and a 5-stud ball, whose frame is the cube's (its mesh
-				// from -2 to 4 across), drew the ball a stud short of where Studio shows it (3d-surface/audit-unions/2026-12-18-180603-99eb75)
-				let own_frame = mesh_data.as_ref().is_some_and(|data| data.starts_with(b"RENGMESH"));
-				let center = if own_frame { Vec3::ZERO } else { (min + max) * 0.5 };
-				(gpu_mesh, Affine3A::from_scale(size / reference) * Affine3A::from_translation(-center), true)
+				let local = loaded_mesh_local(part, gpu_mesh.bounds);
+				(gpu_mesh, local, true)
 			}
 			// collision data is centred on the part, in the mesh's unscaled space (scene::collision)
 			Geometry::Collision { mesh, key, initial_size } => {
@@ -5380,7 +5353,11 @@ impl Renderer {
 				let abs_scale = scale.abs();
 				match *mesh_type {
 					kind::FILE_MESH => match mesh {
-						Some(uri) => (self.load_mesh(uri)?, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(*scale)), true),
+						Some(uri) => {
+							let mesh = self.load_mesh(uri)?;
+							let local = loaded_mesh_local(part, mesh.bounds);
+							(mesh, local, true)
+						}
 						// without a MeshId: a cube 1 stud a side times the mesh's Scale, at the part's middle moved by its Offset,
 						// whatever the part's size (automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713: a FileMesh
 						// and a SpecialMesh of type FileMesh in 4-stud parts, each a cube a quarter of the part across, with its shadow)
@@ -5413,9 +5390,11 @@ impl Renderer {
 					}
 					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					kind::HEAD => {
-						let (uri, mesh_scale) = head_mesh(part, *scale);
-						match self.load_mesh(&uri) {
-							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(mesh_scale)), false),
+						match self.load_mesh(&head_mesh(part, *scale).0) {
+							Ok(mesh) => {
+								let local = loaded_mesh_local(part, mesh.bounds);
+								(mesh, local, false)
+							}
 							Err(error) if error.is::<streaming::Pending>() => return Err(error),
 							Err(_) => {
 								let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);

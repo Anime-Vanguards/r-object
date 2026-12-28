@@ -551,6 +551,49 @@ pub fn head_mesh(part: &Part, scale: Vec3) -> (std::borrow::Cow<'static, str>, V
 	(HEAD_MESH.into(), Vec3::new(width, height, width) * HEAD_SCALE)
 }
 
+/// The thinnest a SpecialMesh draws along an axis, in studs: a Scale of 0 on an axis draws this thin (the scene board's six
+/// *-zero-scale scenes in a 0.751 client: nothing of the mesh to see, no pixel more than 15 of 255 off; any tiny value does).
+const THINNEST_MESH: f32 = 1e-6;
+
+/// A SpecialMesh's drawn scale, each axis at least [`THINNEST_MESH`] thick (a negative one keeps its sign). A Scale of 0
+/// on an axis flattens the mesh into a plate whose model matrix has no inverse, so its normal matrix (the inverse
+/// transpose) came out NaN and r-object drew the plate as NaN light: white, blooming. A Roblox client draws the plate in the
+/// part's colour, lit as a face turned along the flattened axis (the scene board's meshes/Brick-zero-scale,
+/// Sphere-zero-scale and the Wedge, Head and Torso ones, client 0.747: Scale (1, 0, 1) draws an orange plate lit as an
+/// upward face, 210/169/128 where r-object drew 255/255/255), which is the inverse transpose's limit as the scale goes to 0:
+/// a face's normal turns to the flattened axis.
+#[doc(hidden)]
+pub fn thin_mesh_scale(scale: Vec3) -> Vec3 {
+	let thin = |value: f32| if value.abs() >= THINNEST_MESH { value } else if value < 0.0 { -THINNEST_MESH } else { THINNEST_MESH };
+	Vec3::new(thin(scale.x), thin(scale.y), thin(scale.z))
+}
+
+/// Where a mesh that was loaded for `part` lies in the part's space, `bounds` its own box: a MeshPart's, a union's, a FileMesh's or a
+/// head's (`Renderer::part_mesh`, and what is made ready before there is a renderer: prewarm).
+#[doc(hidden)]
+pub fn loaded_mesh_local(part: &Part, (min, max): (Vec3, Vec3)) -> Affine3A {
+	match &part.geometry {
+		// the mesh's own origin at the part, scaled by Size / InitialSize; an absent InitialSize
+		// counts as (1, 1, 1) (mesh-origin; notes/mesh.md "Placement in Studio"), and so does an
+		// axis of a flat mesh no deeper than MESH_FLAT_EXTENT
+		Geometry::MeshPart { initial_size, .. } => Affine3A::from_scale(part.size / Vec3::select(initial_size.cmpgt(Vec3::splat(MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE)),
+		Geometry::Union { mesh_data, initial_size, .. } => {
+			let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { (max - min).max(Vec3::splat(1e-6)) };
+			// r-engine's REngineMesh lies in the part's own frame at its InitialSize (r_object_mesh's rengine.rs), not
+			// centred on its bounds: centred, a union of a 4-stud cube and a 5-stud ball, whose frame is the cube's (its mesh
+			// from -2 to 4 across), drew the ball a stud short of where Studio shows it (3d-surface/audit-unions/2026-12-18-180603-99eb75)
+			let own_frame = mesh_data.as_ref().is_some_and(|data| data.starts_with(b"RENGMESH"));
+			let center = if own_frame { Vec3::ZERO } else { (min + max) * 0.5 };
+			Affine3A::from_scale(part.size / reference) * Affine3A::from_translation(-center)
+		}
+		Geometry::Special { mesh_type, scale, offset, .. } => {
+			let scale = if *mesh_type == crate::scene::extract::mesh_type::HEAD { head_mesh(part, *scale).1 } else { *scale };
+			Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(scale))
+		}
+		_ => Affine3A::IDENTITY,
+	}
+}
+
 /// A Texture's tiles as the shader takes them, `(position + tiling.zw) / tiling.xy`: in studs, and on a classic head's mesh in its uv
 /// (`mesh_uv`). A head's uv spans the head as it is drawn, [`HEAD_SCALE`] of its part's smaller horizontal extent and height times the
 /// mesh's Scale. StudsPerTileU sizes the tiles along X and StudsPerTileV along Y where the Texture's Face spans that axis; along the

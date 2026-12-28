@@ -125,6 +125,39 @@
 		assert!(draw(255, Some(CpuPrewarm::build(&scene, &views, &assets(255), gpu.supports_bc()))) == lit, "a prewarmed render");
 	}
 
+	/// What is made ready takes a loaded mesh's box as the renderer places it (the light grid is made around the parts' boxes): a head's,
+	/// and that of a union holding r-engine's own mesh, which is not centred on its bounds.
+	#[test]
+	fn a_prewarmed_meshs_box_lies_where_the_renderer_places_it() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{BinaryString, Enum, Vector3};
+		let state = FixtureState::new("cpu-prewarm-boxes");
+		let mut model = crate::scene::build::ModelBuilder::new("Boxes");
+		let head = model.part(&crate::scene::build::PartSpec { name: "Head".into(), size: Vec3::new(4.0, 2.0, 2.0), ..Default::default() });
+		model.child(head, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::HEAD)));
+		// a triangle from 0 to 6 across
+		let mut data = b"RENGMESH".to_vec();
+		let floats = |values: &[f32]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+		data.extend([1u32, 3, 1].into_iter().flat_map(u32::to_le_bytes));
+		data.extend(floats(&[0.0, 0.0, 0.0, 6.0, 0.0, 1.0, 0.0, 6.0, 2.0]));
+		data.extend(floats(&[0.0, 0.0, 1.0].repeat(3)));
+		data.extend([200, 200, 200, 255].repeat(3));
+		data.extend([0; 3]);
+		data.extend([0u32, 1, 2].into_iter().flat_map(u32::to_le_bytes));
+		let union = InstanceBuilder::new("UnionOperation").with_property("Size", Vector3::new(8.0, 4.0, 4.0)).with_property("InitialSize", Vector3::new(4.0, 4.0, 4.0));
+		model.child(model.model, union.with_property("MeshData", BinaryString::from(data)));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		assert_eq!(scene.parts.len(), 2);
+		let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let gpu = crate::render::test_gpu();
+		let prewarm = CpuPrewarm::build(&scene, &[], &assets(), gpu.supports_bc());
+		let renderer = Renderer::new(gpu, assets()).expect("a renderer");
+		for part in &scene.parts {
+			let (mesh, local, _) = renderer.part_mesh(part).expect("its mesh");
+			assert_eq!(part_drawn_bounds(part, &prewarm.meshes.lock()), Some(r_object_draw::render::in_draw::transformed_bounds(&local, mesh.drawn)), "{}", part.path);
+		}
+	}
+
 	#[test]
 	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
 		assert_prewarmed_sky_draws_as_a_cold_one("cpu-prewarm-dusk", 18.0, |_| 255, Vec3::ZERO);

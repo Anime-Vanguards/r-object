@@ -835,32 +835,19 @@ fn decode_union(key: &str, data: &[u8], smoothing: f32, compress: bool) -> Optio
 	Some((key.to_string(), finish_cpu_mesh(cpu, false, compress)))
 }
 
-fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredPrewarmedMesh>) -> Option<(Vec3, Vec3)> {
-	match &part.geometry {
-		Geometry::MeshPart { mesh, initial_size, .. } => {
-			let key = format!("mesh:{}", super::content_key(mesh));
-			let pm = meshes.get(&key)?;
-			let reference = Vec3::select(initial_size.cmpgt(Vec3::splat(super::MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE);
-			let local = glam::Affine3A::from_scale(part.size / reference);
-			Some(super::transformed_bounds(&local, pm.data.bounds()))
-		}
-		Geometry::Union { asset, mesh_data, initial_size, smoothing, .. } => {
-			let key = match (mesh_data, asset.as_deref()) {
-				(Some(data), _) => format!("union-data:{:016x}", super::fnv1a(data)),
-				(None, Some(uri)) => format!("union:{}", super::content_key(uri)),
-				(None, None) => return None,
-			};
-			let key = super::smoothed_key(key, *smoothing);
-			let pm = meshes.get(&key)?;
-			let (min, max) = pm.data.bounds();
-			let extent = (max - min).max(Vec3::splat(1e-6));
-			let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { extent };
-			let center = (min + max) * 0.5;
-			let local = glam::Affine3A::from_scale(part.size / reference) * glam::Affine3A::from_translation(-center);
-			Some(super::transformed_bounds(&local, pm.data.bounds()))
-		}
-		_ => None,
-	}
+#[doc(hidden)]
+pub fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredPrewarmedMesh>) -> Option<(Vec3, Vec3)> {
+	use crate::scene::extract::mesh_type;
+	let of_mesh = |uri: &str| format!("mesh:{}", super::content_key(uri));
+	let key = match &part.geometry {
+		Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh_type: mesh_type::FILE_MESH, mesh: Some(mesh), .. } => of_mesh(mesh),
+		Geometry::Special { mesh_type: mesh_type::HEAD, scale, .. } => of_mesh(&super::head_mesh(part, *scale).0),
+		Geometry::Union { mesh_data: Some(data), smoothing, .. } => super::smoothed_key(format!("union-data:{:016x}", super::fnv1a(data)), *smoothing),
+		Geometry::Union { asset: Some(uri), smoothing, .. } => super::smoothed_key(format!("union:{}", super::content_key(uri)), *smoothing),
+		_ => return None,
+	};
+	let bounds = meshes.get(&key)?.data.bounds();
+	Some(super::transformed_bounds(&super::loaded_mesh_local(part, bounds), bounds))
 }
 
 fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, supports_bc: bool, compress: bool) -> Option<(String, PrewarmedEnvironment)> {

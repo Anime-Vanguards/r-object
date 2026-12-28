@@ -366,7 +366,7 @@ pub mod render {
     pub(crate) use r_object_draw::render::resources::{GpuMesh, GpuTexture};
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_draw::render::in_draw::{HEAD_MESH, HEAD_SCALE, InstanceData, MaterialKey, MeshVariant, PartMaterial, SKY_RADIANCE, SUN_BLUR_HARD, SunCascade, SunPlace, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, blur_reach, blur_steps, content_key, decal_box_preserves_normal_signs, head_mesh, names_local_file, transformed_bounds};
+    pub(crate) use r_object_draw::render::in_draw::{HEAD_MESH, HEAD_SCALE, InstanceData, MaterialKey, MeshVariant, PartMaterial, SKY_RADIANCE, SUN_BLUR_HARD, SunCascade, SunPlace, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, blur_reach, blur_steps, content_key, decal_box_preserves_normal_signs, head_mesh, names_local_file, thin_mesh_scale, transformed_bounds};
     #[cfg(test)]
     #[allow(unused_imports)]
     pub(crate) use r_object_draw::render::pipelines::Key;
