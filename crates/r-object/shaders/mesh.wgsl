@@ -1991,8 +1991,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// Glass's mirror is the sky itself tinted as its Fresnel's is, whatever the light on it
 			// (glass-client "reflectance": white, black and lavender Glass cubes read the same at every
 			// Reflectance under flat light, the sun alone, the sky alone and the default lighting, the
-			// rest (1 - Reflectance) of the cube without; white's the sky's own light, black's 0.5 of it)
-			image = prefiltered * glass_tint;
+			// rest (1 - Reflectance) of the cube without; white's the sky's own light, black's 0.5 of it),
+			// and like its Fresnel's no more of it than the light grid is open (`glass_env`): at Reflectance 666 the underside
+			// of a green ball over a floor mirrors less green than it has itself (recorded: tricks/mirror-666-glass)
+			image = prefiltered * (sky_open * frame.light_grid_scale.w) * glass_tint;
 		} else {
 			// the sun's light too gives up what its highlight reflects, as on the part's own colour (direct_light)
 			let between = v + frame.sun_direction.xyz;

@@ -270,6 +270,23 @@ fn glass_mirrors_no_more_sky_than_reaches_it() {
 	]);
 }
 
+/// The sky a Reflectance on Glass mirrors is cut by the light grid too. On a green ball at Reflectance 666 over a floor a channel is 255 where the
+/// mirrored sky is brighter than the ball itself and 0 where it isn't, but for the glow round the ball: the underside is magenta (the first
+/// two points), and the sun's highlight too weak to show (the next two). Before, the underside was white (green 255 and 249) and the highlight
+/// too (87 and 43). The last point is magenta either way. Recording: the scene board's tricks/mirror-666-glass, 640 x 360, two takes, the
+/// first read (studio-automation sim-53d9d2c). Needs Roblox's default sky from an install.
+#[test]
+fn a_reflectance_on_glass_mirrors_no_more_sky_than_reaches_it() {
+	static BALL: Shot = Shot::installed_at("glass-mirror-over-a-floor", [0.0, 3.0, 8.0], [0.0, 2.0, 0.0], 45.0, (640, 360), 21);
+	BALL.shows(&[
+		([322, 241], [254.4375, 5.3125, 255.0]),
+		([318, 239], [235.125, 4.5625, 255.0]),
+		([360, 184], [255.0, 0.9375, 255.0]),
+		([364, 184], [255.0, 2.25, 255.0]),
+		([350, 190], [255.0, 0.0, 255.0]),
+	]);
+}
+
 /// Glass at Reflectance 1 mirrors the sky blurred by its roughness: on a Ball under a sky white above and black all round, the
 /// white face's edge spreads over several pixels. Before, the mirror was sharp and the edge one pixel wide.
 #[test]
