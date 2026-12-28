@@ -229,6 +229,8 @@ pub struct KeptWalk {
 	highlights_dirty: bool,
 	highlight_overflow_warning: Option<String>,
 	name_tags_dirty: bool,
+	/// The local player's character as the name tags last had it: they fade by where its Head is
+	viewer_model: Ref,
 	humanoid_parents: FastMap<Ref, u32>,
 	humanoid_parent_of: FastMap<Ref, Ref>,
 	/// Direct `Attachment`/`Bone`/`BillboardGui` children of non-`Workspace` `Model`s, so `models_above`
@@ -315,6 +317,7 @@ impl KeptWalk {
 			highlights_dirty: true,
 			highlight_overflow_warning: None,
 			name_tags_dirty: true,
+			viewer_model: Ref::none(),
 			humanoid_parents: FastMap::default(),
 			humanoid_parent_of: FastMap::default(),
 			model_framed: FastMap::default(),
@@ -616,6 +619,10 @@ impl KeptWalk {
 				self.bone_host.clear();
 			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
+				self.name_tags_dirty = true;
+			}
+			// (the character may show no tag of its own, whose step would tell of the move)
+			if self.viewer_model.is_some() && inst.parent() == self.viewer_model && (name_str == "Name" || name_str == "CFrame" && inst.name == "Head") {
 				self.name_tags_dirty = true;
 			}
 			if name_str == "CFrame" {
@@ -2351,6 +2358,11 @@ impl KeptWalk {
 			self.name_tags_dirty = false;
 			self.occluders_detached = false;
 			super::finish_name_tags(document, scene, || self.occluders.clone());
+			let viewer = scene.guis.iter().find_map(|gui| match &gui.kind {
+				GuiKind::NameTag(tag) => tag.viewer.as_ref(),
+				_ => None,
+			});
+			self.viewer_model = viewer.map_or_else(Ref::none, |viewer| viewer.model);
 		} else if self.occluders_detached {
 			self.occluders_detached = false;
 			for gui in &mut scene.guis {
@@ -3321,6 +3333,35 @@ mod fuzz_tests {
 			kept.update_seen(&doc, &changes, None);
 			assert_eq!(kept.scene(), KeptWalk::new(&doc, false).scene(), "at {transparency}");
 			assert_eq!(hides(kept.scene()), whole - fewer, "at {transparency}");
+		}
+	}
+
+	/// The names over other heads follow the local player's Head, whose own character shows no name.
+	#[test]
+	fn names_fade_by_where_the_local_player_goes() {
+		let mut model = crate::scene::build::ModelBuilder::new("World");
+		let mut heads = Vec::new();
+		let mut rigs = Vec::new();
+		for (name, x, shown) in [("Me", 0.0, 2u32), ("Other", 30.0, 0)] {
+			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name(name));
+			heads.push(model.child(rig, InstanceBuilder::new("Part").with_name("Head").with_property("CFrame", make_cframe(x, 5.0, 0.0))));
+			model.child(rig, InstanceBuilder::new("Humanoid").with_property("DisplayDistanceType", rbx_dom_weak::types::Enum::from_u32(shown)));
+			rigs.push(rig);
+		}
+		let root = model.dom.root_ref();
+		let players = model.dom.insert(root, InstanceBuilder::new("Players").with_name("~Players"));
+		model.dom.insert(players, InstanceBuilder::new("Player").with_name("Me").with_property("Character", Variant::Ref(rigs[0])));
+		let mut doc = model.into_document();
+		doc.play = true;
+		let mut kept = KeptWalk::new(&doc, false);
+		let from = |scene: &Scene| scene.guis.iter().find_map(|gui| if let GuiKind::NameTag(tag) = &gui.kind { tag.viewer.as_ref().and_then(|viewer| viewer.head) } else { None }).expect("where the viewer stands");
+		for x in [-40.0f32, -80.0, 12.0] {
+			doc.dom.get_by_ref_mut(heads[0]).unwrap().properties.insert(ustr("CFrame"), make_cframe(x, 5.0, 0.0));
+			let mut changes = Changes::default();
+			changes.props.push((heads[0], ustr("CFrame")));
+			kept.update_seen(&doc, &changes, None);
+			assert_eq!(from(kept.scene()).x, x);
+			assert_eq!(kept.scene().guis, KeptWalk::new(&doc, false).scene().guis, "at {x}");
 		}
 	}
 
