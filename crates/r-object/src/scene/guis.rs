@@ -455,6 +455,49 @@ fn prop_affects_analyze_2d(name: &str) -> bool {
 	)
 }
 
+/// What a property of an object in a GUI says to whether anything of the GUI is drawn apart from its image ([`pictures`], [`text_stroke`]).
+/// Nothing is in a GUI patched in place, and nothing comes to be while every property says the same as before.
+#[derive(PartialEq)]
+enum Apart<'a> {
+	/// Nothing, whatever its value
+	Free,
+	/// Whether its value is past the one where there is something to draw
+	Past(bool),
+	/// More than that: another value may decide otherwise
+	Value(Option<&'a Variant>),
+}
+
+fn apart<'a>(class: &str, name: &str, value: Option<&'a Variant>) -> Apart<'a> {
+	let past = |test: &dyn Fn(f32) -> bool| match value {
+		Some(&Variant::Float32(number)) => Apart::Past(test(number)),
+		_ => Apart::Value(value),
+	};
+	match (class, name) {
+		("UIGradient", "Enabled" | "Type" | "TileMode" | "Scale") => Apart::Value(value),
+		("UIGradient", _) => Apart::Free,
+		// (what only places the objects)
+		("UIListLayout" | "UIGridLayout" | "UITableLayout" | "UIPageLayout" | "UIFlexItem" | "UIPadding" | "UIScale" | "UISizeConstraint" | "UITextSizeConstraint" | "UIAspectRatioConstraint", _) => Apart::Free,
+		(_, "BackgroundTransparency" | "ImageTransparency" | "TextStrokeTransparency" | "Transparency") => past(&|transparency| transparency >= 1.0),
+		(_, "TextTransparency") => past(&|transparency| transparency > 0.0),
+		(_, "Thickness") => past(&|thickness| thickness > 0.0),
+		// (a turned object is a shape, but for a quarter turn, and what it holds is not drawn apart)
+		(_, "Rotation") => match value {
+			Some(&Variant::Float32(turn)) if turn != 0.0 => Apart::Past(turn % 90.0 == 0.0),
+			_ => Apart::Value(value),
+		},
+		(_, "Text") => match value {
+			Some(Variant::String(text)) if !text.contains('<') => Apart::Past(text.is_empty()),
+			_ => Apart::Value(value),
+		},
+		(
+			_,
+			"Position" | "Size" | "AnchorPoint" | "AbsolutePosition" | "AbsoluteSize" | "AbsoluteRotation" | "LayoutOrder" | "CanvasPosition" | "BackgroundColor3" | "BorderColor3" | "ImageColor3" | "TextColor3" | "Color"
+			| "GroupColor3" | "GroupTransparency" | "TextSize" | "LineHeight" | "MaxVisibleGraphemes" | "TextBounds" | "TextFits" | "ContentText",
+		) => Apart::Free,
+		_ => Apart::Value(value),
+	}
+}
+
 #[inline]
 fn hash_f32_gui(h: u64, v: f32) -> u64 {
 	let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
@@ -688,6 +731,11 @@ impl GuiPatchCache {
 			{
 				return false;
 			}
+			// (a billboard whose image is kept as it changes size stays one image: [`read_inner`]'s `panel`)
+			let class = src_inst.class.as_str();
+			if !gui.scale_invariant && apart(class, name.as_str(), src_inst.properties.get(&name)) != apart(class, name.as_str(), dst_inst.properties.get(&name)) {
+				return false;
+			}
 			if prop_affects_analyze_2d(name.as_str()) {
 				need_analyze = true;
 			}
@@ -721,10 +769,9 @@ impl GuiPatchCache {
 		}
 		if need_analyze {
 			let (solid, scale_invariant) = analyze_gui_2d(dom, gui_dom.root, self.allow_solid_fill, self.allow_scale_invariant);
-			if solid.is_some() {
+			if solid.is_some() || scale_invariant != gui.scale_invariant {
 				return false;
 			}
-			gui.scale_invariant = scale_invariant;
 			gui.text = self.allow_text.then(|| text_panel(dom, gui_dom.root)).flatten();
 		}
 		let mut h = self.prefix_hashes[min_dirty];

@@ -3365,4 +3365,26 @@ mod fuzz_tests {
 		}
 	}
 
+	/// A SurfaceGui patched in place is what a fresh walk reads once a background it holds fades in beside its letters.
+	#[test]
+	fn a_background_that_fades_in_is_drawn_apart_from_the_letters() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		let mut model = crate::scene::build::ModelBuilder::new("World");
+		let part = model.child(model.model, InstanceBuilder::new("Part").with_property("Size", Vector3::new(8.0, 4.0, 1.0)));
+		let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+		let half = UDim2::new(UDim::new(0.5, 0), UDim::new(1.0, 0));
+		model.child(gui, InstanceBuilder::new("TextLabel").with_property("Text", "Shop").with_property("Size", half).with_property("BackgroundTransparency", 1.0f32));
+		let back = model.child(gui, InstanceBuilder::new("Frame").with_property("Size", half).with_property("BorderSizePixel", 0i32).with_property("BackgroundTransparency", 1.0f32));
+		let mut doc = model.into_document();
+		let mut kept = KeptWalk::new(&doc, false);
+		for transparency in [0.9f32, 0.5, 0.0, 1.0, 0.5] {
+			doc.dom.get_by_ref_mut(back).unwrap().properties.insert(ustr("BackgroundTransparency"), Variant::Float32(transparency));
+			let mut changes = Changes::default();
+			changes.props.push((back, ustr("BackgroundTransparency")));
+			kept.update_seen(&doc, &changes, None);
+			let fresh = KeptWalk::new(&doc, false);
+			assert_eq!(kept.scene().guis, fresh.scene().guis, "at {transparency}");
+			assert_eq!(kept.scene().guis[0].viewports.len(), usize::from(transparency < 1.0), "at {transparency}");
+		}
+	}
 }
