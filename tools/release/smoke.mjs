@@ -121,6 +121,26 @@ function rememberServices(state, pids) {
 	}
 }
 
+/**
+ * Runs `body`, then `cleanup` whether it failed or not. When both fail, `body`'s error is the one thrown, since the other mostly
+ * follows from it, and the cleanup's is told in its message.
+ */
+export async function withCleanup(body, cleanup) {
+	let failure;
+	try {
+		await body();
+	} catch (error) {
+		failure = error;
+	}
+	try {
+		await cleanup();
+	} catch (error) {
+		if (!failure) throw error;
+		failure.message += `\n(and the cleanup after it failed: ${error.message})`;
+	}
+	if (failure) throw failure;
+}
+
 /** Whether a process with this PID exists. */
 function isRunning(pid) {
 	try {
@@ -235,7 +255,7 @@ async function smoke(options) {
 	const extraction = path.dirname(path.resolve(options.binary));
 	const checkOutside = watchFolders([workspace, extraction]);
 
-	try {
+	await withCleanup(() => {
 		assert.equal(run(["--version"]).trim(), `r-object ${options.version}`);
 		assert.ok(run(["service", "status"]).includes(state), "service status does not name the standalone state dir");
 
@@ -245,9 +265,7 @@ async function smoke(options) {
 		}
 		assert.ok(fs.existsSync(path.join(state, "services")), "service did not use standalone state");
 		assert.ok(run(["clean", "--dry-run"]).includes(path.join(state, "out")), "clean does not name the standalone out folder");
-	} finally {
-		await stopServices(state, run, { pids });
-	}
+	}, () => stopServices(state, run, { pids }));
 
 	assert.deepEqual(snapshot(root, { ignored }), before, "files outside the allowed folders were modified");
 	checkOutside();

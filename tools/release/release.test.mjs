@@ -11,7 +11,7 @@ import { CORRECTIONS, ROOT, REPOSITORY, corrections, sourceText } from "./common
 import { version } from "./version.mjs";
 import { crc32, inspect, packageRelease, zip } from "./package.mjs";
 import { inventory, normalPackages } from "./licenses.mjs";
-import { checkHome, snapshot, stopServices, watchFolders } from "./smoke.mjs";
+import { checkHome, snapshot, stopServices, watchFolders, withCleanup } from "./smoke.mjs";
 import { notes } from "./notes.mjs";
 
 /** A new temporary folder, removed after the test (kept when it is a git repository, to look at a failure). */
@@ -22,6 +22,14 @@ function temporaryFolder(t) {
 	});
 	return root;
 }
+
+test("a failed cleanup does not hide why the run failed", async () => {
+	const fails = (message) => () => { throw new Error(message); };
+	await assert.rejects(withCleanup(fails("the binary does not start"), fails("service stop failed")), /^Error: the binary does not start\n\(and the cleanup after it failed: service stop failed\)$/);
+	await assert.rejects(withCleanup(fails("the binary does not start"), () => {}), /^Error: the binary does not start$/);
+	await assert.rejects(withCleanup(() => {}, fails("service stop failed")), /^Error: service stop failed$/);
+	await withCleanup(() => {}, () => {});
+});
 
 /** A workspace in `root` with one member, `crates/r-object`. `memberVersion` is the member's version line. */
 function writeWorkspace(root, memberVersion = "version.workspace = true") {
