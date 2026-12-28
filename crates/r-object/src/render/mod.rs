@@ -2027,7 +2027,7 @@ fn hidden_effects(scene: &Scene, effects: &[(usize, (Vec3, Vec3))], camera: &Cam
 		.filter(|part| {
 			// Match `cost::part_occluder` + `cost::ranked_occluders` eligibility before loading mesh stats.
 			let cutout = scene.materials.cuts_out(part);
-			if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() {
+			if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 				return false;
 			}
 			let bounds = crate::cost::cull::world_box(&part.cframe, part.size);

@@ -106,11 +106,11 @@ pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, O
 
 /// A part's occluder for a picture (render: effects ZOffset brings in front of what hides them): what
 /// [`occluder_shape`] gives of an opaque part (Transparency 0, no SurfaceAppearance cutting holes, not
-/// ForceField, nor a character's body part or a skinned mesh, which cull with their clusters).
+/// ForceField, nor a character's body part or a skinned mesh, which cull with their clusters, nor an adornment's piece).
 #[doc(hidden)]
 pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	let cutout = part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY);
-	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() {
+	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 		return None;
 	}
 	let (triangles, detail) = occluder_shape(part, meshes).ok()?;
