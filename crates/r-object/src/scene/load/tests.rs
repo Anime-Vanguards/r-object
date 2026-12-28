@@ -18,6 +18,122 @@
 
 	use super::split_path;
 
+	/// What a place lends another scene, as text: its environment, its materials, and its copied Lighting and Clouds written out.
+	fn look(document: &super::Document) -> (String, String, Option<Vec<u8>>) {
+		let copy = super::LightingCopy::of(document).map(|copy| {
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &copy.dom, copy.dom.root().children()).unwrap();
+			bytes
+		});
+		(format!("{:?}", crate::scene::extract::environment(document)), format!("{:?}", crate::scene::extract::materials(document)), copy)
+	}
+
+	fn assert_the_same_look(bytes: &[u8], what: &str) {
+		let (whole, settings) = (look(&super::read_bytes(bytes).unwrap()), look(&super::read_settings(bytes).unwrap()));
+		assert_eq!(settings.0, whole.0, "{what}: environment");
+		assert_eq!(settings.1, whole.1, "{what}: materials");
+		assert!(settings.2 == whole.2, "{what}: the copied Lighting");
+	}
+
+	fn binary(dom: &rbx_dom_weak::WeakDom) -> Vec<u8> {
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, dom, dom.root().children()).unwrap();
+		bytes
+	}
+
+	/// A place whose look is spread as far as a look can be: post effects on a CurrentCamera inside a model, Clouds beside
+	/// disabled ones, variants in folders, and among all of it the classes the rest of the place is made of.
+	fn a_place_with_a_look() -> rbx_dom_weak::WeakDom {
+		use rbx_dom_weak::{InstanceBuilder as New, WeakDom};
+		let effect = |class: &str, name: &str, size: f32| New::new(class).with_name(name).with_property(name, size);
+		let camera = New::new("Camera").with_name("Shown").with_child(effect("BlurEffect", "Size", 7.0));
+		let shown = camera.referent();
+		let part = |name: &str| New::new("Part").with_name(name).with_child(New::new("StringValue").with_property("Value", "x".repeat(50)));
+		WeakDom::new(New::new("DataModel").with_children([
+			New::new("Workspace").with_property("CurrentCamera", shown).with_children([
+				part("Floor"),
+				New::new("Camera").with_name("First").with_child(effect("BlurEffect", "Size", 3.0)),
+				New::new("Model").with_child(New::new("Folder").with_child(camera).with_child(part("Wall"))),
+				New::new("Terrain").with_children([
+					New::new("Clouds").with_property("Enabled", false).with_property("Cover", 0.1f32),
+					New::new("Clouds").with_property("Enabled", true).with_property("Cover", 0.7f32),
+				]),
+			]),
+			New::new("ReplicatedStorage").with_children([part("Kept"), New::new("Lighting").with_property("ClockTime", 3.0f32), New::new("MaterialVariant").with_name("Elsewhere")]),
+			New::new("Lighting").with_property("ClockTime", 9.5f32).with_property("Brightness", 2.5f32).with_children([
+				effect("BloomEffect", "Size", 24.0),
+				New::new("Atmosphere").with_property("Density", 0.4f32),
+				New::new("Folder").with_child(part("Lamp")),
+			]),
+			New::new("MaterialService").with_child(New::new("Folder").with_child(New::new("MaterialVariant").with_name("Moss").with_property("StudsPerTile", 4.0f32))),
+		]))
+	}
+
+	/// A place read for its look alone lends what it lends read whole, and holds nothing else.
+	#[test]
+	fn a_place_read_for_its_look_lends_the_same() {
+		let place = a_place_with_a_look();
+		let bytes = binary(&place);
+		assert_the_same_look(&bytes, "the place");
+		let settings = super::read_settings(&bytes).unwrap();
+		let names: std::collections::BTreeSet<&str> = settings.dom.descendants().map(|instance| instance.name.as_str()).collect();
+		assert!(["Shown", "First", "Lamp", "Moss"].iter().all(|name| names.contains(name)), "{names:?}");
+		assert!(["Floor", "Wall", "Kept", "Elsewhere", "ReplicatedStorage"].iter().all(|name| !names.contains(name)), "{names:?}");
+		let environment = crate::scene::extract::environment(&settings).unwrap();
+		assert_eq!((environment.clock_time, environment.clouds.unwrap().cover), (9.5, 0.7));
+
+		// without a camera it names, a Lighting, a MaterialService or Clouds
+		for class in ["Camera", "Lighting", "MaterialService", "Clouds", "Terrain"] {
+			let mut place = a_place_with_a_look();
+			let gone: Vec<_> = place.descendants().filter(|instance| instance.class == class).map(|instance| instance.referent()).collect();
+			gone.into_iter().for_each(|referent| place.destroy(referent));
+			assert_the_same_look(&binary(&place), class);
+		}
+	}
+
+	/// A model lends the variants standing anywhere in it, so it is read whole.
+	#[test]
+	fn a_model_read_for_its_look_is_read_whole() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let variant = InstanceBuilder::new("MaterialVariant").with_name("Moss");
+		let bytes = binary(&WeakDom::new(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Model").with_children([variant, InstanceBuilder::new("Part")]))));
+		assert_the_same_look(&bytes, "the model");
+		assert_eq!(super::read_settings(&bytes).unwrap().dom.descendants().count(), super::read_bytes(&bytes).unwrap().dom.descendants().count());
+	}
+
+	/// Every place among the recorded scenes lends the same look read either way.
+	#[test]
+	fn the_recorded_places_lend_the_same_read_for_their_look() {
+		let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/recorded");
+		let mut places = 0;
+		for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|extension| extension == "rbxl")) {
+			assert_the_same_look(&std::fs::read(&path).unwrap(), &path.display().to_string());
+			places += 1;
+		}
+		assert!(places > 100, "{places}");
+	}
+
+	/// A place with any one byte changed is refused or read for its look: never a panic.
+	#[test]
+	fn a_damaged_place_read_for_its_look_never_panics() {
+		let whole = binary(&a_place_with_a_look());
+		for at in 0..whole.len() {
+			for value in [0, 1, 0x7f, 0xff, whole[at] ^ 0x10] {
+				let mut bytes = whole.clone();
+				bytes[at] = value;
+				let _ = r_object_archive::place_settings(&bytes, &r_object_archive::Limits::default());
+			}
+			// (what is left of it is the parser's, as in `a_damaged_binary_model_is_refused`: it reserves memory for a count within a
+			// chunk, so none is made large here)
+			if at >= 16 {
+				let mut bytes = whole.clone();
+				bytes[at] ^= 1;
+				let _ = super::read_settings(&bytes);
+			}
+			assert!(super::read_settings(&whole[..at]).is_err());
+		}
+	}
+
 	/// A binary model with any one byte changed after its magic and version is refused or read, and one cut short after
 	/// its magic is refused: never a panic, and no memory reserved for a count or a length the file cannot hold.
 	#[test]

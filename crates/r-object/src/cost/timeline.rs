@@ -2073,6 +2073,31 @@ mod tests {
 	}
 
 	/// Listing every frame must step the emitter just like supplying the same frames in the recording.
+	/// A report without pixels is the same to the byte from the device that draws nothing, and one with pixels is refused there.
+	#[test]
+	fn a_report_without_pixels_needs_no_gpu() {
+		let temp = std::env::temp_dir().join(format!("r-object-counting-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(temp.join("state")) });
+		let counting = Renderer::new(Arc::new(crate::render::Gpu::counting().unwrap()), assets).unwrap();
+		let drawing = make_test_renderer(&temp.join("state"));
+		assert!(drawing.gpu.draws() && !counting.gpu.draws());
+		let (mut document, playback) = build_dynamic_scene();
+		// (an orbit: framing reads the meshes)
+		let camera = CameraSpec::Orbit { yaw: 30.0, pitch: 20.0, distance: None, padding: 0.08, target: None, fov: 70.0 };
+		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, camera, ..Default::default() } }];
+		let timeline = TimelineOptions { times: Some(vec![0.0, 0.2, 0.5]), ..Default::default() };
+		let mut report = |renderer: &Renderer, name: &str, pixels: bool| {
+			let out = temp.join(name);
+			std::fs::create_dir_all(&out).unwrap();
+			let options = CostOptions { attribute: true, pixels, no_images: true, memory: true, preset: Some("desktop".into()), ..Default::default() };
+			run(renderer, &mut document, Some(&playback), &options, &timeline, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(()))?;
+			Ok::<_, anyhow::Error>(std::fs::read(out.join("timeline.json"))?)
+		};
+		assert!(report(&counting, "counting", false).unwrap() == report(&drawing, "drawing", false).unwrap());
+		assert!(report(&counting, "refused", true).unwrap_err().to_string().contains("only counts"));
+		let _ = std::fs::remove_dir_all(&temp);
+	}
+
 	#[test]
 	fn every_frame_steps_rate_only_on_the_frames_given() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-rate-{}", std::process::id()));

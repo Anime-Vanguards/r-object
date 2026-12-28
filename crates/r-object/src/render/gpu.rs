@@ -1052,6 +1052,27 @@ impl Gpu {
 		Ok(gpu)
 	}
 
+	/// The device of a run that draws nothing: a cost report from the scene alone (`--no-pixels` without images). It is no GPU's: no
+	/// driver is loaded, and what is made on it takes no memory. Drawing on it is an error ([`Gpu::draws`]).
+	/// `R_OBJECT_COUNTING_DEVICE=gpu` gives what [`Gpu::for_stills`] does.
+	pub fn counting() -> Result<Self> {
+		if std::env::var("R_OBJECT_COUNTING_DEVICE").is_ok_and(|value| value == "gpu") {
+			return Self::for_stills();
+		}
+		pollster::block_on(async {
+			let mut descriptor = instance_descriptor(wgpu::Backends::NOOP);
+			descriptor.backend_options.noop.enable = true;
+			let instance = wgpu::Instance::new(&descriptor);
+			let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.context("the device that draws nothing")?;
+			Self::create(instance, adapter, small_blocks(), None).await
+		})
+	}
+
+	/// Whether an image drawn here is one: false on [`Gpu::counting`]'s device.
+	pub fn draws(&self) -> bool {
+		self.adapter_info.backend != wgpu::Backend::Noop
+	}
+
 	/// Reads the persisted driver pipeline cache bytes for `found` from disk without creating a GPU
 	/// device (zero VRAM allocations): the file [`CacheFile::locate`] names. Returns `None` when the cache is disabled,
 	/// unsupported, missing, or oversized (`> MAX_PIPELINE_CACHE`).
@@ -1110,6 +1131,10 @@ impl Gpu {
 		}
 		if !pipeline_cache_on() {
 			wanted.remove(wgpu::Features::PIPELINE_CACHE);
+		}
+		if adapter.get_info().backend == wgpu::Backend::Noop {
+			// ([`Gpu::counting`]: it says it has them all, and no format of its own)
+			wanted.remove(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
 		}
 		let features = adapter.features() & wanted;
 		let supported = adapter.limits();

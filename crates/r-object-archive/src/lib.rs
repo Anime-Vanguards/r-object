@@ -26,6 +26,7 @@
 mod manifest;
 mod pack;
 mod scene;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod zip;
@@ -199,6 +200,14 @@ pub fn unwrap_with<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Scene<'a>> {
 /// parser makes room for as many before it reads any. A count its chunk is too short for is an error.
 pub fn declared_instances(bytes: &[u8], limits: &Limits) -> Result<u64> {
 	scene::declared_instances(bytes, limits.max_chunk_bytes)
+}
+
+/// The binary place `bytes` with only its look in it: its Lighting and MaterialService with all they hold, its Workspace's
+/// cameras and its Terrain's Clouds. A parser reads the same values for those from it as from `bytes`, in the memory they need
+/// instead of the whole place's. `None` when `bytes` is not a place, or lists its instances in a way this does not know: read
+/// `bytes` itself then.
+pub fn place_settings(bytes: &[u8], limits: &Limits) -> Option<Vec<u8>> {
+	settings::place_settings(bytes, limits.max_chunk_bytes)
 }
 
 /// A validated archive over borrowed bytes. Members are stored uncompressed, so every object is a

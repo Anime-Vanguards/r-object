@@ -611,7 +611,7 @@ impl SceneCache {
 			crate::render::run_test_read_hook(path);
 			let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 			let verified = snapshot.verify_read(path, &bytes);
-			let document = scene::load::read_bytes(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+			let document = scene::load::read_settings(&bytes).with_context(|| format!("parsing {}", path.display()))?;
 			let place = Arc::new(PlaceSettings { materials: scene::extract::materials(&document), environment: scene::extract::environment(&document), lighting: scene::load::LightingCopy::of(&document) });
 			if verified {
 				let mut places = self.places.lock();

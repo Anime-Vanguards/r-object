@@ -62,7 +62,8 @@ pub struct Document {
 /// A place's Lighting and what is in it, and its Terrain's Clouds, copied out of the place to give to
 /// the models a playback changes them for ([`Document::give_lighting`]).
 pub struct LightingCopy {
-	dom: WeakDom,
+	#[doc(hidden)]
+	pub dom: WeakDom,
 	lighting: Ref,
 	clouds: Option<Ref>,
 }
@@ -113,10 +114,36 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 	read_bytes_as(bytes, false)
 }
 
+/// A place that only lends its look to another scene ([`super::extract::environment`], [`super::extract::materials`],
+/// [`LightingCopy`]): as [`read_bytes`], without the instances those don't read, which are nearly all of a map's. A model is read
+/// whole, and so is a place with [`whole_files`].
+pub fn read_settings(bytes: &[u8]) -> Result<Document> {
+	read(bytes, false, !whole_files())
+}
+
+/// `R_OBJECT_WHOLE_FILES=1`: files of which only a part is needed are built whole in memory, as they once were (a place that lends
+/// its look, an image whose size is asked for).
+#[doc(hidden)]
+pub fn whole_files() -> bool {
+	static WHOLE: OnceLock<bool> = OnceLock::new();
+	*WHOLE.get_or_init(|| std::env::var_os("R_OBJECT_WHOLE_FILES").is_some_and(|value| value == "1"))
+}
+
+/// [`read_settings`] of a file.
+pub fn read_settings_file(path: &Path) -> Result<Document> {
+	let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+	read_settings(&bytes).with_context(|| format!("parsing {}", path.display()))
+}
+
 /// As [`read_bytes`]; with `recorded`, a recording's scene ([`super::Playback::play`], a live frame), whose properties are the running
 /// game's own: a SpecialMesh keeps the MeshType a script gave it after its TextureId ([`file_mesh_types`]), and no BodyColors writes its
 /// body parts ([`file_body_colors`]).
 pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
+	read(bytes, recorded, false)
+}
+
+/// [`read_bytes_as`], or with `settings` [`read_settings`].
+fn read(bytes: &[u8], recorded: bool, settings: bool) -> Result<Document> {
 	// within the machine's free memory (crate::budget); a caller holding a reservation for the whole load adds none
 	let _budget = crate::budget::reserve(bytes.len() as u64);
 	// a Roblox archive (`.rbx`) is read as the place or model it holds, with the values it keeps in
@@ -139,6 +166,8 @@ pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
 				r_object_archive::BinaryCondition::Damaged => bail!("binary model: the file is damaged"),
 				r_object_archive::BinaryCondition::UnsupportedVersion(version) => bail!("binary model: file version {version} is not supported"),
 			}
+			let settings = if settings { r_object_archive::place_settings(bytes, &r_object_archive::Limits::default()) } else { None };
+			let bytes = settings.as_deref().unwrap_or(bytes);
 			// (the reader panics on damage it doesn't check for, e.g. a parent that no chunk holds)
 			let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rbx_binary::Deserializer::new().reflection_database(&reading.database).deserialize(bytes)));
 			read.map_err(|_| anyhow::anyhow!("binary model: the file is damaged"))?.map_err(|error| anyhow::anyhow!("binary model: {error}"))?

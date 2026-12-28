@@ -66,6 +66,8 @@ pub mod render {
         pub use r_object_effects::render::trails::*;
         pub use r_object_render::render::trails::in_render;
     }
+    #[cfg(test)]
+    pub(crate) use r_object_draw::render::gpu::Gpu;
 }
 pub mod scene {
     pub use r_object_scene::scene::*;

@@ -39,6 +39,8 @@ Idle assets remain resident on the GPU up to per-cache budgets (LRU eviction whe
 | Lighting environments | 64 MB | `R_OBJECT_ENVIRONMENT_CACHE_MB` |
 | Files as downloaded or read, in RAM | 16 MB | `R_OBJECT_FILE_CACHE_MB` |
 | Blocks of GPU and staging memory | small in a `render` or `cost` that runs in its own process, else 16 to 128 MB | `R_OBJECT_MEMORY_HINTS` (`small`, `performance`, `default`) |
+| The graphics driver, in a `cost` run in its own process that draws nothing (`--no-pixels`, no images) | not loaded | `R_OBJECT_COUNTING_DEVICE` (`gpu`: loaded) |
+| A place that only lends its Lighting or materials, and an image asked only for its size | the parts needed | `R_OBJECT_WHOLE_FILES` (`1`: whole) |
 | A clip's place, per helper thread | shared until one changes it | `R_OBJECT_DOCUMENT_PER_THREAD=1`: a copy each |
 | Staging memory a still's GUI images are uploaded through | 16 MB at a time | `R_OBJECT_GUI_STAGING_MB` (0: all at once) |
 | Part keys kept before those of parts that are gone are dropped | 1,024 | `R_OBJECT_PART_KEYS_KEPT` (65536: as before) |

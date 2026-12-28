@@ -1690,7 +1690,7 @@ fn compare(args: CompareArgs) -> Result<()> {
 		}
 		let environment = match &args.lighting_from {
 			Some(place) => {
-				let document = r_object::scene::load::read_file(place)?;
+				let document = r_object::scene::load::read_settings_file(place)?;
 				Some(r_object::scene::extract::environment(&document).with_context(|| format!("{} has no Lighting", place.display()))?)
 			}
 			None => None,
@@ -2151,9 +2151,10 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		no_billboards: false,
 		texture_starts: Vec::new(),
 	};
+	let draws_nothing = args.no_pixels && (is_timeline || args.no_images) && args.grid.is_none() && !args.look && !args.check;
 	let run_in_process = || -> Result<serde_json::Value> {
 		r_object::work_here();
-		let gpu = Arc::new(Gpu::for_stills()?);
+		let gpu = Arc::new(if draws_nothing { Gpu::counting()? } else { Gpu::for_stills()? });
 		let renderer = Renderer::new(gpu, assets(args.offline)?)?;
 		let value = serde_json::to_value(job::run(&renderer, &SceneCache::default(), &job)?)?;
 		report_held(&renderer);
@@ -2295,7 +2296,7 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	use r_object::studio::compare::{CaptureSession, material_bytes, model_bytes};
 	let mut scene = r_object::scene::extract::extract(document);
 	if let Some(place) = &args.lighting_from {
-		let place = r_object::scene::load::read_file(place)?;
+		let place = r_object::scene::load::read_settings_file(place)?;
 		scene.set_environment(r_object::scene::extract::environment(&place).context("--lighting-from has no Lighting")?);
 	}
 	let mut cameras = Vec::new();

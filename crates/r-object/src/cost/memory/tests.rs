@@ -20,6 +20,20 @@
 		std::fs::metadata(path).unwrap().len()
 	}
 
+	/// A PNG with alpha is measured by its rows as it is by its whole image, and one that ends early is no image either way.
+	#[test]
+	fn a_png_is_measured_by_its_rows() {
+		let path = std::env::temp_dir().join(format!("r-object-png-size-{}.png", std::process::id()));
+		write_png(&path, 96, 40, true);
+		let bytes = std::fs::read(&path).unwrap();
+		std::fs::remove_file(&path).unwrap();
+		let origin = r_object_image::Origin::File;
+		let whole = origin.decode(&bytes).unwrap();
+		assert_eq!(super::png_size(origin, &bytes), Some((whole.width, whole.height, whole.has_alpha)));
+		let short = &bytes[..bytes.len() / 2];
+		assert!(super::png_size(origin, short).is_none() && origin.decode(short).is_err());
+	}
+
 	fn write_dds_dxt1(path: &std::path::Path, width: u32, height: u32) -> u64 {
 		let mut header = vec![0u8; 128];
 		header[0..4].copy_from_slice(b"DDS ");

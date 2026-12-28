@@ -881,6 +881,15 @@ fn parse_png_opaque_header(bytes: &[u8]) -> Option<(u32, u32, u32, u32, PixelFor
 	None
 }
 
+/// The width and height of a PNG and whether a texel of it is less than opaque, read a row at a time. `None` where the whole image
+/// has to be decoded to say so, or to say what is wrong with it.
+#[doc(hidden)]
+pub fn png_size(origin: r_object_image::Origin, bytes: &[u8]) -> Option<(u32, u32, bool)> {
+	let mut rows = origin.png_rows(bytes)?;
+	while rows.next_row().ok()?.is_some() {}
+	Some((rows.width(), rows.height(), rows.has_alpha()))
+}
+
 fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 	let fetched = assets.fetch(uri).ok()?;
 	let source = match ContentId::parse(uri) {
@@ -901,7 +910,14 @@ fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 		});
 	}
 	let ext = uri.rsplit('.').next().filter(|ext| ext.len() <= 8).unwrap_or("");
-	let image = r_object_image::Origin::of(fetched.downloaded()).decode_with_extension(&fetched.bytes, ext).ok()?;
+	let origin = r_object_image::Origin::of(fetched.downloaded());
+	if !crate::scene::load::whole_files()
+		&& !ext.eq_ignore_ascii_case("tga")
+		&& let Some((width, height, has_alpha)) = png_size(origin, &fetched.bytes)
+	{
+		return Some(TextureInfo { source, width, height, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha, file_bytes: fetched.bytes.len() as u64 });
+	}
+	let image = origin.decode_with_extension(&fetched.bytes, ext).ok()?;
 	Some(TextureInfo {
 		source,
 		width: image.width,

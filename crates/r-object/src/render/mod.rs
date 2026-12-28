@@ -4063,6 +4063,9 @@ impl Renderer {
 		gate: Option<&crate::budget::GpuGate>,
 		kept: Option<(&ClipKept, bool)>,
 	) -> Result<(Vec<PendingView<'_>>, RenderStats)> {
+		if !self.gpu.draws() {
+			anyhow::bail!("nothing can be drawn by a run that only counts (Gpu::counting)");
+		}
 		// a ViewportFrame draws its parts alone: no local lights, Highlights, GUIs, particles, beams,
 		// trails, adornments, visible attachments or constraints (notes/render.md "ViewportFrames"; Scene::in_viewport_frame
 		// leaves them out once, a scene given its lighting otherwise is copied without them here)
