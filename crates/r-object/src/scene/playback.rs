@@ -4307,6 +4307,8 @@ impl Playback {
 		if states.is_empty() {
 			return Vec::new();
 		}
+		let paths = Paths::new(document);
+		let mut parents: Vec<(Ref, Vec<(f32, Ref)>)> = Vec::new();
 
 		for action in &self.actions {
 			let at = if action.at.is_finite() { action.at.max(0.0) } else { 0.0 };
@@ -4382,22 +4384,26 @@ impl Playback {
 					}
 				}
 				if let Some(path) = &action.parent {
-					let trimmed = path.trim();
-					let into_world = if trimmed.is_empty() || trimmed == "nil" {
-						false
-					} else if let Ok(parents) = resolve(document, trimmed) {
-						parents.first().is_some_and(|p| world_set.contains(p) || document.roots.contains(p))
-					} else {
-						false
-					};
+					let parent = paths.parent(path).unwrap_or_else(|_| Ref::none());
 					for &moved in &own {
-						for descendant in descendants(document, moved) {
-							if let Some(state) = states.get_mut(&descendant) {
-								state.in_world.push((at, into_world));
-							}
+						match parents.iter_mut().find(|(referent, _)| *referent == moved) {
+							Some((_, events)) => events.push((at, parent)),
+							None => parents.push((moved, vec![(at, parent)])),
 						}
 					}
 				}
+			}
+		}
+
+		// (where each stands goes by all that is parented by then: what is put into a model taken out before is out too)
+		for (_, events) in &mut parents {
+			events.sort_by(|a, b| a.0.total_cmp(&b.0));
+		}
+		// (from before the first of them, for the change one at the start makes)
+		let effects: Vec<Ref> = states.keys().copied().collect();
+		for (referent, spans) in world_spans(document, &parents, -prewarm - 1.0, effects.into_iter()) {
+			if let Some(state) = states.get_mut(&referent) {
+				state.in_world = spans;
 			}
 		}
 
@@ -4415,7 +4421,8 @@ impl Playback {
 			};
 			// (one to true is on from its first step)
 			let mut on_from = None;
-			let final_val = if let Some(last) = tween.keys.last() {
+			// (a file may list its keys in any order)
+			let final_val = if let Some(last) = tween.keys.iter().max_by(|a, b| a.at.total_cmp(&b.at)) {
 				last.value.as_f64().or(last.value.as_bool().map(f64::from)).map(|v| (last.at, v as f32))
 			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64().or(v.as_bool().map(f64::from))) {
 				let (starts, ends) = tween.span();

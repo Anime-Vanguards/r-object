@@ -3840,6 +3840,31 @@
 		assert!(shown(7.25) < 0.75 && shown(7.6) > 0.99, "the fifth iteration runs from 7 to 7.5 s");
 	}
 
+	/// An emitter put into a model that left the world before runs no more, and neither does one whose last key, by time, holds its Rate
+	/// at 0, in whatever order the file lists them. Its path is one that `--disable` takes.
+	#[test]
+	fn emitters_that_stopped_are_not_counted_as_running() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = ModelBuilder::new("Fx");
+		let store = model.child(model.model, InstanceBuilder::new("Folder").with_name("Store"));
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Exp4 [5]").with_property("Rate", 20.0f32));
+		let document = model.into_document();
+		let running = |playback: &Playback| playback.natural_end_info(&document).looping_emitters.into_iter().map(|emitter| emitter.path).collect::<Vec<_>>();
+		let paths = running(&Playback::default());
+		assert_eq!(paths, [r#"Fx.Arm["Exp4 [5]"]"#]);
+		assert_eq!(resolve(&document, &paths[0]).unwrap().len(), 1);
+		let moved = |texts: &[&str]| Playback { actions: texts.iter().map(|text| spec::parent(text).unwrap()).collect(), ..Default::default() };
+		assert!(running(&moved(&["Fx.Store=@0", "Fx.Arm=Fx.Store@1"])).is_empty());
+		assert!(running(&moved(&["Fx.Arm=@0"])).is_empty());
+		assert_eq!(running(&moved(&["Fx.Store=@0", "Fx.Arm=Fx.Store@1", "Fx.Store=Fx@2"])).len(), 1);
+		let keyed = |keys: serde_json::Value| Playback { tweens: vec![serde_json::from_value(serde_json::json!({"target": r#"Fx.Arm["Exp4 [5]"]"#, "property": "Rate", "keys": keys})).unwrap()], ..Default::default() };
+		assert!(running(&keyed(serde_json::json!([{"at": 1, "value": 0}, {"at": 0, "value": 50}]))).is_empty());
+		assert_eq!(running(&keyed(serde_json::json!([{"at": 1, "value": 50}, {"at": 0, "value": 0}]))).len(), 1);
+		assert_eq!(document.path_of(store), "Fx.Store");
+	}
+
 	/// `--set` and `--tween` keep a quoted name's edge spaces, and a path from `game`.
 	#[test]
 	fn a_set_names_an_instance_with_an_edge_space() {
