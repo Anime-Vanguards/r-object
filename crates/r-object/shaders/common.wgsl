@@ -218,9 +218,12 @@ const VOXEL_STEPS: f32 = 41.689 / 1.98;
 // left out of that, 3d-light/lane-voxel-scales-01's under a light of 1,373 steps, means of 4x4 pixels of the picture are at most 0.9 of
 // 255 off; with the light itself mixed 3.6. Not measured: whether a coloured light's red, green and blue share the factor, as here.
 const VOXEL_FULL: f32 = 255.0 / VOXEL_STEPS;
-// what of it particles, beams and trails take (light-particle-voxels; beams 0.9655 in
-// light-particle-field) and surfaces: the same under every LightingStyle, whatever level or distance has them read the voxels
-const VOXEL_LIGHT_PARTICLES: f32 = 0.966;
+// what of it particles, beams and trails take and surfaces: the same under every LightingStyle, whatever level or distance has them read the voxels.
+// The first take as much of a lamp's as of all other light. Against 684 particles of studio-automation light-particle-voxels, 3,009 of
+// light-particle-field and 252 places along its beams 0.98 fits best, 0.45, 0.39 and 0.24 levels of 255 off (rms), 99 % of them within one: with
+// the voxels' steps (VOXEL_STEPS) and those of a particle's own picture (particle.wgsl MOST_LIGHT) in. It was 0.966, read before either was
+// known, and left 0.88, 1.12 and 1.11.
+const VOXEL_LIGHT_PARTICLES: f32 = EVEN_LIT_SCALE;
 const VOXEL_LIGHT_SURFACES: f32 = VOXEL_LIGHT_SURFACES_SOFT;
 // what of them surfaces take under LightingStyle Soft, near and far: all of it, whatever the environment scales, with no loss to
 // the surface's reflection. A lamp of Brightness 1 gives 1.9832 of light over the albedo where voxel_color holds 1.98, one step

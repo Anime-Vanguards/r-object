@@ -5,7 +5,7 @@
 //! screen captures (studio-public-api soft-lights: shade-sun.luau, shade-out.luau, shade-sky.luau, lone.luau, z-shade.luau, z-lamp.luau,
 //! lamp-colors.luau, lamp-edge.luau, z-fog.luau, z-haze.luau, size.luau, grid-lamps.luau and lamp-aside.luau, Studio
 //! 0.751.0.7511605, LightingStyle Soft, quality level 21, a 2734 x 1236 view), an Edit take in each of two sessions and a client's in one of
-//! them. The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its length, and a Smoke
+//! them, and against the capture Studio's beams beside a lamp (studio-automation light-particle-field). The levels are means of 4 x 4 pixels. In Studio alone, a trail beside a beam showed the same light along its length, and a Smoke
 //! went as dark under a roof as a particle.
 
 use glam::{Affine3A, Vec3};
@@ -374,6 +374,27 @@ const LAMP_COLORS: [(&str, [usize; 2], [f32; 3]); 12] = [
 	("(1, 1, 1)", [2071, 853], [66.0, 65.5, 67.375]),
 	("(2, 2, 2)", [2541, 853], [66.0, 65.3125, 67.3125]),
 ];
+
+/// A beam takes as much of a lamp's light as of any other, 0.98 of what a white part takes (common.wgsl `EVEN_LIT_SCALE`): two white beams level with a
+/// lamp of Range 16 and 2 studs over it show these levels at -2 EV, each the same on every pixel round it (studio-automation light-particle-field,
+/// beams-front). With 0.966 of it each was a level or more darker.
+#[test]
+fn a_beam_takes_as_much_of_a_lamps_light_as_of_any_other() {
+	let mut stage = Stage::new("effect-light-lamp-share");
+	for y in [2.0, 4.0] {
+		stage.ribbon(Vec3::new(7.0, y, 2.0), 17.0, 0.5, 0.0);
+	}
+	stage.lamp(Vec3::splat(2.0), 16.0, 2.0, Color3::new(1.0, 1.0, 1.0));
+	let recorded = [
+		("over the lamp", [1452, 618], 182.0),
+		("5 studs beside it", [1664, 618], 179.0),
+		("8 studs beside it", [1791, 618], 171.0),
+		("8 studs to its other side", [1113, 618], 171.0),
+		("level with it, 11 studs beside", [1919, 703], 149.0),
+	];
+	let dark = |environment: &mut Environment| (environment.lighting_style, environment.global_shadows, environment.exposure_compensation) = (0, false, -2.0);
+	stage.shows(dark, ([4.0, 4.0, -38.0], [4.0, 4.0, 2.0], 40.0), 0.5, &recorded.map(|(name, at, level)| (name, at, [level; 3])));
+}
 
 /// A particle draws with a picture of 8 x 8 texels of the light on it, its outermost texels' middles at its edges (particle.wgsl `carried_light`), so
 /// it takes a lamp's light a little nearer its centre than it draws: cards 10 and 18 studs wide 120 studs off, a lamp 8 studs to the side or above
