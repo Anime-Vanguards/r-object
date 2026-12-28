@@ -363,8 +363,11 @@ const READ_BEFORE: f32 = 1e-5;
 /// A beam's vertex holds its colour and opacity (1 - Transparency) in whole 255ths, cut down, as a particle does
 /// ([`super::particles::cut_to_255ths`]): seven flat beams on the board of colours and transparencies between them (fuzz-00, -03,
 /// -06, -08, -18, -19, -22) are 0.39 levels of 255 off Roblox's with both cut, 0.55 with neither, 0.64 rounded.
+/// The hair over is a tenth of a particle's: [`READ_BEFORE`] takes only 5e-4 of a 255th from a channel that rises by 0.2 along the
+/// beam, and a particle's 1e-3 gave it back (banding/beam-gradient-color on the board, blue 0.1 to 0.3: the middle vertex asks for 50,
+/// not 51, in all three takes). The arithmetic itself is within 2e-5 of a whole 255th.
 fn vertex_color(color: Vec3, opacity: f32) -> [f32; 4] {
-	let cut = super::particles::cut_to_255ths;
+	let cut = |value: f32| (value * 255.0 + 1e-4).floor() / 255.0;
 	[cut(color.x), cut(color.y), cut(color.z), cut(opacity)]
 }
 

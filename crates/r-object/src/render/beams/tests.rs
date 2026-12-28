@@ -252,6 +252,11 @@
 		for (index, vertex) in shown.iter().enumerate() {
 			assert_eq!(*vertex, [red[index], green[index], blue[index], 255], "vertex {index}");
 		}
+		// slower channels too: green 51 at the third vertex, blue 51 at the sixth (banding/beam-gradient-color on the board)
+		let slow = vec![(0.0, Vec3::new(0.05, 0.05, 0.1)), (1.0, Vec3::new(1.0, 0.8, 0.3))];
+		let shown = levels(&Beam { color: slow, transparency: vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], curve_size0: 0.0, curve_size1: 0.0, ..curved_beam() });
+		assert_eq!(shown.iter().map(|vertex| vertex[1]).collect::<Vec<_>>(), [12, 31, 50, 70, 89, 108, 127, 146, 165, 184, 203]);
+		assert_eq!(shown.iter().map(|vertex| vertex[2]).collect::<Vec<_>>(), [25, 30, 35, 40, 45, 50, 56, 61, 66, 71, 76]);
 		// one colour all along keeps itself where it is a whole 255th
 		let flat = Beam { color: vec![(0.0, Vec3::new(0.2, 0.6, 128.0 / 255.0)), (1.0, Vec3::new(0.2, 0.6, 128.0 / 255.0))], transparency: vec![(0.0, 0.52, 0.0), (1.0, 0.52, 0.0)], curve_size0: 0.0, curve_size1: 0.0, ..curved_beam() };
 		assert!(levels(&flat).iter().all(|vertex| *vertex == [51, 153, 128, 122]), "{:?}", levels(&flat));
