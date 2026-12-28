@@ -446,7 +446,6 @@ fn recorded_atmosphere_color_red() {
 /// automation/3d-light/audit-atmosphere-atmosphere-decay-blue/2026-12-24-061756-3483f6 and 2026-12-24-070902-369a8c
 /// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 9 differ: [1938, 839]: [179.8, 207.0, 246.5], Studio [176.8125, 205.4375, 246.25]"]
 fn recorded_atmosphere_decay_blue() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DECAY_BLUE.shows(&[
 		([976, 971], [135.0, 139.375, 177.75]),
