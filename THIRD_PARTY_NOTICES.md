@@ -78,6 +78,9 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
 - `crates/r-object-image/src/bc.rs`: the BCn decoders follow the arithmetic of
   [bcdec](https://github.com/iOrange/bcdec) by iOrange, licensed MIT OR Unlicense; used here
   under the Unlicense. The tests compare against the `bcdec_rs` crate (MIT), a dev-dependency.
+  Its `drawn_palette`, a BC1 block's colours as an NVIDIA card blends them, follows `evaluatePaletteNV5x` in
+  `src/nvimage/BlockDXT.cpp` of the [NVIDIA Texture Tools](https://github.com/castano/nvidia-texture-tools) at aeddd65f81d3,
+  Copyright NVIDIA Corporation 2007 -- Ignacio Castano, under the MIT license above.
 
 - `crates/r-object/shaders/ao.wgsl`: the ambient occlusion's blur and upsampling have the form of
   `AoBlurAndUpsampleCS.hlsli` in MiniEngine, part of Microsoft's

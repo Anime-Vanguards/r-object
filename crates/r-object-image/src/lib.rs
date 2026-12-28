@@ -329,6 +329,19 @@ pub fn to_rgba8(image: &Image) -> Image {
 	Image { format: PixelFormat::Rgba8, levels, ..image.clone_without_levels() }
 }
 
+/// One level of a flat BC1 image as RGBA8 in the colours a card draws its blocks in, up to a few of 255 beside [`to_rgba8`]'s in green
+/// (NVIDIA's published blend): for what a Roblox client reads from an image on the card. `None` for an image in another format, with
+/// layers or depth, or without that level whole.
+pub fn bc1_level_as_drawn(image: &Image, level: usize) -> Option<Vec<u8>> {
+	if image.format != PixelFormat::Bc1 || image.layers > 1 || image.depth > 1 {
+		return None;
+	}
+	let data = image.levels.get(level)?;
+	let (width, height, _) = image.level_size(level);
+	let mut out = vec![0u8; width as usize * height as usize * 4];
+	bc::decode_bc1_as_drawn(data, width, height, &mut out, image.has_alpha).then_some(out)
+}
+
 impl Image {
 	pub(crate) fn clone_without_levels(&self) -> Image {
 		Image {

@@ -281,20 +281,30 @@ pub fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::Path
 #[doc(hidden)]
 pub fn mirrored_level(image: &r_object_image::Image) -> (u32, u32, Vec<u8>) {
 	let level = |image: &r_object_image::Image| {
-		let level = (0..image.levels.len()).rev().find(|&level| {
-			let (width, height, _) = image.level_size(level);
-			width.min(height) >= SKY_CUBE_TEXELS
-		});
-		let level = level.unwrap_or(0);
+		let level = own_mirrored_level(image);
 		let (width, height, _) = image.level_size(level);
 		(width, height, image.levels[level].clone())
 	};
-	if image.levels.len() == 1 && image.width.min(image.height) >= 2 * SKY_CUBE_TEXELS {
+	if mirrors_a_made_level(image) {
 		let mut image = image.clone();
 		r_object_image::generate_mips_client(&mut image);
 		return level(&image);
 	}
 	level(image)
+}
+
+/// Whether the level an image's reflections start from is one a client makes: of a larger image without levels
+fn mirrors_a_made_level(image: &r_object_image::Image) -> bool {
+	image.levels.len() == 1 && image.width.min(image.height) >= 2 * SKY_CUBE_TEXELS
+}
+
+/// Which of an image's own levels its reflections start from ([`mirrored_level`])
+fn own_mirrored_level(image: &r_object_image::Image) -> usize {
+	let sharp = |level: &usize| {
+		let (width, height, _) = image.level_size(*level);
+		width.min(height) >= SKY_CUBE_TEXELS
+	};
+	(0..image.levels.len()).rev().find(sharp).unwrap_or(0)
 }
 
 /// One skybox image's file, and whether it is proven to match its snapshot ([`SkyFaceImages::verified`]).
@@ -320,6 +330,9 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 pub fn decode_fetched_sky_face(uri: &str, (fetched, verified): (Arc<r_object_assets::Fetched>, bool)) -> Result<SkyFaceImages> {
 	let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
 	let blocks = (image.format == r_object_image::PixelFormat::Bc1 && image.layers <= 1 && image.depth <= 1 && image.width % 4 == 0 && image.height % 4 == 0).then(|| image.levels.clone());
+	// the level it mirrors, when that is one of the file's own in BC1 blocks: in the card's blend of their colours, for a client's card reads
+	// it into the sky's cube (r-object-image bc.rs `bc1_green_is_drawn_as_recorded`). That is 0.2 % more green light in the default sky
+	let drawn = if mirrors_a_made_level(&image) { None } else { r_object_image::bc1_level_as_drawn(&image, own_mirrored_level(&image)) };
 	let mut image = r_object_image::to_rgba8(&image);
 	let level = image.levels.first().context("sky face without pixels")?;
 	let radiance = |texel: Vec3| linear(texel) * SKY_RADIANCE;
@@ -371,6 +384,7 @@ pub fn decode_fetched_sky_face(uri: &str, (fetched, verified): (Arc<r_object_ass
 	};
 	// (an image without levels: the chain already made for the light. One with some of its own keeps them, though its light may need a made one)
 	let (wide, high, rgba) = mirrored_level(if image.levels.len() == 1 { lit } else { &image });
+	let rgba = drawn.unwrap_or(rgba);
 	let mirror = environment::SkyFace { width: wide, height: high, pixels: environment::SkyPixels::Texels { rgba, radiance: table.clone() }, has_alpha: image.has_alpha };
 	let (width, height) = (image.width, image.height);
 	let rgba = std::mem::take(&mut image.levels[0]);
