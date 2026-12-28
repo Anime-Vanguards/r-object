@@ -46,7 +46,7 @@ The playback advances at the listed times. An action at 0.15 s waits for the upd
 Plain `--times` samples the playback and leaves the updates in between intact.
 A playback with its own `frames` always keeps them. Before the first listed time the usual 60 Hz
 updates still run, including prewarm. Repeated times sample one update more than once.
-With `--every-frame`, a list longer than 7,200 entries returns an error so no update is silently dropped.
+A timeline of more than 7,200 frames, listed or by its duration, returns an error so no update is silently dropped.
 
 The timeline can reuse the previous frame's instance paths and numbered IDs when the tree is unchanged.
 It still evaluates visibility, lights, effects and cost on every frame.

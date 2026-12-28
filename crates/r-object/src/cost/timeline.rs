@@ -164,8 +164,8 @@ pub fn validate_options(options: &CostOptions, tl: &TimelineOptions, view_count:
 		bail!("--duration and --times cannot be combined; pass one or the other");
 	}
 	if let Some(ts) = &tl.times {
-		if tl.every_frame && ts.len() > MAX_TIMELINE_FRAMES {
-			bail!("--every-frame accepts at most {MAX_TIMELINE_FRAMES} moments");
+		if ts.len() > MAX_TIMELINE_FRAMES {
+			bail!("a timeline costs at most {MAX_TIMELINE_FRAMES} moments, not {}", ts.len());
 		}
 		if ts.is_empty() || ts.iter().any(|t| !t.is_finite() || *t < 0.0) {
 			bail!("--times must be a non-empty list of finite non-negative seconds");
@@ -364,15 +364,16 @@ fn round6(value: f64) -> f64 {
 }
 
 /// Builds the rounded sample moments `(times, start, duration, fps_opt)` using a precomputed
-/// [`crate::scene::playback::NaturalEnd`].
-pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playback::NaturalEnd) -> (Vec<f64>, f64, f64, Option<f64>) {
+/// [`crate::scene::playback::NaturalEnd`]. Refuses more than [`MAX_TIMELINE_FRAMES`]: a timeline cut short would be summed up as
+/// the whole one.
+pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playback::NaturalEnd) -> Result<(Vec<f64>, f64, f64, Option<f64>)> {
 	if let Some(explicit) = &opts.times
 		&& !explicit.is_empty()
 	{
-		let times: Vec<f64> = explicit.iter().take(MAX_TIMELINE_FRAMES).map(|&t| round6(f64::from(t))).collect();
+		let times: Vec<f64> = explicit.iter().map(|&t| round6(f64::from(t))).collect();
 		let start = times[0];
 		let end = times.iter().copied().fold(start, f64::max);
-		return (times, start, round6((end - start).max(0.0)), None);
+		return Ok((times, start, round6((end - start).max(0.0)), None));
 	}
 	let fps = if opts.fps.is_finite() && opts.fps > 0.0 { f64::from(opts.fps) } else { 10.0 };
 	let start = if opts.start.is_finite() && opts.start >= 0.0 { f64::from(opts.start) } else { 0.0 };
@@ -383,9 +384,12 @@ pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playb
 	} else {
 		f64::from(opts.duration.unwrap_or(2.0)).max(0.0)
 	};
-	let count = ((dur * fps).round() as usize).clamp(1, MAX_TIMELINE_FRAMES);
+	let count = ((dur * fps).round() as usize).max(1);
+	if count > MAX_TIMELINE_FRAMES {
+		bail!("{dur:.2} s at {fps} frames a second are {count} frames, and a timeline costs at most {MAX_TIMELINE_FRAMES}: lower --fps, or cost it in parts with --start and --duration");
+	}
 	let times: Vec<f64> = (0..count).map(|i| round6(start + i as f64 / fps)).collect();
-	(times, round6(start), round6(dur), Some(round6(fps)))
+	Ok((times, round6(start), round6(dur), Some(round6(fps))))
 }
 
 fn nearest_rank_percentile(sorted: &[f64], pct: f64) -> f64 {
@@ -513,6 +517,14 @@ struct InstAcc {
 	peak_draws: f64,
 }
 
+/// `camera` in `scene`, whose own the current view is, as a single moment's cost has it (job::run).
+fn camera_in(camera: &CameraSpec, scene: &Scene) -> Result<CameraSpec> {
+	if scene.camera.is_none() && matches!(camera, CameraSpec::Current) {
+		bail!("the current view: the scene has no Workspace.CurrentCamera");
+	}
+	Ok(camera.in_scene(scene))
+}
+
 /// Runs multi-frame timeline costing on `document` (restoring it after every frame), writing
 /// `timeline.json` and `analysis.txt` into `out` and returning a summary [`CostReport`].
 #[allow(clippy::too_many_arguments)]
@@ -576,7 +588,7 @@ pub fn run(
 
 	let mut owned_playback = playback.cloned().unwrap_or_default();
 	let natural_info = owned_playback.natural_end_info(document);
-	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info);
+	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info)?;
 	let tracks = (tl.every_frame && recorded_grid(&owned_playback, &times)).then(|| changing_tracks(&owned_playback, &times));
 	if tl.every_frame {
 		owned_playback.supply_frames(&times);
@@ -667,7 +679,7 @@ pub fn run(
 				let cam_res = (|| -> Result<crate::render::camera::Camera> {
 					let mut scene0 = crate::scene::extract::extract(document);
 					lend(&mut scene0)?;
-					let mut spec = base_camera.clone();
+					let mut spec = camera_in(&base_camera, &scene0)?;
 					let framed = match (frame_box, focus) {
 						(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
 						(None, Some(focus_path)) => Some(scene0.bounds_at(focus_path).with_context(|| format!("focus {focus_path:?}: no part or effect is at or under it"))?),
@@ -726,7 +738,10 @@ pub fn run(
 			resolved.apply_history(document, &mut scene);
 			lend(&mut scene)?;
 
-			let mut spec = track_spec.clone().unwrap_or_else(|| base_camera.clone());
+			let mut spec = match &track_spec {
+				Some(spec) => spec.clone(),
+				None => camera_in(&base_camera, &scene)?,
+			};
 			if !has_track {
 				let framed = match (frame_box, focus) {
 					(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
@@ -2335,6 +2350,29 @@ mod tests {
 		pb_trail.actions.push(Action { at: 0.1, target: "TailTest.Host.TailTrail".into(), enabled: Some(true), ..Default::default() });
 		let end_trail = pb_trail.natural_end_info(&doc).seconds;
 		assert!((end_trail - 1.0).abs() < 1e-4, "trail tail must be 0.1 + 0.9 = 1.0, got {end_trail}");
+	}
+
+	/// A timeline of more frames than are costed is refused, however it is asked for: cut short, it was summed up as the whole one.
+	#[test]
+	fn a_timeline_of_too_many_frames_is_refused() {
+		let natural = crate::scene::playback::Playback::default().natural_end_info(&crate::scene::build::ModelBuilder::new("Fx").into_document());
+		let sampled = |duration: f32, fps: f32| sample_times_with_info(&TimelineOptions { duration: Some(duration), fps, ..Default::default() }, &natural);
+		assert_eq!(sampled(120.0, 60.0).unwrap().0.len(), MAX_TIMELINE_FRAMES);
+		assert!(sampled(130.0, 60.0).unwrap_err().to_string().contains("7800 frames"));
+		let explicit = TimelineOptions { times: Some(vec![0.0; MAX_TIMELINE_FRAMES + 1]), ..Default::default() };
+		assert!(validate_options(&CostOptions::default(), &explicit, 1).unwrap_err().to_string().contains("at most"));
+	}
+
+	/// The current view is the scene's own camera, as for a single moment, and refused where the scene has none.
+	#[test]
+	fn a_timelines_current_view_is_the_scenes_camera() {
+		let mut scene = Scene::default();
+		assert!(camera_in(&CameraSpec::Current, &scene).unwrap_err().to_string().contains("CurrentCamera"));
+		let mut components = [0.0, 7.0, 9.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		components[0] = 5.0;
+		scene.camera = Some(serde_json::from_value(serde_json::json!({"components": components, "fieldOfView": 33.0})).unwrap());
+		let camera = camera_in(&CameraSpec::Current, &scene).unwrap();
+		assert_eq!((camera.fixed_eye(), camera.fov()), (Some([5.0, 7.0, 9.0]), 33.0));
 	}
 
 	#[test]
