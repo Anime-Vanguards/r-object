@@ -15,7 +15,7 @@ ORDER = 3.5
 
 SOFT = {"LightingStyle": e("LightingStyle.Soft"), "Technology": e("Technology.ShadowMap")}
 NEW = ["Marble", "Basalt", "Slate", "CrackedLava", "Concrete", "Limestone", "Granite", "Pavement", "Pebble", "Cobblestone", "Rock",
-	"Sandstone", "Wood", "DiamondPlate", "Foil", "Grass", "LeafyGrass", "Sand", "Snow", "Ground", "Asphalt", "Ice", "Glacier"]
+	"Sandstone", "CorrodedMetal", "Wood", "DiamondPlate", "Foil", "Grass", "LeafyGrass", "Sand", "Snow", "Ground", "Asphalt", "Ice", "Glacier"]
 OLD = ["WoodPlanks", "Slate", "Concrete", "Granite", "Cobblestone", "CorrodedMetal", "Foil", "Sand", "Fabric"]
 NO_OLD_LOOK = ["Basalt", "CrackedLava", "Glacier"]
 

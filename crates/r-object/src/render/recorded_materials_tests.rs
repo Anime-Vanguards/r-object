@@ -609,15 +609,6 @@ fn materials_soft_2022_material_brick_lightingstyle_soft_2022_materials() {
 	]);
 }
 
-/// Decides "Material.CorrodedMetal, LightingStyle Soft (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
-/// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_soft_2022_material_corrodedmetal_lightingstyle_soft_2022_materials() {
-	shows_faces(&MATERIALS_SOFT_2022, "audit-materials-soft-2022 | Material.CorrodedMetal, LightingStyle Soft (2022 materials)");
-}
-
 /// Decides "Material.Metal, LightingStyle Soft (2022 materials)". Compares the statistics of its faces (mean, contrast and
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
