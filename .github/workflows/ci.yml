@@ -61,6 +61,13 @@ jobs:
         run: cargo test --release --locked -p r-object-image -p r-object-mesh -p r-object-assets
       - name: Test material rules without the renderer
         run: cargo test --release --locked --manifest-path tests/materials/Cargo.toml --lib
+      # A [patch] counts only in the workspace that is built, so a program that depends on r-object gets the crates.io versions of
+      # what is in vendor/, which nothing else here compiles with. The rest is at the workspace's versions.
+      - name: Test r-object in a program that depends on it
+        shell: bash
+        run: |
+          cp Cargo.lock tests/host/Cargo.lock
+          cargo test --manifest-path tests/host/Cargo.toml --lib
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
       # The board's Python tests need numpy and Pillow wheels (tools/board/requirements.txt), which exist for a known Python

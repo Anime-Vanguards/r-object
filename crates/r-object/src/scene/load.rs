@@ -550,6 +550,47 @@ fn holds_content(value: &Variant) -> bool {
 	}
 }
 
+/// Copies the document it holds, with the same referents. vendor/rbx_dom_weak, which r-object's own builds use, can clone one and
+/// shares its instances. A program that depends on r-object gets the published crate, as Cargo takes no `[patch]` from a dependency,
+/// and there a [`WeakDom`] has no `Clone`: `copied` is then [`Rebuilds`]' (a method of the type goes before one of a trait, and
+/// this one is there only for what can be cloned). tests/host is such a program.
+#[doc(hidden)]
+pub struct Copier<'a, D>(pub &'a D);
+
+impl<D: Clone> Copier<'_, D> {
+	pub fn copied(&self) -> D {
+		self.0.clone()
+	}
+}
+
+/// Copies a document one instance after the other ([`Copier`]).
+#[doc(hidden)]
+pub trait Rebuilds {
+	fn copied(&self) -> WeakDom;
+}
+
+impl Rebuilds for Copier<'_, WeakDom> {
+	fn copied(&self) -> WeakDom {
+		let builder = |instance: &rbx_dom_weak::Instance| {
+			InstanceBuilder::new(instance.class)
+				.with_referent(instance.referent())
+				.with_name(instance.name.clone())
+				.with_properties(instance.properties.iter().map(|(name, value)| (*name, value.clone())))
+		};
+		let root = self.0.root();
+		let mut dom = WeakDom::new(builder(root));
+		// parents before their children, children in their order
+		let mut queue: std::collections::VecDeque<Ref> = root.children().iter().copied().collect();
+		while let Some(referent) = queue.pop_front() {
+			if let Some(instance) = self.0.get_by_ref(referent) {
+				dom.insert(instance.parent(), builder(instance));
+				queue.extend(instance.children().iter().copied());
+			}
+		}
+		dom
+	}
+}
+
 impl Document {
 	pub fn new(mut dom: WeakDom) -> Self {
 		super::environment::set_clocks(&mut dom);
@@ -749,9 +790,9 @@ impl Document {
 	/// A copy of the document with the same referents, so a scene extracted from this one names the
 	/// copy's instances too (a clip's threads each change a copy of the document its scene came
 	/// from; a file read again gets new referents). The two share every instance neither has changed
-	/// (vendor/rbx_dom_weak).
+	/// where r-object is built with vendor/rbx_dom_weak ([`Copier`]).
 	pub fn copy(&self) -> Document {
-		Document { dom: self.dom.clone(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Whether a file it was read from holds a BodyColors.

@@ -5,6 +5,10 @@ clone has the same instances under the same referents, each shared with the orig
 it. A clip's threads each change a copy of the place, and only the changed instances take memory again. The changes are
 in `src/dom.rs` and the `Clone` of `src/instance.rs`. The rest of this file is the crate's own.
 
+r-object also builds with the crate from crates.io, as every program that depends on r-object does: Cargo takes a `[patch]`
+only from the workspace it builds. A copy of a place is then a whole second one. Such a program shares instances too with
+`rbx_dom_weak = { git = "<r-object's repository>", rev = "<the same>" }` in the `[patch.crates-io]` of its own workspace.
+
 [![rbx_dom_weak on crates.io](https://img.shields.io/crates/v/rbx_dom_weak.svg)](https://crates.io/crates/rbx_dom_weak)
 [![rbx_dom_weak docs](https://img.shields.io/badge/docs-docs.rs-orange.svg)](https://docs.rs/rbx_dom_weak)
 

@@ -174,6 +174,10 @@ For changes to `render/materials.rs`, `cargo test --profile iter --locked --mani
 runs the material rules and their unit tests from that source file. This separate package needs only the Rust
 standard library. Run the normal renderer tests for shaders, GPU drawing and interactions with the scene.
 
+`tests/host` is a program that depends on r-object. It is built without this workspace's `[patch]`, so with the crates.io
+versions of the crates in `vendor/`. After a change to those, or to code that calls them:
+`cp Cargo.lock tests/host/Cargo.lock && cargo test --manifest-path tests/host/Cargo.toml --lib`.
+
 `--profile iter` keeps the release profile's semantics (no debug assertions or overflow checks, the
 same panic strategy) and builds only this workspace's crates cheaply: opt-level 1, no ThinLTO, while
 dependencies stay at opt-level 3. Use it to iterate on tests; renders, goldens, benchmarks and the

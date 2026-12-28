@@ -1,0 +1,25 @@
+[package]
+name = "r-object-test-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+path = "host.rs"
+doctest = false
+
+# A program that depends on r-object, as any other: a workspace of its own without a [patch], so it gets the crates of crates.io
+# where r-object's workspace has those in vendor/. It has no Cargo.lock in the repository: CI gives it the workspace's.
+[workspace]
+resolver = "3"
+
+[dependencies]
+r-object = { path = "../../crates/r-object", default-features = false }
+rbx_dom_weak = "=4.2.0"
+
+# Built whole for one small test: 5.8 GB with debug information
+[profile.dev]
+debug = false
+incremental = false

@@ -510,6 +510,58 @@
 			assert_eq!((&other.name, other.parent(), other.children(), other.properties.len()), (&instance.name, instance.parent(), instance.children(), instance.properties.len()));
 		}
 	}
+
+	/// The copy a program gets whose rbx_dom_weak is the published one is the document again: the same referents, parents, order and
+	/// properties, none of them shared, and it plays as a copy that shares them does.
+	#[test]
+	fn a_rebuilt_copy_is_the_same_document() {
+		use super::{Copier, Document, Rebuilds};
+		use crate::scene::playback::Playback;
+		use rbx_dom_weak::types::{UniqueId, Vector3};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let part = |name: &str, x: f32| {
+			let part = InstanceBuilder::new("Part").with_name(name).with_property("Position", Vector3::new(x, 0.0, 0.0)).with_property("UniqueId", UniqueId::now().unwrap());
+			part.with_child(InstanceBuilder::new("Decal").with_name("Decal")).with_child(InstanceBuilder::new("PointLight").with_name("Lamp"))
+		};
+		// (two of one name, and a part in a part)
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_children([part("B", 1.0), part("A", 2.0).with_child(part("A", 3.0)), part("B", 4.0)]);
+		let folder = InstanceBuilder::new("Folder").with_name("Empty");
+		let document = Document::new(WeakDom::new(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Workspace").with_children([rig, folder]))));
+		let rebuilt = || {
+			let mut copy = document.copy();
+			copy.dom = Rebuilds::copied(&Copier(&document.dom));
+			copy
+		};
+
+		let listed = |dom: &WeakDom| -> Vec<_> {
+			dom.descendants().map(|instance| (instance.referent(), instance.parent(), instance.children().to_vec(), instance.class, instance.name.clone(), instance.properties.clone())).collect()
+		};
+		let copy = rebuilt();
+		assert_eq!(listed(&copy.dom), listed(&document.dom));
+		assert_eq!(document.dom.descendants().count(), 16);
+		assert!(document.dom.descendants().all(|instance| !std::ptr::eq(instance, copy.dom.get_by_ref(instance.referent()).unwrap())));
+
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"actions": [{"at": 0.5, "target": "Workspace.Rig.A.A", "parent": "Workspace.Empty"}, {"at": 0.8, "target": "Workspace.Rig.B", "set": {"Transparency": 0.5}}],
+			"tweens": [{"target": "Workspace.Rig.A", "property": "Transparency", "to": 1.0, "at": 0.2, "duration": 0.6}],
+			"motion": [{"target": "Workspace.Rig.A", "keys": [{"at": 0.0, "cframe": [0, 0, 0]}, {"at": 1.0, "cframe": [0, 5, 0]}]}],
+		})).unwrap();
+		let mut drawn = Vec::new();
+		for time in [0.0, 0.4, 0.6, 1.0] {
+			let playback = Playback { time, ..playback.clone() };
+			let [ours, theirs] = [document.copy(), rebuilt()].map(|mut document| {
+				let _ = playback.resolve(&document).unwrap().apply_state(&mut document).unwrap();
+				let scene = crate::scene::extract::extract(&document);
+				(scene.parts, scene.lights)
+			});
+			assert!(ours == theirs, "at {time}");
+			drawn.push(ours);
+		}
+		drawn.dedup();
+		assert_eq!(drawn.len(), 4, "each moment differs");
+	}
+
 	/// A copy shares every instance with the document it was made from until one of the two changes it, and a change to
 	/// either is never the other's.
 	#[test]

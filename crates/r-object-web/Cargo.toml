@@ -38,7 +38,7 @@ rbx_dom_weak = "4.2.0"
 # answered by ruzstd, which is Rust alone (MIT).
 [patch.crates-io]
 zstd = { path = "zstd" }
-# The same two as in r-object's own workspace, whose sources rely on the first (vendor/*/README.md)
+# The same two as in r-object's own workspace (vendor/*/README.md)
 rbx_dom_weak = { path = "../../vendor/rbx_dom_weak" }
 ustr = { path = "../../vendor/ustr" }
 
