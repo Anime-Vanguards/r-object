@@ -422,10 +422,10 @@ fn holds_only_textures(folder: &Path) -> bool {
 	}) && any
 }
 
-/// The other codes' folders beside `directory` that nothing used in the [`OLD_CODES`] before `now`. A folder that holds anything but
-/// textures is none of them, whoever put it there: what is in this list is deleted.
+/// The other codes' folders beside `directory` that nothing used for [`OLD_CODES`], by `since` (how long ago a time is). A folder that
+/// holds anything but textures is none of them, whoever put it there: what is in this list is deleted.
 #[doc(hidden)]
-pub fn other_codes(directory: &Path, now: SystemTime) -> Vec<PathBuf> {
+pub fn other_codes(directory: &Path, since: impl Fn(SystemTime) -> Option<Duration>) -> Vec<PathBuf> {
 	let modified = |path: &Path| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
 	let Some(entries) = directory.parent().and_then(|parent| std::fs::read_dir(parent).ok()) else {
 		return Vec::new();
@@ -435,7 +435,7 @@ pub fn other_codes(directory: &Path, now: SystemTime) -> Vec<PathBuf> {
 		.filter(|path| {
 			// last used: written to (the folder's time) or read from (its `.used` file's, mark_used)
 			let used = modified(path).max(modified(&path.join(".used")));
-			path != directory && used.and_then(|time| now.duration_since(time).ok()).is_some_and(|idle| idle > OLD_CODES) && holds_only_textures(path)
+			path != directory && used.and_then(&since).is_some_and(|idle| idle > OLD_CODES) && holds_only_textures(path)
 		})
 		.collect()
 }
@@ -450,7 +450,7 @@ fn prune_dir(directory: &Path) {
 		}
 		*last = Some(Instant::now());
 	}
-	for path in other_codes(directory, SystemTime::now()) {
+	for path in other_codes(directory, |time| time.elapsed().ok()) {
 		let _ = std::fs::remove_dir_all(&path);
 	}
 	let Ok(entries) = std::fs::read_dir(directory) else {

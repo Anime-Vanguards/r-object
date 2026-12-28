@@ -32,8 +32,8 @@
 		std::fs::create_dir(folder("another program's, deeper", &[]).join("runs")).unwrap();
 		folder("empty", &[]);
 		let (now, later) = (SystemTime::now(), SystemTime::now() + OLD_CODES + Duration::from_secs(60));
-		let cleared = |now| {
-			let mut folders = other_codes(&own, now);
+		let cleared = |now: SystemTime| {
+			let mut folders = other_codes(&own, |time| now.duration_since(time).ok());
 			folders.sort();
 			folders
 		};
