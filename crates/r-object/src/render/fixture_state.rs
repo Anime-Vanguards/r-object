@@ -63,7 +63,9 @@ impl FixtureState {
 	#[doc(hidden)]
 	pub fn new(name: &str) -> Self {
 		static NEXT: AtomicUsize = AtomicUsize::new(0);
-		Self::create_in(&std::env::temp_dir(), &NEXT).unwrap_or_else(|error| panic!("creating renderer state for {name}: {error}"))
+		// (in a folder of its own: what a test keeps in its state has the other tests' states beside it, not all of the temp folder)
+		let states = std::env::temp_dir().join("r-object-render");
+		fs::create_dir_all(&states).and_then(|()| Self::create_in(&states, &NEXT)).unwrap_or_else(|error| panic!("creating renderer state for {name}: {error}"))
 	}
 
 	fn create_in(parent: &Path, next: &AtomicUsize) -> io::Result<Self> {

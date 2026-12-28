@@ -45,7 +45,8 @@ fn budget() -> u64 {
 /// The folder is pruned at most this often.
 const PRUNE_EVERY: Duration = Duration::from_secs(60);
 /// Another code's textures go this long after they were last used.
-const OLD_CODES: Duration = Duration::from_secs(24 * 3600);
+#[doc(hidden)]
+pub const OLD_CODES: Duration = Duration::from_secs(24 * 3600);
 /// A code's folder marked used (its `.used` file's time) at most this often by a process.
 const MARK_USED_EVERY: Duration = Duration::from_secs(3600);
 
@@ -361,8 +362,8 @@ pub fn open(path: &Path, label: &str) -> Option<GpuTexture> {
 		height: header.height,
 		levels: header.levels,
 		max_base: max_base(header.format, header.width, header.height, header.levels),
-		label: label.to_string(),
 		relief: flag(FLAG_DXT5NM),
+		label: label.to_string(),
 	};
 	Some(GpuTexture::on_disk(source, header.width, header.height, [flag(FLAG_ALPHA), flag(FLAG_DXT5NM), flag(FLAG_NORMAL_RG)], header.bytes))
 }
@@ -407,8 +408,40 @@ pub fn mark_used_in(folder: &Path) {
 	let _ = std::fs::write(folder.join(".used"), b"");
 }
 
+/// Whether a folder holds kept textures ([`name`]; a write cut short leaves one with a dot before it) and nothing else, but the mark of
+/// [`mark_used_in`].
+fn holds_only_textures(folder: &Path) -> bool {
+	let ours = |name: &str| name == ".used" || name.strip_prefix('.').unwrap_or(name).split_once(".tex").is_some_and(|(hash, _)| hash.len() == 32 && hash.bytes().all(|digit| digit.is_ascii_hexdigit()));
+	let Ok(mut entries) = std::fs::read_dir(folder) else {
+		return false;
+	};
+	let mut any = false;
+	entries.all(|entry| {
+		any = true;
+		entry.is_ok_and(|entry| entry.file_name().to_str().is_some_and(ours))
+	}) && any
+}
+
+/// The other codes' folders beside `directory` that nothing used in the [`OLD_CODES`] before `now`. A folder that holds anything but
+/// textures is none of them, whoever put it there: what is in this list is deleted.
+#[doc(hidden)]
+pub fn other_codes(directory: &Path, now: SystemTime) -> Vec<PathBuf> {
+	let modified = |path: &Path| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+	let Some(entries) = directory.parent().and_then(|parent| std::fs::read_dir(parent).ok()) else {
+		return Vec::new();
+	};
+	let folders = entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path());
+	folders
+		.filter(|path| {
+			// last used: written to (the folder's time) or read from (its `.used` file's, mark_used)
+			let used = modified(path).max(modified(&path.join(".used")));
+			path != directory && used.and_then(|time| now.duration_since(time).ok()).is_some_and(|idle| idle > OLD_CODES) && holds_only_textures(path)
+		})
+		.collect()
+}
+
 /// Keeps the folder within [`budget`] (the least recently used go) and removes other codes' folders
-/// unused for [`OLD_CODES`], at most every [`PRUNE_EVERY`].
+/// unused for [`OLD_CODES`] ([`other_codes`]), at most every [`PRUNE_EVERY`].
 fn prune_dir(directory: &Path) {
 	{
 		let mut last = LAST_PRUNE.lock();
@@ -417,18 +450,8 @@ fn prune_dir(directory: &Path) {
 		}
 		*last = Some(Instant::now());
 	}
-	let modified = |path: &Path| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-	if let Some(parent) = directory.parent()
-		&& let Ok(entries) = std::fs::read_dir(parent)
-	{
-		for entry in entries.flatten() {
-			let path = entry.path();
-			// last used: written to (the folder's time) or read from (its `.used` file's, mark_used)
-			let used = modified(&path).max(modified(&path.join(".used")));
-			if path != directory && path.is_dir() && used.and_then(|time| time.elapsed().ok()).is_some_and(|idle| idle > OLD_CODES) {
-				let _ = std::fs::remove_dir_all(&path);
-			}
-		}
+	for path in other_codes(directory, SystemTime::now()) {
+		let _ = std::fs::remove_dir_all(&path);
 	}
 	let Ok(entries) = std::fs::read_dir(directory) else {
 		return;

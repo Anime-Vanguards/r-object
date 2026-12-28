@@ -1,5 +1,6 @@
 	use super::*;
 	use crate::render::fixture_state::{FixtureState, file_uri};
+	use std::time::{Duration, SystemTime};
 
 	#[test]
 	fn only_downloaded_assets_are_kept() {
@@ -9,6 +10,36 @@
 		assert!(!cacheable("rbxasset://textures/face.png"));
 		assert!(!cacheable("C:/models/skin.png"));
 		assert!(!cacheable("rbxassetid://123#lod=1"));
+	}
+
+	#[test]
+	fn only_folders_of_textures_are_cleared() {
+		let state = FixtureState::new("other codes");
+		let folder = |name: &str, files: &[&str]| {
+			let folder = state.path().join(name);
+			std::fs::create_dir(&folder).unwrap();
+			for file in files {
+				std::fs::write(folder.join(file), b"x").unwrap();
+			}
+			folder
+		};
+		let kept = name("rbxassetid://1", TextureUse::Color, true);
+		let own = folder("own", &[&kept, ".used"]);
+		let mut old = vec![folder("old code", &[&kept, ".used"]), folder("old code, only read", &[".used"]), folder("a write cut short", &[&format!(".{kept}.1234.0.5.tmp")])];
+		folder("another program's", &["output.log"]);
+		folder("another program's, with a texture", &[&kept, "output.log"]);
+		folder("a document's", &["thesis.tex"]);
+		std::fs::create_dir(folder("another program's, deeper", &[]).join("runs")).unwrap();
+		folder("empty", &[]);
+		let (now, later) = (SystemTime::now(), SystemTime::now() + OLD_CODES + Duration::from_secs(60));
+		let cleared = |now| {
+			let mut folders = other_codes(&own, now);
+			folders.sort();
+			folders
+		};
+		old.sort();
+		assert_eq!(cleared(later), old, "only what this code's older versions kept");
+		assert!(cleared(now).is_empty(), "none that was used in the last day");
 	}
 
 	#[test]
@@ -84,37 +115,6 @@
 		assert_eq!((held.base, held.bytes, held.texture.mip_level_count()), (0, texture.bytes(), image.levels.len() as u32));
 	}
 
-	#[test]
-	fn a_kept_texture_goes_up_from_the_level_asked_for() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let fixture = FixtureState::new("texture-levels");
-		let directory = fixture.path();
-		let path = directory.join("b.tex");
-		// 96 x 64 halves evenly 5 times (3 x 2), its RGBA8 levels down to 1 x 1
-		let rgba: Vec<u8> = (0..96 * 64 * 4).map(|index| (index * 13 % 253) as u8).collect();
-		let mut image = r_object_image::Image::from_rgba8(96, 64, rgba);
-		r_object_image::generate_mips(&mut image);
-		assert!(write(&path, &image, TextureUse::Data));
-		let loaded = open(&path, "test").unwrap();
-		assert_eq!(loaded.max_base(), 5);
-		let level_bytes = |level: usize| image.levels[level].len() as u64;
-		let held = loaded.levels_from(&gpu, 2, &|_| Ok(())).unwrap();
-		assert_eq!((held.base, held.texture.width(), held.texture.height(), held.texture.mip_level_count()), (2, 24, 16, image.levels.len() as u32 - 2));
-		assert_eq!(held.bytes, (2..image.levels.len()).map(level_bytes).sum::<u64>());
-		// what it holds serves any coarser level; a finer one is read
-		assert_eq!(loaded.levels_from(&gpu, 4, &|_| Ok(())).unwrap().base, 2);
-		assert_eq!(loaded.levels_from(&gpu, 1, &|_| Ok(())).unwrap().base, 1);
-		assert_eq!(loaded.bytes(), (1..image.levels.len()).map(level_bytes).sum::<u64>());
-		// past its coarsest allowed level, from that one
-		let again = open(&path, "test").unwrap();
-		assert_eq!(again.levels_from(&gpu, 9, &|_| Ok(())).unwrap().base, 5);
-		// block-compressed: whole 4 x 4 blocks at the base
-		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1024, 512, 11), 7);
-		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1000, 512, 10), 1);
-		assert_eq!(max_base(r_object_image::PixelFormat::Rgba8, 1024, 1024, 1), 0);
-	}
-
-	/// A clip's effects load their textures together on rayon's threads, each waiting for its file while
 	/// Windows' software renderer gets a kept normal map's BC3 as texels (render::texels `drawn_format`): the ones its blocks decode to, from the level asked for
 	/// on, a flat map's 127 among them.
 	#[test]
@@ -155,6 +155,37 @@
 		}
 	}
 
+	#[test]
+	fn a_kept_texture_goes_up_from_the_level_asked_for() {
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let fixture = FixtureState::new("texture-levels");
+		let directory = fixture.path();
+		let path = directory.join("b.tex");
+		// 96 x 64 halves evenly 5 times (3 x 2), its RGBA8 levels down to 1 x 1
+		let rgba: Vec<u8> = (0..96 * 64 * 4).map(|index| (index * 13 % 253) as u8).collect();
+		let mut image = r_object_image::Image::from_rgba8(96, 64, rgba);
+		r_object_image::generate_mips(&mut image);
+		assert!(write(&path, &image, TextureUse::Data));
+		let loaded = open(&path, "test").unwrap();
+		assert_eq!(loaded.max_base(), 5);
+		let level_bytes = |level: usize| image.levels[level].len() as u64;
+		let held = loaded.levels_from(&gpu, 2, &|_| Ok(())).unwrap();
+		assert_eq!((held.base, held.texture.width(), held.texture.height(), held.texture.mip_level_count()), (2, 24, 16, image.levels.len() as u32 - 2));
+		assert_eq!(held.bytes, (2..image.levels.len()).map(level_bytes).sum::<u64>());
+		// what it holds serves any coarser level; a finer one is read
+		assert_eq!(loaded.levels_from(&gpu, 4, &|_| Ok(())).unwrap().base, 2);
+		assert_eq!(loaded.levels_from(&gpu, 1, &|_| Ok(())).unwrap().base, 1);
+		assert_eq!(loaded.bytes(), (1..image.levels.len()).map(level_bytes).sum::<u64>());
+		// past its coarsest allowed level, from that one
+		let again = open(&path, "test").unwrap();
+		assert_eq!(again.levels_from(&gpu, 9, &|_| Ok(())).unwrap().base, 5);
+		// block-compressed: whole 4 x 4 blocks at the base
+		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1024, 512, 11), 7);
+		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1000, 512, 10), 1);
+		assert_eq!(max_base(r_object_image::PixelFormat::Rgba8, 1024, 1024, 1), 0);
+	}
+
+	/// A clip's effects load their textures together on rayon's threads, each waiting for its file while
 	/// another clip's maps are read: that read must not need one of those threads.
 	#[test]
 	fn a_batch_is_read_while_every_worker_waits_for_a_file() {
