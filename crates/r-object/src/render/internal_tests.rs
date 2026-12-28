@@ -1,9 +1,16 @@
 //! Checks of r-object's own drawing against itself: no Roblox recording or docs back them, so they are no parity case (the
 //! parity page's Measured rules row leaves them out). They guard the renderer's internals: depth-of-field layers, the sun's
 //! cascade atlas, the quality levels' sample counts and switches, the parts' cluster boxes, a sky of images of unlike shapes
-//! or alpha, and the shadow of a mesh of its own with vertex alpha.
+//! or alpha, the shadow of a mesh of its own with vertex alpha, and the order of many see-through things kept across live frames.
 
+use super::blend_order::{Listed, Listing, Thing};
+use super::camera::CameraSpec;
+use super::culling::Frustum;
+use super::docs_parts_tests::view;
+use super::documented_tests::{Studio, daylight, lit};
 use super::fixture_state::FixtureState;
+use super::materials::SMOOTH_PLASTIC;
+use super::recorded_many_ties_tests::{SIZE, recorded};
 use super::texture_alpha_tests::{Kind, Kit, shadow_scene, split};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -841,4 +848,124 @@ fn a_surface_appearances_transparency_cuts_its_shadow_by_the_vertex_alpha_at_0()
 	assert!(lit > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Transparency, Transparency 0: {lit} of the card's shadow lit; all of it expected");
 	let (dark, _) = split(&none, &opaque, &draw(Some((Kind::Clear, Some(0)))));
 	assert!(dark > 0.95, "vertex alpha 0 under an opaque map in AlphaMode Overlay, Transparency 0: {dark} of the card's shadow dark; all of it expected");
+}
+
+/// A cell with something see-through in it that no recording has settles nothing where the view meets it, and changes nothing where it doesn't.
+#[test]
+fn a_cell_with_what_no_recording_has_leaves_the_order_as_it_was() {
+	let camera = CameraSpec::LookAt { eye: [400.0, 2.5, -10.0], target: [400.0, 2.5, 0.0], fov: 50.0 }.place(None, SIZE.0, SIZE.1);
+	let frustum = Frustum::new(camera.view_projection(SIZE.0 as f32 / SIZE.1 as f32));
+	let thing = |part: u32, place: Vec3, listing: Listing| (place, [place - 0.5, place + 0.5], Thing { draw: part, part, decal: false, middle: place, listing });
+	let places = |unknown: Vec3| {
+		let parts = [thing(0, Vec3::new(400.0, 2.5, 0.0), Listing::In), thing(1, unknown, Listing::Unknown), thing(2, Vec3::new(400.0, 2.5, 0.0), Listing::In)];
+		Listed::of(parts.into_iter()).places(&camera, &frustum, true, 3, Vec::new())
+	};
+	assert_eq!(places(Vec3::new(400.0, 2.5, 5.0)), None);
+	assert_eq!(places(Vec3::new(400.0, 2.5, -200.0)), Some(vec![0, usize::MAX, 1]));
+}
+
+/// A live scene with many tied pairs matches a fresh render byte-for-byte across camera moves and moving parts,
+/// and a scene with no ties leaves the list unbuilt.
+#[test]
+fn live_many_ties_matches_fresh_render_byte_for_byte_and_skips_when_nothing_ties() {
+	let studio = Studio::without_an_install("many-ties-live");
+	let forty = recorded().into_iter().find(|scene| scene.name == "forty").expect("forty scene");
+	let mut model = ModelBuilder::new("ManyLive");
+	for thing in &forty.things {
+		let red = forty.things.iter().any(|other| other.pair == thing.pair && other.size.x > thing.size.x);
+		model.part(&PartSpec {
+			cframe: thing.frame(),
+			size: thing.size,
+			color: if red { [255, 13, 13] } else { [13, 26, 255] },
+			material: SMOOTH_PLASTIC,
+			transparency: 0.4,
+			cast_shadow: false,
+			..Default::default()
+		});
+	}
+	let mut scene = lit(model, daylight);
+	scene.live = true;
+	let kept = super::ClipKept::live();
+	for (step, picture) in forty.pictures.iter().enumerate() {
+		if step > 0 {
+			// Move a non-tied or tied part between frames to exercise incremental live updates.
+			let last = scene.parts.len() - 1;
+			Arc::make_mut(&mut scene.parts[last]).cframe.translation.z += 0.5;
+		}
+		let views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: picture.camera(), ..view(Vec3::NEG_Z, 0.0) }];
+		let (live_imgs, _) = studio.renderer.render_kept(&scene, &views, &kept).unwrap();
+		let (fresh_imgs, _) = studio.renderer.render_kept(&scene, &views, &super::ClipKept::new()).unwrap();
+		assert_eq!(live_imgs[0].rgba, fresh_imgs[0].rgba, "step {step}: live render diverged from fresh render");
+	}
+
+	// Exercise live_gpu full-edit, cell-crossing, spawn, removal, and post-rebuild move paths against fresh renders.
+	let check_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: forty.pictures[0].camera(), ..view(Vec3::NEG_Z, 0.0) }];
+	let check_fresh = |scene: &crate::scene::Scene, label: &str| {
+		let (live_imgs, _) = studio.renderer.render_kept(scene, &check_views, &kept).unwrap();
+		let (fresh_imgs, _) = studio.renderer.render_kept(scene, &check_views, &super::ClipKept::new()).unwrap();
+		assert_eq!(live_imgs[0].rgba, fresh_imgs[0].rgba, "{label}: live render diverged from fresh render");
+	};
+	// Recolour a tied part (full edit in live_gpu).
+	Arc::make_mut(&mut scene.parts[0]).color = Vec3::new(0.1, 0.9, 0.2);
+	check_fresh(&scene, "live recolour");
+	// Resize a tied part (full edit + cell box update in live_gpu).
+	Arc::make_mut(&mut scene.parts[1]).size = Vec3::splat(3.5);
+	check_fresh(&scene, "live resize");
+	// Move a part across a 128-stud CLUSTER_CELL boundary (cell crossing in live_gpu).
+	let cross_idx = scene.parts.len() - 1;
+	Arc::make_mut(&mut scene.parts[cross_idx]).cframe.translation.x += 140.0;
+	check_fresh(&scene, "live cell crossing");
+	// Spawn a new see-through part at a tied place (layout resize in live_gpu).
+	let mut spawned = (*scene.parts[0]).clone();
+	spawned.color = Vec3::new(0.9, 0.8, 0.1);
+	scene.parts.push(Arc::new(spawned));
+	check_fresh(&scene, "live spawn");
+	// Remove the spawned part (despawn in live_gpu).
+	scene.parts.pop();
+	check_fresh(&scene, "live remove");
+	// Move after layout rebuild to confirm incremental path remains synced.
+	Arc::make_mut(&mut scene.parts[cross_idx]).cframe.translation.x -= 140.0;
+	check_fresh(&scene, "live move after remove");
+	// Toggle a part to a character's see-through part (`drawn_last` via `in_character`), then back.
+	Arc::make_mut(&mut scene.parts[cross_idx]).in_character = true;
+	check_fresh(&scene, "live drawn_last on");
+	Arc::make_mut(&mut scene.parts[cross_idx]).in_character = false;
+	check_fresh(&scene, "live drawn_last off");
+	// Toggle a part to an untextured ForceField FileMesh (`blends_opaque` at Transparency 0), move it out of view, then restore.
+	{
+		let p = Arc::make_mut(&mut scene.parts[cross_idx]);
+		p.blends_opaque = true;
+		p.own_material = Some(crate::cost::FORCEFIELD);
+		p.transparency = 0.0;
+	}
+	check_fresh(&scene, "live blends_opaque in view");
+	Arc::make_mut(&mut scene.parts[cross_idx]).cframe.translation.z -= 400.0;
+	check_fresh(&scene, "live blends_opaque out of view");
+	{
+		let p = Arc::make_mut(&mut scene.parts[cross_idx]);
+		p.cframe.translation.z += 400.0;
+		p.blends_opaque = false;
+		p.own_material = None;
+		p.transparency = 0.4;
+	}
+	check_fresh(&scene, "live blends_opaque restored");
+
+	// Scene with no ties at all: `listed` must stay completely uninitialized.
+	let mut untied = ModelBuilder::new("Untied");
+	for i in 0..40usize {
+		untied.part(&PartSpec {
+			cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, i as f32 * 2.0)),
+			size: Vec3::ONE,
+			transparency: 0.4,
+			cast_shadow: false,
+			..Default::default()
+		});
+	}
+	let mut untied_scene = lit(untied, daylight);
+	untied_scene.live = true;
+	let untied_kept = super::ClipKept::live();
+	let untied_view = [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 2.0, -20.0], target: [0.0, 0.0, 40.0], fov: 50.0 }, bloom: false, ..Default::default() }];
+	studio.renderer.render_kept(&untied_scene, &untied_view, &untied_kept).unwrap();
+	let cache = untied_kept.live_cache.lock();
+	assert!(cache.as_ref().expect("live layout").geometry.listed.get().is_none(), "no ties -> list must not be built");
 }
