@@ -73,6 +73,35 @@
 		assert!((period as f32 - 42.84 / 1.3).abs() <= 1.0, "period {period} px");
 	}
 
+	/// Files of the install that are there and cannot be read are said to be missing: the wang index the older materials' textures are laid
+	/// out by, and the classic head's mesh, in whose place a cylinder is drawn.
+	#[test]
+	fn damaged_files_of_the_install_are_reported() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		let state = FixtureState::new("damaged-install");
+		let content = state.path().join("content");
+		for file in ["textures/wangIndex.dds", "avatar/heads/head.mesh"] {
+			std::fs::create_dir_all(content.join(file).parent().unwrap()).unwrap();
+			std::fs::write(content.join(file), b"damaged").unwrap();
+		}
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		const BRICK: u32 = 848;
+		let missing = |material: u32, head: bool| {
+			let mut model = crate::scene::build::ModelBuilder::new("Model");
+			let part = model.part(&crate::scene::build::PartSpec { name: "Block".into(), material, ..Default::default() });
+			if head {
+				model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::HEAD)));
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.materials.use_2022 = false;
+			let missing = renderer.render(&scene, &[crate::render::ViewRequest { width: 32, height: 32, ..Default::default() }]).expect("a render").1.missing;
+			(missing.iter().filter(|line| line.contains("wangIndex")).count(), missing.iter().filter(|line| line.contains("drawn as a cylinder")).count())
+		};
+		assert_eq!((missing(BRICK, false), missing(272, false), missing(272, true)), ((1, 0), (0, 0), (0, 1)));
+	}
+
 	/// Retrying detail normal maps past [`RETRY`] offline keeps the existing array texture, does not
 	/// re-fetch, re-decode, or re-upload already-loaded layers, uploads zero bytes when missing layers
 	/// remain unavailable, and still reports the missing layers.

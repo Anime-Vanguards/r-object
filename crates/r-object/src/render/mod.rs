@@ -1708,7 +1708,8 @@ struct Defaults {
 	/// Studio's wang index, or without an install r-object's own (own_art); 1x1 should neither load: Wang materials then
 	/// tile regularly.
 	wang_index: Solid,
-	wang: bool,
+	/// Why it did not load, reported with every render of a scene that has such a material
+	wang_missing: Option<String>,
 }
 
 pub struct Renderer {
@@ -2945,7 +2946,6 @@ impl Renderer {
 	}
 
 	pub fn new(gpu: Arc<Gpu>, assets: r_object_assets::Assets) -> Result<Self> {
-		r_object_assets::set_stand_ins(own_art::file);
 		Self::new_with_prewarm(gpu, assets, None)
 	}
 
@@ -2953,6 +2953,7 @@ impl Renderer {
 	/// device creation by [`CpuPrewarm::build`]. Passing `None` (or setting `R_OBJECT_CPU_PREWARM=0`) is
 	/// identical to [`Renderer::new`].
 	pub fn new_with_prewarm(gpu: Arc<Gpu>, assets: r_object_assets::Assets, prewarm: Option<CpuPrewarm>) -> Result<Self> {
+		r_object_assets::set_stand_ins(own_art::file);
 		let mut prewarm = if prewarm::enabled() { prewarm.unwrap_or_else(CpuPrewarm::empty) } else { CpuPrewarm::empty() };
 		let device = &gpu.device;
 		let (pipelines, post, beams, particles, guis, indirect_pipelines) = DevicePipelines::take(&gpu);
@@ -3074,14 +3075,18 @@ impl Renderer {
 		let wang_index = prewarm
 			.wang_index
 			.take()
-			.or_else(|| {
-				assets
-					.fetch(WANG_INDEX)
-					.ok()
-					.and_then(|fetched| r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).ok())
-					.map(|image| r_object_image::to_rgba8(&image))
-			})
-			.and_then(|image| GpuTexture::upload(&gpu, WANG_INDEX, &image, TextureUse::Data).ok());
+			.map_or_else(
+				|| -> Result<r_object_image::Image> {
+					let fetched = assets.fetch(WANG_INDEX)?;
+					Ok(r_object_image::to_rgba8(&r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes)?))
+				},
+				Ok,
+			)
+			.and_then(|image| GpuTexture::upload(&gpu, WANG_INDEX, &image, TextureUse::Data));
+		let (wang_index, wang_missing) = match wang_index {
+			Ok(index) => (index, None),
+			Err(error) => (GpuTexture::solid(&gpu, "no wang index", [0, 0, 0, 0], TextureUse::Data), Some(format!("{WANG_INDEX}: {error:#} (Brick's, Grass's and the other older materials' textures tile regularly)"))),
+		};
 		let defaults = Defaults {
 			no_bloom,
 			no_sky_images,
@@ -3130,8 +3135,8 @@ impl Renderer {
 					&[0; 8],
 				)
 				.create_view(&Default::default()),
-			wang: wang_index.is_some(),
-			wang_index: wang_index.unwrap_or_else(|| GpuTexture::solid(&gpu, "no wang index", [0, 0, 0, 0], TextureUse::Data)).into(),
+			wang_missing,
+			wang_index: wang_index.into(),
 		};
 		let megabuffer = megabuffer::GeometryMegabuffer::new();
 		let bindless = gpu.supports_gpu_driven().then(|| {
@@ -5396,6 +5401,7 @@ impl Renderer {
 								(mesh, local, false)
 							}
 							Err(error) if error.is::<streaming::Pending>() => return Err(error),
+							// (prepare_part says why)
 							Err(_) => {
 								let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
 								let vertical = size.y * abs_scale.y;
@@ -5681,6 +5687,8 @@ impl Renderer {
 			self.effect_bindings(scene, &mut stats.missing, &mut stats.untrusted_stamp_hashes, clip)
 		};
 		stats.missing.extend(scene.particles.iter().zip(&effects.particles).filter_map(|(emitter, group)| particles::flipbook_incompatible(emitter, group)));
+		let wang = |part: &Arc<Part>| materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022).is_some_and(|textures| textures.wang);
+		stats.missing.extend(self.defaults.wang_missing.iter().filter(|_| scene.parts.iter().any(wang)).cloned());
 		let effects_at = Instant::now();
 		let (beam_textures, trail_textures) = (effects.beams.clone(), effects.trails.clone());
 		// views of their layers alone draw no particle: none is simulated for them (ViewRequest::layers_only),
@@ -6540,6 +6548,15 @@ impl Renderer {
 			let (mesh, local, is_mesh) = match mesh {
 				Ok((mesh, skin_stable, unposed)) => {
 					stable &= skin_stable;
+					// (a head whose mesh did not load is drawn as a cylinder: part_mesh)
+					if let Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } = &part.geometry
+						&& Arc::ptr_eq(&mesh.0, &self.primitives[&Primitive::Cylinder])
+					{
+						match self.load_mesh(&head_mesh(part, *scale).0) {
+							Ok(_) => stable = false,
+							Err(error) => missing.push(format!("{}: {error:#} (its head drawn as a cylinder)", part.path)),
+						}
+					}
 					missing.extend(unposed.map(|why| format!("{}: {why}", part.path)));
 					if let (Some(local_keys), Some(uri)) = (local_keys, mesh_uri) {
 						stable &= proof_matches(uri, &mesh.0.proof, local_keys);
@@ -11252,7 +11269,7 @@ impl Renderer {
 				if textures.random_offset && !on_terrain {
 					material.offset = materials::texture_start(&textures, start_size(part), part.seed);
 				}
-				if textures.wang && self.defaults.wang {
+				if textures.wang && self.defaults.wang_missing.is_none() {
 					material.flags |= TEX_WANG;
 				}
 				// (a terrain has no larger copy: on the scene board's block of Cobblestone, studio-automation not-emulated/terrain-Cobblestone,
