@@ -97,7 +97,10 @@ impl Key {
 		match self {
 			Key::Image(uri, _) => match super::texels::rough_maps(uri) {
 				Some((normal, roughness)) => [Some(normal), super::texels::rough_metalness(uri), Some(roughness)].into_iter().flatten().map(|map| Download::Asset(map.to_owned())).collect(),
-				None => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+				None => match super::texels::lava_maps(uri) {
+					Some((color, roughness)) => vec![Download::Asset(color.to_owned()), Download::Asset(roughness.to_owned())],
+					None => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+				},
 			},
 			Key::Mesh(uri) if uri.starts_with(super::HEAD_MESH) && matches!(super::MeshVariant::source(uri), Ok((_, super::MeshVariant::HeadInset(_)))) => {
 				vec![Download::Asset(super::HEAD_MESH.to_owned())]

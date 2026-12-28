@@ -240,7 +240,7 @@ fn stand_in_color(index: usize) -> [u8; 4] {
 	colors.filter(|color| color[..3].iter().any(|&channel| channel <= LEVELS[1])).nth(index).expect("a colour each")
 }
 
-/// What varies from the plain stand-ins (a grey ColorMap, a flat Normal, no Metalness, full Roughness).
+/// What varies from the plain stand-ins (a grey ColorMap, a flat Normal, no Metalness, full Roughness but CrackedLava's).
 #[derive(Clone, Copy, PartialEq)]
 enum Varied {
 	Nothing,
@@ -260,13 +260,15 @@ fn listed(varied: Varied) -> Rc<Bench> {
 		benches[varied as usize].get_or_init(|| {
 			let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
 			// (a table at a time: maps that both list are the same image)
-			for (index, (_, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
+			for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
+				// (CrackedLava glows where it is bright and rough, render::texels::LAVA_GLOW: at this none of its stand-ins does)
+				let rough = if *name == "CrackedLava" { 120 } else { 255 };
 				let stand_ins = [
 					if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
 					// 30 degrees up the picture, the high sun straight on it
 					if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
 					if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
-					if varied == Varied::Roughness { [40, 40, 40, 255] } else { [255; 4] },
+					if varied == Varied::Roughness { [40, 40, 40, 255] } else { [rough, rough, rough, 255] },
 				];
 				// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
 				for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
@@ -2321,6 +2323,27 @@ fn a_pre_2022_basalt_part_shows_its_2022_relief_in_the_colour_recorded() {
 		let (basalt, plastic) = (shown("Basalt", value), shown("SmoothPlastic", recorded));
 		assert!((basalt - plastic).abs() <= 1, "Basalt of {value} shows {basalt}, SmoothPlastic of {recorded} {plastic}");
 	}
+}
+
+/// Material.CrackedLava: without any light the bright cracks of a part still show, in the part's colour, and its rock does not (`material-glass`
+/// CrackedLava-white-dark, -red-dark and -black-dark in notes/materials.md: a red slab glows only in red and a black one not at all). No published
+/// map says where, so its ColorMap and its Roughness do (render::texels::LAVA_GLOW).
+#[test]
+fn cracked_lava_glows_in_the_parts_colour_without_light() {
+	let (_, maps) = MAPS_2022.iter().find(|(name, _)| *name == "CrackedLava").unwrap();
+	let shown = |texel: u8, color: [u8; 3]| {
+		let images = [("7000000", flat([0, 0, 0, 255])), (maps[0], flat([texel, texel, texel, 255])), (maps[1], flat([127, 127, 254, 255])), (maps[3], flat([221, 221, 221, 255]))];
+		let mut place = Place::new().serving("Use2022MaterialsXml", true);
+		place.block("CrackedLava", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), color, 0.0);
+		Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]).picture(&place.scene(|_| {}), 0.0).middle()
+	};
+	let (rock, crack) = (56, 137);
+	assert_eq!(shown(rock, [255; 3]), [0; 3], "the rock of a white part");
+	assert_eq!(shown(crack, [0; 3]), [0; 3], "a crack of a black part");
+	let (white, red) = (shown(crack, [255; 3]), shown(crack, [255, 0, 0]));
+	// (LAVA_GLOW makes a mask of 0.1725 of these two texels; times LAVA_EMISSION and the colour map's own light, 0.25 at level 137, that is level 56)
+	assert!(white.iter().all(|level| level.abs_diff(56) <= 2), "a crack of a white part: {white:?}");
+	assert!(red[0].abs_diff(56) <= 2 && red[1].max(red[2]) <= 2, "a crack of a red part: {red:?}");
 }
 
 /// Material.CrackedLava (pre-2022 materials).

@@ -285,6 +285,18 @@ pub const VARIANT_UNLOADED_ALBEDO: f32 = 0.25;
 /// (render::Renderer::part_material).
 pub const VARIANT_EMISSION: f32 = super::scene_scale::WHITE_RADIANCE;
 
+/// CrackedLava's emission per unit of part colour (decoded), colour map and mask: a white block's cracks in darkness
+/// (notes/materials.md, "CrackedLava's emissive mask").
+pub const LAVA_EMISSION: f32 = 3.55;
+
+/// Whether a part of `class` glows by its built-in maps (render::texels::LAVA_GLOW): the cracks of a part of CrackedLava do. A terrain's
+/// don't: the scene board's block of it (not-emulated/terrain-CrackedLava) is no brighter in its brightest cracks than r-object without a
+/// glow, where this one would double them. (Its older textures glow: scene::terrain::old_materials.)
+pub fn glows(class: &str, material: u32) -> bool {
+	const CRACKED_LAVA: u32 = 804;
+	material == CRACKED_LAVA && class != "Terrain"
+}
+
 /// A colour map's second, larger tiling, blended in with view depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FarTiling {

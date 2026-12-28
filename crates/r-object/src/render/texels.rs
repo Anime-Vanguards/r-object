@@ -822,6 +822,47 @@ pub fn mask_key(uri: &str) -> String {
 	if asset { format!("{MASK_PREFIX}{uri}") } else { uri.to_string() }
 }
 
+/// What [`lava_key`] puts before a colour map's URI, a `|` and a roughness map's.
+const LAVA_PREFIX: &str = "r-object-lava:";
+
+/// How strongly a texel of CrackedLava glows, made of its colour and its roughness map ([`lava_mask`]): the first + the second times the
+/// square root of the colour's light + the third times the roughness, none below 0. Roblox glows by a mask of its own, which no published
+/// asset id names; its other maps say most of it, as the older terrain's do (scene::terrain::old_materials GLOW). Fitted to the glow of a
+/// plate of it under two strengths of ambient light alone, two takes (studio-automation 3d-light/lane-material-levels): it explains 90 % of the
+/// glow's pattern 129 studs away, 85 to 93 % on the quarter of a tile a fit left out, and the glow's mean as drawn at 65, 129 and 258 studs within 6 %.
+#[doc(hidden)]
+pub const LAVA_GLOW: [f32; 3] = [-0.650, 0.662, 0.565];
+
+/// The texture key of CrackedLava's glow, an image made of its colour and its roughness map ([`lava_mask`]).
+#[doc(hidden)]
+pub fn lava_key(color: &str, roughness: &str) -> String {
+	format!("{LAVA_PREFIX}{color}|{roughness}")
+}
+
+/// The colour map's and the roughness map's URIs of a [`lava_key`].
+#[doc(hidden)]
+pub fn lava_maps(key: &str) -> Option<(&str, &str)> {
+	key.strip_prefix(LAVA_PREFIX)?.split_once('|')
+}
+
+/// The mask [`LAVA_GLOW`] makes of CrackedLava's maps, its first level; none where the two differ in size.
+#[doc(hidden)]
+pub fn lava_mask(color: &r_object_image::Image, roughness: &r_object_image::Image) -> Option<r_object_image::Image> {
+	if (color.width, color.height) != (roughness.width, roughness.height) {
+		return None;
+	}
+	let light = r_object_image::linear();
+	let (mut mask, roughness) = (r_object_image::to_rgba8(color), r_object_image::to_rgba8(roughness));
+	mask.levels.truncate(1);
+	let [least, by_root, by_roughness] = LAVA_GLOW;
+	for (texel, rough) in mask.levels.first_mut()?.chunks_exact_mut(4).zip(roughness.levels.first()?.chunks_exact(4)) {
+		let root = (texel[..3].iter().map(|&code| light[code as usize]).sum::<f32>() / 3.0).sqrt();
+		let glow = (least + by_root * root + by_roughness * rough[0] as f32 / 255.0).clamp(0.0, 1.0);
+		texel.copy_from_slice(&[(glow * 255.0 + 0.5) as u8; 4]);
+	}
+	Some(mask)
+}
+
 /// `image`'s level 0 as an EmissiveMask's layer ([`mask_key`]): RGBA8, every smaller level box-filtered on the
 /// stored values, BC4 of its red where the device takes block compression.
 #[doc(hidden)]

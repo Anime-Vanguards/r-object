@@ -465,6 +465,8 @@ impl CpuPrewarm {
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				// (its average is read by its own key, for surfaces lit by vertex and images on the part)
 				let plain_roughness = roughness.clone();
+				let maps_that_glow = color.as_deref().zip(roughness.as_deref()).filter(|_| materials::glows(&part.class, part.material));
+				let glow = maps_that_glow.map(|(color, roughness)| texels::lava_key(color, roughness));
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
 				for (map, usage) in [
@@ -473,6 +475,7 @@ impl CpuPrewarm {
 					(metalness, TextureUse::Scalar),
 					(roughness, TextureUse::Scalar),
 					(plain_roughness, TextureUse::Scalar),
+					(glow, TextureUse::Color),
 				] {
 					if let Some(key) = map {
 						push_tex(&mut tex_keys, key, usage);

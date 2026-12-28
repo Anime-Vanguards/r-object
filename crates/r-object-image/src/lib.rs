@@ -27,7 +27,7 @@ mod raster;
 mod relief;
 
 pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
-pub use material::MaterialChain;
+pub use material::{MaterialChain, linear};
 pub use mips::Space as MipSpace;
 pub use raster::PngRows;
 pub use relief::{normal_level, rough_level};

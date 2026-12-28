@@ -14,6 +14,15 @@ impl super::super::Renderer {
 			let image = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
 			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw), lasting: true });
 		}
+		// CrackedLava's glow (lava_key): made of its colour and its roughness map, then as a mask's
+		if let Some((color, roughness)) = lava_maps(uri) {
+			let decode = |uri: &str| {
+				let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
+				r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))
+			};
+			let mask = lava_mask(&decode(color)?, &decode(roughness)?).ok_or_else(|| anyhow::anyhow!("{color} and {roughness} differ in size"))?;
+			return Ok(Made { image: mask_layer(mask, self.gpu.supports_bc() && !raw), lasting: true });
+		}
 		if let Some((normal, roughness)) = rough_maps(uri) {
 			return self.rough_levels(normal, rough_metalness(uri), roughness, self.gpu.supports_bc() && !raw, widens_as_appearance(uri));
 		}

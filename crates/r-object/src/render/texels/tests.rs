@@ -430,6 +430,33 @@
 		}
 	}
 
+	/// CrackedLava's glow is made of its colour and its roughness map. Its evenly coloured places by the light and the roughness of their texels, and
+	/// the mask Roblox's glow on them comes to: what a grey plate 129 studs away keeps of its light as the ambient light falls, by the part's colour,
+	/// the texels' light and materials::LAVA_EMISSION, the mean of two takes 0.014 apart at most (studio-automation
+	/// 3d-light/lane-material-levels). The rock is dark, the cracks are not; the brightest pools glow a third less here than there.
+	#[test]
+	fn cracked_lava_glows_where_its_maps_are_bright_and_rough() {
+		let (color, rough) = ("rbxassetid://7575751", "rbxassetid://7575752");
+		let key = lava_key(color, rough);
+		assert_eq!(lava_maps(&key), Some((color, rough)));
+		assert_eq!((lava_maps(&mask_key(color)), super::super::downloads::key_source(&raw_key(&key))), (None, color));
+		// (the colour and the roughness as stored, Roblox's mask)
+		let places = [(45, 178, 0.001), (56, 156, 0.004), (116, 198, 0.072), (137, 221, 0.248)];
+		let quarters = |value: &dyn Fn(usize) -> u8| (0..16 * 16).flat_map(|index: usize| {
+			let value = value(index / 128 * 2 + index % 16 / 8);
+			[value, value, value, 255]
+		}).collect::<Vec<u8>>();
+		let (state, renderer) = seeded("lava-glow", color, &quarters(&|place| places[place].0));
+		seed(state.path(), rough, &quarters(&|place| places[place].1));
+		let mask = r_object_image::to_rgba8(&renderer.texture_image(&key, TextureUse::Color).expect("the glow").into_image());
+		assert_eq!((mask.width, mask.height, mask.levels.len()), (16, 16, 5));
+		let glow = |place: usize| mask.levels[1][(place / 2 * 4 * 8 + place % 2 * 4) * 4] as f32 / 255.0;
+		for (place, (light, rough, recorded)) in places.into_iter().enumerate() {
+			assert!((glow(place) - recorded).abs() < 0.1, "colour {light}, roughness {rough}: {} for Roblox's {recorded}", glow(place));
+		}
+		assert!(glow(0) + glow(1) == 0.0 && glow(3) > 2.0 * glow(2) && glow(2) > 0.04, "rock, a crack and a pool: {:?}", [0, 1, 2, 3].map(glow));
+	}
+
 	#[test]
 	fn mask_layer_matches_full_expand_reference_bit_for_bit() {
 		let pixels: Vec<u8> = (0..16 * 16).flat_map(|i| [(i * 19 % 256) as u8, (i * 7 % 256) as u8, (i * 3 % 256) as u8, 255]).collect();

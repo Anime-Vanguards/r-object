@@ -11142,12 +11142,20 @@ impl Renderer {
 					}
 				}
 				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				// CrackedLava's cracks glow in the part's colour, whatever the light (texels::LAVA_GLOW)
+				let maps_that_glow = color.as_deref().zip(roughness.as_deref()).filter(|_| materials::glows(&part.class, part.material));
+				let glow = maps_that_glow.map(|(color, roughness)| texels::lava_key(color, roughness));
+				if glow.is_some() {
+					material.emissive = linear(part.color) * materials::LAVA_EMISSION;
+					// (its mask is one channel, texels::mask_layer)
+					material.flags |= TEX_EMISSIVE_RED;
+				}
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
 				if normal.is_some() && materials::normal_flat_between_bytes(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 					material.flags |= TEX_PACK_NORMAL;
 				}
 				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
-				let mut maps = [color, normal, metalness, roughness, None];
+				let mut maps = [color, normal, metalness, roughness, glow];
 				if textures.skip_color {
 					maps[0] = None;
 				}

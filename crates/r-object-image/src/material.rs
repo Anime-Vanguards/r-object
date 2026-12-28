@@ -261,7 +261,7 @@ pub(crate) fn without_alpha(format: PixelFormat, levels: Vec<Vec<u8>>, has_alpha
 }
 
 /// sRGB code -> linear light.
-fn linear() -> &'static [f32; 256] {
+pub fn linear() -> &'static [f32; 256] {
 	static TABLE: OnceLock<[f32; 256]> = OnceLock::new();
 	TABLE.get_or_init(|| {
 		std::array::from_fn(|code| {
