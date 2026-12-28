@@ -929,10 +929,6 @@
 		assert!(held && missing.iter().any(|line| line.contains("rbxassetid://7")), "{missing:?}");
 		assets.provide("rbxassetid://7", crate::output::encode_png(8, 8, &[200, 40, 40, 255].repeat(64), true).unwrap()).unwrap();
 		renderer.forget_failures();
-		// (its time to be tried again has come)
-		if let Some(cache) = kept.live_cache.lock().as_mut() {
-			(cache.retry, cache.live_retry) = (None, Some((std::time::Instant::now(), 0)));
-		}
 		let (missing, held) = frame();
 		assert!(!held && missing.is_empty(), "the image is there: {missing:?}");
 	}
