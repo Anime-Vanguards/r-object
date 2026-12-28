@@ -106,7 +106,7 @@ pub struct Playback {
 	/// When the world updates, seconds after the start (Studio's rendered frames, as a capture
 	/// recorded them): trails take a point at each, and every event happens at the first of them at
 	/// or after its time. Default: every 1/60 s from 0.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_frames")]
 	pub frames: Option<Vec<f32>>,
 	/// Emitters and trails enabled in the file have been running this many seconds at time 0
 	/// (default 0: they start at 0, as an effect cloned into the world does).
@@ -645,6 +645,44 @@ pub fn rest_cframe(document: &Document, referent: Ref) -> Option<Affine3A> {
 		return Some(Affine3A::from_translation((min + max) * 0.5));
 	}
 	None
+}
+
+/// The most frames a recording lists, over four hours of them at 60 a second: every trail and emitter goes through them all.
+#[doc(hidden)]
+pub const MOST_FRAMES: usize = 1_000_000;
+
+/// A recording's frames as they are read, up to [`MOST_FRAMES`].
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Frames(pub Vec<f32>);
+
+impl<'de> Deserialize<'de> for Frames {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+		struct Read;
+		impl<'de> serde::de::Visitor<'de> for Read {
+			type Value = Frames;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+				write!(formatter, "at most {MOST_FRAMES} frame times")
+			}
+
+			fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut times: A) -> std::result::Result<Frames, A::Error> {
+				let mut frames = Vec::new();
+				while let Some(time) = times.next_element()? {
+					if frames.len() == MOST_FRAMES {
+						return Err(serde::de::Error::custom(format!("a recording lists at most {MOST_FRAMES} frames")));
+					}
+					frames.push(time);
+				}
+				Ok(Frames(frames))
+			}
+		}
+		deserializer.deserialize_seq(Read)
+	}
+}
+
+fn some_frames<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<f32>>, D::Error> {
+	Ok(Option::<Frames>::deserialize(deserializer)?.map(|frames| frames.0))
 }
 
 /// The world updates of a playback up to `end`: its frame times (finite and sorted in ascending

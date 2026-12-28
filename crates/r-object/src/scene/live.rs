@@ -79,7 +79,7 @@ struct Entries {
 	#[serde(default)]
 	motion: Vec<Motion>,
 	#[serde(default)]
-	frames: Vec<f32>,
+	frames: super::playback::Frames,
 }
 
 /// How a live scene resolves its frames (module docs).
@@ -396,7 +396,7 @@ impl Live {
 			}
 		}
 		if let Some(frames) = self.playback.frames.as_mut() {
-			frames.extend(entries.frames);
+			frames.extend(entries.frames.0);
 		}
 		if !frame.camera.is_empty() {
 			let keys: Vec<CameraKey> = serde_json::from_slice(frame.camera).context("a live frame's camera keys")?;

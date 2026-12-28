@@ -3104,6 +3104,21 @@
 		assert_eq!(read(live.resolved(), &document), (vec![14, 24, 51], 1));
 	}
 
+	/// A recording lists as many frames as hours of play have, and no more: one with more is refused where it is read, alone and live.
+	#[test]
+	fn a_recording_lists_only_so_many_frames() {
+		let read = |count: usize| serde_json::from_str::<Playback>(&format!("{{\"frames\": [{}0]}}", "0,".repeat(count - 1)));
+		assert_eq!(read(super::MOST_FRAMES).unwrap().frames.unwrap().len(), super::MOST_FRAMES);
+		assert!(read(super::MOST_FRAMES + 1).unwrap_err().to_string().contains("at most"));
+		for none in ["{}", r#"{"frames": null}"#] {
+			assert_eq!(serde_json::from_str::<Playback>(none).unwrap().frames, None);
+		}
+
+		let mut live = crate::scene::live::Live::new();
+		let take = format!("{{\"playbackVersion\": 2, \"frames\": [{}0]}}", "0,".repeat(super::MOST_FRAMES));
+		assert!(live.push(crate::scene::live::LiveFrame { playback: take.as_bytes(), ..Default::default() }).is_err());
+	}
+
 	/// A live scene whose motion lost keys has forgotten some of its past, whether or not a track lost any of its own with them.
 	#[test]
 	fn a_motion_without_its_first_keys_is_a_forgotten_past() {
