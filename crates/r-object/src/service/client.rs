@@ -300,10 +300,11 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 	let lock = services_dir(state_dir).join(format!("{build}.lock"));
 	let deadline = Instant::now() + START_TIMEOUT;
 	let mut other = OtherStart::default();
+	let mut refused = None;
 	loop {
 		match OpenOptions::new().write(true).create_new(true).open(&lock) {
 			Ok(_) => break,
-			Err(_) => {
+			Err(error) => {
 				// someone else is starting it: wait for theirs, or take over a stale lock. A start that
 				// said it is up is believed without asking how it is, when the record is that start's: of
 				// this build and no older than the lock (a record a killed service left behind is older,
@@ -314,9 +315,7 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 				{
 					return Ok(info);
 				}
-				let stale = std::fs::metadata(&lock).and_then(|meta| meta.modified()).map(|time| SystemTime::now().duration_since(time).unwrap_or_default() > START_TIMEOUT).unwrap_or(true);
-				if stale {
-					let _ = std::fs::remove_file(&lock);
+				if !held_or_gone(&lock, error, &mut refused)? {
 					continue;
 				}
 				if Instant::now() > deadline {
@@ -337,6 +336,35 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 	let result = start(state_dir, false, &build, Some(&lock));
 	let _ = std::fs::remove_file(&lock);
 	result
+}
+
+/// How long making or removing a lock may go on being refused before no start is possible here. (Windows refuses both for
+/// a moment while another process removes the file.)
+const REFUSED_FOR: Duration = Duration::from_millis(500);
+
+/// After making `lock` failed with `error`: whether another start holds it, to be waited for. False to try again at once,
+/// a stale one taken away. An error when neither can be, in a folder that is not writable say (since when: `refused`).
+fn held_or_gone(lock: &Path, error: std::io::Error, refused: &mut Option<Instant>) -> Result<bool> {
+	let mut refusal = None;
+	if error.kind() != std::io::ErrorKind::AlreadyExists {
+		refusal = Some(error);
+	} else if let Ok(made) = std::fs::metadata(lock).and_then(|meta| meta.modified())
+		&& SystemTime::now().duration_since(made).unwrap_or_default() > START_TIMEOUT
+	{
+		match std::fs::remove_file(lock) {
+			Ok(()) => return Ok(false),
+			Err(error) => refusal = Some(error),
+		}
+	}
+	let Some(error) = refusal else {
+		*refused = None;
+		return Ok(true);
+	};
+	if refused.get_or_insert_with(Instant::now).elapsed() > REFUSED_FOR {
+		return Err(error).with_context(|| format!("starting the render service: {} cannot be made or replaced", lock.display()));
+	}
+	std::thread::sleep(Duration::from_millis(10));
+	Ok(false)
 }
 
 /// Whether the service `info` records started under the start that holds `lock`: no earlier than the
@@ -954,6 +982,35 @@ mod tests {
 		assert_eq!(relative_here(Some(PathBuf::from("project"))), Some(here.join("project")));
 		let named = std::env::temp_dir().join("named");
 		assert_eq!(relative_here(Some(named.clone())), Some(named));
+	}
+
+	/// A state dir whose services folder takes no lock fails the start at once (the command then draws in its own process);
+	/// a lock another start holds is waited for, and a stale one goes.
+	#[test]
+	fn a_lock_that_cannot_be_made_ends_the_start() {
+		let root = std::env::temp_dir().join(format!("r-object-start-lock-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let make = |lock: &Path| OpenOptions::new().write(true).create_new(true).open(lock);
+		let nowhere = root.join("missing").join("build.lock");
+		let (started, mut refused) = (Instant::now(), None);
+		let error = loop {
+			match held_or_gone(&nowhere, make(&nowhere).unwrap_err(), &mut refused) {
+				Ok(held) => assert!(!held, "nothing holds a lock that is not there"),
+				Err(error) => break format!("{error:#}"),
+			}
+			assert!(started.elapsed() < Duration::from_secs(20), "it goes on for ever");
+		};
+		assert!(error.contains("build.lock"), "{error}");
+
+		std::fs::create_dir_all(&root).unwrap();
+		let lock = root.join("build.lock");
+		let file = make(&lock).unwrap();
+		assert!(held_or_gone(&lock, make(&lock).unwrap_err(), &mut None).unwrap());
+		file.set_modified(SystemTime::now() - START_TIMEOUT * 2).unwrap();
+		drop(file);
+		assert!(!held_or_gone(&lock, make(&lock).unwrap_err(), &mut None).unwrap());
+		assert!(!lock.exists());
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	#[test]
