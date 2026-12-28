@@ -1330,7 +1330,9 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				}
 				Ok(document)
 			};
-			let reload: Option<&dyn Fn() -> Result<scene::load::Document>> = (playback.is_none() && job.map.is_none()).then_some(&reload as _);
+			// (nor under a view of the scene that a trial would not have)
+			let plain = playback.is_none() && job.map.is_none() && job.collision.is_none() && !job.no_billboards && job.texture_starts.is_empty();
+			let reload: Option<&dyn Fn() -> Result<scene::load::Document>> = plain.then_some(&reload as _);
 			Some(crate::cost::run(renderer, &scene, document, options, &job.views, &shots, &out, gpu, reload, &job.input, lent)?)
 		}
 		_ => None,

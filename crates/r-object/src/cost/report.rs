@@ -602,7 +602,8 @@ pub fn lines(report: &CostReport) -> Vec<String> {
 			));
 		}
 	}
-	lines.extend(report.warnings.iter().map(|warning| format!("warning: {warning}")));
+	// (but those the agent's lines, printed below these, name again)
+	lines.extend(report.warnings.iter().map(|warning| format!("warning: {warning}")).filter(|line| !report.agent.contains(line)));
 	lines
 }
 

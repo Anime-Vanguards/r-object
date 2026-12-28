@@ -523,7 +523,8 @@ fn lights(inputs: &Inputs) -> Vec<Finding> {
 fn by_geometry(analysis: &Analysis) -> BTreeMap<u32, BTreeMap<u32, Vec<usize>>> {
 	let mut groups: BTreeMap<u32, BTreeMap<u32, Vec<usize>>> = BTreeMap::new();
 	for (index, item) in analysis.items.iter().enumerate() {
-		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.sorted {
+		// (a ForceField part is queued among the see-through things whatever its Transparency)
+		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.queued > 0 {
 			continue;
 		}
 		if let (Some(geometry), Some(appearance)) = (item.geometry, item.appearance) {
@@ -610,7 +611,7 @@ fn duplicate_meshes(inputs: &Inputs) -> Vec<Finding> {
 					if let (Some(geometry), Some(appearance)) = (item.geometry, item.appearance)
 						&& geometries.contains_key(&geometry)
 						&& item.kind == Kind::Part
-						&& !item.sorted
+						&& item.queued == 0
 					{
 						by_appearance.entry(appearance).or_default().insert(geometry);
 					}
@@ -733,7 +734,7 @@ fn merges(inputs: &Inputs) -> Vec<Finding> {
 	let mut label_parents: HashMap<u32, HashSet<Ref>> = HashMap::new();
 	let mut parent_groups: BTreeMap<(String, u32), Vec<usize>> = BTreeMap::new();
 	for (index, item) in analysis.items.iter().enumerate() {
-		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.sorted || item.lod.is_some() {
+		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.queued > 0 || item.lod.is_some() {
 			continue;
 		}
 		let (Some(label), Some(appearance), Some(part)) = (item.label, item.appearance, item.part) else { continue };

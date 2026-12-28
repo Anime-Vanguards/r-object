@@ -274,25 +274,26 @@ fn to_json(value: &Variant, enum_name: Option<&str>) -> Option<(Value, String)> 
 
 /// A JSON value as the property's type, from what the property holds now.
 fn from_json(current: &Variant, enum_name: Option<&str>, value: &Value) -> Result<Variant> {
-	let number = || value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).context("a number");
+	let number = || value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).filter(|number| number.is_finite()).context("a number");
+	let whole = || number()?.to_string().parse::<i64>().context("a whole number");
+	let three = || -> Option<[f32; 3]> {
+		let values: Vec<f32> = value.as_array()?.iter().map(|value| value.as_f64().map(|value| value as f32)).collect::<Option<_>>()?;
+		values.try_into().ok()
+	};
 	let color = || -> Result<[f32; 3]> {
-		if let Some(text) = value.as_str() {
-			let hex = text.trim_start_matches('#');
-			let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2).unwrap_or("00"), 16).map(|value| value as f32 / 255.0);
-			return Ok([byte(0)?, byte(2)?, byte(4)?]);
-		}
-		let values: Vec<f32> = value.as_array().context("a colour: [r, g, b] in 0-1 or \"#rrggbb\"")?.iter().map(|value| value.as_f64().unwrap_or(0.0) as f32).collect();
-		if values.len() != 3 {
-			bail!("a colour has three channels");
-		}
-		Ok([values[0], values[1], values[2]])
+		let hex = |text: &str| {
+			let hex = text.strip_prefix('#').unwrap_or(text);
+			let packed = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6 && !hex.starts_with('+'))?;
+			Some([16, 8, 0].map(|shift| (packed >> shift & 0xff) as f32 / 255.0))
+		};
+		value.as_str().map_or_else(three, hex).context("a colour: [r, g, b] in 0-1 or \"#rrggbb\"")
 	};
 	Ok(match current {
-		Variant::Bool(_) => Variant::Bool(value.as_bool().or_else(|| value.as_str().map(|text| text == "true")).context("true or false")?),
+		Variant::Bool(_) => Variant::Bool(value.as_bool().or_else(|| value.as_str()?.parse().ok()).context("true or false")?),
 		Variant::Float32(_) => Variant::Float32(number()? as f32),
 		Variant::Float64(_) => Variant::Float64(number()?),
-		Variant::Int32(_) => Variant::Int32(number()? as i32),
-		Variant::Int64(_) => Variant::Int64(number()? as i64),
+		Variant::Int32(_) => Variant::Int32(i32::try_from(whole()?).context("a 32-bit number")?),
+		Variant::Int64(_) => Variant::Int64(value.as_i64().map_or_else(whole, Ok)?),
 		Variant::String(_) => Variant::String(value.as_str().context("a string")?.to_string()),
 		Variant::ContentId(_) => Variant::ContentId(ContentId::from(content_uri(value)?)),
 		Variant::Content(_) => Variant::Content(Content::from_uri(content_uri(value)?)),
@@ -305,8 +306,8 @@ fn from_json(current: &Variant, enum_name: Option<&str>, value: &Value) -> Resul
 			Variant::Color3uint8(Color3uint8::new((r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8))
 		}
 		Variant::Vector3(_) => {
-			let values: Vec<f32> = value.as_array().context("[x, y, z]")?.iter().map(|value| value.as_f64().unwrap_or(0.0) as f32).collect();
-			Variant::Vector3(rbx_dom_weak::types::Vector3::new(values.first().copied().unwrap_or(0.0), values.get(1).copied().unwrap_or(0.0), values.get(2).copied().unwrap_or(0.0)))
+			let [x, y, z] = three().context("[x, y, z]")?;
+			Variant::Vector3(rbx_dom_weak::types::Vector3::new(x, y, z))
 		}
 		Variant::Enum(_) => {
 			let item = match value {
@@ -508,7 +509,9 @@ pub fn apply(document: &mut Document, ids: &InstanceIds, edits: &[Edit]) -> Resu
 						members.extend(document.dom.descendants_of(referent).filter(|instance| props::class_is_a(instance.class.as_str(), "BasePart")).map(|instance| instance.referent()));
 					}
 				}
-				members.dedup();
+				// (nested targets each bring what is under them: a part once, where it first came)
+				let mut listed = std::collections::HashSet::new();
+				members.retain(|member| listed.insert(*member));
 				if members.len() < 2 {
 					context.applied.warnings.push(format!("merge {name:?}: fewer than two parts"));
 					continue;
@@ -604,6 +607,109 @@ mod tests {
 		assert_eq!(applied.changes[5].steps, [("Map".to_string(), 1), ("Rock".to_string(), 2)]);
 		assert_eq!(applied.merges.len(), 1);
 		assert_eq!(applied.merges[0].1.len(), 2);
+	}
+
+	/// A value that is not of its property's kind is an error, not another value.
+	#[test]
+	fn a_malformed_value_is_refused() {
+		let (yes, color, size) = (Variant::Bool(true), Variant::Color3(Color3::new(0.0, 0.0, 0.0)), Variant::Vector3(rbx_dom_weak::types::Vector3::new(1.0, 1.0, 1.0)));
+		let read = |current: &Variant, value: Value| from_json(current, None, &value).ok();
+		for (current, value) in [
+			(&yes, json!("True")),
+			(&yes, json!("no")),
+			(&color, json!("#fff")),
+			(&color, json!("#+12345")),
+			(&color, json!("red")),
+			(&color, json!([1, 0])),
+			(&color, json!([1, "0", 0])),
+			(&size, json!([4, 2])),
+			(&size, json!([4, 2, 1, 1])),
+			(&size, json!([4, null, 1])),
+			(&Variant::Int32(1), json!(1.5)),
+			(&Variant::Int32(1), json!(3_000_000_000u64)),
+			(&Variant::Float32(1.0), json!("nan")),
+		] {
+			assert!(read(current, value.clone()).is_none(), "{value} for {current:?}");
+		}
+		assert_eq!(read(&yes, json!("false")), Some(Variant::Bool(false)));
+		assert_eq!(read(&color, json!("#ff0033")), Some(Variant::Color3(Color3::new(1.0, 0.0, 0.2))));
+		assert_eq!(read(&color, json!([1, 0.5, 0])), Some(Variant::Color3(Color3::new(1.0, 0.5, 0.0))));
+		assert_eq!(read(&size, json!([4, 2, 1])), Some(Variant::Vector3(rbx_dom_weak::types::Vector3::new(4.0, 2.0, 1.0))));
+		assert_eq!((read(&Variant::Int32(1), json!(-7)), read(&Variant::Int64(1), json!(i64::MAX))), (Some(Variant::Int32(-7)), Some(Variant::Int64(i64::MAX))));
+	}
+
+	/// `under:` lists what lies under a target and each of those brings its own subtree: a merge still names each part once.
+	#[test]
+	fn a_merge_of_nested_targets_lists_each_part_once() {
+		let mut model = ModelBuilder::new("Map");
+		let inner = model.child(model.model, rbx_dom_weak::InstanceBuilder::new("Model").with_name("Inner"));
+		for name in ["A", "B"] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.dom.transfer_within(part, inner);
+		}
+		let mut document = model.into_document();
+		let ids = InstanceIds::new(&document);
+		let applied = apply(&mut document, &ids, &[Edit::Merge { name: "both".into(), targets: vec!["under:Map".into()] }]).unwrap();
+		assert_eq!(applied.changes[0].members, ["Map.Inner.A", "Map.Inner.B"]);
+		assert_eq!(applied.merges[0].1.len(), 2);
+	}
+
+	/// The kit's own scripts on a place, run by Lune where it is installed: a change of an instance whose name holds a comma is
+	/// reverted, a change is counted once however many instances it touched, and an appearance whose source has gone since is
+	/// reported and leaves the target's own.
+	#[test]
+	fn the_kits_scripts_apply_and_revert() {
+		if !std::process::Command::new("lune").arg("--version").output().is_ok_and(|output| output.status.success()) {
+			eprintln!("skipped: no lune");
+			return;
+		}
+		let dir = std::env::temp_dir().join(format!("r-object-edit-kit-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let place = |source: bool| {
+			let mut model = ModelBuilder::new("Map");
+			for name in ["Rock, big", "Source"] {
+				if name != "Source" || source {
+					let part = model.part(&PartSpec { name: name.into(), class: "MeshPart", ..Default::default() });
+					model.child(part, rbx_dom_weak::InstanceBuilder::new("SurfaceAppearance").with_name(name));
+				}
+			}
+			model
+		};
+		std::fs::write(dir.join("place.rbxl"), place(true).to_rbxm().unwrap()).unwrap();
+		std::fs::write(dir.join("since.rbxl"), place(false).to_rbxm().unwrap()).unwrap();
+		let mut document = place(true).into_document();
+		let ids = InstanceIds::new(&document);
+		let rock = || vec!["Map.Rock, big".to_string()];
+		let applied = apply(&mut document, &ids, &[
+			Edit::Set { targets: rock(), classes: vec![], properties: [("Transparency".to_string(), json!(0.5))].into_iter().collect() },
+			Edit::Appearance { targets: rock(), classes: vec![], from: "Map.Source".into() },
+		])
+		.unwrap();
+		let changes: Vec<Change> = applied.changes.into_iter().filter(|change| change.property.as_deref().is_none_or(|property| property == "Transparency")).collect();
+		assert_eq!(changes.len(), 2);
+		export(&dir, "place.rbxl", "kit", &changes, None).unwrap();
+		let lune = |script: &str, from: &str, to: &str| {
+			let output = std::process::Command::new("lune").args(["run", script, from, to, "changes.json"]).current_dir(&dir).output().unwrap();
+			assert!(output.status.success(), "{script}: {}", String::from_utf8_lossy(&output.stderr));
+			String::from_utf8_lossy(&output.stdout).into_owned()
+		};
+		let rock_in = |file: &str| {
+			let game = crate::scene::load::read_file(&dir.join(file)).unwrap().dom;
+			let rock = game.descendants().find(|instance| instance.name == "Rock, big" && instance.class == "MeshPart").unwrap();
+			let appearances: Vec<String> = rock.children().iter().filter_map(|&child| game.get_by_ref(child)).map(|child| child.name.to_string()).collect();
+			(props::f32(rock, "Transparency", 0.0), appearances)
+		};
+		let said = lune("apply.luau", "place.rbxl", "applied.rbxl");
+		assert!(said.contains("applied 2, skipped 0, missing 0"), "{said}");
+		assert_eq!(rock_in("applied.rbxl"), (0.5, vec!["Source".to_string()]));
+		let said = lune("revert.luau", "applied.rbxl", "back.rbxl");
+		assert!(said.contains("reverted 2 "), "{said}");
+		assert_eq!(rock_in("back.rbxl"), (0.0, vec!["Rock, big".to_string()]));
+		let said = lune("apply.luau", "since.rbxl", "since-applied.rbxl");
+		assert!(said.contains("applied 1, skipped 0, missing 1") && said.contains("its source is not in this place"), "{said}");
+		assert_eq!(rock_in("since-applied.rbxl").1, ["Rock, big"]);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

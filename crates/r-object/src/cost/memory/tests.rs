@@ -309,6 +309,60 @@
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
+	/// The maps of a texture pack count for a Decal that has nothing else, and uncompressed for a Pixelated Decal or SurfaceAppearance.
+	#[test]
+	fn a_packs_maps_are_priced_as_what_draws_them_reads_them() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-pack-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |path: &std::path::Path| format!("file://{}", path.to_string_lossy().replace('\\', "/"));
+		let pack = |name: &str| {
+			let (map, pack) = (dir.join(format!("{name}.png")), dir.join(format!("{name}.xml")));
+			write_png(&map, 64, 64, false);
+			std::fs::write(&pack, format!("<roblox><texturepack_version>1</texturepack_version><color>{}</color></roblox>", uri(&map))).unwrap();
+			uri(&pack)
+		};
+		let mut model = ModelBuilder::new("Packs");
+		let part = model.part(&PartSpec { name: "Block".into(), class: "MeshPart", ..Default::default() });
+		for (class, name, pixelated) in [("Decal", "decal", 0), ("Decal", "sharp-decal", 1), ("SurfaceAppearance", "sharp-appearance", 1)] {
+			model.child(part, InstanceBuilder::new(class).with_property("TexturePack", ContentId::from(pack(name).as_str())).with_property("ResampleMode", Enum::from_u32(pixelated)));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let mut priced: Vec<(&str, &str)> = report.textures.top.iter().map(|entry| (entry.id.rsplit(['/', '\\']).next().unwrap(), entry.desktop_bc_format)).collect();
+		priced.sort_unstable();
+		assert_eq!(priced, [("decal.png", "bc1"), ("sharp-appearance.png", "rgba8"), ("sharp-decal.png", "rgba8")]);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// Of many missing textures the first are named in warnings, and the list the last warning points to holds every one.
+	#[test]
+	fn every_missing_texture_is_in_the_report() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-many-missing-test-{}", std::process::id()));
+		let mut model = ModelBuilder::new("Missing");
+		for id in 0..TOP_LIST + 3 {
+			let part = model.part(&PartSpec { name: format!("Block{id}"), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(format!("rbxassetid://{}", 77_770_000 + id))));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		assert_eq!((report.missing.textures, report.missing.texture_ids.len()), (TOP_LIST as u64 + 3, TOP_LIST + 3));
+		let warnings = missing_texture_warnings(&report);
+		assert_eq!(warnings.len(), TOP_LIST + 1);
+		assert!(warnings[TOP_LIST].contains("+3 more"), "{warnings:?}");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A thumbnail that is not on disk is one to download, as an asset is; a file or a Studio texture is not.
+	#[test]
+	fn thumbnails_are_downloaded_as_assets_are() {
+		for (uri, downloaded) in [("rbxassetid://7", true), ("rbxthumb://type=Asset&id=7&w=420&h=420", true), ("rbxasset://textures/face.png", false), ("file:///none.png", false)] {
+			assert_eq!(is_downloaded(uri), downloaded, "{uri}");
+		}
+	}
+
 	/// An image a GUI shows takes its uncompressed mips twice, apart from the same image on a part; one that is not shown none.
 	#[test]
 	fn gui_images_are_priced_as_roblox_keeps_them() {

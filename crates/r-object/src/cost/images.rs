@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec3;
+use rbx_dom_weak::types::Ref;
 
 use super::{Analysis, Kind, ViewCost};
 use crate::scene::{Part, Scene};
@@ -45,8 +46,11 @@ pub fn heat_color(instances: u64, draws: u64) -> Vec3 {
 	hsv(share * 230.0, 0.85, 0.95)
 }
 
+/// Which effect of the scene one is: its instance and its path (a legacy effect's emitters have one instance, others can share a path).
+type Effect<'a> = (Option<Ref>, &'a str);
+
 /// The colour each drawn part and effect takes: by batch, or by its share of a draw call.
-fn colors(analysis: &Analysis, view: &ViewCost, heat: bool) -> (HashMap<usize, Vec3>, HashMap<String, Vec3>) {
+fn colors<'a>(analysis: &'a Analysis, view: &ViewCost, heat: bool) -> (HashMap<usize, Vec3>, HashMap<Effect<'a>, Vec3>) {
 	let mut parts = HashMap::new();
 	let mut effects = HashMap::new();
 	for (rank, batch) in view.batches.iter().enumerate() {
@@ -66,7 +70,12 @@ fn colors(analysis: &Analysis, view: &ViewCost, heat: bool) -> (HashMap<usize, V
 					}
 				}
 				Kind::Emitter | Kind::Beam | Kind::Trail => {
-					effects.insert(item.path.clone(), color);
+					let referent = match item.kind {
+						Kind::Emitter => analysis.emitters.get(&index).and_then(|item| item.emitter.referent),
+						Kind::Beam => analysis.beams.get(&index).map(|beam| beam.referent),
+						_ => analysis.trails.get(&index).map(|trail| trail.referent),
+					};
+					effects.insert((referent, item.path.as_str()), color);
 				}
 				_ => {}
 			}
@@ -103,7 +112,7 @@ pub fn scene(scene: &Scene, analysis: &Analysis, view: &ViewCost, heat: bool) ->
 		.particles
 		.iter()
 		.filter_map(|emitter| {
-			let color = *effect_colors.get(&emitter.path)?;
+			let color = *effect_colors.get(&(emitter.referent, emitter.path.as_str()))?;
 			let mut emitter = emitter.clone();
 			emitter.color = flat(color);
 			emitter.light_emission = 0.0;
@@ -115,7 +124,7 @@ pub fn scene(scene: &Scene, analysis: &Analysis, view: &ViewCost, heat: bool) ->
 		.beams
 		.iter()
 		.filter_map(|beam| {
-			let color = *effect_colors.get(&beam.path)?;
+			let color = *effect_colors.get(&(Some(beam.referent), beam.path.as_str()))?;
 			let mut beam = beam.clone();
 			beam.color = flat(color);
 			beam.light_emission = 0.0;
@@ -127,7 +136,7 @@ pub fn scene(scene: &Scene, analysis: &Analysis, view: &ViewCost, heat: bool) ->
 		.trails
 		.iter()
 		.filter_map(|trail| {
-			let color = *effect_colors.get(&trail.path)?;
+			let color = *effect_colors.get(&(Some(trail.referent), trail.path.as_str()))?;
 			let mut trail = trail.clone();
 			trail.color = flat(color);
 			trail.light_emission = 0.0;
@@ -145,4 +154,29 @@ pub fn scene(scene: &Scene, analysis: &Analysis, view: &ViewCost, heat: bool) ->
 	environment.ambient = Vec3::splat(0.45);
 	environment.outdoor_ambient = Vec3::splat(0.45);
 	Scene { parts, particles, beams, trails, environment, materials: scene.materials.clone(), warnings: Vec::new(), ..Default::default() }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::scene::build::{ModelBuilder, PartSpec};
+
+	/// Three emitters of one path, two in view: each of the two has the colour of its own draw, and the one out of view none.
+	#[test]
+	fn effects_of_one_path_take_their_own_colours() {
+		let mut model = ModelBuilder::new("Map");
+		for at in [Vec3::new(-6.0, 0.0, -30.0), Vec3::new(6.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 300.0)] {
+			let torch = model.part(&PartSpec { name: "Torch".into(), cframe: glam::Affine3A::from_translation(at), ..Default::default() });
+			model.child(torch, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_name("Fire").with_property("Rate", 50.0f32));
+		}
+		let document = model.into_document();
+		let from = crate::scene::extract::extract(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-images-test")) });
+		let analysis = Analysis::new(&from, &document, &assets, &Default::default());
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 60.0 }.place(None, 320, 180);
+		let view = analysis.view("front", &camera, 320.0 / 180.0, &Default::default());
+		let drawn = scene(&from, &analysis, &view, false);
+		assert_eq!((from.particles.len(), drawn.particles.len()), (3, 2));
+		assert_ne!(drawn.particles[0].color, drawn.particles[1].color);
+	}
 }

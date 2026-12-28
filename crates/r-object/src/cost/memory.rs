@@ -23,7 +23,8 @@ use super::meshes::{self, MeshStats, Meshes};
 use crate::scene::{Scene, props};
 
 /// Heaviest entries kept in `top` for meshes and textures.
-const TOP_LIST: usize = 20;
+#[doc(hidden)]
+pub const TOP_LIST: usize = 20;
 
 /// Built-in default Sky textures (left out when a place has a default Sky unchanged from Roblox's).
 const DEFAULT_SKY_PREFIX: &str = "rbxasset://textures/sky/sky512_";
@@ -361,6 +362,12 @@ fn is_asset_id(uri: &str) -> bool {
 	matches!(ContentId::parse(uri), Ok(ContentId::Asset { .. }))
 }
 
+/// Whether Roblox's servers have it: an asset, or a thumbnail (rbxthumb://).
+#[doc(hidden)]
+pub fn is_downloaded(uri: &str) -> bool {
+	matches!(ContentId::parse(uri), Ok(ContentId::Asset { .. } | ContentId::Thumbnail(_)))
+}
+
 fn is_default_sky_texture(uri: &str) -> bool {
 	let trimmed = uri.trim();
 	trimmed.starts_with(DEFAULT_SKY_PREFIX) || trimmed == DEFAULT_SUN || trimmed == DEFAULT_MOON
@@ -401,19 +408,13 @@ impl MemoryCollector {
 			let offline_assets = assets.with_offline(true);
 			let mut uncached_packs = Vec::new();
 			for part in &scene.parts {
-				if let Some(pack) = part.surface_appearance.as_ref().and_then(|a| a.texture_pack.as_deref())
-					&& is_asset_id(pack)
-					&& self.warmed_packs.insert(meshes::canonical(pack))
-					&& offline_assets.fetch(pack).is_err()
-				{
-					uncached_packs.push(Download::Asset(pack.trim().to_string()));
-				}
-				if let Some(pack) = scene.materials.variant(part.material, &part.material_variant).and_then(|v| v.texture_pack.as_deref())
-					&& is_asset_id(pack)
-					&& self.warmed_packs.insert(meshes::canonical(pack))
-					&& offline_assets.fetch(pack).is_err()
-				{
-					uncached_packs.push(Download::Asset(pack.trim().to_string()));
+				let appearance = part.surface_appearance.as_ref().and_then(|a| a.texture_pack.as_deref());
+				let variant = scene.materials.variant(part.material, &part.material_variant).and_then(|v| v.texture_pack.as_deref());
+				let decals = part.decals.iter().filter_map(|decal| decal.drawn_pack().map(String::as_str));
+				for pack in appearance.into_iter().chain(variant).chain(decals) {
+					if is_asset_id(pack) && self.warmed_packs.insert(meshes::canonical(pack)) && offline_assets.fetch(pack).is_err() {
+						uncached_packs.push(Download::Asset(pack.trim().to_string()));
+					}
 				}
 			}
 			if !uncached_packs.is_empty() {
@@ -468,9 +469,7 @@ impl MemoryCollector {
 			} else {
 				mesh_mem.missing += 1;
 				mesh_mem.missing_instances += instances;
-				if missing_mesh_ids.len() < TOP_LIST {
-					missing_mesh_ids.push(id);
-				}
+				missing_mesh_ids.push(id);
 			}
 		}
 		mesh_entries.sort_by(|a, b| b.gpu_bytes.cmp(&a.gpu_bytes).then_with(|| a.id.cmp(&b.id)));
@@ -483,7 +482,7 @@ impl MemoryCollector {
 		let probed: Vec<(&String, &TextureWanted, Option<TextureInfo>)> = textures.into_par_iter().map(|(key, item)| (key, item, inspect(&item.uri, &offline_assets))).collect();
 		let mut needs_network: Vec<(&String, &TextureWanted)> = Vec::new();
 		for (key, item, info) in probed {
-			if info.is_some() || assets.offline() || !is_asset_id(&item.uri) {
+			if info.is_some() || assets.offline() || !is_downloaded(&item.uri) {
 				infos.insert(key.clone(), info);
 			} else {
 				needs_network.push((key, item));
@@ -505,9 +504,7 @@ impl MemoryCollector {
 			let Some(Some(info)) = infos.get(&id) else {
 				tex_mem.missing += 1;
 				tex_mem.missing_references += item.references;
-				if missing_tex_ids.len() < TOP_LIST {
-					missing_tex_ids.push(id);
-				}
+				missing_tex_ids.push(id);
 				continue;
 			};
 			let entry = build_texture_entry(id, &item, info);
@@ -630,16 +627,17 @@ pub fn summary_line(memory: &MemoryReport, phone: bool) -> String {
 	)
 }
 
-/// Warning lines naming each missing texture id when `--memory` is active (mirroring missing-mesh
-/// warnings so callers see which texture ids were uncounted on stdout and in `analysis.txt`).
+/// Warning lines naming the first [`TOP_LIST`] missing texture ids when `--memory` is active (mirroring missing-mesh
+/// warnings so callers see which texture ids were uncounted on stdout and in `analysis.txt`), and how many more the report lists.
 pub fn missing_texture_warnings(memory: &MemoryReport) -> Vec<String> {
 	let mut out: Vec<String> = memory
 		.missing
 		.texture_ids
 		.iter()
+		.take(TOP_LIST)
 		.map(|id| format!("texture not loaded (bytes uncounted): {id}"))
 		.collect();
-	let omitted = memory.missing.textures.saturating_sub(memory.missing.texture_ids.len() as u64);
+	let omitted = memory.missing.textures.saturating_sub(TOP_LIST as u64);
 	if omitted > 0 {
 		out.push(format!("texture not loaded (bytes uncounted): +{omitted} more missing textures (see memory.missing.textureIds)"));
 	}
@@ -712,6 +710,19 @@ fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 		});
 }
 
+/// The maps of a texture pack.
+fn add_pack(out: &mut BTreeMap<String, TextureWanted>, packs: &mut HashMap<String, Option<PackMaps>>, assets: &Assets, pack: &str, uncompressed: bool) {
+	let Some(maps) = packs.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes))) else {
+		// Pack XML could not be read; record the pack itself so it surfaces under `missing`.
+		return add_uri(out, pack, false);
+	};
+	for (map, is_normal) in [(&maps.color, false), (&maps.normal, true), (&maps.metalness, false), (&maps.roughness, false), (&maps.emissive, false)] {
+		if let Some(uri) = map {
+			add_map(out, uri, is_normal, uncompressed);
+		}
+	}
+}
+
 /// The images the shown objects of a GUI draw, from `referent` down.
 fn add_gui_images(out: &mut BTreeMap<String, TextureWanted>, dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) {
 	let mut stack = vec![referent];
@@ -756,6 +767,9 @@ fn collect_scene_textures(
 					add_map(out, uri, is_normal, decal.surface.pixelated);
 				}
 			}
+			if let Some(pack) = decal.drawn_pack() {
+				add_pack(out, pack_cache, assets, pack, decal.surface.pixelated);
+			}
 		}
 		if let Some(appearance) = &part.surface_appearance {
 			let explicit = [
@@ -774,16 +788,7 @@ fn collect_scene_textures(
 					}
 				}
 				if !any && let Some(pack) = appearance.texture_pack.as_deref() {
-					if let Some(xml) = pack_cache.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes))) {
-						for (map, is_normal) in [(&xml.color, false), (&xml.normal, true), (&xml.metalness, false), (&xml.roughness, false), (&xml.emissive, false)] {
-							if let Some(uri) = map {
-								add_uri(out, uri, is_normal);
-							}
-						}
-					} else {
-						// Pack XML could not be read; record the pack itself so it surfaces under `missing`.
-						add_uri(out, pack, false);
-					}
+					add_pack(out, pack_cache, assets, pack, appearance.pixelated);
 				}
 			}
 		}
@@ -807,15 +812,7 @@ fn collect_scene_textures(
 				}
 			}
 			if !any && let Some(pack) = variant.texture_pack.as_deref() {
-				if let Some(xml) = pack_cache.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes))) {
-					for (map, is_normal) in [(&xml.color, false), (&xml.normal, true), (&xml.metalness, false), (&xml.roughness, false), (&xml.emissive, false)] {
-						if let Some(uri) = map {
-							add_uri(out, uri, is_normal);
-						}
-					}
-				} else {
-					add_uri(out, pack, false);
-				}
+				add_pack(out, pack_cache, assets, pack, false);
 			}
 		}
 	}

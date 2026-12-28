@@ -56,13 +56,18 @@ pub struct Budget {
 impl Budget {
 	/// `phone` (600 draws and 800k triangles, Roblox's guidance for most devices; 10 ms of the model's
 	/// phone frame for the map, a suggestion), `desktop` (twice those), or `draws=N,triangles=N,ms=N`
-	/// (k and m suffixes: 800k), each over `phone`'s.
+	/// (k and m suffixes: 800k), each over the preset's named beside them, else over `phone`'s.
 	pub fn parse(text: &str) -> Result<Self> {
-		let mut budget = Budget { name: "phone".into(), draws: 600, triangles: 800_000, ms: 10.0 };
-		for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+		let parts = || text.split(',').map(str::trim).filter(|part| !part.is_empty());
+		// (the preset first, wherever it stands: a limit named before it holds too)
+		let mut budget = if parts().any(|part| part == "desktop") {
+			Budget { name: "desktop".into(), draws: 1200, triangles: 1_600_000, ms: 20.0 }
+		} else {
+			Budget { name: "phone".into(), draws: 600, triangles: 800_000, ms: 10.0 }
+		};
+		for part in parts() {
 			match part.split_once('=') {
-				None if part == "phone" => {}
-				None if part == "desktop" => budget = Budget { name: "desktop".into(), draws: 1200, triangles: 1_600_000, ms: 20.0 },
+				None if part == "phone" || part == "desktop" => {}
 				Some((key, value)) => {
 					let value = value.trim().to_ascii_lowercase();
 					let (number, scale) = match value.chars().last() {
@@ -355,7 +360,7 @@ pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dy
 	}
 	crate::output::write_atomic(&out.join("analysis.txt"), (lines.join("\n") + "\n").as_bytes())?;
 	if let Some(file) = &options.edits {
-		let reload = reload.context("--edits needs the scene's file or asset id to read it again (not a playback)")?;
+		let reload = reload.context("--edits needs the scene's file or asset id to read it again, and its own scene (not a playback, a map, a collision view, noBillboards or textureStarts)")?;
 		lines.extend(whatif(setup, scene, &ids, &costed, file, reload, out, input)?);
 	}
 	Ok((costed, lines, over.len()))
@@ -1029,6 +1034,36 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// ForceField parts draw twice each and share a draw only where nothing parts them: no merge is said to draw them once.
+	#[test]
+	fn forcefields_are_not_to_be_merged() {
+		let state = std::env::temp_dir().join(format!("r-object-merge-forcefields-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = crate::render::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let options = CostOptions { attribute: true, pixels: true, ..Default::default() };
+		let shots = vec![(CameraSpec::LookAt { eye: [0.0, 2.0, 30.0], target: [0.0; 3], fov: 60.0 }.place(None, 320, 180), 320, 180)];
+		let setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: Preset::named("desktop").unwrap(), quality: Quality::of_scale(21, None, false), gpu: None, lent_lighting: false, lent_materials: false };
+		let findings = |material: u32| -> Vec<Value> {
+			let mut model = ModelBuilder::new("Map");
+			for shape in 0..3u32 {
+				let part = model.part(&PartSpec { name: format!("Shape{shape}"), cframe: Affine3A::from_translation(Vec3::new(shape as f32 * 5.0 - 5.0, 0.0, 0.0)), size: Vec3::splat(3.0), material, ..Default::default() });
+				model.set(part, "Shape", rbx_dom_weak::types::Enum::from_u32(shape));
+			}
+			let document = model.into_document();
+			let scene = crate::scene::extract::extract(&document);
+			let out = state.join(material.to_string());
+			std::fs::create_dir_all(&out).unwrap();
+			run(&setup, &scene, &document, None, &out, "map").unwrap();
+			let analysis: Value = serde_json::from_slice(&std::fs::read(out.join("analysis.json")).unwrap()).unwrap();
+			analysis["findings"].as_array().unwrap().clone()
+		};
+		let of = |findings: &[Value], kind: &str| findings.iter().find(|finding| finding["kind"] == kind).cloned();
+		let (plastic, forcefield) = (findings(272), findings(1584));
+		assert!(of(&plastic, "merge").is_some(), "three shapes of one appearance under one model: {plastic:?}");
+		assert!(of(&forcefield, "merge").is_none(), "{forcefield:?}");
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	#[test]
 	fn stdout_prints_one_memory_line_matching_preset_pricing() {
 		let state = std::env::temp_dir().join(format!("r-object-one-mem-line-test-{}", std::process::id()));
@@ -1118,6 +1153,10 @@ mod tests {
 		let custom = Budget::parse("draws=400,triangles=500k,ms=6.5").unwrap();
 		assert_eq!((custom.draws, custom.triangles, custom.ms), (400, 500_000, 6.5));
 		assert_eq!(custom.check(450, 100, 1.0), ["draws 450 > 400"]);
+		for text in ["draws=400,desktop", "desktop,draws=400"] {
+			let both = Budget::parse(text).unwrap();
+			assert_eq!((both.name.as_str(), both.draws, both.triangles, both.ms), ("custom", 400, 1_600_000, 20.0), "{text}");
+		}
 		assert!(Budget::parse("frames=3").is_err());
 	}
 
@@ -1156,13 +1195,15 @@ mod tests {
 		assert!(!plain.lines.iter().any(|l| l.contains("texture not loaded")), "plain run without --memory must not warn on missing textures: {:?}", plain.lines);
 		assert!(!plain.agent.iter().any(|l| l.contains("texture not loaded")));
 
-		// With --memory: missing texture id is printed on stdout (lines + agent) and in analysis.txt.
+		// With --memory: missing texture id is printed on stdout once (`lines` and `agent` both go there) and in analysis.txt.
 		let out_mem = state.join("mem");
 		std::fs::create_dir_all(&out_mem).unwrap();
 		let mem = crate::cost::run(&renderer, &scene, &document, &CostOptions { attribute: true, pixels: false, no_images: true, memory: true, ..Default::default() }, &views, &shots, &out_mem, None, None, "map", (false, false)).unwrap();
 		assert!(mem.warnings.iter().any(|w| w.contains("texture not loaded") && w.contains("rbxassetid://99999991")), "{:?}", mem.warnings);
-		assert!(mem.lines.iter().any(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")), "{:?}", mem.lines);
-		assert!(mem.agent.iter().any(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")), "{:?}", mem.agent);
+		let named = |lines: &[String]| lines.iter().filter(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")).count();
+		assert_eq!((named(&mem.lines), named(&mem.agent)), (0, 1), "{:?}\n{:?}", mem.lines, mem.agent);
+		let without = crate::cost::run(&renderer, &scene, &document, &CostOptions { pixels: false, no_images: true, memory: true, ..Default::default() }, &views, &shots, &out_mem, None, None, "map", (false, false)).unwrap();
+		assert_eq!((named(&without.lines), without.agent.len()), (1, 0), "{:?}", without.lines);
 		let txt = std::fs::read_to_string(out_mem.join("analysis.txt")).unwrap();
 		assert!(txt.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991"), "{txt}");
 		let _ = std::fs::remove_dir_all(&state);

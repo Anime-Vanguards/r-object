@@ -30,8 +30,6 @@ use crate::scene::{Scene, props};
 /// redraws them as the camera moves (cost-probes sh1: a full redraw of 15 draws after a change, 3 a
 /// frame while the camera moves). Estimated.
 pub const SHADOW_REDRAW_SHARE: f64 = 0.25;
-/// How far the sun's shadows reach from the camera (the renderer's last cascade, render/mod.rs).
-pub const SHADOW_REACH: f32 = 400.0;
 
 /// Full-screen features: viewport-units per frame (estimated, [`prices::weight`]'s scale).
 pub fn feature_units(class: &str) -> Option<f64> {
@@ -294,8 +292,7 @@ impl Owners {
 	/// Only paths carry over. The scene, its effects, enabled lights and their settings all belong to this frame.
 	pub(super) fn for_frame<'a>(document: &Document, scene: &Scene, analysis: &Analysis, lent: bool, last: &'a mut Option<FramePaths>) -> (Self, &'a InstanceIds) {
 		let order = file_order(document);
-		// With the file's own Clouds the choice of owner below visits the map in hash order. Keep building it afresh there.
-		if last.as_ref().is_some_and(|frame| (!lent && scene.environment.clouds.is_some()) || !frame.matches(document, &order)) {
+		if last.as_ref().is_some_and(|frame| !frame.matches(document, &order)) {
 			*last = None;
 		}
 		let frame = last.get_or_insert_with(|| FramePaths { paths: ScenePaths::new(document, &order), order, ids: InstanceIds::new(document) });
@@ -387,7 +384,7 @@ impl Owners {
 			}
 		}
 		if scene.environment.clouds.is_some()
-			&& let Some(clouds) = by_path.iter().filter(|(path, _)| path.starts_with("Workspace.Terrain")).map(|(_, referent)| *referent).find(|referent| dom.get_by_ref(*referent).is_some_and(|instance| instance.class == "Clouds"))
+			&& let Some(clouds) = document.clouds()
 		{
 			features.push((clouds, "Clouds".into()));
 		}
@@ -478,11 +475,13 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 	for index in 0..scene.parts.len() {
 		work.entry(owners.part(index)).or_default().parts += 1.0;
 	}
-	// sun shadows: casters within reach, at full detail (Studio draws a mesh's shadow at full detail)
-	if sun_shadows(scene, quality) {
+	// sun shadows: casters within the reach the renderer gives the level (render::sun_reach), at full detail (Studio draws a mesh's
+	// shadow at full detail)
+	let reach = crate::quality::Quality::for_environment(quality.level, &scene.environment).sun_shadows.filter(|_| scene.environment.sun_shadow_maps);
+	if let Some(reach) = reach.filter(|_| sun_shadows(scene, quality)) {
 		for item in analysis.items.iter().filter(|item| item.kind == Kind::Part && !item.transparent) {
 			let Some(part) = item.part.and_then(|index| scene.parts.get(index).map(|part| (index, part))) else { continue };
-			if !part.1.cast_shadow || crate::lod::box_distance(camera.stand(), item.bounds.0, item.bounds.1) > SHADOW_REACH {
+			if !part.1.cast_shadow || crate::lod::box_distance(camera.stand(), item.bounds.0, item.bounds.1) > reach.gone {
 				continue;
 			}
 			work.entry(owners.part(part.0)).or_default().shadow_triangles += item.triangles[0] as f64;
@@ -773,6 +772,54 @@ mod tests {
 		let desk_tree = tree(&ids, &[desk_view]);
 		let desk_ids: Vec<&str> = desk_tree.iter().map(|n| n.id.as_str()).collect();
 		assert_eq!(desk_ids, vec!["Map", "Map.Beta", "Map.Gamma", "Map.Alpha"]);
+	}
+
+	/// Of a Terrain's Clouds the enabled ones are charged, whichever comes first and whatever they are named: those the scene draws.
+	#[test]
+	fn the_clouds_that_draw_are_charged() {
+		for (first, second) in [("Clouds", "Clouds"), ("A", "B"), ("B", "A")] {
+			for drawn in [0, 1] {
+				let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+				let root = dom.root_ref();
+				dom.insert(root, InstanceBuilder::new("Lighting"));
+				let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+				let terrain = dom.insert(workspace, InstanceBuilder::new("Terrain"));
+				let clouds = [first, second].map(|name| dom.insert(terrain, InstanceBuilder::new("Clouds").with_name(name)));
+				dom.get_by_ref_mut(clouds[1 - drawn]).unwrap().properties.insert("Enabled".into(), false.into());
+				let document = Document::new(dom);
+				let scene = crate::scene::extract::extract(&document);
+				let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+				let analysis = Analysis::new(&scene, &document, &assets, &Default::default());
+				let owners = Owners::new(&document, &scene, &analysis, false);
+				assert_eq!(owners.features, [(clouds[drawn], "Clouds".to_string())], "{first}, {second}: {drawn}");
+			}
+		}
+	}
+
+	/// A caster is charged as far off as the level's shadow maps reach and no further: 587.5 studs at 21, 84 at 14.
+	#[test]
+	fn casters_are_charged_as_far_as_the_levels_shadows_reach() {
+		let mut model = ModelBuilder::new("Map");
+		for z in [50.0, 450.0, 620.0] {
+			model.part(&PartSpec { name: format!("At{z}"), cframe: glam::Affine3A::from_translation(glam::Vec3::new(0.0, 0.0, -z)), size: glam::Vec3::splat(4.0), ..Default::default() });
+		}
+		let document = model.into_document();
+		let mut scene = crate::scene::extract::extract(&document);
+		let ids = InstanceIds::new(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+		let analysis = Analysis::new(&scene, &document, &assets, &Default::default());
+		let owners = Owners::new(&document, &scene, &analysis, false);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 60.0 }.place(None, 320, 180);
+		let options = crate::cost::CostOptions::default();
+		let cost = analysis.view("front", &camera, 320.0 / 180.0, &options);
+		let mut charged = |level: u32, maps: bool| -> Vec<bool> {
+			scene.environment.sun_shadow_maps = maps;
+			let work = view(&scene, &analysis, &owners, &ids, &cost, &camera, None, &Preset::custom(320, 180, level), &Quality::of_scale(level, None, false));
+			["At50", "At450", "At620"].map(|name| work.by_instance.get(&ids.resolve(&format!("Map.{name}")).unwrap()).is_some_and(|work| work.shadow_triangles > 0.0)).to_vec()
+		};
+		assert_eq!(charged(21, true), [true, true, false]);
+		assert_eq!(charged(14, true), [true, false, false]);
+		assert_eq!(charged(21, false), [false; 3]);
 	}
 
 	/// Two emitters named Dust on one part, the first at Rate 0 (fired by script, no item), and two
