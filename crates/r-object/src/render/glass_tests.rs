@@ -17,6 +17,8 @@ use rbx_dom_weak::types::{Content, Vector3};
 
 const GLASS: u32 = 1568;
 const SMOOTH_PLASTIC: u32 = 272;
+/// The average of Glass's own roughness map, 0.117 (materials.rs, `an_image_shines_with_the_average_of_its_parts_maps`), of 255
+const OWN_ROUGHNESS: u8 = 30;
 
 struct Bench {
 	renderer: Renderer,
@@ -27,8 +29,14 @@ struct Bench {
 
 impl Bench {
 	fn new(name: &str) -> Self {
+		Self::with_roughness(name, direct_light_tests::GLASS_ROUGHNESS)
+	}
+
+	/// A bench whose Glass has an even roughness map of this level
+	fn with_roughness(name: &str, roughness: u8) -> Self {
 		let state = FixtureState::new(name);
 		direct_light_tests::serve_glass_roughness(state.path());
+		direct_light_tests::serve_even_roughness(state.path(), GLASS, roughness);
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
@@ -89,7 +97,7 @@ fn ball(model: &mut ModelBuilder, name: &str, color: [u8; 3], transparency: f32)
 /// two takes, read at one place on the Balls, were up to 3.4 apart there: the ring replaced that place after they were seen and
 /// before the takes used here.)
 #[test]
-#[ignore = "known failing: 5 of 10 views differ: a black Ball at Transparency 0.5: [83.5, 83.5, 82.2], the client [85.8, 85.8, 84.6]; the same at EnvironmentSpecularScale 1: [83.5, 83.5, 82.2], the client [85.9, 85.9, 84.6]; the mirror under Ambient and under the sun: [178.0, 178.0, 176.0], the client [180.8, 180.8, 179.0] and [180.5, 180.5, 179.0]; the MeshPart at vertex alpha 0: [223.0, 223.0, 222.0], the client [5.0, 5.0, 5.0]"]
+#[ignore = "known failing: 1 of 10 views differs: the quad at vertex alpha 0: [223.0, 223.0, 223.0], the client [5.0, 5.0, 5.0]"]
 fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 	const SIZE: u32 = 640;
 	let bench = Bench::new("shading");
@@ -166,6 +174,46 @@ fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 		hold(format!("the quad at vertex alpha {alpha}"), middle(&image), client);
 	}
 	assert!(apart.is_empty(), "{}", apart.join("; "));
+}
+
+/// Glass tints the sky it mirrors by 1/2 + c²/2, channel by channel, c its stored colour from 0 to 1, and Glass's colour map tints none of it.
+/// Twelve slabs of Reflectance 1 under a white sky: the mean of a slab's middle in the client's 640 x 640 view (studio-automation avprobe6, view
+/// slabs, 2026-12-25, Roblox 0.751; two takes at most 0.2 of 255 apart). Before, black Glass kept 0.48 of the sky: up to 3.0 too dark. The
+/// white slab, which nothing tints, has 1.2 too much blue (a blurred level of the mirrored sky keeps 0.970 of it, the client's 0.956), and so
+/// have the others: 1.0 on average, red and green 0.3.
+#[test]
+fn glass_mirrors_the_sky_by_the_square_of_its_colour() {
+	const SIZE: u32 = 640;
+	let slabs: [([u8; 3], [f32; 3]); 12] = [
+		([0; 3], [180.5, 180.5, 179.0]),
+		([32; 3], [181.0, 181.0, 180.0]),
+		([64; 3], [185.0, 185.0, 183.0]),
+		([96; 3], [190.0, 190.0, 188.0]),
+		([128; 3], [195.9, 195.9, 194.0]),
+		([160; 3], [202.7, 202.5, 201.0]),
+		([192; 3], [209.3, 209.0, 208.0]),
+		([224; 3], [216.0, 216.0, 215.0]),
+		([255; 3], [221.9, 221.9, 220.8]),
+		([255, 0, 0], [221.9, 180.4, 179.0]),
+		([0, 160, 0], [180.4, 202.6, 179.0]),
+		([64, 128, 255], [185.0, 196.0, 221.0]),
+	];
+	let place = |index: usize| Vec3::new(-6.0 + 4.0 * (index % 4) as f32, 4.0 - 4.0 * (index / 4) as f32, 0.0);
+	let bench = Bench::with_roughness("glass-tint", OWN_ROUGHNESS);
+	let mut model = ModelBuilder::new("Slabs");
+	for (index, (color, _)) in slabs.iter().enumerate() {
+		model.part(&PartSpec { name: format!("Slab{index}"), cframe: Affine3A::from_translation(place(index)), size: Vec3::new(3.6, 3.6, 0.4), color: *color, material: GLASS, reflectance: 1.0, cast_shadow: false, ..Default::default() });
+	}
+	let scene = bench.scene(model, true, |env| env.clock_time = 14.0);
+	let image = bench.image(&scene, [0.0, 0.0, -40.0], [0.0; 3], 24.0, SIZE, SIZE, None);
+	// pixels a stud on the slabs' fronts, 39.8 studs off; the camera looks towards +z, so +x lies to the left
+	let scale = SIZE as f32 / 2.0 / 12.0f32.to_radians().tan() / 39.8;
+	for (index, (color, client)) in slabs.iter().enumerate() {
+		let [x, y] = [place(index).x, place(index).y].map(|at| (320.0 - scale * at) as u32);
+		let shown = (0..400).map(|at| Vec3::from_array(pixel(&image, SIZE, x - 10 + at % 20, y - 10 + at / 20))).sum::<Vec3>() / 400.0;
+		let apart = shown - Vec3::from_array(*client);
+		assert!(apart.abs().max_element() <= 1.5, "Glass of {color:?}: {shown:.1}, the client {client:?}");
+	}
 }
 
 /// White Glass before what is as bright as the sky it mirrors can't be seen, whatever its Transparency from 0.5 up, and from any

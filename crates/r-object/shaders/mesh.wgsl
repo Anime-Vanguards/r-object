@@ -1610,6 +1610,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if ((flags & TEX_EMISSIVE_RED) != 0u) {
 		emissive_texel = emissive_sample.rrr;
 	}
+	var own_colour = base;
 	// the colour map as decoded, before the textures' loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
 	var colour_map = texel.rgb / albedo_scale;
@@ -1657,6 +1658,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// TextureID within 1 of 255 of texel² x 0.97 to 0.98 x colour², whatever the part's Color); a
 			// SurfaceAppearance's map in AlphaMode Transparency multiplies the appearance's Color
 			base *= texel.rgb;
+			// (so the image is the colour Glass tints the sky it mirrors by, too; a material's map isn't)
+			if ((flags & TEX_MATERIAL) == 0u) {
+				own_colour *= colour_map;
+			}
 			// a built-in pack's alpha is never coverage (Glass's colour map is 0.002 on average, and
 			// Studio's glass panes show at every Transparency; material-glass), nor a part's own texture's up
 			// to OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED); a MaterialVariant's is in AlphaMode Transparency
@@ -1939,17 +1944,17 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		direct_spec = sun.glint + local.glint;
 	}
 	// Glass reflects the sky by a Fresnel of its own (glass_reflection) whatever EnvironmentSpecularScale,
-	// tinted by its colour, mix(GLASS_TINT_FLOOR, 1, albedo), giving up that share of the ambient and sky
+	// tinted by its own colour (GLASS_TINT_FLOOR), giving up that share of the ambient and sky
 	// light on it and GLASS_DIRECT_FRESNEL (1 - n·v)² of the sun's and local lights' (glass-client
 	// "fresnel": black and white Glass Balls over a black wall at EnvironmentSpecularScale 0, 0.5 and 1
-	// reflect the same, black 0.48 of white; "light": an opaque Glass floor beside a PointLight's mirror
+	// reflect the same, black about half of white; "light": an opaque Glass floor beside a PointLight's mirror
 	// image keeps 0.52 / 0.42 / 0.35 of a SmoothPlastic floor's light where it is seen at grazing angles,
 	// the sun-lit slab 0.95)
 	var glass_tint = vec3<f32>(1.0);
 	var glass_env = vec3<f32>(0.0);
 	var glass_share = 0.0;
 	if (shading == SHADING_GLASS) {
-		glass_tint = mix(vec3<f32>(GLASS_TINT_FLOOR), vec3<f32>(1.0), surface.albedo);
+		glass_tint = mix(vec3<f32>(GLASS_TINT_FLOOR), vec3<f32>(1.0), own_colour);
 		// (the sky as far as the grid is open and no more: its undersides near the ground keep nothing of the closed grid's share, which
 		// other surfaces do. notes/materials.md, "Glass where the sky doesn't reach")
 		glass_env = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb * (sky_open * frame.light_grid_scale.w) * glass_tint;
@@ -2853,12 +2858,13 @@ const GLASS_REACH_CENTRE: f32 = 0.25;
 // "fresnel": white Glass Balls over a black wall from T 0.5 to 0.9 reflect 1.21 / 1.14 / 1.07 / 1.03 / 0.98
 // times the old (1 - T²) law's sky, (1 - T) / (1 - T²) to 2 %; black ones' rims from T 0 to 0.4 as at 0.5;
 // glass-fresnel and glass-low in Studio 1.07-1.14 times the old law at T 0.3-0.6), tinted by
-// mix(GLASS_TINT_FLOOR, 1, albedo). Nothing past 1.
+// GLASS_TINT_FLOOR. Nothing past 1.
 const GLASS_REFLECTION: f32 = 1.6;
-// Black Glass reflects 0.48 of what white does (glass-client "fresnel" reads the same). 0.5, 0.48, 0.46 and 0.44 were tried on the scene
-// board's color/Glass-reflectance-0.1, -0.5, -0.9 and -1 (studio-automation sim-53d9d2c): 71.7, 57.3, 61.2 and 76.3 % of their pixels past the
-// recordings' spread, summed; on 184 other cases with Glass whose two recordings agree 0.48 is closer in 22 and further in 7
-const GLASS_TINT_FLOOR: f32 = 0.48;
+// The tint of the sky Glass reflects, and of its Reflectance's mirror image: 0.5 + 0.5 c², c the part's own colour as stored, Glass's
+// colour map left out. Twelve slabs at Reflectance 1 (black to white in eight steps, red, green and (64, 128, 255)) and black, gray,
+// white and red Balls at Transparency 0.5 under an even white sky (studio-automation avprobe6, two takes): within 1.2 of 255
+// on all of them, blue the furthest, white Glass's too
+const GLASS_TINT_FLOOR: f32 = 0.5;
 const GLASS_DIRECT_FRESNEL: f32 = 0.8;
 // What a Reflectance's mirror image shows of the sky for each unit of light on the part: the mean over the tops and fronts of SmoothPlastic's
 // and Plastic's blocks at Reflectance 0.5 beside the same at 0, red, green and blue (0.497 to 0.524, a mean of twelve sure to 0.002;

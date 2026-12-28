@@ -12,7 +12,7 @@ use rbx_dom_weak::types::{ContentId, Enum, Vector3};
 const DISTANCE: f32 = 20.0;
 
 /// The roughness map the Glass of these tests and of glass_tests has, of 255: Roblox's own is not there offline, and a missing map reads as 1.
-const GLASS_ROUGHNESS: u8 = 13;
+pub(super) const GLASS_ROUGHNESS: u8 = 13;
 /// Even maps for 2022 Metal, whose own are not there offline: white, flat as its normal map mostly is (127.1 and 127.4 on average), all
 /// metal, at its average roughness.
 const EVEN_METAL: [[u8; 3]; 4] = [[255; 3], [127, 127, 255], [255; 3], [45; 3]];
