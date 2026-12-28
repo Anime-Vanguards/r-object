@@ -45,6 +45,7 @@ pub const SHADERS: &[(&str, &str)] = &[
 	("sun_rays.wgsl", include_str!("../../shaders/sun_rays.wgsl")),
 	("voxel_field.wgsl", include_str!("../../shaders/voxel_field.wgsl")),
 	("voxel_read.wgsl", include_str!("../../shaders/voxel_read.wgsl")),
+	("water_depth.wgsl", include_str!("../../shaders/water_depth.wgsl")),
 ];
 
 /// The file in a shader folder that names the build's shaders it was made from.

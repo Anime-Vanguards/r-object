@@ -72,17 +72,26 @@
 		}
 		let views = [ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [0.0, 30.0, 12.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() }];
 		let samples = view_samples(&views[0], renderer.two_samples);
-		let made = |transparency: f32, reflectance: f32| {
+		let made = |transparency: f32, reflectance: f32, with_post: bool| {
 			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 			let root = dom.root_ref();
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())).with_property("WaterTransparency", transparency).with_property("WaterReflectance", reflectance));
+			if with_post {
+				dom.insert(
+					workspace,
+					InstanceBuilder::new("Part")
+						.with_property("Size", rbx_dom_weak::types::Vector3::new(4.0, 12.0, 4.0))
+						.with_property("CFrame", rbx_dom_weak::types::CFrame::new(rbx_dom_weak::types::Vector3::new(0.0, 8.0, -8.0), rbx_dom_weak::types::Matrix3::identity())),
+				);
+			}
 			renderer.render(&crate::scene::extract::extract(&crate::scene::load::Document::new(dom)), &views).unwrap();
-			[Key::WaterOpaque(samples, true), Key::Water(samples, true), Key::Opaque(samples, false), Key::Glass(samples, false)].map(|key| renderer.pipelines.is_made(key))
+			[Key::WaterOpaque(samples, false), Key::WaterOpaqueBack(samples), Key::Water(samples, false), Key::WaterBack(samples), Key::Opaque(samples, false), Key::Glass(samples, false)].map(|key| renderer.pipelines.is_made(key))
 		};
-		assert_eq!(made(0.0, 0.0), [true, false, false, false], "a WaterTransparency of 0");
-		assert_eq!(made(0.0, 1.0), [true, true, false, false], "a WaterTransparency of 0 with reflections");
-		assert_eq!(made(0.5, 0.0), [true, true, false, false], "a WaterTransparency of 0.5");
+		assert_eq!(made(0.0, 0.0, false), [true, true, false, false, false, false], "a WaterTransparency of 0");
+		assert_eq!(made(0.0, 1.0, false), [true, true, false, false, false, false], "a WaterTransparency of 0 with reflections and nothing to mirror stays opaque");
+		assert_eq!(made(0.0, 1.0, true), [true, true, true, true, true, false], "a WaterTransparency of 0 with reflections and a part to mirror");
+		assert_eq!(made(0.5, 0.0, false), [true, true, true, true, true, false], "a WaterTransparency of 0.5");
 	}
 
 	/// Renderers on one device draw with the same pipelines, kept in the device as a value of any type: a second

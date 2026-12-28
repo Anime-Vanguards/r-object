@@ -34,6 +34,8 @@ fn kept_light(pixel: vec2<f32>) -> f32 {
 // the opaque scene (√x) before the transparent parts, single-sampled: what Glass shows through it
 // (1 x 1 black without Glass)
 @group(0) @binding(17) var scene_color: texture_2d<f32>;
+// 16x16 maximum opaque depth grid for water reflections (water_depth.wgsl; 12 zeros when unused)
+@group(0) @binding(21) var<storage, read> water_depth_grid: array<u32>;
 
 // Glass's shading normal (its normal map in), n·v, the sky it reflects (the prefiltered sky at the
 // sky specular's level, without its Fresnel, tinted by its colour), the sun's and local lights' glint,
@@ -2197,13 +2199,13 @@ const F0_WATER: f32 = 0.04;
 // (black water over white floors and the sky at 33 distances and depths, Studio 0.751). Not measured before an orthographic camera.
 const WATER_DEPTH_LOSS: f32 = 0.00048;
 const WATER_CLOSES: vec2<f32> = vec2<f32>(250.0, 500.0);
-fn water_opacity(opacity: f32, position: vec4<f32>, seen: vec2<i32>) -> f32 {
+fn water_opacity_at(opacity: f32, position: vec4<f32>, behind_depth: f32) -> f32 {
 	if (frame.fog.w > 0.0) {
 		return opacity;
 	}
 	let near = frame.camera_position.w;
 	let own = near / max(position.z, 1e-9);
-	let behind = near / max(textureLoad(scene_depth, seen, 0), 1e-9);
+	let behind = near / max(behind_depth, 1e-9);
 	let under = max(min(behind, WATER_CLOSES.y) - own, 0.0);
 	return saturate(opacity + WATER_DEPTH_LOSS * under + saturate((own - WATER_CLOSES.x) / (WATER_CLOSES.y - WATER_CLOSES.x)));
 }
@@ -2253,7 +2255,48 @@ const WATER_SCENE_STEPS: i32 = 24;
 fn water_scene_depth(at: vec2<f32>, extent: vec2<f32>) -> f32 {
 	return textureLoad(scene_depth, vec2<i32>(clamp((at * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), extent - 1.0)), 0);
 }
+// Binary-search refinement for a single candidate step of `water_scene` (exact 6-step refinement + thickness test).
+fn water_scene_refine(
+	start: vec3<f32>,
+	way: vec3<f32>,
+	last: f32,
+	extent: vec2<f32>,
+	near: f32,
+	from_camera: f32,
+	idx: i32,
+	step: f32,
+	d: f32,
+) -> vec4<f32> {
+	var low = last * f32(idx - 1) / f32(WATER_SCENE_STEPS);
+	var high = step;
+	var high_depth = d;
+	for (var j = 0; j < 6; j++) {
+		let middle = 0.5 * (low + high);
+		let there = start + way * middle;
+		let dm = water_scene_depth(there.xy, extent);
+		if (dm < there.z) {
+			low = middle;
+		} else {
+			high = middle;
+			high_depth = dm;
+		}
+	}
+	let hit = start + way * high;
+	if (near / hit.z - near / high_depth > WATER_SCENE_BEHIND * from_camera) {
+		return vec4<f32>(0.0);
+	}
+	let found = textureLoad(scene_color, vec2<i32>(clamp((hit.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), extent - 1.0)), 0).rgb;
+	return vec4<f32>(found * found, 1.0);
+}
 fn water_scene(origin: vec3<f32>, ray: vec3<f32>) -> vec4<f32> {
+	let grid_valid = water_depth_grid[7u];
+	var max_depth = 1.0;
+	if (grid_valid != 0u) {
+		max_depth = bitcast<f32>(water_depth_grid[6u]);
+		if (max_depth <= 0.0) {
+			return vec4<f32>(0.0);
+		}
+	}
 	let near = frame.camera_position.w;
 	let from_camera = length(frame.camera_position.xyz - origin);
 	let up = vec3<f32>(ray.x, abs(ray.y), ray.z);
@@ -2267,32 +2310,139 @@ fn water_scene(origin: vec3<f32>, ray: vec3<f32>) -> vec4<f32> {
 	let edge = (sign(way.xy) - start.xy) / select(way.xy, vec2<f32>(1e-9), abs(way.xy) < vec2<f32>(1e-9));
 	let last = clamp(min(edge.x, edge.y), 0.0, 1.0);
 	let extent = vec2<f32>(textureDimensions(scene_color));
-	var before = 0.0;
-	for (var i = 1; i <= WATER_SCENE_STEPS; i++) {
-		let step = last * f32(i) / f32(WATER_SCENE_STEPS);
-		let at = start + way * step;
-		if (water_scene_depth(at.xy, extent) < at.z) {
-			before = step;
-			continue;
-		}
-		var low = before;
-		var high = step;
-		for (var j = 0; j < 6; j++) {
-			let middle = 0.5 * (low + high);
-			let there = start + way * middle;
-			if (water_scene_depth(there.xy, extent) < there.z) {
-				low = middle;
-			} else {
-				high = middle;
+	if (grid_valid == 0u) {
+		for (var i = 1; i <= WATER_SCENE_STEPS; i++) {
+			let step = last * f32(i) / f32(WATER_SCENE_STEPS);
+			let at = start + way * step;
+			let d = water_scene_depth(at.xy, extent);
+			if (d >= at.z) {
+				let res = water_scene_refine(start, way, last, extent, near, from_camera, i, step, d);
+				if (res.a > 0.0) {
+					return res;
+				}
 			}
 		}
-		let hit = start + way * high;
-		if (near / hit.z - near / water_scene_depth(hit.xy, extent) > WATER_SCENE_BEHIND * from_camera) {
-			before = step;
-			continue;
+		return vec4<f32>(0.0);
+	}
+	// Clip the 24 discrete steps against the tight GPU-computed non-empty 16x16 tile rectangle and maximum opaque depth.
+	let w16 = water_depth_grid[0u];
+	let h16 = water_depth_grid[1u];
+	let min_x = w16 - water_depth_grid[2u];
+	let min_y = h16 - water_depth_grid[3u];
+	let max_x = water_depth_grid[4u];
+	let max_y = water_depth_grid[5u];
+	let box_min = vec2<f32>(
+		select(f32(min_x * 16u) - 0.5, -1e9, min_x == 0u),
+		select(f32(min_y * 16u) - 0.5, -1e9, min_y == 0u),
+	);
+	let box_max = vec2<f32>(
+		select(f32(max_x * 16u) + 0.5, 1e9, max_x >= w16),
+		select(f32(max_y * 16u) + 0.5, 1e9, max_y >= h16),
+	);
+	let p0 = (start.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent;
+	let step_scale = last / f32(WATER_SCENE_STEPS);
+	let dp = (way.xy * vec2<f32>(0.5, -0.5)) * extent * step_scale;
+	var t_lo = 1.0;
+	var t_hi = f32(WATER_SCENE_STEPS);
+	if (abs(dp.x) > 1e-6) {
+		let inv_x = 1.0 / dp.x;
+		let tx0 = (box_min.x - p0.x) * inv_x;
+		let tx1 = (box_max.x - p0.x) * inv_x;
+		t_lo = max(t_lo, min(tx0, tx1));
+		t_hi = min(t_hi, max(tx0, tx1));
+	} else if (p0.x < box_min.x || p0.x > box_max.x) {
+		return vec4<f32>(0.0);
+	}
+	if (abs(dp.y) > 1e-6) {
+		let inv_y = 1.0 / dp.y;
+		let ty0 = (box_min.y - p0.y) * inv_y;
+		let ty1 = (box_max.y - p0.y) * inv_y;
+		t_lo = max(t_lo, min(ty0, ty1));
+		t_hi = min(t_hi, max(ty0, ty1));
+	} else if (p0.y < box_min.y || p0.y > box_max.y) {
+		return vec4<f32>(0.0);
+	}
+	let dz = way.z * step_scale;
+	let max_d_pad = max_depth * (1.0 + 1e-5) + 1e-7;
+	if (dz < -1e-9) {
+		t_lo = max(t_lo, (max_d_pad - start.z) / dz);
+	} else if (dz > 1e-9) {
+		t_hi = min(t_hi, (max_d_pad - start.z) / dz);
+	} else if (start.z > max_d_pad) {
+		return vec4<f32>(0.0);
+	}
+	var i = max(1, i32(ceil(t_lo - 0.001)));
+	let i_end = min(WATER_SCENE_STEPS, i32(floor(t_hi + 0.001)));
+	if (i > i_end) {
+		return vec4<f32>(0.0);
+	}
+	// Check 4 steps in parallel against the L1-resident 16x16 maximum-depth grid, only reading full-resolution
+	// `scene_depth` where the tile's nearest opaque surface is at least as close as the ray.
+	let lim = extent - 1.0;
+	while (i <= i_end) {
+		let i0 = i;
+		let i1 = min(i + 1, i_end);
+		let i2 = min(i + 2, i_end);
+		let i3 = min(i + 3, i_end);
+		let s0 = last * f32(i0) / f32(WATER_SCENE_STEPS);
+		let s1 = last * f32(i1) / f32(WATER_SCENE_STEPS);
+		let s2 = last * f32(i2) / f32(WATER_SCENE_STEPS);
+		let s3 = last * f32(i3) / f32(WATER_SCENE_STEPS);
+		let a0 = start + way * s0;
+		let a1 = start + way * s1;
+		let a2 = start + way * s2;
+		let a3 = start + way * s3;
+		let px0 = vec2<i32>(clamp((a0.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), lim));
+		let px1 = vec2<i32>(clamp((a1.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), lim));
+		let px2 = vec2<i32>(clamp((a2.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), lim));
+		let px3 = vec2<i32>(clamp((a3.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), lim));
+		let m0 = bitcast<f32>(water_depth_grid[8u + (u32(px0.y) >> 4u) * w16 + (u32(px0.x) >> 4u)]);
+		let m1 = bitcast<f32>(water_depth_grid[8u + (u32(px1.y) >> 4u) * w16 + (u32(px1.x) >> 4u)]);
+		let m2 = bitcast<f32>(water_depth_grid[8u + (u32(px2.y) >> 4u) * w16 + (u32(px2.x) >> 4u)]);
+		let m3 = bitcast<f32>(water_depth_grid[8u + (u32(px3.y) >> 4u) * w16 + (u32(px3.x) >> 4u)]);
+		let p0 = m0 >= a0.z;
+		let p1 = i + 1 <= i_end && m1 >= a1.z;
+		let p2 = i + 2 <= i_end && m2 >= a2.z;
+		let p3 = i + 3 <= i_end && m3 >= a3.z;
+		if (p0 || p1 || p2 || p3) {
+			if (p0) {
+				let d = textureLoad(scene_depth, px0, 0);
+				if (d >= a0.z) {
+					let res = water_scene_refine(start, way, last, extent, near, from_camera, i0, s0, d);
+					if (res.a > 0.0) {
+						return res;
+					}
+				}
+			}
+			if (p1) {
+				let d = textureLoad(scene_depth, px1, 0);
+				if (d >= a1.z) {
+					let res = water_scene_refine(start, way, last, extent, near, from_camera, i1, s1, d);
+					if (res.a > 0.0) {
+						return res;
+					}
+				}
+			}
+			if (p2) {
+				let d = textureLoad(scene_depth, px2, 0);
+				if (d >= a2.z) {
+					let res = water_scene_refine(start, way, last, extent, near, from_camera, i2, s2, d);
+					if (res.a > 0.0) {
+						return res;
+					}
+				}
+			}
+			if (p3) {
+				let d = textureLoad(scene_depth, px3, 0);
+				if (d >= a3.z) {
+					let res = water_scene_refine(start, way, last, extent, near, from_camera, i3, s3, d);
+					if (res.a > 0.0) {
+						return res;
+					}
+				}
+			}
 		}
-		let found = textureLoad(scene_color, vec2<i32>(clamp((hit.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), extent - 1.0)), 0).rgb;
-		return vec4<f32>(found * found, 1.0);
+		i += 4;
 	}
 	return vec4<f32>(0.0);
 }
@@ -2302,7 +2452,12 @@ fn water_scene(origin: vec3<f32>, ray: vec3<f32>) -> vec4<f32> {
 fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	var water = shade_water(input, water_plane(input, front_facing));
 	// (near over clip.z is how far ahead of the camera the water lies)
-	if (front_facing && water.share > 0.0 && f32(frame.counts.w >> 16u) * input.clip.z > frame.camera_position.w) {
+	if (
+		front_facing
+		&& water.share > 0.0
+		&& f32(frame.counts.w >> 16u) * input.clip.z > frame.camera_position.w
+		&& !(frame.water_mirror.w > 0.5 && input.world_position.y > frame.water_mirror.x)
+	) {
 		let found = water_scene(input.world_position, water.ray);
 		water.sky = mix(water.sky, found.rgb, found.a);
 	}
@@ -2311,19 +2466,35 @@ fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	// from 16 on, and at 15 what little shows through the water stands straight)
 	let extent = vec2<f32>(textureDimensions(scene_color));
 	var at = clamp(input.clip.xy + WATER_BEND * extent * vec2<f32>(-water.lean.x, water.lean.y), vec2<f32>(0.5), extent - 0.5);
-	if ((frame.counts.w & 4u) != 0u || textureLoad(scene_depth, vec2<i32>(at), 0) > input.clip.z) {
+	var behind_depth = -1.0;
+	if ((frame.counts.w & 4u) != 0u) {
 		at = input.clip.xy;
+	} else {
+		let d = textureLoad(scene_depth, vec2<i32>(at), 0);
+		if (d > input.clip.z) {
+			at = input.clip.xy;
+		} else {
+			behind_depth = d;
+		}
 	}
 	let through = textureSampleLevel(scene_color, linear_sampler, at / extent, 0.0);
 	var behind = through.rgb * through.rgb;
-	if (!front_facing && textureLoad(scene_depth, vec2<i32>(at), 0) <= 0.0) {
-		behind = water_overhead(water);
+	if (!front_facing) {
+		if (behind_depth < 0.0) {
+			behind_depth = textureLoad(scene_depth, vec2<i32>(at), 0);
+		}
+		if (behind_depth <= 0.0) {
+			behind = water_overhead(water);
+		}
 	}
 	var opacity = instances[input.instance].color.a;
 	if (water_is_plain()) {
 		opacity = 1.0 - (1.0 - opacity) * water_plain_share(frame.camera_position.w / max(input.clip.z, 1e-9));
 	} else {
-		opacity = water_opacity(opacity, input.clip, vec2<i32>(at));
+		if (behind_depth < 0.0 && frame.fog.w <= 0.0) {
+			behind_depth = textureLoad(scene_depth, vec2<i32>(at), 0);
+		}
+		opacity = water_opacity_at(opacity, input.clip, behind_depth);
 	}
 	let shown = fade(input, vec4<f32>(water_light(water, opacity, behind), 1.0));
 	return vec4<f32>(sqrt(max(shown.rgb, vec3<f32>(0.0))), max(through.a, opacity));

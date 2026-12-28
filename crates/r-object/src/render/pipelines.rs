@@ -64,6 +64,7 @@ const BLOOM: &str = include_str!("../../shaders/bloom.wgsl");
 const AO: &str = include_str!("../../shaders/ao.wgsl");
 const OPAQUE_SHARE: &str = include_str!("../../shaders/opaque_share.wgsl");
 const FIELD_DEPTH: &str = include_str!("../../shaders/field_depth.wgsl");
+const WATER_DEPTH: &str = include_str!("../../shaders/water_depth.wgsl");
 /// A window's world's opaque share (`ViewImage::opaque_share`)
 pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -204,8 +205,12 @@ pub enum Key {
 	Glass(u32, bool),
 	/// The terrain's water, which no other entry shades: see-through (`fs_water`, as Glass over a copy of the opaque scene)
 	Water(u32, bool),
+	/// Back faces of double-sided terrain water (`fs_water`, `CullMode::Front`), drawn after front faces so hardware early-Z rejects hidden undersides
+	WaterBack(u32),
 	/// and at a WaterTransparency of 0 (`fs_water_opaque`, with the opaque parts)
 	WaterOpaque(u32, bool),
+	/// Back faces of double-sided opaque terrain water (`fs_water_opaque`, `CullMode::Front`)
+	WaterOpaqueBack(u32),
 	/// Depth alone where a transparent part is opaque (`fs_cutout_depth`), after its colour
 	CutoutDepth(u32, bool),
 	/// A part at Transparency 0 whose SurfaceAppearance is in AlphaMode Transparency covering its
@@ -225,7 +230,7 @@ pub enum Key {
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 113;
+	pub const COUNT: usize = 119;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -239,7 +244,9 @@ impl Key {
 			Key::OnTop(samples, double_sided) => Key::OnTop(listed(samples), double_sided),
 			Key::Glass(samples, double_sided) => Key::Glass(listed(samples), double_sided),
 			Key::Water(samples, double_sided) => Key::Water(listed(samples), double_sided),
+			Key::WaterBack(samples) => Key::WaterBack(listed(samples)),
 			Key::WaterOpaque(samples, double_sided) => Key::WaterOpaque(listed(samples), double_sided),
+			Key::WaterOpaqueBack(samples) => Key::WaterOpaqueBack(listed(samples)),
 			Key::CutoutDepth(samples, double_sided) => Key::CutoutDepth(listed(samples), double_sided),
 			Key::Coverage(samples, double_sided) => Key::Coverage(listed(samples), double_sided),
 			Key::Decal(samples, bind_pose) => Key::Decal(listed(samples), bind_pose),
@@ -289,7 +296,9 @@ impl Key {
 			Key::OnTop(samples, double_sided) => family(76, 80, samples, double_sided),
 			Key::Glass(samples, double_sided) => family(38, 66, samples, double_sided),
 			Key::Water(samples, double_sided) => family(101, 105, samples, double_sided),
+			Key::WaterBack(samples) => 113 + sample(samples),
 			Key::WaterOpaque(samples, double_sided) => family(107, 111, samples, double_sided),
+			Key::WaterOpaqueBack(samples) => 116 + sample(samples),
 			Key::CutoutDepth(samples, double_sided) => family(42, 68, samples, double_sided),
 			Key::Coverage(samples, double_sided) => family(46, 70, samples, double_sided),
 			Key::Decal(samples, bind_pose) => family(50, 72, samples, bind_pose),
@@ -351,6 +360,8 @@ impl Key {
 		keys.extend(SAMPLE_COUNTS.map(Key::SkySimple));
 		keys.extend(SAMPLE_COUNTS.map(Key::DecalOnTop));
 		keys.extend(SAMPLE_COUNTS.map(Key::BallOutline));
+		keys.extend(SAMPLE_COUNTS.map(Key::WaterBack));
+		keys.extend(SAMPLE_COUNTS.map(Key::WaterOpaqueBack));
 		keys
 	}
 }
@@ -539,6 +550,15 @@ pub struct Pipelines {
 	/// Residency's pipelines per sample count (`SAMPLE_COUNTS`), made the first time a view reads levels:
 	/// surfaces, decals, decals on posed skinned meshes (`fs_residency`, `fs_residency_decal`)
 	residency: [OnceLock<[wgpu::RenderPipeline; 3]>; SAMPLE_COUNTS.len()],
+	/// Coarse maximum opaque depth grid compute pipeline for water reflections (`water_depth.wgsl`), made the first time a view mirrors parts
+	water_depth: OnceLock<WaterDepthPipelines>,
+}
+
+/// Compute pipeline and layout for building the 16x16 maximum opaque depth grid (`water_depth.wgsl`).
+#[doc(hidden)]
+pub struct WaterDepthPipelines {
+	pub layout: wgpu::BindGroupLayout,
+	pub build: wgpu::ComputePipeline,
 }
 
 // WebGPU guarantees 1 and 4 for every render format; 2 (a client's anti-aliasing at graphics quality level 17,
@@ -608,6 +628,13 @@ impl Pipelines {
 				texture_entry(19, wgpu::TextureViewDimension::Cube, float),
 				// the view's lights by cluster (render::light_clusters)
 				buffer_entry(20, wgpu::BufferBindingType::Storage { read_only: true }),
+				// 16x16 maximum opaque depth grid for water reflections (water_depth.wgsl)
+				wgpu::BindGroupLayoutEntry {
+					binding: 21,
+					visibility: wgpu::ShaderStages::FRAGMENT,
+					ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+					count: None,
+				},
 				// and their warped shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`)
 				texture_entry(22, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: false }),
 				// the pre-2022 materials' detail normal maps, a layer each (render::detail)
@@ -859,6 +886,7 @@ impl Pipelines {
 			decal_shadow: Default::default(),
 			clouds: OnceLock::new(),
 			residency: Default::default(),
+			water_depth: OnceLock::new(),
 		}
 	}
 
@@ -1002,7 +1030,9 @@ impl Pipelines {
 			Key::BallOutline(samples) => self.mesh_pipeline(samples, "fs_ball_outline", back, Some(premultiplied), false, all),
 			Key::Glass(samples, double_sided) => self.mesh_pipeline(samples, "fs_glass", cull(double_sided), None, true, all),
 			Key::Water(samples, double_sided) => self.mesh_pipeline(samples, "fs_water", cull(double_sided), None, true, all),
+			Key::WaterBack(samples) => self.mesh_pipeline(samples, "fs_water", Some(wgpu::Face::Front), None, true, all),
 			Key::WaterOpaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_water_opaque", cull(double_sided), None, true, all),
+			Key::WaterOpaqueBack(samples) => self.mesh_pipeline(samples, "fs_water_opaque", Some(wgpu::Face::Front), None, true, all),
 			Key::CutoutDepth(samples, double_sided) => self.mesh_pipeline(samples, "fs_cutout_depth", cull(double_sided), None, true, wgpu::ColorWrites::empty()),
 			Key::Coverage(samples, double_sided) => self.mesh_pipeline(samples, "fs_coverage", cull(double_sided), None, true, all),
 			Key::Decal(samples, false) => self.mesh_pipeline(samples, "fs_decal", back, Some(premultiplied), false, all),
@@ -1580,6 +1610,57 @@ impl Pipelines {
 				source: wgpu::ShaderSource::Wgsl(source),
 			});
 			PointMomentsPipelines::new(device, &module, self.cache.as_ref())
+		})
+	}
+
+	/// Compute pass building the 16x16 maximum opaque depth grid for water reflections (`water_depth.wgsl`).
+	#[doc(hidden)]
+	pub fn water_depth(&self, device: &wgpu::Device) -> &WaterDepthPipelines {
+		self.water_depth.get_or_init(|| {
+			let _making = making(&self.made, &"water depth");
+			let source = shader_source("water_depth.wgsl", WATER_DEPTH);
+			let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+				label: Some("water depth"),
+				source: wgpu::ShaderSource::Wgsl(source),
+			});
+			let cs = wgpu::ShaderStages::COMPUTE;
+			let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+				label: Some("water depth"),
+				entries: &[
+					wgpu::BindGroupLayoutEntry {
+						binding: 0,
+						visibility: cs,
+						ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+						count: None,
+					},
+					wgpu::BindGroupLayoutEntry {
+						binding: 1,
+						visibility: cs,
+						ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+						count: None,
+					},
+					wgpu::BindGroupLayoutEntry {
+						binding: 2,
+						visibility: cs,
+						ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+						count: None,
+					},
+				],
+			});
+			let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+				label: Some("water depth"),
+				bind_group_layouts: &[&layout],
+				push_constant_ranges: &[],
+			});
+			let build = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+				label: Some("cs_water_depth"),
+				layout: Some(&pl),
+				module: &module,
+				entry_point: Some("cs_water_depth"),
+				compilation_options: Default::default(),
+				cache: self.cache.as_ref(),
+			});
+			WaterDepthPipelines { layout, build }
 		})
 	}
 

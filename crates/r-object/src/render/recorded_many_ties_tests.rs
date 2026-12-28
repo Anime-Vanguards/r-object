@@ -227,6 +227,7 @@ fn the_list_of_see_through_things_turns_the_recorded_pairs_round_and_no_others()
 				glass,
 				water: false,
 				water_mirrors: false,
+				water_reflects: false,
 				with_glass: false,
 				by_size: false,
 				drawn_last: false,

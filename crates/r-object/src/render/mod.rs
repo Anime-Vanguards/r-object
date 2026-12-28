@@ -647,6 +647,236 @@ pub struct FrameUniform {
 	/// ([`Background::Frame`])
 	#[doc(hidden)]
 	pub planes: [f32; 4],
+	/// Water mirror pruning (mesh.wgsl `fs_water`): x conservative world-Y ceiling above which no opaque surface in
+	/// reach can be hit, w 1 when active.
+	#[doc(hidden)]
+	pub water_mirror: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct WaterDepthParams {
+	origin_grid: [u32; 4],
+	extent: [u32; 4],
+}
+
+const WATER_DEPTH_HEADER_WORDS: u32 = 8;
+
+fn water_depth_grid_layout(width: u32, height: u32) -> (u32, u32, u64) {
+	let w16 = width.div_ceil(16);
+	let h16 = height.div_ceil(16);
+	let total_words = WATER_DEPTH_HEADER_WORDS + w16 * h16;
+	(w16, h16, u64::from(total_words) * 4)
+}
+
+struct WaterMirrorPlan {
+	active: bool,
+	y_cutoff: Option<f32>,
+	wg_rect: Option<[u32; 4]>,
+	demote_water_mirrors: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_water_mirror(
+	prepared: &Prepared,
+	visible_draws: &[&DrawItem],
+	synced: Option<&indirect::SyncedIndirect>,
+	camera: &Camera,
+	view_proj: Mat4,
+	frustum: &culling::Frustum,
+	render_width: u32,
+	render_height: u32,
+	mirror_reach: f32,
+	depth_of_field: bool,
+	opaque_share: bool,
+) -> WaterMirrorPlan {
+	let w_row = view_proj.row(3);
+	let w_xyz = w_row.truncate();
+	let w_abs = w_xyz.abs();
+	let z_range = |bounds: &culling::Bounds| {
+		let (center, extent) = bounds.center_extent();
+		let z_center = w_xyz.dot(center) + w_row.w;
+		let z_half = w_abs.dot(extent);
+		(z_center - z_half, z_center + z_half)
+	};
+
+	let mut has_water_mirrors_visible = false;
+	let mut has_non_water_mirror_glass = false;
+	let mut has_with_glass = false;
+	let mut has_reflecting_water_in_reach = false;
+	let mut min_water_y = f32::INFINITY;
+	let mut min_water_z = f32::INFINITY;
+
+	let mut inspect_glass = |draw: &DrawItem| {
+		if draw.indices.is_empty() {
+			return;
+		}
+		if draw.water_mirrors {
+			has_water_mirrors_visible = true;
+		} else if draw.glass {
+			has_non_water_mirror_glass = true;
+		}
+		if draw.with_glass {
+			has_with_glass = true;
+		}
+		if draw.water_reflects && mirror_reach > 0.0 {
+			if !draw.bounded() || draw.line_handle {
+				has_reflecting_water_in_reach = true;
+				min_water_y = f32::NEG_INFINITY;
+				min_water_z = 0.0;
+			} else {
+				let (min_z, _) = z_range(&draw.drawn_bounds);
+				if min_z < mirror_reach {
+					has_reflecting_water_in_reach = true;
+					let (center, extent) = draw.drawn_bounds.center_extent();
+					min_water_y = min_water_y.min(center.y - extent.y);
+					min_water_z = min_water_z.min(min_z);
+				}
+			}
+		}
+	};
+
+	if let Some(synced) = synced {
+		for &i in &synced.side.glass_draws {
+			let draw = &prepared.draws[i as usize];
+			if draw.in_frustum(frustum) {
+				inspect_glass(draw);
+			}
+		}
+		if has_water_mirrors_visible && !has_non_water_mirror_glass {
+			for &i in &synced.side.transparent_draws {
+				let draw = &prepared.draws[i as usize];
+				if draw.with_glass && !draw.indices.is_empty() && draw.in_frustum(frustum) {
+					has_with_glass = true;
+					break;
+				}
+			}
+		}
+	} else {
+		for &draw in visible_draws {
+			if draw.glass || draw.with_glass || draw.water_reflects {
+				inspect_glass(draw);
+			}
+		}
+	}
+
+	let can_demote = has_water_mirrors_visible && !has_non_water_mirror_glass && !has_with_glass && !depth_of_field && !opaque_share;
+	if mirror_reach <= 0.0 || !has_reflecting_water_in_reach {
+		return WaterMirrorPlan { active: false, y_cutoff: None, wg_rect: None, demote_water_mirrors: can_demote };
+	}
+
+	if let Some(synced) = synced
+		&& !synced.side.has_opaque_or_coverage
+		&& !synced.side.has_depth_cutout
+	{
+		return WaterMirrorPlan { active: false, y_cutoff: None, wg_rect: None, demote_water_mirrors: can_demote };
+	}
+
+	let rw = render_width as f32;
+	let rh = render_height as f32;
+	let reach_limit = mirror_reach + 200.0;
+	let turn = camera.world.matrix3.transpose();
+	let orthonormal = (turn * camera.world.matrix3).abs_diff_eq(glam::Mat3A::IDENTITY, 1e-4);
+	let mut y_valid = orthonormal && camera.pull == 0.0 && min_water_z > camera.near * 1.05;
+	let tan_y = (camera.fov.to_radians() * 0.5).tan();
+	let tan_x = tan_y * (rw / rh);
+	let cam_right = Vec3::from(camera.world.matrix3.x_axis);
+	let cam_up = Vec3::from(camera.world.matrix3.y_axis);
+	let y_per_stud = (4.0 / rw) * tan_x * cam_right.y.abs() + (4.0 / rh) * tan_y * cam_up.y.abs();
+
+	let mut any_in_reach = false;
+	let mut full_screen = false;
+	let mut max_y_padded = f32::NEG_INFINITY;
+	let mut min_px_x = f32::INFINITY;
+	let mut min_px_y = f32::INFINITY;
+	let mut max_px_x = f32::NEG_INFINITY;
+	let mut max_px_y = f32::NEG_INFINITY;
+	let mut scanned = 0usize;
+	const MAX_OPAQUE_SCAN: usize = 2048;
+
+	let mut inspect_opaque = |draw: &DrawItem| -> bool {
+		if draw.indices.is_empty() || !((!draw.transparent && !draw.decal) || draw.write_depth) {
+			return true;
+		}
+		if !draw.bounded() || draw.line_handle {
+			any_in_reach = true;
+			full_screen = true;
+			y_valid = false;
+			return false;
+		}
+		let (min_z, max_z) = z_range(&draw.drawn_bounds);
+		if min_z > reach_limit {
+			return true;
+		}
+		any_in_reach = true;
+		scanned += 1;
+		if scanned > MAX_OPAQUE_SCAN {
+			full_screen = true;
+			y_valid = false;
+			return false;
+		}
+		if y_valid {
+			let (center, extent) = draw.drawn_bounds.center_extent();
+			let z_bound = max_z.min(reach_limit).max(0.0);
+			max_y_padded = max_y_padded.max(center.y + extent.y + z_bound * y_per_stud);
+		}
+		if !full_screen {
+			for corner in draw.drawn_bounds.corners() {
+				let clip = view_proj * corner.extend(1.0);
+				if clip.w <= camera.near || !clip.is_finite() {
+					full_screen = true;
+					break;
+				}
+				let ndc_x = clip.x / clip.w;
+				let ndc_y = clip.y / clip.w;
+				let sx = (ndc_x * 0.5 + 0.5) * rw;
+				let sy = (0.5 - ndc_y * 0.5) * rh;
+				min_px_x = min_px_x.min(sx);
+				min_px_y = min_px_y.min(sy);
+				max_px_x = max_px_x.max(sx);
+				max_px_y = max_px_y.max(sy);
+			}
+		}
+		true
+	};
+
+	if synced.is_some() {
+		for draw in &prepared.draws {
+			if ((!draw.transparent && !draw.decal) || draw.write_depth) && draw.in_frustum(frustum) && !inspect_opaque(draw) {
+				break;
+			}
+		}
+	} else {
+		for &draw in visible_draws {
+			if !inspect_opaque(draw) {
+				break;
+			}
+		}
+	}
+
+	if !any_in_reach {
+		return WaterMirrorPlan { active: false, y_cutoff: None, wg_rect: None, demote_water_mirrors: can_demote };
+	}
+
+	if y_valid && max_y_padded < min_water_y.min(camera.eye.y) {
+		return WaterMirrorPlan { active: false, y_cutoff: None, wg_rect: None, demote_water_mirrors: can_demote };
+	}
+
+	let wg_rect = if full_screen {
+		[0, 0, render_width.div_ceil(16) - 1, render_height.div_ceil(16) - 1]
+	} else {
+		if max_px_x + 2.0 < 0.0 || min_px_x - 2.0 >= rw || max_px_y + 2.0 < 0.0 || min_px_y - 2.0 >= rh {
+			return WaterMirrorPlan { active: false, y_cutoff: None, wg_rect: None, demote_water_mirrors: can_demote };
+		}
+		let x0 = (min_px_x - 2.0).floor().clamp(0.0, (render_width - 1) as f32) as u32;
+		let y0 = (min_px_y - 2.0).floor().clamp(0.0, (render_height - 1) as f32) as u32;
+		let x1 = (max_px_x + 2.0).ceil().clamp(0.0, (render_width - 1) as f32) as u32;
+		let y1 = (max_px_y + 2.0).ceil().clamp(0.0, (render_height - 1) as f32) as u32;
+		[x0 / 16, y0 / 16, x1 / 16, y1 / 16]
+	};
+
+	let y_cutoff = (y_valid && max_y_padded < camera.eye.y && max_y_padded.is_finite()).then_some(max_y_padded);
+	WaterMirrorPlan { active: true, y_cutoff, wg_rect: Some(wg_rect), demote_water_mirrors: false }
 }
 
 #[repr(C)]
@@ -1697,6 +1927,8 @@ struct Defaults {
 	no_light_matrices: wgpu::Buffer,
 	/// A view's light clusters when it sorts none ([`light_clusters`])
 	no_light_clusters: wgpu::Buffer,
+	/// A zeroed header when no water mirror depth grid is built for the view (`water_depth.wgsl`)
+	no_water_depth: wgpu::Buffer,
 	/// One unlit voxel: no baked voxel field
 	no_voxel_field: wgpu::TextureView,
 	/// A 1 x 1 x 1 open sky: no light grid
@@ -3138,6 +3370,7 @@ impl Renderer {
 				usage: wgpu::BufferUsages::STORAGE,
 			}),
 			no_light_clusters: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("no light clusters"), contents: &[0; 16], usage: wgpu::BufferUsages::STORAGE }),
+			no_water_depth: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("no water depth"), contents: &[0; 64], usage: wgpu::BufferUsages::STORAGE }),
 			no_light_grid: light_grid_texture(&gpu, |desc| gpu.device.create_texture(desc), [1, 1, 1], &[255], None, None),
 			no_clouds: clouds::empty(&gpu),
 			cloud_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -6905,6 +7138,7 @@ impl Renderer {
 					glass: false,
 					water: false,
 					water_mirrors: false,
+					water_reflects: false,
 					with_glass: false,
 					by_size: false,
 					drawn_last: drawn_last(part),
@@ -7251,6 +7485,7 @@ impl Renderer {
 				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && (opacity < 1.0 || water_mirrors) && !part.shadow_only,
 				water: params.shading == materials::SHADING_WATER,
 				water_mirrors,
+				water_reflects: params.shading == materials::SHADING_WATER && reflectance > 0.0 && !part.shadow_only,
 				with_glass: part.decal_material() == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				by_size: piece,
 				drawn_last: drawn_last(part),
@@ -7347,6 +7582,7 @@ impl Renderer {
 					glass: false,
 					water: false,
 					water_mirrors: false,
+					water_reflects: false,
 					with_glass: false,
 					by_size: false,
 					drawn_last: false,
@@ -8436,12 +8672,18 @@ impl Renderer {
 	/// The views of a frame without the sun's shadow, a depth copy, occlusion or glass.
 	#[doc(hidden)]
 	pub fn plain_frame_views(&self) -> FrameViews<'_> {
-		FrameViews { shadow: &self.defaults.empty_moments, scene_depth: &self.defaults.empty_shadow, occlusion: &self.defaults.white.view, scene_color: &self.defaults.black.view }
+		FrameViews {
+			shadow: &self.defaults.empty_moments,
+			scene_depth: &self.defaults.empty_shadow,
+			occlusion: &self.defaults.white.view,
+			scene_color: &self.defaults.black.view,
+			water_depth: &self.defaults.no_water_depth,
+		}
 	}
 
 	#[doc(hidden)]
 	pub fn frame_bind_group(&self, prepared: &Prepared, frame_buffer: &wgpu::Buffer, lights: &LightBindings, views: FrameViews<'_>) -> wgpu::BindGroup {
-		let FrameViews { shadow, scene_depth, occlusion, scene_color } = views;
+		let FrameViews { shadow, scene_depth, occlusion, scene_color, water_depth } = views;
 		let [organic_view, surface_albedo_view, surface_normal_view] = prepared.frame_views.get_or_init(|| {
 			[
 				prepared.organic_noise.as_ref().map_or_else(|| self.defaults.black.view.clone(), |noise| noise.view()),
@@ -8476,6 +8718,7 @@ impl Renderer {
 				wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&prepared.environment.faded) },
 				wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(lights.voxel_field) },
 				wgpu::BindGroupEntry { binding: 20, resource: lights.clusters.as_entire_binding() },
+				wgpu::BindGroupEntry { binding: 21, resource: water_depth.as_entire_binding() },
 				wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(lights.point_moments) },
 				// (a placeholder array where no part has a detail normal map: never read)
 				wgpu::BindGroupEntry {
@@ -9057,12 +9300,36 @@ impl Renderer {
 			clusters: clusters_buffer.as_ref().unwrap_or(&self.defaults.no_light_clusters),
 		};
 
-		let frame_buffer = indirect_scene.write_frame_uniform(&self.gpu, bytemuck::bytes_of(&frame));
-		let shadow_view = sun_atlas.as_ref().map(|(atlas, _)| atlas).unwrap_or(&self.defaults.empty_moments);
 		// post effects: DepthOfField and Blur on the scene's radiance (the bloom reads it between the two),
 		// SunRays added to the radiance (over the sky only: not on flat or transparent backgrounds); a
 		// graphics quality level below 16 draws no DepthOfField and no SunRays, Blur at every level
 		let depth_of_field = post::depth_of_field(&environment.effects).filter(|_| quality.sun_rays_depth_of_field);
+		// a window's world reads its opaque share from the depth after the opaque parts
+		let opaque_share = request.opaque_share && request.texture && supersample == 1;
+		let mirror_reach = if framed || (quality.water_mirror as u32) as f32 <= camera.near { 0.0 } else { (quality.water_mirror as u32) as f32 };
+		let mirror_plan = plan_water_mirror(
+			prepared,
+			&visible_draws,
+			gpu_driven.as_ref().map(|(synced, ..)| synced),
+			&camera,
+			view_proj,
+			&frustum,
+			render_width,
+			render_height,
+			mirror_reach,
+			depth_of_field.is_some(),
+			opaque_share,
+		);
+		if !mirror_plan.active {
+			frame.counts[3] &= 0xFFFF;
+		}
+		if let Some(y_cutoff) = mirror_plan.y_cutoff {
+			frame.water_mirror = [y_cutoff, 0.0, 0.0, 1.0];
+		}
+		let demote_water_mirrors = mirror_plan.demote_water_mirrors;
+
+		let frame_buffer = indirect_scene.write_frame_uniform(&self.gpu, bytemuck::bytes_of(&frame));
+		let shadow_view = sun_atlas.as_ref().map(|(atlas, _)| atlas).unwrap_or(&self.defaults.empty_moments);
 		let blur = post::blur(&environment.effects, (width, height), quality.level);
 		let sun_rays = post::sun_rays(&environment.effects).filter(|_| request.background == Background::Sky && quality.sun_rays_depth_of_field).and_then(|rays| {
 			let sun = environment::sun_direction(environment.clock_time, environment.geographic_latitude);
@@ -9072,11 +9339,14 @@ impl Renderer {
 		// rays read the opaque parts' depth, drawn first (single-sampled): not for particles all off
 		// the view
 		let (has_forcefield_or_glass, has_ao_surface, has_glass) = if let Some((synced, ..)) = &gpu_driven {
-			let glass = synced.side.glass_draws.iter().any(|&i| prepared.draws[i as usize].in_frustum(&frustum));
+			let glass = synced.side.glass_draws.iter().any(|&i| {
+				let draw = &prepared.draws[i as usize];
+				!(demote_water_mirrors && draw.water_mirrors) && draw.in_frustum(&frustum)
+			});
 			let ff = glass || synced.side.forcefield_draws.iter().any(|&i| prepared.draws[i as usize].in_frustum(&frustum));
 			(ff, synced.side.has_opaque_or_coverage, glass)
 		} else {
-			let glass = visible_draws.iter().copied().any(|draw| draw.glass);
+			let glass = visible_draws.iter().copied().any(|draw| draw.glass && !(demote_water_mirrors && draw.water_mirrors));
 			let ff = glass || visible_draws.iter().copied().any(|draw| draw.forcefield);
 			let ao = visible_draws.iter().copied().any(|draw| (!draw.transparent || (samples > 1 && draw.write_depth)) && !draw.decal);
 			(ff, ao, glass)
@@ -9130,9 +9400,37 @@ impl Renderer {
 			})
 		});
 		let glass_copy_view = glass_copy.as_ref().map(|texture| texture.create_view(&Default::default()));
-		let frame_group = self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow), occlusion, scene_color: glass_copy_view.as_ref().unwrap_or(&self.defaults.black.view) });
+		let water_depth_layout = water_depth_grid_layout(render_width, render_height);
+		let water_depth_grid = (mirror_plan.active && scene_depth.is_some()).then(|| {
+			lease.empty_buffer("water depth grid", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, water_depth_layout.2)
+		});
+		let frame_group = self.frame_bind_group(
+			prepared,
+			&frame_buffer,
+			&light_bindings,
+			FrameViews {
+				shadow: shadow_view,
+				scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow),
+				occlusion,
+				scene_color: glass_copy_view.as_ref().unwrap_or(&self.defaults.black.view),
+				water_depth: water_depth_grid.as_ref().unwrap_or(&self.defaults.no_water_depth),
+			},
+		);
 		// the opaque parts' pass resolves into the copy, so it binds the frame without it
-		let opaque_group = glass_copy_view.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow), occlusion, scene_color: &self.defaults.black.view }));
+		let opaque_group = glass_copy_view.as_ref().map(|_| {
+			self.frame_bind_group(
+				prepared,
+				&frame_buffer,
+				&light_bindings,
+				FrameViews {
+					shadow: shadow_view,
+					scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow),
+					occlusion,
+					scene_color: &self.defaults.black.view,
+					water_depth: &self.defaults.no_water_depth,
+				},
+			)
+		});
 		// the depth pass binds the frame without the texture it draws into
 		let depth_group = scene_depth.as_ref().map(|_| self.frame_bind_group(prepared, &frame_buffer, &light_bindings, FrameViews { shadow: shadow_view, ..self.plain_frame_views() }));
 		// (with the group of the depth pass, which reads nothing the view has yet to draw)
@@ -9313,6 +9611,15 @@ impl Renderer {
 		// share, decals that blend) are made as their draws come
 		{
 			let wanted_for = |families: &DrawFamilies| {
+				let mut families = *families;
+				if demote_water_mirrors {
+					for side in 0..2 {
+						if families.water[side] {
+							families.water_opaque[side] = true;
+							families.water[side] = false;
+						}
+					}
+				}
 				let mut wanted = Vec::new();
 				families.keys(samples, scene_depth.is_some(), lean.opaque, &mut wanted);
 				wanted.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }]);
@@ -9346,17 +9653,18 @@ impl Renderer {
 			}
 		}
 		if let Some(targets) = &ao_targets {
+			let ao_frame_group = opaque_group.as_ref().unwrap_or(&frame_group);
 			if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {
 				let fb_opaque = synced.side.fallback_opaque.iter().map(|&i| &prepared.draws[i as usize]).filter(|draw| draw.occludes && draw.in_frustum(&frustum)).map(|draw| (&draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, draw.double_sided));
 				let fb_cov = synced.side.fallback_coverage.iter().map(|&i| &prepared.draws[i as usize]).filter(|draw| draw.in_frustum(&frustum)).map(|draw| (&draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, draw.double_sided, groups.of(&draw.material)));
-				targets.encode_indirect(lease, &mut encoder, &self.pipelines, &frame_group, cutout_bindless_bg, &camera, mega_vb, mega_ib, synced, fb_opaque, fb_cov, &profile);
+				targets.encode_indirect(lease, &mut encoder, &self.pipelines, ao_frame_group, cutout_bindless_bg, &camera, mega_vb, mega_ib, synced, fb_opaque, fb_cov, &profile);
 			} else {
 				let opaque = visible_draws.iter().copied().filter(|draw| !draw.transparent && !draw.decal && draw.occludes).map(|draw| (&draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, draw.double_sided));
 				// and the parts drawn by coverage where they cover every sample (particle-sa-coverage: Studio's
 				// panel darkens beside the dome map's opaque texels 3 studs in front of it, not beside the cone
 				// map's texels on 3 samples or fewer)
 				let by_coverage = visible_draws.iter().copied().filter(|draw| coverage && draw.write_depth && !draw.highlight_only).map(|draw| (&draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, draw.double_sided, groups.of(&draw.material)));
-				targets.encode(lease, &mut encoder, &self.pipelines, &frame_group, &camera, opaque, by_coverage, &profile);
+				targets.encode(lease, &mut encoder, &self.pipelines, ao_frame_group, &camera, opaque, by_coverage, &profile);
 			}
 			targets.release(lease);
 		}
@@ -9375,8 +9683,6 @@ impl Renderer {
 		// sampled usage too, as the occlusion's targets of these kinds have
 		let color_msaa = (samples > 1).then(|| target("color msaa", HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
 		let color = target("color", HDR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-		// a window's world reads its opaque share from the depth after the opaque parts
-		let opaque_share = request.opaque_share && request.texture && supersample == 1;
 		let depth = target("depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
 		// the occlusion's prepass depth when it is this one (the view at the AO's size and samples): the
 		// main pass starts from it, its hidden fragments rejected before they shade (ao::AoTargets::depth;
@@ -9409,7 +9715,7 @@ impl Renderer {
 			let mut st_decals = Vec::new();
 			for &i in &synced.side.transparent_draws {
 				let draw = &prepared.draws[i as usize];
-				if !draw.in_frustum(&frustum) {
+				if (demote_water_mirrors && draw.water_mirrors) || !draw.in_frustum(&frustum) {
 					continue;
 				}
 				if draw.finished {
@@ -9429,7 +9735,7 @@ impl Renderer {
 			let mut trans = Vec::new();
 			let mut st_decals = Vec::new();
 			for &draw in &visible_draws {
-				if !draw.transparent {
+				if !draw.transparent || (demote_water_mirrors && draw.water_mirrors) {
 					continue;
 				}
 				if draw.finished {
@@ -10047,6 +10353,32 @@ impl Renderer {
 			}
 		}
 		spans.mark("depth pass");
+		if let (Some(sd), Some(grid_buf), Some(wg_rect)) = (&scene_depth, &water_depth_grid, mirror_plan.wg_rect) {
+			let (w16, h16, grid_bytes) = water_depth_layout;
+			encoder.clear_buffer(grid_buf, 0, Some(grid_bytes));
+			let wd = self.pipelines.water_depth(device);
+			let wd_params = WaterDepthParams {
+				origin_grid: [wg_rect[0], wg_rect[1], w16, h16],
+				extent: [render_width, render_height, 0, 0],
+			};
+			let wd_params_buf = lease.buffer("water depth params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&wd_params));
+			let wd_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("water depth"),
+				layout: &wd.layout,
+				entries: &[
+					wgpu::BindGroupEntry { binding: 0, resource: wd_params_buf.as_entire_binding() },
+					wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(sd) },
+					wgpu::BindGroupEntry { binding: 2, resource: grid_buf.as_entire_binding() },
+				],
+			});
+			let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+				label: Some("water depth"),
+				timestamp_writes: profile.compute_pass("water depth"),
+			});
+			pass.set_pipeline(&wd.build);
+			pass.set_bind_group(0, &wd_group, &[]);
+			pass.dispatch_workgroups(wg_rect[2] - wg_rect[0] + 1, wg_rect[3] - wg_rect[1] + 1, 1);
+		}
 		// draws the transparent items onto a pass whose frame group is set: Glass first, back to front
 		// among itself, writing its depth (the opaque scene's copy, bent and tinted, with its reflection),
 		// then the rest in their order, depth-tested against it: what is behind a Glass surface is hidden
@@ -10066,12 +10398,35 @@ impl Renderer {
 				Blended::Part(draw) => Some(*draw),
 				_ => None,
 			});
-			for draw in parts.clone().rev().filter(|draw| draw.with_glass).chain(parts.filter(|draw| draw.glass)) {
-				pass.set_pipeline(self.pipelines.get(match (draw.glass, draw.water) {
-					(true, true) => Key::Water(samples, draw.double_sided),
-					(true, false) => Key::Glass(samples, draw.double_sided),
-					_ => Key::Transparent(samples, draw.double_sided),
-				}));
+			for draw in parts.clone().rev().filter(|draw| draw.with_glass) {
+				pass.set_pipeline(self.pipelines.get(Key::Transparent(samples, draw.double_sided)));
+				pass.set_bind_group(1, groups.of(&draw.material), &[]);
+				pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
+				pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+				pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
+			}
+			// Terrain water writes depth without blending: draw front faces front-to-back first so
+			// hardware early-Z rejects hidden undersides (drawn second) and occluded chunks.
+			let mut water_front = parts.clone().rev().filter(|draw| draw.glass && draw.water).peekable();
+			if water_front.peek().is_some() {
+				pass.set_pipeline(self.pipelines.get(Key::Water(samples, false)));
+				let mut runs = runs::Runs::new(1);
+				for draw in water_front {
+					runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+				}
+				runs.finish(pass);
+			}
+			let mut water_back = parts.clone().filter(|draw| draw.glass && draw.water && draw.double_sided).peekable();
+			if water_back.peek().is_some() {
+				pass.set_pipeline(self.pipelines.get(Key::WaterBack(samples)));
+				let mut runs = runs::Runs::new(1);
+				for draw in water_back {
+					runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+				}
+				runs.finish(pass);
+			}
+			for draw in parts.filter(|draw| draw.glass && !draw.water) {
+				pass.set_pipeline(self.pipelines.get(Key::Glass(samples, draw.double_sided)));
 				pass.set_bind_group(1, groups.of(&draw.material), &[]);
 				pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
 				pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -10306,12 +10661,31 @@ impl Renderer {
 			let draw_opaque = |pass: &mut wgpu::RenderPass, draws: &mut dyn Iterator<Item = &DrawItem>, double_sided: bool| {
 				let mut draws = draws.peekable();
 				while let Some(water) = draws.peek().map(|draw| draw.water) {
-					pass.set_pipeline(self.pipelines.get(if water { Key::WaterOpaque(samples, double_sided) } else { Key::Opaque(samples, double_sided) }));
-					let mut runs = runs::Runs::new(1);
-					while let Some(draw) = draws.next_if(|draw| draw.water == water) {
-						runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+					if water && double_sided {
+						let mut water_draws: Vec<&DrawItem> = Vec::new();
+						while let Some(draw) = draws.next_if(|draw| draw.water) {
+							water_draws.push(draw);
+						}
+						pass.set_pipeline(self.pipelines.get(Key::WaterOpaque(samples, false)));
+						let mut runs = runs::Runs::new(1);
+						for &draw in &water_draws {
+							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+						}
+						runs.finish(pass);
+						pass.set_pipeline(self.pipelines.get(Key::WaterOpaqueBack(samples)));
+						let mut runs = runs::Runs::new(1);
+						for &draw in &water_draws {
+							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+						}
+						runs.finish(pass);
+					} else {
+						pass.set_pipeline(self.pipelines.get(if water { Key::WaterOpaque(samples, double_sided) } else { Key::Opaque(samples, double_sided) }));
+						let mut runs = runs::Runs::new(1);
+						while let Some(draw) = draws.next_if(|draw| draw.water == water) {
+							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+						}
+						runs.finish(pass);
 					}
-					runs.finish(pass);
 				}
 			};
 			pass.set_bind_group(0, opaque_group.as_ref().unwrap_or(&frame_group), &[]);
@@ -10378,6 +10752,21 @@ impl Renderer {
 						}
 					}
 				}
+				if demote_water_mirrors {
+					for double_sided in [false, true] {
+						let mut sided = synced
+							.side
+							.glass_draws
+							.iter()
+							.map(|&i| &prepared.draws[i as usize])
+							.filter(|draw| draw.water_mirrors && draw.double_sided == double_sided && draw.in_frustum(&frustum))
+							.peekable();
+						if sided.peek().is_none() {
+							continue;
+						}
+						draw_opaque(&mut pass, &mut sided, double_sided);
+					}
+				}
 			} else {
 				for double_sided in [false, true] {
 					// (a pipeline no part in view draws with is not made: Pipelines::get)
@@ -10428,6 +10817,19 @@ impl Renderer {
 							runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
 						}
 						runs.finish(&mut pass);
+					}
+				}
+				if demote_water_mirrors {
+					for double_sided in [false, true] {
+						let mut sided = visible_draws
+							.iter()
+							.copied()
+							.filter(|draw| draw.water_mirrors && draw.double_sided == double_sided)
+							.peekable();
+						if sided.peek().is_none() {
+							continue;
+						}
+						draw_opaque(&mut pass, &mut sided, double_sided);
 					}
 				}
 			}
@@ -11703,6 +12105,7 @@ pub struct FrameViews<'a> {
 	scene_depth: &'a wgpu::TextureView,
 	occlusion: &'a wgpu::TextureView,
 	scene_color: &'a wgpu::TextureView,
+	water_depth: &'a wgpu::Buffer,
 }
 
 fn drawn_boxes(meshes: &[Result<(Arc<GpuMesh>, Affine3A, bool)>]) -> Vec<Option<(Vec3, Vec3)>> {

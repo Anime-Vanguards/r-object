@@ -102,3 +102,13 @@
 			}
 		}
 	}
+
+	/// `water_depth.wgsl` parses and validates cleanly through naga (including atomic and bitcast ops for Metal/Vulkan).
+	#[test]
+	fn water_depth_shader_validates() {
+		let source = include_str!("../../../shaders/water_depth.wgsl");
+		let module = wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|error| panic!("water_depth.wgsl: {}", error.emit_to_string(source)));
+		let mut validator = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all());
+		validator.validate(&module).unwrap_or_else(|error| panic!("water_depth.wgsl validation: {error:?}"));
+		assert!(module.entry_points.iter().any(|entry| entry.name == "cs_water_depth"), "missing cs_water_depth entry point");
+	}

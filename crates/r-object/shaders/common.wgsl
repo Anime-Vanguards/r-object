@@ -104,6 +104,8 @@ struct Frame {
 	// x the camera's near plane over its far one, 0 without one (near_over_distance); yzw the display colour of a ViewportFrame's background that is
 	// drawn under the frame's picture already (render::Background::Frame `under`; 0 for any other view)
 	planes: vec4<f32>,
+	// x world-Y ceiling above all mirrorable opaque draws (with 2-pixel margin), w 1 when active and camera lies above it (mesh.wgsl `fs_water`)
+	water_mirror: vec4<f32>,
 }
 
 

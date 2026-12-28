@@ -930,6 +930,9 @@ pub struct DrawItem {
 	/// after it has. A view at a level that mirrors nothing draws it with the opaque parts (levels::for_view)
 	#[doc(hidden)]
 	pub water_mirrors: bool,
+	/// Water with WaterReflectance > 0 (opaque or transparent) that can mirror opaque parts
+	#[doc(hidden)]
+	pub water_reflects: bool,
 	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
 	/// everything else that blends, and writes no depth, so what is behind it draws over it too
 	#[doc(hidden)]
@@ -994,6 +997,7 @@ impl DrawItem {
 			&& self.drawn_last == other.drawn_last
 			&& self.water == other.water
 			&& self.water_mirrors == other.water_mirrors
+			&& self.water_reflects == other.water_reflects
 			&& self.on_top == other.on_top
 			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
@@ -1137,9 +1141,11 @@ impl DrawFamilies {
 				(full, Key::Opaque(samples, flag)),
 				(simple, Key::OpaqueSimple(samples, flag)),
 				(self.covered[index], Key::Coverage(samples, flag)),
-				(self.water_opaque[index], Key::WaterOpaque(samples, flag)),
+				(self.water_opaque[index], Key::WaterOpaque(samples, false)),
+				(flag && self.water_opaque[index], Key::WaterOpaqueBack(samples)),
 				(self.glass[index], Key::Glass(samples, flag)),
-				(self.water[index], Key::Water(samples, flag)),
+				(self.water[index], Key::Water(samples, false)),
+				(flag && self.water[index], Key::WaterBack(samples)),
 				(self.blended[index], Key::Transparent(samples, flag)),
 				(self.blended_depth[index], Key::CutoutDepth(samples, flag)),
 				(self.decals[index], Key::Decal(samples, flag)),

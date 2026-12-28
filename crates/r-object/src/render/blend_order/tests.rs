@@ -558,6 +558,7 @@ fn test_make_draw(
 		glass,
 		water: false,
 		water_mirrors: false,
+		water_reflects: false,
 		with_glass: false,
 		by_size: false,
 		drawn_last: false,
