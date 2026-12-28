@@ -175,7 +175,7 @@
       "volume": 0.25,
       "groupVolume": 0.5,
       "playbackSpeed": 1.0,
-      "timePosition": 1.5,
+      "timePosition": 0.0,
       "looped": false,
       "playbackRegion": null,
       "loopRegion": null
