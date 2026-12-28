@@ -5670,6 +5670,168 @@
 		}
 	}
 
+	/// Where a trail's texture lies comes from the recorded changes alone: a moment resolved alone has the same points and places in
+	/// the image, bit for bit, as one that a clip comes to frame by frame, or by fewer frames, its history let go of on the way.
+	#[test]
+	fn a_changed_trail_s_texture_lies_the_same_alone_and_in_a_clip() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+		use serde_json::json;
+
+		let set = |at: f32, name: &str, value: serde_json::Value| Action { at: at / 60.0, target: "Docs.Mover.Ribbon".into(), set: [(name.to_string(), value)].into_iter().collect(), ..Default::default() };
+		let switch = |at: f32, on: bool| Action { at: at / 60.0, target: "Docs.Mover.Ribbon".into(), enabled: Some(on), ..Default::default() };
+		// the TextureMode in the file, whether it is laid otherwise than the points say at the end, and what changes at which frame
+		let changes: [(u32, bool, Vec<Action>); 9] = [
+			(2, false, vec![switch(20.0, false), switch(30.0, true), switch(70.0, false), switch(75.0, true)]),
+			(2, false, vec![set(20.0, "TextureLength", json!(1.0)), set(40.0, "TextureMode", json!(2))]),
+			(2, true, vec![set(20.0, "TextureLength", json!(0.5)), switch(35.0, false), set(40.0, "TextureLength", json!(2.0)), switch(50.0, true), set(77.0, "TextureLength", json!(0.7))]),
+			(0, true, vec![set(33.0, "TextureMode", json!(2)), set(50.0, "TextureMode", json!(1)), switch(60.0, false), set(62.0, "TextureMode", json!(2)), switch(66.0, true)]),
+			(1, true, vec![set(10.0, "MaxLength", json!(1.5)), set(30.0, "TextureMode", json!(0)), set(82.0, "TextureMode", json!(2))]),
+			// points a short Lifetime or MaxLength let go of are not there again in the Stretch that Static takes over
+			(0, true, vec![set(20.0, "Lifetime", json!(0.1)), set(40.0, "Lifetime", json!(0.4)), set(60.0, "TextureMode", json!(2)), set(61.0, "Lifetime", json!(0.1))]),
+			(2, false, vec![set(20.0, "TextureLength", json!(0.5)), Action { at: 0.5, target: "Docs.Mover.Ribbon".into(), clear: true, ..Default::default() }]),
+			(0, true, vec![set(20.0, "MaxLength", json!(0.8)), set(58.0, "MaxLength", json!(0)), set(60.0, "TextureMode", json!(2)), set(72.0, "TextureLength", json!(0.4))]),
+			(2, true, vec![set(15.0, "Lifetime", json!(0.1)), set(17.0, "TextureLength", json!(0)), set(30.0, "Lifetime", json!(2)), set(60.0, "TextureLength", json!(1.3))]),
+		];
+		for (case, (mode, laid, actions)) in changes.into_iter().enumerate() {
+			for min_length in [0.0f32, 0.1, 0.7] {
+				let mut model = ModelBuilder::new("Docs");
+				let mover = model.part(&PartSpec { name: "Mover".into(), ..Default::default() });
+				let ends = ["End0", "End1"].map(|name| model.child(mover, InstanceBuilder::new("Attachment").with_name(name)));
+				let builder = InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Lifetime", 0.3f32).with_property("MinLength", min_length);
+				let trail = model.child(mover, builder.with_property("TextureLength", 1.0f32).with_property("TextureMode", Enum::from_u32(mode)));
+				model.set(trail, "Attachment0", ends[0]);
+				model.set(trail, "Attachment1", ends[1]);
+				// ends that go different ways, and rest for a while
+				let motion = ends.iter().enumerate().map(|(end, _)| {
+					let keys = (0..=90).map(|frame| {
+						let t = (if frame < 44 { frame } else { frame.max(56) - 12 }) as f32 / 60.0;
+						MotionKey { at: frame as f32 / 60.0, cframe: vec![9.0 * t, (t * (4.0 + end as f32)).sin() + end as f32, 0.0], ..Default::default() }
+					});
+					Motion { target: format!("Docs.Mover.End{end}"), keys: keys.collect(), ..Default::default() }
+				});
+				let playback = Playback { motion: motion.collect(), actions: actions.clone(), ..Default::default() };
+				let mut document = model.into_document();
+				let still = document.copy();
+				let mut drawn = |resolved: &super::Resolved<'_>| drawn_scene(resolved, &mut document).trails.remove(0);
+				// (also halfway between two frames)
+				let alone: Vec<_> = (0..=180).map(|moment| drawn(&playback.resolve_at(&still, moment as f32 / 120.0).unwrap())).collect();
+				for step in [1, 7, 29] {
+					let mut resolved = playback.resolve_at(&still, 0.0).unwrap();
+					for moment in (0..=180).step_by(step) {
+						assert!(resolved.at(moment as f32 / 120.0));
+						assert_eq!(drawn(&resolved), alone[moment], "case {case}, MinLength {min_length}, {moment}/120 s, each {step}. moment");
+					}
+				}
+				assert_eq!(alone[180].laid.places().is_some(), laid, "case {case}");
+			}
+		}
+	}
+
+	/// A Trail that goes 8 studs a second, with a Lifetime of 0.5 s, a TextureLength as given and a TextureMode of `mode`, changed by
+	/// `changes` (when, what, to what), on `frames`.
+	fn changed_ribbon(mode: u32, texture_length: f32, frames: &[f32], changes: &[(f32, &str, f32)]) -> (crate::scene::load::Document, Playback) {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = ModelBuilder::new("Docs");
+		let mover = model.part(&PartSpec { name: "Mover".into(), ..Default::default() });
+		let ends = ["End0", "End1"].map(|name| model.child(mover, InstanceBuilder::new("Attachment").with_name(name)));
+		let builder = InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Lifetime", 0.5f32).with_property("MinLength", 0.0f32);
+		let trail = model.child(mover, builder.with_property("TextureLength", texture_length).with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(mode)));
+		model.set(trail, "Attachment0", ends[0]);
+		model.set(trail, "Attachment1", ends[1]);
+		let motion = (0..2).map(|end| {
+			let keys = frames.iter().map(|&at| MotionKey { at, cframe: vec![8.0 * at, end as f32, 0.0], easing: Some("Linear".into()), ..Default::default() });
+			Motion { target: format!("Docs.Mover.End{end}"), keys: keys.collect(), ..Default::default() }
+		});
+		let actions = changes.iter().map(|&(at, name, value)| Action { at, target: "Docs.Mover.Ribbon".into(), set: [(name.to_string(), serde_json::json!(value))].into_iter().collect(), ..Default::default() });
+		let playback = Playback { motion: motion.collect(), actions: actions.collect(), frames: Some(frames.to_vec()), ..Default::default() };
+		(model.into_document(), playback)
+	}
+
+	/// What is drawn between two frames that lie further apart than others lets go of no point that a change at the later one still
+	/// lays the texture from.
+	#[test]
+	fn a_changed_trail_s_texture_lies_the_same_alone_and_in_a_clip_on_uneven_frames() {
+		let frames = [0.0, 0.125, 0.25, 0.375, 0.6875, 0.75, 1.125, 1.15625];
+		for changes in [&[(0.6875, "TextureMode", 2.0)][..], &[(0.6875, "TextureMode", 2.0), (0.75, "TextureMode", 0.0), (1.125, "TextureMode", 2.0)], &[(0.375, "Lifetime", 0.25), (0.6875, "Lifetime", 2.0), (0.75, "TextureMode", 2.0)]] {
+			let (mut document, playback) = changed_ribbon(0, 1.0, &frames, changes);
+			let still = document.copy();
+			let mut drawn = |resolved: &super::Resolved<'_>| drawn_scene(resolved, &mut document).trails.remove(0);
+			let alone: Vec<_> = (0..=40).map(|moment| drawn(&playback.resolve_at(&still, moment as f32 / 32.0).unwrap())).collect();
+			for step in [1, 3] {
+				let mut resolved = playback.resolve_at(&still, 0.0).unwrap();
+				for moment in (0..=40).step_by(step) {
+					assert!(resolved.at(moment as f32 / 32.0));
+					assert_eq!(drawn(&resolved), alone[moment], "{changes:?}, {moment}/32 s, each {step}. moment");
+				}
+			}
+		}
+	}
+
+	/// A trail that is Stretch and Static by turns lays it anew at each frame: of a long recording only what is out is kept and read.
+	#[test]
+	fn a_trail_that_changes_at_each_frame_keeps_only_what_is_out() {
+		let frames: Vec<f32> = (0..1200).map(|frame| frame as f32 / 60.0).collect();
+		let changes: Vec<_> = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "TextureMode", (index % 2 * 2) as f32)).collect();
+		let (mut document, playback) = changed_ribbon(0, 1.0, &frames, &changes);
+		let still = document.copy();
+		let resolved = playback.resolve_at(&still, frames[1199]).unwrap();
+		assert!(drawn_scene(&resolved, &mut document).trails[0].laid.places().is_some());
+		let kept: Vec<usize> = resolved.trails.lock().values().map(|scan| scan.points.len()).collect();
+		assert!(kept.len() == 1 && kept[0] <= 32, "{kept:?} points of 1200 kept, Lifetime 0.5 s");
+	}
+
+	/// However close together a recording's frames lie, each goes through [`MOST_POINTS`] of a trail at most for what cuts it, for what
+	/// that moves up and for a texture laid anew, before the first change and after it. The oldest points over them go for good, the
+	/// same in a moment drawn alone and in a clip.
+	#[test]
+	fn a_changed_trail_goes_through_so_many_points_a_frame_at_most() {
+		use crate::scene::trails::MOST_POINTS;
+		for count in [2_000usize, 20_000] {
+			let frames: Vec<f32> = (0..count).map(|frame| frame as f32 / count as f32).collect();
+			let turns = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "TextureMode", (index % 2 * 2) as f32)).collect();
+			// one late change, one early, and Stretch and Static by turns: how many times the most points a frame goes through
+			for (changes, most) in [(vec![(0.9, "TextureLength", 0.5)], 1.0), (vec![(0.1, "TextureLength", 0.5)], 2.0), (turns, 2.5)] {
+				let (mut document, playback) = changed_ribbon(2, 1.0, &frames, &changes);
+				let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+				// (12,000 of 20,000 points are out at once)
+				for (name, value) in [("Lifetime", 0.6f32), ("MaxLength", 1e9)] {
+					document.dom.get_by_ref_mut(trail).unwrap().properties.insert(name.into(), rbx_dom_weak::types::Variant::Float32(value));
+				}
+				let still = document.copy();
+				let mut drawn = |resolved: &super::Resolved<'_>| drawn_scene(resolved, &mut document).trails.remove(0);
+				let resolved = playback.resolve_at(&still, frames[count - 1]).unwrap();
+				let alone = drawn(&resolved);
+				let visited = resolved.trail_points_visited.load(std::sync::atomic::Ordering::Relaxed) as f64 / count as f64;
+				assert!(visited > 0.0 && visited <= most * MOST_POINTS as f64, "{count} frames, {} changes: {visited} points a frame", changes.len());
+				assert_eq!(alone.points.len(), if count > MOST_POINTS { MOST_POINTS + 1 } else { 1_201 }, "{count} frames, {} changes", changes.len());
+				let mut clip = playback.resolve_at(&still, 0.0).unwrap();
+				for moment in [count / 2, count * 9 / 10, count - 1] {
+					assert!(clip.at(frames[moment]));
+					let stepped = drawn(&clip);
+					assert!(stepped == if moment == count - 1 { alone.clone() } else { drawn(&playback.resolve_at(&still, frames[moment]).unwrap()) }, "{count} frames, {} changes: frame {moment} in a clip", changes.len());
+					// (what is drawn before the first change can't depend on whether it comes: all that is out)
+					assert!(changes[0].0 < 0.5 || moment != count / 2 || stepped.points.len() > count / 2, "{} points before the change", stepped.points.len());
+				}
+			}
+		}
+	}
+
+	/// The TextureLength the texture lay by before its first change is the file's, not a number too.
+	#[test]
+	fn a_changed_trail_s_texture_lay_by_the_file_s_length_before() {
+		let frames: Vec<f32> = (0..30).map(|frame| frame as f32 / 60.0).collect();
+		let laid = [f32::NAN, 0.0, 1.0].map(|length| {
+			let (mut document, playback) = changed_ribbon(2, length, &frames, &[(0.25, "TextureLength", 1.5)]);
+			let still = document.copy();
+			drawn_scene(&playback.resolve_at(&still, frames[29]).unwrap(), &mut document).trails.remove(0).laid
+		});
+		assert_eq!(laid[0], laid[1]);
+		assert_ne!(laid[0], laid[2]);
+	}
+
 	/// Legacy `Fire` expands into two `ParticleEmitter` systems (flame + secondary wisps) sharing one
 	/// `Ref` with distinct seeds and boxes. Near the viewer frustum edge, per-system viewer
 	/// masking keyed by `(referent, emitter.seed)` must produce identical births regardless of

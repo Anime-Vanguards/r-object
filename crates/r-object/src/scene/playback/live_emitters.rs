@@ -271,7 +271,13 @@ impl LiveEmitters {
 	}
 
 	/// Drop revised scans before alignment can park one or the steady path can consume one.
-	pub(super) fn revise_beams(&mut self, revised: &HashMap<Ref, f32>) {
+	/// A scene that let go of its past (`forgot`) keeps a trail's: the change counts from the next frame on.
+	pub(super) fn revise(&mut self, revised: &HashMap<Ref, f32>, forgot: bool) {
+		for slot in self.trails.iter_mut().filter(|_| !forgot) {
+			if slot.scan.as_ref().is_some_and(|scan| scan.revised(revised.get(&slot.referent))) {
+				slot.scan = None;
+			}
+		}
 		for slot in &mut self.beams {
 			if let Some(&at) = revised.get(&slot.referent)
 				&& slot.scan.is_some_and(|scan| at <= scan.time + 1e-6)

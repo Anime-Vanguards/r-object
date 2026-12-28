@@ -87,6 +87,259 @@
 		(roots, actions, motion)
 	}
 
+	/// A Trail "Ribbon" between "End0" and "End1", in a file.
+	fn ribbon(lifetime: f32, min_length: f32, mode: u32) -> Vec<u8> {
+		ribbon_of(lifetime, min_length, mode, 0.0)
+	}
+
+	fn ribbon_of(lifetime: f32, min_length: f32, mode: u32, max_length: f32) -> Vec<u8> {
+		let trail = InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Lifetime", lifetime).with_property("MinLength", min_length).with_property("MaxLength", max_length);
+		model(vec![InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Part").with_name("Holder").with_property("Transparency", 1.0f32).with_children([
+			InstanceBuilder::new("Attachment").with_name("End0"),
+			InstanceBuilder::new("Attachment").with_name("End1"),
+			trail.with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(mode)),
+		]))])
+	}
+
+	/// A take at frame `i` of it: how far along it is, and what a script sets on it (at which frame, what, to what; "Enabled" too).
+	fn ribbon_take(i: u32, x: f64, sets: &[(u32, &str, f64)]) -> serde_json::Value {
+		let end = |name: &str, y: f64| serde_json::json!({"target": format!("World.Holder.{name}"), "keys": [{"at": at(i), "cframe": [x, y, 0]}]});
+		let actions = sets.iter().map(|&(when, name, value)| match name {
+			"Enabled" => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "enabled": value > 0.0}),
+			"End1" => serde_json::json!({"at": at(when), "target": "World.Holder.End1", "set": {"Position": [f64::from(when) * 0.13, value, 0]}}),
+			_ => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "set": {name: value}}),
+		});
+		serde_json::json!({"frames": [at(i)], "motion": [end("End0", 1.0 + (x * 2.0).sin()), end("End1", -1.0)], "actions": actions.collect::<Vec<_>>()})
+	}
+
+	/// The same with the ends set, not in motion, and the second out of the world for the frames `out`.
+	fn ribbon_set(i: u32, mut take: serde_json::Value, out: std::ops::Range<u32>) -> serde_json::Value {
+		let target = "World.Holder.End1";
+		let mut actions: Vec<_> = [(out.start, ""), (out.end, "World.Holder")].into_iter().filter(|&(when, _)| when == i && !out.is_empty())
+			.map(|(_, parent)| serde_json::json!({"at": at(i), "target": target, "parent": parent})).collect();
+		for motion in take["motion"].as_array().unwrap().iter().filter(|motion| motion["target"] != target || !out.contains(&i)) {
+			actions.push(serde_json::json!({"at": at(i), "target": motion["target"], "set": {"Position": motion["keys"][0]["cframe"]}}));
+		}
+		actions.extend(take["actions"].as_array().unwrap().iter().cloned());
+		(take["motion"], take["actions"]) = (serde_json::json!([]), actions.into());
+		take
+	}
+
+	fn push_ribbon(live: &mut Live, file: &[u8], take: &serde_json::Value) {
+		let refs = ["0", "1"].map(|end| ("World.Holder.Ribbon".to_string(), format!("Attachment{end}"), format!("World.Holder.End{end}")));
+		let first = take["frames"][0] == 0.0;
+		let (scene, parents, refs): (_, &[String], &[_]) = if first { (Some(file), &[String::new()], &refs) } else { (None, &[], &[]) };
+		live.push(LiveFrame { scene, parents, refs, playback: &serde_json::to_vec(take).unwrap(), camera: b"[]" }).unwrap();
+	}
+
+	/// The takes as one recording, with the file it is of.
+	fn recorded_ribbon(file: &[u8], takes: &[serde_json::Value]) -> (load::Document, Playback) {
+		let mut document = load::read_bytes(file).unwrap();
+		let find = |name: &str| document.dom.descendants().find(|instance| instance.name == name).unwrap().referent();
+		let (trail, ends) = (find("Ribbon"), ["End0", "End1"].map(find));
+		for (index, end) in ends.into_iter().enumerate() {
+			document.dom.get_by_ref_mut(trail).unwrap().properties.insert(format!("Attachment{index}").as_str().into(), rbx_dom_weak::types::Variant::Ref(end));
+		}
+		let all = |name: &str| takes.iter().flat_map(|take| take[name].as_array().unwrap().clone()).collect::<Vec<_>>();
+		let motion: Vec<_> = (0..takes[0]["motion"].as_array().unwrap().len()).map(|end| {
+			let keys = takes.iter().flat_map(|take| take["motion"][end]["keys"].as_array().unwrap().clone()).collect::<Vec<_>>();
+			serde_json::json!({"target": takes[0]["motion"][end]["target"], "keys": keys})
+		}).collect();
+		(document, serde_json::from_value(serde_json::json!({"frames": all("frames"), "motion": motion, "actions": all("actions"), "play": true})).unwrap())
+	}
+
+	/// (none while an end is out of the world)
+	fn laid(scene: &Scene) -> Option<(Vec<crate::scene::trails::TrailPoint>, crate::scene::trails::Laid, f32)> {
+		scene.trails.first().map(|trail| (trail.points.clone(), trail.laid.clone(), trail.dropped_length))
+	}
+
+	/// A Trail that is switched off and on and whose TextureLength, TextureMode, Lifetime and MaxLength change lies the same, bit for
+	/// bit, in a frame of the recording drawn alone, in a clip of it and in a live view, also in one that forgets behind the frame drawn.
+	/// So does one whose ends are set and leave the world for a while.
+	#[test]
+	fn a_changed_trail_s_texture_lies_the_same_alone_in_a_clip_and_live() {
+		let changes: [(u32, &str, f64); 18] = [
+			(15, "TextureMode", 2.0), (25, "TextureLength", 0.5), (32, "Enabled", 0.0), (36, "TextureLength", 1.5), (40, "Enabled", 1.0), (50, "Enabled", 0.0), (51, "Enabled", 1.0), (63, "TextureLength", 0.5),
+			(80, "TextureMode", 1.0), (80, "TextureLength", 0.8), (90, "Enabled", 0.0), (94, "Enabled", 1.0), (100, "TextureMode", 2.0), (106, "MaxLength", 1.0), (112, "MaxLength", 0.0), (116, "Lifetime", 0.1), (120, "Lifetime", 1.0),
+			(124, "TextureLength", 0.0),
+		];
+		for (min_length, set) in [(0.0f32, false), (0.1, false), (0.7, false), (0.0, true), (0.1, true), (0.7, true)] {
+			let file = ribbon(0.4, min_length, 0);
+			let takes: Vec<_> = (0..140).map(|i| {
+				let sets: Vec<_> = changes.into_iter().filter(|change| change.0 == i).collect();
+				// (rests for a while)
+				let take = ribbon_take(i, f64::from(if i < 60 { i } else { i.max(72) - 12 }) * 0.13, &sets);
+				if set { ribbon_set(i, take, 43..47) } else { take }
+			}).collect();
+			let live = |fast: bool| Live::new().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let (mut kept, mut slow, mut forgetting, mut anew) = (live(true), live(false), live(true), Live::new().with_mode(super::Mode::Anew));
+			let (mut document, recording) = recorded_ribbon(&file, &takes);
+			let still = document.copy();
+			let mut drawn = |resolved: &crate::scene::playback::Resolved<'_>| {
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				resolved.apply_history(&document, &mut scene);
+				undo.restore(&mut document);
+				laid(&scene)
+			};
+			let mut clip = recording.resolve_at(&still, 0.0).unwrap();
+			let mut changed = 0;
+			for (i, take) in takes.iter().enumerate() {
+				for live in [&mut kept, &mut slow, &mut forgetting, &mut anew] {
+					push_ribbon(live, &file, take);
+				}
+				forgetting.forget_before(forgetting.time());
+				let trail = laid(kept.frame().unwrap());
+				assert_eq!(laid(slow.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: without the fast history");
+				assert_eq!(laid(forgetting.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: forgetting");
+				assert_eq!(laid(anew.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: each frame anew");
+				let time = at(i as u32) as f32;
+				assert!(clip.at(time));
+				assert_eq!(drawn(&clip), trail, "MinLength {min_length}, set: {set}, frame {i}: in a clip");
+				assert_eq!(trail.is_none(), set && (43..47).contains(&i), "set: {set}, frame {i}");
+				changed += usize::from(trail.as_ref().is_some_and(|trail| trail.1.places().is_some()));
+				if i % 7 == 3 {
+					assert_eq!(drawn(&recording.resolve_at(&still, time).unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: alone");
+					let mut once = live(true);
+					takes[..=i].iter().for_each(|take| push_ribbon(&mut once, &file, take));
+					assert_eq!(laid(once.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: read at once");
+				}
+			}
+			assert!((60..120).contains(&changed), "{changed} of 140 frames laid");
+		}
+	}
+
+	/// A change that comes with a later take than the one of its frame lays the texture as if it had come in time, where the scene
+	/// goes on from the frame before and where it is resolved anew.
+	#[test]
+	fn a_late_change_lays_a_live_trail_s_texture_as_one_in_time() {
+		for (first, late) in [(None, [(15, "TextureLength", 0.5)]), (Some((5, "TextureLength", 0.8)), [(15, "TextureLength", 0.5)]), (Some((5, "TextureMode", 1.0)), [(17, "TextureMode", 2.0)]), (Some((5, "TextureLength", 0.8)), [(15, "MaxLength", 0.6)]), (Some((5, "TextureLength", 0.8)), [(15, "Enabled", 0.0)]), (Some((5, "TextureLength", 0.8)), [(15, "End1", -3.0)])] {
+			for (min_length, rebuilt, set) in [(0.0f32, false), (0.7, false), (0.0, true), (0.7, true)].into_iter().flat_map(|(min_length, rebuilt)| [false, true].map(|set| (min_length, rebuilt, set))) {
+				// (a place can come late only for ends that are set)
+				if late[0].1 == "End1" && !set {
+					continue;
+				}
+				let file = ribbon(0.4, min_length, 2);
+				let part = model(vec![InstanceBuilder::new("Part").with_name("Late")]);
+				let run = |when: u32, each: bool| {
+					let mut live = Live::new().with_mode(super::Mode::Kept);
+					for i in 0..30 {
+						let sets: Vec<_> = first.into_iter().filter(|change| change.0 == i).chain(late.into_iter().filter(|_| i == when)).collect();
+						let take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+						push_ribbon(&mut live, &file, &if set { ribbon_set(i, take, 0..0) } else { take });
+						if rebuilt && i == 21 {
+							live.push(LiveFrame { scene: Some(&part), parents: &[String::new()], playback: b"{}", ..Default::default() }).unwrap();
+						}
+						if each {
+							live.frame().unwrap();
+						}
+					}
+					laid(live.frame().unwrap())
+				};
+				let in_time = run(late[0].0, false);
+				assert_eq!(run(21, true), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}");
+				assert_eq!(run(21, false), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}: drawn once");
+			}
+		}
+	}
+
+	/// A live scene with a tween anywhere is resolved anew at each frame. It goes on from what it read of a changed trail, and reads
+	/// it again only where something came late for a frame it had read.
+	#[test]
+	fn a_changed_live_trail_beside_a_tween_reads_each_frame_once() {
+		let changes = [(5, "TextureLength", 0.5), (12, "TextureMode", 1.0), (20, "TextureMode", 2.0), (20, "Enabled", 0.0), (24, "Enabled", 1.0), (40, "MaxLength", 0.6), (50, "TextureLength", 1.5)];
+		for (min_length, set) in [(0.0f32, false), (0.7, false), (0.0, true)] {
+			let file = ribbon(0.4, min_length, 2);
+			let [mut plain, mut tweened] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+			tweened.playback.tweens = serde_json::from_value(serde_json::json!([{"target": "World.Holder", "property": "Reflectance", "to": 0.5, "at": 0.0, "duration": 0.5}])).unwrap();
+			let mut read = Vec::new();
+			for i in 0..80 {
+				// (one comes ten frames late)
+				let sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).chain((i == 70).then_some((60, "TextureLength", 0.8))).collect();
+				let mut take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+				if set {
+					take = ribbon_set(i, take, 0..0);
+				}
+				push_ribbon(&mut plain, &file, &take);
+				push_ribbon(&mut tweened, &file, &take);
+				assert_eq!(laid(tweened.frame().unwrap()), laid(plain.frame().unwrap()), "MinLength {min_length}, set: {set}, frame {i}");
+				read.push(tweened.kept.as_ref().unwrap().0.resolved().trail_frames_scanned.load(std::sync::atomic::Ordering::Relaxed));
+			}
+			// (all of them at the first change and at the late one, but for the three it leaves out while the trail is off)
+			let expected: Vec<_> = (0..80).map(|i| match i { 5 => 6, 70 => 68, _ => 1 }).collect();
+			assert_eq!(read, expected, "MinLength {min_length}, set: {set}");
+			assert_eq!(tweened.remade(), 79, "each after the first is resolved anew");
+		}
+	}
+
+	/// A trail with more points than a changed one keeps loses the oldest at its first change, the same in a live scene, in one that
+	/// forgot its past and in a frame drawn alone.
+	#[test]
+	fn a_live_trail_keeps_the_most_points_as_a_recording_does() {
+		use crate::scene::trails::MOST_POINTS;
+		let count = MOST_POINTS + 1_000;
+		let file = ribbon(20.0, 0.0, 0);
+		let at = |i: usize| i as f64 / 8192.0;
+		let take = |range: std::ops::Range<usize>, sets: serde_json::Value| {
+			let motion = [("End0", 1.0), ("End1", -1.0)].map(|(name, y)| {
+				let keys: Vec<_> = range.clone().map(|i| serde_json::json!({"at": at(i), "cframe": [at(i) * 8.0, y, 0]})).collect();
+				serde_json::json!({"target": format!("World.Holder.{name}"), "keys": keys})
+			});
+			let actions: Vec<_> = sets.as_object().unwrap().iter().map(|(name, value)| serde_json::json!({"at": at(range.start), "target": "World.Holder.Ribbon", "set": {name: value}})).collect();
+			serde_json::json!({"frames": range.clone().map(at).collect::<Vec<_>>(), "motion": motion, "actions": actions})
+		};
+		let none = serde_json::json!({});
+		let takes = [take(0..count, none.clone()), take(count..count + 1, serde_json::json!({"TextureMode": 2})), take(count + 1..count + 2, none.clone()), take(count + 2..count + 50, none)];
+		let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		let (mut document, recording) = recorded_ribbon(&file, &takes);
+		let still = document.copy();
+		for (index, take) in takes.iter().enumerate() {
+			push_ribbon(&mut kept, &file, take);
+			push_ribbon(&mut forgetting, &file, take);
+			let trail = laid(kept.frame().unwrap());
+			assert_eq!(trail.as_ref().unwrap().0.len(), if index == 0 { count } else { MOST_POINTS + 1 });
+			assert!(laid(forgetting.frame().unwrap()) == trail, "take {index}: forgetting");
+			let gone = forgetting.forget_before_all(forgetting.time());
+			assert!(index > 0 || gone.track_keys > 0);
+			let resolved = recording.resolve_at(&still, take["frames"].as_array().unwrap().last().unwrap().as_f64().unwrap() as f32).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			undo.restore(&mut document);
+			assert!(laid(&scene) == trail, "take {index}: alone");
+		}
+	}
+
+	/// A Lifetime that grows once the scene let go of its past brings no point back, and leaves the texture where it lay. Nor does the
+	/// first change cut another number of points then.
+	#[test]
+	fn a_longer_lifetime_leaves_a_live_trail_s_texture_that_forgot_its_past() {
+		for (mode, max_length, changes) in [
+			(2, 0.0, &[(10, "TextureLength", 0.5), (15, "TextureLength", 1.5), (31, "Lifetime", 1.0)][..]),
+			(2, 0.0, &[(31, "Lifetime", 1.0), (35, "TextureMode", 1.0), (38, "TextureMode", 2.0)]),
+			(2, 0.0, &[(31, "TextureMode", 0.0), (32, "Lifetime", 1.0), (33, "TextureMode", 2.0)]),
+			// (what the last frame before the first change made isn't cut by it)
+			(2, 0.45, &[(31, "MaxLength", 0.0)]),
+			(0, 0.45, &[(31, "TextureMode", 2.0)]),
+			(0, 0.45, &[(33, "TextureMode", 2.0), (33, "MaxLength", 0.0)]),
+		] {
+			for min_length in [0.0f32, 0.1, 0.7] {
+				let file = ribbon_of(0.1, min_length, mode, max_length);
+				let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..50 {
+					let sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).collect();
+					let take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+					push_ribbon(&mut kept, &file, &take);
+					push_ribbon(&mut forgetting, &file, &take);
+					let trail = laid(kept.frame().unwrap());
+					assert_eq!(laid(forgetting.frame().unwrap()), trail, "{changes:?}, MaxLength {max_length}, MinLength {min_length}, frame {i}");
+					let gone = forgetting.forget_before_all(forgetting.time());
+					assert!(i != 30 || gone.keys + gone.track_keys > 0);
+				}
+			}
+		}
+	}
+
 	/// A scene as text without what differs between two loads of the same file (referents) or between runs (map order), and
 	/// without where a chrome was read (its `Origin`, which compares equal to any other: a live scene's holds the frames so
 	/// far, the written recording's all of them).
