@@ -664,7 +664,7 @@ fn start_from(state_dir: &Path, offline: bool, build: &str, exe: PathBuf, source
 					},
 				);
 			}
-			return start(state_dir, offline, build, lock);
+			return start_from(state_dir, offline, build, exe, source, dormant_idle, lock);
 		}
 		if let Some(info) = read_info(&record)
 			&& info.pid == pid
