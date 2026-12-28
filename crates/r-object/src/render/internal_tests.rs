@@ -1,6 +1,6 @@
 //! Checks of r-object's own drawing against itself: no Roblox recording or docs back them, so they are no parity case (the
 //! parity page's Measured rules row leaves them out). They guard the renderer's internals: depth-of-field layers, the sun's
-//! cascade atlas, the quality levels' sample counts and switches, and the parts' cluster boxes.
+//! cascade atlas, the quality levels' sample counts and switches, the parts' cluster boxes, and a sky of images of unlike shapes or alpha.
 
 use super::fixture_state::FixtureState;
 use super::*;
@@ -683,5 +683,99 @@ mod moon_weight_tests {
 			}
 			assert!((moon_weight(&lighting(17.0, -90.0, scale)) - 0.1392).abs() < 1e-4);
 		}
+	}
+}
+
+/// One see-through image among five solid ones darkens its own side of the sky alone, whichever it is, with the full sky shader and the
+/// lean one.
+/// What Roblox shows is held by recorded_sky_alpha_tests' `a_see_through_image_in_front_darkens_its_side_and_its_part_of_a_mirror` and
+/// `a_see_through_image_above_darkens_its_side_and_its_part_of_a_mirror`; this checks the sides they don't turn to, and the lean shader.
+#[test]
+fn one_see_through_image_darkens_its_own_side_alone() {
+	let sky = super::recorded_sky_alpha_tests::SkyAlphaTest::new();
+	let [solid, half] = [("solid", 255), ("half", 128)].map(|(name, alpha)| sky.image(name, 8, |_| [200, 200, 200, alpha]));
+	let look = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov: 40.0 }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
+	let views = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.01, 1.0, 0.0], [0.01, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].map(look);
+	for lean in [false, true] {
+		let renderer = sky.renderer.with_mobile_fast(lean);
+		let mut dark_sides = Vec::new();
+		for face in 0..6 {
+			let mut scene = super::recorded_sky_alpha_tests::under(Scene::default(), &solid);
+			scene.environment.sky.as_mut().expect("a sky").skybox[face] = half.clone();
+			let (pictures, _) = renderer.render(&scene, &views).unwrap();
+			let shown: Vec<u8> = pictures.iter().map(|picture| picture.rgba[(8 * 16 + 8) * 4]).collect();
+			let dark: Vec<usize> = (0..6).filter(|&side| shown[side].abs_diff(100) <= 1).collect();
+			assert!(dark.len() == 1 && shown.iter().filter(|shown| shown.abs_diff(200) <= 1).count() == 5, "lean {lean}, image {face}: {shown:?}");
+			dark_sides.extend(dark);
+		}
+		dark_sides.sort_unstable();
+		assert_eq!(dark_sides, [0, 1, 2, 3, 4, 5], "lean {lean}: a side of its own for each");
+	}
+}
+
+/// What a solid image's file holds in the place of an alpha dims no mirror, beside a see-through image either.
+/// What Roblox shows is held by the mirror balls of the same two tests.
+#[test]
+fn a_solid_images_fourth_channel_dims_no_mirror() {
+	let face = |alpha: u8, has_alpha: bool| environment::SkyFace {
+		width: 2,
+		height: 2,
+		pixels: environment::SkyPixels::Texels { rgba: [200, 200, 200, alpha].repeat(4), radiance: Box::new([1.0; 256]) },
+		has_alpha,
+	};
+	let images = [face(51, true), face(0, false), face(90, false), face(255, false), face(0, false), face(0, false)];
+	let alpha = environment::sky_alpha(&images, 8, Vec3::ZERO).expect("one is see-through");
+	let mut sides: Vec<f32> = alpha.faces.iter().map(|side| side[4 * 8 + 4].x).collect();
+	sides.sort_unstable_by(f32::total_cmp);
+	assert!((sides[0] - 0.2).abs() < 1e-3 && sides[1..].iter().all(|&side| side == 1.0), "{sides:?}");
+	assert!(environment::sky_alpha(&[(); 6].map(|()| face(0, false)), 8, Vec3::ZERO).is_none(), "six solid ones have none");
+}
+
+/// A skybox's images share the widest one's width and the tallest one's height, and a size that holds no more than it has to where
+/// their shapes lie far apart.
+/// What Roblox shows of such images is held by sky_image_tests' `a_wide_and_a_tall_image_fill_their_sides_of_the_sky` and
+/// `the_widest_and_the_tallest_image_fill_their_sides_of_the_sky`; the size r-object keeps them at is its own.
+#[test]
+fn a_skys_images_share_one_size_within_a_limit() {
+	for sizes in [
+		[(256, 128), (128, 256), (2, 7), (7, 2), (256, 256), (64, 64)],
+		[(17, 5), (300, 40), (1024, 512), (512, 1024), (1, 1), (640, 480)],
+		[(4096, 2048), (2048, 4096), (1024, 1024), (512, 512), (256, 256), (4096, 4096)],
+	] {
+		let widest = sizes.iter().map(|size| size.0).max().unwrap();
+		let tallest = sizes.iter().map(|size| size.1).max().unwrap();
+		assert_eq!(shared_sky_size(&sizes), (widest, tallest), "{sizes:?}");
+	}
+	assert_eq!(shared_sky_size(&[(8192, 8192); 6]), (8192, 8192), "images of one size keep it");
+	assert_eq!(shared_sky_size(&[(8192, 4096), (64, 64), (1, 1), (1, 1), (1, 1), (8192, 4096)]), (8192, 4096), "as large as the largest");
+	for (wide, tall) in [((16384, 1), (1, 16384)), ((65536, 1), (1, 65536)), ((1 << 24, 1), (1, 1 << 24)), ((16384, 3), (2, 5000))] {
+		let (width, height) = shared_sky_size(&[wide, tall, (8, 8), (8, 8), (8, 8), (8, 8)]);
+		assert!(width >= 1 && height >= 1 && u64::from(width) * u64::from(height) <= SKY_SHARED_TEXELS, "{wide:?} and {tall:?}: {width} x {height}");
+	}
+	let (width, height) = shared_sky_size(&[(u32::MAX, 1), (1, u32::MAX), (8, 8), (8, 8), (8, 8), (8, 8)]);
+	assert!(u64::from(width) * u64::from(height) <= u64::from(u32::MAX), "no more than the largest: {width} x {height}");
+}
+
+/// A sky of a very wide and a very tall image draws both over their faces, made in the renderer or ahead of it.
+/// What Roblox shows of such images is held by the same two tests of sky_image_tests; these are far past any image of its own.
+#[test]
+fn a_sky_of_a_wide_and_a_tall_image_draws() {
+	let sky = super::sky_image_tests::SkyTest::new();
+	let mut scene = super::sky_image_tests::night(sky.solid_at("textures/plain.png", 8, 8, 60), 0, 12.0);
+	let images = &mut scene.environment.sky.as_mut().expect("a sky").skybox;
+	(images[0], images[1]) = (sky.solid_at("textures/wide.png", 16384, 1, 200), sky.solid_at("textures/tall.png", 1, 16384, 120));
+	let look = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov: 40.0 }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
+	let views = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.01, 1.0, 0.0], [0.01, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].map(look);
+	let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(sky.content.clone()), ..r_object_assets::AssetConfig::new(sky._state.path()) });
+	let gpu = crate::render::test_gpu();
+	let prewarm = prewarm::CpuPrewarm::build(&scene, &views, &assets(), gpu.supports_bc());
+	assert!(prewarm.stats().has_environment, "the sky is prewarmed");
+	let ahead = Renderer::new_with_prewarm(gpu, assets(), Some(prewarm)).expect("a renderer");
+	for renderer in [&sky.renderer, &ahead] {
+		let (pictures, stats) = renderer.render(&scene, &views).unwrap();
+		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
+		let mut shown: Vec<u8> = pictures.iter().map(|picture| picture.rgba[(8 * 16 + 8) * 4]).collect();
+		shown.sort_unstable();
+		assert!(shown.iter().zip([60, 60, 60, 60, 120, 200]).all(|(shown, wanted)| shown.abs_diff(wanted) <= 1), "each image fills its face: {shown:?}");
 	}
 }

@@ -2,27 +2,29 @@
 //! What the alpha of a Sky's own images does, against an unmodified Studio, recorded through its documented scripting API and screen
 //! captures (studio-public-api sky-image-alpha: icons.luau, faces.luau, gray.luau, ramp.luau, mostly-clear.luau, disc-atmosphere.luau,
 //! sun.luau and moon.luau, two takes each in Edit mode from separate sessions, and all but gray.luau and disc-atmosphere.luau on a play
-//! test's client; mostly-clear-far.luau, one in Edit mode; Studio 0.751.0.7511605), graphics quality level 21.
+//! test's client; mostly-clear-far.luau, one in Edit mode; Studio 0.751.0.7511605), and against recordings of Studio 0.751.0.7511587 made
+//! with our own automation tool where a test says studio-automation; graphics quality level 21.
 
 use super::fixture_state::{FixtureState, file_uri};
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::environment::{Atmosphere, Sky};
 
-struct SkyAlphaTest {
-	renderer: Renderer,
+pub(super) struct SkyAlphaTest {
+	pub(super) renderer: Renderer,
 	state: FixtureState,
 }
 
 impl SkyAlphaTest {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
 		let state = FixtureState::new("sky-alpha");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(crate::render::test_gpu(), assets).expect("a renderer"), state }
 	}
 
 	/// A square image of `side` pixels, `texel` its RGBA at a column.
-	fn image(&self, name: &str, side: u32, texel: impl Fn(u32) -> [u8; 4]) -> String {
+	pub(super) fn image(&self, name: &str, side: u32, texel: impl Fn(u32) -> [u8; 4]) -> String {
 		let path = self.state.path().join(format!("{name}.png"));
 		let rgba: Vec<u8> = (0..side * side).flat_map(|index| texel(index % side)).collect();
 		crate::output::write_png(&path, side, side, &rgba, true).unwrap();
@@ -48,7 +50,7 @@ impl SkyAlphaTest {
 }
 
 /// `scene` at noon with `image` on every side of its sky, and no other light.
-fn under(mut scene: Scene, image: &str) -> Scene {
+pub(super) fn under(mut scene: Scene, image: &str) -> Scene {
 	let environment = &mut scene.environment;
 	environment.sky = Some(Sky { skybox: std::array::from_fn(|_| image.to_owned()), celestial_bodies_shown: false, star_count: 0, ..Default::default() });
 	(environment.clock_time, environment.brightness) = (12.0, 0.0);
@@ -209,50 +211,6 @@ fn the_black_of_a_bc1_image_without_alpha_is_solid() {
 	}
 }
 
-/// One see-through image among five solid ones darkens its own side of the sky alone, whichever it is, with the full sky shader and the
-/// lean one.
-/// Not measured (no-recording): an image of 200 at alpha 128 shows as 100, as the recorded gray skies do.
-#[test]
-fn one_see_through_image_darkens_its_own_side_alone() {
-	let sky = SkyAlphaTest::new();
-	let [solid, half] = [("solid", 255), ("half", 128)].map(|(name, alpha)| sky.image(name, 8, |_| [200, 200, 200, alpha]));
-	let look = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov: 40.0 }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
-	let views = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.01, 1.0, 0.0], [0.01, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].map(look);
-	for lean in [false, true] {
-		let renderer = sky.renderer.with_mobile_fast(lean);
-		let mut dark_sides = Vec::new();
-		for face in 0..6 {
-			let mut scene = under(Scene::default(), &solid);
-			scene.environment.sky.as_mut().expect("a sky").skybox[face] = half.clone();
-			let (pictures, _) = renderer.render(&scene, &views).unwrap();
-			let shown: Vec<u8> = pictures.iter().map(|picture| picture.rgba[(8 * 16 + 8) * 4]).collect();
-			let dark: Vec<usize> = (0..6).filter(|&side| shown[side].abs_diff(100) <= 1).collect();
-			assert!(dark.len() == 1 && shown.iter().filter(|shown| shown.abs_diff(200) <= 1).count() == 5, "lean {lean}, image {face}: {shown:?}");
-			dark_sides.extend(dark);
-		}
-		dark_sides.sort_unstable();
-		assert_eq!(dark_sides, [0, 1, 2, 3, 4, 5], "lean {lean}: a side of its own for each");
-	}
-}
-
-/// What a solid image's file holds in the place of an alpha dims no mirror, beside a see-through image either.
-/// Not measured (no-recording): the drawn sky shows such an image solid.
-#[test]
-fn a_solid_images_fourth_channel_dims_no_mirror() {
-	let face = |alpha: u8, has_alpha: bool| environment::SkyFace {
-		width: 2,
-		height: 2,
-		pixels: environment::SkyPixels::Texels { rgba: [200, 200, 200, alpha].repeat(4), radiance: Box::new([1.0; 256]) },
-		has_alpha,
-	};
-	let images = [face(51, true), face(0, false), face(90, false), face(255, false), face(0, false), face(0, false)];
-	let alpha = environment::sky_alpha(&images, 8, Vec3::ZERO).expect("one is see-through");
-	let mut sides: Vec<f32> = alpha.faces.iter().map(|side| side[4 * 8 + 4].x).collect();
-	sides.sort_unstable_by(f32::total_cmp);
-	assert!((sides[0] - 0.2).abs() < 1e-3 && sides[1..].iter().all(|&side| side == 1.0), "{sides:?}");
-	assert!(environment::sky_alpha(&[(); 6].map(|()| face(0, false)), 8, Vec3::ZERO).is_none(), "six solid ones have none");
-}
-
 /// Under an Atmosphere the haze over the sky takes the alpha squared as the skybox does, and what is far away fades into the sky's light
 /// times the alpha once (studio-automation parity-inbox-135 haze.luau, two takes: an even sky and black walls, here the one 2,500 studs
 /// away, without haze and with Haze 3).
@@ -272,4 +230,59 @@ fn haze_takes_the_alpha_squared_and_distant_surfaces_take_it_once() {
 		let drawn = [picture[20 * 200 + 5][1], picture[75 * 200 + 139][1]];
 		assert!(drawn.iter().zip(shown).all(|(drawn, shown): (&u8, u8)| drawn.abs_diff(shown) <= 2), "image {image}, Haze {haze}: sky and wall {drawn:?}, recorded {shown:?}");
 	}
+}
+
+static SKY_SEE_THROUGH_FRONT: Shot = Shot::installed("doc-sky-see-through-front", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 60.0);
+
+/// A gray image at alpha 51 in front among five solid ones: its own side of the sky is dark and the others are not, and a mirror ball
+/// shows its part dimmed and the rest whole. Points: four of the see-through side, six of the solid ones, six of the ball and by it.
+/// Recording: automation/3d-light/doc-sky-see-through-front/2026-12-28-025351-ff5bf6 and 2026-12-28-034518-c8ca6d (studio-automation), the first read.
+/// Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 16 points differ: the mirror ball's lower part, 3.5 and 4 levels darker in red than Roblox's"]
+fn a_see_through_image_in_front_darkens_its_side_and_its_part_of_a_mirror() {
+	SKY_SEE_THROUGH_FRONT.shows(&[
+		([300, 300], [21.0, 21.0, 21.0]),
+		([300, 1300], [21.0, 21.0, 21.0]),
+		([900, 700], [21.0, 21.0, 21.0]),
+		([1300, 500], [21.0, 21.0, 21.0]),
+		([1585, 460], [110.0, 191.0, 214.0]),
+		([1570, 1310], [122.0, 196.0, 219.0]),
+		([2015, 330], [108.0, 186.0, 213.0]),
+		([2020, 995], [159.0, 209.4375, 220.0]),
+		([2595, 290], [104.0, 191.0, 215.0]),
+		([2600, 1330], [131.0, 203.0, 220.0]),
+		([1175, 980], [79.5, 168.75, 212.9375]),
+		([1300, 1000], [57.9375, 138.25, 200.5]),
+		([1260, 1225], [69.4375, 172.4375, 216.0]),
+		([1400, 1140], [125.0, 193.625, 218.875]),
+		([1200, 1245], [72.75, 171.0, 215.0]),
+		([975, 1080], [21.0, 21.0, 21.0]),
+	]);
+}
+
+static SKY_SEE_THROUGH_UP: Shot = Shot::installed("doc-sky-see-through-up", [0.0, 50.0, 0.0], [10.0, 56.0, -10.0], 60.0);
+
+/// The same with the see-through image above. Points: four of it, six of the solid sides, five of the ball.
+/// Recording: automation/3d-light/doc-sky-see-through-up/2026-12-28-025416-c08b0b and 2026-12-28-034506-880100 (studio-automation), the first read.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn a_see_through_image_above_darkens_its_side_and_its_part_of_a_mirror() {
+	SKY_SEE_THROUGH_UP.shows(&[
+		([1420, 150], [21.0, 21.0, 21.0]),
+		([1200, 60], [21.0, 21.0, 21.0]),
+		([1700, 60], [21.0, 21.0, 21.0]),
+		([1420, 330], [21.0, 21.0, 21.0]),
+		([300, 910], [172.0, 172.0, 172.0]),
+		([600, 700], [174.0, 174.0, 174.0]),
+		([1100, 500], [197.0, 197.0, 197.0]),
+		([1800, 500], [169.0, 169.0, 169.0]),
+		([2300, 900], [186.0, 186.0, 186.0]),
+		([2600, 1300], [186.0, 186.0, 186.0]),
+		([1255, 960], [88.125, 88.8125, 88.375]),
+		([1150, 1275], [205.75, 209.9375, 211.9375]),
+		([1000, 1340], [207.0, 211.9375, 213.25]),
+		([1400, 1270], [204.875, 209.0, 210.9375]),
+		([1250, 1455], [176.0, 179.0, 178.875]),
+	]);
 }

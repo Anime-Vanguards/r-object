@@ -7,14 +7,14 @@ use super::recorded_scenes::{Shot, Verdict};
 use super::*;
 use crate::render::in_light::{linear, mirrored_level};
 
-struct SkyTest {
-	renderer: Renderer,
-	_state: FixtureState,
-	content: std::path::PathBuf,
+pub(super) struct SkyTest {
+	pub(super) renderer: Renderer,
+	pub(super) _state: FixtureState,
+	pub(super) content: std::path::PathBuf,
 }
 
 impl SkyTest {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
 		let state = FixtureState::new("sky-image");
 		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
@@ -51,7 +51,7 @@ impl SkyTest {
 
 	/// A solid `width` x `height` PNG of `value` grey at `relative` within the content folder (any name: the image is read
 	/// by its bytes, so a .tex name serves), its rbxasset:// address.
-	fn solid_at(&self, relative: &str, width: u32, height: u32, value: u8) -> String {
+	pub(super) fn solid_at(&self, relative: &str, width: u32, height: u32, value: u8) -> String {
 		let path = self.content.join(relative);
 		std::fs::create_dir_all(path.parent().expect("a folder")).unwrap();
 		let rgba: Vec<u8> = (0..width * height).flat_map(|_| [value, value, value, 255]).collect();
@@ -73,7 +73,7 @@ impl SkyTest {
 	}
 }
 
-fn night(skybox: String, star_count: i32, clock_time: f32) -> Scene {
+pub(super) fn night(skybox: String, star_count: i32, clock_time: f32) -> Scene {
 	let mut scene = Scene::default();
 	scene.environment.clock_time = clock_time;
 	scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| skybox.clone()), celestial_bodies_shown: star_count > 0, sun_angular_size: 0.0, moon_angular_size: 0.0, star_count, ..Default::default() });
@@ -592,54 +592,6 @@ fn an_open_field_shares_the_ambient_colours_by_the_same_reading() {
 	}
 }
 
-/// A skybox's images share the widest one's width and the tallest one's height, and a size that holds no more than it has to where
-/// their shapes lie far apart.
-/// Not measured (not-recordable): The memory r-object takes for a picture is not Roblox's.
-#[test]
-fn a_skys_images_share_one_size_within_a_limit() {
-	for sizes in [
-		[(256, 128), (128, 256), (2, 7), (7, 2), (256, 256), (64, 64)],
-		[(17, 5), (300, 40), (1024, 512), (512, 1024), (1, 1), (640, 480)],
-		[(4096, 2048), (2048, 4096), (1024, 1024), (512, 512), (256, 256), (4096, 4096)],
-	] {
-		let widest = sizes.iter().map(|size| size.0).max().unwrap();
-		let tallest = sizes.iter().map(|size| size.1).max().unwrap();
-		assert_eq!(shared_sky_size(&sizes), (widest, tallest), "{sizes:?}");
-	}
-	assert_eq!(shared_sky_size(&[(8192, 8192); 6]), (8192, 8192), "images of one size keep it");
-	assert_eq!(shared_sky_size(&[(8192, 4096), (64, 64), (1, 1), (1, 1), (1, 1), (8192, 4096)]), (8192, 4096), "as large as the largest");
-	for (wide, tall) in [((16384, 1), (1, 16384)), ((65536, 1), (1, 65536)), ((1 << 24, 1), (1, 1 << 24)), ((16384, 3), (2, 5000))] {
-		let (width, height) = shared_sky_size(&[wide, tall, (8, 8), (8, 8), (8, 8), (8, 8)]);
-		assert!(width >= 1 && height >= 1 && u64::from(width) * u64::from(height) <= SKY_SHARED_TEXELS, "{wide:?} and {tall:?}: {width} x {height}");
-	}
-	let (width, height) = shared_sky_size(&[(u32::MAX, 1), (1, u32::MAX), (8, 8), (8, 8), (8, 8), (8, 8)]);
-	assert!(u64::from(width) * u64::from(height) <= u64::from(u32::MAX), "no more than the largest: {width} x {height}");
-}
-
-/// A sky of a very wide and a very tall image draws both over their faces, made in the renderer or ahead of it.
-/// Not measured (not-recordable): The memory r-object takes for a picture is not Roblox's.
-#[test]
-fn a_sky_of_a_wide_and_a_tall_image_draws() {
-	let sky = SkyTest::new();
-	let mut scene = night(sky.solid_at("textures/plain.png", 8, 8, 60), 0, 12.0);
-	let images = &mut scene.environment.sky.as_mut().expect("a sky").skybox;
-	(images[0], images[1]) = (sky.solid_at("textures/wide.png", 16384, 1, 200), sky.solid_at("textures/tall.png", 1, 16384, 120));
-	let look = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov: 40.0 }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
-	let views = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.01, 1.0, 0.0], [0.01, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].map(look);
-	let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(sky.content.clone()), ..r_object_assets::AssetConfig::new(sky._state.path()) });
-	let gpu = crate::render::test_gpu();
-	let prewarm = prewarm::CpuPrewarm::build(&scene, &views, &assets(), gpu.supports_bc());
-	assert!(prewarm.stats().has_environment, "the sky is prewarmed");
-	let ahead = Renderer::new_with_prewarm(gpu, assets(), Some(prewarm)).expect("a renderer");
-	for renderer in [&sky.renderer, &ahead] {
-		let (pictures, stats) = renderer.render(&scene, &views).unwrap();
-		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
-		let mut shown: Vec<u8> = pictures.iter().map(|picture| picture.rgba[(8 * 16 + 8) * 4]).collect();
-		shown.sort_unstable();
-		assert!(shown.iter().zip([60, 60, 60, 60, 120, 200]).all(|(shown, wanted)| shown.abs_diff(wanted) <= 1), "each image fills its face: {shown:?}");
-	}
-}
-
 /// A mirror's sky starts from the image's level of 128 texels, an average of the stored values and not of their light. Decided by the scene
 /// board's mirror ball (color/SmoothPlastic-reflectance-1, studio-automation sim-53d9d2c): with the default sky's own level of 128 what is
 /// left is 0.72, 0.93 and 0.76 of 255 (RMS in red, green and blue), with the light of its finer texels averaged 1.66, 1.24 and 0.95.
@@ -668,4 +620,86 @@ fn a_mirror_starts_from_the_sky_images_own_level_of_128() {
 	// a smaller image: itself
 	let small = r_object_image::Image::from_rgba8(64, 64, [7, 7, 7, 255].repeat(64 * 64));
 	assert_eq!(mirrored_level(&small), (64, 64, small.levels[0].clone()));
+}
+
+static SKY_WIDEST_AND_TALLEST: Shot = Shot::installed("doc-sky-widest-and-tallest", [0.0, 50.0, 0.0], [10.0, 57.0, -10.0], 30.0);
+
+/// The widest and the tallest image Roblox's own content has beside each other. Points: three rows of eight, and six on the stripes.
+/// Recording: automation/3d-light/doc-sky-widest-and-tallest/2026-12-28-025325-46696c and 2026-12-28-034530-5382af (studio-automation), the first read.
+/// Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 9 of its 30 points differ: the narrow stripes of the image 2352 x 16, and the edge between the sides above and to the right"]
+fn the_widest_and_the_tallest_image_fill_their_sides_of_the_sky() {
+	SKY_WIDEST_AND_TALLEST.shows(&[
+		([210, 300], [0.0, 0.0, 0.0]),
+		([510, 295], [0.0, 0.0, 0.0]),
+		([895, 300], [0.0, 0.0, 0.0]),
+		([1260, 300], [0.0, 0.0, 0.0]),
+		([1620, 300], [0.0, 0.0, 0.0]),
+		([1985, 340], [223.0, 223.0, 223.0]),
+		([2340, 295], [223.0, 223.0, 223.0]),
+		([2700, 300], [223.0, 223.0, 223.0]),
+		([135, 765], [0.0, 0.0, 0.0]),
+		([535, 770], [0.0, 0.0, 0.0]),
+		([910, 800], [0.0, 0.0, 0.0]),
+		([1230, 765], [0.0, 0.0, 0.0]),
+		([1620, 810], [223.0, 223.0, 223.0]),
+		([1980, 810], [223.0, 223.0, 223.0]),
+		([2340, 810], [223.0, 223.0, 223.0]),
+		([2700, 810], [223.0, 223.0, 223.0]),
+		([135, 1375], [0.0, 0.0, 0.0]),
+		([580, 1400], [0.0, 0.0, 0.0]),
+		([855, 1440], [0.0, 0.0, 0.0]),
+		([1280, 1445], [206.25, 213.0, 223.0]),
+		([1620, 1400], [223.0, 223.0, 223.0]),
+		([1980, 1400], [223.0, 223.0, 223.0]),
+		([2340, 1400], [223.0, 223.0, 223.0]),
+		([2700, 1400], [223.0, 223.0, 223.0]),
+		([278, 1140], [177.1875, 177.1875, 57.625]),
+		([368, 1280], [108.0, 172.0, 220.0]),
+		([474, 1540], [143.0, 187.0, 223.0]),
+		([576, 820], [143.0, 187.0, 223.0]),
+		([30, 960], [214.0, 218.0, 222.0]),
+		([1024, 1540], [209.625, 193.75, 51.6875]),
+	]);
+}
+
+static SKY_WIDE_BESIDE_TALL: Shot = Shot::installed("doc-sky-wide-beside-tall", [0.0, 50.0, 0.0], [10.0, 50.0, -10.0], 85.0);
+
+/// A sky of an image 318 x 70, one 72 x 262 and four of 64 x 64: each fills its own side. Points: eight bright ones of each of the two sides
+/// and a grid of twelve across both.
+/// Recording: automation/3d-light/doc-sky-wide-beside-tall/2026-12-28-061951-7a3c17 and 2026-12-28-062221-79cd41 (studio-automation), the first read.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn a_wide_and_a_tall_image_fill_their_sides_of_the_sky() {
+	SKY_WIDE_BESIDE_TALL.shows(&[
+		([594, 906], [223.0, 223.0, 223.0]),
+		([654, 1104], [218.0, 218.0, 218.0]),
+		([672, 1218], [221.0, 221.0, 221.0]),
+		([684, 1326], [222.0, 222.0, 222.0]),
+		([810, 1230], [223.0, 223.0, 223.0]),
+		([696, 1434], [223.0, 223.0, 223.0]),
+		([666, 996], [222.125, 222.125, 222.125]),
+		([696, 1554], [211.5, 211.5, 211.5]),
+		([1480, 1236], [223.0, 223.0, 223.0]),
+		([1558, 1314], [223.0, 223.0, 223.0]),
+		([1570, 1206], [223.0, 223.0, 223.0]),
+		([1600, 1050], [223.0, 223.0, 223.0]),
+		([1636, 1362], [223.0, 223.0, 223.0]),
+		([1648, 1122], [223.0, 223.0, 223.0]),
+		([1666, 1230], [223.0, 223.0, 223.0]),
+		([1696, 1026], [223.0, 223.0, 223.0]),
+		([420, 300], [0.0, 0.0, 0.0]),
+		([1080, 300], [0.0, 0.0, 0.0]),
+		([1800, 290], [0.0, 0.0, 0.0]),
+		([2460, 300], [0.0, 0.0, 0.0]),
+		([420, 820], [0.0, 0.0, 0.0]),
+		([1080, 820], [0.0, 0.0, 0.0]),
+		([1800, 820], [0.0, 0.0, 0.0]),
+		([2460, 820], [0.0, 0.0, 0.0]),
+		([420, 1360], [0.0, 0.0, 0.0]),
+		([1080, 1360], [0.0, 0.0, 0.0]),
+		([1800, 1360], [0.0, 0.0, 0.0]),
+		([2460, 1360], [223.0, 223.0, 223.0]),
+	]);
 }
