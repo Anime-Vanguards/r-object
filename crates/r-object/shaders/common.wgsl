@@ -92,7 +92,8 @@ struct Frame {
 	// xyz the view's focus (render::view_focus), w how far a part's cluster may be from it with faces turned from the sun
 	// unlit (crate::quality::Quality::back_light_radius; 0: no part; mesh.wgsl `near_sun`)
 	quality_focus: vec4<f32>,
-	// xyz sun_color without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT), w unused
+	// xyz sun_color without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT); w how far the water's
+	// ripples are from the first of their two maps to the second (mesh.wgsl `water_ripple`)
 	sun_untinted: vec4<f32>,
 	// where the view reads the light grid (render::light_box, shadow.wgsl `light_grid_kept`): its lowest and highest corner; the
 	// lowest's w 1 when the sun's light is read only within it too

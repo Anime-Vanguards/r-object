@@ -61,7 +61,7 @@ pub enum PartDiff {
 	Full,
 }
 
-/// Whether two parts' ripples are between the same two maps of their loop, so that only the way between them differs
+/// Whether two parts' ripples are between the same two maps of their loop: how far between them is the frame's, not the part's
 fn ripple_maps_same(a: Option<f32>, b: Option<f32>) -> bool {
 	match (a, b) {
 		(Some(a), Some(b)) => a.floor() == b.floor(),
@@ -173,8 +173,7 @@ pub fn classify_part_diff(a: &Part, b: &Part) -> PartDiff {
 	}
 	let cframe_changed = !cframe_bits_eq(*cframe, *b_cframe);
 	let transparency_changed = transparency.to_bits() != b_transparency.to_bits();
-	// (the ripples' way between two maps lies where a Texture's tiling does, in the instance)
-	let decals_exact = *decals == *b_decals && *ripples == *b_ripples;
+	let decals_exact = *decals == *b_decals;
 	if skeleton.is_some() || b_skeleton.is_some() {
 		if transparency_changed || !decals_exact || skeleton.is_none() || b_skeleton.is_none() {
 			return PartDiff::Full;

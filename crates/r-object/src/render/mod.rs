@@ -628,7 +628,8 @@ pub struct FrameUniform {
 	/// unlit (crate::quality::Quality::back_light_radius)
 	#[doc(hidden)]
 	pub quality_focus: [f32; 4],
-	/// `sun_color` without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT)
+	/// `sun_color` without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT); w how far the water's
+	/// ripples are between their two maps ([`crate::scene::terrain::ripples_between`])
 	#[doc(hidden)]
 	pub sun_untinted: [f32; 4],
 	/// Where the view reads the light grid ([`light_box::uniform`])
@@ -8626,7 +8627,7 @@ impl Renderer {
 		let sun_strength = environment::sun_tint(prepared.sun_strength, environment.color_shift_top, environment.environment_diffuse_scale);
 		let sun_radiance = sun_strength * (environment.brightness * std::f32::consts::PI);
 		frame.sun_color = Vec4::from((sun_radiance, 0.0)).into();
-		frame.sun_untinted = Vec4::from((prepared.sun_strength * (environment.brightness * std::f32::consts::PI), 0.0)).into();
+		frame.sun_untinted = Vec4::from((prepared.sun_strength * (environment.brightness * std::f32::consts::PI), crate::scene::terrain::ripples_between(scene))).into();
 		let shift_bottom = linear(environment.color_shift_bottom) * prepared.sun_strength * (environment.brightness * std::f32::consts::PI);
 		frame.color_shift_bottom = Vec4::from((shift_bottom * if environment.global_shadows { COLOR_SHIFT_BOTTOM_SHADOWED } else { 1.0 }, 0.0)).into();
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
@@ -11234,14 +11235,14 @@ impl Renderer {
 			material.flags |= TEX_VERTEX_TINT;
 		}
 		if let Some(at) = part.ripples {
-			// the water's ripples: the two maps of its loop it is between, and how far (mesh.wgsl `water_ripple`). Roblox publishes no
+			// the water's ripples: the two maps of its loop it is between (mesh.wgsl `water_ripple`; how far is the frame's). Roblox publishes no
 			// asset id for them, so they are read from the user's Studio install, and without one the water is smooth.
 			let maps = crate::scene::terrain::ripple_maps(at);
 			if maps.iter().all(|uri| self.load_texture_in(uri, TextureUse::Color, stand_ins).is_ok()) {
 				let [from, to] = maps;
 				material.key.color = Some(from);
 				material.key.emissive = Some(to);
-				material.offset = [at.fract(), 1.0];
+				material.offset = [0.0, 1.0];
 			}
 		}
 		material.pack_proofs = pack_proofs;

@@ -642,6 +642,13 @@ pub fn ripple_maps(at: f32) -> [String; 2] {
 	[first, (first + 1) % RIPPLE_MAPS as u32].map(ripple_map)
 }
 
+/// How far the scene's water is from the first of its ripples' two maps ([`ripple_maps`]) to the second. All of it is as far, so this is
+/// the frame's: a clip prepares its water again for other maps, not at every frame.
+pub fn ripples_between(scene: &Scene) -> f32 {
+	// (the water is among the last parts, [`advance`])
+	scene.terrain.as_ref().and_then(|_| scene.parts.iter().rev().find_map(|part| part.ripples)).map_or(0.0, f32::fract)
+}
+
 fn ripple_map(map: u32) -> String {
 	format!("rbxasset://textures/water/normal_{:02}.dds", map + 1)
 }

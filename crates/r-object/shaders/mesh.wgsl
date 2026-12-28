@@ -2031,7 +2031,7 @@ const WATER_AMBIENT: f32 = 0.977;
 const WATER_REFLECTED: f32 = 0.308;
 const WATER_GRAZING: vec2<f32> = vec2<f32>(1.07, 2.42);
 // Its ripples are a loop of normal maps in the user's Studio install (scene::terrain::ripple_maps; the two they are between in the
-// colour and emissive slots, instance.tiling.x of the way, .y 0 without an install). Studio lays them 20 studs a tile, upside down
+// colour and emissive slots, frame.sun_untinted.w of the way, instance.tiling.y 0 without an install). Studio lays them 20 studs a tile, upside down
 // along X and Z, moved by some tenths of a tile at each corner of the 4-stud grid and mixed between a triangle's three corners. Which
 // tenths a corner gets is Studio's own draw, fixed by the place (the same after the cells are filled again); ours is a hash of the
 // corner, so that here too the same place always looks the same. Found by
@@ -2065,7 +2065,7 @@ fn water_ripple(instance: u32, at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> v
 	let near = part.x + part.y < 1.0;
 	let weights = select(vec3<f32>(part.x + part.y - 1.0, 1.0 - part.y, 1.0 - part.x), vec3<f32>(1.0 - part.x - part.y, part.x, part.y), near);
 	var corners = array<vec2<i32>, 3>(vec2<i32>(cell) + select(1, 0, near), vec2<i32>(cell) + vec2<i32>(1, 0), vec2<i32>(cell) + vec2<i32>(0, 1));
-	let between = instances[instance].tiling.x;
+	let between = frame.sun_untinted.w;
 	var lean = vec2<f32>(0.0);
 	for (var i = 0u; i < 3u; i++) {
 		let uv = water_corner(corners[i]) - at / WATER_TILE;

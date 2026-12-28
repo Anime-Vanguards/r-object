@@ -727,7 +727,8 @@ impl Key {
 		self.optional(*body_part, |key, part| key.number(part as u64));
 		self.number(*in_character as u64);
 		self.number(*blends_opaque as u64);
-		self.optional(*ripples, |key, at| key.floats(&[at]));
+		// (which two maps they are between: how far is the frame's, and a clip whose water ran on prepared all of it again every frame)
+		self.optional(*ripples, |key, at| key.floats(&[at.floor()]));
 		self.optional(adorned.as_ref(), |key, adorned| {
 			let crate::scene::Adorned { lit, on_top, finished, steady, pixels, outline, facing } = adorned;
 			key.number(*lit as u64);

@@ -424,8 +424,12 @@ fn a_kept_scene_draws_the_ripples_of_the_moment() {
 		}
 		let diff = |a: u32, b: u32| classify_part_diff(&water(&scene_at(a)), &water(&scene_at(b)));
 		assert!(diff(4, 4) == PartDiff::Same);
-		assert!(diff(4, 5) == PartDiff::Fast { cframe: false, tiling: true, transparency: false }, "{kind}: between the same two maps only the instance changes");
+		assert!(diff(4, 5) == PartDiff::Same, "{kind}: between the same two maps only the frame changes");
 		assert!(diff(7, 8) == PartDiff::Full, "{kind}: other maps");
+		// (the key a clip's frame finds what an earlier one prepared by)
+		let key = |step: u32| super::scene_key(&scene_at(step)).unwrap();
+		assert!(key(4).same(&key(5)), "{kind}: a clip prepares its water again between the same two maps");
+		assert!(!key(7).same(&key(8)), "{kind}: other maps share a preparation");
 	}
 }
 
