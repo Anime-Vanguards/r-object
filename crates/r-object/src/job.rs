@@ -1164,7 +1164,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			let warming = (!cached).then(|| {
 				scope.spawn(|| {
 					let start = Instant::now();
-					renderer.assets.warm(&crate::render::downloads(&scene));
+					renderer.assets.warm(&crate::render::view_downloads(&scene));
 					start.elapsed().as_secs_f64() * 1000.0
 				})
 			});

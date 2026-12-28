@@ -47,8 +47,9 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 }
 
 /// [`downloads`], with what else a view of `scene` under its sky draws with and a render fetches as it comes to it: the sky's
-/// images, the sun's and the moon's, the maps of the MaterialVariants its parts are made of, and the packs its decals draw. For
-/// a program that can fetch nothing during a render (r-object-web).
+/// images, the sun's and the moon's, the maps of the MaterialVariants its parts are made of, and the packs its decals draw: fetched
+/// one by one as drawing comes to them, each would be a round trip of its own, and a program that can fetch nothing during a render
+/// (r-object-web) would do without.
 pub fn view_downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 	scene_downloads(scene, true)
 }
@@ -166,7 +167,7 @@ fn scene_downloads(scene: &Scene, view: bool) -> Vec<r_object_assets::Download> 
 					out.image(map);
 				}
 			} else if let Some(textures) = super::materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022).filter(|_| plain) {
-				for map in textures.maps.into_iter().flatten() {
+				for map in textures.read(super::materials::glows(&part.class, part.material)).into_iter().flatten() {
 					out.add(format!("rbxassetid://{map}"));
 				}
 			}

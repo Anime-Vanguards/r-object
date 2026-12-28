@@ -593,6 +593,14 @@ pub fn terrain_look(material: u32, face: usize) -> &'static str {
 	}
 }
 
+impl BuiltInTextures {
+	/// The maps a render reads: without the colour map of a material drawn without it, but for one that glows by it ([`glows`]).
+	pub fn read(&self, glows: bool) -> Maps {
+		let [color, normal, metalness, roughness] = self.maps;
+		[color.filter(|_| !self.skip_color || glows), normal, metalness, roughness]
+	}
+}
+
 /// The textures a part of `class` shows of its built-in material: a terrain's may be its sides' ([`terrain_look`], as `name`)
 pub fn part_textures(class: &str, material: u32, name: &str, use_2022: bool) -> Option<BuiltInTextures> {
 	let textures = built_in_textures(material, shows_2022(class, use_2022))?;
@@ -843,6 +851,21 @@ fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A colour map that is never drawn is not read, so neither downloaded nor opened.
+	#[test]
+	fn a_colour_map_that_is_not_drawn_is_not_read() {
+		let read = |material: u32, use_2022: bool| {
+			let textures = built_in_textures(material, use_2022).unwrap();
+			(textures.maps, textures.read(glows("Part", material)))
+		};
+		let (listed, read_of) = read(1056, true);
+		assert!(listed[0].is_some() && read_of[0].is_none() && read_of[1..] == listed[1..], "2022 DiamondPlate");
+		for (material, use_2022) in [(1056, false), (804, true), (512, true)] {
+			let (listed, read) = read(material, use_2022);
+			assert_eq!(listed, read, "{material}");
+		}
+	}
 
 	/// A terrain's sides and bottom take the maps the Materials guide lists for them ("Current Terrain"), a bottom it lists none for the
 	/// top's, and parts never do.

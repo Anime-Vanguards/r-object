@@ -171,7 +171,7 @@ pub fn render(renderer: &Renderer, request: &Value) -> Result<Value> {
 	scene.in_viewport_frame(lighting(&snapshot, &document, frame));
 
 	// the meshes and textures not on disk yet, many at a time (as `r-object render` does); the render then reads the disk
-	renderer.assets.warm(&crate::render::downloads(&scene));
+	renderer.assets.warm(&crate::render::view_downloads(&scene));
 	let (images, stats) = renderer.render(&scene, std::slice::from_ref(&view))?;
 	ensure!(stats.missing.is_empty(), "ViewportFrame assets unavailable: {}", stats.missing.join("; "));
 	let image = &images[0];

@@ -67,7 +67,8 @@ pub struct CpuPrewarmStats {
 	pub build_ms: f64,
 }
 
-pub(super) enum PrewarmedMeshData {
+#[doc(hidden)]
+pub enum PrewarmedMeshData {
 	Raw(CpuMesh),
 	Compressed {
 		vertex_count: usize,
@@ -124,7 +125,8 @@ impl PrewarmedMeshData {
 	}
 }
 
-pub(super) struct StoredPrewarmedMesh {
+#[doc(hidden)]
+pub struct StoredPrewarmedMesh {
 	pub data: PrewarmedMeshData,
 	pub hollow: (Vec3, f32),
 	pub shadow_clusters: Arc<[(Vec3, Vec3)]>,
@@ -297,7 +299,8 @@ pub struct CpuPrewarm {
 	pub packs: Mutex<HashMap<String, TexturePack>>,
 	#[doc(hidden)]
 	pub textures: Mutex<HashMap<(String, TextureUse), GpuTexture>>,
-	pub(super) meshes: Mutex<HashMap<String, StoredPrewarmedMesh>>,
+	#[doc(hidden)]
+	pub meshes: Mutex<HashMap<String, StoredPrewarmedMesh>>,
 	#[doc(hidden)]
 	pub light_grid: Mutex<Option<(Vec<u8>, lightgrid::GridState)>>,
 	pub(super) environment: Mutex<Option<(String, PrewarmedEnvironment)>>,
@@ -462,7 +465,7 @@ impl CpuPrewarm {
 				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}
 			if let Some(textures) = materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022) {
-				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				let [color, normal, metalness, roughness] = textures.read(materials::glows(&part.class, part.material)).map(|map| map.map(|id| format!("rbxassetid://{id}")));
 				// (its average is read by its own key, for surfaces lit by vertex and images on the part)
 				let plain_roughness = roughness.clone();
 				let maps_that_glow = color.as_deref().zip(roughness.as_deref()).filter(|_| materials::glows(&part.class, part.material));

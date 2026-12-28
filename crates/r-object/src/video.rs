@@ -1102,7 +1102,7 @@ impl<'a> Builder<'a> {
 				Err(_) => return,
 			},
 		};
-		assets.warm(&crate::render::downloads(scene));
+		assets.warm(&crate::render::view_downloads(scene));
 	}
 
 	/// What a document draws as it stands, in the other places' MaterialService and Lighting.
