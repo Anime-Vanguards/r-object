@@ -822,6 +822,17 @@ struct Held {
 	textures: Vec<Arc<GpuTexture>>,
 	meshes: Vec<Arc<super::GpuMesh>>,
 	bytes: u64,
+	/// The hold has ended: nothing is held from here on, and nothing more read ahead
+	over: bool,
+}
+
+impl ReadAhead {
+	/// Its threads are done, the hold over, and nothing is held
+	#[doc(hidden)]
+	pub fn let_go(&self) -> bool {
+		let held = self._held.lock();
+		Arc::strong_count(&self._held) == 1 && held.over && held.textures.is_empty() && held.meshes.is_empty() && held.bytes == 0
+	}
 }
 
 impl Drop for ReadAhead {
@@ -834,8 +845,8 @@ impl Renderer {
 	/// Loads the images and meshes `lines` name ([`Renderer::window_loads`] of an earlier window) from disk into
 	/// this renderer's caches on `threads` threads of their own, the first first, so that a window's draw finds them
 	/// ready: a file on disk drawn in the frame that asks for it. Reads nothing from the network (a file not on disk
-	/// is the window's to download), holds what it loaded while it lives, and stops once what it holds weighs
-	/// `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
+	/// is the window's to download), holds what it loaded until [`holds`] says no more, and stops then, or once what it
+	/// holds weighs `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
 	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
 		self.read_ahead_while(lines, threads, most_bytes, holds)
 	}
@@ -869,7 +880,7 @@ impl Renderer {
 				let mut held = held.lock();
 				never.fetch_add((held.textures.len() + held.meshes.len()) as u64, Ordering::Relaxed);
 				let (left, asked) = (held.textures.len() + held.meshes.len(), asked.load(Ordering::Relaxed));
-				*held = Held::default();
+				*held = Held { over: true, ..Held::default() };
 				if asked + left as u64 > 0 {
 					eprintln!("r-object: read ahead {asked} images and meshes a draw asked for; {left} not asked for in {} s, let go", began.elapsed().as_secs());
 				}
@@ -883,24 +894,34 @@ impl Renderer {
 			let _ = std::thread::Builder::new().name(format!("r-object-ahead-{index}")).spawn(move || {
 				while !stop.load(Ordering::Acquire) {
 					let Some(key) = keys.get(next.fetch_add(1, Ordering::AcqRel)) else { break };
-					if held.lock().bytes > most_bytes {
-						capped.store(true, Ordering::Release);
-						break;
+					{
+						let held = held.lock();
+						if held.over {
+							break;
+						}
+						if held.bytes > most_bytes {
+							capped.store(true, Ordering::Release);
+							break;
+						}
 					}
 					// (a fresh local view a file: its miss is the file's)
 					let local = renderer.with_assets(renderer.assets.local_only());
 					let ok = match key {
 						Key::Image(uri, usage) => local.load_whole(uri, *usage).map(|texture| {
 							let mut held = held.lock();
-							held.bytes += texture.bytes();
-							held.textures.push(texture);
+							if !held.over {
+								held.bytes += texture.bytes();
+								held.textures.push(texture);
+							}
 						}),
 						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| {
 							let mut held = held.lock();
-							if ahead_by_vram() {
-								held.bytes += super::resources::Weighed::bytes(&*mesh);
+							if !held.over {
+								if ahead_by_vram() {
+									held.bytes += super::resources::Weighed::bytes(&*mesh);
+								}
+								held.meshes.push(mesh);
 							}
-							held.meshes.push(mesh);
 						}),
 						// (not held: a place's skin sources fit well inside their cache's 512 MiB)
 						Key::Skin(uri) => local.load_skin_source(uri).map(drop),

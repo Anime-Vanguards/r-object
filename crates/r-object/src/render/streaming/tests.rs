@@ -38,6 +38,24 @@
 		drop(drawn);
 	}
 
+	/// Once the hold has ended (a GPU past its share before the first file was read), nothing is held any more and the
+	/// read-ahead stops.
+	#[test]
+	fn a_read_ahead_whose_hold_has_ended_pins_nothing() {
+		let state = FixtureState::new("read-ahead-over");
+		let content = state.path().join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		let names: Vec<String> = (0..12).map(|index| format!("over-{index}")).collect();
+		for name in &names {
+			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[30, 90, 200, 255].repeat(16), true).unwrap()).unwrap();
+		}
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		let lines = names.iter().map(|name| format!("image Color rbxasset://textures/{name}.png")).collect();
+		let ahead = renderer.read_ahead_while(lines, 1, u64::MAX, |_, _| false);
+		until("the end of its threads, nothing held", || ahead.let_go());
+	}
+
 	/// What an earlier window loaded is read from disk into the caches before a draw asks: the draw finds it ready.
 	/// A file not on disk is left to the window, and the byte cap stops it.
 	#[test]
@@ -57,7 +75,8 @@
 		let mut listed = lines(&["first", "missing", "second"]);
 		// (a skin is read as its source is: one not on disk is left to the window too)
 		listed.push("skin rbxasset://missing-skin.mesh".into());
-		let ahead = renderer.read_ahead(listed, 2, u64::MAX);
+		// (held whatever the GPU of the machine that runs this holds: a hold that ends stops the read-ahead)
+		let ahead = renderer.read_ahead_while(listed, 2, u64::MAX, |_, _| true);
 		wait(&ahead, 4);
 		assert_eq!((ahead.loaded.load(Ordering::Acquire), ahead.absent.load(Ordering::Acquire)), (2, 2));
 		for name in ["first", "second"] {
@@ -66,7 +85,7 @@
 		}
 		// a cap of nothing: the first file, then no more
 		let capped = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let ahead = capped.read_ahead(lines(&["first", "second"]), 1, 0);
+		let ahead = capped.read_ahead_while(lines(&["first", "second"]), 1, 0, |_, _| true);
 		wait(&ahead, 2);
 		assert_eq!(ahead.loaded.load(Ordering::Acquire), 1);
 		assert!(ahead.capped.load(Ordering::Acquire));
