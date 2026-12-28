@@ -43,14 +43,17 @@ fn run(binary: &Path, cwd: &Path, home: &Path, state: Option<&Path>, args: &[&st
 	String::from_utf8(output.stdout).unwrap()
 }
 
-/// Runs the `store_defaults_probe` in `probe` with `R_OBJECT_STORE` unset, so the probe sees the default
-/// store folder.
-fn run_store_probe(probe: &Path, cwd: &Path, home: &Path) {
-	let mut command = defaults_command(probe, cwd, home, None);
-	command.env_remove("R_OBJECT_STORE").args(["--exact", "store_defaults_probe"]);
-	let output = command.output().unwrap();
-	// the test harness prints a failed probe's assertion on stdout
-	assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+/// Runs the test `name` of `probe`, a copy of this test binary. `store_defaults_probe` runs with `R_OBJECT_STORE` unset, so
+/// that it sees the default store folder.
+fn run_probe(probe: &Path, cwd: &Path, home: &Path, state: Option<&Path>, name: &str) {
+	let mut command = defaults_command(probe, cwd, home, state);
+	if name == "store_defaults_probe" {
+		command.env_remove("R_OBJECT_STORE");
+	}
+	let output = command.args(["--exact", name]).output().unwrap();
+	// the test harness prints a failed probe's assertion on stdout, and ends well when no test has the name
+	let said = String::from_utf8_lossy(&output.stdout);
+	assert!(output.status.success() && said.contains("1 passed"), "{name}: {said}{}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// Runs `binary` in `cwd` on a machine with no per-user cache location: none of the variables that
@@ -95,12 +98,12 @@ fn standalone_defaults_ignore_the_working_and_binary_folders() {
 	}
 
 	// A host with only Cargo.lock keeps its old library defaults; r-object explicitly opts into its own.
-	run(&probe, &cwd, &home, None, &["--exact", "host_defaults_probe"]);
+	run_probe(&probe, &cwd, &home, None, "host_defaults_probe");
 	let explicit_host = root.join("host-state");
-	run(&probe, &cwd, &home, Some(&explicit_host), &["--exact", "host_defaults_probe"]);
-	run(&probe, &cwd, &home, None, &["--exact", "host_setters_probe"]);
-	run(&probe, &cwd, &home, None, &["--exact", "runtime_defaults_probe"]);
-	run_store_probe(&probe, &cwd, &home);
+	run_probe(&probe, &cwd, &home, Some(&explicit_host), "host_defaults_probe");
+	for name in ["host_setters_probe", "runtime_defaults_probe", "store_defaults_probe"] {
+		run_probe(&probe, &cwd, &home, None, name);
+	}
 
 	// the binary: state and the default output folder come from the per-user cache
 	let state = cache_under(&home).join("state");
@@ -154,8 +157,8 @@ fn standalone_defaults_ignore_the_working_and_binary_folders() {
 	// A service copy inherits the starter's choice, rather than detecting its own folder.
 	let checkout_probe = checkout.join(executable("probe"));
 	std::fs::copy(&probe, &checkout_probe).unwrap();
-	run(&checkout_probe, &cwd, &home, None, &["--exact", "inherited_defaults_probe"]);
-	run_store_probe(&checkout_probe, &cwd, &home);
+	run_probe(&checkout_probe, &cwd, &home, None, "inherited_defaults_probe");
+	run_probe(&checkout_probe, &cwd, &home, None, "store_defaults_probe");
 
 	// nothing was written beside the binary or into the working folder
 	assert!(!cwd.join(".cache").exists());
