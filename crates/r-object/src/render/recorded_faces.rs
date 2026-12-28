@@ -207,7 +207,7 @@ pub(super) fn shows_faces_of(shot: &'static Shot, cases: &[&str], faces: &[&str]
 	shot.judged_over_starts(|pictures| {
 		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: 0 };
 		for &case in cases {
-			let block = blocks().get(case).unwrap_or_else(|| panic!("no recorded faces of {case}"));
+			let block = blocks().get(case).unwrap_or_else(|| panic!("fixtures/recorded/faces.json has no faces of {case}: nothing r-object draws can pass before they are added"));
 			assert_eq!(block.faces.len(), block.measures.len());
 			let eye = DVec3::from(block.camera.eye);
 			for (face, studio) in block.faces.iter().zip(&block.measures).filter(|(face, _)| faces.contains(&face.as_str())) {
@@ -229,6 +229,21 @@ pub(super) fn shows_faces_of(shot: &'static Shot, cases: &[&str], faces: &[&str]
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A test that names faces nobody recorded says so where it is ignored: run, it fails whatever r-object draws.
+	#[test]
+	fn every_case_has_its_recorded_faces_or_says_that_it_has_none() {
+		let source = include_str!("recorded_materials_tests.rs").replace("\r\n", "\n");
+		let mut named = 0;
+		for test in source.split("#[test]\n").skip(1) {
+			let Some((_, rest)) = test.split_once("\tshows_faces(") else { continue };
+			let case = rest.split('"').nth(1).expect("a case");
+			let says = test.lines().any(|line| line.starts_with("#[ignore") && line.contains("are not in fixtures/recorded/faces.json"));
+			assert_eq!(blocks().contains_key(case), !says, "{case}");
+			named += 1;
+		}
+		assert!(named > 30, "{named} cases found");
+	}
 
 	/// A lit face 64 x 64 whose texture is stripes `wide` points wide, `strong` levels to either side.
 	fn striped(wide: usize, strong: f64) -> Vec<Color> {
