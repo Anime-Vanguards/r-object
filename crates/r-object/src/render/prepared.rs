@@ -1182,6 +1182,14 @@ type PartKey = (std::sync::Weak<Part>, Arc<[u8]>, u64);
 
 static PART_KEYS: parking_lot::Mutex<Option<PartKeys>> = parking_lot::Mutex::new(None);
 
+/// The fewest entries [`PartKeys`] keeps before the dead ones go. A dead entry's `Weak` keeps its part's whole allocation:
+/// with 65,536 a cost report of a moving scene of 770 parts held 85 frames' parts, 42 MB. Going through twice the living
+/// ones costs each part added the same small share at any count. `R_OBJECT_PART_KEYS_KEPT` sets it (65536: as before).
+fn part_keys_kept() -> usize {
+	static KEPT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("R_OBJECT_PART_KEYS_KEPT").ok().and_then(|text| text.parse().ok()).unwrap_or(1024));
+	*KEPT
+}
+
 /// Lets go of the parts' keys kept for later scenes (a quiet service's); returns their bytes.
 #[doc(hidden)]
 pub fn release_part_keys() -> u64 {
@@ -1244,7 +1252,7 @@ pub fn key(scene: &Scene, neon_share: f32, light_grid: bool) -> Arc<SceneKey> {
 				same.retain(|bytes| Arc::strong_count(bytes) > 1);
 				!same.is_empty()
 			});
-			cache.sweep_at = (cache.at.len() * 2).max(65_536);
+			cache.sweep_at = (cache.at.len() * 2).max(part_keys_kept());
 		}
 	}
 	if clip_geometry() == ClipGeometryMode::Check {

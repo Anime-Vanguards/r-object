@@ -578,8 +578,9 @@ pub struct Track {
 	pub referent: Ref,
 	#[doc(hidden)]
 	pub rest: Affine3A,
+	/// (a clip's threads, each with a playback resolved against its own document, hold the same list: [`Resolved::share_keys`])
 	#[doc(hidden)]
-	pub keys: Vec<Key<Affine3A>>,
+	pub keys: std::sync::Arc<Vec<Key<Affine3A>>>,
 	/// [`Motion::physics_from`]
 	#[doc(hidden)]
 	pub physics_from: Option<f32>,
@@ -4497,12 +4498,12 @@ impl Playback {
 					}
 				}
 				let rest = rest_cframe(document, referent).with_context(|| format!("playback: {} has no CFrame to move", motion.target))?;
-				let mut keys = Vec::new();
+				let mut keys = Vec::with_capacity(motion.keys.len());
 				for key in &motion.keys {
 					keys.push(track_key(motion, rest, key)?);
 				}
 				keys.sort_by(|a, b| a.0.total_cmp(&b.0));
-				tracks.push(Track { referent, rest, keys, physics_from: motion.physics_from });
+				tracks.push(Track { referent, rest, keys: keys.into(), physics_from: motion.physics_from });
 			}
 			motion_tracks.push(first..tracks.len());
 		}
@@ -5173,6 +5174,22 @@ impl Resolved<'_> {
 			}
 		}
 		Ok(undo)
+	}
+
+	/// Has its moving parts' keys be those of `first`, the keys of another playback resolved from the same recording against a
+	/// copy of the same document (taken from this one when there are none): each of a clip's seven threads held 6.6 MB of equal
+	/// keys. A track whose keys differ keeps its own.
+	#[doc(hidden)]
+	pub fn share_keys(&mut self, first: &mut Vec<std::sync::Arc<Vec<Key<Affine3A>>>>) {
+		if first.is_empty() {
+			first.extend(self.tracks.iter().map(|track| track.keys.clone()));
+			return;
+		}
+		for (track, keys) in self.tracks.iter_mut().zip(first) {
+			if track.keys == *keys {
+				track.keys = keys.clone();
+			}
+		}
 	}
 
 	/// Every instance whose state it changes at some moment: the moving targets (what hangs under

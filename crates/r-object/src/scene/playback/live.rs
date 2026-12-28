@@ -2283,13 +2283,13 @@ impl LiveState {
 					let last = track.keys.last().map(|key| (key.0, key.1));
 					for key in new_keys {
 						let key = track_key(motion, track.rest, key)?;
-						track.keys.push(key);
+						std::sync::Arc::make_mut(&mut track.keys).push(key);
 					}
 					let ordered = track.keys[old.saturating_sub(1)..].windows(2).all(|pair| pair[0].0 <= pair[1].0);
 					// the moment after which its poses may differ from the ones before: none were before its last key, and
 					// a first new key where the last one stood holds it to there
 					let from = if !ordered {
-						track.keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+						std::sync::Arc::make_mut(&mut track.keys).sort_by(|a, b| a.0.total_cmp(&b.0));
 						f32::NEG_INFINITY
 					} else {
 						match last {
@@ -2323,7 +2323,7 @@ impl LiveState {
 				}
 				keys.sort_by(|a, b| a.0.total_cmp(&b.0));
 				let track_index = r.tracks.len();
-				r.tracks.push(Track { referent, rest, keys, physics_from: motion.physics_from });
+				r.tracks.push(Track { referent, rest, keys: keys.into(), physics_from: motion.physics_from });
 				r.track_by_ref.entry(referent).or_insert(track_index);
 				grown.tracks.push(track_index);
 				if let Some(extra) = r.live.as_mut() {
@@ -3172,9 +3172,10 @@ pub(super) fn forget_track(track: &mut Track, cut: f32, eager: bool) -> usize {
 	if (!eager && forgotten * 2 < track.keys.len() - forgotten) || !track.keys[..before].windows(2).all(|pair| pair[0].0 <= pair[1].0) {
 		return 0;
 	}
-	track.keys.drain(..forgotten);
+	let keys = std::sync::Arc::make_mut(&mut track.keys);
+	keys.drain(..forgotten);
 	if eager {
-		track.keys.shrink_to_fit();
+		keys.shrink_to_fit();
 	}
 	forgotten
 }

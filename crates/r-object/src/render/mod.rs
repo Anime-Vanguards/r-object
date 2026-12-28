@@ -2223,8 +2223,20 @@ pub fn thin_mesh_scale(scale: Vec3) -> Vec3 {
 /// shadow cache, even if a frame's pose matches an older one.
 #[doc(hidden)]
 pub fn scene_key(scene: &Scene) -> Option<Arc<prepared::SceneKey>> {
+	scene_key_with(scene, scene.environment.global_shadows && light_grid_enabled())
+}
+
+fn scene_key_with(scene: &Scene, light_grid: bool) -> Option<Arc<prepared::SceneKey>> {
 	let neon_share = scene.environment.viewport.as_ref().map_or(1.0, |_| environment::viewport_neon());
-	(!scene.live).then(|| prepared::key(scene, neon_share, scene.environment.global_shadows && light_grid_enabled()))
+	(!scene.live).then(|| prepared::key(scene, neon_share, light_grid))
+}
+
+/// Whether every view draws its layers and nothing else ([`ViewRequest::layers_only`]): they are counted from the parts'
+/// shapes alone, so the sky, the light grid, the effects and the material maps are not made for them (a cost report of an
+/// ultimate made all of them for its first frame, 110 MB of it the sky). `R_OBJECT_LAYERS_PLAIN=0` makes them as before.
+fn layers_plain(views: &[ViewRequest]) -> bool {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	!views.is_empty() && views.iter().all(ViewRequest::layers_alone) && *ENABLED.get_or_init(|| std::env::var("R_OBJECT_LAYERS_PLAIN").as_deref() != Ok("0"))
 }
 
 /// What a Roblox client's light grid reads in the open, with GlobalShadows: 252 of 255. The sky's light and OutdoorAmbient pass by that
@@ -4809,6 +4821,23 @@ impl Renderer {
 		}
 	}
 
+	/// The sky's maps bound where nothing reads them, one black texel a face: views of their layers alone ([`layers_plain`]).
+	fn plain_environment(&self) -> Result<Arc<EnvironmentMaps>> {
+		self.environments.get_or_load(&"layers alone".to_string(), || {
+			let texel = [0u16; 24];
+			Ok(self.upload_environment_halves(EnvironmentUpload {
+				sky_size: 1,
+				sky_halves: &texel,
+				chain_size: 1,
+				specular_levels: &[(1, texel.to_vec())],
+				faded_chain: None,
+				images: None,
+				cube_light: [Vec3::ZERO; 6],
+				haze: None,
+			}))
+		})
+	}
+
 	/// The gradient sky drawn where a skybox's maps cannot be made, made once as those maps are
 	/// ([`Renderer::environment`]): on a thread of its own, its prefiltering on the inner pool. Made on
 	/// the frame's rayon worker, the prefiltering's par_iter took on another frame whose sky failed
@@ -5458,6 +5487,7 @@ impl Renderer {
 		self.memory_checkpoint("prepare");
 		let prepare_start = Instant::now();
 		let neon_share = scene.environment.viewport.as_ref().map_or(1.0, |_| environment::viewport_neon());
+		let plain = sky.is_none() && clip.is_none() && layers_plain(views);
 		let (sky, key, ahead) = match sky {
 			Some(PreparedSky { maps, missing, key, particles, untrusted_hashes, .. }) => (Some((maps, missing, untrusted_hashes)), key, particles),
 			None => (None, None, None),
@@ -5475,7 +5505,9 @@ impl Renderer {
 			// Streaming geometry can be incomplete. Never share it with a capture
 			// through an immutable scene key, even when the scene itself isn't mutable.
 			// (a ViewportFrame's world keeps what it prepared completely: prepare_geometry)
-			let key = if scene.environment.viewport.is_none() && clip.is_some_and(|clip| clip.maps.active()) { None } else { key.or_else(|| scene_key(scene)) };
+			// (one made for views of their layers alone has no light grid: kept as a scene without one is)
+			let own = || if plain { scene_key_with(scene, false) } else { scene_key(scene) };
+			let key = if scene.environment.viewport.is_none() && clip.is_some_and(|clip| clip.maps.active()) { None } else { key.or_else(own) };
 			let keyed = Instant::now();
 			let has_key = key.is_some();
 			stats.untrusted_stamp_hashes += key.as_ref().map_or(0, |key| key.untrusted_hashes);
@@ -5500,7 +5532,7 @@ impl Renderer {
 					let failures = self.failures(offline_view);
 					let missing_before = stats.missing.len();
 					let any_missing_before = stats.any_missing;
-					let (mut geometry, moving, frame, remembered, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip)?;
+					let (mut geometry, moving, frame, remembered, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip, plain)?;
 					let had_failures = stats.missing.len() > missing_before || (stats.any_missing && !any_missing_before) || offline_fallback;
 					let retry = (had_failures && remembered).then(|| prepared::Retry::of(failures, self.failures(offline_view))).flatten();
 					let offline_only = offline_view && had_failures;
@@ -5579,7 +5611,11 @@ impl Renderer {
 			};
 			(keyed, has_key, geometry)
 		};
-		let view_lights = self.view_lights(scene, &geometry, views, lease, clip);
+		let view_lights = if plain {
+			views.iter().map(|_| ViewLight { light_box: None, sun_apart: false, grid: None }).collect()
+		} else {
+			self.view_lights(scene, &geometry, views, lease, clip)
+		};
 		let assets_start = Instant::now();
 		let environment = match sky {
 			Some((maps, missing, untrusted_hashes)) => {
@@ -5587,10 +5623,25 @@ impl Renderer {
 				stats.untrusted_stamp_hashes += untrusted_hashes;
 				maps
 			}
+			None if plain => self.plain_environment()?,
 			None => self.environment(scene, &mut stats.missing, &mut stats.untrusted_stamp_hashes),
 		};
 		let environment_at = Instant::now();
-		let effects = self.effect_bindings(scene, &mut stats.missing, &mut stats.untrusted_stamp_hashes, clip);
+		// (a scene with no part to frame is framed by its effects' bounds, below: those with a texture)
+		let effects = if plain && geometry.framing.camera.is_some() {
+			Arc::new(EffectBindings {
+				hash: 0,
+				held: Vec::new(),
+				particles: Vec::new(),
+				beams: Vec::new(),
+				trails: Vec::new(),
+				missing: Vec::new(),
+				retry: None,
+				offline_only: false,
+			})
+		} else {
+			self.effect_bindings(scene, &mut stats.missing, &mut stats.untrusted_stamp_hashes, clip)
+		};
 		stats.missing.extend(scene.particles.iter().zip(&effects.particles).filter_map(|(emitter, group)| particles::flipbook_incompatible(emitter, group)));
 		let effects_at = Instant::now();
 		let (beam_textures, trail_textures) = (effects.beams.clone(), effects.trails.clone());
@@ -5820,9 +5871,10 @@ impl Renderer {
 	/// the resource caches remember (prepared::Retry). A part kept from an earlier scene under the same
 	/// material configuration (`prepared::Preparations::parts`) is laid out again as it was prepared;
 	/// the others are prepared now and kept when their assets loaded. A live scene's parts are not
-	/// kept: its skinned meshes are written over in place.
+	/// kept: its skinned meshes are written over in place. `plain_maps`: neither material maps nor a light grid
+	/// are made; the caller's `key` says so, as the geometry is kept under it.
 	#[allow(clippy::too_many_arguments)]
-	fn prepare_geometry(&self, scene: &Scene, stats: &mut RenderStats, neon_share: f32, key: Option<&prepared::SceneKey>, lease: &reuse::Lease, views: &[ViewRequest], defer_maps: bool, last: Option<prepared::LastFrame>, clip: Option<&ClipKept>) -> Result<GeometryOutcome> {
+	fn prepare_geometry(&self, scene: &Scene, stats: &mut RenderStats, neon_share: f32, key: Option<&prepared::SceneKey>, lease: &reuse::Lease, views: &[ViewRequest], defer_maps: bool, last: Option<prepared::LastFrame>, clip: Option<&ClipKept>, plain_maps: bool) -> Result<GeometryOutcome> {
 		let stand_ins = clip.map(|clip| &clip.stand_ins);
 		let assets_start = Instant::now();
 		let requests_before = clip.map(|clip| clip.maps.requests());
@@ -6172,7 +6224,8 @@ impl Renderer {
 		// of them: then each view's feedback says what (render::residency); or a clip's residency
 		// decides at the views (the estimate took 1.15 ms of a 5,053-part map's frame)
 		let framing = scene.framing_drawn(&drawn);
-		if !defer_maps && !residency::worth_feedback(&draws, &instances, views, framing.camera, self.residency_from.load(std::sync::atomic::Ordering::Relaxed)) {
+		// (views of their layers alone bind none: `layers_plain`)
+		if !defer_maps && !plain_maps && !residency::worth_feedback(&draws, &instances, views, framing.camera, self.residency_from.load(std::sync::atomic::Ordering::Relaxed)) {
 			let mut seen = std::collections::HashSet::new();
 			let whole: Vec<(&Arc<GpuTexture>, u32)> = draws
 				.iter()
@@ -6196,7 +6249,7 @@ impl Renderer {
 		let mut live_grid = None;
 		let mut grid_for = None;
 		let mut grid_place = None;
-		let grid = if scene.environment.global_shadows && light_grid_enabled() {
+		let grid = if scene.environment.global_shadows && light_grid_enabled() && !plain_maps {
 			let sun = grid_sun_for(scene, views, &framing);
 			let light_box = light_box::first(scene, views, framing.camera, clip.map(|clip| &clip.light_boxes));
 			grid_for = Some(lightgrid::MadeFor::new(scene, light_box, sun));

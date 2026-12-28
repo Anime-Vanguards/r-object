@@ -965,6 +965,8 @@ pub struct Builder<'a> {
 	base: Option<Document>,
 	/// What the first frame's document kept of the stretches no moment changes, for the other threads to go on from
 	first_roots: Mutex<Option<scene::extract::RootReuse>>,
+	/// The first thread's moving parts' keys, which the others' playbacks hold too ([`scene::playback::Resolved::share_keys`])
+	first_keys: Mutex<Vec<Arc<Vec<scene::playback::Key<glam::Affine3A>>>>>,
 	/// And documents for threads to take, change, put back as they were and return.
 	#[doc(hidden)]
 	pub documents: Mutex<Vec<Document>>,
@@ -1003,6 +1005,7 @@ impl<'a> Builder<'a> {
 			lit: None,
 			base: None,
 			first_roots: Mutex::new(None),
+			first_keys: Mutex::new(Vec::new()),
 			documents: Mutex::new(Vec::new()),
 			guis: false,
 			fades: Vec::new(),
@@ -1144,16 +1147,23 @@ impl<'a> Builder<'a> {
 	fn scene_checked<'s>(&'s self, time: f32, kept: Option<&Mutex<Vec<Kept<'s>>>>, reuse: Reuse, with_history: bool) -> Result<(Scene, FrameTiming)> {
 		let started = Instant::now();
 		let taken = kept.and_then(|kept| take_kept(kept, time));
+		let resolve = |document: &Document| -> Result<scene::playback::Resolved<'s>> {
+			let mut resolved = self.playback.resolve_at(document, time)?;
+			if kept.is_some() {
+				resolved.share_keys(&mut self.first_keys.lock());
+			}
+			Ok(resolved)
+		};
 		let resolved_for = |document: &Document, earlier: Option<scene::playback::Resolved<'s>>| -> Result<scene::playback::Resolved<'s>> {
 			match earlier {
 				Some(mut resolved) => {
 					if resolved.at(time) {
 						Ok(resolved)
 					} else {
-						self.playback.resolve_at(document, time)
+						resolve(document)
 					}
 				}
-				None => self.playback.resolve_at(document, time),
+				None => resolve(document),
 			}
 		};
 		if let Some(input) = &self.fixed {

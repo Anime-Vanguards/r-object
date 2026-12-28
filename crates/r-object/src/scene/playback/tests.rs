@@ -1398,7 +1398,7 @@
 		let key = [198.40267944335938, -3.4036407470703125, 202.14102172851562, -0.9160308837890625, -0.1452178955078125, 0.373870849609375, -0.0574798583984375, 0.970062255859375, 0.2359619140625, -0.3969573974609375, 0.1946563720703125, -0.8969573974609375];
 		let key = affine(&key, Affine3A::IDENTITY).unwrap();
 		let risen = Affine3A::from_translation(Vec3::Y) * key;
-		let track = Track { referent: Ref::none(), rest: key, keys: vec![(0.0, key, None, None), (1.0, key, None, None), (1.5, risen, None, None)], physics_from: None };
+		let track = Track { referent: Ref::none(), rest: key, keys: vec![(0.0, key, None, None), (1.0, key, None, None), (1.5, risen, None, None)].into(), physics_from: None };
 		for frame in 0..=60 {
 			assert_eq!(track.pose(frame as f32 / 60.0), key, "frame {frame}");
 		}
@@ -2617,7 +2617,7 @@
 		for fps in [120.0_f32, 240.0] {
 			let rounded = |frame: f32| (frame / fps * 1e5_f32).round() / 1e5;
 			let key = |frame, x: f32| (rounded(frame), Affine3A::from_translation(Vec3::X * x), None, None);
-			let track = Track { referent: Ref::none(), rest: Affine3A::IDENTITY, keys: vec![key(1.0, 1.0), key(2.0, 2.0), key(3.0, 3.0)], physics_from: None };
+			let track = Track { referent: Ref::none(), rest: Affine3A::IDENTITY, keys: vec![key(1.0, 1.0), key(2.0, 2.0), key(3.0, 3.0)].into(), physics_from: None };
 			let mut cursor = 0;
 			for frame in [1.0_f32, 1.5, 2.0, 2.5, 3.0] {
 				let t = frame / fps;

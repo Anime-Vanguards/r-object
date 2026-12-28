@@ -41,6 +41,8 @@ Idle assets remain resident on the GPU up to per-cache budgets (LRU eviction whe
 | Blocks of GPU and staging memory | small in a `render` or `cost` that runs in its own process, else 16 to 128 MB | `R_OBJECT_MEMORY_HINTS` (`small`, `performance`, `default`) |
 | A clip's place, per helper thread | shared until one changes it | `R_OBJECT_DOCUMENT_PER_THREAD=1`: a copy each |
 | Staging memory a still's GUI images are uploaded through | 16 MB at a time | `R_OBJECT_GUI_STAGING_MB` (0: all at once) |
+| Part keys kept before those of parts that are gone are dropped | 1,024 | `R_OBJECT_PART_KEYS_KEPT` (65536: as before) |
+| Sky, light grid and material maps, for a job that draws only effect layers | not made | `R_OBJECT_LAYERS_PLAIN=0`: made as for a full picture |
 
 Between renders the service also keeps the render targets it drew into for the next render, up to 256 MiB (48 MiB on a software adapter, where a texture is the process's own memory).
 
