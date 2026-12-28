@@ -239,18 +239,21 @@ impl MetalPlate {
 }
 
 /// What Metal mirrors it mirrors with its colour map's own decode, without the 2.65 % the map loses where it scatters light (mesh.wgsl
-/// `mirrored_colour`): the plate below at level 21, in red and green. With the loss the white sky's four levels are 2.0 to 2.3 too low.
-/// Blue is left out: it comes out 1.6 to 2.3 too low, since the mirrored sky is stored with a loss of 4.7 % in blue that a client's poles
-/// don't have under an even sky (environment::FILTERED_STEPS, measured at lower angles).
+/// `mirrored_colour`): the plate below at level 21. With the loss the white sky's red and green are 2.0 to 2.3 too low. Straight up and down
+/// an even sky is stored with next to no loss (environment.rs `kept_of_even_sky`): with a low angle's, red and green were up to 2.0 too low
+/// and blue 1.6 to 2.3.
 /// Source: studio-automation measure-doc/rules-packs (2026-12-24, two takes)
 #[test]
 fn metal_mirrors_the_sky_with_its_maps_own_decode() {
 	let mut plate = MetalPlate::new();
-	for (sky, height, client) in
-		[([255, 255, 255], 20.0, [144.3f32, 143.3]), ([255, 255, 255], 150.0, [136.0, 135.1]), ([89, 169, 226], 20.0, [28.8, 83.9]), ([89, 169, 226], 150.0, [26.3, 77.8])]
-	{
-		let [red, green, _] = plate.shown(sky, height, 21);
-		assert!((red - client[0]).abs() < 1.5 && (green - client[1]).abs() < 1.5, "sky {sky:?}, {height} studs: {red:.1} {green:.1}, the client {client:?}");
+	for (sky, height, client) in [
+		([255, 255, 255], 20.0, [144.3f32, 143.3, 145.7]),
+		([255, 255, 255], 150.0, [136.0, 135.1, 137.2]),
+		([89, 169, 226], 20.0, [28.8, 83.9, 125.2]),
+		([89, 169, 226], 150.0, [26.3, 77.8, 117.3]),
+	] {
+		let shown = plate.shown(sky, height, 21);
+		assert!(shown.iter().zip(client).all(|(shown, client)| (shown - client).abs() < 1.5), "sky {sky:?}, {height} studs: {shown:.1?}, the client {client:?}");
 	}
 }
 
@@ -261,7 +264,7 @@ fn metal_mirrors_the_sky_with_its_maps_own_decode() {
 /// (automation/rules/rules-packs and rules-rest, 2026-12-24). Metal's maps aren't there offline, so the plate has their mean
 /// levels: they are nearly even (standard deviations 2.4, 0.6, 0 and 1.8 of 255).
 #[test]
-#[ignore = "known failing: 7 of 12 views differ, 4 of them at level 7: blue sky, 20 studs: [29.0, 82.4, 124.7], the client [23.2, 71.3, 109.3]; blue sky, 150 studs: [31.0, 88.0, 133.0], the client [25.0, 74.0, 114.8]; white sky, 20 studs: [144.0, 142.0, 143.1], the client [127.5, 126.8, 128.7]; and more"]
+#[ignore = "known failing: 3 of 12 views differ, all at level 7: blue sky, 20 studs: [29.0, 84.0, 126.0], the client [23.2, 71.3, 109.3]; blue sky, 150 studs: [31.0, 88.0, 131.0], the client [25.0, 74.0, 114.8]; white sky, 20 studs: [144.0, 144.0, 145.0], the client [127.5, 126.8, 128.7]"]
 fn metals_reflect_the_sky_within_the_high_quality_radius() {
 	let mut plate = MetalPlate::new();
 	let mut apart = Vec::new();

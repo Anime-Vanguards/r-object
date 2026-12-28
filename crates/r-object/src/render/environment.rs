@@ -312,6 +312,12 @@ impl CubeImage {
 		top.lerp(bottom, fy)
 	}
 
+	/// Whether it is one colour all over.
+	fn is_even(&self) -> bool {
+		let first = self.faces[0].first().copied().unwrap_or_default();
+		self.faces.iter().flatten().all(|texel| texel.abs_diff_eq(first, 1e-6))
+	}
+
 	/// Every texel times the time of day's tint along its direction ([`tint_at`]).
 	pub fn tinted(&self, tint: (Vec3, Vec3)) -> CubeImage {
 		cube_from(self.size, |face, index, direction| self.faces[face][index] * tint_at(tint, direction))
@@ -550,7 +556,14 @@ impl Mirrored {
 /// filters a chain, and the haze's, each frame).
 pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: u32) -> [Vec<CubeImage>; N] {
 	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![source.clone()]);
+	let even = sources.iter().all(|source| source.is_even());
 	for level in 1..levels as usize {
+		if even && level == 1 {
+			for (chain, source) in chains.iter_mut().zip(sources) {
+				chain.push(cube_from((source.size / 2).max(1), |face, _, direction| kept_of_even_sky(source.faces[0][0], face, direction)));
+			}
+			continue;
+		}
 		let roughness = level as f32 / (levels - 1) as f32;
 		let mips: [CubeImage; N] = std::array::from_fn(|index| chains[index][level - 1].downsample());
 		let size = mips.first().map_or(1, |mip| mip.size);
@@ -602,12 +615,33 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 /// stored texels: where they are all alike it keeps them, elsewhere rounding takes half a step more on average at every level.
 fn kept_level(color: Vec3, level: usize) -> Vec3 {
 	let light = color / WHITE_RADIANCE;
-	if level != 1 {
-		return stored(light * 1.000_01) * WHITE_RADIANCE;
-	}
-	let less = |value: f32, step: u32| f32::from_bits(value.to_bits().saturating_sub(FILTERED_STEPS * step));
-	let kept = stored(light * 0.999_99);
-	Vec3::new(less(kept.x, 0x2_0000), less(kept.y, 0x2_0000), less(kept.z, 0x4_0000)) * WHITE_RADIANCE
+	if level == 1 { steps_less(stored(light * 0.999_99), FILTERED_STEPS) * WHITE_RADIANCE } else { stored(light * 1.000_01) * WHITE_RADIANCE }
+}
+
+/// What the first blurred level keeps of a sky that is `color` all over, towards `direction` on this `face` of the cube: its light as the sky's
+/// own level stores it, whole steps lower. On the cube's four sides it is the three of [`kept_level`] under a white sky. On its top and bottom
+/// it is two, and one nearer than 25.5 degrees to straight up or down: balls of Glass under it show a mean loss of 0.5 to 0.8 steps within 12
+/// degrees of the pole (in blue beside green), 1.2 from 12 to 21, 1.8 from 30 to 39 and 3.0 from 51 on, up and down alike to 0.4 of one. At the pole
+/// itself it is no less: a Metal plate seen from 20 studs over it mirrors 16 degrees round straight up, one seen from 150 the 2 degrees next to it,
+/// and the one is as bright beside the other from the middle out, to 0.3 % under a white sky, where a step is 0.8 % of red and green and 1.6 % of blue.
+/// (A sky of many levels loses the same in every direction, 2.2 to 2.6 steps from the pole to the horizon.) A sky of [89, 169, 226], whose light lies between
+/// two steps, loses the one step too: a Metal plate seen from 20 studs over it keeps 0.987, 0.979 and 0.971 of its red, green and blue
+/// (0.986, 0.987 and 0.975 here; counted from the light before it is stored, 0.994, 0.996 and 0.995).
+/// Source: studio-automation measure-doc/rules-packs and rules-rest (2026-12-24, four balls and a plate, two takes each)
+fn kept_of_even_sky(color: Vec3, face: usize, direction: Vec3) -> Vec3 {
+	let from_pole = direction.y.abs().min(1.0).acos().to_degrees();
+	let steps = match face {
+		2 | 3 if from_pole < 25.5 => 1,
+		2 | 3 => 2,
+		_ => FILTERED_STEPS + 1,
+	};
+	steps_less(stored(color / WHITE_RADIANCE * 1.000_01), steps) * WHITE_RADIANCE
+}
+
+/// A stored light ([`stored`]) this many whole steps of R11G11B10 lower.
+fn steps_less(kept: Vec3, steps: u32) -> Vec3 {
+	let less = |value: f32, step: u32| f32::from_bits(value.to_bits().saturating_sub(steps * step));
+	Vec3::new(less(kept.x, 0x2_0000), less(kept.y, 0x2_0000), less(kept.z, 0x4_0000))
 }
 
 /// The whole steps of R11G11B10 the first blurred level of the mirrored sky loses beside the one that rounding it towards zero takes.
@@ -621,9 +655,7 @@ fn kept_level(color: Vec3, level: usize) -> Vec3 {
 /// 0.912, and with the two steps taken from every level's own light 0.976, 0.972 and 0.953, 2.7 of 255 too bright. That sky
 /// on SmoothPlastic at roughness 0.4 is right to 0.3 % this way and 0.9 % that way (studio-automation grid-20261225T121626).
 ///
-/// A sky of one even colour doesn't lose the steps straight up and down: balls of Glass under a white one lose 3 steps from 51 degrees off the
-/// pole, 2 at 38, 1.1 at 15 and 0.3 at it (studio-automation measure-doc rules-packs, rules-rest). So a Metal plate seen from above under one is
-/// 1.6 to 2.3 of 255 too dark in blue here.
+/// A sky of one even colour loses fewer straight up and down: [`kept_of_even_sky`].
 const FILTERED_STEPS: u32 = 2;
 
 /// What an R11G11B10 float texel keeps of a colour: its mantissas cut to 6 bits (red, green) and 5
@@ -1650,9 +1682,10 @@ mod tests {
 		}
 	}
 
-	/// The mirrored sky keeps of an even white sky what Roblox's client shows of it at every level but the first: the slabs of
-	/// [`FILTERED_STEPS`], each channel within 0.003. With every level stored at 0.70 of its light, as before, levels 1 to 4 kept
-	/// 0.978, 0.978, 0.967 and 0.967 of red and green and 0.967, 0.963, 0.944 and 0.942 of blue.
+	/// The mirrored sky keeps of an even white sky what Roblox's client shows of it at every level but the first, on the cube's four sides: the
+	/// slabs of [`FILTERED_STEPS`], each channel within 0.003. With every level stored at 0.70 of its light, as before, levels 1 to 4 kept
+	/// 0.978, 0.978, 0.967 and 0.967 of red and green and 0.967, 0.963, 0.944 and 0.942 of blue. Above and below it keeps more:
+	/// `an_even_sky_loses_less_straight_up_and_down`.
 	#[test]
 	fn every_filtered_level_keeps_the_same_of_a_white_sky_as_recorded() {
 		let recorded = Vec3::new(0.9783, 0.9783, 0.9559);
@@ -1660,8 +1693,46 @@ mod tests {
 		for (level, image) in chain.iter().enumerate() {
 			let (want, limit) = if level == 0 { (Vec3::ONE, 1e-6) } else { (recorded, 0.003) };
 			let apart = |texel: &Vec3| (*texel / WHITE_RADIANCE - want).abs().max_element();
-			assert!(image.faces.iter().flatten().all(|texel| apart(texel) < limit), "level {level}: {:?}", image.faces[0][0] / WHITE_RADIANCE);
+			let sides = [0, 1, 4, 5].map(|face| &image.faces[face]);
+			assert!(sides.into_iter().flatten().all(|texel| apart(texel) < limit), "level {level}: {:?}", image.faces[0][0] / WHITE_RADIANCE);
 		}
+	}
+
+	/// Of an even white sky the first blurred level loses fewer steps towards straight up and down, as balls of Glass show under one: the
+	/// mean loss of blue in steps of 1/64 by the angle from the pole, up and down together, within 0.3 of a step, and 0.5 nearer than 6 degrees
+	/// ([`kept_of_even_sky`]'s recordings; three steps everywhere were 2.5 off at the pole). There the balls have half a step where a Metal plate
+	/// that mirrors those 6 degrees has as much as further out: a whole one. Within 6 degrees of it a varied sky still loses
+	/// its three. A sky of [89, 169, 226] keeps the share of its light that a Metal plate shows from 20 studs, to 0.01, and as much straight up.
+	#[test]
+	fn an_even_sky_loses_less_straight_up_and_down() {
+		let lost = |sky: &CubeImage, from: f32, to: f32| {
+			let level = &prefilter_specular(sky, 6)[1];
+			let (mut sum, mut count) = (0.0, 0.0);
+			for (face, texels) in level.faces.iter().enumerate() {
+				for (index, texel) in texels.iter().enumerate() {
+					let (x, y) = (index as u32 % level.size, index as u32 / level.size);
+					let up = cube_direction(face, (x as f32 + 0.5) / level.size as f32, (y as f32 + 0.5) / level.size as f32).y;
+					if (from..to).contains(&up.abs().min(1.0).acos().to_degrees()) {
+						sum += 64.0 * (1.0 - texel.z / WHITE_RADIANCE);
+						count += 1.0;
+					}
+				}
+			}
+			sum / count
+		};
+		let white = cube_from(128, |_, _, _| Vec3::splat(WHITE_RADIANCE));
+		for (from, to, recorded) in [(0.0, 6.0, 0.55), (6.0, 12.0, 0.79), (12.0, 21.0, 1.16), (21.0, 30.0, 1.53), (30.0, 39.0, 1.83), (39.0, 45.0, 2.20), (45.0, 51.0, 2.66), (51.0, 60.0, 3.00), (60.0, 90.0, 3.00)] {
+			let drawn = lost(&white, from, to);
+			let limit = if to <= 6.0 { 0.5 } else { 0.3 };
+			assert!((drawn - recorded).abs() < limit, "{from} to {to} degrees from the pole: {drawn:.2} steps lost, recorded {recorded}");
+		}
+		let nearly = cube_from(128, |_, _, direction| Vec3::splat(WHITE_RADIANCE * if direction.y.abs() < 0.2 { 0.9 } else { 1.0 }));
+		assert!((lost(&nearly, 0.0, 6.0) - 3.0).abs() < 1e-3, "{}", lost(&nearly, 0.0, 6.0));
+		let blue = Vec3::new(89.0, 169.0, 226.0) / 255.0;
+		let blue = blue * blue * WHITE_RADIANCE;
+		let kept = kept_of_even_sky(blue, 2, Vec3::new(0.2, 1.0, 0.0).normalize()) / blue;
+		assert!((kept - Vec3::new(0.987, 0.979, 0.971)).abs().max_element() < 0.01, "{kept}");
+		assert_eq!(kept_of_even_sky(blue, 2, Vec3::Y) / blue, kept, "straight up as 11 degrees from it");
 	}
 
 	/// The first level of the mirrored sky keeps the blue that Roblox's client shows of the default sky's own level of 128: two balls of
