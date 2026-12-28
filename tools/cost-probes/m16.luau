@@ -34,4 +34,3 @@ local ok, err = pcall(function()
 end)
 if map then map.Parent = workspace end
 if not ok then table.insert(P.out, "ERROR " .. tostring(err)) end
-return table.concat(P.out, string.char(10))
