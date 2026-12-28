@@ -5,7 +5,7 @@
 //! API shares — from [`roblox_sky_direction`], Roblox's skybox face layout, so the hardware lookup
 //! returns Roblox's sky for any direction.
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
 #[doc(hidden)]
@@ -290,8 +290,9 @@ impl CubeImage {
 	}
 
 	/// Bilinear lookup that continues across face edges (a texel beyond an edge is the neighbouring
-	/// face's texel in that direction), like a GPU's seamless cube filtering.
-	pub fn sample_bilinear(&self, direction: Vec3) -> Vec3 {
+	/// face's texel in that direction), like a GPU's seamless cube filtering: what [`Bordered`] looks up.
+	#[cfg(test)]
+	fn sample_bilinear(&self, direction: Vec3) -> Vec3 {
 		let (face, s, t) = cube_lookup(direction);
 		let size = self.size as f32;
 		let (x, y) = (s * size - 0.5, t * size - 0.5);
@@ -444,6 +445,104 @@ pub fn prefilter_specular(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
 	chain
 }
 
+/// The half vectors each texel of [`prefilter_specular_all`] is averaged over
+const SPECULAR_SAMPLES: usize = 128;
+
+/// A number for each of a texel's half vectors
+type PerSample<T> = [T; SPECULAR_SAMPLES];
+
+/// A cube's faces, each with the texels just past its edges round it, one row of one face after another: a texel between four
+/// of them is found without asking for each whether it lies on another face.
+struct Bordered {
+	/// A face's texels in a row, those past its edges too
+	stride: usize,
+	texels: Vec<Vec4>,
+}
+
+impl Bordered {
+	fn new(cube: &CubeImage) -> Self {
+		let (size, stride) = (cube.size as i32, cube.size as usize + 2);
+		let mut texels = Vec::with_capacity(6 * stride * stride);
+		for (face, own) in cube.faces.iter().enumerate() {
+			for y in -1..=size {
+				for x in -1..=size {
+					let inside = (0..size).contains(&x) && (0..size).contains(&y);
+					let texel = if inside { own[(y * size + x) as usize] } else { cube.sample(cube_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32)) };
+					texels.push(texel.extend(0.0));
+				}
+			}
+		}
+		Self { stride, texels }
+	}
+
+	/// The colour `x` and `y` of the way from the texel `at` to the ones beside and under it.
+	fn between(&self, at: usize, x: f32, y: f32) -> Vec4 {
+		let (top, bottom) = (&self.texels[at..at + 2], &self.texels[at + self.stride..at + self.stride + 2]);
+		top[0].lerp(top[1], x).lerp(bottom[0].lerp(bottom[1], x), y)
+	}
+}
+
+/// Where a texel's samples fall in a [`Bordered`] cube, and what each weighs: N·L, 0 or less for one that counts for nothing.
+struct Mirrored {
+	at: PerSample<i32>,
+	x: PerSample<f32>,
+	y: PerSample<f32>,
+	n_dot_l: PerSample<f32>,
+}
+
+impl Mirrored {
+	/// The view along `normal` mirrored in each of the half vectors about +Z (their x, y and z), looked up in a cube of `size`
+	/// texels a side. Short loops without a branch, which the compiler works out several samples at a time: all in one, it does
+	/// not (WebAssembly).
+	fn new(halves: &[PerSample<f32>; 3], normal: Vec3, size: u32) -> Self {
+		let (tangent, bitangent) = tangent_frame(normal);
+		let (side, stride) = (size as f32, size as i32 + 2);
+		let mut mirrored = Self { at: [0; SPECULAR_SAMPLES], x: [0.0; SPECULAR_SAMPLES], y: [0.0; SPECULAR_SAMPLES], n_dot_l: [0.0; SPECULAR_SAMPLES] };
+		let mut directions = [[0.0f32; SPECULAR_SAMPLES]; 3];
+		for index in 0..SPECULAR_SAMPLES {
+			// (as `about` and Vec3's own operators work it out, to the bit)
+			let turned = |tangent: f32, bitangent: f32, normal: f32| tangent * halves[0][index] + bitangent * halves[1][index] + normal * halves[2][index];
+			let (x, y, z) = (turned(tangent.x, bitangent.x, normal.x), turned(tangent.y, bitangent.y, normal.y), turned(tangent.z, bitangent.z, normal.z));
+			let shorter = 1.0 / (x * x + y * y + z * z).sqrt();
+			let (x, y, z) = (x * shorter, y * shorter, z * shorter);
+			let twice = 2.0 * (normal.x * x + normal.y * y + normal.z * z);
+			let (x, y, z) = (twice * x - normal.x, twice * y - normal.y, twice * z - normal.z);
+			mirrored.n_dot_l[index] = normal.x * x + normal.y * y + normal.z * z;
+			(directions[0][index], directions[1][index], directions[2][index]) = (x, y, z);
+		}
+		// (cube_lookup)
+		let (mut face, mut across, mut down) = ([0i32; SPECULAR_SAMPLES], [0.0f32; SPECULAR_SAMPLES], [0.0f32; SPECULAR_SAMPLES]);
+		for index in 0..SPECULAR_SAMPLES {
+			let (x, y, z) = (directions[0][index], directions[1][index], directions[2][index]);
+			let (wide, tall, deep) = (x.abs(), y.abs(), z.abs());
+			let along_x = (wide >= tall) & (wide >= deep);
+			let along_y = tall >= deep;
+			let pick = |x: f32, y: f32, z: f32| {
+				let other = if along_y { y } else { z };
+				if along_x { x } else { other }
+			};
+			let ahead = pick(x, y, z) > 0.0;
+			let other = if along_y { 2 } else { 4 };
+			face[index] = if along_x { 0 } else { other } + if ahead { 0 } else { 1 };
+			let longest = pick(wide, tall, deep);
+			across[index] = pick(if ahead { -z } else { z }, x, if ahead { x } else { -x }) / longest;
+			down[index] = pick(-y, if ahead { z } else { -z }, -y) / longest;
+		}
+		// (`floor` is a call for a processor without SSE4.1)
+		let floor = |value: f32| {
+			let cut = value as i32;
+			cut - i32::from(value < cut as f32)
+		};
+		for index in 0..SPECULAR_SAMPLES {
+			let (x, y) = ((across[index] + 1.0) * 0.5 * side - 0.5, (down[index] + 1.0) * 0.5 * side - 0.5);
+			let (column, row) = (floor(x), floor(y));
+			(mirrored.x[index], mirrored.y[index]) = (x - column as f32, y - row as f32);
+			mirrored.at[index] = (face[index] * stride + row + 1) * stride + column + 1;
+		}
+		mirrored
+	}
+}
+
 /// [`prefilter_specular`] of cubes of one size together: each sample's direction is worked out once
 /// for all of them, and every level's rows are filtered in parallel (a clip whose Lighting changes
 /// filters a chain, and the haze's, each frame).
@@ -454,12 +553,13 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 		cube
 	};
 	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![map(source.clone(), &stored)]);
-	let samples = 128u32;
 	for level in 1..levels as usize {
 		let roughness = level as f32 / (levels - 1) as f32;
 		let mips: [CubeImage; N] = std::array::from_fn(|index| map(chains[index][level - 1].downsample(), &kept));
 		let size = mips.first().map_or(1, |mip| mip.size);
-		let halves: Vec<Vec3> = (0..samples).map(|index| ggx_half(hammersley(index, samples), roughness)).collect();
+		let mips = mips.map(|mip| Bordered::new(&mip));
+		let halves: PerSample<Vec3> = std::array::from_fn(|index| ggx_half(hammersley(index as u32, SPECULAR_SAMPLES as u32), roughness));
+		let halves = [halves.map(|half| half.x), halves.map(|half| half.y), halves.map(|half| half.z)];
 		let rows: Vec<[Vec<Vec3>; N]> = (0..6 * size)
 			.into_par_iter()
 			.map(|row| {
@@ -467,22 +567,20 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 				let mut pixels: [Vec<Vec3>; N] = std::array::from_fn(|_| Vec::with_capacity(size as usize));
 				for x in 0..size {
 					let normal = cube_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-					let (tangent, bitangent) = tangent_frame(normal);
-					let mut sums = [Vec3::ZERO; N];
+					let mirrored = Mirrored::new(&halves, normal, size);
+					let mut sums = [Vec4::ZERO; N];
 					let mut weight = 0.0;
-					for &half in &halves {
-						let h = about(half, normal, tangent, bitangent);
-						let l = 2.0 * normal.dot(h) * h - normal;
-						let n_dot_l = normal.dot(l);
+					for index in 0..SPECULAR_SAMPLES {
+						let n_dot_l = mirrored.n_dot_l[index];
 						if n_dot_l > 0.0 {
-							for (sum, cube) in sums.iter_mut().zip(&mips) {
-								*sum += cube.sample_bilinear(l) * n_dot_l;
+							for (sum, mip) in sums.iter_mut().zip(&mips) {
+								*sum += mip.between(mirrored.at[index] as usize, mirrored.x[index], mirrored.y[index]) * n_dot_l;
 							}
 							weight += n_dot_l;
 						}
 					}
 					for (pixels, sum) in pixels.iter_mut().zip(sums) {
-						pixels.push(kept(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
+						pixels.push(kept(if weight > 0.0 { sum.truncate() / weight } else { Vec3::ZERO }));
 					}
 				}
 				pixels
