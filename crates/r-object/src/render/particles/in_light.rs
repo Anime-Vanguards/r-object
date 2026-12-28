@@ -46,6 +46,8 @@ pub struct EmitterSummary {
 	pub reach: (Vec3, Vec3),
 	/// Whether any particle is a burst (`!particle.rate`).
 	pub has_non_rate: bool,
+	/// How many are out, Rate's and bursts', also past what an emitter draws (`particles::out_now`).
+	pub out: [usize; 2],
 }
 
 /// Precomputed camera-independent CPU IEEE-754 trig/fade/velocity data per particle so

@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 
 use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
-use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
+use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, from_box, number_at, number_integral};
 use crate::scene::Scene;
 use crate::render::particles::in_scene::perpendicular_up;
 
@@ -36,25 +36,78 @@ const LEGACY: &str = include_str!("../../shaders/legacy.wgsl");
 #[doc(hidden)]
 pub const MAX_PARTICLES: usize = 4096;
 
-/// A Roblox client draws none of an emitter with more particles out than this, and all of what is left once enough of them are gone:
-/// 16,000 show and 16,001 don't, from one Emit or several (studio-automation inbox-emit, 2026-12-27, two takes). There the whole
-/// scene shares the 16,000; here each emitter has its own.
+/// The most particles a Roblox client draws in one view. An emitter that has no room left is left out whole ([`crowded_out`]), so one
+/// with more particles out than this is never drawn, and all of what is left of it once enough of them are gone: 16,000 show and 16,001
+/// don't, from one Emit or several (studio-automation inbox-emit, 2026-12-27, two takes).
 #[doc(hidden)]
 pub const MOST_OUT: usize = 16_000;
 
+/// The `births` whose particles are still out.
+fn still_out<'a>(emitter: &'a ParticleEmitter, births: &'a VecDeque<crate::scene::playback::Birth>) -> impl Iterator<Item = &'a crate::scene::playback::Birth> {
+	births.iter().filter(|birth| {
+		let (age, lived, with) = (emitter.age(birth), emitter.lived(birth), emitter.born_with(birth.at));
+		// (a particle's lifetime is the first number its random stream gives: [`particle_with`])
+		!in_scene::expired(age, lived, with.lifetime.0.max(with.lifetime.1).min(LONGEST_LIFE))
+			&& !in_scene::expired(age, lived, Rng::new(emitter.seed, birth.stream).range(with.lifetime).min(LONGEST_LIFE))
+	})
+}
+
 /// Whether more of the `births` than are drawn at all are out.
 fn too_many_out(emitter: &ParticleEmitter, births: &VecDeque<crate::scene::playback::Birth>) -> bool {
-	births.len() > MOST_OUT
-		&& births
-			.iter()
-			.filter(|birth| {
-				let (age, lived, with) = (emitter.age(birth), emitter.lived(birth), emitter.born_with(birth.at));
-				// (a particle's lifetime is the first number its random stream gives: [`particle_with`])
-				!in_scene::expired(age, lived, with.lifetime.0.max(with.lifetime.1).min(LONGEST_LIFE))
-					&& !in_scene::expired(age, lived, Rng::new(emitter.seed, birth.stream).range(with.lifetime).min(LONGEST_LIFE))
-			})
-			.nth(MOST_OUT)
-			.is_some()
+	births.len() > MOST_OUT && still_out(emitter, births).nth(MOST_OUT).is_some()
+}
+
+/// How many particles of the emitter are out, its Rate's and its bursts': those of its `list`, and where that is cut at [`MAX_PARTICLES`]
+/// all its births' that live yet, or as many as a steady emitter's Rate keeps alive.
+fn out_now(emitter: &ParticleEmitter, list: &[Particle]) -> [usize; 2] {
+	let rated = list.iter().filter(|particle| particle.rate).count();
+	let listed = [rated, list.len() - rated];
+	if list.len() < MAX_PARTICLES {
+		return listed;
+	}
+	let Some(births) = &emitter.births else {
+		let life = |seconds: f32| seconds.min(LONGEST_LIFE);
+		let steady = emitter.rate * 0.5 * (life(emitter.lifetime.0) + life(emitter.lifetime.1));
+		return [if rated > 0 { rated.max(steady as usize) } else { 0 }, listed[1]];
+	};
+	// (a burst's streams start at 2^40: [`simulate`])
+	still_out(emitter, births).fold([0, 0], |[rated, sent], birth| if birth.stream < 1 << 40 { [rated + 1, sent] } else { [rated, sent + 1] })
+}
+
+/// Which emitters a view leaves out for having more than [`MOST_OUT`] particles in it: none (an empty list) up to there. The emitters
+/// whose box is in the view take their room by turns, the nearest first, by how far the nearest point of that box
+/// ([`ParticleEmitter::reach`]) is from the eye, whatever their ZOffset; one that no longer fits is left out whole, and those after it
+/// still get their turn. Of two as near the one made first goes first, and one behind a wall takes its room as well (19 views in a Roblox
+/// client, to the last emitter: recorded_crowd_tests). `rate` is what the graphics quality leaves of every Rate.
+#[doc(hidden)]
+pub fn crowded_out(emitters: &[ParticleEmitter], summaries: &[EmitterSummary], camera: &Camera, aspect: f32, rate: f32) -> Vec<bool> {
+	if summaries.iter().map(|summary| summary.out[0] + summary.out[1]).sum::<usize>() <= MOST_OUT {
+		return Vec::new();
+	}
+	let frustum = super::culling::Frustum::new(camera.view_projection(aspect));
+	let forward = -Vec3::from(camera.world.matrix3.z_axis);
+	let mut turns: Vec<(f32, usize, usize)> = Vec::new();
+	for (index, (emitter, summary)) in emitters.iter().zip(summaries).enumerate() {
+		let follows = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |follow| follow.offset(camera.stand(), forward));
+		let middle = Vec3::from(emitter.cframe.translation) + follows;
+		let (low, high) = summary.reach;
+		if summary.out == [0, 0] || !frustum.intersects(super::culling::Bounds::new((middle + low, middle + high), glam::Affine3A::IDENTITY)) {
+			continue;
+		}
+		let share = (super::distance_lod(camera.distance(middle)) * rate).clamp(0.0, 1.0);
+		let out = (summary.out[0] as f32 * share).round() as usize + summary.out[1];
+		turns.push((from_box(summary.reach, camera.eye - middle), index, out));
+	}
+	turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+	let mut room = MOST_OUT;
+	let mut left_out = vec![false; emitters.len()];
+	for (_, index, out) in turns {
+		match room.checked_sub(out) {
+			Some(rest) => room = rest,
+			None => left_out[index] = true,
+		}
+	}
+	left_out
 }
 
 /// A VelocityParallel or VelocityPerpendicular particle moving at most this many studs a second draws
@@ -1911,6 +1964,7 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 				max_size: 0.0,
 				reach: emitter.reach([]),
 				has_non_rate: false,
+				out: [0, 0],
 			},
 			0,
 		);
@@ -1981,6 +2035,7 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 			max_size,
 			reach: emitter.reach([pos_min, pos_max]),
 			has_non_rate,
+			out: out_now(emitter, list),
 		},
 		drawn_count,
 	)

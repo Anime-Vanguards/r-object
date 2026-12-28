@@ -182,6 +182,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_upright_cards_tests;
     #[cfg(test)]
+    mod recorded_crowd_tests;
+    #[cfg(test)]
     mod recorded_effect_order_tests;
     #[cfg(test)]
     mod recorded_emitter_order_tests;

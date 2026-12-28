@@ -155,6 +155,8 @@ impl super::super::Renderer {
 
 		// what the graphics quality level leaves of every Rate, by how many particles they all keep alive
 		let rate = if budget.is_finite() { crate::quality::Quality::particle_share(budget, scene.particles.iter().map(kept_alive).sum()) } else { 1.0 };
+		let left_out = crowded_out(&scene.particles, &prepared.summaries, camera, aspect, rate);
+		let left_out = |index: usize| left_out.get(index).is_some_and(|&left| left);
 
 		// O(emitters) mathematically conservative upper bound on total viewport coverage + frustum cull.
 		let mut upper_cov = 0.0f32;
@@ -162,7 +164,7 @@ impl super::super::Renderer {
 		let mut est_particles = 0usize;
 		for (index, emitter) in scene.particles.iter().enumerate() {
 			let list = &prepared.particles[index];
-			if list.is_empty() {
+			if list.is_empty() || left_out(index) {
 				continue;
 			}
 			let summary = &prepared.summaries[index];
@@ -229,7 +231,9 @@ impl super::super::Renderer {
 				.particles
 				.iter()
 				.zip(&prepared.particles)
-				.map(|(emitter, list)| {
+				.enumerate()
+				.filter(|&(index, _)| !left_out(index))
+				.map(|(_, (emitter, list))| {
 					let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.stand(), forward));
 					coverage_at(emitter, list, camera, aspect, rate, follow_off)
 				})
