@@ -198,28 +198,36 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 		});
 	}
 
-	// sorted parts: ForceField and transparent parts holding decals draw one at a time (one draw per
-	// depth), ForceField twice
-	let mut sorted: BTreeMap<String, (u64, u64, Vec<String>)> = BTreeMap::new();
+	// sorted parts: see-through copies draw back to front, and only neighbours of one batch share a draw. What a copy draws
+	// by itself (Glass twice, ForceField in two passes, near and far under a far blur) no change of the scene saves
+	#[derive(Default)]
+	struct Sorted {
+		draws: u64,
+		instances: u64,
+		/// by what no order brings together: the list, the level of detail and the distance band
+		least: BTreeMap<((u8, u8), u8, u8), u64>,
+		examples: Vec<String>,
+	}
+	let mut sorted: BTreeMap<String, Sorted> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| batch.sorted && matches!(batch.kind, Kind::Part | Kind::Decal | Kind::Texture) && batch.pass == Pass::Opaque) {
 		let entry = sorted.entry(batch.label.clone()).or_default();
-		entry.0 += batch.draws;
-		entry.1 += batch.instances;
-		if entry.2.len() < 3 {
-			entry.2.extend(batch.examples.first().cloned());
+		entry.draws += batch.draws;
+		entry.instances += batch.instances;
+		entry.least.insert((batch.list, batch.level, batch.band), batch.draws);
+		if entry.examples.len() < 3 {
+			entry.examples.extend(batch.examples.first().cloned());
 		}
 	}
-	for (label, (draws, instances, examples)) in sorted {
-		let each = if label.contains("ForceField") { 2 } else { 1 };
-		if draws <= each {
+	for (label, Sorted { draws, instances, least, examples }) in sorted {
+		let saves = draws - least.values().sum::<u64>();
+		if saves == 0 {
 			continue;
 		}
-		let why = if label.contains("ForceField") { "ForceField draws each part on its own, twice" } else { "a transparent part holding a decal draws on its own, decal too" };
 		found.push(Opportunity {
 			id: format!("sorted {label}"),
 			kind: "sorted",
-			title: format!("{label}: {instances} draw apart ({why}): {} draws more than one batch", draws - each),
-			saves: Count { draws: draws - each, triangles: 0 },
+			title: format!("{label}: {instances} drawn back to front, apart where another see-through part, decal or effect lies between them: {saves} draws more than one batch"),
+			saves: Count { draws: saves, triangles: 0 },
 			detail: Vec::new(),
 			examples,
 		});
@@ -260,7 +268,7 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 	}
 
 	// characters: each Humanoid model draws apart (FastClusters), its transparent parts one by one,
-	// its name over it, two post-process draws once any shows; as parts of a model without a
+	// its name over it, under Unified two post-process draws once any shows; as parts of a model without a
 	// Humanoid (an AnimationController's) they would join the world's batches
 	let character_batches: Vec<&Batch> = batches
 		.iter()
@@ -268,7 +276,7 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 		.collect();
 	if !character_batches.is_empty() {
 		let names: Vec<&Batch> = batches.iter().filter(|batch| batch.kind == Kind::NameTag).collect();
-		let draws: u64 = character_batches.iter().map(|batch| batch.draws).sum::<u64>() + names.len() as u64 + 2;
+		let draws: u64 = character_batches.iter().map(|batch| batch.draws).sum::<u64>() + names.len() as u64 + if analysis.technology == 5 { 2 } else { 0 };
 		let mut as_static: HashSet<(u32, u32, bool)> = HashSet::new();
 		let mut models: BTreeSet<u32> = BTreeSet::new();
 		for batch in &character_batches {
@@ -321,39 +329,46 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 		});
 	}
 
-	// one texture on several faces: decals batch per face
-	let mut decal_faces: BTreeMap<String, Vec<&Batch>> = BTreeMap::new();
+	// one texture on several faces: decals batch per face, among those on alike parts (what they lie on and how far off it is
+	// part them too, whatever the face)
+	let mut decal_faces: BTreeMap<&str, BTreeMap<(&str, u8), Vec<&Batch>>> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| matches!(batch.kind, Kind::Decal | Kind::Texture) && !batch.sorted) {
-		decal_faces.entry(split(&batch.label).0.to_string()).or_default().push(batch);
+		let (texture, place) = split(&batch.label);
+		decal_faces.entry(texture).or_default().entry((split(place).1, batch.band)).or_default().push(batch);
 	}
-	for (texture, group) in decal_faces {
-		if group.len() < 2 {
+	for (texture, alike) in decal_faces {
+		let several: Vec<Vec<&Batch>> = alike.into_values().filter(|group| group.len() > 1).collect();
+		if several.is_empty() {
 			continue;
 		}
+		let saves = several.iter().map(|group| group.len() as u64 - 1).sum();
+		let group: Vec<&Batch> = several.into_iter().flatten().collect();
+		let faces: BTreeSet<&str> = group.iter().map(|batch| split(split(&batch.label).1).0).collect();
 		found.push(Opportunity {
 			id: format!("decal faces {texture}"),
 			kind: "decalFaces",
-			title: format!("{texture} on {} faces: a draw per face; on one face of each part it would be one", group.len()),
-			saves: Count { draws: group.len() as u64 - 1, triangles: 0 },
+			title: format!("{texture} on {} faces of alike parts: a draw per face; on one face of each part it would save {saves}", faces.len()),
+			saves: Count { draws: saves, triangles: 0 },
 			detail: group.iter().map(|batch| format!("{} x{}", split(&batch.label).1, batch.instances)).collect(),
 			examples: group.iter().take(3).flat_map(|batch| batch.examples.first().cloned()).collect(),
 		});
 	}
 
-	// one mesh at several levels of detail: a batch per level
-	let mut levels: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+	// one mesh at several levels of detail: a batch per level (and per distance band, which no level saves)
+	let mut alike: BTreeMap<&str, Vec<&Batch>> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| batch.kind == Kind::Part && !batch.sorted) {
-		let entry = levels.entry(batch.label.as_str()).or_default();
-		entry.0 += 1;
-		entry.1 += batch.draws;
+		alike.entry(batch.label.as_str()).or_default().push(batch);
 	}
-	for (label, (count, draws)) in levels {
-		if count > 1 {
+	for (label, alike) in alike {
+		let levels: BTreeSet<u8> = alike.iter().map(|batch| batch.level).collect();
+		let bands: BTreeMap<u8, u64> = alike.iter().map(|batch| (batch.band, batch.draws)).collect();
+		let saves = alike.iter().map(|batch| batch.draws).sum::<u64>() - bands.values().sum::<u64>();
+		if saves > 0 {
 			found.push(Opportunity {
 				id: format!("levels {label}"),
 				kind: "levelsOfDetail",
-				title: format!("{label}: at {count} levels of detail in view, a batch each"),
-				saves: Count { draws: draws - draws / count, triangles: 0 },
+				title: format!("{label}: at {} levels of detail in view, a batch each", levels.len()),
+				saves: Count { draws: saves, triangles: 0 },
 				detail: Vec::new(),
 				examples: Vec::new(),
 			});

@@ -1698,6 +1698,14 @@ pub struct Batch {
 	/// Its items (indices into [`Analysis::items`]).
 	#[serde(skip)]
 	pub items: Vec<usize>,
+	/// The level of detail and the distance band its copies share ([`distance_band`]).
+	#[serde(skip)]
+	pub level: u8,
+	#[serde(skip)]
+	pub band: u8,
+	/// Which depth-sorted list it draws in and in which of a ForceField part's passes: copies draw at least once in each.
+	#[serde(skip)]
+	pub list: (u8, u8),
 }
 
 impl Batch {
@@ -2245,6 +2253,9 @@ impl Analysis {
 					invisible: item.invisible,
 					examples: Vec::new(),
 					items: Vec::new(),
+					level: level as u8,
+					band,
+					list: (0, 0),
 				});
 				batches.len() - 1
 			}) };
@@ -2323,7 +2334,7 @@ impl Analysis {
 		}
 		visible.fullest = fills;
 		// each list back to front, ties by batch: neighbours of one batch share a draw (m10)
-		for mut list in [lists.glass, lists.near, lists.far] {
+		for (list_index, mut list) in (0u8..).zip([lists.glass, lists.near, lists.far]) {
 			list.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.batch.cmp(&b.batch)).then(a.item.cmp(&b.item)));
 			let mut run = None;
 			let mut open = None;
@@ -2351,6 +2362,9 @@ impl Analysis {
 						invisible: item.invisible,
 						examples: Vec::new(),
 						items: Vec::new(),
+						level: sorted.batch.1 >> 4,
+						band: sorted.batch.1 & 15,
+						list: (list_index, sorted.batch.2),
 					});
 					batches.len() - 1
 				});
@@ -2875,6 +2889,119 @@ mod tests {
 		// the blocks, then the decals on their top and front faces
 		assert_eq!(opaque(&view).draws, 3);
 		assert!(view.opportunities.iter().any(|opportunity| opportunity.kind == "decalFaces" && opportunity.saves.draws == 1));
+	}
+
+	fn saved(view: &ViewCost, kind: &str) -> Vec<u64> {
+		view.opportunities.iter().filter(|opportunity| opportunity.kind == kind).map(|opportunity| opportunity.saves.draws).collect()
+	}
+
+	/// One image on one face of parts of several materials is a batch each, which no other face would save.
+	#[test]
+	fn a_decal_on_one_face_of_unlike_parts_is_on_no_several_faces() {
+		let mut model = ModelBuilder::new("Decals");
+		for part in grid(&mut model, 20, |index| PartSpec { size: Vec3::splat(3.0), material: if index % 2 == 0 { PLASTIC } else { WOOD }, ..Default::default() }) {
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", "rbxasset://textures/face.png").with_property("Face", Enum::from_u32(1)));
+		}
+		let view = view(&analyze(model).0);
+		assert_eq!(view.batches.iter().filter(|batch| batch.kind == Kind::Decal).count(), 2);
+		assert_eq!(saved(&view, "decalFaces"), [0u64; 0]);
+	}
+
+	/// See-through parts save the draws that others between them part, not those each takes by itself: a Glass part's two.
+	#[test]
+	fn see_through_parts_save_only_the_draws_others_between_them_part() {
+		let row = |materials: &[u32]| {
+			let mut model = ModelBuilder::new("Panes");
+			for (index, &material) in materials.iter().enumerate() {
+				model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, index as f32 * 8.0 - 12.0)), size: Vec3::new(6.0, 6.0, 0.5), material, transparency: 0.5, ..Default::default() });
+			}
+			view(&analyze(model).0)
+		};
+		assert_eq!(saved(&row(&[GLASS]), "sorted"), [0u64; 0], "a pane alone");
+		assert_eq!(saved(&row(&[SMOOTH_PLASTIC, SMOOTH_PLASTIC, SMOOTH_PLASTIC]), "sorted"), [0u64; 0], "neighbours share a draw");
+		assert_eq!(saved(&row(&[SMOOTH_PLASTIC, WOOD, SMOOTH_PLASTIC]), "sorted"), [1], "the wooden one parts the others");
+	}
+
+	/// Copies on both sides of a distance band draw apart at one level of detail: nothing for "levelsOfDetail".
+	#[test]
+	fn a_distance_band_is_no_level_of_detail() {
+		let mut model = ModelBuilder::new("Far");
+		for z in [0.0, -900.0] {
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, z)), size: Vec3::splat(40.0), ..Default::default() });
+		}
+		let view = view(&analyze(model).0);
+		assert_eq!(view.batches.iter().filter(|batch| batch.kind == Kind::Part).count(), 2);
+		assert_eq!(saved(&view, "levelsOfDetail"), [0u64; 0]);
+	}
+
+	/// The two draws a character adds to post-processing are Unified's alone, and so is what leaving it out saves of them.
+	#[test]
+	fn a_characters_post_process_draws_are_saved_under_unified_alone() {
+		let mut model = ModelBuilder::new("World");
+		let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Npc"));
+		model.child(character, InstanceBuilder::new("Humanoid"));
+		for index in 0..3 {
+			let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(index as f32 * 6.0, 2.0, 0.0)), size: Vec3::splat(3.0), ..Default::default() });
+			model.dom.transfer_within(part, character);
+		}
+		let (mut analysis, _) = analyze(model);
+		let mut under = |technology: u32| {
+			analysis.technology = technology;
+			let view = view(&analysis);
+			(view.passes.get(&Pass::GenericPostProcess).map_or(0, |count| count.draws), view.opportunities.iter().find(|opportunity| opportunity.kind == "characters").unwrap().title.clone())
+		};
+		let ((future, without), (unified, with)) = (under(4), under(5));
+		assert_eq!((future, unified), (0, 2));
+		let drawn = |title: &str| title.split("apart: ").nth(1).unwrap().split(' ').next().unwrap().parse::<u64>().unwrap();
+		assert_eq!(drawn(&with), drawn(&without) + 2);
+	}
+
+	/// An orthographic camera's eye is far behind where it stands, and what goes by the distance counts from where it stands: the parts,
+	/// the beams' segments and the sky are those a perspective camera at the same place has in view.
+	#[test]
+	fn an_orthographic_view_counts_from_where_its_camera_stands() {
+		let mut model = ModelBuilder::new("Ortho");
+		let parts = grid(&mut model, 20, |_| PartSpec { size: Vec3::splat(3.0), ..Default::default() });
+		let ends = [-3.0, 3.0].map(|x| model.child(parts[0], InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(x, 6.0, 0.0))))));
+		model.child(parts[0], InstanceBuilder::new("Beam").with_property("Attachment0", ends[0]).with_property("Attachment1", ends[1]).with_property("Segments", 40i32));
+		let (analysis, _) = analyze(model);
+		let straight = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 5.0, 80.0], target: [0.0, 5.0, 0.0], fov: 70.0 }.place(None, 1644, 1116);
+		let flat = Camera::orthographic(straight.world, 120.0);
+		let [straight, flat] = [straight, flat].map(|camera| analysis.view("test", &camera, 1644.0 / 1116.0, &CostOptions::default()));
+		let beam = |view: &ViewCost| view.batches.iter().find(|batch| batch.kind == Kind::Beam).map(|batch| batch.triangles);
+		assert!(straight.visible.parts > 0 && beam(&straight).is_some());
+		assert_eq!((flat.visible.parts, beam(&flat)), (20, beam(&straight)));
+		assert!(flat.passes.get(&Pass::Sky).is_some_and(|sky| sky.draws > 0), "{:?}", flat.passes);
+	}
+
+	/// A MaterialVariant whose image cuts holes hides nothing, as a SurfaceAppearance's.
+	#[test]
+	fn a_wall_with_a_cut_out_material_variant_hides_nothing() {
+		let hidden = |alpha_mode: u32| {
+			let mut model = ModelBuilder::new("Wall");
+			grid(&mut model, 20, |_| PartSpec { size: Vec3::splat(2.0), ..Default::default() });
+			let wall = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 30.0, 45.0)), size: Vec3::new(400.0, 200.0, 4.0), material: SMOOTH_PLASTIC, ..Default::default() });
+			model.set(wall, "MaterialVariant", "Holes");
+			let service = model.child(model.model, InstanceBuilder::new("MaterialService"));
+			let variant = InstanceBuilder::new("MaterialVariant").with_name("Holes").with_property("BaseMaterial", Enum::from_u32(SMOOTH_PLASTIC));
+			model.child(service, variant.with_property("ColorMap", "rbxasset://textures/face.png").with_property("AlphaMode", Enum::from_u32(alpha_mode)));
+			let (analysis, scene) = analyze(model);
+			assert!(scene.materials.variant(SMOOTH_PLASTIC, "Holes").is_some());
+			view(&analysis).occlusion.hidden
+		};
+		assert_eq!((hidden(0), hidden(ALPHA_TRANSPARENCY)), (20, 0));
+	}
+
+	/// An adornment's pieces are drawn over the world's culling: none is an occluder, for effects either.
+	#[test]
+	fn an_adornments_piece_occludes_nothing() {
+		let mut model = ModelBuilder::new("Box");
+		model.part(&PartSpec { size: Vec3::splat(20.0), ..Default::default() });
+		let mut part = (*analyze(model).1.parts[0]).clone();
+		let meshes = Meshes { stats: HashMap::new(), missing: Vec::new() };
+		assert!(in_draw::part_occluder(&part, &meshes).is_some());
+		part.class = "BoxHandleAdornment".into();
+		assert!(in_draw::part_occluder(&part, &meshes).is_none());
 	}
 
 	#[test]
