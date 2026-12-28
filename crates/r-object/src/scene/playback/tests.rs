@@ -4454,8 +4454,9 @@
 			("slowed from none", vec![("Drag", f32::NAN.into())], 3, vec![set(15, "Drag", json!(6))], vec![], Vec3::new(0.0, 8.0 * before + slow(after), 0.0)),
 			("sent out as it is pulled", vec![], 15, vec![set(15, "Acceleration", pull)], vec![], Vec3::new(15.0 * 0.0625, 2.0, 0.0)),
 			("sent out as it is locked", vec![], 15, vec![place(15, 2.0, false), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(2.0, 2.0, 0.0)),
-			// (it takes its part's velocity over if it isn't locked as it is sent out: own reading, not measured)
+			// (it takes its part's velocity over if it isn't locked in the frame it is sent out in, and keeps it: recorded in a client)
 			("given its part's velocity, then locked", vec![("VelocityInheritance", 1.0f32.into())], 3, vec![told(), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(2.0 * 27.0 / 60.0, up, 0.0)),
+			("locked as it is sent out, so given none", vec![("VelocityInheritance", 1.0f32.into())], 15, vec![told(), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(0.0, 2.0, 0.0)),
 			("locked, so given none, then freed", vec![("VelocityInheritance", 1.0f32.into()), ("LockedToPart", locked)], 3, vec![told(), set(15, "LockedToPart", json!(false))], vec![], Vec3::new(0.0, up, 0.0)),
 			// a part the physics moves from frame 20 on leaves its particles there (Motion::physics_from)
 			("locked, then falling", vec![], 3, vec![set(15, "LockedToPart", json!(true))], vec![Motion { target: "Fx.Arm".into(), keys: [(0.0, 0.0), (0.5, 3.0)].map(|(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], easing: None, direction: None }).into(), physics_from: Some(20.0 / 60.0), ..Default::default() }], Vec3::new(0.3 + 0.6, up, 0.0)),
