@@ -87,7 +87,7 @@
 		(roots, actions, motion)
 	}
 
-	/// A Trail "Ribbon" between "End0" and "End1", in a file.
+	/// A Trail "Ribbon" between "End0" and "End1", beside "End2", in a file.
 	fn ribbon(lifetime: f32, min_length: f32, mode: u32) -> Vec<u8> {
 		ribbon_of(lifetime, min_length, mode, 0.0)
 	}
@@ -97,6 +97,7 @@
 		model(vec![InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Part").with_name("Holder").with_property("Transparency", 1.0f32).with_children([
 			InstanceBuilder::new("Attachment").with_name("End0"),
 			InstanceBuilder::new("Attachment").with_name("End1"),
+			InstanceBuilder::new("Attachment").with_name("End2"),
 			trail.with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(mode)),
 		]))])
 	}
@@ -150,6 +151,7 @@
 
 	/// (none while an end is out of the world)
 	fn laid(scene: &Scene) -> Option<(Vec<crate::scene::trails::TrailPoint>, crate::scene::trails::Laid, f32)> {
+		assert!(scene.trails.iter().all(|trail| trail.laid == Default::default() || trail.laid.places(&trail.points).is_some()), "a place for each point");
 		scene.trails.first().map(|trail| (trail.points.clone(), trail.laid.clone(), trail.dropped_length))
 	}
 
@@ -197,7 +199,7 @@
 				assert!(clip.at(time));
 				assert_eq!(drawn(&clip), trail, "MinLength {min_length}, set: {set}, frame {i}: in a clip");
 				assert_eq!(trail.is_none(), set && (43..47).contains(&i), "set: {set}, frame {i}");
-				changed += usize::from(trail.as_ref().is_some_and(|trail| trail.1.places().is_some()));
+				changed += usize::from(trail.as_ref().is_some_and(|trail| trail.1.places(&trail.0).is_some()));
 				if i % 7 == 3 {
 					assert_eq!(drawn(&recording.resolve_at(&still, time).unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: alone");
 					let mut once = live(true);
@@ -239,6 +241,104 @@
 				let in_time = run(late[0].0, false);
 				assert_eq!(run(21, true), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}");
 				assert_eq!(run(21, false), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}: drawn once");
+			}
+		}
+	}
+
+	/// Whatever a changed trail's texture and points go by does the same in a live scene, whether it comes with the take of its frame or
+	/// with a later one, and whether the scene goes on or is resolved anew then, as where all of it is read at once.
+	#[test]
+	fn what_a_changed_live_trail_goes_by_counts_the_same_late_and_in_time() {
+		let act = |when: f64, target: &str, what: serde_json::Value| {
+			let mut action = serde_json::json!({"at": when, "target": format!("World.Holder.{target}")});
+			action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			action
+		};
+		let set = |name: &str, value: serde_json::Value| act(at(15), "Ribbon", serde_json::json!({"set": {name: value}}));
+		let away = |target: &str| [(15, ""), (17, "World.Holder")].map(|(when, parent)| act(at(when), target, serde_json::json!({"parent": parent}))).to_vec();
+		let tween = |name: &str, what: serde_json::Value| {
+			let mut tween = serde_json::json!({"target": "World.Holder.Ribbon", "property": name, "at": at(15), "duration": 0.2});
+			tween.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			(Vec::new(), Some(tween), 21)
+		};
+		// what comes: actions or a tween, and the take it comes with when it is late
+		let cases: [(Vec<serde_json::Value>, Option<serde_json::Value>, u32); 13] = [
+			(vec![set("Lifetime", 0.15.into())], None, 21),
+			(vec![set("MinLength", 0.3.into())], None, 21),
+			(vec![act(at(15), "Ribbon", serde_json::json!({"clear": true}))], None, 21),
+			// (a hair after its frame, as a recording has it where something leaves the world)
+			(vec![act(at(15) + 1.2e-5, "Ribbon", serde_json::json!({"clear": true}))], None, 16),
+			(vec![set("Attachment0", "World.Holder.End2".into())], None, 21),
+			(vec![set("Attachment1", "World.Holder.End2".into())], None, 21),
+			(away("End1"), None, 21),
+			(away("Ribbon"), None, 21),
+			tween("TextureLength", serde_json::json!({"to": 0.3})),
+			tween("Lifetime", serde_json::json!({"to": 0.15})),
+			tween("MinLength", serde_json::json!({"to": 0.3})),
+			tween("MaxLength", serde_json::json!({"to": 0.6})),
+			tween("TextureLength", serde_json::json!({"keys": [{"at": at(12), "value": 0.8}, {"at": at(24), "value": 0.3}]})),
+		];
+		let mut wrong = Vec::new();
+		for (case, (actions, tween, late_take)) in cases.iter().enumerate() {
+			for (min_length, set) in [(0.0f32, false), (0.1, false), (0.0, true), (0.1, true)] {
+				let file = ribbon(0.4, min_length, 2);
+				let run = |mode: super::Mode, late: bool, rebuilt: bool, each: bool| {
+					let mut live = Live::new().with_mode(mode);
+					if rebuilt {
+						// (beside a tween each frame is resolved anew)
+						live.playback.tweens = serde_json::from_value(serde_json::json!([{"target": "World.Holder", "property": "Reflectance", "to": 0.5, "at": 0.0, "duration": 0.5}])).unwrap();
+					}
+					for i in 0..30 {
+						let mut take = ribbon_take(i, f64::from(i) * 0.13, if i == 5 { &[(5, "TextureLength", 0.8)] } else { &[] });
+						if set {
+							take = ribbon_set(i, take, 0..0);
+						}
+						let comes = |what: &&serde_json::Value| if late { i == *late_take } else { (what["at"].as_f64().unwrap() * 60.0).round() == f64::from(i) };
+						take["actions"].as_array_mut().unwrap().extend(actions.iter().filter(comes).cloned());
+						if let Some(tween) = tween.as_ref().filter(comes) {
+							live.playback.tweens.push(serde_json::from_value(tween.clone()).unwrap());
+						}
+						push_ribbon(&mut live, &file, &take);
+						if each {
+							live.frame().unwrap();
+						}
+					}
+					let trail = laid(live.frame().unwrap());
+					assert!(!(rebuilt && each) || live.remade() >= 29, "each after the first is resolved anew");
+					trail
+				};
+				let whole = run(super::Mode::Anew, false, false, false);
+				assert!(whole.is_some());
+				for (late, rebuilt, each) in [(false, false, true), (false, true, true), (true, false, true), (true, true, true), (true, false, false), (true, true, false)] {
+					if run(super::Mode::Kept, late, rebuilt, each) != whole {
+						wrong.push(format!("case {case}, MinLength {min_length}, set: {set}, late: {late}, resolved anew: {rebuilt}, each frame drawn: {each}"));
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// What comes late and changes only a changed trail's look leaves what was read of it: the next frame reads itself alone.
+	#[test]
+	fn a_late_look_of_a_changed_live_trail_reads_nothing_again() {
+		for (name, value, expected) in [("Brightness", 2.0, 1), ("LightEmission", 0.5, 1), ("TextureLength", 0.5, 22), ("MinLength", 0.3, 22)] {
+			let file = ribbon(0.4, 0.0, 2);
+			let mut live = Live::new().with_mode(super::Mode::Kept);
+			let mut before = 0;
+			for i in 0..=21 {
+				let sets = match i {
+					5 => vec![(5, "TextureLength", 0.8)],
+					21 => vec![(15, name, value)],
+					_ => Vec::new(),
+				};
+				push_ribbon(&mut live, &file, &ribbon_take(i, f64::from(i) * 0.13, &sets));
+				live.frame().unwrap();
+				let read = live.kept.as_ref().unwrap().0.resolved().trail_frames_scanned.load(std::sync::atomic::Ordering::Relaxed);
+				if i == 21 {
+					assert_eq!(read - before, expected, "{name}");
+				}
+				before = read;
 			}
 		}
 	}

@@ -3104,6 +3104,25 @@
 		assert_eq!(read(live.resolved(), &document), (vec![14, 24, 51], 1));
 	}
 
+	/// A live scene whose motion lost keys has forgotten some of its past, whether or not a track lost any of its own with them.
+	#[test]
+	fn a_motion_without_its_first_keys_is_a_forgotten_past() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let keys: Vec<_> = [0.0, 0.01, 0.02].into_iter().map(|at| MotionKey { at, cframe: transform_cframe(&Affine3A::from_translation(Vec3::X * at)).to_vec(), ..Default::default() }).collect();
+		// (there is no motion 7, so no track of it either)
+		for (index, count, forgot) in [(0, 0, false), (0, 1, true), (7, 0, false), (7, 1, true)] {
+			let mut model = ModelBuilder::new("Fx");
+			model.part(&PartSpec { name: "A".into(), ..Default::default() });
+			let mut document = model.into_document();
+			let playback = Playback { frames: Some(vec![0.0, 0.01, 0.02]), motion: vec![Motion { target: "Fx.A".into(), keys: keys.clone(), ..Default::default() }], ..Default::default() };
+			let (mut live, _) = LiveState::new_in_place(&playback, &mut document, 0.02, true, true).unwrap();
+			assert!(!live.resolved().forgot());
+			assert_eq!(live.forget_motion(index, count, 0.0, false), 0);
+			assert_eq!(live.resolved().forgot(), forgot, "motion {index} without {count} of its keys");
+		}
+	}
+
 	#[test]
 	fn a_primary_correction_revises_the_view_even_when_the_pose_returns() {
 		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
@@ -5724,7 +5743,7 @@
 						assert_eq!(drawn(&resolved), alone[moment], "case {case}, MinLength {min_length}, {moment}/120 s, each {step}. moment");
 					}
 				}
-				assert_eq!(alone[180].laid.places().is_some(), laid, "case {case}");
+				assert_eq!(alone[180].laid.places(&alone[180].points).is_some(), laid, "case {case}");
 			}
 		}
 	}
@@ -5778,7 +5797,8 @@
 		let (mut document, playback) = changed_ribbon(0, 1.0, &frames, &changes);
 		let still = document.copy();
 		let resolved = playback.resolve_at(&still, frames[1199]).unwrap();
-		assert!(drawn_scene(&resolved, &mut document).trails[0].laid.places().is_some());
+		let trail = &drawn_scene(&resolved, &mut document).trails[0];
+		assert!(trail.laid.places(&trail.points).is_some());
 		let kept: Vec<usize> = resolved.trails.lock().values().map(|scan| scan.points.len()).collect();
 		assert!(kept.len() == 1 && kept[0] <= 32, "{kept:?} points of 1200 kept, Lifetime 0.5 s");
 	}

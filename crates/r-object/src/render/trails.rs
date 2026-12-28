@@ -81,7 +81,7 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	}
 	let lifetime = trail.lifetime.max(1e-6);
 	let middles: Vec<Vec3> = points.iter().map(|point| (point.position0 + point.position1) * 0.5).collect();
-	let laid = trail.laid.places();
+	let laid = trail.laid.places(points);
 	let mut along = laid.is_none().then(|| along(points, trail.texture_mode, trail.texture_length, trail.dropped_length));
 	let emission = trail.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, trail.light_influence.clamp(0.0, 1.0), trail.light_emission, 0.0];

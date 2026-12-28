@@ -166,8 +166,8 @@ impl Laid {
 		let Some(laid) = &mut self.0 else { return };
 		let mut lay = |before: &[TrailPoint], point: &TrailPoint| {
 			laid.truncate(before.len());
-			laid.push(match before.last() {
-				Some(last) if !point.starts_strip => laid[before.len() - 1].map(|place| place - last.way(point) / texture_length),
+			laid.push(match (before.last(), laid.last()) {
+				(Some(last), Some(place)) if !point.starts_strip => place.map(|place| place - last.way(point) / texture_length),
 				_ => [0.0; 2],
 			});
 		};
@@ -187,13 +187,13 @@ impl Laid {
 	/// Without the oldest points.
 	pub fn drop_oldest(&mut self, count: usize) {
 		if let Some(laid) = &mut self.0 {
-			laid.drain(..count);
+			laid.drain(..count.min(laid.len()));
 		}
 	}
 
-	/// The places of a trail's points, where they are laid.
-	pub fn places(&self) -> Option<&[[f32; 2]]> {
-		self.0.as_deref()
+	/// The places of a trail's `points`, one for each, where they are laid.
+	pub fn places(&self, points: &[TrailPoint]) -> Option<&[[f32; 2]]> {
+		self.0.as_deref().filter(|laid| laid.len() == points.len())
 	}
 }
 
@@ -275,8 +275,9 @@ impl Lay {
 	}
 
 	/// Goes on from a trail that nothing had changed yet, which lay by `by`. `found`: the points that its last frame, at `time`, found
-	/// and cut, so without the one it made itself. (An earlier frame can have cut one more where the newest point, following its
-	/// attachments, came back towards the one before it.)
+	/// and cut, so without the one it made itself. (An earlier frame can have cut more where the newest point, following its
+	/// attachments, came back towards the one before it: one or two points, or more where those behind lie closer together than
+	/// today's MinLength.)
 	pub fn from(by: Laying, found: &[TrailPoint], time: f32) -> Self {
 		let (old, beyond) = by.cuts(found, time);
 		Self { by: Some(by), old, beyond, ..Self::default() }

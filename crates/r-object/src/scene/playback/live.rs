@@ -1298,6 +1298,7 @@ impl LiveState {
 			*taken -= count.min(*taken);
 		}
 		let Some(tracks) = self.resolved.motion_tracks.get(index).cloned() else {
+			self.note_forgotten(count);
 			return 0;
 		};
 		let needs = self.resolved.live.as_ref().map(|live| live.needs.lock());
@@ -1305,7 +1306,8 @@ impl LiveState {
 		let floors: Vec<(usize, f32)> = tracks.map(|track| (track, floor(track))).collect();
 		drop(needs);
 		let forgotten = floors.into_iter().map(|(track, floor)| forget_track(&mut self.resolved.tracks[track], floor, eager)).sum();
-		self.note_forgotten(forgotten);
+		// (the motion's own keys too: a scene resolved anew has no more of them than are left there)
+		self.note_forgotten(count + forgotten);
 		forgotten
 	}
 
@@ -2049,7 +2051,13 @@ impl LiveState {
 			if let Some(alias) = channel.alias {
 				self.alias_of.insert((channel.referent, alias), index);
 			}
-			if super::BEAM_PROPERTIES.contains(&channel.property) || super::LAID_BY.contains(&channel.property) {
+			let read_again = match file.dom.get_by_ref(channel.referent).map(|instance| instance.class.as_str()) {
+				Some("Beam") => super::BEAM_PROPERTIES.contains(&channel.property),
+				// (as where the scene is resolved anew: [`Resolved::resume`])
+				Some("Trail") => super::lays(channel.property),
+				_ => false,
+			};
+			if read_again {
 				for &(at, _) in &channel.events[channel.done..] {
 					revise(channel.referent, at);
 				}

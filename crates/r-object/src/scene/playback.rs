@@ -2751,6 +2751,11 @@ fn left_in(grid: &[f32], time: f32) -> Option<f32> {
 	(time - frame <= 1.5e-5 + (time.next_up() - time)).then_some(frame)
 }
 
+/// The frame a clear at `time` empties its effects at.
+fn cleared_at(grid: &[f32], time: f32) -> f32 {
+	left_in(grid, time).unwrap_or_else(|| quantize(grid, time))
+}
+
 /// What an action does to the effects at or under its target: their switches, TimeScales, bursts and clears (to those
 /// of `reach` only when it is given: [`reached`]).
 fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: &[f32], sink: &mut TimelineSink<'_>, reach: Option<&[Ref]>) -> Result<()> {
@@ -2840,7 +2845,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				}
 			}
 			if action.clear {
-				let at = left_in(grid, action.at).unwrap_or(at);
+				let at = cleared_at(grid, action.at);
 				// what the frame's earlier actions emitted is among the "existing particles that have been emitted" and goes with
 				// the rest; what this action or a later one of the frame emits stays (the burst itself is kept, so later ones are unchanged)
 				for burst in timeline.emits[..emitted_before].iter_mut().filter(|burst| (burst.at - at).abs() < 1e-6) {
@@ -4837,7 +4842,9 @@ impl Resolved<'_> {
 		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left)
 		let (actions, tweens) = (&playback.actions[kept.actions.min(playback.actions.len())..], &playback.tweens[kept.tweens.min(playback.tweens.len())..]);
 		let since = |acts: fn(&Action) -> bool, changes: fn(&str) -> bool| {
-			let sets = actions.iter().filter(|action| acts(action)).map(|action| quantize(&self.grid, action.at));
+			let sets = actions.iter().filter(|action| acts(action))
+				// (an action that clears as well does so in the frame before the rest of it, or in the same)
+				.map(|action| if action.clear { cleared_at(&self.grid, action.at) } else { quantize(&self.grid, action.at) });
 			let tweens = tweens.iter().filter(|tween| changes(&tween.property))
 				// (keys give the value before the first of them too)
 				.map(|tween| if tween.keys.is_empty() { quantize(&self.grid, tween.at) } else { f32::NEG_INFINITY });
@@ -6443,7 +6450,8 @@ impl Resolved<'_> {
 	}
 
 	/// A live scene let go of keys or states of the recording ([`crate::scene::live::Live::forget_before`]).
-	fn forgot(&self) -> bool {
+	#[doc(hidden)]
+	pub fn forgot(&self) -> bool {
 		self.live.as_ref().is_some_and(|live| live.forgot)
 	}
 
@@ -6516,7 +6524,8 @@ impl Resolved<'_> {
 					&& if laying.is_some() { scan.lay.is_some() || self.forgot() } else { scan.lay.is_none() && lifetime <= scan.cut_for } =>
 			{
 				let (count, following) = scan.found;
-				let begin = || Lay::from(scan.by, &scan.points[..count].iter().copied().chain(following).collect::<Vec<_>>(), scan.previous);
+				// (`found` counts points of a scan without a `lay`: from the first change on its points go without it)
+				let begin = || Lay::from(scan.by, &scan.points[..count.min(scan.points.len())].iter().copied().chain(following).collect::<Vec<_>>(), scan.previous);
 				let lay = laying.is_some().then(|| scan.lay.unwrap_or_else(begin));
 				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for, scan.found, lay)
 			}
