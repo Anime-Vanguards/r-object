@@ -79,7 +79,6 @@ fn stacks(white: &ContentId, beams: usize, look: impl Fn(usize) -> (f32, f32, f3
 /// 50 beams of less than 0.562 of a step add nothing, and the stack brightens in jumps of 50 steps. Grey 128 and 139 at EV 0, opacity
 /// 1.01 / 255 (held as 1 / 255) and Brightness 0.25 are 0.503 and 0.546 of a step and add none.
 #[test]
-#[ignore = "known failing: 1 of 162 differs: a card rounds 50 equal sums the same way, so the stack at EV 2, opacity 3.01 / 255, Brightness 0.25, stack 22 shows 168, Studio 170"]
 fn a_faint_beam_adds_its_light_in_whole_steps() {
 	let studio = Studio::new("beam-steps");
 	let white = ContentId::from(studio.flat("white", [255; 4]).as_str());
