@@ -359,6 +359,11 @@ impl Characters {
 		self.nearest(document, document.dom.get_by_ref(part)?.parent())
 	}
 
+	/// The Humanoid model a child of `holder` is in, `holder` itself or one above it.
+	pub fn model_at(&mut self, document: &Document, holder: Ref) -> Option<Ref> {
+		self.nearest(document, holder)
+	}
+
 	/// The nearest Model at or above an instance that holds a Humanoid. Each instance's children are looked through once, however many
 	/// parts are under it: a map can keep 170,000 parts in one Model, and the Workspace is a Model too.
 	fn nearest(&mut self, document: &Document, mut current: Ref) -> Option<Ref> {

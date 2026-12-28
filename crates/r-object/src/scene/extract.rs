@@ -314,6 +314,7 @@ impl RootReuse {
 			reparented: false,
 			joints_hold: self.stretches.joints.hold(undo.changes()),
 		};
+		let mut characters = Characters::default();
 		for change in undo.changes() {
 			match change {
 				super::playback::Change::Property(referent, name) => {
@@ -358,6 +359,25 @@ impl RootReuse {
 						if document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Humanoid") {
 							out.extra_humanoid_parents.insert(old);
 							out.extra_humanoid_parents.insert(new);
+						}
+					}
+					// Everything under a Model is in a character or not with its Humanoid ([`Part::in_character`]), and what moves
+					// into or out of a character's Model, in a Folder say, is then too: the stretches there are other ones.
+					let humanoid = document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Humanoid");
+					let turned: &[Ref] = if humanoid {
+						&[old, new]
+					} else if !self.stretches.unit_of.contains_key(&referent) && characters.model_at(document, old).is_some() != characters.model_at(document, new).is_some() {
+						&[referent]
+					} else {
+						&[]
+					};
+					for &top in turned.iter().filter(|&&top| !humanoid || document.dom.get_by_ref(top).is_some_and(|holder| props::is_a(holder, "Model"))) {
+						out.dirty_ancestors.insert(top);
+						let mut met: FastSet<usize> = Default::default();
+						for unit in walk_all(document, top).into_iter().filter_map(|inside| self.stretches.unit_of.get(&inside).copied()) {
+							if met.insert(unit) {
+								out.units.entry(unit).or_default().push((referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new))));
+							}
 						}
 					}
 					// Any child reparented out of or into a leaf part invalidates that leaf; a new
@@ -2995,6 +3015,35 @@ mod reuse_tests {
 			let reused = extract_reusing(&document, reuse, &undo);
 			assert!(reused == extract(&document), "at {time} s");
 			assert!(reused.parts.len() > 5, "the box's and the handle's pieces are drawn");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// The parts under a Model are a character's while its Humanoid is there, kept ones too.
+	#[test]
+	fn parts_are_a_characters_while_its_humanoid_is_there() {
+		use crate::scene::playback::{Playback, spec};
+		let mut model = ModelBuilder::new("Roots");
+		let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+		let folder = model.child(model.model, InstanceBuilder::new("Folder").with_name("Gear"));
+		model.child(model.model, InstanceBuilder::new("Folder").with_name("Store"));
+		for (name, holder) in [("Torso", rig), ("Sword", folder)] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.dom.transfer_within(part, holder);
+		}
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		let mut document = model.into_document();
+		let moved = |text: &str| spec::parent(text).unwrap();
+		let playback = Playback { actions: vec![moved("Roots.Rig.Humanoid=Roots.Store@1"), moved("Roots.Rig.Humanoid=Roots.Rig@2"), moved("Roots.Gear=Roots.Rig@3"), moved("Roots.Gear=Roots@4")], ..Default::default() };
+		let mut reuse: Option<RootReuse> = None;
+		for time in [0.0f32, 0.5, 1.5, 2.5, 3.5, 4.5, 1.25, 3.25, 0.25] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			let reused = extract_reusing(&document, reuse, &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			let in_character = |name: &str| reused.parts.iter().find(|part| part.path.ends_with(name)).unwrap().in_character;
+			assert_eq!((in_character("Torso"), in_character("Sword")), (!(1.0..2.0).contains(&time), (3.0..4.0).contains(&time)), "at {time} s");
 			undo.restore(&mut document);
 		}
 	}
