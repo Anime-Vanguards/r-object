@@ -80,6 +80,12 @@ jobs:
           cargo test --manifest-path tests/host/Cargo.toml --lib
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
+      # Node's version is pinned in every job that starts it: 22, the image's default, ends a test whose promise nothing else waits
+      # for, and 24 on doesn't.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
       # The board's Python tests need numpy and Pillow wheels (tools/board/requirements.txt), which exist for a known Python
       # only: the interpreter is pinned rather than left to the runner image's default.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -145,6 +151,10 @@ jobs:
         working-directory: crates/r-object-web
         # (one at a time: its tests draw)
         run: cargo test --release --locked -p zstd -p r-object-image-tests -p r-object-web --lib -- --test-threads=1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
       - name: Test the page
         if: ${{ !cancelled() }}
         run: node --test crates/r-object-web/tests/page.test.mjs
@@ -193,6 +203,10 @@ jobs:
       - name: Test r-object documentation
         if: ${{ !cancelled() }}
         run: cargo test --release --locked -p r-object --doc -- --test-threads=1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
       # Resource budgets (tools/resources; AGENTS.md "Resource budgets"): the ci suite's renders run through the render
       # service with the r-object the first build step made, and what each one wrote to disk, kept on it, left behind and
       # held in memory is checked against tools/resources/baseline.json. A figure over its budget fails the job; the
@@ -309,6 +323,9 @@ jobs:
           pattern: test-logs-*
           path: ${{ runner.temp }}/test-logs
           merge-multiple: true
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "26"
       - name: Build the parity page
         run: |
           node --test tools/parity-page/test.mjs tools/parity-page/collect.test.mjs tools/parity-page/installed.test.mjs
