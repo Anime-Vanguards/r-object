@@ -189,6 +189,36 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		assert_eq!(kept(&stand_in_r_interface(root, &[])).0, vec![(160, 50, true)]);
 	}
 
+	/// A GUI drawn without an image that may come another time is not kept either; one whose image Roblox refuses, no longer has or
+	/// never had is, as it would come out the same again.
+	#[test]
+	fn a_gui_is_kept_without_an_image_only_when_the_image_is_gone_for_good() {
+		let kept = |missing: &[&str]| keepable(&serde_json::json!({"missingImages": missing, "missingFonts": []}));
+		assert!(kept(&[]) && keepable(&serde_json::json!({})));
+		let gone = [
+			"rbxassetid://119: asset 119 unavailable from asset delivery (403: User is not authorized to access Asset.)",
+			"rbxassetid://120: asset 120 unavailable from asset delivery (HTTP 404)",
+			"rbxassetid://121: asset 121 is a model without an image texture",
+			"hello: a Roblox client loads nothing for this content id: hello",
+		];
+		assert!(kept(&gone));
+		for passing in ["rbxassetid://1: asset 1 is not downloaded (offline)", "rbxassetid://1: asset 1 download failed (HTTP 503)", "rbxassetid://1: (403: no; Open Cloud with the API key: rate limited (HTTP 429) after 5 requests)", "rbxassetid://1: operation timed out"] {
+			assert!(!kept(&[passing]) && !kept(&[gone[0], passing]), "{passing}");
+		}
+	}
+
+	/// The families no font can be read for are missing fonts too, from the render service and the release program as from Node; and
+	/// r-interface gets every variable its own client sends.
+	#[test]
+	fn a_family_without_a_face_is_a_missing_font() {
+		let result = serde_json::json!({"size": [1, 1], "repeats": [], "diagnostics": {"missingFontAssets": ["rbxassetid://6"], "unavailableFonts": ["Arial", "rbxassetid://6"]}});
+		let summary = direct::sequence_summary(&result, 0.0);
+		assert_eq!(summary["missingFonts"], serde_json::json!(["rbxassetid://6", "Arial"]));
+		assert!(!keepable(&summary));
+		let sent = direct::engine_env_from(|_| Some("1".into()));
+		assert!(["R_INTERFACE_VIEWPORT_QUALITY", "ROBLOX_ASSET_DELIVERY_USE_COOKIE"].iter().all(|name| sent.contains_key(*name)) && sent.len() == direct::ENGINE_ENV.len());
+	}
+
 	/// A ScreenGui laid out in the top bar's band keeps its GUI objects in a Frame of the band that draws
 	/// nothing and does not clip (a client draws what lies outside its canvas), its width to the canvas's
 	/// right edge by scale; what shapes a GUI root alone stays on the ScreenGui.

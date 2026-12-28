@@ -1244,7 +1244,8 @@ fn render_atlas(
 		if !said && requests.iter().any(|request| request.frames > 0) {
 			report.warnings.push(format!("r-interface at {} {OLD_R_INTERFACE_VIEWPORTS}", r_interface.display()));
 		}
-		let stable = keepable(&summary);
+		// (kept without an image too, by this process alone: a live view would draw it anew every frame until it came)
+		let stable = has_its_text(&summary);
 		return atlas_cells(texture, sizes, cells, &vec![stable; requests.len()], (width, height), report);
 	}
 	let (logical_width, logical_height) = (width as f64 / scale as f64, height as f64 / scale as f64);
@@ -1308,7 +1309,7 @@ fn render_atlas(
 	} else {
 		report.frames = vec![None; requests.len()];
 	}
-	// (nothing of it kept when a font was missing)
+	// (nothing of it kept when a font or an image was missing)
 	let stable: Vec<bool> = stable.into_iter().map(|stable| stable && keepable(&summary)).collect();
 	if let Some(texture) = texture {
 		return atlas_cells(texture, sizes, cells, &stable, (width, height), report);
@@ -1477,12 +1478,25 @@ pub fn chrome_timing(r_interface: &Installation, base: &Path, offline: bool) -> 
 }
 
 /// Whether what a call drew may be kept under its GUIs' keys (on disk, in the store and in the GPU cache): not when
-/// r-interface found no font for some of its text. That text is left out of the image, and a key says what the GUI is,
+/// r-interface found no font for some of its text ([`has_its_text`]), nor when an image did not come that may come another time:
+/// a GUI drawn once while a download failed stayed without the image, and without a warning, in every later render.
+#[doc(hidden)]
+pub fn keepable(summary: &serde_json::Value) -> bool {
+	has_its_text(summary) && summary["missingImages"].as_array().into_iter().flatten().all(|entry| entry.as_str().is_some_and(gone_for_good))
+}
+
+/// Whether r-interface found the fonts of all its text. The other text is left out of the image, and a key says what the GUI is,
 /// not which fonts the machine had: kept, the image without its text would stand for the GUI once its fonts are found
 /// (a BillboardGui's label drawn blank with no Roblox content folder stayed blank after `R_OBJECT_ROBLOX_CONTENT` was
 /// set).
-fn keepable(summary: &serde_json::Value) -> bool {
+fn has_its_text(summary: &serde_json::Value) -> bool {
 	summary["missingFonts"].as_array().is_none_or(Vec::is_empty)
+}
+
+/// Whether a missing image (`<uri>: <why>`, r-interface's download.rs) is missing the next time as well: no image's id, or an asset
+/// Roblox refuses or no longer has. Many a game's GUI names one, and would be drawn anew for every picture of it.
+fn gone_for_good(missing: &str) -> bool {
+	!missing.contains("429") && ["loads nothing for this content id", "without an image texture", "HTTP 403", "HTTP 404", "(403", "(404"].iter().any(|why| missing.contains(why))
 }
 
 /// What a call's summary says went wrong, as a report's warnings (`of`: in what, after script errors).
@@ -1876,14 +1890,14 @@ pub mod direct {
 
 	/// Environment variables r-interface's engine reads (cli/client.mjs ENGINE_ENV): sent as they are in this
 	/// process, as Node sends its own.
-	const ENGINE_ENV: [&str; 20] = [
+	#[doc(hidden)]
+	pub const ENGINE_ENV: [&str; 21] = [
 		"R_INTERFACE_CAMERA",
 		"R_INTERFACE_CLOCK",
 		"R_INTERFACE_ENGINE_DUMP",
 		"R_INTERFACE_ENGINE_TIMINGS",
 		"R_INTERFACE_EPOCH",
 		"R_INTERFACE_FONT_ROOT",
-		"R_INTERFACE_HINTED_MAX_SIZE",
 		"R_INTERFACE_LAYOUT_STATS",
 		"R_INTERFACE_LUAU_PROFILE",
 		"R_INTERFACE_ASSET_MB",
@@ -1897,6 +1911,8 @@ pub mod direct {
 		"R_INTERFACE_ROBLOX_CONTENT",
 		"R_INTERFACE_ROTATION_CLIPPING",
 		"R_INTERFACE_VERBOSE",
+		"R_INTERFACE_VIEWPORT_QUALITY",
+		"ROBLOX_ASSET_DELIVERY_USE_COOKIE",
 	];
 
 	/// The service found for a checkout: its port, the native app build it runs, and its nonce (what a
@@ -2254,8 +2270,21 @@ pub mod direct {
 		Some(sequence_summary(&json["result"], started.elapsed().as_secs_f64()))
 	}
 
+	/// A summary's `missingFonts` from a scene's diagnostics, as cli/diagnostics.mjs's missingFonts has them: the cloud fonts that
+	/// are not downloaded, then the families whose text is not drawn at all.
+	fn missing_fonts(diagnostics: &serde_json::Value) -> Vec<serde_json::Value> {
+		let mut fonts: Vec<serde_json::Value> = Vec::new();
+		for font in ["missingFontAssets", "unavailableFonts"].into_iter().flat_map(|key| diagnostics[key].as_array().into_iter().flatten()) {
+			if !fonts.contains(font) {
+				fonts.push(font.clone());
+			}
+		}
+		fonts
+	}
+
 	/// What a sequence's result says of its frames, as cli/r-interface.mjs's summary names it.
-	pub(super) fn sequence_summary(result: &serde_json::Value, seconds: f64) -> serde_json::Value {
+	#[doc(hidden)]
+	pub fn sequence_summary(result: &serde_json::Value, seconds: f64) -> serde_json::Value {
 		let mut missing: Vec<serde_json::Value> = Vec::new();
 		for entry in ["missingImages", "assetErrors"].into_iter().flat_map(|key| result[key].as_array().cloned().unwrap_or_default()) {
 			if !missing.contains(&entry) {
@@ -2268,7 +2297,7 @@ pub mod direct {
 			"size": result["size"],
 			"repeats": result["repeats"],
 			"missingImages": missing,
-			"missingFonts": diagnostics["missingFontAssets"].as_array().cloned().unwrap_or_default(),
+			"missingFonts": missing_fonts(diagnostics),
 			"scriptErrors": script_errors,
 			"seconds": (seconds * 1000.0).round() / 1000.0,
 		})
@@ -2312,7 +2341,7 @@ pub mod direct {
 		let script_errors = diagnostics["output"].as_array().into_iter().flatten().filter(|entry| entry["kind"] == "error").count();
 		Ok(serde_json::json!({
 			"missingImages": missing_images,
-			"missingFonts": diagnostics["missingFontAssets"].as_array().cloned().unwrap_or_default(),
+			"missingFonts": missing_fonts(diagnostics),
 			"scriptErrors": script_errors,
 			"renderErrors": result["renderErrors"].as_array().cloned().unwrap_or_default(),
 			"seconds": (seconds * 1000.0).round() / 1000.0,
