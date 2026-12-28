@@ -715,8 +715,8 @@
 				}))
 			};
 			let absent = "rbxassetid://990044";
-			let (absent_x, absent_y) = ("rbxassetid://990045", "rbxassetid://990046");
-			for frame in 0..24usize {
+			let (absent_x, absent_y, absent_z) = ("rbxassetid://990045", "rbxassetid://990046", "rbxassetid://990047");
+			for frame in 0..27usize {
 				match frame {
 					0 => {}
 					1..=3 => {
@@ -831,6 +831,18 @@
 						// A sixth joins (assembled: two failed textures, each shared by two emitters)
 						scene.particles.push(make_emitter("Workspace.SixthFx", Vec3::new(0.0, 3.0, 3.0), Some(fx_uri_b)));
 					}
+					24 => {
+						// A beam whose texture cannot be loaded, drawn as a plain ribbon
+						scene.beams[0].texture = Some(absent_z.to_string());
+					}
+					25 => {
+						// A second beam joins (assembled: the first's failed texture is still reported)
+						scene.beams.push(crate::scene::beams::Beam { path: "Workspace.SecondBeam".into(), texture: Some(fx_uri_b.to_string()), ..scene.beams[0].clone() });
+					}
+					26 => {
+						// The first takes one that loads: nothing of it is missing any more
+						scene.beams[0].texture = Some(fx_uri_a.to_string());
+					}
 					_ => unreachable!(),
 				}
 				let (fast_imgs, fast_stats) = renderer.render_kept(&scene, &views, &kept).expect("fast render");
@@ -841,10 +853,13 @@
 					assert_eq!(reported(&ref_stats.missing).len(), 1, "live={scene_live} frame {frame}: a fresh render reports the failed detail once: {:?}", ref_stats.missing);
 					assert_eq!(reported(&fast_stats.missing), reported(&ref_stats.missing), "live={scene_live} frame {frame}: the fast path reports the failed detail as a fresh render does");
 				}
-				let not_drawn = |missing: &[String]| missing.iter().filter(|line| line.ends_with("(its layer is not drawn)") || line.ends_with("(its particles are not drawn)")).cloned().collect::<Vec<_>>();
+				let not_drawn = |missing: &[String]| missing.iter().filter(|line| line.ends_with("(its layer is not drawn)") || line.ends_with("(its particles are not drawn)") || line.ends_with("(drawn without its texture)")).cloned().collect::<Vec<_>>();
 				assert_eq!(not_drawn(&fast_stats.missing), not_drawn(&ref_stats.missing), "live={scene_live} frame {frame}: the fast path reports what is not drawn as a fresh render does");
 				if frame >= 22 {
 					assert!(ref_stats.missing.iter().any(|line| line.contains(absent_y)), "live={scene_live} frame {frame}: {:?}", ref_stats.missing);
+				}
+				if frame >= 24 {
+					assert_eq!(fast_stats.missing.iter().any(|line| line.contains(absent_z)), frame < 26, "live={scene_live} frame {frame}: {:?}", fast_stats.missing);
 				}
 				assert!(kept.live_cache.lock().is_some(), "live={scene_live} frame {frame}: live_cache must stay seeded");
 				let diff_pixels = fast_imgs[0]
@@ -889,6 +904,37 @@
 			}
 		}
 		assert!(kept.live_cache.lock().is_some(), "the live cache stays seeded");
+	}
+
+	/// Once an image that failed has loaded, a live view holds nothing for missing, and compares only what changed again.
+	#[test]
+	fn a_live_view_forgets_a_failure_once_it_has_loaded() {
+		use super::super::{CameraSpec, ClipKept, Renderer, ViewRequest};
+		use rbx_dom_weak::InstanceBuilder;
+		let state = FixtureState::new("live-gpu-retry");
+		let assets = r_object_assets::Assets::with_provided(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let mut model = crate::scene::build::ModelBuilder::new("Sign");
+		let part = model.part(&crate::scene::build::PartSpec { size: Vec3::splat(4.0), ..Default::default() });
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", "rbxassetid://7"));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		(scene.live, scene.play) = (true, true);
+		let renderer = Renderer::new(crate::render::test_gpu(), assets.clone()).expect("a renderer");
+		let views = [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -12.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() }];
+		let kept = ClipKept::live();
+		let frame = || {
+			let missing = renderer.render_kept(&scene, &views, &kept).expect("a frame").1.missing;
+			(missing, kept.live_cache.lock().as_ref().expect("a live cache").any_missing)
+		};
+		let (missing, held) = frame();
+		assert!(held && missing.iter().any(|line| line.contains("rbxassetid://7")), "{missing:?}");
+		assets.provide("rbxassetid://7", crate::output::encode_png(8, 8, &[200, 40, 40, 255].repeat(64), true).unwrap()).unwrap();
+		renderer.forget_failures();
+		// (its time to be tried again has come)
+		if let Some(cache) = kept.live_cache.lock().as_mut() {
+			(cache.retry, cache.live_retry) = (None, Some((std::time::Instant::now(), 0)));
+		}
+		let (missing, held) = frame();
+		assert!(!held && missing.is_empty(), "the image is there: {missing:?}");
 	}
 
 	/// A see-through R6 Torso of Plastic whose Transparency changes in a kept live view is as solid as a fresh render draws it, whatever it reflects:

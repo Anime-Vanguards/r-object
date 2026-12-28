@@ -9,6 +9,7 @@ use bytemuck::Pod;
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[repr(C)]
@@ -603,6 +604,9 @@ pub struct EffectBindings {
 	/// Missing/stand-in reports replayed when these bindings are reused
 	#[doc(hidden)]
 	pub missing: Vec<String>,
+	/// Why a beam's or a trail's texture is not drawn, or is drawn from a stand-in, by its URI
+	#[doc(hidden)]
+	pub ribbon_reasons: HashMap<String, String>,
 	/// Until when failed effect loads stand for fresh loads
 	#[doc(hidden)]
 	pub retry: Option<prepared::Retry>,

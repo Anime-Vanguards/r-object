@@ -5506,9 +5506,9 @@ impl Renderer {
 				loaded.insert(uri.clone(), texture);
 			}
 		}
-		let mut missing = Vec::new();
-		let _ = self.beam_textures_with(scene, &loaded, &mut missing);
-		let _ = self.trail_textures_with(scene, &loaded, &mut missing);
+		let (mut missing, mut reasons) = (Vec::new(), HashMap::new());
+		let _ = self.beam_textures_with(scene, &loaded, &mut missing, &mut reasons);
+		let _ = self.trail_textures_with(scene, &loaded, &mut missing, &mut reasons);
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
@@ -5680,6 +5680,7 @@ impl Renderer {
 				beams: Vec::new(),
 				trails: Vec::new(),
 				missing: Vec::new(),
+				ribbon_reasons: HashMap::new(),
 				retry: None,
 				offline_only: false,
 			})
@@ -5781,7 +5782,7 @@ impl Renderer {
 		{
 			if let Some(sig) = fast_sig {
 				let mut guard = clip.effects_fast.lock();
-				live_gpu::FastEffectBindings::merge_into(&mut guard, scene, sig, levels_now, offline_view, None, found.clone(), None);
+				live_gpu::FastEffectBindings::merge_into(&mut guard, scene, sig, levels_now, offline_view, None, found.clone());
 				if clip.live_gpu {
 					*clip.effects.lock() = None;
 				}
@@ -5792,7 +5793,7 @@ impl Renderer {
 		if let Some(found) = self.effect_bindings.lock().iter().find(|effects| matches(effects)).cloned() {
 			if let (Some(clip), Some(sig)) = (clip, fast_sig) {
 				let mut guard = clip.effects_fast.lock();
-				live_gpu::FastEffectBindings::merge_into(&mut guard, scene, sig, levels_now, offline_view, None, found.clone(), None);
+				live_gpu::FastEffectBindings::merge_into(&mut guard, scene, sig, levels_now, offline_view, None, found.clone());
 			}
 			missing.extend(found.missing.iter().cloned());
 			return found;
@@ -5860,8 +5861,9 @@ impl Renderer {
 		let warps_by_uri = preload(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect(), TextureUse::Data);
 		let all_stable = loaded_by_uri.iter().chain(&warps_by_uri).all(|(uri, texture)| proof_matches(uri, &texture.proof, &local_keys));
 		let has_offline_stand_in = offline_view && loaded_by_uri.values().chain(warps_by_uri.values()).any(|texture| texture.stand_in.is_some());
-		let beams = self.beam_textures_with(scene, &loaded_by_uri, missing);
-		let trails = self.trail_textures_with(scene, &loaded_by_uri, missing);
+		let mut ribbon_reasons = HashMap::new();
+		let beams = self.beam_textures_with(scene, &loaded_by_uri, missing, &mut ribbon_reasons);
+		let trails = self.trail_textures_with(scene, &loaded_by_uri, missing, &mut ribbon_reasons);
 		let particles = self.particle_groups_with(scene, &loaded_by_uri, &warps_by_uri, missing);
 		let held = loaded_by_uri.values().chain(warps_by_uri.values()).filter_map(|texture| texture.held().map(|held| (texture.clone(), held.view))).collect();
 		let effect_missing = missing[failed_before..].to_vec();
@@ -5869,7 +5871,7 @@ impl Renderer {
 		let had_failures = !effect_missing.is_empty() || offline_fallback;
 		let retry = had_failures.then(|| prepared::Retry::of(failures_before, self.failures(offline_view))).flatten();
 		let offline_only = offline_view && had_failures;
-		let made = Arc::new(EffectBindings { hash, held, particles, beams, trails, missing: effect_missing, retry, offline_only });
+		let made = Arc::new(EffectBindings { hash, held, particles, beams, trails, missing: effect_missing, ribbon_reasons, retry, offline_only });
 		// An absent image is not a failed image. Never memoize a partial set in the
 		// per-URI, clip or renderer caches, even if an unrelated failure has a retry time.
 		if all_stable && !waiting {
@@ -5890,7 +5892,6 @@ impl Renderer {
 						offline_view,
 						live_retry,
 						made.clone(),
-						Some(&loaded_by_uri),
 					);
 					stored_in_fast = clip.live_gpu;
 				}

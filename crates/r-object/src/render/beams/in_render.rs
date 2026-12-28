@@ -10,7 +10,8 @@ use super::super::resources::TextureUse;
 
 impl super::super::Renderer {
 	/// Each beam's texture bind group: white without a texture and where it cannot be loaded (a solid ribbon).
-	pub(crate) fn beam_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::super::resources::GpuTexture>>, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
+	/// Why one is not drawn, or is drawn from a stand-in, goes into `missing`, and by its URI into `reasons`.
+	pub(crate) fn beam_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::super::resources::GpuTexture>>, missing: &mut Vec<String>, reasons: &mut HashMap<String, String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
 		let mut groups: HashMap<Option<String>, Option<Arc<wgpu::BindGroup>>> = HashMap::new();
 		scene
 			.beams
@@ -19,6 +20,10 @@ impl super::super::Renderer {
 				groups
 					.entry(beam.texture.clone())
 					.or_insert_with(|| {
+						let mut report = |why: String| {
+							missing.push(format!("{}: {why}", beam.path));
+							reasons.insert(beam.texture.clone().unwrap_or_default(), why);
+						};
 						let texture = match beam.texture.as_ref().map(|uri| {
 							let key = uri.to_string();
 							match preloaded.get(&key) {
@@ -29,12 +34,14 @@ impl super::super::Renderer {
 							None => None,
 							Some(Ok(texture)) => {
 								// one drawn in place of another: drawn, and reported
-								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", beam.path)));
+								if let Some(why) = texture.stand_in.as_deref() {
+									report(why.to_string());
+								}
 								Some(texture)
 							}
 							Some(Err(error)) => {
 								if !error.is::<super::super::streaming::Pending>() {
-									missing.push(format!("{}: {error:#} (drawn without its texture)", beam.path));
+									report(format!("{error:#} (drawn without its texture)"));
 								}
 								None
 							}

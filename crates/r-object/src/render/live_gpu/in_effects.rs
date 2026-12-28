@@ -281,14 +281,7 @@ impl FastEffectBindings {
 		let mut particle_missing = Vec::with_capacity(scene.particles.len());
 		let mut beam_missing = Vec::with_capacity(scene.beams.len());
 		let mut trail_missing = Vec::with_capacity(scene.trails.len());
-		for emitter in &scene.particles {
-			let entry = self.particle_entry(emitter)?;
-			particle_missing.push(!entry.reasons.is_empty());
-			for (_, why) in entry.reasons.iter().filter(|(loaded_as, _)| reported_p.insert(loaded_as)) {
-				missing.push(format!("{}: {why}", emitter.path));
-			}
-			particles.push(entry.clone());
-		}
+		// (beams, trails, then particles: a fresh render's order)
 		for beam in &scene.beams {
 			let entry = match beam.texture.as_deref() {
 				None => self.beam_none.as_ref()?,
@@ -315,6 +308,14 @@ impl FastEffectBindings {
 			}
 			trails.push(entry.0.clone());
 		}
+		for emitter in &scene.particles {
+			let entry = self.particle_entry(emitter)?;
+			particle_missing.push(!entry.reasons.is_empty());
+			for (_, why) in entry.reasons.iter().filter(|(loaded_as, _)| reported_p.insert(loaded_as)) {
+				missing.push(format!("{}: {why}", emitter.path));
+			}
+			particles.push(entry.clone());
+		}
 
 		let made = Arc::new(EffectBindings {
 			hash: 0,
@@ -323,6 +324,7 @@ impl FastEffectBindings {
 			beams,
 			trails,
 			missing,
+			ribbon_reasons: self.bindings.ribbon_reasons.clone(),
 			retry: self.bindings.retry,
 			offline_only: self.bindings.offline_only,
 		});
@@ -349,7 +351,6 @@ impl FastEffectBindings {
 		offline_view: bool,
 		live_retry: Option<(Instant, u64)>,
 		bindings: Arc<EffectBindings>,
-		loaded_by_uri: Option<&HashMap<String, Arc<resources::GpuTexture>>>,
 	) {
 		let bindings_base_zero = bindings.held.iter().all(|(tex, _)| tex.held().is_some_and(|h| h.base == 0));
 		let reuse_maps = slot.as_ref().is_some_and(|prev| prev.offline_view == offline_view && (prev.all_base_zero || prev.levels_version == levels_version));
@@ -415,11 +416,7 @@ impl FastEffectBindings {
 			}
 		}
 		for (beam, group) in scene.beams.iter().zip(&bindings.beams) {
-			let reason = if let Some(loaded_map) = loaded_by_uri {
-				beam.texture.as_deref().and_then(|key| loaded_map.get(key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
-			} else {
-				None
-			};
+			let reason = beam.texture.as_deref().and_then(|uri| bindings.ribbon_reasons.get(uri)).cloned();
 			fast.beam_missing.push(reason.is_some());
 			let entry = (group.clone(), reason);
 			match beam.texture.as_deref() {
@@ -430,11 +427,7 @@ impl FastEffectBindings {
 			}
 		}
 		for (trail, group) in scene.trails.iter().zip(&bindings.trails) {
-			let reason = if let Some(loaded_map) = loaded_by_uri {
-				trail.texture.as_deref().and_then(|key| loaded_map.get(key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
-			} else {
-				None
-			};
+			let reason = trail.texture.as_deref().and_then(|uri| bindings.ribbon_reasons.get(uri)).cloned();
 			fast.trail_missing.push(reason.is_some());
 			let entry = (group.clone(), reason);
 			match trail.texture.as_deref() {

@@ -10,7 +10,7 @@ use super::super::resources::TextureUse;
 
 impl super::super::Renderer {
 	/// Each trail's texture bind group: white without a texture and where it cannot be loaded, as beams.
-	pub(crate) fn trail_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::super::resources::GpuTexture>>, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
+	pub(crate) fn trail_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::super::resources::GpuTexture>>, missing: &mut Vec<String>, reasons: &mut HashMap<String, String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
 		let mut groups: HashMap<Option<String>, Option<Arc<wgpu::BindGroup>>> = HashMap::new();
 		scene
 			.trails
@@ -19,6 +19,10 @@ impl super::super::Renderer {
 				groups
 					.entry(trail.texture.clone())
 					.or_insert_with(|| {
+						let mut report = |why: String| {
+							missing.push(format!("{}: {why}", trail.path));
+							reasons.insert(trail.texture.clone().unwrap_or_default(), why);
+						};
 						let texture = match trail.texture.as_ref().map(|uri| {
 							let key = uri.to_string();
 							match preloaded.get(&key) {
@@ -29,12 +33,14 @@ impl super::super::Renderer {
 							None => None,
 							Some(Ok(texture)) => {
 								// one drawn in place of another: drawn, and reported
-								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", trail.path)));
+								if let Some(why) = texture.stand_in.as_deref() {
+									report(why.to_string());
+								}
 								Some(texture)
 							}
 							Some(Err(error)) => {
 								if !error.is::<super::super::streaming::Pending>() {
-									missing.push(format!("{}: {error:#} (drawn without its texture)", trail.path));
+									report(format!("{error:#} (drawn without its texture)"));
 								}
 								None
 							}
