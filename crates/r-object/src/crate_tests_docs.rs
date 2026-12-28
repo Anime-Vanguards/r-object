@@ -129,6 +129,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_effect_cells_tests;
     #[cfg(test)]
+    mod recorded_mesh_type_tests;
+    #[cfg(test)]
     mod recorded_mesh_sort_tests;
     #[cfg(test)]
     pub use r_object_test_kit::render::recorded_pictures;
