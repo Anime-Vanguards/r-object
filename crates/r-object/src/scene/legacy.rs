@@ -634,6 +634,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		wind,
 		layers: None,
 		born_with: None,
+		flights: None,
 	}
 }
 

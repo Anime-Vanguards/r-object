@@ -1,6 +1,6 @@
 //! What the crate `scene` has of `render::particles`, which itself is in `effects`
 
-use glam::Vec3;
+use glam::{DAffine3, DMat3, DVec3, Vec3};
 
 /// Unlit particles emit Color² · Brightness at this radiance, like beams. Gray squares and beams at LightInfluence 0.25 and 0.5 in a
 /// Roblox 0.751 client (studio-automation particle-light and particle-day, 13,210 levels, two takes, in the default fog) are best at
@@ -66,4 +66,94 @@ pub fn perpendicular_up(velocity: Vec3) -> Option<Vec3> {
 #[doc(hidden)]
 pub fn emission_normal(face: u32) -> Vec3 {
 	NORMALS[face.min(5) as usize]
+}
+
+/// Studio's particle step under Drag (seconds): a frame at 60 a second.
+#[doc(hidden)]
+pub const DRAG_STEP: f32 = 1.0 / 60.0;
+
+/// What became of the particles emitted in one frame since, where their emitter's Acceleration, Drag or LockedToPart changed on
+/// their way: the place and velocity now of each, from those it left with. One particle's differ from another's of that frame only
+/// by these two, so the pieces between the changes ([`Flight::under`], [`Flight::carried`]) fold into one for all of them
+/// ([`Flight::then`]). What the Acceleration gave them stays apart from what they left with: Drag lets them glide on by the one
+/// smoothly and by the other in steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+	/// The place now for the place it left from
+	place: DAffine3,
+	/// The way gone for the velocity it left with
+	way: DMat3,
+	/// What that one is now
+	velocity: DAffine3,
+	/// The way gone for a velocity an Acceleration gave it before: Drag slows it as the other
+	glide: DMat3,
+	/// The velocity it has from the Acceleration
+	gained: DVec3,
+	/// It was emitted LockedToPart: it took over no velocity from its part
+	pub locked: bool,
+}
+
+impl Flight {
+	/// No time has gone by.
+	pub const NONE: Self = Self { place: DAffine3::IDENTITY, way: DMat3::ZERO, velocity: DAffine3::IDENTITY, glide: DMat3::ZERO, gained: DVec3::ZERO, locked: false };
+
+	/// `seconds` of particle time under the same Acceleration (in the world) and Drag, with the wind it pulls towards: what
+	/// `render::particles::EmitterSim::motion` works out.
+	pub fn under(acceleration: Vec3, drag: f32, wind: Vec3, seconds: f64) -> Self {
+		let acceleration = acceleration.as_dvec3();
+		let k = f64::from(drag * std::f32::consts::LN_2);
+		if k.is_nan() || k.abs() < 1e-5 {
+			return Self {
+				place: DAffine3::from_translation(acceleration * (0.5 * seconds * seconds)),
+				way: DMat3::from_diagonal(DVec3::splat(seconds)),
+				glide: DMat3::from_diagonal(DVec3::splat(seconds)),
+				gained: acceleration * seconds,
+				..Self::NONE
+			};
+		}
+		let step = k * f64::from(DRAG_STEP);
+		let (wind, terminal) = (wind.as_dvec3(), acceleration / k);
+		let decay = (-k * seconds).exp();
+		let smooth = (1.0 - decay) / k;
+		let way = smooth * step / (1.0 - (-step).exp());
+		Self {
+			place: DAffine3::from_translation(wind * (seconds - way) + terminal * (seconds - smooth)),
+			way: DMat3::from_diagonal(DVec3::splat(way)),
+			velocity: DAffine3 { matrix3: DMat3::from_diagonal(DVec3::splat(decay)), translation: wind * (1.0 - decay) },
+			glide: DMat3::from_diagonal(DVec3::splat(smooth)),
+			gained: terminal * (1.0 - decay),
+			locked: false,
+		}
+	}
+
+	/// The same with their part gone by `moved` meanwhile, which takes them along.
+	pub fn carried(self, moved: DAffine3) -> Self {
+		let turned = moved.matrix3;
+		Self {
+			place: moved * self.place,
+			way: turned * self.way,
+			velocity: DAffine3 { matrix3: turned * self.velocity.matrix3, translation: turned * self.velocity.translation },
+			glide: turned * self.glide,
+			gained: turned * self.gained,
+			..self
+		}
+	}
+
+	/// This piece and then the `next`.
+	pub fn then(self, next: &Self) -> Self {
+		Self {
+			place: DAffine3 { matrix3: next.place.matrix3 * self.place.matrix3, translation: next.place.transform_point3(self.place.translation) + next.way * self.velocity.translation + next.glide * self.gained },
+			way: next.place.matrix3 * self.way + next.way * self.velocity.matrix3,
+			velocity: next.velocity * self.velocity,
+			glide: next.place.matrix3 * self.glide + next.glide * self.velocity.matrix3,
+			gained: next.velocity.matrix3 * self.gained + next.gained,
+			..self
+		}
+	}
+
+	/// Where a particle that left `place` at `velocity` is, and its velocity.
+	pub fn of(&self, place: Vec3, velocity: Vec3) -> (Vec3, Vec3) {
+		let (place, velocity) = (place.as_dvec3(), velocity.as_dvec3());
+		((self.place.transform_point3(place) + self.way * velocity).as_vec3(), (self.velocity.transform_point3(velocity) + self.gained).as_vec3())
+	}
 }

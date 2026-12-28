@@ -7,6 +7,7 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use super::load::Document;
 use super::props;
+use crate::render::particles::in_scene::Flight;
 
 /// A NumberSequence's keypoints: (time 0..1, value, envelope).
 pub type NumberKeys = Vec<(f32, f32, f32)>;
@@ -150,7 +151,13 @@ pub struct ParticleEmitter {
 	/// What particles took over at their birth, where a script changed it since: from which of the recording's moments each holds
 	/// ([`Birth::at`](super::playback::Birth::at)).
 	pub born_with: Option<std::sync::Arc<[(f32, BornWith)]>>,
+	/// How the particles have come along that were out as a script changed its Acceleration, Drag or LockedToPart, by the frame they
+	/// were emitted in ([`Birth::at`](super::playback::Birth::at)). The others go by the properties as they are.
+	pub flights: Option<Flights>,
 }
+
+/// The flights of an emitter's particles by the frame they were emitted in, in its order.
+pub type Flights = std::sync::Arc<[(f32, Flight)]>;
 
 /// The properties a particle keeps as they were when it was emitted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -502,6 +509,12 @@ impl ParticleEmitter {
 	pub fn born_with(&self, at: f32) -> BornWith {
 		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= at + 1e-6)].last());
 		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0, launch: self.launch() }, |(_, with)| *with)
+	}
+
+	/// How the particles emitted at `at` have come along, where what moves them changed since.
+	pub fn flight(&self, at: f32) -> Option<&Flight> {
+		let flights = self.flights.as_deref()?;
+		flights.binary_search_by(|(from, _)| from.total_cmp(&at)).ok().map(|index| &flights[index].1)
 	}
 
 	/// Where and which way it sends its particles out now.
@@ -882,9 +895,10 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		reckoned: None,
 		reference: None,
 		spin_texture: false,
-		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
+		wind: if drag > 0.0 { wind_on(document, instance) } else { Vec3::ZERO },
 		layers: layers(instance),
 		born_with: None,
+		flights: None,
 	})
 }
 
@@ -895,6 +909,12 @@ pub fn recorded_wind(terrain: &Instance) -> Option<Vec3> {
 		Some(Variant::Vector3(wind)) => Some(Vec3::new(wind.x, wind.y, wind.z)),
 		_ => None,
 	}
+}
+
+/// The wind an emitter's Drag, where it has any, pulls its particles towards.
+#[doc(hidden)]
+pub fn wind_on(document: &Document, emitter: &Instance) -> Vec3 {
+	if props::bool(emitter, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO }
 }
 
 /// The wind of a document: Workspace.GlobalWind of a place, or the one a recorder wrote onto the Terrain at the top of a recording,

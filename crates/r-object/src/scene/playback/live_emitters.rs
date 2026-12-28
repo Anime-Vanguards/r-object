@@ -21,10 +21,11 @@ use std::sync::Arc;
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::types::Ref;
 
+use super::flown::Flown;
 use super::{LONGEST_LIFE, BeamScan, TrailScan, Birth, Births, ChannelState, Document, EmitterPlace, RateScan, Resolved, Timeline, TrailAnchor, affine_bits_eq, live, system_key};
 use crate::scene::beams::Beam;
 use crate::scene::trails::Trail;
-use crate::scene::particles::ParticleEmitter;
+use crate::scene::particles::{Flights, ParticleEmitter};
 
 /// How much earlier than a live birth's frame its emitter's history reads its track and properties ([`live::Needs`]):
 /// the velocity's poses half a 60 Hz frame either side.
@@ -97,6 +98,8 @@ pub(super) struct Kept {
 	pub(super) drawn: Births,
 	/// What they were emitted with ([`Resolved::born_with`])
 	pub(super) born: Born,
+	/// What its flights go on from ([`Resolved::flights`])
+	pub(super) flown: Flown,
 }
 
 /// What an emitter's particles were emitted with, as [`ParticleEmitter::born_with`] has it (but a Smoke's `size_add`, the whole size its
@@ -112,11 +115,12 @@ pub(super) fn born_with(property: &str) -> bool {
 }
 
 /// What stays of an emitter that isn't drawn, or whose resolution is made anew: its births, where sets place it ([`Kept::drawn`]), and
-/// what they were emitted with ([`Kept::born`]).
+/// what they were emitted with ([`Kept::born`]), and its flights ([`Kept::flown`]).
 #[derive(Default)]
 pub(super) struct Drawn {
 	pub(super) births: Births,
 	pub(super) born: Born,
+	pub(super) flown: Flown,
 }
 
 /// What an emitter's history was worked out from, and how its births stand.
@@ -217,8 +221,8 @@ impl Slot {
 			return None;
 		}
 		let placed_by_sets = self.kept.worked.as_ref().is_some_and(|worked| worked.historical || worked.told);
-		let born = self.kept.born.take();
-		(placed_by_sets || born.is_some()).then(|| Drawn { births: if placed_by_sets { std::mem::take(&mut self.births) } else { Births::default() }, born })
+		let (born, flown) = (self.kept.born.take(), std::mem::take(&mut self.kept.flown));
+		(placed_by_sets || born.is_some() || flown.cut.is_some()).then(|| Drawn { births: if placed_by_sets { std::mem::take(&mut self.births) } else { Births::default() }, born, flown })
 	}
 
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
@@ -241,13 +245,14 @@ impl LiveEmitters {
 		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| {
 			let mut slot = Slot::new(emitter);
 			if let Some(drawn) = emitter.referent.and_then(|referent| live.births.lock().remove(&(referent, slot.system))) {
-				(slot.births, slot.kept.born) = (drawn.births, drawn.born);
+				(slot.births, slot.kept.born, slot.kept.flown) = (drawn.births, drawn.born, drawn.flown);
 			}
 			slot
 		})).collect();
 		for ((referent, system), mut slot) in old {
 			let Some(referent) = referent else { continue };
 			let key = (referent, system);
+			slot.kept.flown.park(&slot.births);
 			if let Some(drawn) = slot.drawn() {
 				live.births.lock().insert(key, drawn);
 			}
@@ -389,9 +394,10 @@ impl Resolved<'_> {
 			// the emitter drawn last frame has the slot's births; one read anew (something of it changed) has none
 			let read_anew = emitter.births.take().is_none_or(|births| !Arc::ptr_eq(&births, &slot.births));
 			substeps += match self.go_on(live, document, slot, emitter, read_anew) {
-				Some((taken, clocks)) => {
+				Some((taken, clocks, flights)) => {
 					emitter.births = Some(slot.births.clone());
 					emitter.clocks = clocks;
+					emitter.flights = flights;
 					emitter.born_with = self.born_with(document, emitter, Some(&mut slot.kept.born));
 					kept += 1;
 					taken
@@ -466,7 +472,9 @@ impl Resolved<'_> {
 					.and_then(|&index| self.parents[index].1.last())
 					.is_some_and(|&(at, _)| at > earliest);
 				let mut moved = changes_after_birth(id);
-				for frame in worked.frames.iter().skip(gone).map(|&frame| frame.max(earliest)) {
+				// (nor only where they were born: the ends of what a changed Acceleration, Drag or LockedToPart cuts their way into)
+				let cuts = slot.kept.flown.runs.iter().filter(|run| run.set > earliest + 1e-6).map(|run| run.from);
+				for frame in worked.frames.iter().skip(gone).copied().chain(cuts).map(|frame| frame.max(earliest)) {
 					if previous == Some(frame) {
 						continue;
 					}
@@ -488,6 +496,14 @@ impl Resolved<'_> {
 			for &referent in worked.chain.iter().chain(emitter.referent.iter()).chain(std::iter::once(&worked.parent)) {
 				let at = needs.refs.entry(referent).or_insert(oldest);
 				*at = at.min(oldest);
+			}
+		}
+		// one that left the scene goes on from its last change drawn when it is back ([`Flown::park`])
+		for ((id, _), drawn) in live.births.lock().iter() {
+			if let Some(cut) = &drawn.flown.cut {
+				let recent = cut.set.max(self.time - LONGEST_LIFE) - NEED_MARGIN;
+				let from = needs.born.entry(*id).or_insert(recent);
+				*from = from.min(recent);
 			}
 		}
 		// (trails are drawn before: their scans are this frame's)
@@ -692,8 +708,9 @@ impl Resolved<'_> {
 	}
 
 	/// An emitter going on from the frame before (module docs): its births brought to the moment drawn, and the Rate
-	/// substeps taken, with its clocks at that moment; None where its history is to be worked out again.
-	fn go_on(&self, live: &live::Extra, document: &Document, slot: &mut Slot, emitter: &mut ParticleEmitter, read_anew: bool) -> Option<(u64, (f32, f32))> {
+	/// substeps taken, with its clocks and its particles' flights at that moment; None where its history is to be worked out
+	/// again.
+	fn go_on(&self, live: &live::Extra, document: &Document, slot: &mut Slot, emitter: &mut ParticleEmitter, read_anew: bool) -> Option<(u64, (f32, f32), Option<Flights>)> {
 		let referent = emitter.referent?;
 		let time = self.time;
 		let worked = slot.kept.worked.as_mut()?;
@@ -989,7 +1006,8 @@ impl Resolved<'_> {
 			}
 		}
 		// (its births' ages are the time on its clocks since they were born: the clocks move on, the births stay)
-		Some((substeps, (now, spawn_now)))
+		let flights = self.flights(document, emitter, births, mount, mover, timeline, (now, spawn_now), Some(&mut slot.kept.flown));
+		Some((substeps, (now, spawn_now), flights))
 	}
 }
 

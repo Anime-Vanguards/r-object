@@ -59,6 +59,35 @@
 		}
 	}
 
+	/// So does one pulled into it, once a script has taken its emitter's Acceleration away.
+	#[test]
+	fn a_live_view_keeps_the_particles_pulled_into_it_before_their_emitter_let_go() {
+		use crate::render::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::playback::{Action, Emit, Playback};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{NumberRange, Vector3};
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 20.0], target: [0.0; 3], fov: 40.0 }.place(None, 100, 100);
+		let frustums = [Frustum::new(camera.view_projection(1.0))];
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), size: Vec3::splat(0.2), cframe: Affine3A::from_translation(Vec3::X * -60.0), ..PartSpec::default() });
+		let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(4.0, 4.0));
+		model.child(arm, jet.with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("Acceleration", Vector3::new(160.0, 0.0, 0.0)));
+		let mut document = model.into_document();
+		let action = |at: f32| Action { at, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		// (80 studs a second after half a second and 20 studs, and 40 more in the next)
+		let actions = vec![Action { emit: Some(Emit::Count(1)), ..action(0.0) }, Action { set: [("Acceleration".into(), serde_json::json!([0, 0, 0]))].into(), ..action(31.0 / 60.0) }];
+		let playback = Playback { time: 1.0, actions, ..Default::default() };
+		let resolved = playback.resolve(&document).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		undo.restore(&mut document);
+		let particles = particles::simulate(&scene.particles[0]);
+		assert!(particles.len() == 1 && particles[0].position.x.abs() < 0.2, "at {}", particles[0].position);
+		assert!(!emitter_strictly_outside_frustums(&scene.particles[0], &frustums));
+	}
+
 	#[test]
 	fn bounds_cache_matches_framing_drawn_bit_for_bit() {
 		let mut rng = 0xdead_beef_cafe_1234u64;

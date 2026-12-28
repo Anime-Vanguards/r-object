@@ -4372,6 +4372,275 @@
 		assert!(want.len() > 50);
 	}
 
+	/// A model of one Part "Arm" (of no size, so that all start at its middle) with an emitter "Jet" of these properties, which sends
+	/// its particles up at 8 studs a second.
+	fn jet(properties: &[(&str, rbx_dom_weak::types::Variant)]) -> Document {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{NumberRange, Vector2};
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), size: Vec3::ZERO, ..PartSpec::default() });
+		let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0));
+		let jet = jet.with_property("Speed", NumberRange::new(8.0, 8.0)).with_property("SpreadAngle", Vector2::new(0.0, 0.0));
+		model.child(arm, jet.with_properties(properties.iter().cloned()));
+		model.into_document()
+	}
+
+	/// Where each of "Jet"'s particles is and how fast it goes at the frames drawn, each frame worked out alone, by one
+	/// resolution that goes from frame to frame as a clip does, and with a live view's cache.
+	fn flown(document: &mut Document, playback: &Playback, drawn: std::ops::RangeInclusive<u32>) -> Vec<Vec<(Vec3, Vec3)>> {
+		use crate::render::particles::{CachedEmitterSlot, simulate};
+		let (mut clip, mut cached): (Option<Resolved<'_>>, Option<CachedEmitterSlot>) = (None, None);
+		drawn
+			.map(|frame| {
+				let time = frame as f32 / 60.0;
+				let state = |list: Vec<crate::render::particles::Particle>| list.iter().map(|particle| (particle.position, particle.velocity)).collect::<Vec<_>>();
+				let alone = drawn_scene(&playback.resolve_at(document, time).unwrap(), document).particles.remove(0);
+				match clip.as_mut() {
+					Some(resolved) => assert!(resolved.at(time)),
+					None => clip = Some(playback.resolve_at(document, time).unwrap()),
+				}
+				let moved = drawn_scene(clip.as_ref().unwrap(), document).particles.remove(0);
+				assert_eq!(moved.flights, alone.flights, "frame {frame}: in a clip and alone");
+				let seen = state(simulate(&alone));
+				assert_eq!(state(simulate(&moved)), seen, "frame {frame}: in a clip and alone");
+				assert_eq!(state(cached.get_or_insert_with(|| CachedEmitterSlot::new(&moved)).simulate_live(&moved)), seen, "frame {frame}: live and alone");
+				seen
+			})
+			.collect()
+	}
+
+	/// Studio 0.751.0.7511605 (flight rows 3 to 6, quality level 21, two takes): a particle sent up in frame 3 whose emitter gets
+	/// another Acceleration, Drag or LockedToPart in frame 15 goes on by it from where it was in frame 14, with the velocity it had.
+	#[test]
+	fn a_particle_goes_on_by_what_moves_it_now() {
+		use rbx_dom_weak::types::{Variant, Vector3};
+		use serde_json::json;
+		let act = |frame: u32, target: &str| Action { at: frame as f32 / 60.0, target: target.into(), ..Default::default() };
+		let set = |frame: u32, name: &str, value: serde_json::Value| Action { set: [(name.to_string(), value)].into(), ..act(frame, "Fx.Arm.Jet") };
+		let place = |frame: u32, x: f32, quarter: bool| Action {
+			set: [("CFrame".into(), if quarter { json!([x, 0, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]) } else { json!([x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]) })].into(),
+			..act(frame, "Fx.Arm")
+		};
+		// the part goes a tenth of a stud right in each frame
+		let going = || (4..=30).map(|frame| place(frame, (frame - 3) as f32 / 10.0, false)).collect::<Vec<_>>();
+		let told = || Action { set: [("Velocity".into(), json!([2, 0, 0]))].into(), ..act(1, "Fx.Arm") };
+		let (pull, off) = (json!([30, 0, 0]), json!([0, 0, 0]));
+		let (pulled, locked, slowed): (Variant, Variant, Variant) = (Vector3::new(30.0, 0.0, 0.0).into(), true.into(), 6.0f32.into());
+		let (before, after) = (11.0f32 / 60.0, 16.0f32 / 60.0);
+		let k = 6.0 * std::f32::consts::LN_2;
+		let kept = |t: f32| (-k * t).exp();
+		let slow = |t: f32| 8.0 * (1.0 - kept(t)) / (1.0 - kept(1.0 / 60.0)) / 60.0;
+		let up = 8.0 * 27.0 / 60.0;
+		let cases = [
+			("pulled from 15 on", vec![], 3, vec![set(15, "Acceleration", pull.clone())], vec![], Vec3::new(15.0 * after * after, up, 0.0)),
+			("pulled until 15", vec![("Acceleration", pulled.clone())], 3, vec![set(15, "Acceleration", off.clone())], vec![], Vec3::new(15.0 * before * before + 30.0 * before * after, up, 0.0)),
+			("pulled for a frame", vec![], 3, vec![set(15, "Acceleration", json!([300, 0, 0])), set(16, "Acceleration", off.clone())], vec![], Vec3::new(5.0 * (0.5 / 60.0 + 15.0 / 60.0), up, 0.0)),
+			("slowed from 15 on", vec![], 3, vec![set(15, "Drag", json!(6))], vec![], Vec3::new(0.0, 8.0 * before + slow(after), 0.0)),
+			("slowed until 15", vec![("Drag", slowed)], 3, vec![set(15, "Drag", json!(0))], vec![], Vec3::new(0.0, slow(before) + 8.0 * kept(before) * after, 0.0)),
+			("locked from 15 on", vec![], 3, [going(), vec![set(15, "LockedToPart", json!(true))]].concat(), vec![], Vec3::new(1.6, up, 0.0)),
+			("locked until 15", vec![("LockedToPart", locked.clone())], 3, [going(), vec![set(15, "LockedToPart", json!(false))]].concat(), vec![], Vec3::new(1.1, up, 0.0)),
+			("locked for a frame", vec![], 3, [going(), vec![set(15, "LockedToPart", json!(true)), set(16, "LockedToPart", json!(false))]].concat(), vec![], Vec3::new(0.1, up, 0.0)),
+			("locked as the part jumps", vec![], 3, vec![place(15, 2.0, false), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(2.0, up, 0.0)),
+			("freed as the part jumps", vec![("LockedToPart", locked.clone())], 3, vec![set(15, "LockedToPart", json!(false)), place(15, 2.0, false)], vec![], Vec3::new(0.0, up, 0.0)),
+			("locked, then turned", vec![], 3, vec![set(15, "LockedToPart", json!(true)), place(20, 0.0, true)], vec![], Vec3::new(-up, 0.0, 0.0)),
+			("turned, then freed", vec![("LockedToPart", locked.clone())], 3, vec![place(10, 0.0, true), set(15, "LockedToPart", json!(false))], vec![], Vec3::new(-up, 0.0, 0.0)),
+			// (along the emitter's axes while locked, the world's after)
+			("turned and pulled, then freed", vec![("LockedToPart", locked.clone()), ("Acceleration", pulled)], 3, vec![place(2, 0.0, true), set(15, "LockedToPart", json!(false))], vec![], Vec3::new(-up + 15.0 * after * after, 15.0 * before * before + 30.0 * before * after, 0.0)),
+			("pulled while frozen", vec![], 3, vec![Action { time_scale: Some(0.0), ..act(12, "Fx.Arm.Jet") }, set(13, "Acceleration", pull.clone()), set(17, "Acceleration", off), Action { time_scale: Some(1.0), ..act(20, "Fx.Arm.Jet") }], vec![], Vec3::new(0.0, 8.0 * 19.0 / 60.0, 0.0)),
+			("locked while frozen", vec![], 3, [going(), vec![Action { time_scale: Some(0.0), ..act(12, "Fx.Arm.Jet") }, set(13, "LockedToPart", json!(true)), set(17, "LockedToPart", json!(false)), Action { time_scale: Some(1.0), ..act(20, "Fx.Arm.Jet") }]].concat(), vec![], Vec3::new(0.4, 8.0 * 19.0 / 60.0, 0.0)),
+			// (a Drag that is no number slows nothing)
+			("pulled, with no Drag", vec![("Drag", f32::NAN.into())], 3, vec![set(15, "Acceleration", pull.clone())], vec![], Vec3::new(15.0 * after * after, up, 0.0)),
+			("slowed from none", vec![("Drag", f32::NAN.into())], 3, vec![set(15, "Drag", json!(6))], vec![], Vec3::new(0.0, 8.0 * before + slow(after), 0.0)),
+			("sent out as it is pulled", vec![], 15, vec![set(15, "Acceleration", pull)], vec![], Vec3::new(15.0 * 0.0625, 2.0, 0.0)),
+			("sent out as it is locked", vec![], 15, vec![place(15, 2.0, false), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(2.0, 2.0, 0.0)),
+			// (it takes its part's velocity over if it isn't locked as it is sent out: own reading, not measured)
+			("given its part's velocity, then locked", vec![("VelocityInheritance", 1.0f32.into())], 3, vec![told(), set(15, "LockedToPart", json!(true))], vec![], Vec3::new(2.0 * 27.0 / 60.0, up, 0.0)),
+			("locked, so given none, then freed", vec![("VelocityInheritance", 1.0f32.into()), ("LockedToPart", locked)], 3, vec![told(), set(15, "LockedToPart", json!(false))], vec![], Vec3::new(0.0, up, 0.0)),
+			// a part the physics moves from frame 20 on leaves its particles there (Motion::physics_from)
+			("locked, then falling", vec![], 3, vec![set(15, "LockedToPart", json!(true))], vec![Motion { target: "Fx.Arm".into(), keys: [(0.0, 0.0), (0.5, 3.0)].map(|(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], easing: None, direction: None }).into(), physics_from: Some(20.0 / 60.0), ..Default::default() }], Vec3::new(0.3 + 0.6, up, 0.0)),
+		];
+		for (name, properties, sent, actions, motion, want) in cases {
+			let mut document = jet(&properties);
+			let mut actions = actions;
+			actions.push(Action { emit: Some(Emit::Count(1)), ..act(sent, "Fx.Arm.Jet") });
+			actions.sort_by(|a, b| a.at.total_cmp(&b.at));
+			let playback = Playback { actions, motion, ..Default::default() };
+			let last = flown(&mut document, &playback, 0..=30).pop().unwrap();
+			assert_eq!(last.len(), 1, "{name}");
+			assert!((last[0].0 - want).length() < 2e-3, "{name}: {}, not {want}", last[0].0);
+		}
+	}
+
+	/// An Acceleration changed along one axis in every frame leaves the way along the others as it was, under a Drag that is
+	/// stepped for what a particle left with and smooth for what the Acceleration gave it.
+	#[test]
+	fn a_change_along_one_axis_leaves_the_others() {
+		use rbx_dom_weak::types::Vector3;
+		use serde_json::json;
+		let mut document = jet(&[("Drag", 60.0f32.into()), ("Acceleration", Vector3::new(60.0, 0.0, 0.0).into())]);
+		let act = |frame: u32| Action { at: frame as f32 / 60.0, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let sent = Action { emit: Some(Emit::Count(1)), ..act(3) };
+		let set = (4..=63).map(|frame| Action { set: [("Acceleration".into(), json!([60, frame % 7 * 10, 0]))].into(), ..act(frame) });
+		let changed = Playback { actions: std::iter::once(sent.clone()).chain(set).collect(), ..Default::default() };
+		let last = |document: &mut Document, playback: &Playback| flown(document, playback, 3..=63).pop().unwrap()[0].0;
+		let (changed, unchanged) = (last(&mut document, &changed), last(&mut document, &Playback { actions: vec![sent], ..Default::default() }));
+		assert!((unchanged.x - 1.408).abs() < 1e-3, "{unchanged}");
+		assert!((changed.x - unchanged.x).abs() < 1e-3 && changed.y > unchanged.y + 0.1, "{changed}, not {unchanged}");
+	}
+
+	/// A particle LockedToPart stays behind from the moment the physics takes the part it was on, whatever part its emitter
+	/// is on by now.
+	#[test]
+	fn a_flight_goes_by_the_part_it_was_on() {
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+		let mut document = jet(&[("LockedToPart", true.into())]);
+		let model = document.dom.root().children()[0];
+		document.dom.insert(model, InstanceBuilder::new("Part").with_name("Other"));
+		let act = |frame: u32| Action { at: frame as f32 / 60.0, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let actions = vec![
+			Action { emit: Some(Emit::Count(1)), ..act(3) },
+			Action { set: [("LockedToPart".into(), json!(false))].into(), ..act(15) },
+			Action { parent: Some("Fx.Other".into()), ..act(20) },
+		];
+		// (a tenth of a stud right in each frame)
+		let keys = [(0.0, 0.0), (0.5, 3.0)].map(|(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], easing: None, direction: None }).into();
+		let motion = vec![Motion { target: "Fx.Arm".into(), keys, physics_from: Some(10.0 / 60.0), ..Default::default() }];
+		for (frame, particles) in flown(&mut document, &Playback { actions, motion, ..Default::default() }, 15..=30).iter().enumerate() {
+			assert!((particles[0].0.x - 1.0).abs() < 2e-3, "frame {}: {}", frame + 15, particles[0].0);
+		}
+		// locked all the way, onto a part the physics takes later: a Drag that changes on the first one leaves it where it is without
+		let mut document = jet(&[("LockedToPart", true.into())]);
+		let model = document.dom.root().children()[0];
+		document.dom.insert(model, InstanceBuilder::new("Part").with_name("Other"));
+		let keys = [(0.0, 0.0), (0.5, 3.0)].map(|(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], easing: None, direction: None }).into();
+		let motion = vec![Motion { target: "Fx.Other".into(), keys, physics_from: Some(25.0 / 60.0), ..Default::default() }];
+		let [whole, cut] = [None, Some(Action { set: [("Drag".into(), json!(1))].into(), ..act(10) })].map(|drag| {
+			let actions = [Action { emit: Some(Emit::Count(1)), ..act(3) }].into_iter().chain(drag).chain([Action { parent: Some("Fx.Other".into()), ..act(15) }]).collect();
+			flown(&mut document, &Playback { actions, motion: motion.clone(), ..Default::default() }, 30..=30)[0][0].0.x
+		});
+		assert!((whole - 2.5).abs() < 2e-3 && (cut - whole).abs() < 1e-4, "{cut}, and {whole} without the change");
+	}
+
+	/// A particle keeps the Speed a tween had ended at when it was emitted, as another property changes later.
+	#[test]
+	fn a_particle_keeps_what_an_ended_tween_left() {
+		use serde_json::json;
+		let mut document = jet(&[]);
+		let act = |frame: u32| Action { at: frame as f32 / 60.0, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let key = |frame: u32, value: f32| TweenKey { at: frame as f32 / 60.0, value: json!([value, value]), easing: None, direction: None };
+		let actions = vec![Action { emit: Some(Emit::Count(1)), ..act(20) }, Action { set: [("Rotation".into(), json!([90, 90]))].into(), ..act(30) }];
+		let tweens = vec![Tween { target: "Fx.Arm.Jet".into(), property: "Speed".into(), keys: vec![key(0, 8.0), key(10, 20.0)], ..Default::default() }];
+		for (frame, particles) in flown(&mut document, &Playback { actions, tweens, ..Default::default() }, 25..=35).iter().enumerate() {
+			assert!((particles[0].1.y - 20.0).abs() < 1e-3, "frame {}: {}", frame + 25, particles[0].1);
+		}
+	}
+
+	/// Changes in every frame, tweened and set, on a part that moves and turns: each particle where steps of one frame bring it.
+	#[test]
+	fn a_flight_of_many_changes_is_its_steps() {
+		use serde_json::json;
+		let mut document = jet(&[("Enabled", true.into())]);
+		let frame = |index: u32| index as f32 / 60.0;
+		let pose = |index: u32| Affine3A::from_rotation_translation(Quat::from_rotation_z((index as f32 * 0.21).sin()), Vec3::new((index as f32 * 0.4).sin(), 0.0, index as f32 * 0.05));
+		let pull = |index: u32| Vec3::new(2.0 * index as f32, 0.0, -10.0);
+		let lock = |index: u32| index % 5 < 2;
+		let set = |index: u32, target: &str, name: &str, value: serde_json::Value| Action { at: frame(index), target: target.into(), set: [(name.to_string(), value)].into(), ..Default::default() };
+		let mut actions = vec![set(0, "Fx.Arm.Jet", "Rate", json!(400))];
+		for index in 0..=60 {
+			actions.push(set(index, "Fx.Arm", "CFrame", json!(transform_cframe(&pose(index)))));
+			actions.push(set(index, "Fx.Arm.Jet", "LockedToPart", json!(lock(index))));
+		}
+		let key = |index: u32| TweenKey { at: frame(index), value: json!(pull(index).to_array()), easing: None, direction: None };
+		let tweens = vec![Tween { target: "Fx.Arm.Jet".into(), property: "Acceleration".into(), keys: vec![key(0), key(60)], ..Default::default() }];
+		let playback = Playback { actions, tweens, time: 1.0, ..Default::default() };
+		let drawn = flown(&mut document, &playback, 1..=60).pop().unwrap();
+		let born: Vec<u32> = drawn_scene(&playback.resolve(&document).unwrap(), &mut document).particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.at * 60.0).round() as u32).collect();
+		assert_eq!(drawn.len(), born.len());
+		assert!(drawn.len() > 300);
+		for (&(position, velocity), born) in drawn.iter().zip(born) {
+			let start = pose(born);
+			let (mut at, mut speed) = (Vec3::from(start.translation), start.transform_vector3(Vec3::Y * 8.0));
+			let step = 1.0 / 60.0;
+			for index in born + 1..=60 {
+				let pull = if lock(index) { pose(index - 1).transform_vector3(pull(index)) } else { pull(index) };
+				at += speed * step + pull * (0.5 * step * step);
+				speed += pull * step;
+				if lock(index) {
+					let moved = pose(index) * pose(index - 1).inverse();
+					(at, speed) = (moved.transform_point3(at), moved.transform_vector3(speed));
+				}
+			}
+			assert!((position - at).length() < 0.03 && (velocity - speed).length() < 0.01, "from frame {born}: {position} {velocity}, not {at} {speed}");
+		}
+	}
+
+	/// Particles that saw no change go as they always did: those of a change before they were emitted, and of a value set to
+	/// what it was.
+	#[test]
+	fn only_the_particles_out_at_a_change_have_a_flight() {
+		use serde_json::json;
+		let mut document = jet(&[("Drag", 2.0f32.into())]);
+		let act = |frame: u32| Action { at: frame as f32 / 60.0, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let set = |frame: u32, name: &str, value: serde_json::Value| Action { set: [(name.to_string(), value)].into(), ..act(frame) };
+		let emit = |frame: u32| Action { emit: Some(Emit::Count(1)), ..act(frame) };
+		let mut flights = |actions: Vec<Action>, at: u32| {
+			let playback = Playback { time: at as f32 / 60.0, actions, ..Default::default() };
+			let emitter = drawn_scene(&playback.resolve(&document).unwrap(), &mut document).particles.remove(0);
+			emitter.flights.map(|flights| flights.iter().map(|(at, _)| (at * 60.0).round() as u32).collect::<Vec<_>>())
+		};
+		assert_eq!(flights(vec![emit(3), emit(10)], 30), None);
+		assert_eq!(flights(vec![set(3, "Drag", json!(5)), emit(3), emit(10)], 30), None);
+		assert_eq!(flights(vec![emit(3), set(9, "Drag", json!(2)), set(9, "LockedToPart", json!(false)), set(9, "Acceleration", json!([0, 0, 0]))], 30), None);
+		// (the change of frame 9 counts from frame 8 on)
+		assert_eq!(flights(vec![emit(3), emit(8), set(9, "Drag", json!(5)), emit(9), emit(12)], 30), Some(vec![3, 8]));
+		// gone after 5 seconds, and with it the flight
+		assert_eq!(flights(vec![emit(3), set(9, "Drag", json!(5)), emit(200)], 302), Some(vec![3]));
+		assert_eq!(flights(vec![emit(3), set(9, "Drag", json!(5)), emit(200)], 310), None);
+		// (by the Lifetime it was emitted with, also where the clock stands still from then on)
+		assert_eq!(flights(vec![set(2, "Lifetime", json!([0.1, 0.1])), emit(3), Action { time_scale: Some(0.0), ..act(20) }, set(30, "Drag", json!(5))], 40), None);
+		// (one whose Lifetime is no number at one end lasts as long as any)
+		let mut document = jet(&[("Lifetime", rbx_dom_weak::types::NumberRange::new(f32::NAN, 1.0).into())]);
+		let playback = Playback { actions: vec![emit(3), set(30, "Acceleration", json!([30, 0, 0]))], ..Default::default() };
+		let last = flown(&mut document, &playback, 120..=120).pop().unwrap();
+		assert!(last.len() == 1 && (last[0].0.x - 15.0 * (91.0f32 / 60.0).powi(2)).abs() < 1e-2, "{last:?}");
+	}
+
+	/// Frames far apart, a clock at a TimeScale that is no number and more particles out than an emitter draws: a change counts from
+	/// the frame before on, a frozen particle goes along with its part, and one burst is one flight.
+	#[test]
+	fn a_flight_goes_by_any_frames_clock_and_count() {
+		use serde_json::json;
+		let act = |at: f32| Action { at, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let set = |at: f32, name: &str, value: serde_json::Value| Action { set: [(name.to_string(), value)].into(), ..act(at) };
+		let emit = |at: f32, count: u32| Action { emit: Some(Emit::Count(count)), ..act(at) };
+		let mut document = jet(&[]);
+
+		let apart = Playback { frames: Some(vec![0.0, 0.5, 3.0, 1e9, 1e30]), actions: vec![emit(0.5, 1), set(3.0, "Acceleration", json!([2, 0, 0])), set(1e9, "Drag", json!(4))], ..Default::default() };
+		let last = flown(&mut document, &apart, 0..=180).pop().unwrap();
+		assert!(last.len() == 1 && (last[0].0 - Vec3::new(6.25, 20.0, 0.0)).length() < 1e-3, "{last:?}");
+		for time in [1e9, 1e30] {
+			let emitter = drawn_scene(&apart.resolve_at(&document, time).unwrap(), &mut document).particles.remove(0);
+			assert!(emitter.flights.is_none() && crate::render::particles::simulate(&emitter).is_empty());
+		}
+
+		let frozen = |document: &mut Document, scale: f32| {
+			let moved = Action { set: [("CFrame".into(), json!([3, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]))].into(), at: 0.3, target: "Fx.Arm".into(), ..Default::default() };
+			let actions = vec![Action { time_scale: Some(scale), ..act(0.0) }, emit(0.1, 1), set(0.2, "LockedToPart", json!(true)), moved, set(0.4, "Drag", json!(1))];
+			flown(document, &Playback { actions, ..Default::default() }, 0..=30).pop().unwrap()
+		};
+		let still = frozen(&mut document, f32::NAN);
+		assert_eq!(still, frozen(&mut document, 0.0));
+		assert!(still.len() == 1 && (still[0].0 - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-4, "{still:?}");
+
+		for (count, drawn) in [(16_000, 4096), (16_001, 0)] {
+			let playback = Playback { time: 0.5, actions: vec![emit(0.05, count), set(0.25, "Acceleration", json!([30, 0, 0]))], ..Default::default() };
+			assert_eq!(flown(&mut document, &playback, 30..=30)[0].len(), drawn);
+			assert_eq!(drawn_scene(&playback.resolve(&document).unwrap(), &mut document).particles[0].flights.as_ref().unwrap().len(), 1);
+		}
+	}
+
 	/// What a Roblox client runs of emitters parented out of the world and back (fixtures/playback-timing.luau
 	/// "parentout", on its exact 60-frames-a-second clock, two sessions): Rate 10 emitters switched on at a
 	/// frame and frozen 33 frames later draw these ages in frames. Parented out 9 frames in and back 12

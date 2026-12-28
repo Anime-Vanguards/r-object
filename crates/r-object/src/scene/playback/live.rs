@@ -85,7 +85,8 @@ pub(super) struct Needs {
 	/// place it ([`Resolved::live_particles`])
 	pub(super) own: HashMap<Ref, f32>,
 	/// By emitter: its oldest live birth, but none older than the longest life, for what its particles keep of the emitter's own
-	/// properties ([`super::live_emitters::born_with`]), whatever `refs` and `own` have for it
+	/// properties ([`super::live_emitters::born_with`]) and for what moved them on their way ([`super::FORCES`]), whatever `refs` and
+	/// `own` have for it
 	pub(super) born: HashMap<Ref, f32>,
 	/// The oldest live birth of an emitter whose place is not known (every list keeps back to it)
 	pub(super) all: Option<f32>,
@@ -110,7 +111,7 @@ impl Needs {
 	/// The same for a list of `referent`'s `property`.
 	pub(super) fn floor_of(&self, cut: f32, referent: Ref, property: &str) -> f32 {
 		match self.born.get(&referent) {
-			Some(&at) if super::live_emitters::born_with(property) => self.all.map_or(cut, |all| cut.min(all)).min(at),
+			Some(&at) if super::live_emitters::born_with(property) || super::FORCES.contains(&property) => self.all.map_or(cut, |all| cut.min(all)).min(at),
 			_ => self.floor(cut, None, Some(referent)),
 		}
 	}
@@ -628,7 +629,7 @@ pub(super) fn places(action: &Action) -> bool {
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
+	changes_place(name) || super::FORCES.contains(&name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
 }
 
 /// Whether a live scene's timelines keep what an instance's switches and TimeScales were once their actions are forgotten
@@ -1200,7 +1201,7 @@ impl LiveState {
 		let r = &self.resolved;
 		let needs = r.live.as_ref().map(|live| live.needs.lock());
 		// Subtree actions resolve on the file, including with a single applied document.
-		let (mut scopes, mut clock_scopes) = (HashMap::new(), HashMap::new());
+		let (mut scopes, mut clock_scopes, mut force_scopes) = (HashMap::new(), HashMap::new(), HashMap::new());
 		if let Some(needs) = &needs {
 			let widen = |scopes: &mut HashMap<Ref, f32>, id: Ref, floor: f32| {
 				let mut at = id;
@@ -1223,9 +1224,16 @@ impl LiveState {
 					widen(&mut clock_scopes, id, floor);
 				}
 			}
+			// (what moved an emitter's particles is read less far back than the rest)
+			for &id in r.force_channels.keys() {
+				let floor = needs.floor_of(f32::INFINITY, id, super::FORCES[0]);
+				if floor < f32::INFINITY {
+					widen(&mut force_scopes, id, floor);
+				}
+			}
 		}
 		let before = |oldest: Option<f32>| oldest.map(|at| self.last_frame_before(at).unwrap_or(f32::NEG_INFINITY));
-		let oldest = needs.as_ref().and_then(|needs| needs.refs.values().chain(needs.own.values()).copied().chain(needs.all).reduce(f32::min));
+		let oldest = needs.as_ref().and_then(|needs| needs.refs.values().chain(needs.own.values()).chain(needs.born.values()).copied().chain(needs.all).reduce(f32::min));
 		let last = before(oldest);
 		let last_placed = before(needs.as_ref().and_then(|needs| needs.refs.values().copied().chain(needs.all).reduce(f32::min)));
 		move |action: &Action| {
@@ -1256,9 +1264,10 @@ impl LiveState {
 			if !call && !clock && !sets {
 				return false;
 			}
+			let scopes = if !call && action.set.keys().filter(read).all(|name| super::FORCES.contains(&name.as_str())) { &force_scopes } else { &scopes };
 			targets().is_none_or(|ids| ids.iter().any(|&id| {
 				let within = |scopes: &HashMap<Ref, f32>| scopes.get(&id).copied().unwrap_or(f32::INFINITY);
-				let mut floor = if call || (sets && action.class.is_some()) { within(&scopes) } else { f32::INFINITY };
+				let mut floor = if call || (sets && action.class.is_some()) { within(scopes) } else { f32::INFINITY };
 				if let Some(needs) = &needs {
 					if call {
 						floor = needs.floor(floor, None, Some(id));
@@ -1822,6 +1831,7 @@ impl LiveState {
 		for (index, channel) in r.channels.iter().enumerate().skip(channels_before).filter(|(_, channel)| channel.property == "Rate") {
 			r.rate_channels.insert(channel.referent, index);
 		}
+		super::note_forces(&mut r.force_channels, &r.channels, channels_before);
 		if r.time != prev_time {
 			let prev_unsettled = std::mem::take(&mut self.unsettled_tracks);
 			for track_idx in prev_unsettled {

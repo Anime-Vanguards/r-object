@@ -19,6 +19,7 @@ use super::load::Document;
 use super::trails::TrailPoint;
 use super::{Scene, props, turns};
 use crate::render::particles::in_scene::{LONGEST_LIFE, expired};
+use flown::{Flown, Run};
 
 #[doc(hidden)]
 pub use r_object_scene::scene::playback::in_scene;
@@ -1817,6 +1818,17 @@ impl Channel {
 		self.event_value(t)
 	}
 
+	/// The two ends of a range, or one number twice, at `t`; `now` where it holds neither.
+	fn range_at(&self, t: f32, now: (f32, f32)) -> (f32, f32) {
+		let value = if t.is_finite() { self.at(t) } else { None };
+		let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
+		match value.as_ref().or(self.initial.as_ref()) {
+			Some(serde_json::Value::Array(ends)) if ends.len() == 2 => number(&ends[0]).zip(number(&ends[1])).unwrap_or(now),
+			Some(value) => number(value).map_or(now, |value| (value, value)),
+			None => now,
+		}
+	}
+
 	/// What the sets and the tweens without keys leave of it at `t`; None before the first, and under keys of the whole property.
 	fn event_value(&self, t: f32) -> Option<serde_json::Value> {
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
@@ -2597,6 +2609,7 @@ impl Undo {
 pub mod live;
 mod live_emitters;
 mod unread;
+mod flown;
 pub(crate) use live::Changes;
 
 /// A property's name for as long as the process runs: a resolution keys its channels by it without
@@ -3088,6 +3101,8 @@ pub struct Resolved<'a> {
 	channel_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
 	/// Those of a Rate, by their emitter: most emitters have none.
 	rate_channels: std::collections::HashMap<Ref, usize>,
+	/// The same of an Acceleration, Drag and LockedToPart.
+	force_channels: std::collections::HashMap<Ref, [Option<usize>; 3]>,
 	/// Every instance parented elsewhere: (time, parent; none out of the world), in time order.
 	parents: Vec<(Ref, Vec<(f32, Ref)>)>,
 	/// Index in `parents` by moved referent for O(1) lookup.
@@ -3455,6 +3470,18 @@ impl RateScan {
 		self.index = frame_count;
 		self.clocks = self.clocks_at(timeline, start);
 		substeps
+	}
+}
+
+/// The properties that move an emitter's particles on their way ([`flown::Forces`]).
+const FORCES: [&str; 3] = ["Acceleration", "Drag", "LockedToPart"];
+
+/// Notes those of the `channels` from `first` on that move an emitter's particles ([`Resolved::force_channels`]).
+fn note_forces(noted: &mut std::collections::HashMap<Ref, [Option<usize>; 3]>, channels: &[Channel], first: usize) {
+	for (index, channel) in channels.iter().enumerate().skip(first) {
+		if let Some(force) = FORCES.iter().position(|name| *name == channel.property) {
+			noted.entry(channel.referent).or_default()[force] = Some(index);
+		}
 	}
 }
 
@@ -4569,6 +4596,8 @@ impl Playback {
 		let start = -self.prewarm;
 		let mut timelines: std::collections::HashMap<Ref, Timeline> = timelines.into_iter().map(|(referent, timeline)| (referent, timeline.sorted(start))).collect();
 		let rate_channels = channels.iter().enumerate().filter(|(_, channel)| channel.property == "Rate").map(|(index, channel)| (channel.referent, index)).collect();
+		let mut force_channels = Default::default();
+		note_forces(&mut force_channels, &channels, 0);
 		for (_, events) in &mut parents {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}
@@ -4613,6 +4642,7 @@ impl Playback {
 			channels,
 			channel_by_key: known,
 			rate_channels,
+			force_channels,
 			parents,
 			parent_by_ref,
 			refs,
@@ -5922,7 +5952,7 @@ impl Resolved<'_> {
 		let told = takes && self.tell_velocities(document, referent, parent, &mut births, |birth| settled.get(&birth.stream).is_some_and(|was| was.at == birth.at)) || told;
 		emitter.cframe = parent_now;
 		emitter.clocks = (now, spawn_now);
-		if let Some(kept) = kept {
+		if let Some(kept) = kept.as_deref_mut() {
 			// (it goes on from here next frame whenever Rate's scan goes on and the clock never runs back,
 			// including Dynamic moving emitters which refresh living births with exact `(pose * inv) * cframe` arithmetic)
 			let incremental = self.fast
@@ -5956,13 +5986,15 @@ impl Resolved<'_> {
 				stream: kept.rate.as_ref().map_or(0, |scan| scan.stream),
 			});
 		}
-		emitter.births = Some(std::sync::Arc::new(births.into()));
+		let births: std::collections::VecDeque<Birth> = births.into();
+		emitter.flights = self.flights(document, emitter, &births, mount, track, timeline, emitter.clocks, kept.map(|kept| &mut kept.flown));
+		emitter.births = Some(std::sync::Arc::new(births));
 		substeps_taken
 	}
 
 	/// Whether any of the emitter's particles may take over a velocity (VelocityInheritance).
 	fn takes_velocity(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> bool {
-		emitter.mount.is_none() && !emitter.locked_to_part && (emitter.velocity_inheritance != 0.0 || self.channel(referent, "VelocityInheritance").is_some())
+		emitter.mount.is_none() && (!emitter.locked_to_part || self.channel(referent, "LockedToPart").is_some()) && (emitter.velocity_inheritance != 0.0 || self.channel(referent, "VelocityInheritance").is_some())
 	}
 
 	/// Whether the recording or the file says how fast `part` goes: its Velocity (at its own centre) and RotVelocity. A part the physics
@@ -6047,6 +6079,140 @@ impl Resolved<'_> {
 		if emitter.mount.is_none() && self.channel(referent, "Lifetime").is_some() { LONGEST_LIFE } else { emitter.lifetime.0.max(emitter.lifetime.1) }
 	}
 
+	/// The moments any of `channels` may have changed by now, in order, from the one on that `oldest` was in: each set's own, and
+	/// each frame of a tween.
+	fn moments<'a>(&self, channels: impl Iterator<Item = &'a Channel>, oldest: f32) -> Vec<f32> {
+		let oldest_frame = self.frames.partition_point(|frame| *frame <= oldest + 1e-6).max(1) - 1;
+		let mut moments = vec![f32::NEG_INFINITY];
+		for channel in channels {
+			let first = channel.states.partition_point(|(at, _)| *at <= oldest + 1e-6).max(1) - 1;
+			for (index, (at, state)) in channel.states.iter().enumerate().skip(first).take_while(|(_, (at, _))| *at <= self.time + 1e-6) {
+				moments.push(*at);
+				if matches!(state, ChannelState::Tween { .. }) {
+					let until = channel.states.get(index + 1).map_or(self.time, |next| next.0.min(self.time));
+					let stepped = self.frames.partition_point(|frame| frame <= at).max(oldest_frame);
+					let end = self.frames.partition_point(|frame| *frame <= until);
+					moments.extend_from_slice(&self.frames[stepped.min(end)..end]);
+				}
+			}
+			if !channel.keyframes.is_empty() {
+				// (nothing changes from the first frame past the last key on, but what the oldest was emitted with counts)
+				let last_key = channel.sorted_keyframes.iter().filter_map(|(_, keys)| keys.last()).map(|key| key.0).fold(f32::NEG_INFINITY, f32::max);
+				let end = self.frames.len().min(self.frames.partition_point(|frame| *frame < last_key).max(oldest_frame) + 1);
+				moments.extend_from_slice(&self.frames[oldest_frame.min(end)..end]);
+			}
+		}
+		moments.sort_by(f32::total_cmp);
+		moments.dedup();
+		moments
+	}
+
+	/// The Acceleration, Drag and LockedToPart that moved the particles of `emitter` since `oldest` or, where given, since the `cut`,
+	/// each from the frame before the one it was set in: a frame's step goes by the values its scripts leave. None where nothing
+	/// changes them.
+	fn forces(&self, emitter: &super::particles::ParticleEmitter, timeline: &Timeline, oldest: f32, cut: Option<Run>) -> Option<Vec<Run>> {
+		let referent = emitter.referent.filter(|_| emitter.mount.is_none())?;
+		let [pull, drag, locked] = self.force_channels.get(&referent)?.map(|index| index.map(|index| &self.channels[index]));
+		// (what the file holds may be a word: [`nonfinite::number`])
+		let number = |value: &serde_json::Value| nonfinite::number(value).map(|value| value as f32);
+		let value = |channel: &Channel, t: f32| channel.at(t).or_else(|| channel.initial.clone());
+		let at = |t: f32| -> flown::Forces {
+			let axes = |value: serde_json::Value| value.as_array().filter(|axes| axes.len() == 3).map(|axes| Vec3::from_array([0, 1, 2].map(|axis| number(&axes[axis]).unwrap_or_default())));
+			(
+				pull.map_or(emitter.acceleration, |channel| value(channel, t).and_then(axes).unwrap_or_default()),
+				drag.map_or(emitter.drag, |channel| value(channel, t).as_ref().and_then(number).unwrap_or_default()),
+				locked.map_or(emitter.locked_to_part, |channel| value(channel, t).and_then(|value| value.as_bool()).unwrap_or_default()),
+			)
+		};
+		let clock = |from: f32| timeline.particle_time(-self.playback.prewarm, from);
+		let first = cut.map_or_else(|| {
+			let forces = at(oldest);
+			Run { from: f32::NEG_INFINITY, set: oldest, time: f32::NEG_INFINITY, forces, locked_before: forces.2 }
+		}, |cut| Run { time: clock(cut.from), ..cut });
+		let mut runs = vec![first];
+		for t in self.moments([pull, drag, locked].into_iter().flatten(), first.set).into_iter().filter(|t| *t > first.set + 1e-6) {
+			let forces = at(t);
+			let last = runs[runs.len() - 1];
+			if last.forces != forces {
+				let before = self.frames.partition_point(|frame| *frame < t - 1e-6);
+				let from = before.checked_sub(1).map_or(f32::NEG_INFINITY, |index| self.frames[index]);
+				// (`from` never goes down: of several set in one frame, all have the step before it)
+				let locked_before = if last.from < from { last.forces.2 } else { last.locked_before };
+				runs.push(Run { from, set: t, time: clock(from), forces, locked_before });
+			}
+		}
+		Some(runs)
+	}
+
+	/// How the particles of `emitter` have come along that were out as its Acceleration, Drag or LockedToPart changed: from there on
+	/// each goes on by the new values from the place and velocity it had (flight rows 3 to 6, Studio 0.751.0.7511605, two takes:
+	/// the 44 particles of each lie 0.08 and 0.04 studs from this at the median, 0.33 at most). Particles go along with their part,
+	/// its turns too, in the steps they are LockedToPart in, frozen or not, and Acceleration is along the emitter's axes in those.
+	/// `births`: its particles, at `now` and `spawn_now` on `timeline`'s clocks; `mount`: where it was; `kept`: a live scene's, from
+	/// the last frame drawn and then for the next.
+	#[allow(clippy::too_many_arguments)]
+	fn flights(&self, document: &Document, emitter: &super::particles::ParticleEmitter, births: &std::collections::VecDeque<Birth>, mount: EmitterFrames<'_>, track: Option<usize>, timeline: &Timeline, (now, spawn_now): (f32, f32), mut kept: Option<&mut Flown>) -> Option<super::particles::Flights> {
+		let Flown { places: settled, mut folded, cut, .. } = kept.as_deref_mut().map(std::mem::take).unwrap_or_default();
+		let referent = emitter.referent.filter(|referent| self.force_channels.contains_key(referent))?;
+		// one entry a frame, of those that can still be out (one whose Lifetime is no number lasts as long as any)
+		let lifetime = self.channel(referent, "Lifetime");
+		let born = flown::born_in(births, |birth| {
+			let (low, high) = lifetime.map_or(emitter.lifetime, |channel| channel.range_at(birth.at, emitter.lifetime));
+			let longest = if low.is_nan() || high.is_nan() { LONGEST_LIFE } else { low.max(high).min(LONGEST_LIFE) };
+			!expired(now - birth.born, spawn_now - birth.spawned, longest)
+		});
+		let oldest = born.last()?.0;
+		let mut runs = self.forces(emitter, timeline, oldest, cut)?;
+		let wind = document.dom.get_by_ref(referent).map_or(Vec3::ZERO, |instance| super::particles::wind_on(document, instance));
+		// once physics moves the part they are on at a piece's end its particles stay behind ([`Motion::physics_from`])
+		let physics = |at: f32| {
+			let track = match mount.source {
+				Some((document, emitter)) => self.birth_chain(document, emitter, at).find_map(|above| self.birth_track(above)),
+				None => track,
+			};
+			track.and_then(|index| self.tracks[index].physics_from).unwrap_or(f32::INFINITY)
+		};
+		// (longer ago than the longest life it stays as drawn, as the births do: [`Resolved::emitter_history`])
+		let behind = self.time - LONGEST_LIFE;
+		let mut places = flown::Places::new();
+		let mut place = |at: f32| {
+			let was = || settled.get(&at.to_bits()).filter(|_| mount.source.is_some() && at < behind || cut.is_some_and(|cut| at <= cut.from)).copied();
+			*places.entry(at.to_bits()).or_insert_with(|| was().unwrap_or_else(|| (mount.sample(self, at), physics(at))))
+		};
+		if kept.is_some() {
+			folded.retain(|&at, _| born.binary_search_by(|birth| f32::from_bits(at).total_cmp(&birth.0)).is_ok());
+			// (one that wasn't among its births as the cut went by: by what is left of its sets)
+			let start = runs[0];
+			let mut lost = born[born.partition_point(|birth| birth.0 >= start.from - 1e-6)..].to_vec();
+			lost.retain(|birth| !folded.contains_key(&birth.0.to_bits()));
+			if let Some(first) = lost.last() {
+				let mut early = self.forces(emitter, timeline, first.0, None)?;
+				early.truncate(early.partition_point(|run| run.from < start.from));
+				let (flights, _) = flown::legs(&early, (start.from, start.time), &lost, false, wind, &mut place);
+				folded.extend(flights.into_iter().map(|(at, flight)| (at.to_bits(), flight)));
+			}
+			// what was set longer ago than the longest life
+			let count = runs.partition_point(|run| run.set <= behind).max(1) - 1;
+			if count > 0 {
+				Flown::fold(&mut folded, &mut runs, count, &born, wind, &mut place);
+			}
+		}
+		let (first, last) = (runs[0].from, runs[runs.len() - 1].from);
+		let flying = born.partition_point(|birth| birth.0 > last + 1e-6)..born.partition_point(|birth| birth.0 >= first - 1e-6);
+		let (mut flights, after) = flown::legs(&runs, (self.time, now), &born[flying], !folded.is_empty(), wind, &mut place);
+		flights.extend(born.iter().filter_map(|birth| Some((birth.0, folded.get(&birth.0.to_bits())?.then(&after)))));
+		if let Some(kept) = kept {
+			// (an emitter that is back soon goes on from its cut too, as long as anything is folded up to it: [`Flown::park`])
+			let going = oldest < behind || !folded.is_empty();
+			*kept = Flown { places, folded, cut: going.then_some(runs[0]), runs, wind };
+		}
+		if flights.is_empty() {
+			return None;
+		}
+		flights.reverse();
+		Some(flights.into())
+	}
+
 	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation, RotSpeed or what [`Launch`] holds changed while
 	/// any still out was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still out of the view and at
 	/// TimeScale 0, where what it was set to before a particle and after it would share one moment.
@@ -6093,16 +6259,7 @@ impl Resolved<'_> {
 				last.max(set).max(if channel.keyframes.is_empty() { f32::NEG_INFINITY } else { frame_by(t + 1e-6) })
 			})
 		};
-		let pair = |channel: Option<&Channel>, t: f32, now: (f32, f32)| -> (f32, f32) {
-			let Some(channel) = channel else { return now };
-			let value = if t.is_finite() { channel.at(t) } else { None };
-			let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
-			match value.as_ref().or(channel.initial.as_ref()) {
-				Some(serde_json::Value::Array(ends)) if ends.len() == 2 => number(&ends[0]).zip(number(&ends[1])).unwrap_or(now),
-				Some(value) => number(value).map_or(now, |value| (value, value)),
-				None => now,
-			}
-		};
+		let pair = |channel: Option<&Channel>, t: f32, now: (f32, f32)| channel.map_or(now, |channel| channel.range_at(t, now));
 		let range = |index: usize, t: f32, now: (f32, f32)| pair(channels[index], t, now);
 		let number = |index: usize, t: f32, now: f32| range(index, t, (now, now)).0;
 		let item = |index: usize, t: f32, now: u32| number(index, t, now as f32).max(0.0) as u32;
