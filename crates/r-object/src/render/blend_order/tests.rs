@@ -2224,6 +2224,9 @@ fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32
 		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 0");
 		assert_eq!(listed.scratch.stats.bulk_sort_hits, 1);
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	assert_eq!(clip.clip_stats().builds, 1);
+	assert_eq!(clip.clip_stats().rebuilds, 0);
 
 	// Simulate ahead preparation: prepare Frame 1 delta AND Frame 2 delta before rendering Frame 1.
 	let solid_idx = n_pairs * 2;
@@ -2242,6 +2245,9 @@ fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32
 		assert_eq!(listed.scratch.stats.still_hits, 1);
 		assert_eq!(listed.scratch.stats.bulk_sort_hits, 1);
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	let s1 = clip.clip_stats();
+	assert_eq!((s1.rebuilds, s1.applied_edits, s1.auto_move_edits, s1.auto_full_edits), (0, 1, 1, 0));
 
 	// Render Frame 2 (transparent move -> bulk vis_gather_hits, ahead delta id1->id2 must still be intact).
 	geom.clip_geom_id = id2;
@@ -2253,6 +2259,9 @@ fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32
 		assert_eq!(listed.scratch.stats.vis_gather_hits, 1);
 		assert_eq!(listed.scratch.stats.bulk_sort_hits, 2);
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	let s2 = clip.clip_stats();
+	assert_eq!((s2.rebuilds, s2.applied_edits, s2.auto_move_edits, s2.auto_full_edits), (0, 2, 2, 0));
 
 	// Frame 3 (skipped / untied frame: Wood solid -> transparent) + Frame 4 (another solid move) replayed together.
 	let id3 = next_clip_geom_id();
@@ -2268,24 +2277,46 @@ fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32
 		let mut listed = clip.sync_for(&scene, &geom);
 		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 4 replayed wood toggle + move");
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	let s4 = clip.clip_stats();
+	assert_eq!((s4.rebuilds, s4.applied_edits, s4.auto_move_edits, s4.auto_full_edits), (0, 4, 3, 1));
 
-	// Cross 32 see-through boundary downward (1000 -> 30) and back upward (30 -> 34) through ClipListed.
-	let id5 = next_clip_geom_id();
-	let mut down_edits = Vec::new();
-	for i in 30..(n_pairs * 2) {
+	// Cross 32 see-through boundary downward in two delta-sized steps (1001 -> 501 -> 30) and back upward (30 -> 34)
+	// strictly through incremental deltas (`rebuilds` must stay 0 across every step).
+	let id5a = next_clip_geom_id();
+	let mut step_a = Vec::new();
+	for i in 500..(n_pairs * 2) {
 		Arc::make_mut(&mut scene.parts[i]).transparency = 0.0;
 		geom.draws[i].transparent = false;
-		down_edits.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
+		step_a.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
+	}
+	clip.record_delta(id4, id5a, Some(step_a), scene.parts.len());
+	geom.clip_geom_id = id5a;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 5a half-down delta");
+	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	assert_eq!(clip.clip_stats().rebuilds, 0, "step 5a must apply via delta, not rebuild");
+
+	let id5b = next_clip_geom_id();
+	let mut step_b = Vec::new();
+	for i in 30..500 {
+		Arc::make_mut(&mut scene.parts[i]).transparency = 0.0;
+		geom.draws[i].transparent = false;
+		step_b.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
 	}
 	Arc::make_mut(&mut scene.parts[solid_idx]).transparency = 0.0;
 	geom.draws[solid_idx].transparent = false;
-	down_edits.push(PendingEdit { part: solid_idx as u32, first_draw: solid_idx as u32, draw_count: 1, full: false });
-	clip.record_delta(id4, id5, Some(down_edits), scene.parts.len());
-	geom.clip_geom_id = id5;
+	step_b.push(PendingEdit { part: solid_idx as u32, first_draw: solid_idx as u32, draw_count: 1, full: false });
+	clip.record_delta(id5a, id5b, Some(step_b), scene.parts.len());
+	geom.clip_geom_id = id5b;
 	{
 		let mut listed = clip.sync_for(&scene, &geom);
-		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 5 crossed below 32");
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 5b crossed below 32 via delta");
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	assert_eq!(clip.clip_stats().rebuilds, 0, "crossing below 32 must apply via delta, not rebuild");
 
 	let id6 = next_clip_geom_id();
 	let mut up_edits = Vec::new();
@@ -2294,10 +2325,359 @@ fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32
 		geom.draws[i].transparent = true;
 		up_edits.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
 	}
-	clip.record_delta(id5, id6, Some(up_edits), scene.parts.len());
+	clip.record_delta(id5b, id6, Some(up_edits), scene.parts.len());
 	geom.clip_geom_id = id6;
 	{
 		let mut listed = clip.sync_for(&scene, &geom);
-		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 6 crossed above 32");
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 6 crossed above 32 via delta");
 	}
+	assert_eq!(clip.diff_against_fresh(&scene, &geom), Ok(()));
+	assert_eq!(clip.clip_stats().rebuilds, 0, "crossing above 32 must apply via delta, not rebuild");
+	assert_eq!(clip.clip_stats().applied_edits, 4 + 500 + 471 + 4);
+}
+
+#[test]
+fn clip_listed_edit_cap_and_edge_cases_match_c682d2665_and_fresh_list() {
+	let (gpu, mesh, mat) = test_dummy_gpu_fixtures();
+
+	// 1. F2 memory cap: 100,000-part untied clip moving 50,000 parts every frame must never accumulate
+	//    64 * 50,000 edits (~51 MB); total queued edits stays <= edit_cap (50,016) and collapses to 1 None entry.
+	let cap_clip = ClipListed::default();
+	let part_count_100k = 100_000usize;
+	let expected_cap = (part_count_100k / 2) + 16;
+	let mut prev_id = next_clip_geom_id();
+	cap_clip.record_delta(0, prev_id, None, part_count_100k);
+	for step in 0..80usize {
+		let next_id = next_clip_geom_id();
+		let edits: Vec<PendingEdit> = (0..50_000u32).map(|p| PendingEdit { part: p, first_draw: p, draw_count: 1, full: false }).collect();
+		cap_clip.record_delta(prev_id, next_id, Some(edits), part_count_100k);
+		let st = cap_clip.clip_stats();
+		assert!(st.queued_edits <= expected_cap, "step {step}: queued_edits {} exceeded cap {expected_cap}", st.queued_edits);
+		assert!(st.queued_entries <= 64, "step {step}: queued_entries {} exceeded 64", st.queued_entries);
+		if step % 2 == 1 {
+			assert_eq!(st.queued_edits, 0, "step {step}: cumulative overflow must collapse to one None entry");
+			assert_eq!(st.queued_entries, 1);
+		}
+		prev_id = next_id;
+	}
+
+	// 2. Build a realistic 60-part scene covering F1 missing cases 1..7:
+	//    - 25 tied see-through pairs (50 parts > 32)
+	//    - part 50: see-through part with a listed Decal (2 draws: decal pushed first as `prepare_part` does, then part draw)
+	//    - part 51: see-through part that starts with a hidden (non-transparent) decal slot and later gains a listed Decal
+	//    - part 52: ordinary solid part that will toggle character / ForceField and cross into/out of view
+	//    - parts 53..60: solid Wood/SmoothPlastic parts for resize, material change, swap, >64 untied frames, and failed frame.
+	let mut parts = Vec::new();
+	let mut draws = Vec::new();
+	let mut draw_parts = Vec::new();
+	let mut part_first_draw = Vec::new();
+	let mut part_draw_count = Vec::new();
+
+	for p in 0..25usize {
+		let pos = Vec3::new((p % 5) as f32 * 2.0 - 4.0, (p / 5) as f32 * 1.5 - 3.0, 0.0);
+		for side in 0..2usize {
+			let idx = parts.len() as u32;
+			let mut part = test_make_part(pos, Vec3::splat(if side == 0 { 0.7 } else { 0.35 }), SMOOTH_PLASTIC, None, Vec::new());
+			Arc::make_mut(&mut part).transparency = 0.4;
+			parts.push(part);
+			part_first_draw.push(draws.len() as u32);
+			part_draw_count.push(1u32);
+			draws.push(test_make_draw(&mesh, &mat, true, false, false, false, false, 0, pos, false));
+			draw_parts.push(idx);
+		}
+	}
+
+	// Part 50: see-through part with a listed Decal (decal draw pushed before part draw, matching `prepare_part`).
+	let decal_mover_idx = parts.len();
+	{
+		let pos = Vec3::new(-3.0, 4.0, 1.0);
+		let mut part = test_make_part(
+			pos,
+			Vec3::splat(0.8),
+			SMOOTH_PLASTIC,
+			None,
+			vec![Decal { surface: Default::default(), face: 5, texture: "test://decal".into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] }],
+		);
+		Arc::make_mut(&mut part).transparency = 0.4;
+		parts.push(part);
+		part_first_draw.push(draws.len() as u32);
+		part_draw_count.push(2u32);
+		// Decal draw first, part draw second.
+		draws.push(test_make_draw(&mesh, &mat, true, true, false, false, false, 0, pos, false));
+		draw_parts.push(decal_mover_idx as u32);
+		draws.push(test_make_draw(&mesh, &mat, true, false, false, false, false, 0, pos, false));
+		draw_parts.push(decal_mover_idx as u32);
+	}
+
+	// Part 51: see-through part whose second draw starts non-listed (`transparent = false`) and later becomes a listed Decal.
+	let decal_gain_idx = parts.len();
+	{
+		let pos = Vec3::new(3.0, 4.0, 1.0);
+		let mut part = test_make_part(
+			pos,
+			Vec3::splat(0.8),
+			SMOOTH_PLASTIC,
+			None,
+			vec![Decal { surface: Default::default(), face: 5, texture: "test://decal2".into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] }],
+		);
+		Arc::make_mut(&mut part).transparency = 0.4;
+		parts.push(part);
+		part_first_draw.push(draws.len() as u32);
+		part_draw_count.push(2u32);
+		draws.push(test_make_draw(&mesh, &mat, false, true, false, false, false, 0, pos, false));
+		draw_parts.push(decal_gain_idx as u32);
+		draws.push(test_make_draw(&mesh, &mat, true, false, false, false, false, 0, pos, false));
+		draw_parts.push(decal_gain_idx as u32);
+	}
+
+	// Part 52: starts outside view (far behind camera) and will become a character/ForceField part moving into and out of view.
+	let unknown_mover_idx = parts.len();
+	{
+		let pos = Vec3::new(0.0, 0.0, -300.0);
+		let mut part = test_make_part(pos, Vec3::splat(1.0), 512, None, Vec::new());
+		Arc::make_mut(&mut part).transparency = 0.4;
+		Arc::make_mut(&mut part).in_character = true;
+		parts.push(part);
+		part_first_draw.push(draws.len() as u32);
+		part_draw_count.push(1u32);
+		let mut d = test_make_draw(&mesh, &mat, true, false, false, false, false, 0, pos, false);
+		d.drawn_last = true;
+		draws.push(d);
+		draw_parts.push(unknown_mover_idx as u32);
+	}
+
+	// Parts 53..60: Wood see-through/solid parts for resize, material change, swap, >64 untied frames.
+	let extra_start = parts.len();
+	for k in 0..7usize {
+		let pos = Vec3::new(-6.0 + k as f32 * 2.0, -5.0, 2.0);
+		let idx = parts.len() as u32;
+		let mut part = test_make_part(pos, Vec3::splat(0.6), 512, None, Vec::new());
+		Arc::make_mut(&mut part).transparency = if k < 2 { 0.4 } else { 0.0 };
+		parts.push(part);
+		part_first_draw.push(draws.len() as u32);
+		part_draw_count.push(1u32);
+		draws.push(test_make_draw(&mesh, &mat, k < 2, false, false, false, false, 0, pos, false));
+		draw_parts.push(idx);
+	}
+
+	let mut scene = Scene { parts, ..Default::default() };
+	let mut geom = test_dummy_geom(&gpu, draws, draw_parts);
+	let cam = CameraSpec::LookAt { eye: [-14.0, 8.0, -32.0], target: [0.0, 0.0, 0.0], fov: 50.0 }.place(None, 320, 180);
+	let fru = Frustum::new(cam.view_projection(320.0 / 180.0));
+	let clip = ClipListed::default();
+
+	let edit_for = |p: usize| PendingEdit { part: p as u32, first_draw: part_first_draw[p], draw_count: part_draw_count[p], full: false };
+
+	let verify = |clip: &ClipListed, scene: &Scene, geom: &PreparedGeometry, emitters: &[(usize, f32, f32)], label: &str| {
+		for force_scalar in [false, true] {
+			with_force_scalar(force_scalar, || {
+				let mut trans: Vec<(f32, usize)> = geom
+					.draws
+					.iter()
+					.enumerate()
+					.filter(|(_, d)| d.transparent && !d.glass && !d.finished)
+					.map(|(id, d)| (cam.depth(d.blend_point()) + 0.10, id))
+					.collect();
+				for &(em, _, depth) in emitters {
+					trans.push((depth + 0.10, geom.draws.len() + em));
+				}
+				trans.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+				let mut runs: Vec<Range<usize>> = Vec::new();
+				for idx in 1..trans.len() {
+					if trans[idx - 1].0 == trans[idx].0 {
+						if let Some(last) = runs.last_mut()
+							&& last.end == idx
+						{
+							last.end = idx + 1;
+						} else {
+							runs.push(idx - 1..idx + 1);
+						}
+					}
+				}
+				let mut expected = trans.clone();
+				{
+					let mut listed = clip.sync_for(scene, geom);
+					listed.reorder_tied(
+						scene,
+						geom,
+						&cam,
+						&fru,
+						true,
+						geom.draws.len(),
+						emitters.iter().copied(),
+						&mut trans,
+						&runs,
+						|&(_, id)| Some(id),
+					);
+				}
+				if let Some(places) = ref_places(scene, &geom.draws, &geom.draw_parts, &cam, &fru, true, emitters.to_vec()) {
+					for run in &runs {
+						expected[run.clone()].sort_by_key(|&(_, id)| places[id]);
+					}
+				}
+				assert_eq!(trans, expected, "{label} (scalar={force_scalar}): order diverged from c682d2665");
+			});
+		}
+		assert_eq!(clip.diff_against_fresh(scene, geom), Ok(()), "{label}: kept list drifted from fresh Listed");
+	};
+
+	// Frame 0: initial build.
+	let id0 = next_clip_geom_id();
+	geom.clip_geom_id = id0;
+	clip.record_delta(0, id0, None, scene.parts.len());
+	verify(&clip, &scene, &geom, &[], "edge frame 0 initial");
+	assert_eq!(clip.clip_stats().builds, 1);
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 1a: see-through part with listed Decal moves inside cell (F4: must take O(1) move path, not full!).
+	let id1 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[decal_mover_idx]).cframe.translation.x += 1.25;
+	let fd = part_first_draw[decal_mover_idx] as usize;
+	geom.draws[fd].center.x += 1.25;
+	geom.draws[fd + 1].center.x += 1.25;
+	clip.record_delta(id0, id1, Some(vec![edit_for(decal_mover_idx)]), scene.parts.len());
+	geom.clip_geom_id = id1;
+	verify(&clip, &scene, &geom, &[], "case 1a decal part move");
+	let st1 = clip.clip_stats();
+	assert_eq!((st1.rebuilds, st1.applied_edits, st1.auto_move_edits, st1.auto_full_edits), (0, 1, 1, 0));
+
+	// Case 1b: see-through part gains a listed Decal (previously non-listed draw becomes transparent -> Auto->Full).
+	let id2 = next_clip_geom_id();
+	let fd_gain = part_first_draw[decal_gain_idx] as usize;
+	geom.draws[fd_gain].transparent = true;
+	clip.record_delta(id1, id2, Some(vec![edit_for(decal_gain_idx)]), scene.parts.len());
+	geom.clip_geom_id = id2;
+	verify(&clip, &scene, &geom, &[], "case 1b gain listed decal");
+	let st2 = clip.clip_stats();
+	assert_eq!((st2.rebuilds, st2.applied_edits, st2.auto_move_edits, st2.auto_full_edits), (0, 2, 1, 1));
+
+	// Case 2a: character's see-through part enters visible cell, then leaves.
+	let id3 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[unknown_mover_idx]).cframe.translation = Vec3::new(0.0, 0.0, 0.0).into();
+	geom.draws[part_first_draw[unknown_mover_idx] as usize].center = Vec3::new(0.0, 0.0, 0.0);
+	clip.record_delta(id2, id3, Some(vec![edit_for(unknown_mover_idx)]), scene.parts.len());
+	geom.clip_geom_id = id3;
+	verify(&clip, &scene, &geom, &[], "case 2a character part enters view");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	let id4 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[unknown_mover_idx]).cframe.translation = Vec3::new(0.0, 0.0, -300.0).into();
+	geom.draws[part_first_draw[unknown_mover_idx] as usize].center = Vec3::new(0.0, 0.0, -300.0);
+	clip.record_delta(id3, id4, Some(vec![edit_for(unknown_mover_idx)]), scene.parts.len());
+	geom.clip_geom_id = id4;
+	verify(&clip, &scene, &geom, &[], "case 2a character part leaves view");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 2b: ForceField enters visible cell, then leaves.
+	let id5 = next_clip_geom_id();
+	{
+		let p = Arc::make_mut(&mut scene.parts[unknown_mover_idx]);
+		p.in_character = false;
+		p.material = crate::cost::FORCEFIELD;
+		p.cframe.translation = Vec3::new(1.0, 1.0, 1.0).into();
+	}
+	let fd_unk = part_first_draw[unknown_mover_idx] as usize;
+	geom.draws[fd_unk].drawn_last = false;
+	geom.draws[fd_unk].center = Vec3::new(1.0, 1.0, 1.0);
+	clip.record_delta(id4, id5, Some(vec![edit_for(unknown_mover_idx)]), scene.parts.len());
+	geom.clip_geom_id = id5;
+	verify(&clip, &scene, &geom, &[], "case 2b ForceField enters view");
+
+	let id6 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[unknown_mover_idx]).cframe.translation = Vec3::new(0.0, 0.0, -300.0).into();
+	geom.draws[fd_unk].center = Vec3::new(0.0, 0.0, -300.0);
+	clip.record_delta(id5, id6, Some(vec![edit_for(unknown_mover_idx)]), scene.parts.len());
+	geom.clip_geom_id = id6;
+	verify(&clip, &scene, &geom, &[], "case 2b ForceField leaves view");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 3: resize (growing part size) + material change keeping layout (Wood -> Slate).
+	let id7 = next_clip_geom_id();
+	let resize_idx = extra_start;
+	Arc::make_mut(&mut scene.parts[resize_idx]).size = Vec3::new(4.0, 3.0, 2.0);
+	Arc::make_mut(&mut scene.parts[extra_start + 1]).material = 800; // Slate
+	clip.record_delta(id6, id7, Some(vec![edit_for(resize_idx), edit_for(extra_start + 1)]), scene.parts.len());
+	geom.clip_geom_id = id7;
+	verify(&clip, &scene, &geom, &[], "case 3 resize + material change");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 4: particle emitter in view (at same depth as pair 0), then gone.
+	let pair0_depth = cam.depth(geom.draws[0].blend_point());
+	verify(&clip, &scene, &geom, &[(0, 1.5, pair0_depth), (1, 0.8, pair0_depth)], "case 4 emitters in view");
+	verify(&clip, &scene, &geom, &[], "case 4 emitters gone");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 7: two parts swap places in the list at the same part count.
+	let id8 = next_clip_geom_id();
+	let swap_a = extra_start;
+	let swap_b = extra_start + 1;
+	scene.parts.swap(swap_a, swap_b);
+	let da = part_first_draw[swap_a] as usize;
+	let db = part_first_draw[swap_b] as usize;
+	let ca = geom.draws[da].center;
+	geom.draws[da].center = geom.draws[db].center;
+	geom.draws[db].center = ca;
+	clip.record_delta(id7, id8, Some(vec![edit_for(swap_a), edit_for(swap_b)]), scene.parts.len());
+	geom.clip_geom_id = id8;
+	verify(&clip, &scene, &geom, &[], "case 7 swap two parts at same count");
+	assert_eq!(clip.clip_stats().rebuilds, 0);
+
+	// Case 5: going back to an earlier scene whose geometry comes from the shared table with an older id.
+	let rebuilds_before_case5 = clip.clip_stats().rebuilds;
+	geom.clip_geom_id = id0;
+	verify(&clip, &scene, &geom, &[], "case 5 older id from shared table");
+	assert_eq!(clip.clip_stats().rebuilds, rebuilds_before_case5 + 1, "older id must trigger clean rebuild");
+	// Move forward to a new frame after returning from the older id.
+	let id9 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[extra_start + 2]).cframe.translation.x += 0.75;
+	geom.draws[part_first_draw[extra_start + 2] as usize].center.x += 0.75;
+	clip.record_delta(id0, id9, Some(vec![edit_for(extra_start + 2)]), scene.parts.len());
+	geom.clip_geom_id = id9;
+	verify(&clip, &scene, &geom, &[], "case 5 delta after older id");
+	assert_eq!(clip.clip_stats().rebuilds, rebuilds_before_case5 + 1);
+
+	// Case 6a: a frame fails after its delta was recorded (`id9 -> id_failed` never rendered, next frame resets from `0`).
+	let id_failed = next_clip_geom_id();
+	clip.record_delta(id9, id_failed, Some(vec![edit_for(extra_start + 3)]), scene.parts.len());
+	let id10 = next_clip_geom_id();
+	Arc::make_mut(&mut scene.parts[extra_start + 3]).cframe.translation.x += 1.0;
+	geom.draws[part_first_draw[extra_start + 3] as usize].center.x += 1.0;
+	clip.record_delta(0, id10, None, scene.parts.len());
+	geom.clip_geom_id = id10;
+	let rebuilds_before_6a = clip.clip_stats().rebuilds;
+	verify(&clip, &scene, &geom, &[], "case 6a recovery after failed frame");
+	assert_eq!(clip.clip_stats().rebuilds, rebuilds_before_6a + 1);
+
+	// Case 6b: more than 64 frames without a tie (70 consecutive deltas without calling sync_for), then a tied frame.
+	// First test 70 empty-edit frames (hits MAX_DELTAS = 64 eviction without triggering edit_cap), then 70 1-edit
+	// frames (hits edit_cap = 46 collapse); both must rebuild cleanly on the next tied frame.
+	let mut cur_id = id10;
+	for _ in 0..70 {
+		let next_id = next_clip_geom_id();
+		clip.record_delta(cur_id, next_id, Some(Vec::new()), scene.parts.len());
+		cur_id = next_id;
+	}
+	assert_eq!(clip.clip_stats().queued_entries, 64, "70 zero-edit frames must stay capped at MAX_DELTAS=64");
+	let rebuilds_before_6b = clip.clip_stats().rebuilds;
+	geom.clip_geom_id = cur_id;
+	verify(&clip, &scene, &geom, &[], "case 6b after >64 untied empty-edit frames");
+	assert_eq!(clip.clip_stats().rebuilds, rebuilds_before_6b + 1, "evicted >64 chain must cleanly rebuild");
+
+	let edit_cap = (scene.parts.len() / 2) + 16;
+	let slider = extra_start + 4;
+	let fd_slider = part_first_draw[slider] as usize;
+	for _ in 0..70 {
+		let next_id = next_clip_geom_id();
+		Arc::make_mut(&mut scene.parts[slider]).cframe.translation.x += 0.05;
+		geom.draws[fd_slider].center.x += 0.05;
+		clip.record_delta(cur_id, next_id, Some(vec![edit_for(slider)]), scene.parts.len());
+		let q = clip.clip_stats();
+		assert!(q.queued_edits <= edit_cap, "queued_edits {} exceeded cap {edit_cap}", q.queued_edits);
+		assert!(q.queued_entries <= 64);
+		cur_id = next_id;
+	}
+	let rebuilds_before_6c = clip.clip_stats().rebuilds;
+	geom.clip_geom_id = cur_id;
+	verify(&clip, &scene, &geom, &[], "case 6c after >64 untied moving frames");
+	assert_eq!(clip.clip_stats().rebuilds, rebuilds_before_6c + 1, "edit-cap collapsed chain must cleanly rebuild");
 }

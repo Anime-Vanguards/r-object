@@ -1044,28 +1044,36 @@ fn live_many_ties_matches_fresh_render_byte_for_byte_and_skips_when_nothing_ties
 	assert!(cache.as_ref().expect("live layout").geometry.listed.get().is_none(), "no ties -> list must not be built");
 }
 
-/// A non-live clip (`ClipKept::new()`) keeps its list across frames and stays byte-identical to a fresh
-/// render on every frame across moves, cell crossings, solid/see-through flips, additions, removals,
-/// untied intermediate frames, and crossing 32 see-through parts in both directions.
+/// A non-live clip (`ClipKept::new()`) keeps its list across frames, stays structurally identical to a
+/// fresh `Listed` and byte-identical in pixels across moves, cell crossings, solid/see-through flips,
+/// decals, character/ForceField unknowns, resizes, material changes, emitters, part swaps, additions,
+/// removals, crossing 32 through deltas, older shared geometries, failed frames, >64 untied frames,
+/// and ahead-prepared frames.
 #[test]
 fn clip_many_ties_matches_fresh_render_byte_for_byte_across_mutations_and_32_boundary() {
 	let studio = Studio::without_an_install("many-ties-clip");
+	let tex_state = FixtureState::new("many-ties-clip-tex");
+	let decal_png = tex_state.path().join("decal.png");
+	crate::output::write_png(&decal_png, 8, 8, &[255, 220, 40, 200].repeat(64), false).unwrap();
+	let decal_uri = super::fixture_state::file_uri(&decal_png);
+
 	let forty = recorded().into_iter().find(|scene| scene.name == "forty").expect("forty scene");
 	let mut model = ModelBuilder::new("ManyClip");
-	for thing in &forty.things {
+	// Parts 0..30 are SmoothPlastic; parts 30..40 are Wood so toggling 30..40 crosses 32 in both
+	// directions while keeping `draw_group` (exercising incremental deltas rather than layout rebuilds).
+	for (idx, thing) in forty.things.iter().enumerate() {
 		let red = forty.things.iter().any(|other| other.pair == thing.pair && other.size.x > thing.size.x);
 		model.part(&PartSpec {
 			cframe: thing.frame(),
 			size: thing.size,
 			color: if red { [255, 13, 13] } else { [13, 26, 255] },
-			material: SMOOTH_PLASTIC,
+			material: if idx < 30 { SMOOTH_PLASTIC } else { 512 },
 			transparency: 0.4,
 			cast_shadow: false,
 			..Default::default()
 		});
 	}
-	// Extra solid parts: Wood (non-plain, keeps `draw_group` when flipping transparency -> exercises `patched = Some` Auto->Full)
-	// and SmoothPlastic (plain, changes `draw_group` -> exercises `patched = None` Rebuild).
+	// Extra parts in the same X cell (384..512) for targeted mutation cases.
 	let wood_idx = forty.things.len();
 	model.part(&PartSpec {
 		cframe: Affine3A::from_translation(Vec3::new(395.0, -3.0, 2.0)),
@@ -1086,93 +1094,356 @@ fn clip_many_ties_matches_fresh_render_byte_for_byte_across_mutations_and_32_bou
 		cast_shadow: false,
 		..Default::default()
 	});
+	let decal_idx = sp_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(396.0, 1.5, 1.5)),
+		size: Vec3::splat(0.7),
+		color: [40, 180, 220],
+		material: 512,
+		transparency: 0.4,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let decal_gain_idx = decal_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(398.0, 1.5, 1.5)),
+		size: Vec3::splat(0.7),
+		color: [220, 80, 180],
+		material: 512,
+		transparency: 0.4,
+		cast_shadow: false,
+		..Default::default()
+	});
+	// Starts far outside view in Z (same X cell) so moving it into/out of view keeps `draw_group`.
+	let unknown_idx = decal_gain_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(396.0, 0.0, -300.0)),
+		size: Vec3::splat(0.8),
+		color: [180, 40, 220],
+		material: 512,
+		transparency: 0.4,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let mat_idx = unknown_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(394.0, 1.5, 1.5)),
+		size: Vec3::splat(0.6),
+		color: [160, 220, 60],
+		material: 512,
+		transparency: 0.4,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let swap_a = mat_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(393.0, -2.0, 1.5)),
+		size: Vec3::splat(0.6),
+		color: [240, 100, 40],
+		material: 512,
+		transparency: 0.4,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let swap_b = swap_a + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(399.0, -2.0, 1.5)),
+		size: Vec3::splat(0.6),
+		color: [60, 120, 240],
+		material: 512,
+		transparency: 0.0,
+		cast_shadow: false,
+		..Default::default()
+	});
+
 	let mut scene = lit(model, daylight);
+	let make_decal = || crate::scene::Decal {
+		surface: Default::default(),
+		face: 5,
+		texture: decal_uri.clone(),
+		color: Vec3::ONE,
+		transparency: 0.0,
+		z_index: 1,
+		tiling: None,
+		uv_offset: [0.0; 2],
+		uv_scale: [1.0; 2],
+	};
+	Arc::make_mut(&mut scene.parts[decal_idx]).decals.push(make_decal());
+	Arc::make_mut(&mut scene.parts[unknown_idx]).in_character = true;
+
 	let side_cam = forty.pictures[1].camera();
 	let front_cam = forty.pictures[0].camera();
+	let away_cam = CameraSpec::LookAt { eye: [396.0, 20.0, 200.0], target: [396.0, 20.0, 400.0], fov: 50.0 };
 	let side_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: side_cam, ..view(Vec3::NEG_Z, 0.0) }];
 	let front_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: front_cam, ..view(Vec3::NEG_Z, 0.0) }];
+	let away_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: away_cam, ..view(Vec3::NEG_Z, 0.0) }];
 	let kept = super::ClipKept::new();
 
-	let check_frame = |scene: &crate::scene::Scene, views: &[ViewRequest], label: &str| {
-		let (clip_imgs, _) = studio.renderer.render_kept(scene, views, &kept).unwrap();
+	// Renders one clip frame via `prepare_frame` + `finish_frame` so we inspect the exact `PreparedGeometry`,
+	// verify structural equality against a fresh `Listed`, assert rebuild/edit counters, and check pixel parity.
+	let check_frame = |scene: &crate::scene::Scene, views: &[ViewRequest], want_rebuilds: u64, want_edits: u64, check_list: bool, label: &str| {
+		let before = kept.blend_listed.clip_stats();
+		let sky = studio.renderer.prepare_environment(scene);
+		let ahead = studio.renderer.prepare_frame(scene, views, sky, &kept).unwrap();
+		let casters = ahead.prepared.casters().clone();
+		let (pending, mut stats) = studio.renderer.finish_frame(ahead, scene, views, None, Default::default(), (&kept, true), &mut || {}).unwrap();
+		let img = pending.into_iter().next().expect("clip view").finish(&mut stats).unwrap();
 		let (fresh_imgs, _) = studio.renderer.render_kept(scene, views, &super::ClipKept::new()).unwrap();
-		assert_eq!(clip_imgs[0].rgba, fresh_imgs[0].rgba, "{label}: clip render diverged from fresh render");
+		assert_eq!(img.rgba, fresh_imgs[0].rgba, "{label}: clip render diverged from fresh render");
+		let after = kept.blend_listed.clip_stats();
+		assert_eq!(
+			after.rebuilds - before.rebuilds,
+			want_rebuilds,
+			"{label}: rebuild count delta {} != expected {want_rebuilds} (before={before:?}, after={after:?})",
+			after.rebuilds - before.rebuilds
+		);
+		assert_eq!(
+			after.applied_edits - before.applied_edits,
+			want_edits,
+			"{label}: applied_edits delta {} != expected {want_edits} (before={before:?}, after={after:?})",
+			after.applied_edits - before.applied_edits
+		);
+		if check_list {
+			assert_eq!(
+				kept.blend_listed.diff_against_fresh(scene, &casters),
+				Ok(()),
+				"{label}: kept list drifted from fresh Listed"
+			);
+		}
+		(casters, stats)
 	};
 
-	// Frame 0: initial 40 see-through parts (> 32, side camera turns pairs).
-	check_frame(&scene, &side_views, "clip frame 0 initial");
+	// Frame 0: initial 40+ see-through parts (> 32, side camera turns pairs).
+	let (casters_0, _) = check_frame(&scene, &side_views, 0, 0, true, "clip frame 0 initial");
+	assert_ne!(casters_0.clip_geom_id, 0);
+	assert_eq!(kept.blend_listed.clip_stats().builds, 1);
 
-	// Frame 1: solid part slides inside its X cell (`patched = Some`, `Auto -> Move`, `still_hits`).
+	// Frame 1: solid part slides inside its X cell (`patched = Some`, `Auto -> Move`).
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 0.5;
-	check_frame(&scene, &side_views, "clip frame 1 solid slide");
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 1 solid slide");
 
-	// Frame 2: see-through part slides inside its cell.
+	// Frame 2: see-through part slides inside its cell (`patched = Some`, `Auto -> Move`).
 	Arc::make_mut(&mut scene.parts[0]).cframe.translation.z += 0.2;
-	check_frame(&scene, &side_views, "clip frame 2 trans slide");
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 2 trans slide");
 	Arc::make_mut(&mut scene.parts[0]).cframe.translation.z -= 0.2;
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 2b trans slide back");
 
 	// Frame 3: solid part crosses Y cell boundary (`patched = Some`, `Auto -> Move -> cross`).
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.y += 70.0;
-	check_frame(&scene, &side_views, "clip frame 3 Y cell cross");
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 3 Y cell cross");
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.y -= 70.0;
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 3b Y cell cross back");
 
 	// Frame 4: solid part crosses X cell boundary (`patched = None` -> `Rebuild`).
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x -= 140.0;
-	check_frame(&scene, &side_views, "clip frame 4 X cell cross");
+	check_frame(&scene, &side_views, 1, 0, true, "clip frame 4 X cell cross");
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 140.0;
+	check_frame(&scene, &side_views, 1, 0, true, "clip frame 4b X cell cross back");
 
 	// Frame 5-6: Wood part flips solid -> see-through -> solid (`patched = Some`, `Auto -> Full`).
 	Arc::make_mut(&mut scene.parts[wood_idx]).transparency = 0.4;
-	check_frame(&scene, &side_views, "clip frame 5 wood solid->trans");
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 5 wood solid->trans");
 	Arc::make_mut(&mut scene.parts[wood_idx]).transparency = 0.0;
-	check_frame(&scene, &side_views, "clip frame 6 wood trans->solid");
+	check_frame(&scene, &side_views, 0, 1, true, "clip frame 6 wood trans->solid");
 
 	// Frame 7-8: SmoothPlastic part flips solid -> see-through -> solid (`patched = None` -> `Rebuild`).
 	Arc::make_mut(&mut scene.parts[sp_idx]).transparency = 0.4;
-	check_frame(&scene, &side_views, "clip frame 7 sp solid->trans");
+	check_frame(&scene, &side_views, 1, 0, true, "clip frame 7 sp solid->trans");
 	Arc::make_mut(&mut scene.parts[sp_idx]).transparency = 0.0;
-	check_frame(&scene, &side_views, "clip frame 8 sp trans->solid");
+	check_frame(&scene, &side_views, 1, 0, true, "clip frame 8 sp trans->solid");
 
-	// Frame 9-10: cross 32 downward (40 -> 30 see-through parts), then slide a part while <= 32.
+	// Case 1: see-through part with listed Decal moves inside cell (F4: O(1) Auto->Move delta, zero rebuilds),
+	// and another see-through part gains a listed Decal (draw count 1 -> 2 rebuild, then moves via Auto->Move delta).
+	let decal_before = kept.blend_listed.clip_stats();
+	Arc::make_mut(&mut scene.parts[decal_idx]).cframe.translation.z += 0.6;
+	check_frame(&scene, &side_views, 0, 1, true, "case 1a decal part moves");
+	let decal_after = kept.blend_listed.clip_stats();
+	assert_eq!(decal_after.auto_move_edits - decal_before.auto_move_edits, 1, "case 1a decal move must use Auto->Move");
+	assert_eq!(decal_after.auto_full_edits - decal_before.auto_full_edits, 0, "case 1a decal move must not use Auto->Full");
+	Arc::make_mut(&mut scene.parts[decal_gain_idx]).decals.push(make_decal());
+	check_frame(&scene, &side_views, 1, 0, true, "case 1b part gains listed decal");
+	let gain_move_before = kept.blend_listed.clip_stats();
+	Arc::make_mut(&mut scene.parts[decal_gain_idx]).cframe.translation.z += 0.4;
+	check_frame(&scene, &side_views, 0, 1, true, "case 1c gained-decal part moves");
+	let gain_move_after = kept.blend_listed.clip_stats();
+	assert_eq!(gain_move_after.auto_move_edits - gain_move_before.auto_move_edits, 1, "case 1c gained-decal move must use Auto->Move");
+
+	// Case 2: character's see-through part and ForceField enter a cell in view and leave it (Z cell crossing -> delta).
+	Arc::make_mut(&mut scene.parts[unknown_idx]).cframe.translation.z = 1.0;
+	check_frame(&scene, &side_views, 0, 1, true, "case 2a character enters view");
+	Arc::make_mut(&mut scene.parts[unknown_idx]).cframe.translation.z = -300.0;
+	check_frame(&scene, &side_views, 0, 1, true, "case 2a character leaves view");
+	{
+		let p = Arc::make_mut(&mut scene.parts[unknown_idx]);
+		p.in_character = false;
+		p.material = crate::cost::FORCEFIELD;
+		p.cframe.translation.z = 1.0;
+	}
+	check_frame(&scene, &side_views, 0, 1, true, "case 2b ForceField enters view");
+	Arc::make_mut(&mut scene.parts[unknown_idx]).cframe.translation.z = -300.0;
+	check_frame(&scene, &side_views, 0, 1, true, "case 2b ForceField leaves view");
+
+	// Case 3: resize and layout-preserving material change (Wood 512 -> Slate 800) via deltas.
+	Arc::make_mut(&mut scene.parts[mat_idx]).size = Vec3::new(1.8, 1.2, 0.9);
+	check_frame(&scene, &side_views, 0, 1, true, "case 3a resize");
+	Arc::make_mut(&mut scene.parts[mat_idx]).material = 800; // Slate
+	check_frame(&scene, &side_views, 0, 1, true, "case 3b layout-preserving material change");
+
+	// Case 4: particle emitter in view, then gone (must bypass cached full rank table while emitter is in view).
+	{
+		let mut em_model = ModelBuilder::new("Em");
+		let holder = em_model.part(&PartSpec { transparency: 1.0, ..Default::default() });
+		let att = em_model.child(
+			holder,
+			rbx_dom_weak::InstanceBuilder::new("Attachment")
+				.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(396.0, 0.0, 0.0)))),
+		);
+		em_model.child(
+			att,
+			rbx_dom_weak::InstanceBuilder::new("ParticleEmitter")
+				.with_property("Texture", rbx_dom_weak::types::ContentId::from(decal_uri.clone()))
+				.with_property("Speed", rbx_dom_weak::types::NumberRange::new(0.0, 0.0))
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(20.0, 20.0))
+				.with_property("Rate", 0.0f32),
+		);
+		let mut emitter = crate::scene::extract::extract(&em_model.into_document()).particles.remove(0);
+		emitter.bursts = vec![(0.0, 1)];
+		scene.particles.push(emitter);
+	}
+	check_frame(&scene, &side_views, 0, 0, true, "case 4a emitter in view");
+	scene.particles.clear();
+	check_frame(&scene, &side_views, 0, 0, true, "case 4b emitter gone");
+
+	// Case 7: two parts swap places in the list at the same part count (both Wood in same X cell -> delta of 2 edits).
+	scene.parts.swap(swap_a, swap_b);
+	check_frame(&scene, &side_views, 0, 2, true, "case 7 swap two parts at same count");
+
+	// Cross 32 downward (30..40 Wood parts -> 10 delta edits, zero rebuilds) and back upward (4 delta edits, zero rebuilds).
+	// Also toggle the extra see-through parts off so total see-through parts genuinely drop from >32 to <=32.
+	for idx in [decal_idx, decal_gain_idx, mat_idx, swap_b] {
+		Arc::make_mut(&mut scene.parts[idx]).transparency = 0.0;
+	}
 	for part in &mut scene.parts[30..40] {
 		Arc::make_mut(part).transparency = 0.0;
 	}
-	check_frame(&scene, &side_views, "clip frame 9 cross below 32");
+	check_frame(&scene, &side_views, 0, 14, true, "clip cross below 32 via delta");
 	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 0.25;
-	check_frame(&scene, &side_views, "clip frame 10 slide while <= 32");
-
-	// Frame 11: cross 32 upward (30 -> 34 see-through parts).
+	check_frame(&scene, &side_views, 0, 1, true, "clip slide while <= 32");
 	for part in &mut scene.parts[30..34] {
 		Arc::make_mut(part).transparency = 0.4;
 	}
-	check_frame(&scene, &side_views, "clip frame 11 cross above 32");
+	check_frame(&scene, &side_views, 0, 4, true, "clip cross above 32 via delta");
 
-	// Frame 12-13: add new see-through parts (34 -> 40) and remove them (40 -> 30, crossing 32 again).
+	// Add/remove parts (changes part count -> layout rebuilds).
 	for part in &mut scene.parts[34..40] {
 		Arc::make_mut(part).transparency = 0.4;
 	}
 	let mut added = (*scene.parts[0]).clone();
 	added.cframe.translation.x += 1.5;
 	scene.parts.push(Arc::new(added));
-	check_frame(&scene, &side_views, "clip frame 12 part added");
+	check_frame(&scene, &side_views, 1, 0, true, "clip part added");
 	scene.parts.pop();
 	let removed: Vec<_> = scene.parts.drain(30..40).collect();
-	check_frame(&scene, &side_views, "clip frame 13 parts removed below 32");
+	check_frame(&scene, &side_views, 1, 0, true, "clip parts removed below 32");
 	scene.parts.splice(30..30, removed);
-	check_frame(&scene, &side_views, "clip frame 14 parts restored above 32");
+	check_frame(&scene, &side_views, 1, 0, true, "clip parts restored above 32");
 
-	// Frame 15: intermediate untied/front view + move during untied state, then back to side view.
+	// Intermediate front view + move, then back to side view.
 	Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z += 0.5;
-	check_frame(&scene, &front_views, "clip frame 15 front view");
+	check_frame(&scene, &front_views, 0, 1, true, "clip front view delta");
 	Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z -= 0.5;
-	check_frame(&scene, &side_views, "clip frame 16 back to side view");
+	check_frame(&scene, &side_views, 0, 1, true, "clip back to side view delta");
 
-	// Frame 17-18: ahead-prepared next frame (`prepare_frame(N+1)` before `finish_frame(N)` as `video.rs` does).
+	// Case 5: return to an earlier SmoothPlastic scene whose geometry lives in `Renderer.preparations`
+	// with an older non-zero `clip_geom_id` (kept inside KEPT_SCENES=8 with no offline texture misses).
+	{
+		let mut c5_model = ModelBuilder::new("Case5");
+		for thing in &forty.things {
+			let red = forty.things.iter().any(|other| other.pair == thing.pair && other.size.x > thing.size.x);
+			c5_model.part(&PartSpec {
+				cframe: thing.frame(),
+				size: thing.size,
+				color: if red { [255, 13, 13] } else { [13, 26, 255] },
+				material: SMOOTH_PLASTIC,
+				transparency: 0.4,
+				cast_shadow: false,
+				..Default::default()
+			});
+		}
+		let c5_a = lit(c5_model, daylight);
+		let mut c5_b = c5_a.clone();
+		Arc::make_mut(&mut c5_b.parts[0]).cframe.translation.z += 0.3;
+		let c5_kept = super::ClipKept::new();
+		let run_c5 = |sc: &crate::scene::Scene, want_rebuilds: u64, want_edits: u64, label: &str| {
+			let before = c5_kept.blend_listed.clip_stats();
+			let sky = studio.renderer.prepare_environment(sc);
+			let ahead = studio.renderer.prepare_frame(sc, &side_views, sky, &c5_kept).unwrap();
+			let casters = ahead.prepared.casters().clone();
+			let (pending, mut stats) = studio.renderer.finish_frame(ahead, sc, &side_views, None, Default::default(), (&c5_kept, true), &mut || {}).unwrap();
+			let img = pending.into_iter().next().expect("c5 view").finish(&mut stats).unwrap();
+			let (fresh_imgs, _) = studio.renderer.render_kept(sc, &side_views, &super::ClipKept::new()).unwrap();
+			assert_eq!(img.rgba, fresh_imgs[0].rgba, "{label}: diverged from fresh render");
+			let after = c5_kept.blend_listed.clip_stats();
+			assert_eq!(after.rebuilds - before.rebuilds, want_rebuilds, "{label}: rebuilds delta mismatch");
+			assert_eq!(after.applied_edits - before.applied_edits, want_edits, "{label}: edits delta mismatch");
+			assert_eq!(c5_kept.blend_listed.diff_against_fresh(sc, &casters), Ok(()), "{label}: drifted from fresh");
+			(casters, stats)
+		};
+		// Frame A: initial build (cached in `Renderer.preparations` with `id_a != 0`).
+		let (casters_a, _) = run_c5(&c5_a, 0, 0, "case 5 frame A initial");
+		let id_a = casters_a.clip_geom_id;
+		assert_ne!(id_a, 0);
+		// Frame B1 (delta move, `moving = true`), then B2 (repeat B so `last.moving` becomes false).
+		run_c5(&c5_b, 0, 1, "case 5 frame B1 move");
+		run_c5(&c5_b, 0, 0, "case 5 frame B2 settle static");
+		let prev_synced = c5_kept.blend_listed.clip_stats().synced_id;
+		// Frame C: return to exact scene A -> hits shared table with older `id_a < prev_synced` -> clean rebuild.
+		let (casters_old, stats_old) = run_c5(&c5_a, 1, 0, "case 5 return to older shared geometry");
+		assert!(stats_old.geometry_reused, "case 5 must reuse earlier scene from shared table");
+		assert_eq!(casters_old.clip_geom_id, id_a);
+		assert!(casters_old.clip_geom_id < prev_synced);
+		// Frame D: move from B (`last` still held B2 != id_a -> rebuild), then Frame E resumes incremental delta.
+		Arc::make_mut(&mut c5_b.parts[0]).cframe.translation.z += 0.25;
+		run_c5(&c5_b, 1, 0, "case 5 recover after older id");
+		Arc::make_mut(&mut c5_b.parts[0]).cframe.translation.z += 0.25;
+		run_c5(&c5_b, 0, 1, "case 5 delta resumes cleanly");
+	}
+
+	// Case 6a: a frame fails after its delta was recorded (`prepare_frame` recorded a delta, `last` was taken/dropped
+	// without rendering -> next frame has no `last` and cleanly rebuilds).
+	{
+		let mut failed_scene = scene.clone();
+		Arc::make_mut(&mut failed_scene.parts[wood_idx]).cframe.translation.z += 0.5;
+		let sky_fail = studio.renderer.prepare_environment(&failed_scene);
+		let _dropped_ahead = studio.renderer.prepare_frame(&failed_scene, &side_views, sky_fail, &kept).unwrap();
+		// Drop without calling `finish_frame` and clear `last` as a mid-clip preparation failure does.
+		*kept.geometry.last.lock() = None;
+	}
+	Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z += 0.25;
+	check_frame(&scene, &side_views, 1, 0, true, "case 6a recover after failed frame");
+
+	// Case 6b: more than 64 frames without a tie (camera looking away so `tied_runs` is empty), then return to ties.
+	let edit_cap = (scene.parts.len() / 2) + 16;
+	for _ in 0..66 {
+		Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z += 0.02;
+		let sky = studio.renderer.prepare_environment(&scene);
+		let ahead = studio.renderer.prepare_frame(&scene, &away_views, sky, &kept).unwrap();
+		let (pending, mut stats) = studio.renderer.finish_frame(ahead, &scene, &away_views, None, Default::default(), (&kept, true), &mut || {}).unwrap();
+		let _ = pending.into_iter().next().expect("away view").finish(&mut stats).unwrap();
+		let q = kept.blend_listed.clip_stats();
+		assert!(q.queued_edits <= edit_cap, "untied frames must respect edit cap {edit_cap}, got {}", q.queued_edits);
+		assert!(q.queued_entries <= 64, "untied frames must stay <= 64 entries, got {}", q.queued_entries);
+	}
+	check_frame(&scene, &side_views, 1, 0, true, "case 6b rebuild cleanly after >64 untied frames");
+
+	// Ahead-prepared next frame (`prepare_frame(N+1)` inside `finish_frame(N)`'s ahead callback, as `video.rs` does).
 	let mut next_scene = scene.clone();
 	Arc::make_mut(&mut next_scene.parts[sp_idx]).cframe.translation.x += 0.5;
+	let before_ahead = kept.blend_listed.clip_stats();
 	let sky0 = studio.renderer.prepare_environment(&scene);
 	let mut sky1 = Some(studio.renderer.prepare_environment(&next_scene));
 	let ahead0 = studio.renderer.prepare_frame(&scene, &side_views, sky0, &kept).unwrap();
+	let casters0 = ahead0.prepared.casters().clone();
 	let mut ahead1 = None;
 	let (pending0, mut stats0) = studio
 		.renderer
@@ -1182,12 +1453,76 @@ fn clip_many_ties_matches_fresh_render_byte_for_byte_across_mutations_and_32_bou
 		.unwrap();
 	let img0 = pending0.into_iter().next().expect("frame 0 view").finish(&mut stats0).unwrap();
 	let (fresh0, _) = studio.renderer.render_kept(&scene, &side_views, &super::ClipKept::new()).unwrap();
-	assert_eq!(img0.rgba, fresh0[0].rgba, "clip frame 17 ahead-overlap frame 0 diverged");
+	assert_eq!(img0.rgba, fresh0[0].rgba, "clip ahead-overlap frame 0 diverged");
+	assert_eq!(kept.blend_listed.diff_against_fresh(&scene, &casters0), Ok(()));
+	let ahead1 = ahead1.expect("prepared ahead");
+	let casters1 = ahead1.prepared.casters().clone();
 	let (pending1, mut stats1) = studio
 		.renderer
-		.finish_frame(ahead1.expect("prepared ahead"), &next_scene, &side_views, None, Default::default(), (&kept, true), &mut || {})
+		.finish_frame(ahead1, &next_scene, &side_views, None, Default::default(), (&kept, true), &mut || {})
 		.unwrap();
 	let img1 = pending1.into_iter().next().expect("frame 1 view").finish(&mut stats1).unwrap();
 	let (fresh1, _) = studio.renderer.render_kept(&next_scene, &side_views, &super::ClipKept::new()).unwrap();
-	assert_eq!(img1.rgba, fresh1[0].rgba, "clip frame 18 ahead-overlap frame 1 diverged");
+	assert_eq!(img1.rgba, fresh1[0].rgba, "clip ahead-overlap frame 1 diverged");
+	assert_eq!(kept.blend_listed.diff_against_fresh(&next_scene, &casters1), Ok(()));
+	let after_ahead = kept.blend_listed.clip_stats();
+	assert_eq!(after_ahead.rebuilds, before_ahead.rebuilds, "ahead overlap must not trigger rebuilds");
+	assert_eq!(after_ahead.applied_edits, before_ahead.applied_edits + 1, "ahead overlap must apply 1 delta edit");
+}
+
+/// F3 regression test: drawing a still first caches the geometry with `clip_geom_id == 0` and builds
+/// `casters.listed`; a subsequent clip of the same unmoving scene with a moving camera on the same
+/// `Renderer` must reuse `casters.listed` without rebuilding it on every tied frame.
+#[test]
+fn clip_reuses_still_listed_when_shared_geometry_has_id_zero() {
+	let studio = Studio::without_an_install("many-ties-clip-f3");
+	let forty = recorded().into_iter().find(|scene| scene.name == "forty").expect("forty scene");
+	let mut model = ModelBuilder::new("ManyClipF3");
+	for thing in &forty.things {
+		let red = forty.things.iter().any(|other| other.pair == thing.pair && other.size.x > thing.size.x);
+		model.part(&PartSpec {
+			cframe: thing.frame(),
+			size: thing.size,
+			color: if red { [255, 13, 13] } else { [13, 26, 255] },
+			material: SMOOTH_PLASTIC,
+			transparency: 0.4,
+			cast_shadow: false,
+			..Default::default()
+		});
+	}
+	let scene = lit(model, daylight);
+	let side_cam = forty.pictures[1].camera();
+	let (base_eye, base_target) = match &side_cam {
+		CameraSpec::LookAt { eye, target, .. } => (*eye, *target),
+		_ => ([396.0, 2.0, -30.0], [396.0, 0.0, 0.0]),
+	};
+	let side_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: side_cam, ..view(Vec3::NEG_Z, 0.0) }];
+
+	// 1. Draw a still first on this Renderer -> populates `preparations` with `clip_geom_id == 0` and builds `casters.listed`.
+	let _ = studio.renderer.render(&scene, &side_views).unwrap();
+
+	// 2. Draw 5 clip frames of the same unmoving scene with moving cameras on the SAME Renderer.
+	let kept = super::ClipKept::new();
+	for frame in 0..5usize {
+		let cam = CameraSpec::LookAt {
+			eye: [base_eye[0] + frame as f32 * 0.6, base_eye[1] + frame as f32 * 0.2, base_eye[2]],
+			target: base_target,
+			fov: 50.0,
+		};
+		let views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: cam, ..view(Vec3::NEG_Z, 0.0) }];
+		let sky = studio.renderer.prepare_environment(&scene);
+		let ahead = studio.renderer.prepare_frame(&scene, &views, sky, &kept).unwrap();
+		let casters = ahead.prepared.casters().clone();
+		let (pending, mut stats) = studio.renderer.finish_frame(ahead, &scene, &views, None, Default::default(), (&kept, true), &mut || {}).unwrap();
+		let img = pending.into_iter().next().expect("f3 view").finish(&mut stats).unwrap();
+		let (fresh, _) = studio.renderer.render_kept(&scene, &views, &super::ClipKept::new()).unwrap();
+		assert_eq!(img.rgba, fresh[0].rgba, "f3 frame {frame}: diverged from fresh render");
+		assert!(stats.geometry_reused, "f3 frame {frame}: expected shared still geometry reuse");
+		assert_eq!(casters.clip_geom_id, 0, "f3 frame {frame}: shared still geometry must have id 0");
+		let clip_stats = kept.blend_listed.clip_stats();
+		assert_eq!((clip_stats.builds, clip_stats.rebuilds), (0, 0), "f3 frame {frame}: ClipListed must not build or rebuild for id 0");
+		let shared_listed = casters.listed.get().expect("still geometry must keep its Listed").lock();
+		assert_eq!(shared_listed.rebuilds(), 0, "f3 frame {frame}: shared Listed must not rebuild");
+		assert_eq!(shared_listed.diff_against_fresh(&scene, &casters), Ok(()));
+	}
 }

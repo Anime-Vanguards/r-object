@@ -9559,7 +9559,7 @@ impl Renderer {
 			&& !particle_view.draws.iter().any(effect)
 		{
 			let casters = prepared.casters();
-			let mut listed = if let Some(kept) = clip.filter(|kept| !kept.live_gpu) {
+			let mut listed = if let Some(kept) = clip.filter(|kept| !kept.live_gpu && casters.clip_geom_id != 0) {
 				kept.blend_listed.sync_for(scene, casters)
 			} else {
 				let live = clip.is_some_and(|kept| kept.live_gpu);

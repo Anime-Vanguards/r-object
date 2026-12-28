@@ -87,9 +87,48 @@ struct ClipDeltaEntry {
 }
 
 #[derive(Default)]
+struct ClipDeltaQueue {
+	entries: VecDeque<ClipDeltaEntry>,
+	queued_edits: usize,
+}
+
+impl ClipDeltaQueue {
+	fn push_back(&mut self, entry: ClipDeltaEntry) {
+		self.queued_edits += entry.edits.as_ref().map_or(0, Vec::len);
+		self.entries.push_back(entry);
+	}
+
+	fn pop_front(&mut self) -> Option<ClipDeltaEntry> {
+		let entry = self.entries.pop_front()?;
+		self.queued_edits -= entry.edits.as_ref().map_or(0, Vec::len);
+		Some(entry)
+	}
+
+	fn clear(&mut self) {
+		self.entries.clear();
+		self.queued_edits = 0;
+	}
+}
+
+/// Diagnostic counters for clip-kept [`Listed`] reuse and delta replay.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipListedStats {
+	pub builds: u64,
+	pub rebuilds: u64,
+	pub applied_edits: u64,
+	pub auto_move_edits: u64,
+	pub auto_full_edits: u64,
+	pub queued_entries: usize,
+	pub queued_edits: usize,
+	pub synced_id: u64,
+}
+
+#[derive(Default)]
 struct ClipListedState {
 	listed: Option<Listed>,
 	synced_id: u64,
+	builds: u64,
 }
 
 /// Thread-safe persistent [`Listed`] carrier for video clips (`ClipKept::new()`): `prepare_frame`
@@ -97,19 +136,27 @@ struct ClipListedState {
 /// onto the kept `Listed` on the drawing thread without contending on the sort mutex.
 #[derive(Default)]
 pub struct ClipListed {
-	deltas: Mutex<VecDeque<ClipDeltaEntry>>,
+	deltas: Mutex<ClipDeltaQueue>,
 	state: Mutex<ClipListedState>,
 }
 
 impl ClipListed {
 	const MAX_DELTAS: usize = 64;
+	const MAX_QUEUED_EDITS: usize = 65_536;
 
 	/// Records a clip frame transition `from_id -> to_id` (`edits == None` marks a full layout rebuild).
 	pub fn record_delta(&self, from_id: u64, to_id: u64, edits: Option<Vec<PendingEdit>>, part_count: usize) {
-		let full_limit = (part_count / 2).saturating_add(16);
-		let edits = edits.filter(|v| v.len() <= full_limit);
+		let edit_cap = (part_count / 2).saturating_add(16).min(Self::MAX_QUEUED_EDITS);
+		let incoming = edits.as_ref().map_or(0, Vec::len);
 		let mut deltas = self.deltas.lock();
-		if deltas.len() >= Self::MAX_DELTAS {
+		if deltas.queued_edits.saturating_add(incoming) > edit_cap {
+			// Cumulative queued edits exceed the rebuild threshold: release buffered edit vectors
+			// and keep a single rebuild marker so untied clips stay bounded in memory.
+			deltas.clear();
+			deltas.push_back(ClipDeltaEntry { from_id, to_id, edits: None });
+			return;
+		}
+		if deltas.entries.len() >= Self::MAX_DELTAS {
 			deltas.pop_front();
 		}
 		deltas.push_back(ClipDeltaEntry { from_id, to_id, edits });
@@ -123,19 +170,20 @@ impl ClipListed {
 		if state.listed.is_none() || target_id == 0 {
 			if target_id != 0 {
 				let mut deltas = self.deltas.lock();
-				while deltas.front().is_some_and(|entry| entry.to_id <= target_id) {
+				while deltas.entries.front().is_some_and(|entry| entry.to_id <= target_id) {
 					deltas.pop_front();
 				}
 			}
 			state.listed = Some(Listed::new_for(scene, casters, true));
 			state.synced_id = target_id;
+			state.builds += 1;
 		} else if state.synced_id != target_id {
 			let mut cursor = state.synced_id;
 			let mut need_rebuild = false;
 			let mut batch: Vec<PendingEdit> = Vec::new();
 			{
 				let mut deltas = self.deltas.lock();
-				while deltas.front().is_some_and(|entry| entry.to_id <= target_id) {
+				while deltas.entries.front().is_some_and(|entry| entry.to_id <= target_id) {
 					let entry = deltas.pop_front().expect("checked front");
 					if entry.to_id <= cursor {
 						continue;
@@ -169,6 +217,36 @@ impl ClipListed {
 			state.synced_id = target_id;
 		}
 		MutexGuard::map(state, |inner| inner.listed.as_mut().expect("initialized above"))
+	}
+
+	/// Snapshot of build, rebuild, edit, and queue counters for tests.
+	#[doc(hidden)]
+	pub fn clip_stats(&self) -> ClipListedStats {
+		let state = self.state.lock();
+		let deltas = self.deltas.lock();
+		let (rebuilds, applied_edits, auto_move_edits, auto_full_edits) = state.listed.as_ref().map_or((0, 0, 0, 0), |listed| {
+			(listed.scratch.rebuilds, listed.scratch.applied_edits, listed.scratch.auto_move_edits, listed.scratch.auto_full_edits)
+		});
+		ClipListedStats {
+			builds: state.builds,
+			rebuilds,
+			applied_edits,
+			auto_move_edits,
+			auto_full_edits,
+			queued_entries: deltas.entries.len(),
+			queued_edits: deltas.queued_edits,
+			synced_id: state.synced_id,
+		}
+	}
+
+	/// Compares the currently kept [`Listed`] against a freshly constructed `Listed::new_for(scene, casters, true)`.
+	#[doc(hidden)]
+	pub fn diff_against_fresh(&self, scene: &Scene, casters: &PreparedGeometry) -> Result<(), String> {
+		let state = self.state.lock();
+		let Some(listed) = state.listed.as_ref() else {
+			return Err("clip kept list is uninitialized".into());
+		};
+		listed.diff_against_fresh(scene, casters)
 	}
 }
 
@@ -261,6 +339,10 @@ struct Scratch {
 	rank_epoch: u32,
 	rank_table: Vec<(u32, u64)>,
 	sort_scratch: SortScratch,
+	rebuilds: u64,
+	applied_edits: u64,
+	auto_move_edits: u64,
+	auto_full_edits: u64,
 	#[cfg(test)]
 	stats: TestPathStats,
 }
@@ -758,6 +840,7 @@ impl Listed {
 		rebuilt.scratch.cache_full_rank_ready = false;
 		rebuilt.scratch.cache_resolved_table_ready = false;
 		rebuilt.scratch.prev_vis_cids.clear();
+		rebuilt.scratch.rebuilds += 1;
 		#[cfg(test)]
 		{
 			rebuilt.scratch.stats.rebuild_hits += 1;
@@ -809,15 +892,43 @@ impl Listed {
 		if listed_count == 0 {
 			return tslot == NO_THING;
 		}
-		if listed_count > 1 || tslot >= PART_HAS_UNKNOWN || (tslot & MULTI_THING_BIT) != 0 {
+		if tslot >= PART_HAS_UNKNOWN {
 			return false;
 		}
-		if ((tslot & PLAIN_MIDDLE_BIT) != 0) != single_plain {
-			return false;
-		}
-		let idx = (tslot & THING_IDX_MASK) as usize;
+		let start = (tslot & THING_IDX_MASK) as usize;
 		let cell = &self.cells[old_cid as usize];
-		idx < cell.len && cell.draw_flags[idx] == single_df
+		if listed_count == 1 {
+			if (tslot & MULTI_THING_BIT) != 0 || ((tslot & PLAIN_MIDDLE_BIT) != 0) != single_plain {
+				return false;
+			}
+			return start < cell.len && cell.draw_flags[start] == single_df;
+		}
+		if (tslot & MULTI_THING_BIT) == 0 {
+			return false;
+		}
+		let mut idx = start;
+		for want_decal in [false, true] {
+			for offset in 0..draw_count {
+				let draw_idx = first_draw + offset;
+				let draw = &geometry.draws[draw_idx];
+				if draw.decal != want_decal {
+					continue;
+				}
+				let listing = Listing::of(draw, part);
+				if draw_skips(draw, part, listing) || !matches!(listing, Listing::In | Listing::Blended) {
+					continue;
+				}
+				let expected_df = (draw_idx as u32) | if listing == Listing::Blended { BLENDED_FLAG } else { 0 };
+				if idx >= cell.len || cell.draw_flags[idx] != expected_df {
+					return false;
+				}
+				idx += 1;
+			}
+		}
+		idx == start + listed_count
+			&& (idx >= cell.len
+				|| cell.draw_flags[idx] == REMOVED_DRAW
+				|| geometry.draw_parts[(cell.draw_flags[idx] & DRAW_MASK) as usize] != part_idx as u32)
 	}
 
 	/// Applies any queued live or clip edits against the current `scene` and `geometry`.
@@ -857,6 +968,9 @@ impl Listed {
 		let count = self.pending_buf.len();
 		let structural_limit = (part_count / 2).saturating_add(16);
 		let mut structural_edits = 0usize;
+		let mut batch_applied = 0u64;
+		let mut batch_auto_move = 0u64;
+		let mut batch_auto_full = 0u64;
 		if count > DIRTY_PATCH_LIMIT {
 			self.dirty_overflow = true;
 			for idx in 0..count {
@@ -871,10 +985,12 @@ impl Listed {
 					}
 					EditKind::Auto => {
 						if self.listing_matches_stored(p, &scene.parts[p], geometry, fd, dc) {
+							batch_auto_move += 1;
 							if self.update_part_move::<false>(p, scene, geometry, fd, dc) {
 								structural_edits += 1;
 							}
 						} else {
+							batch_auto_full += 1;
 							self.update_part_full(p, scene, geometry, fd, dc);
 							structural_edits += 1;
 						}
@@ -885,6 +1001,7 @@ impl Listed {
 						}
 					}
 				}
+				batch_applied += 1;
 				if structural_edits >= structural_limit && idx + 1 < count {
 					self.pending_buf.clear();
 					self.cells_to_compact.clear();
@@ -905,10 +1022,12 @@ impl Listed {
 					}
 					EditKind::Auto => {
 						if self.listing_matches_stored(p, &scene.parts[p], geometry, fd, dc) {
+							batch_auto_move += 1;
 							if self.update_part_move::<true>(p, scene, geometry, fd, dc) {
 								structural_edits += 1;
 							}
 						} else {
+							batch_auto_full += 1;
 							self.update_part_full(p, scene, geometry, fd, dc);
 							structural_edits += 1;
 						}
@@ -919,6 +1038,7 @@ impl Listed {
 						}
 					}
 				}
+				batch_applied += 1;
 				if structural_edits >= structural_limit && idx + 1 < count {
 					self.pending_buf.clear();
 					self.cells_to_compact.clear();
@@ -940,7 +1060,11 @@ impl Listed {
 		// Cap total cell slots if parts flew across many transient cells.
 		if self.cells.len() > part_count.max(64) * 2 + 64 {
 			self.rebuild_from(scene, geometry);
+			return;
 		}
+		self.scratch.applied_edits += batch_applied;
+		self.scratch.auto_move_edits += batch_auto_move;
+		self.scratch.auto_full_edits += batch_auto_full;
 	}
 
 	/// Incremental O(1) update of one part whose transform changed while its draw count and listings held.
@@ -1251,43 +1375,48 @@ impl Listed {
 			self.struct_gen += 1;
 		} else {
 			let mut thing_slot = NO_THING;
-			for offset in 0..draw_count {
-				let draw_idx = first_draw + offset;
-				let draw = &draws[draw_idx];
-				let listing = Listing::of(draw, part);
-				if draw_skips(draw, part, listing) {
-					continue;
-				}
-				if matches!(listing, Listing::In | Listing::Blended) {
-					let blended = listing == Listing::Blended;
-					if blended {
-						cell.blended_count += 1;
+			for want_decal in [false, true] {
+				for offset in 0..draw_count {
+					let draw_idx = first_draw + offset;
+					let draw = &draws[draw_idx];
+					if draw.decal != want_decal {
+						continue;
 					}
-					let draw_u32 = draw_idx as u32;
-					let pd = (p_u32 << 1) | u32::from(draw.decal);
-					let df = draw_u32 | if blended { BLENDED_FLAG } else { 0 };
-					if cell.things_dirty {
-						cell.unsorted_tail = if cell.unsorted_tail < 8 { cell.unsorted_tail + 1 } else { u16::MAX };
-					} else if cell.needs_compact {
-						cell.things_dirty = true;
-						cell.unsorted_tail = 1;
-					} else if cell.len > 0 {
-						let prev_did = cell.draw_flags[cell.len - 1] & DRAW_MASK;
-						let prev_pd = (draw_parts[prev_did as usize] << 1) | u32::from(draws[prev_did as usize].decal);
-						if prev_pd > pd || (prev_pd == pd && prev_did > draw_u32) {
+					let listing = Listing::of(draw, part);
+					if draw_skips(draw, part, listing) {
+						continue;
+					}
+					if matches!(listing, Listing::In | Listing::Blended) {
+						let blended = listing == Listing::Blended;
+						if blended {
+							cell.blended_count += 1;
+						}
+						let draw_u32 = draw_idx as u32;
+						let pd = (p_u32 << 1) | u32::from(draw.decal);
+						let df = draw_u32 | if blended { BLENDED_FLAG } else { 0 };
+						if cell.things_dirty {
+							cell.unsorted_tail = if cell.unsorted_tail < 8 { cell.unsorted_tail + 1 } else { u16::MAX };
+						} else if cell.needs_compact {
 							cell.things_dirty = true;
 							cell.unsorted_tail = 1;
+						} else if cell.len > 0 {
+							let prev_did = cell.draw_flags[cell.len - 1] & DRAW_MASK;
+							let prev_pd = (draw_parts[prev_did as usize] << 1) | u32::from(draws[prev_did as usize].decal);
+							if prev_pd > pd || (prev_pd == pd && prev_did > draw_u32) {
+								cell.things_dirty = true;
+								cell.unsorted_tail = 1;
+							}
 						}
+						let tpos = cell.len as u32;
+						let plain = is_plain_middle(draw, part, place);
+						if thing_slot == NO_THING {
+							thing_slot = tpos | if plain { PLAIN_MIDDLE_BIT } else { 0 };
+						} else {
+							thing_slot = (thing_slot & !PLAIN_MIDDLE_BIT) | MULTI_THING_BIT;
+						}
+						let middle = if plain { (low + high) * 0.5 } else { draw_middle(draw, part, place, low, high) };
+						cell.push_thing(middle, df);
 					}
-					let tpos = cell.len as u32;
-					let plain = is_plain_middle(draw, part, place);
-					if thing_slot == NO_THING {
-						thing_slot = tpos | if plain { PLAIN_MIDDLE_BIT } else { 0 };
-					} else {
-						thing_slot = (thing_slot & !PLAIN_MIDDLE_BIT) | MULTI_THING_BIT;
-					}
-					let middle = if plain { (low + high) * 0.5 } else { draw_middle(draw, part, place, low, high) };
-					cell.push_thing(middle, df);
 				}
 			}
 			self.part_thing.set(part_idx, thing_slot);
@@ -1810,6 +1939,188 @@ impl Listed {
 	#[doc(hidden)]
 	pub fn generations(&self) -> (u64, u64, u64) {
 		(self.box_gen, self.struct_gen, self.thing_gen)
+	}
+
+	/// Number of full rebuilds (`rebuild_from`) performed on this list so far (for reuse tests).
+	#[doc(hidden)]
+	pub fn rebuilds(&self) -> u64 {
+		self.scratch.rebuilds
+	}
+
+	/// Compares this kept [`Listed`] structurally against a fresh `Listed::new_for(scene, geometry, self.live)`.
+	/// Any drift in cell membership, bounds, `first`, `unknown_count`, `blended_count`, draw flags,
+	/// middles, or per-part indices returns an error describing the first mismatch.
+	#[doc(hidden)]
+	pub fn diff_against_fresh(&self, scene: &Scene, geometry: &PreparedGeometry) -> Result<(), String> {
+		let fresh = Self::new_for(scene, geometry, self.live);
+		let collect_cells = |listed: &Listed| -> std::collections::HashMap<IVec3, usize> {
+			listed
+				.cells
+				.iter()
+				.enumerate()
+				.filter(|(_, cell)| cell.member_count > 0)
+				.map(|(cid, cell)| (cell.coord, cid))
+				.collect()
+		};
+		let kept_cells = collect_cells(self);
+		let fresh_cells = collect_cells(&fresh);
+		if kept_cells.len() != fresh_cells.len() {
+			return Err(format!("non-empty cell count mismatch: kept {} vs fresh {}", kept_cells.len(), fresh_cells.len()));
+		}
+		let vec_bits = |v: Vec3| v.to_array().map(f32::to_bits);
+		let cell_things = |cell: &Cell| -> Vec<(u32, [u32; 3])> {
+			(0..cell.len).map(|i| (cell.draw_flags[i], vec_bits(cell.get_middle(i)))).collect()
+		};
+
+		for (&coord, &f_cid) in &fresh_cells {
+			let Some(&k_cid) = kept_cells.get(&coord) else {
+				return Err(format!("missing cell {coord:?} in kept list"));
+			};
+			let kc = &self.cells[k_cid];
+			let fc = &fresh.cells[f_cid];
+			if kc.needs_compact {
+				return Err(format!("cell {coord:?} still needs compaction"));
+			}
+			if kc.member_count != fc.member_count
+				|| kc.unknown_count != fc.unknown_count
+				|| kc.blended_count != fc.blended_count
+				|| kc.len != fc.len
+				|| kc.live_things != fc.live_things
+			{
+				return Err(format!(
+					"cell {coord:?} counts differ: kept ({},{},{},{},{}) vs fresh ({},{},{},{},{})",
+					kc.member_count,
+					kc.unknown_count,
+					kc.blended_count,
+					kc.len,
+					kc.live_things,
+					fc.member_count,
+					fc.unknown_count,
+					fc.blended_count,
+					fc.len,
+					fc.live_things
+				));
+			}
+			let k_active = kc.active_pos != u32::MAX;
+			let f_active = fc.active_pos != u32::MAX;
+			if k_active != f_active {
+				return Err(format!("cell {coord:?} active flag differs: kept {k_active} vs fresh {f_active}"));
+			}
+			if k_active && self.active_cells.get(kc.active_pos as usize).copied() != Some(k_cid as u32) {
+				return Err(format!("cell {coord:?} active_pos {} does not point back to {k_cid}", kc.active_pos));
+			}
+			if !kc.first_dirty {
+				if kc.first != fc.first {
+					return Err(format!("cell {coord:?} first differs: kept {} vs fresh {}", kc.first, fc.first));
+				}
+			} else if self.live && self.part_cell.find_first_in(k_cid as u32) != Some(fc.first) {
+				return Err(format!("cell {coord:?} dirty first scan differs from fresh {}", fc.first));
+			}
+			if !kc.faces.box_dirty {
+				if vec_bits(kc.faces.low) != vec_bits(fc.faces.low) || vec_bits(kc.faces.high) != vec_bits(fc.faces.high) {
+					return Err(format!(
+						"cell {coord:?} box differs: kept ({:?},{:?}) vs fresh ({:?},{:?})",
+						kc.faces.low, kc.faces.high, fc.faces.low, fc.faces.high
+					));
+				}
+			} else {
+				if !(kc.faces.low.cmple(fc.faces.low).all() && kc.faces.high.cmpge(fc.faces.high).all()) {
+					return Err(format!(
+						"cell {coord:?} dirty outer box ({:?},{:?}) fails to enclose fresh ({:?},{:?})",
+						kc.faces.low, kc.faces.high, fc.faces.low, fc.faces.high
+					));
+				}
+				if kc.faces.inner_valid && !(kc.faces.inner_low.cmpge(fc.faces.low).all() && kc.faces.inner_high.cmple(fc.faces.high).all()) {
+					return Err(format!(
+						"cell {coord:?} dirty inner box ({:?},{:?}) exceeds fresh ({:?},{:?})",
+						kc.faces.inner_low, kc.faces.inner_high, fc.faces.low, fc.faces.high
+					));
+				}
+				if self.live {
+					let mut exact_low = Vec3::splat(f32::INFINITY);
+					let mut exact_high = Vec3::splat(f32::NEG_INFINITY);
+					self.part_cell.for_each_in(k_cid as u32, |p| {
+						let (_, low, high) = part_world_bounds(&scene.parts[p]);
+						exact_low = exact_low.min(low);
+						exact_high = exact_high.max(high);
+					});
+					if vec_bits(exact_low) != vec_bits(fc.faces.low) || vec_bits(exact_high) != vec_bits(fc.faces.high) {
+						return Err(format!("cell {coord:?} dirty member-box scan differs from fresh"));
+					}
+				}
+			}
+			let mut k_things = cell_things(kc);
+			if kc.things_dirty {
+				k_things.sort_unstable_by_key(|&(df, _)| {
+					let d = df & DRAW_MASK;
+					((geometry.draw_parts[d as usize] << 1) | u32::from(geometry.draws[d as usize].decal), d)
+				});
+			}
+			let f_things = cell_things(fc);
+			if k_things != f_things {
+				return Err(format!("cell {coord:?} things differ (things_dirty={})", kc.things_dirty));
+			}
+		}
+
+		if self.live {
+			if self.part_cell.len() != scene.parts.len() {
+				return Err(format!("part_cell len {} != parts {}", self.part_cell.len(), scene.parts.len()));
+			}
+			for p in 0..scene.parts.len() {
+				let k_cid = self.part_cell.get(p);
+				let f_cid = fresh.part_cell.get(p);
+				if (k_cid == NO_CELL) != (f_cid == NO_CELL) {
+					return Err(format!("part {p} cell presence differs: kept {k_cid} vs fresh {f_cid}"));
+				}
+				if k_cid != NO_CELL && self.cells[k_cid as usize].coord != fresh.cells[f_cid as usize].coord {
+					return Err(format!(
+						"part {p} cell coord differs: kept {:?} vs fresh {:?}",
+						self.cells[k_cid as usize].coord, fresh.cells[f_cid as usize].coord
+					));
+				}
+				let k_ts = self.part_thing.get(p);
+				let f_ts = fresh.part_thing.get(p);
+				if (k_ts == NO_THING) != (f_ts == NO_THING) || (k_ts == PART_HAS_UNKNOWN) != (f_ts == PART_HAS_UNKNOWN) {
+					return Err(format!("part {p} thing sentinel differs: kept {k_ts:#x} vs fresh {f_ts:#x}"));
+				}
+				if k_ts < PART_HAS_UNKNOWN {
+					if (k_ts & THING_FLAGS_MASK) != (f_ts & THING_FLAGS_MASK) {
+						return Err(format!(
+							"part {p} thing flags differ: kept {:#x} vs fresh {:#x}",
+							k_ts & THING_FLAGS_MASK,
+							f_ts & THING_FLAGS_MASK
+						));
+					}
+					let kc = &self.cells[k_cid as usize];
+					let fc = &fresh.cells[f_cid as usize];
+					let slice_of = |cell: &Cell, start: usize| -> Vec<(u32, [u32; 3])> {
+						let mut out = Vec::new();
+						let mut i = start;
+						while i < cell.len {
+							let df = cell.draw_flags[i];
+							if df == REMOVED_DRAW || geometry.draw_parts[(df & DRAW_MASK) as usize] != p as u32 {
+								break;
+							}
+							out.push((df, vec_bits(cell.get_middle(i))));
+							i += 1;
+						}
+						out
+					};
+					let mut k_slice = slice_of(kc, (k_ts & THING_IDX_MASK) as usize);
+					if kc.things_dirty {
+						k_slice.sort_unstable_by_key(|&(df, _)| {
+							let d = df & DRAW_MASK;
+							(u32::from(geometry.draws[d as usize].decal), d)
+						});
+					}
+					let f_slice = slice_of(fc, (f_ts & THING_IDX_MASK) as usize);
+					if k_slice != f_slice {
+						return Err(format!("part {p} thing slice differs: kept {k_slice:?} vs fresh {f_slice:?}"));
+					}
+				}
+			}
+		}
+		Ok(())
 	}
 }
 
