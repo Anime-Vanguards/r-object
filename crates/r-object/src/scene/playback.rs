@@ -765,7 +765,8 @@ fn recorded_device(folder: &std::path::Path) -> Option<String> {
 #[doc(hidden)]
 pub fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
 	use rbx_dom_weak::types::{BrickColor, Color3, Color3uint8, ColorSequence, ColorSequenceKeypoint, Content, ContentId, EnumItem, Font, FontStyle, FontWeight, NumberRange, NumberSequence, NumberSequenceKeypoint, Rect, UDim, UDim2, Vector2, Vector3};
-	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array().map(|array| array.iter().filter_map(nonfinite::number).map(|item| item as f32).collect()) };
+	// (none for a list holding anything else: the numbers after it are not one place further up)
+	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array()?.iter().map(|item| nonfinite::number(item).map(|item| item as f32)).collect() };
 	// "nan", "inf" and "-inf" are numbers where the property is one
 	let spelled = match (value, existing) {
 		(serde_json::Value::String(text), Some(Variant::Float32(_))) => nonfinite::word(text).map(|number| Variant::Float32(number as f32)),

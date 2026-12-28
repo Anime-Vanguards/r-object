@@ -165,7 +165,7 @@ fn luau_path(path: &str) -> Result<String> {
 fn luau_builder(value: &serde_json::Value, existing: Option<&Variant>) -> Result<(String, String)> {
 	let numbers: Vec<f64> = match value {
 		serde_json::Value::Number(number) => vec![number.as_f64().unwrap_or_default()],
-		serde_json::Value::Array(items) => items.iter().filter_map(|item| item.as_f64()).collect(),
+		serde_json::Value::Array(items) => items.iter().map(|item| item.as_f64()).collect::<Option<_>>().with_context(|| format!("timeline: {value} holds what is not a number"))?,
 		serde_json::Value::Bool(flag) => return Ok(("{}".into(), format!("function() return {flag} end"))),
 		serde_json::Value::String(text) => return Ok(("{}".into(), format!("function() return {text:?} end"))),
 		other => bail!("timeline: cannot set {other}"),

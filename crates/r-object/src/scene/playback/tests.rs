@@ -3865,6 +3865,20 @@
 		assert_eq!(document.path_of(store), "Fx.Store");
 	}
 
+	/// A list holding anything but numbers is refused, never read with the numbers after it one place up.
+	#[test]
+	fn a_list_with_a_gap_is_refused() {
+		use rbx_dom_weak::types::{NumberSequence, NumberSequenceKeypoint, Vector3};
+		let sequence = Variant::NumberSequence(NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 1.0, 0.0)] });
+		assert!(variant(&serde_json::json!([[0, 0.25, 0.5], [1, 1, 0]]), Some(&sequence)).is_ok());
+		for gap in [serde_json::json!([[0, null, 0.5], [1, 1, 0]]), serde_json::json!([[0, 0.5], [1, "x", 0]]), serde_json::json!([[0, 1], null])] {
+			assert!(variant(&gap, Some(&sequence)).is_err(), "{gap}");
+		}
+		let vector = Variant::Vector3(Vector3::new(0.0, 0.0, 0.0));
+		assert!(variant(&serde_json::json!([1, null, 2, 3]), Some(&vector)).is_err());
+		assert!(variant(&serde_json::json!([1, 2, 3]), Some(&vector)).is_ok());
+	}
+
 	/// `--set` and `--tween` keep a quoted name's edge spaces, and a path from `game`.
 	#[test]
 	fn a_set_names_an_instance_with_an_edge_space() {
