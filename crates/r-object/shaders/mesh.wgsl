@@ -1022,8 +1022,8 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 }
 
 // The local lights' light on a surface, and with `bare` their glint (`direct_light`: the lights' voxels give a
-// black albedo nothing)
-fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, pixel: vec2<f32>, bare: bool) -> Lit {
+// black albedo nothing). `along` is the vertices' normals as they interpolate, on the side drawn
+fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, along: vec3<f32>, pixel: vec2<f32>, bare: bool) -> Lit {
 	var sum: Lit;
 	sum.light = vec3<f32>(0.0);
 	sum.glint = vec3<f32>(0.0);
@@ -1034,7 +1034,9 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 		return sum;
 	}
 	// far from the camera the lights' voxels light surfaces instead, read 6 studs out along the
-	// geometric normal whichever way the surface faces, no shadows, the diffuse alone (light-far: walls
+	// vertices' normals as they interpolate (`along`, shorter than 1 between two that differ: a ball
+	// beside a lamp under Soft, read a whole 6 studs out along its facets, took 0.4 to 0.9 % less than
+	// recorded) whichever way the surface faces, no shadows, the diffuse alone (light-far: walls
 	// and a ball lit by PointLights of Range 8-60 1,000-2,400 studs off, rms 0.015 of full strength;
 	// SurfaceLights from their face's nearest point), taking over linearly from 580 to 600 studs from
 	// the camera (light-far switch, straddle: halfway at 590 whatever the light's own distance). A
@@ -1049,11 +1051,11 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	// VOXEL_LIGHT_SURFACES), less what parts hold back (the scene board's quality/local-light-q1 to -q10, studio-automation; the
 	// floor 400 studs under a client at level 21 with PrioritizeLightingQuality false, measure-doc/rules-lamps, within 0.3 of 255
 	// on average). A metal takes them as a surface of its colour that is not metal does (the scene board's red Metal ball beside a
-	// PointLight, technology/Compatibility-*, takes 1.01 to 1.03 times that on its sides)
+	// PointLight, technology/Compatibility-*, within 0.4 % on its face)
 	let reach = local_light_reach(world_position);
 	let far = reach.x;
 	let distant = reach.y;
-	let read_at = world_position + geometric_normal * 6.0;
+	let read_at = world_position + along * 6.0;
 	// from the voxels, short of the far surfaces' distance (where a light placed with a playback still
 	// counts in full), the view's baked field holds them all in one sample (render::voxel_field;
 	// voxel_read.wgsl) where it holds the point; the lights' own voxels below otherwise
@@ -1793,10 +1795,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the geometric normal of the side drawn (double-sided meshes show both)
 	let geometric_normal = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
 	// OutdoorAmbient only as far as the light grid sees the sky (Ambient everywhere: lightgrid)
-	// The grid is read along the vertices' normals as they interpolate, which are shorter than 1 between two that differ: the bottom
-	// bevel of a character's R6 limbs reads 183 182 181 181 177 165 151 138 going down where normalised it drew 183 182 182 176 161 150
-	// 142 140, and read this way 183 182 181 181 176 165 151 138 (studio-automation board/sim-53d9d2c characters/R6-plain)
-	let light_grid_sky_sample = light_grid_sky(input.world_position, input.world_normal * select(-1.0, 1.0, front_facing));
+	// The grids of the sky and of the lamps are read along the vertices' normals as they interpolate, which are shorter than 1 between two
+	// that differ: the bottom bevel of a character's R6 limbs reads 183 182 181 181 177 165 151 138 going down where normalised it drew
+	// 183 182 182 176 161 150 142 140, and read this way 183 182 181 181 176 165 151 138 (studio-automation board/sim-53d9d2c
+	// characters/R6-plain)
+	let along = input.world_normal * select(-1.0, 1.0, front_facing);
+	let light_grid_sky_sample = light_grid_sky(input.world_position, along);
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, input.covered_position, geometric_normal) * cloud_sun(input.world_position);
@@ -1817,7 +1821,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (away > 0.0) {
 		color += surface.diffuse_weight * surface.albedo / PI * away * frame.color_shift_bottom.rgb;
 	}
-	let local = local_lights(surface, input.covered_position, n, v, geometric_normal, input.clip.xy, bare);
+	let local = local_lights(surface, input.covered_position, n, v, geometric_normal, along, input.clip.xy, bare);
 	color += local.light;
 	let lit = color;
 

@@ -14,7 +14,7 @@ use rbx_dom_weak::types::{Color3, Enum, Variant};
 use super::docs_light_tests::{Views, lighting};
 use super::*;
 use super::recorded_pictures::{Picture, Place, one_at_a_time};
-use super::recorded_scenes::{MATCH, Shot, VIEW};
+use super::recorded_scenes::{MATCH, Shot, VIEW, Verdict};
 use crate::scene::build::{ModelBuilder, PartSpec};
 
 struct Light {
@@ -421,6 +421,32 @@ fn soft_lamp_lights_a_blocks_foot_as_recorded() {
 		([270, 202], [201.4375, 201.9375, 202.25]),
 		([268, 200], [201.125, 201.4375, 201.9375]),
 	]);
+}
+
+/// Under LightingStyle Soft a ball beside the shadowed lamp of [`soft_lamp_pool_as_recorded`] reads the voxels along its vertices' normals as
+/// they interpolate, which are shorter than 1 between two that differ (mesh.wgsl `local_lights`), so a little under 6 studs out from it:
+/// 48 pixels of a light grey Ball of 2.5 studs at (1.5, 1.25, 1.5), OBJ-TECH's recording `corner-ball-side`, automation/obj-board/side/
+/// soft-lamp/sim-53d9d2c, both takes the same: column, row, red. They are every 16th of the 764 that the place of the reading moves by a
+/// level: read a whole 6 studs out they were 0.9 of 255 darker on average. Needs Roblox's default sky from an install.
+#[test]
+fn a_ball_takes_a_soft_lamps_light_along_its_interpolated_normals_as_recorded() {
+	static BALL: Shot = Shot::installed_at("soft-lamp-corner-ball", [10.0, 8.0, 12.0], [0.0, 1.5, 0.0], 50.0, (640, 360), 21);
+	let recorded: [(usize, usize, u8); 48] = [
+		(328, 177, 239), (313, 179, 238), (325, 180, 238), (339, 181, 236), (338, 183, 235), (311, 185, 235), (331, 186, 233), (336, 187, 233),
+		(311, 189, 234), (305, 190, 233), (345, 191, 232), (312, 193, 233), (330, 194, 230), (344, 195, 231), (313, 197, 231), (345, 198, 229),
+		(347, 199, 228), (351, 200, 227), (340, 201, 226), (350, 202, 226), (318, 203, 226), (321, 204, 225), (298, 205, 227), (342, 205, 224),
+		(333, 206, 223), (300, 207, 226), (350, 207, 224), (319, 208, 223), (352, 208, 224), (323, 209, 222), (307, 210, 225), (346, 210, 223),
+		(306, 211, 225), (348, 211, 223), (332, 212, 220), (302, 213, 224), (338, 213, 220), (309, 214, 223), (343, 214, 220), (316, 215, 220),
+		(341, 215, 219), (318, 216, 220), (309, 217, 220), (338, 217, 218), (335, 218, 217), (325, 219, 217), (335, 220, 213), (331, 222, 210),
+	];
+	BALL.judged(|picture| {
+		let off: Vec<f32> = recorded.iter().map(|&(x, y, red)| f32::from(picture.at(x, y)[0]) - f32::from(red)).collect();
+		let mean = off.iter().sum::<f32>() / off.len() as f32;
+		let worst = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+		let matches = mean.abs() < 0.5 && worst <= MATCH;
+		let misses = if matches { Vec::new() } else { vec![format!("red is {mean} of 255 off on average and {worst} at most: {off:?}")] };
+		Verdict { worst, misses, of: off.len() }
+	});
 }
 
 /// Under LightingStyle Soft the light in each 4-stud voxel is rounded to a whole step after the blur (common.wgsl VOXEL_STEPS), which a
