@@ -243,9 +243,15 @@ impl Studio {
 	/// Puts a flat image of one colour where an install has `rbxasset://{path}`, for a Studio made without one.
 	#[doc(hidden)]
 	pub fn installed_flat(&self, path: &str, color: [u8; 4]) {
+		self.installed(path, 16, &[color; 256]);
+	}
+
+	/// The same with an image `width` pixels wide of these RGBA pixels.
+	#[doc(hidden)]
+	pub fn installed(&self, path: &str, width: u32, pixels: &[[u8; 4]]) {
 		let path = self.state.path().join(NO_INSTALL).join(path);
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-		std::fs::write(path, dds(16, &[color; 256])).unwrap();
+		std::fs::write(path, dds(width, pixels)).unwrap();
 	}
 
 	/// An image `width` pixels wide of these RGBA pixels.

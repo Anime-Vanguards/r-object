@@ -371,7 +371,7 @@ static TERRAIN_TERRAIN_WATERCOLOR_RED: Shot = Shot::installed("audit-terrain-ter
 /// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 4 of 6 differ: [[802, 605], [902, 705]]: [206.2, 146.8, 161.8], Studio [206.784, 145.12, 158.446]; [[1384, 858], [1484, 958]]: [214.0, 122.9, 142.3], Studio [214.653, 120.594, 139.04]; [[1015, 779], [1215, 939]]: [214.4, 129.9, 122.0], Studio [215.251, 129.721, 114.519]; and more"]
+#[ignore = "known failing: 4 of 6 differ: [[802, 605], [902, 705]]: [206.4, 146.7, 161.6], Studio [206.784, 145.12, 158.446]; [[1384, 858], [1484, 958]]: [214.0, 122.7, 142.3], Studio [214.653, 120.594, 139.04]; [[1015, 779], [1215, 939]]: [214.3, 129.7, 122.4], Studio [215.251, 129.721, 114.519]; and more"]
 fn recorded_terrain_watercolor_red() {
 	TERRAIN_TERRAIN_WATERCOLOR_RED.shows_areas_on_average(192, &[
 		([[802, 605], [902, 705]], [206.784, 145.120, 158.446]),
@@ -392,7 +392,7 @@ static TERRAIN_TERRAIN_WATERREFLECTANCE_0: Shot = Shot::installed("audit-terrain
 /// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 2 of 6 differ: [[1436, 597], [1536, 697]]: [84.8, 129.1, 132.0], Studio [87.567, 131.886, 133.387]; [[1380, 852], [1480, 952]]: [84.0, 130.1, 134.9], Studio [81.335, 129.367, 133.332]"]
+#[ignore = "known failing: 2 of 6 differ: [[1436, 597], [1536, 697]]: [84.8, 129.1, 132.0], Studio [87.567, 131.886, 133.387]; [[1380, 852], [1480, 952]]: [84.1, 130.1, 134.9], Studio [81.335, 129.367, 133.332]"]
 fn recorded_terrain_waterreflectance_0() {
 	TERRAIN_TERRAIN_WATERREFLECTANCE_0.shows_areas_on_average(192, &[
 		([[804, 607], [904, 707]], [81.979, 130.114, 134.430]),
@@ -413,7 +413,7 @@ static TERRAIN_TERRAIN_WATERREFLECTANCE_1: Shot = Shot::installed("audit-terrain
 /// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 4 of 6 differ: [[802, 605], [902, 705]]: [102.1, 163.4, 179.9], Studio [101.486, 162.369, 177.34]; [[1434, 597], [1534, 697]]: [100.9, 158.0, 172.5], Studio [103.009, 158.663, 171.71]; [[1384, 858], [1484, 958]]: [88.2, 148.0, 169.0], Studio [85.572, 146.883, 167.158]; and more"]
+#[ignore = "known failing: 4 of 6 differ: [[802, 605], [902, 705]]: [102.1, 163.3, 179.7], Studio [101.486, 162.369, 177.34]; [[1434, 597], [1534, 697]]: [100.3, 157.8, 172.3], Studio [103.009, 158.663, 171.71]; [[1384, 858], [1484, 958]]: [88.0, 147.8, 169.0], Studio [85.572, 146.883, 167.158]; and more"]
 fn recorded_terrain_waterreflectance_1() {
 	TERRAIN_TERRAIN_WATERREFLECTANCE_1.shows_areas_on_average(192, &[
 		([[802, 605], [902, 705]], [101.486, 162.369, 177.340]),
@@ -433,7 +433,7 @@ static TERRAIN_TERRAIN_WATERTRANSPARENCY_0: Shot = Shot::installed("audit-terrai
 /// 2026-12-24-181243-e489d0 (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of 6 differ: [838, 653]: [58.2, 150.7, 176.4], Studio [58.371, 153.333, 178.605]; [1440, 906]: [51.9, 141.4, 171.6], Studio [39.617, 136.201, 166.484]; [1117, 859]: [46.5, 139.5, 160.3], Studio [59.051, 144.967, 145.875]"]
+#[ignore = "known failing: 3 of 6 differ: [838, 653]: [58.0, 150.7, 176.4], Studio [58.371, 153.333, 178.605]; [1440, 906]: [51.5, 141.4, 171.6], Studio [39.617, 136.201, 166.484]; [1117, 859]: [45.1, 138.9, 161.2], Studio [59.051, 144.967, 145.875]"]
 fn recorded_terrain_watertransparency_0() {
 	TERRAIN_TERRAIN_WATERTRANSPARENCY_0.shows_on_average(&[
 		([838, 653], [58.371, 153.333, 178.605]),
@@ -454,7 +454,7 @@ static TERRAIN_TERRAIN_WATERTRANSPARENCY_1: Shot = Shot::installed("audit-terrai
 /// (studio-automation), the mean of both, each of 192 pictures 37 frames apart. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 4 of 6 differ: [[808, 603], [908, 703]]: [152.3, 178.3, 181.1], Studio [152.816, 177.892, 178.707]; [[1452, 611], [1552, 711]]: [147.7, 171.9, 175.3], Studio [150.708, 174.041, 175.682]; [[1380, 852], [1480, 952]]: [151.4, 168.6, 170.5], Studio [150.506, 167.995, 168.279]; and more"]
+#[ignore = "known failing: 4 of 6 differ: [[808, 603], [908, 703]]: [152.4, 178.3, 181.0], Studio [152.816, 177.892, 178.707]; [[1452, 611], [1552, 711]]: [147.6, 171.8, 175.1], Studio [150.708, 174.041, 175.682]; [[1380, 852], [1480, 952]]: [151.3, 168.5, 170.5], Studio [150.506, 167.995, 168.279]; and more"]
 fn recorded_terrain_watertransparency_1() {
 	TERRAIN_TERRAIN_WATERTRANSPARENCY_1.shows_areas_on_average(192, &[
 		([[808, 603], [908, 703]], [152.816, 177.892, 178.707]),
@@ -474,7 +474,7 @@ static TERRAIN_TERRAIN_WATERWAVESIZE_0: Shot = Shot::installed("audit-terrain-te
 /// 2026-12-24-181034-133230 (studio-automation), the mean of both, each of 24 pictures 0.75 seconds apart. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [856, 653]: [97.8, 159.6, 176.7], Studio [95.59, 160.962, 178.54]; [1486, 647]: [85.7, 151.5, 172.2], Studio [89.74, 153.634, 172.956]; [700, 904]: [86.4, 149.5, 169.8], Studio [89.447, 150.895, 169.056]; and more"]
+#[ignore = "known failing: 5 of 6 differ: [856, 653]: [98.6, 159.6, 176.6], Studio [95.59, 160.962, 178.54]; [1486, 647]: [85.1, 151.2, 171.9], Studio [89.74, 153.634, 172.956]; [700, 904]: [86.2, 149.2, 169.7], Studio [89.447, 150.895, 169.056]; and more"]
 fn recorded_terrain_waterwavesize_0() {
 	TERRAIN_TERRAIN_WATERWAVESIZE_0.shows_on_average(&[
 		([856, 653], [95.59, 160.962, 178.54]),
@@ -495,7 +495,7 @@ static TERRAIN_TERRAIN_WATERWAVESIZE_1: Shot = Shot::installed("audit-terrain-te
 /// (studio-automation), the mean of both, each of 384 pictures 37 frames apart. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 5 of 6 differ: [[800, 603], [900, 703]]: [106.9, 162.5, 175.4], Studio [108.683, 161.912, 171.779]; [[1452, 611], [1552, 711]]: [94.7, 154.9, 171.5], Studio [99.96, 156.174, 169.527]; [[1390, 862], [1490, 962]]: [87.8, 147.5, 168.6], Studio [85.36, 146.168, 166.696]; and more"]
+#[ignore = "known failing: 5 of 6 differ: [[800, 603], [900, 703]]: [106.8, 162.5, 175.3], Studio [108.683, 161.912, 171.779]; [[1452, 611], [1552, 711]]: [94.0, 154.6, 171.3], Studio [99.96, 156.174, 169.527]; [[1390, 862], [1490, 962]]: [87.6, 147.3, 168.7], Studio [85.36, 146.168, 166.696]; and more"]
 fn recorded_terrain_waterwavesize_1() {
 	TERRAIN_TERRAIN_WATERWAVESIZE_1.shows_areas_on_average(384, &[
 		([[800, 603], [900, 703]], [108.683, 161.912, 171.779]),

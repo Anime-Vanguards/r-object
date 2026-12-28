@@ -567,3 +567,66 @@ fn far_water_mirrors_by_the_quality_level() {
 		assert_eq!(green(quality, ahead), mirrors, "level {quality}, {ahead} studs ahead");
 	}
 }
+
+/// Where a green post 40 studs behind the middle of the pool shows on the picture's middle row, as smooth water or water with the ripple maps
+/// installed mirrors it, from 12 studs over the water and 30 before the pool's middle.
+fn mirrored_row(studio: &Studio) -> Vec<bool> {
+	let post = green_post().with_property("CFrame", CFrame::new(Vector3::new(0.0, 20.0, -42.0), Matrix3::identity()));
+	let scene = pool(studio, [0.0; 3], 0.0, 1.0, Some(post), ambient, 0.0);
+	let view = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 12.0, 30.0], target: [0.0; 3], fov: 60.0 }, ..above(70.0, Some(21)) };
+	let (images, _) = studio.renderer.render(&scene, &[view]).unwrap();
+	images[0].rgba.as_chunks::<4>().0[100 * 200..101 * 200].iter().map(|pixel| pixel[1] > 60).collect()
+}
+
+/// The ripples turn what the water mirrors by 0.195 to 0.22 of their lean: posts mirrored in Studio's water, 25 to 170 studs away in six states of its
+/// ripples, spread as far to the side as that (studio-automation water-mirror, first camera, levels 16 to 21, two takes). With maps that lean 0.7
+/// along X all over, the test's own, the post's image moves to the side as a whole.
+#[test]
+fn ripples_turn_the_mirror_by_a_fifth_of_their_lean() {
+	const LEAN: f32 = 0.7;
+	let studio = Studio::without_an_install("water-mirror-lean");
+	for map in 1..=24 {
+		studio.installed_flat(&format!("textures/water/normal_{map:02}.dds"), [128, 128, 128, 216]);
+	}
+	let middle = |row: &[bool]| {
+		let shown: Vec<f32> = row.iter().enumerate().filter(|(_, green)| **green).map(|(x, _)| x as f32 + 0.5).collect();
+		assert!(shown.len() > 12, "no post in the water: {shown:?}");
+		(shown.iter().sum::<f32>() / shown.len() as f32 - 100.0).abs()
+	};
+	let shown = middle(&mirrored_row(&studio));
+	// the same row by the mirror's law, for a `share` of the lean
+	let eye = Vec3::new(0.0, 12.0, 30.0);
+	let ahead = -eye.normalize();
+	let up = Vec3::X.cross(ahead);
+	let by_law = |share: f32| {
+		let mirror = Vec3::new(share * LEAN, (1.0 - LEAN * LEAN).sqrt(), 0.0).normalize();
+		let row: Vec<bool> = (0..200)
+			.map(|x| {
+				let to = ahead + 30.0f32.to_radians().tan() / 100.0 * ((x as f32 + 0.5 - 100.0) * Vec3::X - 0.5 * up);
+				let (water, ray) = (eye - to * (eye.y / to.y), to - 2.0 * to.dot(mirror) * mirror);
+				(water.x - ray.x / ray.z * (water.z + 40.0)).abs() < 4.0
+			})
+			.collect();
+		middle(&row)
+	};
+	let (least, most) = (by_law(0.195), by_law(0.22));
+	assert!(shown > least - 0.5 && shown < most + 0.5, "{shown} pixels to the side, not {least} to {most}");
+}
+
+/// Water at a flat angle reads its ripples as wide across the view as along it, so stripes that run along the view are gone there, where a map
+/// read along the view alone would show them and tear what the water mirrors: Studio's far posts spread 4.8 pixels to the side in the water, 10.6 with
+/// maps read that way and 4.7 without (studio-automation water-mirror, first camera, levels 16 to 21, two takes). The maps are the test's own: stripes
+/// 0.16 studs wide, on water that shows 0.19 studs to a pixel across the view and 0.5 along it.
+#[test]
+fn far_ripples_are_read_as_wide_as_they_are_long() {
+	let studio = Studio::without_an_install("water-mirror-wide");
+	let stripes: Vec<[u8; 4]> = (0..256 * 256).map(|texel| [128, 128, 128, if texel % 4 < 2 { 32 } else { 224 }]).collect();
+	for map in 1..=24 {
+		studio.installed(&format!("textures/water/normal_{map:02}.dds"), 256, &stripes);
+	}
+	let striped = mirrored_row(&studio);
+	let smooth = mirrored_row(&Studio::without_an_install("water-mirror-smooth"));
+	assert!(smooth.iter().filter(|green| **green).count() > 12, "no post in the water");
+	let off = striped.iter().zip(&smooth).filter(|(striped, smooth)| striped != smooth).count();
+	assert!(off <= 2, "{off} pixels of the row torn");
+}

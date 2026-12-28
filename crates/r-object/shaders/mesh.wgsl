@@ -2061,16 +2061,21 @@ const WATER_GRAZING: vec2<f32> = vec2<f32>(1.07, 2.42);
 // corner, so that here too the same place always looks the same. Found by
 // matching the maps to how the water shifts a striped floor under it: 0.94 correlation over 200 x 200 studs with Studio's draw read
 // off the picture, 0.52 with the corners elsewhere on the grid.
-// The lean bends what is behind the water by WATER_BEND of the picture's width and height, whatever the depth, distance or view. The
-// sky's reflection takes WATER_MIRROR of it (96 % of the pixels of a sky white above and black around fall on the right side), and the
-// sun's glint all of it: GGX of width 0.08, on top of the water whatever its colour, WaterTransparency and WaterReflectance.
+// The lean bends what is behind the water by WATER_BEND of the picture's width and height, whatever the depth, distance or view. What
+// the water mirrors, the sky and parts alike, takes WATER_MIRROR of it, and the sun's glint all of it: GGX of width 0.08, on
+// top of the water whatever its colour, WaterTransparency and WaterReflectance.
 // The glint fades linearly with the view depth, to none at the level's per-pixel radius (crate::quality::Quality::lit_radius, counted
 // from the camera here): a black sea under the sun alone at levels 1 to 21 fades to none at 72 studs at 7, 241 at 10, 590 at 14, 1,064
 // at 18 and about 1,200 from 19, and under PrioritizeLightingQuality false at 57 at 11, 237 at 14 and 912 at 18.
+// The maps are read as wide each way as WATER_SHARPER of a pixel's longer side in them, not along that side (no anisotropy), so far
+// water is smoother across the view than its maps. Posts mirrored 25 to 170 studs away in six states of the ripples give both numbers:
+// the share 0.205 (0.195 to 0.22) and the width 0.71 (0.64 to 0.78) (studio-automation water-mirror, first camera, levels 16 to 21,
+// two takes).
 const WATER_TILE: f32 = 20.0;
 const WATER_GRID: f32 = 4.0;
 const WATER_BEND: f32 = 0.05;
-const WATER_MIRROR: f32 = 0.25;
+const WATER_MIRROR: f32 = 0.21;
+const WATER_SHARPER: f32 = 0.7071;
 const WATER_GLINT: f32 = 0.46;
 const WATER_GLINT_ROUGHNESS: f32 = 0.28;
 
@@ -2091,10 +2096,13 @@ fn water_ripple(instance: u32, at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> v
 	var corners = array<vec2<i32>, 3>(vec2<i32>(cell) + select(1, 0, near), vec2<i32>(cell) + vec2<i32>(1, 0), vec2<i32>(cell) + vec2<i32>(0, 1));
 	let between = frame.sun_untinted.w;
 	var lean = vec2<f32>(0.0);
+	let wide = WATER_SHARPER * max(length(dx), length(dy));
+	let wide_x = vec2<f32>(wide, 0.0);
+	let wide_y = vec2<f32>(0.0, wide);
 	for (var i = 0u; i < 3u; i++) {
 		let uv = water_corner(corners[i]) - at / WATER_TILE;
-		let first = mat_sample_grad(instance, MAT_COLOR, uv, dx, dy).ag;
-		let second = mat_sample_grad(instance, MAT_EMISSIVE, uv, dx, dy).ag;
+		let first = mat_sample_grad(instance, MAT_COLOR, uv, wide_x, wide_y).ag;
+		let second = mat_sample_grad(instance, MAT_EMISSIVE, uv, wide_x, wide_y).ag;
 		lean += weights[i] * (mix(first, second, between) * NORMAL_RANGE - 1.0);
 	}
 	return lean;

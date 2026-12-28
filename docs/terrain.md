@@ -113,8 +113,9 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
     350 from 18 (own: Studio's end lies between 150 and 222, and between 306 and 400).
   - Parts with Transparency and Glass do not show through it, as in Studio.
   - Ripples bend what is behind it by up to 0.05 of the picture's width and height, whatever the depth or distance (from graphics
-    quality level 16, as Glass). They turn the sky's reflection by a quarter of their lean, and break the sun's highlight into
-    glints. The glints fade with the view depth to none where the level stops lighting parts per pixel: 73 studs at level 7, 257 at
+    quality level 16, as Glass). They turn what the water mirrors by about a fifth of their lean, and break the sun's highlight into
+    glints. Far water is smoother than the maps are, as in Studio: they are read there without anisotropic filtering.
+    The glints fade with the view depth to none where the level stops lighting parts per pixel: 73 studs at level 7, 257 at
     10, 1,200 from 19, and none through 4. The ripples are a loop of 24 normal maps in the user's Studio install, read from there at
     run time: without an install the water is smooth and has no glints. A tile is 20 studs wide, moved by its own tenths of a
     tile at each corner of the 4-stud grid. Studio's are fixed by the place too: filling the same cells again gives the same
