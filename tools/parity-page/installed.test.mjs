@@ -24,7 +24,7 @@ fn sunlit_a() {
 	SUNLIT.shows(&[]);
 }
 
-/// Decides "b". Judged by its faces. ${NEEDS_SKY}
+/// Decides "b". Compares the statistics of its faces (mean, contrast). ${NEEDS_SKY}
 #[test]
 fn sunlit_b() {
 	shows_faces(&SUNLIT, "b");

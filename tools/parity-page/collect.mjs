@@ -521,7 +521,7 @@ export function knownToDiffer(ignore) {
 // What the page says of the blocks whose texture Studio places differently each time a part is built (render/recorded_faces.rs):
 // `tests`, the documented tests with their comments. Null without any.
 export function facesNote(tests) {
-	const judged = tests.filter((t) => /\bJudged by its faces\b/.test(t.doc));
+	const judged = tests.filter((t) => /\bCompares the statistics of its faces\b/.test(t.doc));
 	if (judged.length === 0) return null;
 	const away = judged.filter((t) => t.away).length;
 	return `Roblox places many textures differently each time a part is built, so no two recordings of such a block look alike. For ${judged.length} recorded blocks we compare the average colour, the contrast and the size of the pattern on each face instead of single pixels. ${away ? `Roblox's own recordings settle ${judged.length - away} of them that way; the other ${away} are not measured.` : "Roblox's own recordings settle all of them that way."}`;

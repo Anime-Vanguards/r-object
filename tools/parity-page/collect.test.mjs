@@ -105,10 +105,14 @@ test('a measured rule known to differ is a miss, one that is not measured stays 
 
 test('the page says how many blocks are judged by their faces, and how many of them the recordings settle', () => {
 	assert.equal(facesNote([{ doc: 'Decides "a". Points: its top.', away: false }]), null);
-	const doc = 'Decides "a". Judged by its faces.';
+	const doc = 'Decides "a". Compares the statistics of its faces (mean, contrast and texture measures).';
 	const note = facesNote([{ doc, away: false }, { doc, away: false }, { doc, away: true }, { doc, away: false }, { doc: 'Decides "b".', away: false }]);
 	assert.match(note, /^Roblox places many textures differently each time.*For 4 recorded blocks/);
 	assert.match(note, /Roblox's own recordings settle 3 of them that way/);
+	// (r-object's own tests that are judged that way say so in the words the note counts them by)
+	const own = sourceTests(readFileSync(new URL('../../crates/r-object/src/render/recorded_materials_tests.rs', import.meta.url), 'utf8')).filter((t) => t.body.includes('\tshows_faces('));
+	assert.ok(own.length > 0);
+	assert.deepEqual(own.filter((t) => !facesNote([t])).map((t) => t.fn), []);
 });
 
 test('an item with several cases is covered for a remark only by a test that writes the case\'s whole name', () => {
