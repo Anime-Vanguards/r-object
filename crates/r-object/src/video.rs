@@ -1923,7 +1923,8 @@ impl CopyRuns {
 	}
 
 	fn start(copies: &[VideoCopy], ffmpeg: Option<&Path>, (width, height): (u32, u32), fps: f32) -> Result<CopyRuns> {
-		let mut runs = Vec::new();
+		// (a copy that cannot start stops the ones before it: dropped)
+		let mut started = CopyRuns::none();
 		for copy in copies {
 			let ffmpeg = ffmpeg.context("a copy needs ffmpeg (R_OBJECT_FFMPEG, PATH or winget's Gyan.FFmpeg)")?;
 			let muxer = match copy.file.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -1936,7 +1937,7 @@ impl CopyRuns {
 			if let Some(parent) = copy.file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
 				std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
 			}
-			let temporary = copy.file.with_extension(format!("tmp{}", std::process::id()));
+			let temporary = output::temporary_of(&copy.file);
 			let rate = format!("{}", (fps * 1000.0).round() / 1000.0);
 			let tags = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv", "-chroma_sample_location", "center"];
 			let mut command = Command::new(ffmpeg);
@@ -1946,27 +1947,29 @@ impl CopyRuns {
 			command.args(["-f", muxer]).arg(&temporary).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
 			let input = encoder_input(&mut command);
 			below_normal(&mut command);
-			let mut child = command.spawn().with_context(|| format!("starting {}", ffmpeg.display()))?;
-			let mut stderr = child.stderr.take().context("ffmpeg's stderr")?;
-			let errors = std::thread::spawn(move || {
+			let child = command.spawn().with_context(|| format!("starting {}", ffmpeg.display()))?;
+			started.runs.push(CopyRun { child, frames: None, writer: None, errors: None, temporary, target: copy.file.clone() });
+			let run = started.runs.last_mut().expect("the one just started");
+			let mut stderr = run.child.stderr.take().context("ffmpeg's stderr")?;
+			run.errors = Some(std::thread::spawn(move || {
 				let mut text = String::new();
 				let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
 				text
-			});
+			}));
 			let mut input: Box<dyn Write + Send> = match input {
 				Some(file) => Box::new(file),
-				None => Box::new(child.stdin.take().context("ffmpeg's stdin")?),
+				None => Box::new(run.child.stdin.take().context("ffmpeg's stdin")?),
 			};
 			let (frames, queue) = sync_channel::<Arc<Vec<u8>>>(COPY_QUEUE);
-			let writer = std::thread::Builder::new().name("r-object-copy".into()).spawn(move || -> std::io::Result<()> {
+			run.writer = Some(std::thread::Builder::new().name("r-object-copy".into()).spawn(move || -> std::io::Result<()> {
 				for frame in queue {
 					input.write_all(&frame)?;
 				}
 				Ok(())
-			})?;
-			runs.push(CopyRun { child, frames: Some(frames), writer: Some(writer), errors: Some(errors), temporary, target: copy.file.clone() });
+			})?);
+			run.frames = Some(frames);
 		}
-		Ok(CopyRuns { runs, buffers: Vec::new() })
+		Ok(started)
 	}
 
 	fn is_empty(&self) -> bool {
