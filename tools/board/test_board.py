@@ -1307,6 +1307,76 @@ class Score(unittest.TestCase):
 		self.assertEqual((got["context"]["world"][0]["props"], got["draw_key"]), ([["Name", "P"]], "k-draw-3"))
 		self.assertEqual(case["context"]["world"][0]["children"][0]["props"], [["Size", 5]])
 
+	def test_clothes_on_an_r15_body_are_a_random_scene_without_a_clock(self):
+		"""Roblox lays them another way on every body; nothing moves, so a picture counts from the scene's own wait on, and none before it."""
+		import chance
+		case = lambda **rig: {"group": "avatars", "name": "made-up", "key": "k", "context": {"rigs": [{"type": "R15", **rig}]}}
+		self.assertTrue(board.dressed(case(shirt="a.png")) and board.dressed(case(pants="a.png")) and board.dressed(case(graphic="a.png")))
+		self.assertFalse(board.dressed(case()) or board.dressed(case(type="R6", shirt="a.png")) or board.dressed({"context": None}))
+		self.assertEqual(chance.renamed(case(shirt="a.png"), 3)["draw_key"], "k-draw-3")
+		with self.assertRaises(SystemExit):
+			chance.renamed({**case(), "context": {"world": []}}, 3)
+		with tempfile.TemporaryDirectory() as t:
+			for n, seconds in (("early", .4), ("due", 1), ("later", 9)):
+				Path(t, f"{n}.webp").write_bytes(b"")
+				Path(t, f"{n}.json").write_text(json.dumps({"times": {"seconds": seconds, "frames": round(seconds * 60)}, "view": {"scene": "avatars/made-up", "step": "true"}}))
+			names = lambda *still: sorted(p.stem for p in chance.pictures_of([t], {"avatars/made-up": 60}, None, *still)["avatars/made-up"]["true"][Path(t).name])
+			self.assertEqual((names(), names({"avatars/made-up"})), (["due"], ["due", "later"]))
+
+	def test_what_a_script_builds_and_glass_are_placed_anew_too(self):
+		wood, glass, plastic = ({"$e": f"Material.{name}"} for name in ("Wood", "Glass", "SmoothPlastic"))
+		for context in ({"world": [{"class": "Part", "props": [["Material", glass]]}]}, {"meshes": [{"shape": "quad", "props": [["Material", wood]]}]},
+				{"grids": [{"n": 4, "props": [["Material", wood]]}]}, {"rig": {"accessories": [{"shape": "Block", "props": [["Material", wood]]}]}}):
+			self.assertTrue(board.places_anew({"context": context}))
+			self.assertFalse(board.places_textures({"context": context}))
+		self.assertFalse(board.places_anew({"context": {"meshes": [{"props": [["Material", plastic], ["Name", "Wood"]]}]}}))
+		self.assertFalse(board.places_anew({"context": {"world": [{"props": [["Font", {"$e": "Font.Glass"}]]}]}}))
+		# (a dressed R15 body's takes differ by its clothes: its plate's Wood doesn't make it a scene to fit in windows)
+		rig = lambda **worn: {"context": {"rigs": [{"type": "R15", "accessories": [{"props": [["Material", wood]]}], **worn}]}}
+		self.assertEqual((board.places_anew(rig()), board.places_anew(rig(shirt="a.png"))), (True, False))
+
+	def test_a_scene_shown_in_one_of_two_ways_matches_either(self):
+		"""Two equal panels in one place: red in front in some sessions, blue in others."""
+		import numpy as np
+		from PIL import Image
+		case = {"group": "coplanar", "name": "order-equal-red-first", "key": "k" * 24, "size": [320, 180], "quality": 21, "context": {}}
+		red, blue = (np.full((180, 320, 3), 120, dtype=np.uint8) for _ in range(2))
+		red[40:140, 60:260], blue[40:140, 60:260] = (200, 20, 20), (20, 20, 200)
+		half, wrong = red.copy(), red.copy()
+		half[40:140, 160:260], wrong[40:140, 60:260] = (20, 20, 200), (20, 200, 20)
+
+		def score(shown, mine):
+			with tempfile.TemporaryDirectory() as folder:
+				root = Path(folder)
+				refs = root / "refs" / "made-up" / case["key"]
+				refs.mkdir(parents=True)
+				(root / "run" / "coplanar").mkdir(parents=True)
+				for n, frame in enumerate(shown, 1):
+					Image.fromarray(frame).save(refs / f"take-{n}.webp", lossless=True)
+					(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+				Image.fromarray(mine).save(root / "run" / "coplanar" / f"{case['key']}.png")
+				with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+					return board.score_case(case, root / "run")
+		shown = [red, blue, blue, red, blue]
+		for mine, nearest in ((red, 0), (blue, 1)):
+			got = score(shown, mine)
+			self.assertEqual((got["status"], got["takes"], got["either"]), ("matches", 5, {"takes": [2, 3], "nearest": nearest}))
+		for mine in (half, wrong):
+			self.assertEqual(score(shown, mine)["status"], "differs", "neither of the two")
+		for few in ([red, red], [red, blue], [red, red, blue], [red, red, blue, blue, wrong, wrong]):
+			got = score(few, red)
+			self.assertEqual(got["status"], "varies", "each of the two pictures needs two takes, and there are no more than two")
+			self.assertIn("one of two ways", got["reason"])
+
+	def test_no_retired_scene_is_on_the_board_and_each_names_one_that_is(self):
+		names = {f"{c['group']}/{c['name']}" for c in board.all_cases(None, 0)}
+		gone = board.retired()
+		self.assertEqual(set(gone) & names, set())
+		self.assertEqual({old: row["now"] for old, row in gone.items() if row["now"] not in names}, {})
+		self.assertTrue(all(row["why"] for row in gone.values()))
+		self.assertEqual(sorted(gone), list(gone), "in order of name")
+		self.assertEqual({f"{g}/{n}" for g, n in board.night_scenes()} & set(gone), set(), "a retired scene leaves the night column too")
+
 	def test_a_material_variant_with_its_own_texture_places_textures(self):
 		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]]}
 		part = {"class": "Part", "props": [["Material", {"$e": "Material.Plastic"}], ["MaterialVariant", "V"]]}

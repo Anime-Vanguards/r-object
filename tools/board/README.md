@@ -132,8 +132,10 @@ materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by 
 - The window fit is for that one cause (2026-12-19). A scene whose takes vary that much is window-fitted only when its own
   parts use a textured material (`TEXTURED_MATERIALS`, `places_textures`) or a MaterialVariant with a texture map of its own.
   One whose takes vary for another reason (moving content, content that differs between sessions) isn't measured (`varies`),
-  unless the next point shows a miss. A material that a scene's script sets (on a mesh it builds, or terrain) is not seen, so
-  such a scene counts as varying for another reason.
+  unless the next point shows a miss.
+- Since 2026-12-28 what a scene's script builds counts too (`places_anew`: a grid's parts, a mesh, an accessory's handle), and so
+  does Glass, whose faint smudges lie elsewhere in every session. Before, 19 such scenes counted as varying for another reason, 8 of them
+  without a verdict. A dressed R15 body never is such a scene ("Random scenes"), whatever it carries.
 - Such a scene can still be shown to differ (2026-12-23, `rest_tests`). The pixels where the takes are more than 2 levels apart are left
   out, and those where r-object is that far from every take, as it places such content anew too, each with the 8 px around it. If the tiles'
   tests fail on what is left, the scene differs there and its reason says so. If they pass, nothing is shown and the scene isn't measured.
@@ -264,9 +266,16 @@ A take recorded again makes its start file void (it names the picture's hash), a
 
     python tools/board/starts.py --cases <cases.json> --takes "<refs>/{key}/take-?.webp" --images <images.json> --noise <Studio>/content/textures/noise.dds
 
+### One of two ways
+
+Of two equal panels in the same place, the client shows one in front in some sessions and the other in the rest. Such a scene is named in
+`EITHER`, by hand and never by what its takes show. Its takes are put together by the picture they show. There must be two such groups of
+two takes or more, and r-object matches when it draws either picture, by the ordinary rule.
+
 ### Random scenes
 
-A Fire, Smoke, Sparkles or Explosion has random particles, so no two pictures of one agree pixel by pixel. `chance.py` compares many
+A Fire, Smoke, Sparkles or Explosion has random particles, so no two pictures of one agree pixel by pixel. The same goes for clothes on an R15
+body built from Parts, which the client lays another way on every such body it builds (on Roblox's own body meshes they always lie the same). `chance.py` compares many
 pictures of each side instead (its head says how), and `score --chance <its file>` puts its verdicts in place of the pixels'. It
 covers 85 scenes.
 
@@ -294,6 +303,12 @@ words for whoever records the scenes again. The page takes its reason from the l
 `page.mjs` turns each of `board.py`'s texts into one of them, `DIFFERS` does the same for a scene that differs for a reason of its own,
 and `COLUMNS` names the page's other categories. A status, text or column they don't know stops the collect, so a change to
 `board.py`'s words comes with its row there.
+
+### Retired scenes
+
+A scene that no recording can decide is asked again in a way recordings can: water held still, a beam after half a second and not after 30
+frames, a night fire under a sky without stars. The old one then leaves the board. `retired.json` names it, the scene that asks its question now and why;
+`load_groups` leaves it out, and a test checks that every new scene is there. A scene is never dropped without one.
 
 ### Tried on the client
 

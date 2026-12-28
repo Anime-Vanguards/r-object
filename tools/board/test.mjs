@@ -287,12 +287,23 @@ test('a scene of random particles is judged by many pictures, and says what they
 	const last = (extra) => caseResults(fire(extra)).lines.at(-1);
 	assert.match(last({ chance: { ...chance, sees: 'coarse' } }), /can't show a colour less than 20 % off or an effect less than 30 % too faint$/);
 	assert.doesNotMatch(last({}), /can't show/);
+	assert.match(last({}), /^The random particles as a whole/);
+	assert.match(last({ group: 'avatars' }), /^The clothes as a whole/);
 	assert.doesNotMatch(last({ status: 'differs', chance: { ...off, sees: 'coarse' } }), /can't show/);
-	const waits = boardCategory(board([fire({ status: 'varies', reason: 'its random particles show too faintly for this check: pictures of it made wrong on purpose pass too' }),
-		fire({ name: 'night', status: 'varies', reason: "the client's sessions of its random particles lie further apart than this check allows" }),
-		fire({ name: 'smoke', status: 'unchecked', reason: "too few pictures of its random particles yet: 8 of Roblox's" })])).category;
+	const waits = boardCategory(board([fire({ status: 'varies', reason: 'what is random in it shows too faintly for this check: pictures of it made wrong on purpose pass too' }),
+		fire({ name: 'night', status: 'varies', reason: "the client's own sessions of what is random in it lie further apart than this check allows" }),
+		fire({ name: 'smoke', status: 'unchecked', reason: "too few pictures of what is random in it yet: 8 of Roblox's" })])).category;
 	assert.deepEqual(waits.groups[0].notMeasured.map((c) => c.reason), ['recording-unclear', 'recordings-disagree', 'recording-incomplete']);
 	assert.ok(boardCategory(board([fire({})])).category.how.some((p) => /matches only if pictures of it made wrong on purpose fail the same check\.$/.test(p)));
+});
+
+test('a scene Roblox shows in one of two ways says so, and the page says how many scenes were replaced', () => {
+	const either = scene('shapes', 'equal', { either: { takes: [3, 3], nearest: 0 } });
+	assert.match(caseResults(either).lines[0], /Roblox shows it in one of two ways, another each time, and r-object has to draw one of them$/);
+	assert.doesNotMatch(caseResults(scene('shapes', 'block', {})).lines[0], /two ways/);
+	const said = (extra) => boardCategory({ ...board([scene('shapes', 'block', {})]), ...extra }).category.how.filter((p) => /earlier scenes are gone/.test(p));
+	assert.deepEqual(said({}), []);
+	assert.match(said({ retired: { 'shapes/a': 'shapes/block', 'shapes/b': 'shapes/block' } })[0], /^2 earlier scenes/);
 });
 
 test('a night scene has one verdict: Night skies says of every scene what Scenes says', () => {

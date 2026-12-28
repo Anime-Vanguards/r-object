@@ -2,6 +2,36 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-28: the board is drawn with today's r-object, and 114 fewer scenes go without a score
+
+1,716 of 4,120 scenes match, 911 of 3,995 before. 2,295 differ (2,869 before) and 109 aren't measured (215 before). The pictures are r-object's as of d5514cdf;
+the last ones were of 25 December (f441afcc). Where the change comes from:
+
+- **r-object draws better:** 752 scenes that differed match now, on the same recordings and rules. The largest groups are ambient, tricks, sun, neon, coplanar and colour. 23 matches are
+  lost, all by a few levels (listed below). The name tags are
+  drawn anew too, with today's r-interface: 15 of 61 match, 1 before.
+- **Random scenes:** of the 85 judged by many pictures, 9 more match and 1 is lost (effects/fuzz-15).
+- **New recordings:** 98 scenes that had none with proven textures have two takes now: 40 MaterialVariants, 46 scenes that mix Plastic with other textures or images
+  (recorded in Studio), the 8 scenes of `quality/materials-*` and 4 others. 24 match, 74 differ.
+- **New scenes:** 132 of SurfaceAppearances get their first score with this entry, and CorrodedMetal under Soft lighting. 28 match, 105 differ.
+- **A wider rule for textures that lie elsewhere in every session:** a scene is fitted window by window when any part of it wears such a texture, also one that its script builds, such as a mesh or a
+  plate on a body. Glass counts too: its faint smudges move as well. Before, only a scene's own parts of a listed material counted, so 8 of these scenes had no score. 21 scenes
+  are judged this way now: 16 match and 5 differ. A dressed R15 body is left out, since its clothes would let a wrong body pass.
+- **Eight flipbooks leave the board:** emitted from a Part, a particle starts at a random spot, so no two recordings agree. The same eight on an Attachment were on the board
+  already. `retired.json` names each scene that left, the one that asks its question now, and why.
+
+**Ten scenes that differed have no score now.** Everything that can be compared matches, and what is left can't decide them: six night views hold too few stars, composite/greenhouse-inside is a day
+scene whose bright grass was taken for stars, and avatars/fuzz-04, materials-legacy/Plastic-green-floor and sky/clouds-0.6-0.7-clock-17.8 change from session to session. They are asked again in the next entry.
+
+**Lost matches (24):**
+
+- The contact shade was fitted anew (edges/bar-black-on-white-45deg, fence-d10, decal-alpha-edge-d30, zoo-1280x720), and settles over a client's 24 frames in a change that isn't on main yet.
+- What counts as white in the light (lights/fuzz-16, many-16, surface-face-Front, coplanar/coplanar-d400 and coplanar-d400-swapped, banding/beam-gradient-color), and the glow (lights/point-brightness-5).
+- How the sky's light mixes with the closed grid and is shown (quality/shadows-q5, materials/fuzz-14, materials/Metal-floor-grazing, lighting-style/shiny-Future-Realistic-quality).
+- 2022 Metal's colour map (color/Metal-transparency-0.01).
+- Chance of r-object's one night sky, whose count of faint stars is just outside (composite/campfire-night, banding/big-ball-point-night, sky/sky-object-0).
+- No cause found yet: edges/silhouette-ball-sky, materials/Slate-night-pointlight, materials/Ice-night-pointlight, materials-legacy/row3-night-lamp, effects/fuzz-15.
+
 ## 2026-12-28: 64 scenes of deeper relief under a SurfaceAppearance, all still differing
 
 The board grows by 64 scenes with its next score, from 4,063 to 4,127, and all 64 differ. The scenes it had keep their keys, takes and results.

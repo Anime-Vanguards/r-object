@@ -1,4 +1,5 @@
-"""chance.py: scenes Roblox draws differently every time (fires, smoke, sparkles, explosions: their particles are random).
+"""chance.py: scenes Roblox draws differently every time: fires, smoke, sparkles and explosions, whose particles are random, and clothes on an R15 body
+built from Parts, which Roblox lays another way on every such body it builds.
 
 No two pictures of such a scene agree pixel by pixel, so many pictures of each side are compared. Every picture gives the same 54 numbers
 (NAMES), and r-object's average of each has to lie as near Roblox's average as another set of Roblox's own pictures would:
@@ -161,13 +162,13 @@ def made_wrong(frames, behind, times):
 def tells(own, wrong):
 	"""(how much a scene can tell: "fine", "coarse" or None, why it can't) from what Roblox's own pictures of it give and what they give made wrong."""
 	if not all(o["passes"] for o in own.values()):
-		return None, "the client's sessions of its random particles lie further apart than this check allows"
+		return None, "the client's own sessions of what is random in it lie further apart than this check allows"
 	seen = {what: not w["passes"] for what, w in wrong.items()}
 	if all(seen.get(what) for what in FINE):
 		return "fine", None
 	if seen.get("half as strong") and all(seen.get(what) for what in COARSE):
 		return "coarse", None
-	return None, "its random particles show too faintly for this check: pictures of it made wrong on purpose pass too"
+	return None, "what is random in it shows too faintly for this check: pictures of it made wrong on purpose pass too"
 
 
 def load(path):
@@ -179,8 +180,8 @@ def tag_of(scene):
 	return re.sub(r"[^A-Za-z0-9.]+", "_", scene)
 
 
-def pictures_of(folders, settle, only=None):
-	"""{scene: {"true": {session: [path]}, "behind": path}} of the pictures taken on time."""
+def pictures_of(folders, settle, only=None, still=()):
+	"""{scene: {"true": {session: [path]}, "behind": path}} of the pictures taken on time. A scene of `still` has no clock: any time from its own wait on is right."""
 	found = {}
 	for folder in map(Path, folders):
 		for p in sorted(folder.glob("*.json")):
@@ -191,7 +192,8 @@ def pictures_of(folders, settle, only=None):
 			if step == "behind":
 				found.setdefault(scene, {})["behind"] = picture
 			# (one with another `settle` is the scene at another moment)
-			elif step == "true" and m["view"].get("settle") in (None, settle[scene]) and on_time(m["times"], settle[scene]):
+			elif step == "true" and (m["times"]["seconds"] * 60 >= settle[scene] - 0.5 if scene in still else
+					m["view"].get("settle") in (None, settle[scene]) and on_time(m["times"], settle[scene])):
 				found.setdefault(scene, {}).setdefault("true", {}).setdefault(folder.name, []).append(picture)
 	return found
 
@@ -202,7 +204,7 @@ def judge_scene(job):
 	ours, count = sorted(Path(drawn, tag_of(scene)).glob("*.webp")), sum(map(len, S.values()))
 	out = {"scene": scene, "roblox": {"pictures": count, "sessions": len(S)}}
 	if count < FEWEST or len(S) < SESSIONS or len(ours) < FEWEST or "behind" not in given:
-		return {**out, "status": "unchecked", "reason": f"too few pictures of its random particles yet: {count} of Roblox's from {len(S)} sessions and {len(ours)} of r-object's, "
+		return {**out, "status": "unchecked", "reason": f"too few pictures of what is random in it yet: {count} of Roblox's from {len(S)} sessions and {len(ours)} of r-object's, "
 			f"{FEWEST} and {SESSIONS} sessions are needed, and one without the effect"}
 	# (Roblox's own: each session held to the others, and the last two fifths to the first three, whose pictures are then made wrong)
 	names, first = list(S), max(1, round(len(S) * .6))
@@ -222,7 +224,9 @@ def judge_scene(job):
 
 
 def renamed(c, i):
-	"""The case with a number added to every effect's Name, which seeds r-object's particles: another independent picture of the same scene."""
+	"""The case with a number added to every effect's Name, which seeds r-object's particles: another independent picture of the same scene.
+	(Clothes have no Name that tells anything: r-object draws a dressed body alike each time, and its pictures show that.)"""
+	import board
 	d, n = json.loads(json.dumps(c)), 0
 	d["draw_key"] = f"{c['key']}-draw-{i}"
 
@@ -236,7 +240,7 @@ def renamed(c, i):
 				n += 1
 			walk(spec.get("children"))
 	walk((d.get("context") or {}).get("world"))
-	if not n:
+	if not n and not board.dressed(c):
 		raise SystemExit(f"chance: {c['group']}/{c['name']} has no effect in its world to give a name")
 	return d
 
@@ -269,7 +273,8 @@ def cmd_draw(a):
 def cmd_judge(a):
 	import board
 	cases = {f"{c['group']}/{c['name']}": c for c in board.all_cases()}
-	given = pictures_of(a.sessions, {k: c["settle"] for k, c in cases.items()}, set(a.scenes.split(",")) if a.scenes else None)
+	given = pictures_of(a.sessions, {k: c["settle"] for k, c in cases.items()}, set(a.scenes.split(",")) if a.scenes else None,
+		{k for k, c in cases.items() if board.dressed(c)})
 	with futures.ProcessPoolExecutor(a.parallel) as pool:
 		rows = list(pool.map(judge_scene, [(s, x, a.drawn) for s, x in sorted(given.items())]))
 	Path(a.out).write_text(json.dumps({cases[r["scene"]]["key"]: r for r in rows}, indent=1) + "\n", encoding="utf-8")

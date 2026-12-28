@@ -630,7 +630,7 @@ def reference(c):
 	frames = [board.load_frame(c, t) for t in tk]
 	# (a match that board.score_case may still refuse, for textures its takes may lack: settle)
 	ask = not board.checked_only(c) and (board.variants_unverified(c) or board.needs_loaded_check(c, tk) and not board.takes_proven(tk))
-	textured = board.places_textures(c)
+	textured = board.places_anew(c)
 	ref = {"takes": np.stack([planes(f) for f in frames]), "ask": np.array(ask), **limits(frames, textured)}
 	if board.stars_of(frames, tk):
 		ref.update(how=np.array("night"), textured=np.array(textured), sessions=np.array(board.sessions_of(tk)))

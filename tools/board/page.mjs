@@ -52,7 +52,7 @@ function chanceResults(c) {
 	const lines = [
 		`Draws the ${w} x ${h} picture`,
 		`What stands still, over ${rObject.pictures} pictures of it and ${roblox.pictures} recordings: in every ${TILE} px square, at most ${COUNT_C} pixels off, plus ${COUNT_K} for each pixel around it that moves, and at most ${DIST_A} of 255 from Roblox's colours on average`,
-		"The random particles as a whole, over the same pictures: how much there is, where, in which colours, how bright and how fine, as close to Roblox's as its own recordings are to each other" + blind,
+		`The ${c.group === 'avatars' || c.group === 'characters' ? 'clothes' : 'random particles'} as a whole, over the same pictures: how much there is, where, in which colours, how bright and how fine, as close to Roblox's as its own recordings are to each other${blind}`,
 	];
 	const differ = [];
 	const { count: squares, crowded, far, mostPast, furthest } = rObject.still;
@@ -79,6 +79,8 @@ export function caseResults(c) {
 		`Pixels that are off, in every ${TILE} px square: at most ${COUNT_C}, plus ${COUNT_K} for each pixel around it that differs between Roblox's recordings`,
 		`Average distance from Roblox's colours, in every ${TILE} px square: at most ${DIST_A} of 255, plus ${DIST_K} times the distance between Roblox's recordings`,
 	];
+	// (a scene Roblox shows in one of two ways, held to the nearer one: board.py EITHER)
+	if (c.either) lines[0] += '. Roblox shows it in one of two ways, another each time, and r-object has to draw one of them';
 	const differ = [];
 	const fit = c.fit;
 	if (fit) {
@@ -116,15 +118,15 @@ const SCORED = new Set(['matches', 'differs']);
 const ANY = /^/;
 const REASONS = {
 	// (the client's own takes differ too widely for pixels to decide it)
-	// (or its particles are random and too faint for chance.py to notice a wrong picture)
-	varies: [[/^its random particles show too faintly\b/, 'recording-unclear'], [ANY, 'recordings-disagree']],
+	// (or what is random in it, particles or clothes, is too faint for chance.py to notice a wrong picture)
+	varies: [[/^what is random in it shows too faintly\b/, 'recording-unclear'], [ANY, 'recordings-disagree']],
 	// (the client was still changing when its frames were taken)
 	unsettled: [[ANY, 'recording-unclear']],
 	// (fewer than two takes of it; one with none at all has no recording: away)
 	uncaptured: [[ANY, 'one-recording']],
 	// (its takes may lack a texture: no two of them have a log that shows it loaded, README.md "Checked textures", or nothing shows it at all)
-	// (or its particles are random, and there are too few pictures of them: chance.py)
-	unchecked: [[/^too few pictures of its random particles yet\b/, 'recording-incomplete'], [ANY, 'textures-unconfirmed']],
+	// (or something in it is random, and there are too few pictures of it: chance.py)
+	unchecked: [[/^too few pictures of what is random in it yet\b/, 'recording-incomplete'], [ANY, 'textures-unconfirmed']],
 	// (it was changed after it was recorded, and has no pictures)
 	stale: [[ANY, 'test-changed']],
 	excluded: [
@@ -245,6 +247,8 @@ export function boardCategory(board) {
 				...(board.cases.some((c) => c.stars) ? ["Roblox places the stars of a night sky anew each time, so they are left out of that and compared as a whole: how many there are, how bright, how large and how spread out. A night scene matches when its stars and the rest of the picture both do."] : []),
 				...(board.cases.some((c) => c.textureStarts?.take) ? ["Roblox starts many materials' textures at a random spot on each part, so r-object draws them at the spot a recording shows, wherever that can be read clearly."] : []),
 				...(board.cases.some((c) => c.chance) ? ["Fires, smoke and explosions have random particles, so no two pictures of them are alike. For these, many recordings are compared with many of r-object's pictures as a whole: how much there is, where, in which colours, how bright and how fine. Such a scene matches only if pictures of it made wrong on purpose fail the same check."] : []),
+				...(board.cases.some((c) => c.chance && (c.group === 'avatars' || c.group === 'characters')) ? ["The same goes for clothes on an R15 body built from plain parts: Roblox lays them another way on every such body it builds."] : []),
+				...(board.retired ? [`${count(Object.keys(board.retired).length)} earlier scenes are gone, since no recording could decide them. Each has another scene here that asks the same in a way recordings can.`] : []),
 				...(automation ? [automationNote(automation, compared.length, 'compared scenes')] : []),
 				...(tried ? [`We tried the rule on Roblox itself: a further recording, compared with the others in the same way, matches in ${count(tried.matches)} of ${count(tried.scored)} scenes.`] : []),
 				...(close ? [`A scene is close when it misses that rule by too little to see. In every part of the picture, r-object's colours are on average as near to Roblox's as in a scene that matches, at least ${percent(CLOSE_SHARE, 3)} of the pixels are within ${CLOSE_LEVELS} of 255, and none is off by more than ${CLOSE_MOST} beyond what the recordings differ by. A close scene doesn't count in the share.`] : []),

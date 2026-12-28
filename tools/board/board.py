@@ -36,6 +36,7 @@ ROOT = HERE.parent.parent
 SCENES = HERE / "scenes"
 # Place files a case's scene is (kit.case place_file)
 PLACES = HERE / "places"
+RETIRED = HERE / "retired.json"
 GROUPS = HERE / "groups"
 CACHE = Path(os.environ.get("BOARD_CACHE", "board-cache"))
 RUNS = Path(os.environ.get("BOARD_RUNS", "board-runs"))
@@ -78,7 +79,7 @@ def load_groups(only=None, per_group=0):
 	sys.path.insert(0, str(HERE))
 	out = []
 	mods = []
-	restorable = restored()
+	restorable, gone = restored(), retired()
 	for path in sorted(GROUPS.glob("*.py")):
 		if path.name.startswith("_"):
 			continue
@@ -90,7 +91,7 @@ def load_groups(only=None, per_group=0):
 		spec.loader.exec_module(mod)
 		mods.append((getattr(mod, "ORDER", 50), gid, mod))
 	for _, gid, mod in sorted(mods, key=lambda m: (m[0], m[1])):
-		cases = mod.cases()
+		cases = [c for c in mod.cases() if f"{gid}/{c['name']}" not in gone]
 		names = [c["name"] for c in cases]
 		dupes = {n for n in names if names.count(n) > 1}
 		if dupes:
@@ -103,6 +104,11 @@ def load_groups(only=None, per_group=0):
 			cases = cases[:: max(1, len(cases) // per_group)][:per_group]
 		out.append((gid, mod.TITLE, cases))
 	return out
+
+
+def retired():
+	"""The scenes no longer on the board (retired.json), each with the scene that asks its question now and why the old one couldn't be decided."""
+	return json.loads(RETIRED.read_text(encoding="utf-8"))
 
 
 def restored():
@@ -822,6 +828,8 @@ def checked_only(c):
 
 
 def takes(c):
+	if c.get("takes"):  # (some of a scene's takes: score_either)
+		return c["takes"]
 	if checked_only(c):
 		return [Path(t) for t in CHECKED_TAKES[c["key"]]]
 	d = ref_dir(c)
@@ -1206,7 +1214,7 @@ DETAIL_HIGH = 1.5
 
 def places_textures(c):
 	"""Whether a case's own parts use a material the client places anew in every session (TEXTURED_MATERIALS), or a
-	MaterialVariant with a texture map of its own. (A material a scene's script sets, as on a built mesh, is not seen here.)"""
+	MaterialVariant with a texture map of its own. (A material a scene's script sets, as on a built mesh, is not seen here: places_anew.)"""
 	found, variants, textured = set(), set(), set()
 
 	def walk(specs):
@@ -1221,6 +1229,26 @@ def places_textures(c):
 			walk(spec.get("children"))
 	walk((c.get("context") or {}).get("world"))
 	return bool(found & TEXTURED_MATERIALS or variants & textured)
+
+
+def dressed(c):
+	"""Whether a case shows an R15 body (these are built from Parts) with a Shirt, Pants or ShirtGraphic on."""
+	return any(r.get("type") == "R15" and any(r.get(worn) for worn in ("shirt", "pants", "graphic")) for r in (c.get("context") or {}).get("rigs") or [])
+
+
+def places_anew(c):
+	"""Whether anything in a case is drawn with a pattern the client places anew in every session: its own parts (places_textures), and
+	what its scene's script builds from the rest of its context (a grid's parts, a mesh, a rig's plate). Glass counts too: its faint
+	smudges lie elsewhere in every session. Not a dressed R15 body, whatever it carries: its clothes change more than their place, so its
+	takes fit each other badly, and a fit held to that would pass a body drawn bare."""
+	if dressed(c):
+		return places_textures(c)
+	def used(value):
+		if isinstance(value, dict):
+			named = str(value.get("$e", "")).split(".")
+			return "Material" in named[:-1] and named[-1] in TEXTURED_MATERIALS | {"Glass"} or any(used(v) for v in value.values())
+		return isinstance(value, list) and any(used(v) for v in value)
+	return places_textures(c) or used(c.get("context") or {})
 
 
 # Scenes whose takes' textures may have been captured before they loaded (score --unverified, from the recorder's coverage list)
@@ -1445,7 +1473,7 @@ def texture_figures(c, r, out):
 def score_case(c, run, held=None):
 	"""One case's verdict (_score_case), with its loaded check applied: a scene whose takes did not clear their untextured floor may show
 	the client without its textures, so it isn't measured, whether r-object's picture agrees with them or not; it is in the total."""
-	out = _score_case(c, run, held)
+	out = score_either(c, run) if held is None and f"{c['group']}/{c['name']}" in EITHER else _score_case(c, run, held)
 	floor = out.pop("_floor", None)
 	if out["status"] == "matches" and out.get("textures", {}).get("faint"):
 		out.update(status="excluded", reason="its texture shows too faintly for the rule to tell a wrong one")
@@ -1498,6 +1526,37 @@ def stars_of(frames, tk):
 def sessions_of(tk):
 	"""The recording session of each take, by the name its .json gives; a take without one is a session of its own."""
 	return [str(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("session") or t.name) for t in tk]
+
+
+# Scenes the client shows in one of two ways, which it picks anew in every session: which of two equal panels in the same place is in front.
+# r-object has to draw one of the two, as closely as any scene. The names are fixed here, never found by a scene's own takes.
+EITHER = {"coplanar/order-equal-red-first", "coplanar/order-equal-blue-first"}
+
+
+def alike(c):
+	"""A scene's takes, put together where they show the same picture: no more than VARIES_SHARE of the pixels apart from the group's first."""
+	groups = []
+	for take in takes(c):
+		frame = load_frame(c, take)
+		same = next((g for g in groups if float((abs(g[0][1] - frame).max(axis=2) > 1).mean()) <= VARIES_SHARE), None)
+		if same:
+			same.append((take, frame))
+		else:
+			groups.append([(take, frame)])
+	return [[take for take, _ in g] for g in groups]
+
+
+def score_either(c, run):
+	"""The verdict of a scene of EITHER: r-object's picture held to each of the client's two by itself, and the better of the two verdicts.
+	Each needs two takes of its own, for its noise floor. Two takes that show different pictures say nothing of either's noise."""
+	groups = alike(c)
+	if len(groups) != 2 or min(map(len, groups)) < 2:
+		out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(takes(c)), "size": list(c["size"]), "quality": c["quality"]}
+		return {**out, "status": "varies", "reason": f"the client shows this scene in one of two ways, and its takes hold {len(groups)} "
+			f"({' and '.join(str(len(g)) for g in groups)} takes) where two of each are needed"}
+	rows = [{**_score_case({**c, "takes": g}, run), "_takes": g} for g in groups]
+	best = min(rows, key=lambda r: (r["status"] != "matches", r.get("pastShare", 1)))
+	return {**best, "takes": sum(map(len, groups)), "either": {"takes": [len(g) for g in groups], "nearest": rows.index(best)}}
 
 
 def _score_case(c, run, held=None):
@@ -1598,7 +1657,7 @@ def _score_case(c, run, held=None):
 	judged = np.zeros((h, w), dtype=bool)
 	fit_fails = False
 	if client_share > VARIES_SHARE and seen is None:
-		if not places_textures(c):
+		if not places_anew(c):
 			# (what the client draws anew each session cannot decide the scene, but the rest of the picture can fail it)
 			left_out, crowded, far = rest_tests(frames, r, spread, d)
 			out["rest"] = {"leftOut": round(left_out, 6), "crowded": len(crowded), "far": len(far)}
@@ -1851,8 +1910,9 @@ def score_board(a, stage):
 			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
 		if a.frames and res["status"] not in UNSCORED and "chance" not in res:
-			res["frames"] = frame_images(c, run, res, folder / "frames", a.client_take)
-		for kept in ("_windows", "_bad", "_stars"):
+			shown = {**c, "takes": res["_takes"]} if "_takes" in res else c
+			res["frames"] = frame_images(shown, run, res, folder / "frames", a.client_take)
+		for kept in ("_windows", "_bad", "_stars", "_takes"):
 			res.pop(kept, None)
 		return res
 
@@ -1879,6 +1939,9 @@ def score_board(a, stage):
 			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE + (STARTS_RULE if STARTS["on"] else ""),
 			"groups": [{"id": gid, "title": title} for gid, title, _ in groups], "cases": [
 				{k: r[k] for k in r if k not in ("title",)} for r in results]}
+		# (the scenes that are no longer asked, each with the one that asks its question now, for the page to say so)
+		if not a.groups:
+			board["retired"] = {old: row["now"] for old, row in retired().items()}
 		if a.client_check:
 			board["clientCheck"] = client_check(Path(a.client_check), results)
 		if others:
