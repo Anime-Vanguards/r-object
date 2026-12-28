@@ -194,6 +194,7 @@ pub fn experiment(spec: &str) -> Result<Experiment> {
 	if !keep.is_empty() || !drop.is_empty() {
 		let model = &mut inner.model;
 		let mut doomed: Vec<Ref> = Vec::new();
+		let mut met: std::collections::HashSet<&str> = Default::default();
 		// each instance with its parent's dotted path from the model
 		let mut stack = vec![(model.model, String::new())];
 		while let Some((referent, parent)) = stack.pop() {
@@ -207,14 +208,17 @@ pub fn experiment(spec: &str) -> Result<Experiment> {
 			}
 			// a Name or class, or a dotted path its parent's ends with (`Blackhole.FX`: the emitters on
 			// that attachment, where an effect's names repeat from attachment to attachment)
-			let named = |list: &[String]| list.iter().any(|name| *name == instance.name || *name == instance.class.as_str() || (name.contains('.') && (parent == *name || parent.ends_with(&format!(".{name}")))));
-			if (!keep.is_empty() && !named(&keep)) || named(&drop) {
+			let named = |name: &str| name == instance.name || name == instance.class.as_str() || (name.contains('.') && (parent == name || parent.ends_with(&format!(".{name}"))));
+			let (kept, dropped): (Vec<&String>, Vec<&String>) = (keep.iter().filter(|name| named(name)).collect(), drop.iter().filter(|name| named(name)).collect());
+			met.extend(kept.iter().chain(&dropped).map(|name| name.as_str()));
+			if (!keep.is_empty() && kept.is_empty()) || !dropped.is_empty() {
 				doomed.push(referent);
 			}
 		}
-		for referent in doomed {
-			model.dom.destroy(referent);
+		if let Some(unknown) = keep.iter().chain(&drop).find(|name| !met.contains(name.as_str())) {
+			bail!("exposure: no particle emitter, trail or beam of {} is named by {unknown:?}", inner.name);
 		}
+		model.take_out(doomed);
 	}
 	let bytes = inner.model.to_rbxm()?;
 	let span = drawn_span(&bytes, &inner_timeline.playback)?;

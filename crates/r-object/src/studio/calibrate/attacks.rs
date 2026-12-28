@@ -245,9 +245,7 @@ fn auto(path: &str, spec: &str) -> Result<(String, Attack)> {
 			.into_iter()
 			.filter(|child| bundle.model.dom.get_by_ref(*child).is_some_and(|instance| matches!(instance.class.as_str(), "ParticleEmitter" | "Trail" | "Beam") && !names.iter().any(|name| *name == instance.name)))
 			.collect();
-		for child in dropped {
-			bundle.model.dom.destroy(child);
-		}
+		bundle.model.take_out(dropped);
 	}
 	// `bare`: the effect's parts unseen (their particles, trails and beams alone)
 	if bare {
@@ -258,9 +256,7 @@ fn auto(path: &str, spec: &str) -> Result<(String, Attack)> {
 	}
 	if !lights {
 		let dropped: Vec<rbx_dom_weak::types::Ref> = descendants(&bundle.model.dom, referent).into_iter().filter(|child| bundle.model.dom.get_by_ref(*child).is_some_and(|instance| matches!(instance.class.as_str(), "PointLight" | "SpotLight" | "SurfaceLight"))).collect();
-		for child in dropped {
-			bundle.model.dom.destroy(child);
-		}
+		bundle.model.take_out(dropped);
 	}
 	let moments = moments.unwrap_or_else(|| [0.1f32, 0.3, 0.6].iter().map(|moment| ((moment + play.first_burst) * 1000.0).round() / 1000.0).collect());
 	let playback = Playback { actions: play.actions, motion: play.motion, ..Default::default() };

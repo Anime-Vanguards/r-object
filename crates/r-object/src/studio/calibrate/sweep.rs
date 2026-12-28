@@ -149,7 +149,7 @@ fn doomed(dom: &rbx_dom_weak::WeakDom, root: rbx_dom_weak::types::Ref, effect: &
 			return;
 		};
 		if effect.strip.as_ref().is_some_and(|strip| strip.iter().any(|name| *name == instance.class || *name == instance.name)) {
-			doomed.push(referent);
+			doomed.extend(attacks::descendants(dom, referent));
 			return;
 		}
 		if let Some(only) = &effect.only
@@ -550,11 +550,7 @@ fn build(spec: &Spec, batch: &BatchSpec, measured: &[Measured]) -> Result<Batch>
 		let path = host.adopt(&mut source, &effect.effect, &format!("C{index}"), at)?;
 		if effect.only.is_some() || effect.strip.is_some() {
 			let doomed = doomed(&host.model.dom, attacks::find(&host.model.dom, &path)?, effect);
-			for referent in doomed {
-				if host.model.dom.get_by_ref(referent).is_some() {
-					host.model.dom.destroy(referent);
-				}
-			}
+			host.model.take_out(doomed);
 		}
 		let root = attacks::find(&host.model.dom, &path)?;
 		apply_sets(&mut host.model, root, effect)?;
