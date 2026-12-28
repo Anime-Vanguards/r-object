@@ -39,6 +39,46 @@ pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
 /// (shaders/common.wgsl EXPOSED_CAP; notes/render.md "Particles": particle-bright).
 pub const EMISSION_CAP: f32 = crate::render::scene_scale::SCENE_CAP;
 
+/// What an emitter takes of a view's room for 16,000 particles (render::particles::crowded_out). A legacy effect's systems are fits with other
+/// numbers of particles than a client's, but take its room (legacy.rs `System::room`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+	pub takes: Takes,
+	/// How many places after its own among the emitters its turn comes when several are as near (below 0: before). Systems of one effect with
+	/// the same turn stay or go together.
+	pub later: i32,
+	/// The half side of the box that says when its turn comes, in place of `reach`'s.
+	pub half: Option<f32>,
+}
+
+/// How many particles an emitter takes of that room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Takes {
+	/// This many for each of its own.
+	Each(f32),
+	/// This many as long as it has any: for a system of so few that how many are out goes up and down by a third.
+	All(f32),
+}
+
+impl Room {
+	/// A ParticleEmitter's.
+	pub const OWN: Room = Room { takes: Takes::Each(1.0), later: 0, half: None };
+
+	/// What it takes with `rated` particles of its Rate out, of which a view draws this `share`, and `sent` of its bursts.
+	pub fn taken(&self, [rated, sent]: [usize; 2], share: f32) -> f32 {
+		match self.takes {
+			Takes::Each(each) => ((rated as f32 * share).round() as usize + sent) as f32 * each,
+			Takes::All(all) => {
+				if rated + sent > 0 {
+					all * share
+				} else {
+					0.0
+				}
+			}
+		}
+	}
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
 	pub path: String,
@@ -128,6 +168,8 @@ pub struct ParticleEmitter {
 	/// The share by which its texel's colour is mixed towards white before it tints the particle (Fire's
 	/// sparks: their texel's black still glows; 0 for a ParticleEmitter).
 	pub white_share: f32,
+	/// What it takes of a view's room for 16,000 particles.
+	pub room: Room,
 	/// A legacy effect's Size sequence runs over this many seconds of a particle's age, whatever its
 	/// life (Fire's flames and sparks shrink by their age while their lives differ); None: over its life.
 	pub size_seconds: Option<f32>,
@@ -890,6 +932,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		cap: EMISSION_CAP,
 		linear: false,
 		white_share: 0.0,
+		room: Room::OWN,
 		size_seconds: None,
 		alpha_ramp: (0.0, 0.0),
 		reckoned: None,

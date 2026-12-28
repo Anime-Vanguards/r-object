@@ -58,6 +58,7 @@
 			cap: crate::scene::particles::EMISSION_CAP,
 			linear: false,
 			white_share: 0.0,
+			room: crate::scene::particles::Room::OWN,
 			size_seconds: None,
 			alpha_ramp: (0.0, 0.0),
 			reckoned: None,

@@ -9,7 +9,7 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 
 use super::load::Document;
-use super::particles::{LEAST, NumberKeys, ParticleEmitter};
+use super::particles::{LEAST, NumberKeys, ParticleEmitter, Room, Takes};
 use super::props;
 
 #[doc(hidden)]
@@ -68,6 +68,8 @@ pub struct System {
 	pub colors: Vec<(f32, Vec3)>,
 	/// The share by which the texel's colour is mixed towards white (Fire's sparks).
 	pub white_share: f32,
+	/// What it takes of a view's room for 16,000 particles: a client's own numbers (`room`).
+	pub room: Room,
 	/// Texels show above this alpha threshold, over this width (width 0: the alpha as is).
 	pub alpha_ramp: (f32, f32),
 	/// Blends in linear light in the legacy effects' layer (no effect does now); else in the √ space with the
@@ -111,6 +113,7 @@ impl System {
 			sphere: false,
 			colors: Vec::new(),
 			white_share: 0.0,
+			room: Room::OWN,
 			alpha_ramp: (0.0, 0.0),
 			linear: true,
 			spin_texture: false,
@@ -183,6 +186,27 @@ fn tune(class: &str, mut system: System) -> System {
 	system
 }
 
+/// The room of a system whose particles stand for `each` of a client's, its turn `later` places after its own.
+///
+/// How many particles a client's effects take of a view's 16,000, and that each of their systems is an emitter of its own there, left out or
+/// drawn whole (recordings limit3 to limit5 of 2026-12-28, studio-automation, two takes: after one emitter that leaves a known room and
+/// the effect, a row of emitters of 1024, 512 ... 1 particles shows by which of them are drawn what is left; recorded_crowd_tests):
+/// - Fire: 86 in the flame, 148 in the sparks, whatever its Size and Heat. Smoke: 35.
+/// - Sparkles: 39 stars, and 9 of a system of small dots, where ours draws a core on every star.
+/// - ForceField: 40 in the rings, then 16 stars, then 30 in the shield.
+/// - Explosion: two systems of fire and one of sparks, 100 each, then 6 in the ring, 120 in the smoke, 4 in the flash: 430 for 0.35 s, 427 at
+///   0.5 s, 377 at 0.6, 275 from 0.7 to 1, 246 at 1.4, none from 1.5. Ours has one fireball for the two of fire, and its systems' lives are those
+///   of what shows of them: 326 at 0.6 s, 320 from 0.7 to 1.2, then 120 to 1.6.
+fn room(each: f32, later: i32) -> Room {
+	Room { takes: Takes::Each(each), later, half: None }
+}
+
+/// The same of an Explosion's. All of one 160 studs off goes before a ParticleEmitter at 31 and one 200 off after it; 250 off it goes before
+/// emitters at 117 and 300 off after them: its systems' boxes reach from 133 to 169 studs, far more than its particles fly.
+fn blast_room(each: f32, later: i32) -> Room {
+	Room { half: Some(150.0), ..room(each, later) }
+}
+
 /// Fire's systems at Size 5, Heat 9 (notes/render.md "Legacy effects": which of these numbers recording live-1 of
 /// 2026-12-24 confirms): one flame (fire_main.dds) and one spark (fire_sparks_main.dds) a
 /// frame, both blending in the √ space as ParticleEmitters do, the spark after the flame. The flame, of
@@ -212,6 +236,7 @@ fn fire_systems() -> Vec<System> {
 		light_emission: 0.606,
 		rot_speed: (-70.0, 70.0),
 		linear: false,
+		room: room(1.17, 0),
 		..System::new("flame", "rbxasset://textures/particles/fire_main.dds")
 	};
 	// the spark's half side by age over 2.6 s; its colour cools a little at mid-life (red and green 0.82
@@ -233,6 +258,7 @@ fn fire_systems() -> Vec<System> {
 		white_share: 0.49,
 		rot_speed: (-65.0, 65.0),
 		linear: false,
+		room: room(1.19, 0),
 		..System::new("sparks", "rbxasset://textures/particles/fire_sparks_main.dds")
 	};
 	vec![flame, sparks]
@@ -283,6 +309,7 @@ fn sparkles_systems() -> Vec<System> {
 		.map(|(time, red, green, blue)| (time, Vec3::new(red, green, blue)))
 		.to_vec(),
 		linear: false,
+		room: room(0.975, 0),
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
 	let cores = System {
@@ -293,6 +320,7 @@ fn sparkles_systems() -> Vec<System> {
 		brightness: 0.368,
 		light_emission: 1.0,
 		colors: Vec::new(),
+		room: room(0.22, 0),
 		..stars.clone()
 	};
 	vec![stars, cores]
@@ -352,16 +380,19 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 ///
 /// Their colours: FORCEFIELD_COLORS.
 fn forcefield_systems() -> Vec<System> {
-	let disc = |name: &'static str, size: f32, opacity: f32| System {
+	// (`later`: a client's one system of rings takes its turn first, then the stars, then its one shield)
+	let all = |all: f32, later: i32| Room { takes: Takes::All(all), later, half: None };
+	let disc = |name: &'static str, size: f32, opacity: f32, later: i32| System {
 		rate: 10.0,
 		lifetime: (0.1, 0.1),
 		size: vec![(0.0, size), (1.0, size)],
 		transparency: vec![(0.0, 1.0 - opacity), (1.0, 1.0 - opacity)],
 		brightness: 33.5,
 		linear: false,
+		room: all(7.5, later),
 		..System::new(name, "rbxasset://textures/particles/forcefield_glow_main.dds")
 	};
-	let rings = |name: &'static str, offset: f32, spawn: Vec3, size: f32, squash: f32, brightness: f32| System {
+	let rings = |name: &'static str, offset: f32, spawn: Vec3, size: f32, squash: f32, brightness: f32, later: i32| System {
 		rate: 2.75,
 		lifetime: (1.0, 1.4),
 		spawn,
@@ -373,6 +404,7 @@ fn forcefield_systems() -> Vec<System> {
 		rot_speed: (-180.0, 180.0),
 		spin_texture: true,
 		linear: false,
+		room: all(20.0, later),
 		..System::new(name, "rbxasset://textures/particles/forcefield_vortex_main.dds")
 	};
 	let stars = System {
@@ -387,15 +419,16 @@ fn forcefield_systems() -> Vec<System> {
 		brightness: 4.966,
 		light_emission: 0.83,
 		linear: false,
+		room: all(16.0, -5),
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
 	vec![
-		disc("fringe", 5.211, 0.583),
-		disc("rim", 5.016, 1.0),
-		disc("glow", 4.827, 1.0),
-		disc("inner", 4.588, 1.0),
-		rings("rings", 0.82, Vec3::new(0.08, 0.66, 0.08), 3.126, -0.298, 0.18),
-		rings("pink", -0.18, Vec3::new(0.15, 0.83, 0.15), 2.495, -0.386, 0.752),
+		disc("fringe", 5.211, 0.583, 3),
+		disc("rim", 5.016, 1.0, 2),
+		disc("glow", 4.827, 1.0, 1),
+		disc("inner", 4.588, 1.0, 0),
+		rings("rings", 0.82, Vec3::new(0.08, 0.66, 0.08), 3.126, -0.298, 0.18, -4),
+		rings("pink", -0.18, Vec3::new(0.15, 0.83, 0.15), 2.495, -0.386, 0.752, -5),
 		stars,
 	]
 }
@@ -428,6 +461,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 4.602,
 		light_emission: 1.0,
 		linear: false,
+		room: blast_room(4.0, 4),
 		..System::new("flash", "rbxasset://textures/particles/explosion01_implosion_main.dds")
 	};
 	let ring = System {
@@ -439,6 +473,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 2.267,
 		light_emission: 1.0,
 		linear: false,
+		room: blast_room(6.0, 1),
 		..System::new("ring", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
 	};
 	let sparks = System {
@@ -452,6 +487,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 0.253,
 		light_emission: 1.0,
 		linear: false,
+		room: blast_room(2.22, -1),
 		..System::new("sparks", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let fireball = System {
@@ -466,6 +502,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 38.694,
 		colors: [(0.0, 0.833), (0.039, 0.912), (0.053, 1.0), (0.072, 0.817), (0.092, 0.667), (0.112, 0.615), (0.132, 0.567), (0.151, 0.618), (0.171, 0.673), (0.211, 0.625), (0.25, 0.581), (0.303, 0.495), (0.355, 0.421), (0.421, 0.196), (0.487, 0.091), (0.579, 0.11), (0.671, 0.132), (1.0, 0.01)].map(|(time, light): (f32, f32)| (time, Vec3::new(1.0, 1.021, 0.955) * light)).to_vec(),
 		linear: false,
+		room: blast_room(3.125, -3),
 		..System::new("fireball", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let smoke = System {
@@ -479,6 +516,7 @@ fn explosion_systems() -> Vec<System> {
 		transparency: opacity(&[(0.0, 0.0), (0.042, 0.0), (0.073, 0.0), (0.104, 0.021), (0.135, 0.048), (0.198, 0.09), (0.281, 0.12), (0.385, 0.098), (0.531, 0.478), (0.792, 0.126), (1.0, 0.0)]),
 		brightness: 0.0,
 		linear: false,
+		room: blast_room(2.18, -1),
 		..System::new("smoke", "rbxasset://textures/particles/explosion01_smoke_main.dds")
 	};
 	vec![flash, ring, sparks, fireball, smoke]
@@ -626,6 +664,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		cap: f32::MAX,
 		linear: system.linear,
 		white_share: system.white_share,
+		room: system.room,
 		size_seconds: system.size_seconds,
 		alpha_ramp: system.alpha_ramp,
 		reckoned: None,

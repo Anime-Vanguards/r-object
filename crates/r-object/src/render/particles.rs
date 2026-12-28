@@ -78,33 +78,36 @@ fn out_now(emitter: &ParticleEmitter, list: &[Particle]) -> [usize; 2] {
 /// whose box is in the view take their room by turns, the nearest first, by how far the nearest point of that box
 /// ([`ParticleEmitter::reach`]) is from the eye, whatever their ZOffset; one that no longer fits is left out whole, and those after it
 /// still get their turn. Of two as near the one made first goes first, and one behind a wall takes its room as well (19 views in a Roblox
-/// client, to the last emitter: recorded_crowd_tests). `rate` is what the graphics quality leaves of every Rate.
+/// client, to the last emitter: recorded_crowd_tests). A legacy effect takes the room of a client's own, one system after another
+/// (`ParticleEmitter::room`; systems of ours that stand for one of a client's stay or go together). `rate` is what the graphics quality
+/// leaves of every Rate.
 #[doc(hidden)]
 pub fn crowded_out(emitters: &[ParticleEmitter], summaries: &[EmitterSummary], camera: &Camera, aspect: f32, rate: f32) -> Vec<bool> {
-	if summaries.iter().map(|summary| summary.out[0] + summary.out[1]).sum::<usize>() <= MOST_OUT {
+	let out: usize = emitters.iter().zip(summaries).map(|(emitter, summary)| emitter.room.taken(summary.out, 1.0).ceil() as usize).sum();
+	if out <= MOST_OUT {
 		return Vec::new();
 	}
 	let frustum = super::culling::Frustum::new(camera.view_projection(aspect));
 	let forward = -Vec3::from(camera.world.matrix3.z_axis);
-	let mut turns: Vec<(f32, usize, usize)> = Vec::new();
+	// (how near it is, whose turn it is among those as near, which emitter, how many it takes)
+	let mut turns: Vec<(f32, i64, usize, f32)> = Vec::new();
 	for (index, (emitter, summary)) in emitters.iter().zip(summaries).enumerate() {
 		let follows = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |follow| follow.offset(camera.stand(), forward));
 		let middle = Vec3::from(emitter.cframe.translation) + follows;
-		let (low, high) = summary.reach;
+		let (low, high) = emitter.room.half.map_or(summary.reach, |half| (Vec3::splat(-half), Vec3::splat(half)));
 		if summary.out == [0, 0] || !frustum.intersects(super::culling::Bounds::new((middle + low, middle + high), glam::Affine3A::IDENTITY)) {
 			continue;
 		}
 		let share = (super::distance_lod(camera.distance(middle)) * rate).clamp(0.0, 1.0);
-		let out = (summary.out[0] as f32 * share).round() as usize + summary.out[1];
-		turns.push((from_box(summary.reach, camera.eye - middle), index, out));
+		turns.push((from_box((low, high), camera.eye - middle), index as i64 + i64::from(emitter.room.later), index, emitter.room.taken(summary.out, share)));
 	}
-	turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+	turns.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
 	let mut room = MOST_OUT;
 	let mut left_out = vec![false; emitters.len()];
-	for (_, index, out) in turns {
-		match room.checked_sub(out) {
+	for turn in turns.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+		match room.checked_sub(turn.iter().map(|&(.., out)| out).sum::<f32>().round() as usize) {
 			Some(rest) => room = rest,
-			None => left_out[index] = true,
+			None => turn.iter().for_each(|&(_, _, index, _)| left_out[index] = true),
 		}
 	}
 	left_out
