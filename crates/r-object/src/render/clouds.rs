@@ -67,14 +67,8 @@ fn tuned() -> Tuning {
 	static TUNED: std::sync::OnceLock<Tuning> = std::sync::OnceLock::new();
 	*TUNED.get_or_init(|| {
 		let mut tuning = TUNING;
-		for pair in std::env::var("R_OBJECT_TUNE_CLOUDS").unwrap_or_default().split(',') {
-			let Some((key, value)) = pair.split_once('=') else {
-				continue;
-			};
-			let Ok(value) = value.trim().parse::<f32>() else {
-				continue;
-			};
-			let field = match key.trim() {
+		crate::in_base::tune("R_OBJECT_TUNE_CLOUDS", |key, value| {
+			let field = match key {
 				"steps" => &mut tuning.steps,
 				"detail" => &mut tuning.detail,
 				"detail_scale" => &mut tuning.detail_scale,
@@ -93,7 +87,7 @@ fn tuned() -> Tuning {
 				"t90" => &mut tuning.thresholds[5],
 				"extinction" => &mut tuning.extinction,
 				"density_power" => &mut tuning.density_power,
-				_ => continue,
+				_ => return false,
 			};
 			*field = value;
 		}

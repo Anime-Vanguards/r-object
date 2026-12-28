@@ -251,6 +251,20 @@ pub fn say(text: &str) {
 	}
 }
 
+/// The constants a fit's render draws with instead of the shipped ones, from the environment variable `name`: `key=value` pairs with
+/// commas between them, each given to `set`, which says whether it knows the key. Anything else ends the run: with a misspelt key the
+/// shipped constants were drawn, and the fit read them as no change.
+pub fn tune(name: &str, set: impl FnMut(&str, f32) -> bool) {
+	tune_from(name, &std::env::var(name).unwrap_or_default(), set);
+}
+
+fn tune_from(name: &str, text: &str, mut set: impl FnMut(&str, f32) -> bool) {
+	for pair in text.split(',').map(str::trim).filter(|pair| !pair.is_empty()) {
+		let known = pair.split_once('=').is_some_and(|(key, value)| value.trim().parse().is_ok_and(|value| set(key.trim(), value)));
+		assert!(known, "{name}: {pair:?} is no constant of its and a number");
+	}
+}
+
 /// An environment variable as the job's caller has it set (a service request's client's), else as this
 /// process has it.
 pub fn setting(name: &str) -> Option<String> {
@@ -365,5 +379,27 @@ pub fn private_std_handles() {
 				}
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	/// A misspelt key or number of a fit's constants ends the run; nothing set changes nothing.
+	#[test]
+	fn a_fits_constants_are_known_keys_and_numbers() {
+		let read = |text: &str| {
+			let mut strength = 1.0;
+			let text = text.to_string();
+			std::panic::catch_unwind(move || {
+				super::tune_from("R_OBJECT_TUNE_X", &text, |key, value| {
+					strength = value;
+					key == "strength"
+				});
+				strength
+			})
+			.ok()
+		};
+		assert_eq!([read(""), read("strength=2.5"), read(" strength = 3 ,")], [Some(1.0), Some(2.5), Some(3.0)]);
+		assert_eq!([read("strenght=2"), read("strength=2,0"), read("strength=x"), read("strength")], [None; 4]);
 	}
 }

@@ -58,8 +58,12 @@ const BUILT_IN_GLOW_SIZE: f32 = 24.0;
 fn tuned_bloom(key: &str) -> Option<f32> {
 	static TUNED: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
 	let tuned = TUNED.get_or_init(|| {
-		let text = std::env::var("R_OBJECT_TUNE_BLOOM").unwrap_or_default();
-		text.split(',').filter_map(|pair| pair.split_once('=')).filter_map(|(key, value)| Some((key.trim().to_string(), value.trim().parse().ok()?))).collect()
+		let mut tuned = Vec::new();
+		crate::in_base::tune("R_OBJECT_TUNE_BLOOM", |key, value| {
+			tuned.push((key.to_string(), value));
+			["scale", "view", "glow", "size"].contains(&key)
+		});
+		tuned
 	});
 	tuned.iter().find(|(name, _)| name == key).map(|(_, value)| *value)
 }

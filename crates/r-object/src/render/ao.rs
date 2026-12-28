@@ -158,14 +158,8 @@ fn tune() -> Tune {
 			fade_width: FADE_WIDTH,
 			samples: None,
 		};
-		for pair in std::env::var("R_OBJECT_TUNE_AO").unwrap_or_default().split(',') {
-			let Some((key, value)) = pair.split_once('=') else {
-				continue;
-			};
-			let Ok(value) = value.trim().parse::<f32>() else {
-				continue;
-			};
-			match key.trim() {
+		crate::in_base::tune("R_OBJECT_TUNE_AO", |key, value| {
+			match key {
 				"radius" => tune.radius = Some(value),
 				"bias" => tune.bias = Some(value),
 				"strength" => tune.strength = Some(value),
@@ -182,9 +176,10 @@ fn tune() -> Tune {
 				"fade" => tune.fade_depth = value,
 				"fade_width" => tune.fade_width = value,
 				"samples" => tune.samples = Some(value),
-				_ => {}
+				_ => return false,
 			}
-		}
+			true
+		});
 		tune
 	})
 }

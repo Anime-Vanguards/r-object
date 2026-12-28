@@ -347,20 +347,15 @@ pub fn tune() -> &'static Tune {
 	static TUNE: std::sync::OnceLock<Tune> = std::sync::OnceLock::new();
 	TUNE.get_or_init(|| {
 		let mut tune = Tune { sheet: SHEET, chunk: CHUNK_HEIGHT, chunk_width: CHUNK_WIDTH };
-		for pair in std::env::var("R_OBJECT_TUNE_GRID").unwrap_or_default().split(',') {
-			let Some((key, value)) = pair.split_once('=') else {
-				continue;
-			};
-			let Ok(value) = value.trim().parse::<f32>() else {
-				continue;
-			};
-			match key.trim() {
+		crate::in_base::tune("R_OBJECT_TUNE_GRID", |key, value| {
+			match key {
 				"sheet" => tune.sheet = value,
 				"chunk" => tune.chunk = value,
 				"chunkwidth" => tune.chunk_width = value,
-				_ => {}
+				_ => return false,
 			}
-		}
+			true
+		});
 		tune
 	})
 }
