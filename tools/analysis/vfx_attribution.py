@@ -25,7 +25,7 @@ from scipy.optimize import lsq_linear
 
 ROOT = os.path.join("out", "calibrate")
 # `VFX_GROUPS`: another build's tools binary (a baseline's)
-TOOL = [os.environ.get("VFX_GROUPS") or os.path.join("target", "release", "examples", "tools.exe"), "vfx_groups"]
+TOOL = [os.environ.get("VFX_GROUPS") or os.path.join("target", "release", "examples", "tools.exe" if os.name == "nt" else "tools"), "vfx_groups"]
 GROUPS = os.environ.get("VFX_GROUPS_OUT") or os.path.join("out", "groups")
 
 

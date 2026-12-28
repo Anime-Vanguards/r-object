@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
 
 
 def main():

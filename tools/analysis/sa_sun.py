@@ -28,7 +28,7 @@ from scipy.optimize import least_squares
 from ibl import split_sum_table
 from tone import GRID as _xs, TONED as _ys
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
 ROOT = os.path.join("out", "calibrate")
 LUT = np.interp((np.arange(256) / 255.0) ** 2, _ys, _xs)
 BRIGHTNESS = 2.0

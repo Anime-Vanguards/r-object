@@ -35,7 +35,7 @@ from scipy import ndimage, optimize
 
 from light_fit import Run, radiance
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
 NOAO = os.path.join("out", "ao-fit", "noao")
 MODELS = ""
 NAMES = {}
