@@ -1268,8 +1268,8 @@ impl Analysis {
 				// walls of 0.01 studs hid like any), not a SurfaceAppearance whose alpha cuts holes (m17: an
 				// AlphaMode Transparency one hid nothing, even without a map), nor unions or trusses (staff:
 				// unions "can be occluded but are not used to occlude"); notes/occlusion.md "Occluders"
-				let cutout = part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY);
-				if !transparent && !cutout && cluster == Cluster::Static && !forcefield {
+				// (a MaterialVariant's cuts them too, as the renderer has it)
+				if !transparent && !scene.materials.cuts_out(part) && cluster == Cluster::Static && !forcefield {
 					match occluder_shape(part, &meshes) {
 						Ok((triangles, detail)) => {
 							let mesh = match &part.geometry {
@@ -1570,7 +1570,8 @@ impl Analysis {
 		}
 		// Decals and Textures on meshes: MeshParts use dominant-axis box-face assignment (matching
 		// mesh.wgsl's `box_face` on uniformly scaled MeshParts) and skip empty faces; calibrated on
-		// one probe mesh/face only (d1: 39/238) and uncalibrated generally (notes/cost.md, case e146).
+		// one probe mesh/face only (d1: 39/238) and uncalibrated generally (notes/cost.md, case e146). Unions take the
+		// faces turned their way at all, which no Studio count checks.
 		let (mesh_decals, mesh_decal_triangles) = items
 			.iter()
 			.filter(|item| matches!(item.kind, Kind::Decal | Kind::Texture))
@@ -1578,7 +1579,7 @@ impl Analysis {
 			.fold((0u32, 0u32), |(count, sum), item| (count + 1, sum + item.triangles.first().copied().unwrap_or(0)));
 		if mesh_decals >= 20 && mesh_decal_triangles >= 20_000 {
 			warnings.push(format!(
-				"{mesh_decals} Decals or Textures on meshes count {mesh_decal_triangles} triangles: dominant-axis face assignment is calibrated on one mesh/face only (uncalibrated generally; read those triangles and draws as an upper bound; non-uniformly scaled MeshParts can differ)"
+				"{mesh_decals} Decals or Textures on MeshParts and unions count {mesh_decal_triangles} triangles: which of a mesh's triangles a face takes is calibrated on one MeshPart's face only, and on no union (read those triangles and draws as an upper bound; non-uniformly scaled MeshParts can differ)"
 			));
 		}
 		let mesh_streaming = document
@@ -4051,7 +4052,7 @@ mod tests {
 		}
 		let (warn_analysis, _) = analyze(warn_model);
 		assert!(
-			warn_analysis.warnings.iter().any(|w| w.contains("uncalibrated generally") && w.contains("upper bound")),
+			warn_analysis.warnings.iter().any(|w| w.contains("is calibrated on one MeshPart's face only, and on no union") && w.contains("upper bound")),
 			"expected honest uncalibrated upper-bound warning, got: {:?}",
 			warn_analysis.warnings
 		);
