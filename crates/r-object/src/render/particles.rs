@@ -626,10 +626,6 @@ pub fn particle(emitter: &ParticleEmitter, frame: &glam::Affine3A, size: Vec3, i
 	particle_with(emitter, &sim, SpawnSample { frame, size, inherited, spin: Vec3::ZERO, age, lived, index, with: emitter.born_with(f32::MAX), flight: None }, rng)
 }
 
-/// A particle's Lifetime: the first draw of its stream ([`particle_with`]; [`particle_layers`] draws it again).
-fn draw_lifetime(emitter: &ParticleEmitter, rng: &mut Rng) -> f32 {
-	rng.range(emitter.lifetime).min(LONGEST_LIFE)
-}
 
 /// Where a life (0..1) falls among a sequence's 32 samples (k / 31), which a particle's sequences are read at and
 /// interpolated between.
@@ -682,11 +678,10 @@ const LAYER_DRAWS: u64 = 0x4C41_5945_5253;
 
 /// A particle's layers at its age, for an emitter with `layers`, leaving out a layer that did not load (`loaded`).
 /// Drawn when its quad is, from a stream of their own keyed by the particle's (`stream`), so they are the same each
-/// frame, a plain particle carries none of them and its own draws are as they were. Its Lifetime is drawn again from
-/// its own stream ([`draw_lifetime`]).
+/// frame, a plain particle carries none of them and its own draws are as they were.
 #[doc(hidden)]
 pub fn particle_layers(emitter: &ParticleEmitter, layers: &crate::scene::particles::Layers, particle: &Particle, loaded: LayersLoaded) -> ParticleLayers {
-	let lifetime = draw_lifetime(emitter, &mut Rng::new(emitter.seed, particle.stream));
+	let lifetime = particle.lifetime;
 	let life = (particle.age / lifetime).clamp(0.0, 1.0);
 	let mut rng = Rng::new(emitter.seed ^ LAYER_DRAWS, particle.stream);
 	let at = SequenceSample::at(life);
@@ -1132,6 +1127,7 @@ impl CachedBirth {
 			position,
 			velocity,
 			age,
+			lifetime,
 			size: (match emitter.size_seconds {
 				Some(span) => number_at(&emitter.size_keys, (age / span).clamp(0.0, 1.0), &[]),
 				None => sample_seq(&emitter.size_keys, &sim.size_lut, 0.0, f32::INFINITY, self.size_share),
@@ -1434,6 +1430,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 		position,
 		velocity,
 		age,
+		lifetime,
 		size: (match emitter.size_seconds {
 			Some(span) => number_at(&emitter.size_keys, (age / span).clamp(0.0, 1.0), &[]),
 			None => sample_seq(&emitter.size_keys, &sim.size_lut, 0.0, f32::INFINITY, size_share),
@@ -2006,7 +2003,7 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 #[doc(hidden)]
 pub fn followed(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera) -> Option<(ParticleEmitter, Vec<Particle>)> {
 	let follow = emitter.follow.filter(|_| emitter.births.is_none())?;
-	let offset = follow.offset(camera.eye, -Vec3::from(camera.world.matrix3.z_axis));
+	let offset = follow.offset(camera.stand(), -Vec3::from(camera.world.matrix3.z_axis));
 	let mut moved = emitter.clone();
 	moved.cframe.translation += glam::Vec3A::from(offset);
 	let particles = particles.iter().map(|particle| Particle { position: particle.position + offset, ..*particle }).collect();

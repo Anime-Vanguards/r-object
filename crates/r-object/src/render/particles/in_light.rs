@@ -12,6 +12,8 @@ pub struct Particle {
 	pub position: Vec3,
 	pub velocity: Vec3,
 	pub age: f32,
+	/// The Lifetime it was born with.
+	pub lifetime: f32,
 	/// Side of the square, studs, and Squash.
 	pub size: f32,
 	pub squash: f32,

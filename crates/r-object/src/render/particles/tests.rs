@@ -1417,7 +1417,7 @@
 	fn legacy_systems_draw_back_to_front() {
 		let camera = super::super::camera::CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0, 0.0, 0.0], fov: 40.0 }.place(None, 640, 480);
 		// three particles: the oldest nearest the camera, the newest farthest
-		let particle = |z: f32, age: f32| Particle { position: Vec3::new(0.0, 0.0, z), velocity: Vec3::ZERO, age, size: 0.5, squash: 0.0, rotation: 0.0, color: Vec3::ONE, opacity: 1.0, frames: (0, 0, 0.0), rate: false, stream: 0 };
+		let particle = |z: f32, age: f32| Particle { position: Vec3::new(0.0, 0.0, z), velocity: Vec3::ZERO, age, lifetime: 1.0, size: 0.5, squash: 0.0, rotation: 0.0, color: Vec3::ONE, opacity: 1.0, frames: (0, 0, 0.0), rate: false, stream: 0 };
 		let particles = [particle(-2.0, 3.0), particle(0.0, 2.0), particle(2.0, 1.0)];
 		let depths = |emitter: &ParticleEmitter| {
 			let mut vertices = Vec::new();
@@ -2082,6 +2082,23 @@
 			// the particle's opacity is cut down to whole 255ths
 			let faded = 1.0 - particle.opacity;
 			assert!(erosion <= faded + 1e-4 && faded - erosion <= 1.0 / 255.0 + 1e-4, "age {}: eroded {erosion}, faded {faded}", particle.age);
+		}
+	}
+
+	/// A particle's layers go by the Lifetime it was born with, whatever its emitter's has been set to since.
+	#[test]
+	fn a_particles_layers_keep_the_lifetime_it_was_born_with() {
+		use crate::scene::particles::{BornWith, Layers};
+		use crate::scene::playback::Birth;
+		let (ramp, none) = (vec![(0.0, 0.0, 0.0), (1.0, 1.0, 0.0)], vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
+		let layers = Layers { detail: None, warp: None, base_warp: none.clone(), detail_warp: none, erosion: ramp.clone() };
+		let birth = Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: glam::Affine3A::IDENTITY, velocity: Vec3::ZERO, spin: Vec3::ZERO, stream: 1 << 40, index: 0, size: Vec3::ZERO, follow: None };
+		let now = ParticleEmitter { lifetime: (20.0, 20.0), layers: Some(Box::new(layers.clone())), transparency: ramp, births: Some(Arc::new(VecDeque::from([birth]))), clocks: (2.0, 2.0), ..emitter() };
+		let born = BornWith { lifetime: (4.0, 4.0), ..now.born_with(0.0) };
+		let emitter = ParticleEmitter { born_with: Some([(0.0, born)].into()), ..now };
+		for particle in [simulate(&emitter)[0], CachedEmitterSlot::new(&emitter).simulate_live(&emitter)[0]] {
+			let erosion = particle_layers(&emitter, &layers, &particle, LayersLoaded { detail: true, warp: true }).erosion;
+			assert!((erosion - 0.5).abs() < 1e-3 && (particle.opacity - 0.5).abs() < 0.01, "eroded {erosion}, opacity {}", particle.opacity);
 		}
 	}
 
