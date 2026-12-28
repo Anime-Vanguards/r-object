@@ -1567,11 +1567,12 @@ impl Gpu {
 		}
 	}
 
-	/// Waits until the GPU has done `submission` (60 s at most), its callbacks fired: the readbacks it
-	/// carried can be mapped. The poller polls for it; nothing here holds wgpu's locks.
+	/// Waits until the GPU has done `submission`, its callbacks fired: the readbacks it carried can be mapped. The poller polls for it; nothing here holds
+	/// wgpu's locks. After 60 s a graphics card's driver is taken to hang. Where a processor draws there is no driver to hang, and one large picture takes a
+	/// minute while the PC is busy: 10 minutes.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
-		let deadline = Instant::now() + Duration::from_secs(60);
+		let deadline = Instant::now() + Duration::from_secs(if self.is_software() { 600 } else { 60 });
 		let mut state = self.tracker.state.lock();
 		while state.done < submission.0 {
 			// (a lost device never finishes it)
