@@ -321,6 +321,9 @@ pub struct Trail {
 	/// The distance along the trail of its oldest point from where that point's piece began (points dropped
 	/// for age or MaxLength), for Static textures.
 	pub dropped_length: f32,
+	/// The box round the points past Lifetime that Roblox still keeps (`scene::playback`'s TRAIL_HELD): they draw
+	/// nothing, but the trail leaves the view, or goes behind a wall, only with them.
+	pub expired: Option<(Vec3, Vec3)>,
 	/// Where a Static texture lies that changed while the trail was out.
 	pub laid: Laid,
 }
@@ -373,6 +376,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		points: Vec::new(),
 		time: 0.0,
 		dropped_length: 0.0,
+		expired: None,
 		laid: Laid::default(),
 	})
 }

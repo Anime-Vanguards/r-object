@@ -1450,7 +1450,7 @@ impl LiveState {
 			let rates = r.rate_channels.get(&referent).map_or(super::Rates { channel: None, file: rate }, |&index| super::Rates::of(&r.channels[index]));
 			let mut scan = r.rate_prefixes.remove(&key).map_or_else(|| super::RateScan::new(time, rates.file, longest), |scan| scan.taken_up(timeline, start));
 			let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
-			scan.step(&r.frames[..end], timeline, start, timeline.particle_time(start, time), cleared, longest, rates, true, |_, _, _, _| {});
+			scan.step(&r.frames[..end], |_| 1.0, timeline, start, timeline.particle_time(start, time), cleared, longest, rates, true, |_, _, _, _| {});
 			(scan.time, scan.longest) = (time, longest);
 			r.rate_prefixes.insert(key, scan);
 		}
@@ -1537,7 +1537,7 @@ impl LiveState {
 				for emitter in &emitters {
 					let drawn = live.emitters.get_mut().view(*emitter).flatten();
 					let Some(view) = drawn.or_else(|| live.views.get_mut().get_mut(emitter)) else { continue };
-					view.fold(at, &read);
+					view.fold(timeline, at, &read);
 					let held = view.turns_before(at);
 					assert!(held < FOLDED_FROM, "an emitter's view goes on from {at} with {held} turns before it");
 				}
@@ -3317,11 +3317,11 @@ impl ViewScan {
 		self.view.partition_point(|&(from, ..)| from < cut)
 	}
 
-	/// Goes on from `cut` ([`Timeline::fold`]), with the last turn before it.
-	fn fold(&mut self, cut: f32, read: &[f32]) {
+	/// Goes on from `cut` ([`Timeline::fold_watched`]), with the last turn before it.
+	fn fold(&mut self, base: &Timeline, cut: f32, read: &[f32]) {
 		let gone = self.turns_before(cut).saturating_sub(1);
 		if let Some((masked, _, turns)) = &mut self.masked {
-			self.folded = Some(Arc::make_mut(masked).fold(cut, read));
+			self.folded = Some(Arc::make_mut(masked).fold_watched(base, cut, read));
 			self.view.drain(..gone);
 			*turns -= gone;
 		}
@@ -3360,14 +3360,14 @@ impl ViewScan {
 			self.dynamic = None;
 		}
 		if !self.stands(version, grid.len()) {
-			self.masked = Some((Arc::new(self.seen(base, start)), version, self.view.len()));
+			self.masked = Some((Arc::new(self.seen(base, grid, start)), version, self.view.len()));
 		}
 	}
 
-	/// `base` as far as it was in the view.
-	fn seen(&self, base: &Timeline, start: f32) -> Timeline {
+	/// `base` as the emitter went through it with this view.
+	fn seen(&self, base: &Timeline, grid: &[f32], start: f32) -> Timeline {
 		let view: Vec<(f32, f32)> = self.view.iter().map(|&(from, seen, _)| (from, seen)).collect();
-		Timeline::watched(base, &view, self.folded.as_ref(), start)
+		Timeline::watched(base, &view, grid, self.folded.as_ref(), start)
 	}
 
 	/// Scans the view on through the frames not scanned yet, from where a track's new keys may have moved the emitter or a set came late for,
@@ -3529,7 +3529,7 @@ impl ViewScan {
 		} else {
 			0
 		};
-		let view_before = scan.view.len();
+		let (view_before, scanned) = (scan.view.len(), scan.frames);
 		for index in scan.frames..r.grid.len() {
 			let frame = r.grid[index];
 			while scan.viewer + 1 < viewer.len() && viewer[scan.viewer + 1].at <= frame + 1e-4 {
@@ -3582,7 +3582,7 @@ impl ViewScan {
 			return (&scan.masked.as_ref().expect("checked above").0, false);
 		}
 		let base = base();
-		// the view went on: its new turns taken onto the timeline masked last, when they come after every time it holds
+		// the view went on: its new turns taken onto the timeline masked last, where nothing else of it changes by them
 		let start = -r.playback.prewarm;
 		if r.fast
 			&& let Some((masked, at_version, at_len)) = &mut scan.masked
@@ -3590,13 +3590,17 @@ impl ViewScan {
 			&& *at_len > 0
 		{
 			let turns: Vec<(f32, f32)> = scan.view[*at_len..].iter().map(|&(from, seen, _)| (from, seen)).collect();
-			if masked.masked_extends(base, &turns, start) {
-				Arc::make_mut(masked).extend_masked(base, &turns);
+			if masked.watch_extends(base, &turns, start) {
+				Arc::make_mut(masked).seen.extend(turns);
 				*at_len = scan.view.len();
 				return (&scan.masked.as_ref().expect("checked above").0, false);
 			}
 		}
-		let masked_timeline = Arc::new(scan.seen(base, start));
+		let masked_timeline = Arc::new(scan.seen(base, &r.grid, start));
+		// (the TimeScale it came back with counts for all the time it was out: clocks already stepped through)
+		if previous.is_none() && scanned > 0 {
+			previous = scan.masked.take().filter(|(_, at_version, _)| *at_version == version).map(|(timeline, _, _)| (timeline, r.grid[scanned - 1]));
+		}
 		let revised = previous.is_some_and(|(old, end)| !old.same_clocks_before(&masked_timeline, end));
 		scan.masked = Some((masked_timeline, version, scan.view.len()));
 		(&scan.masked.as_ref().expect("populated above").0, revised)

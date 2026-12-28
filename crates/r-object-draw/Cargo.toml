@@ -21,6 +21,7 @@ r-object-base = { path = "../r-object-base", default-features = false }
 r-object-scene = { path = "../r-object-scene", default-features = false }
 
 foldhash = { workspace = true }
+rbx_dom_weak = { workspace = true }
 r-object-mesh = { workspace = true }
 r-object-image = { workspace = true }
 r-object-assets = { workspace = true }

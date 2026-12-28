@@ -158,6 +158,10 @@ pub fn union_level(fidelity: u32, level: usize, levels: usize) -> usize {
 /// client groups parts into for its sun shadows too: render::culling).
 pub const GROUP_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
 
+/// A cell and a half: a part whose box in the world is longer than this along any axis is kept apart from the others of its cell, with
+/// the other large ones (client 0.751: 190 of 192 studs along x count as small, 200 don't; 94 and 98 of 96 up; 180 and 200 of 192 along z).
+pub const LARGEST: Vec3 = Vec3::new(192.0, 96.0, 192.0);
+
 /// The cell of a part's middle; none for one that is not finite.
 pub fn group_cell(middle: Vec3) -> Option<glam::IVec3> {
 	middle.is_finite().then(|| (middle / GROUP_CELL).floor().as_ivec3())
@@ -167,9 +171,9 @@ pub fn group_cell(middle: Vec3) -> Option<glam::IVec3> {
 /// ([`GROUP_CELL`]), by the distance to the box round them all (client 0.751: two copies 100 studs apart along the
 /// view dropped their level together, 249.96 studs from the nearer one's face, and each by itself on either side of a
 /// cell's border; notes/cost.md). `copies`: each one's batch, middle and box; one whose middle is not finite stands alone.
-pub fn group_boxes(copies: &[(u32, Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, Vec3)> {
-	let cell = |&(batch, middle, _): &(u32, Vec3, (Vec3, Vec3))| group_cell(middle).map(|cell| (batch, cell));
-	let mut groups: std::collections::HashMap<(u32, glam::IVec3), (Vec3, Vec3)> = std::collections::HashMap::new();
+pub fn group_boxes<Batch: Copy + Eq + std::hash::Hash>(copies: &[(Batch, Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, Vec3)> {
+	let cell = |&(batch, middle, _): &(Batch, Vec3, (Vec3, Vec3))| group_cell(middle).map(|cell| (batch, cell));
+	let mut groups: std::collections::HashMap<(Batch, glam::IVec3), (Vec3, Vec3)> = std::collections::HashMap::new();
 	for copy in copies {
 		if let Some(cell) = cell(copy) {
 			let (low, high) = copy.2;

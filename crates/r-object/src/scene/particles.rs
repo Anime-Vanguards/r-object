@@ -459,7 +459,7 @@ impl Way {
 	/// the way of a particle of the longest Lifetime and Speed's Max, sent in 25 directions: the emission direction turned by none,
 	/// half and all of each SpreadAngle to either side. Drag takes its share after each step, and Acceleration moves all of them, by
 	/// the emitter's axes when it is LockedToPart (the emitters of two maps, in and out of 32 views). TimeScale changes nothing.
-	/// While no part of it is in the view the emitter stands still ([`super::playback::ViewerKey`]).
+	/// While no part of it is in the view the emitter gives no particles ([`super::playback::ViewerKey`]).
 	pub fn bounds(&self, cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
 		let half = size * 0.5 + Vec3::splat(self.largest);
 		let turn = cframe.matrix3;
@@ -515,6 +515,20 @@ impl Way {
 }
 
 impl ParticleEmitter {
+	/// How many particles a client's graphics level takes its stream to hold ([`StreamShare`]): Rate × the mean Lifetime, of which it
+	/// counts ten seconds at most (levels 1 and 3). None for a legacy effect's system, whose particles no limit was read for.
+	///
+	/// [`StreamShare`]: super::playback::StreamShare
+	#[doc(hidden)]
+	pub fn stream_stock(&self) -> f64 {
+		if self.mount.is_some() {
+			return 0.0;
+		}
+		let mean = 0.5 * (f64::from(self.lifetime.0) + f64::from(self.lifetime.1));
+		let stock = f64::from(self.rate) * mean.min(10.0);
+		if stock.is_finite() { stock.max(0.0) } else { 0.0 }
+	}
+
 	/// The way its particles may take.
 	pub fn way(&self) -> Way {
 		self.sends().way()

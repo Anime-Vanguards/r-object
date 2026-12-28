@@ -28,6 +28,19 @@ pub fn grid(aspect: f32) -> (u32, u32) {
 	if aspect < 1.0 { (short, long) } else { (long, short) }
 }
 
+/// The points of a cell of [`grid`] that must be covered for it to hide, across and down: at 1/8, 3/8, 5/8 and 7/8 of its
+/// height; at 1/8 and 5/8 of its width in the first two of every four cells, 3/8 and 7/8 in the other two (client 0.751:
+/// notes/occlusion.md "The grid").
+const POINTS: (u32, u32) = (2, 4);
+
+/// How far past its edges an occluder covers those points, in cells.
+const REACH: f32 = 1.0 / 64.0;
+
+/// How far past the border of the view the cells there still hide a box, in cells: past its right and top one, and its left
+/// and bottom one.
+const PAST_RIGHT_AND_TOP: f32 = 0.5;
+const PAST_LEFT_AND_BOTTOM: f32 = 0.875;
+
 /// How far outside a triangle (in barycentric weight) a pixel centre still counts as inside it.
 const EDGE: f32 = 1e-5;
 
@@ -76,7 +89,7 @@ pub struct Culler {
 	/// The furthest depth in each tile of TILE x TILE pixels, row by row: made when a box is first tested
 	/// after an occluder was drawn ([`Culler::furthest`]).
 	tiles: std::sync::OnceLock<Vec<f32>>,
-	/// Whether boxes are tested by the cells of [`grid`], two pixels of the buffer each way ([`Culler::measured`]).
+	/// Whether boxes are tested by the cells of [`grid`], [`POINTS`] pixels of the buffer each ([`Culler::measured`]).
 	cells: bool,
 	/// That grid's cells across and down.
 	grid: (u32, u32),
@@ -210,6 +223,44 @@ impl Fill {
 			}
 		}
 		passed_over
+	}
+
+	/// Fills the points of Roblox's grid the triangle covers ([`POINTS`], [`REACH`]), a pixel each of a buffer `width` wide, as
+	/// `writer`.
+	fn write_points(&self, width: u32, writer: u16, depths: &mut [f32], owners: &mut [u16]) {
+		let [a, b, c] = self.corners;
+		let (across, down) = (REACH * POINTS.0 as f32, REACH * POINTS.1 as f32);
+		// the least weight a corner may have: a point as far as that past the edge across from it
+		let least = |p: Corner, q: Corner| -EDGE - (across * (p.1 - q.1).abs() + down * (p.0 - q.0).abs()) / self.area.abs();
+		let least = [least(b, c), least(c, a), least(a, b)];
+		// (and no point further out than the triangle's rectangle: a sharp corner's edges meet far past it)
+		let (left, right) = (a.0.min(b.0).min(c.0) - across, a.0.max(b.0).max(c.0) + across);
+		let (top, bottom) = (a.1.min(b.1).min(c.1) - down, a.1.max(b.1).max(c.1) + down);
+		let (low, high) = (self.inverse[0].min(self.inverse[1]).min(self.inverse[2]), self.inverse[0].max(self.inverse[1]).max(self.inverse[2]));
+		for y in self.rows.0..=self.rows.1 {
+			let py = y as f32 + 0.5;
+			if py < top || py > bottom {
+				continue;
+			}
+			for x in self.columns.0..=self.columns.1 {
+				let index = (y as u32 * width + x as u32) as usize;
+				let px = x as f32 + if x & 4 == 0 { 0.25 } else { 0.75 };
+				if depths[index] <= self.below || px < left || px > right {
+					continue;
+				}
+				let w0 = ((b.0 - px) * (c.1 - py) - (b.1 - py) * (c.0 - px)) / self.area;
+				let w1 = ((c.0 - px) * (a.1 - py) - (c.1 - py) * (a.0 - px)) / self.area;
+				let w2 = 1.0 - w0 - w1;
+				if w0 < least[0] || w1 < least[1] || w2 < least[2] {
+					continue;
+				}
+				let depth = 1.0 / (w0 * self.inverse[0] + w1 * self.inverse[1] + w2 * self.inverse[2]).clamp(low, high);
+				if depth < depths[index] {
+					depths[index] = depth;
+					owners[index] = writer;
+				}
+			}
+		}
 	}
 }
 
@@ -396,12 +447,12 @@ impl Culler {
 	}
 
 	/// A culler that hides what client 0.751 does (notes/occlusion.md "The grid"): a grid of 512 x 256 cells in a view of 16:9
-	/// ([`grid`]), a cell hiding when the middles of its four quarters are covered, and a box tested by every cell within half a
+	/// ([`grid`]), a cell hiding when its eight points are covered ([`POINTS`]), and a box tested by every cell within half a
 	/// cell of its rectangle.
 	pub fn measured(camera: &Camera, aspect: f32) -> Self {
 		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
 		let (across, down) = grid(aspect);
-		Self::sized(camera, aspect, (across * 2, down * 2), height, true)
+		Self::sized(camera, aspect, (across * POINTS.0, down * POINTS.1), height, true)
 	}
 
 	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
@@ -479,6 +530,12 @@ impl Culler {
 	/// [`SIMD_BAND_ROWS`] rows, one band after another: a pixel is written by the triangles covering it in the same order
 	/// with the same numbers, so the buffer is the same.
 	pub fn occlude_all<'t>(&mut self, occluders: impl IntoIterator<Item = (&'t [[Vec3; 3]], u16)>) {
+		if self.cells {
+			for (triangles, owner) in occluders {
+				self.occlude_as(triangles, owner);
+			}
+			return;
+		}
 		let words = self.words();
 		let (reads_min_y, reads_max_y) = if let Some(reads) = self.reads.as_deref() {
 			let mut min_y = i32::MAX;
@@ -635,6 +692,10 @@ impl Culler {
 		if self.tiles.get().is_some() {
 			self.tiles = std::sync::OnceLock::new();
 		}
+		if self.cells {
+			fill.write_points(self.width, self.writer, &mut self.depth, &mut self.owner);
+			return;
+		}
 		let words = self.words();
 		let passed_over = fill.write_rows(fill.rows, 0, self.width, self.writer, self.reads.as_deref(), words, &mut self.depth, &mut self.owner);
 		#[cfg(test)]
@@ -741,17 +802,18 @@ impl Culler {
 			high_y = high_y.max(y);
 		}
 		if self.cells {
-			// (one beside the view has no cell that could hide it)
-			if high_x <= 0.0 || high_y <= 0.0 || low_x >= self.width as f32 || low_y >= self.height as f32 {
+			let (left, right) = (low_x / POINTS.0 as f32, high_x / POINTS.0 as f32);
+			let (top, bottom) = (low_y / POINTS.1 as f32, high_y / POINTS.1 as f32);
+			// (one just beside the view is hidden by the cells at its border, one further out has none that could hide it)
+			if right <= -PAST_LEFT_AND_BOTTOM || bottom <= -PAST_RIGHT_AND_TOP || left >= self.grid.0 as f32 + PAST_RIGHT_AND_TOP || top >= self.grid.1 as f32 + PAST_LEFT_AND_BOTTOM {
 				return None;
 			}
-			// a cell is two pixels each way
-			let cells = |low: f32, high: f32, size: u32| {
-				let last = (size / 2 - 1) as f32;
-				let (first, end) = ((low * 0.5 - 0.5).floor().clamp(0.0, last), (high * 0.5 + 0.5).floor().clamp(0.0, last));
-				(2 * first as i64, 2 * end as i64 + 1)
+			let pixels = |low: f32, high: f32, cells: u32, points: u32| {
+				let last = (cells - 1) as f32;
+				let (first, end) = ((low - 0.5).floor().clamp(0.0, last), (high + 0.5).floor().clamp(0.0, last));
+				(first as i64 * i64::from(points), (end as i64 + 1) * i64::from(points) - 1)
 			};
-			let ((x0, x1), (y0, y1)) = (cells(low_x, high_x, self.width), cells(low_y, high_y, self.height));
+			let ((x0, x1), (y0, y1)) = (pixels(left, right, self.grid.0, POINTS.0), pixels(top, bottom, self.grid.1, POINTS.1));
 			return Some((nearest, (x0, y0), (x1, y1)));
 		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
@@ -854,8 +916,8 @@ impl Culler {
 	}
 
 	/// [`Culler::visible`] of a box given by its corners, turned as it may be. On Roblox's grid ([`Culler::measured`]) one that
-	/// lies beside the view always shows: Roblox takes parts out of the view by the box around them in the world, which may
-	/// still touch it, and tests what is hidden by their own (client 0.751).
+	/// lies beside the view, a cell or more past its border, always shows: Roblox takes parts out of the view by the box around
+	/// them in the world, which may still touch it, and tests what is hidden by their own (client 0.751).
 	pub fn visible_box(&self, corners: [Vec3; 8]) -> bool {
 		let Some((nearest, (x0, y0), (x1, y1))) = self.tested(corners) else {
 			return true;
@@ -1229,15 +1291,14 @@ mod tests {
 			}
 			culler.visible(world_box(&cframe, size))
 		};
-		// a wall's right edge, and how far to the right the block reaches before it shows. (Two more of the recording's 14
-		// edges, 1255.5 and 1259.25, lie a fifth of a pixel past the middle of a quarter that they left open.)
+		// a wall's right edge, and how far to the right the block reaches before it shows
 		for (edge, reach) in [(1248.0, 1246.9), (1249.25, 1246.9), (1250.5, 1246.9), (1251.75, 1250.7), (1253.0, 1250.7), (1254.25, 1250.6), (1256.75, 1254.4), (1258.0, 1254.3), (1260.5, 1258.2), (1261.75, 1258.1), (1263.0, 1262.0), (1264.25, 1262.0)] {
 			let wall = [block((480.0, edge), (270.0, 810.0), 10.0, 0.2)];
 			for (past, expected) in [(-0.5, false), (0.5, true)] {
 				assert_eq!(shows(&wall, block((1056.0, reach + past), (486.0, 594.0), 60.0, 0.05)), expected, "the wall to {edge}, the block to {reach} {past:+}");
 			}
 		}
-		// its top edge (712 of the 14 left out: a tenth of a pixel past the middle of a quarter it left open)
+		// its top edge
 		for (edge, reach) in [(702.0, 698.2), (703.25, 698.2), (704.5, 702.3), (705.75, 702.4), (707.0, 702.4), (708.25, 706.7), (709.5, 706.6), (710.75, 706.7), (713.25, 710.9), (714.5, 710.8), (715.75, 710.7), (717.0, 715.0), (718.25, 715.1)] {
 			let wall = [block((480.0, 1440.0), (270.0, edge), 10.0, 0.2)];
 			for (past, expected) in [(-0.5, false), (0.5, true)] {
@@ -1256,6 +1317,68 @@ mod tests {
 			for sliver in [2.0, 16.0, 200.0] {
 				assert!(!shows(&wall, block((1920.0 - sliver, 2112.0), (486.0, 594.0), 60.0, 0.05)), "{sliver} pixels of a block in view, the wall {reach} past it");
 			}
+		}
+	}
+
+	/// Walls of a hundredth of a stud at 10 studs in client 0.751, 1280 x 720, a bar behind them at 60: how far into a cell the
+	/// left one must reach for the bar to hide while a second one stands from .6 of the cell or from its end on, and how far in
+	/// the second may begin while the first ends at the cell or at .6 of it. The same down the picture (camera rolled a quarter).
+	#[test]
+	fn a_cell_hides_when_its_eight_points_are_covered() {
+		let ty = 35f32.to_radians().tan();
+		let hides = |down: bool, cell: f32, first: f32, second: f32| {
+			let (half, tan) = if down { (128.0, ty) } else { (256.0, ty * 16.0 / 9.0) };
+			let slab = |from: f32, to: f32, long: f32, depth: f32| {
+				let (from, to) = ((from / half - 1.0) * tan * depth, (to / half - 1.0) * tan * depth);
+				let (middle, across, long) = ((from + to) * 0.5, to - from, long * depth);
+				let (center, size) = if down { (Vec3::new(0.0, -middle, -depth - 0.005), Vec3::new(long, across, 0.01)) } else { (Vec3::new(middle, 0.0, -depth - 0.005), Vec3::new(across, long, 0.01)) };
+				(Affine3A::from_translation(center), size)
+			};
+			let mut culler = Culler::measured(&camera(), 16.0 / 9.0);
+			for (wall, size) in [slab(cell - 60.0, cell + first, 0.6, 10.0), slab(cell + second, cell + 61.0, 0.6, 10.0)] {
+				culler.occlude_as(&block_triangles(&wall, size), 0);
+			}
+			let (bar, size) = slab(cell - 6.0, cell + 7.0, 0.2, 60.0);
+			!culler.visible(world_box(&bar, size))
+		};
+		// (down?, the cell, the first wall's end with the second's at .6 and at 1, the second's with the first's at 0 and at .6)
+		for (down, cell, to_six, to_end, from_start, from_six) in [
+			(false, 70.0, 0.173, 0.68, 0.383, 0.893),
+			(false, 200.0, 0.07, 0.555, 0.133, f32::NAN),
+			(false, 254.0, 0.361, 0.852, 0.383, 0.893),
+			(false, 255.0, 0.361, 0.852, 0.398, 0.877),
+			(false, 256.0, 0.127, 0.617, 0.148, 0.643),
+			(false, 335.0, 0.361, 0.867, 0.477, 0.955),
+			(false, 336.0, 0.127, 0.617, 0.227, 0.721),
+			(true, 61.0, 0.295, 0.789, 0.133, 0.893),
+			(true, 126.0, 0.361, 0.852, 0.133, 0.643),
+			(true, 200.0, 0.361, 0.867, 0.211, 0.713),
+		] {
+			for (end, second) in [(to_six, 0.6), (to_end, 1.0)] {
+				assert_eq!([-0.03, 0.03].map(|past| hides(down, cell, end + past, second)), [false, true], "cell {cell}, down {down}, a wall to {end}, one from {second}");
+			}
+			for (first, start) in [(0.0, from_start), (0.6, from_six)].into_iter().filter(|(_, start)| start.is_finite()) {
+				assert_eq!([-0.03, 0.03].map(|past| hides(down, cell, first, start + past)), [true, false], "cell {cell}, down {down}, a wall to {first}, one from {start}");
+			}
+		}
+	}
+
+	/// A bar just past the picture's border in client 0.751, everything in the picture behind a wall: hidden to half a cell past
+	/// its right and top side, to 7/8 of one past its left and bottom (2.5 x 2.81 pixels each at 1280 x 720).
+	#[test]
+	fn the_borders_cells_hide_a_box_just_beside_the_view() {
+		let mut culler = Culler::measured(&camera(), 16.0 / 9.0);
+		culler.occlude_as(&block_triangles(&Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), Vec3::new(80.0, 80.0, 0.2)), 0);
+		let ty = 35f32.to_radians().tan();
+		for (way, tan, pixels, limit) in [(Vec3::X, ty * 16.0 / 9.0, 640.0, 1.26), (Vec3::NEG_X, ty * 16.0 / 9.0, 640.0, 2.19), (Vec3::Y, ty, 360.0, 1.4), (Vec3::NEG_Y, ty, 360.0, 2.46)] {
+			// (thin along the view, so that its near side is the one nearest to the border)
+			let shows = |past: f32| {
+				let edge = way * (1.0 + past / pixels) * tan * 40.0 - Vec3::Z * 40.0;
+				let far = edge + way * 2.0;
+				let aside = Vec3::new(way.y.abs(), way.x.abs(), 0.0);
+				culler.visible((edge.min(far) - aside, edge.max(far) + aside))
+			};
+			assert_eq!([-1.0, limit - 0.1, limit + 0.1, 12.0].map(shows), [false, false, true, true], "{way}, {limit} pixels past the border");
 		}
 	}
 

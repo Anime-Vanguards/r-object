@@ -13,6 +13,7 @@ use wgpu::util::DeviceExt;
 use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, from_box, number_at, number_integral};
+use crate::scene::playback::Birth;
 use crate::scene::Scene;
 use crate::render::particles::in_scene::perpendicular_up;
 
@@ -23,6 +24,7 @@ pub use r_object_draw::render::particles::in_draw;
 #[doc(hidden)]
 pub use r_object_light::render::particles::in_light;
 pub(crate) use in_scene::{DRAG_STEP, Flight, LONGEST_LIFE, NORMALS};
+use in_scene::{AGE_EDGE, LIFE_EDGE};
 pub use in_scene::PARTICLE_RADIANCE;
 pub use in_draw::ParticleVertex;
 pub(crate) use in_light::{EmitterSummary, LayersLoaded, LoadedAs, ParticleGroup, PrecomputedParticle};
@@ -404,6 +406,45 @@ thread_local! {
 	static SPHERE_MESHES: std::cell::RefCell<(Option<([u32; 5], std::rc::Rc<SphereMesh>)>, HashMap<[u32; 5], std::rc::Rc<SphereMesh>>)> = Default::default();
 }
 
+fn sphere_mesh(partial: f32, direction: u32, half: Vec3) -> std::rc::Rc<SphereMesh> {
+	let partial = partial.clamp(0.0, 1.0);
+	let key = [partial.to_bits(), direction.min(5), half.x.to_bits(), half.y.to_bits(), half.z.to_bits()];
+	SPHERE_MESHES.with(|cell| {
+		let mut cache = cell.borrow_mut();
+		if let Some((last_key, ref last_mesh)) = cache.0
+			&& last_key == key
+		{
+			last_mesh.clone()
+		} else {
+			if cache.1.len() > 256 {
+				cache.1.clear();
+			}
+			let entry = cache.1.entry(key).or_insert_with(|| std::rc::Rc::new(SphereMesh::new(partial, direction, half))).clone();
+			cache.0 = Some((key, entry.clone()));
+			entry
+		}
+	})
+}
+
+/// Chance that a stationary Volume particle of a full Sphere crosses the eye plane. The centre
+/// is `behind` studs behind the eye, and `look` is the view direction in the part's axes.
+/// Each cell contributes half its area at its centroid and half at the mean of the edge samples
+/// (`sphere_point` clamps u to 1 - v with probability v). Integrate the radius exactly there.
+#[doc(hidden)]
+pub fn sphere_front_share(half: Vec3, look: Vec3, behind: f32) -> f64 {
+	let mesh = sphere_mesh(1.0, 1, half);
+	let (mut previous, mut sum) = (0.0, 0.0);
+	let share = |d: f32| if d > behind { f64::from(1.0 - behind / d).cbrt() } else { 0.0 };
+	for (i, &area) in mesh.running.iter().enumerate() {
+		let [a, b, c] = SphereMesh::triangle(&mesh.vertices, i / SPHERE_STEPS, i % SPHERE_STEPS);
+		let middle = look.dot((a + b + c) / 3.0);
+		let edge = look.dot((b + 2.0 * c) / 3.0);
+		sum += f64::from(area - previous) * 0.5 * (share(middle) + share(edge));
+		previous = area;
+	}
+	if previous > 0.0 { (sum / f64::from(previous)).clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// Where a Sphere shape starts a particle in its part (scaled by `half`, the part's half size) and how
 /// far out along it the Volume style puts it.
 ///
@@ -423,44 +464,27 @@ thread_local! {
 /// 0.95, a bright centre and a bright rim (Kolmogorov-Smirnov 0.011 over 5,184 particles, an even
 /// ball's 0.20). Box, Cylinder and Disc are smooth (no rim polygon in the same probe).
 fn sphere_point(partial: f32, direction: u32, half: Vec3, surface: bool, rng: &mut Rng) -> (Vec3, f32) {
-	let partial = partial.clamp(0.0, 1.0);
-	let key = [partial.to_bits(), direction.min(5), half.x.to_bits(), half.y.to_bits(), half.z.to_bits()];
-	SPHERE_MESHES.with(|cell| {
-		let mut cache = cell.borrow_mut();
-		let mesh = if let Some((last_key, ref last_mesh)) = cache.0
-			&& last_key == key
-		{
-			last_mesh.clone()
-		} else {
-			if cache.1.len() > 256 {
-				cache.1.clear();
-			}
-			let entry = cache.1.entry(key).or_insert_with(|| std::rc::Rc::new(SphereMesh::new(partial, direction, half))).clone();
-			cache.0 = Some((key, entry.clone()));
-			entry
-		};
-		drop(cache);
-		let total = mesh.running[SPHERE_STEPS * SPHERE_STEPS - 1];
-		let mut point = mesh.vertices[0][0];
-		if total > 0.0 {
-			for _ in 0..64 {
-				let pick = rng.unit() * total;
-				let cell = mesh.running.partition_point(|&sum| sum <= pick).min(SPHERE_STEPS * SPHERE_STEPS - 1);
-				let (ring, segment) = (cell / SPHERE_STEPS, cell % SPHERE_STEPS);
-				let [a, b, c] = SphereMesh::triangle(&mesh.vertices, ring, segment);
-				let (mut u, v) = (rng.unit(), rng.unit());
-				if u + v > 1.0 {
-					if ring == SPHERE_STEPS - 1 {
-						continue;
-					}
-					u = 1.0 - v;
+	let mesh = sphere_mesh(partial, direction, half);
+	let total = mesh.running[SPHERE_STEPS * SPHERE_STEPS - 1];
+	let mut point = mesh.vertices[0][0];
+	if total > 0.0 {
+		for _ in 0..64 {
+			let pick = rng.unit() * total;
+			let cell = mesh.running.partition_point(|&sum| sum <= pick).min(SPHERE_STEPS * SPHERE_STEPS - 1);
+			let (ring, segment) = (cell / SPHERE_STEPS, cell % SPHERE_STEPS);
+			let [a, b, c] = SphereMesh::triangle(&mesh.vertices, ring, segment);
+			let (mut u, v) = (rng.unit(), rng.unit());
+			if u + v > 1.0 {
+				if ring == SPHERE_STEPS - 1 {
+					continue;
 				}
-				point = a + (b - a) * u + (c - a) * v;
-				break;
+				u = 1.0 - v;
 			}
+			point = a + (b - a) * u + (c - a) * v;
+			break;
 		}
-		(point, if surface { 1.0 } else { 1.0 - (1.0 - rng.unit()).powi(3) })
-	})
+	}
+	(point, if surface { 1.0 } else { 1.0 - (1.0 - rng.unit()).powi(3) })
 }
 
 /// Where a particle starts (emitter space) and the direction it leaves in, before the spread.
@@ -1185,7 +1209,7 @@ impl CachedBirth {
 			color: whole_255ths_of(emitter, color),
 			opacity: whole_255ths(emitter, 1.0 - sample_seq(&emitter.transparency, &sim.transparency_lut, 0.0, 1.0, self.transparency_share).clamp(0.0, 1.0)),
 			frames,
-			rate: self.stream < (1 << 40),
+			rate: self.stream < Birth::BURST_STREAM,
 			stream: self.stream,
 		})
 	}
@@ -1280,7 +1304,7 @@ impl CachedEmitterSlot {
 		let mut rate_cursor = 0usize;
 		let mut hit_cap = false;
 		for birth in births.iter() {
-			let cached: &CachedBirth = if birth.stream < (1 << 40) {
+			let cached: &CachedBirth = if birth.stream < Birth::BURST_STREAM {
 				if rate_cursor == 0 {
 					while self.rate.front().is_some_and(|c| c.stream < birth.stream) {
 						self.rate.pop_front();
@@ -1438,6 +1462,10 @@ fn pull(emitter: &ParticleEmitter, frame: &glam::Affine3A) -> Vec3 {
 }
 
 fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSample<'_>, rng: &mut Rng) -> Option<Particle> {
+	particle_at(emitter, sim, sample, rng, None)
+}
+
+fn particle_at(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSample<'_>, rng: &mut Rng, site: Option<Vec3>) -> Option<Particle> {
 	let SpawnSample { frame, size, inherited, spin: turning, age, lived, index, with, flight } = sample;
 	let lifetime = rng.range(with.lifetime).min(LONGEST_LIFE);
 	if in_scene::expired(age, lived, lifetime) {
@@ -1445,6 +1473,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	}
 	let speed = rng.range(with.speed);
 	let (local, direction) = spawn(emitter, &with.launch, size, rng);
+	let local = site.unwrap_or(local);
 	let direction = spread(direction, with.launch.spread_angle, rng);
 	let rotation = frame.matrix3;
 	let start = Vec3::from(frame.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
@@ -1493,7 +1522,294 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	})
 }
 
+// A phase for a fractional count and a shift for the three coordinates of a box.
+fn count_sample(seed: u64, stream: u64) -> (f32, Vec3) {
+	let mut rng = Rng::new(seed, stream);
+	(rng.unit(), Vec3::new(rng.unit(), rng.unit(), rng.unit()))
+}
+
+fn box_site(shift: Vec3, index: u64, size: Vec3) -> Vec3 {
+	// The first three inverse powers of the positive root of x^4 = x + 1.
+	let p = shift + Vec3::new(0.819_172_5, 0.671_043_63, 0.549_700_5) * index as f32;
+	(p - p.floor() - Vec3::splat(0.5)) * size
+}
+
+/// Expected survivors in front of the camera and the two terms in their variance.
+/// First draw a lifetime, then a point and direction for a particle that survives.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct FrontPopulation {
+	pub mean: f64,
+	pub by_life: f64,
+	pub by_position: f64,
+	pub clipped_volume: bool,
+}
+
+impl FrontPopulation {
+	pub fn add(&mut self, count: f64, alive: f64, front: f64) {
+		self.mean += count * alive * front;
+		self.by_life += count * front * front * alive * (1.0 - alive);
+		self.by_position += count * alive * front * (1.0 - front);
+	}
+}
+
+/// Fraction of an axis-aligned box ahead of a plane. Its projected position is a
+/// sum of up to three uniform coordinates. Integrate the triangular density of
+/// the two longest across the shortest. Work on the nearer half by symmetry.
+#[doc(hidden)]
+pub fn box_front(depth: f64, widths: [f64; 3]) -> f64 {
+	let [a, b, c] = widths;
+	let half = (a + b + c) * 0.5;
+	if depth <= -half {
+		return 0.0;
+	}
+	if depth >= half {
+		return 1.0;
+	}
+	let x = half - depth.abs();
+	let share = if b <= a * 1e-8 {
+		x / a
+	} else if x >= b + c {
+		// The long flat middle is linear. Avoid subtracting nearly equal cubes.
+		(x - (b + c) * 0.5) / a
+	} else if c <= a * 1e-8 {
+		(x * x - (x - b).max(0.0).powi(2) - (x - a).max(0.0).powi(2)) / (2.0 * a * b)
+	} else {
+		let integral = |x: f64| x.max(0.0).powi(3) - (x - a).max(0.0).powi(3) - (x - b).max(0.0).powi(3);
+		(integral(x) - integral(x - c)) / (6.0 * a * b * c)
+	};
+	if depth > 0.0 { 1.0 - share } else { share }
+}
+
+/// Over a full sphere the component of a unit direction on any axis is uniform
+/// on [-1, 1]. Average over it and the launch speed with Gauss-Legendre quadrature.
+#[doc(hidden)]
+pub fn spread_front(depth: f64, widths: [f64; 3], least: f64, most: f64) -> f64 {
+	if most == 0.0 {
+		return box_front(depth, widths);
+	}
+	if widths[0] == 0.0 {
+		if depth == 0.0 {
+			return 0.5;
+		}
+		let d = depth.abs();
+		let low = least.max(d);
+		let share = if d >= most { 1.0 } else if most == least { d / most } else { (low - least + d * (most / low).ln()) / (most - least) };
+		return 0.5 + 0.5 * share.copysign(depth);
+	}
+	const SPEED: [(f64, f64); 2] = [(0.339_981_043_584_856_3, 0.652_145_154_862_546_1), (0.861_136_311_594_052_6, 0.347_854_845_137_453_9)];
+	const AXIS: [(f64, f64); 4] = [
+		(0.183_434_642_495_649_8, 0.362_683_783_378_362),
+		(0.525_532_409_916_329, 0.313_706_645_877_887_3),
+		(0.796_666_477_413_626_7, 0.222_381_034_453_374_5),
+		(0.960_289_856_497_536_3, 0.101_228_536_290_376_3),
+	];
+	let mut sum = 0.0;
+	for (s, weight) in SPEED {
+		for sign in [-1.0, 1.0] {
+			let travel = 0.5 * (least + most + sign * s * (most - least));
+			for (u, w) in AXIS {
+				let d = u * travel;
+				sum += 0.25 * weight * w * (box_front(depth - d, widths) + box_front(depth + d, widths));
+			}
+		}
+	}
+	sum.clamp(0.0, 1.0)
+}
+
+/// Recorded boxes and point sources without inherited motion. A launch that cannot
+/// cross the eye plane needs no angular integration. Decline any other partial spread.
+#[doc(hidden)]
+pub fn front_population(e: &ParticleEmitter, eye: Vec3, look: Vec3) -> Option<FrontPopulation> {
+	let births = e.births.as_ref()?;
+	if births.is_empty() || births.len() > MAX_PARTICLES || e.mount.is_some() || e.follow.is_some()
+		|| e.acceleration != Vec3::ZERO || e.wind != Vec3::ZERO || e.drag < 0.0 || e.time_scale != 1.0
+	{
+		return None;
+	}
+	let sim = EmitterSim::new(e, false);
+	let mut total = FrontPopulation::default();
+	let mut start = 0;
+	while let Some(birth) = births.get(start) {
+		// All particles of an Emit at one pose share the integral.
+		let mut end_index = start + 1;
+		while births.get(end_index).is_some_and(|b| b.at == birth.at && b.born == birth.born && b.spawned == birth.spawned
+			&& b.size == birth.size && b.cframe == birth.cframe && b.follow.is_none())
+		{
+			end_index += 1;
+		}
+		let count = (end_index - start) as f64;
+		start = end_index;
+		let with = e.born_with(birth.at);
+		let launch = &with.launch;
+		let (low, high) = with.lifetime;
+		let (slow, fast) = with.speed;
+		if launch.shape != 0 || launch.shape_style != 0 || launch.velocity_inheritance != 0.0 || birth.follow.is_some()
+			|| low < 0.0 || high < low || high > LONGEST_LIFE || slow < 0.0 || fast < slow
+		{
+			return None;
+		}
+		let age = e.age(birth);
+		let end = (age + AGE_EDGE).max(e.lived(birth) - LIFE_EDGE);
+		if high <= end {
+			continue;
+		}
+		let alive = if end <= low { 1.0 } else { f64::from((high - end) / (high - low)) };
+		let frame = if e.locked_to_part { &e.cframe } else { &birth.cframe };
+		let depth = f64::from((Vec3::from(frame.translation) - eye).dot(look));
+		let axis = Vec3::from(frame.matrix3.transpose() * glam::Vec3A::from(look));
+		let mut widths = (axis * birth.size).abs().to_array().map(f64::from);
+		widths.sort_unstable_by(|a, b| b.total_cmp(a));
+		let travel = sim.motion(Vec3::ZERO, Vec3::X, Vec3::ZERO, Vec3::ZERO, age, e.locked_to_part).0.x;
+		let most = f64::from(travel * fast);
+		let reach = 0.5 * widths.iter().sum::<f64>() + most;
+		if !reach.is_finite() || !depth.is_finite() {
+			return None;
+		}
+		if depth.abs() >= reach {
+			total.add(count, alive, if depth > 0.0 { 1.0 } else { 0.0 });
+			continue;
+		}
+		let spread = launch.spread_angle.abs();
+		if spread.x < 90.0 || spread.y < 180.0 || spread.y % 180.0 != 0.0 {
+			return None;
+		}
+		total.clipped_volume |= widths[0] > 0.0;
+		total.add(count, alive, spread_front(depth, widths, f64::from(travel * slow), most));
+	}
+	Some(total)
+}
+
+/// A recording keeps its births. A still view samples a steady state for points and box volumes.
+#[doc(hidden)]
+pub fn for_cost(emitter: &ParticleEmitter) -> Vec<Particle> {
+	if emitter.births.is_some() {
+		return simulate_with(emitter, emitter.mount.is_none());
+	}
+	let (low, high) = emitter.lifetime;
+	if !emitter.bursts.is_empty() || emitter.mount.is_some() || emitter.born_with.is_some()
+		|| !emitter.enabled || emitter.rate <= 0.0 || emitter.time_scale <= 0.0 || low < 0.0 || high < low || !high.is_finite()
+		|| (!emitter.attachment && (emitter.shape != 0 || emitter.shape_style != 0))
+	{
+		return simulate(emitter);
+	}
+
+	// At age a the density is Rate times the chance of living past a: level through the
+	// shortest Lifetime, then falling linearly to zero. Integrate only as far as the life cap.
+	let end = high.min(LONGEST_LIFE);
+	let ramp = (end - low).max(0.0);
+	let mean = if ramp > 0.0 { end - 0.5 * ramp * ramp / (high - low) } else { end };
+	let stock = mean * emitter.rate;
+	if stock < 0.5 {
+		return Vec::new();
+	}
+	let (phase, offset) = count_sample(emitter.seed, 0);
+	let shift = if !emitter.attachment && emitter.rate * low.min(end) >= 16.0 {
+		// Two sites per octant on average before spreading them across the box.
+		Some(offset)
+	} else {
+		None
+	};
+	let sim = EmitterSim::new(emitter, true);
+	let mut particles = Vec::new();
+	for index in 0..MAX_PARTICLES {
+		// Below one particle use the nearer whole count. Otherwise retain the emitter's phase
+		// so fractional counts need not all round in the same direction.
+		let u = if stock < 1.0 && index == 0 { mean * 0.5 } else { (index as f32 + phase) / emitter.rate };
+		if u >= mean {
+			break;
+		}
+		let mut with = emitter.born_with(f32::MAX);
+		let age = if u <= low {
+			u
+		} else {
+			// Invert the area under the ramp, then draw Lifetime conditional on survival.
+			let past = u - low;
+			let age = low + 2.0 * past / (1.0 + (1.0 - 2.0 * past / (high - low)).max(0.0).sqrt());
+			with.lifetime.0 = (age + AGE_EDGE).min(high);
+			age
+		};
+		let stream = index as u64 + 1;
+		let site = shift.map(|shift| box_site(shift, stream, emitter.size));
+		let sample = SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, spin: Vec3::ZERO, age, lived: age, index: index as u64, with, flight: None };
+		if let Some(particle) = particle_at(emitter, &sim, sample, &mut Rng::new(emitter.seed, stream), site) {
+			particles.push(Particle { rate: true, stream, ..particle });
+		}
+	}
+	particles.reverse();
+	particles
+}
+
+/// The particles of a recorded emitter's Rate for cost: as many live as do on average, to the nearest one, where one draw of their
+/// Lifetimes would be off by a tenth of 30 as often as not, and a client's own draws are no nearer to it than to the average.
+/// Each birth adds its chance to be alive still, and one is kept as the sum passes each half. A kept one's Lifetime is drawn from
+/// what is left of the range past its age.
+#[derive(Default)]
+struct CostStream {
+	stock: f64,
+}
+
+impl CostStream {
+	fn keeps(&mut self, age: f32, with: &mut BornWith) -> bool {
+		let (low, high) = with.lifetime;
+		if !(high > low && low.is_finite() && high.is_finite()) {
+			// (one Lifetime for all: the death test decides)
+			return true;
+		}
+		let before = (self.stock + 0.5).floor();
+		self.stock += f64::from(((high - age) / (high - low)).clamp(0.0, 1.0));
+		let kept = (self.stock + 0.5).floor() > before;
+		if kept {
+			with.lifetime.0 = low.max(age + AGE_EDGE).min(high);
+		}
+		kept
+	}
+}
+
+/// A recording keeps every birth on its own frame. For cost, spread simultaneous burst
+/// particles over their Lifetime range. Only one stratum can straddle the death test, so
+/// the population before clipping is within one of its mean. Keep each particle in its
+/// stratum and at its own site as the clock advances. Pictures keep their draws.
+#[derive(Default)]
+struct CostBurst {
+	slots: Range<usize>,
+	shift: Vec3,
+}
+
+impl CostBurst {
+	fn sample(&mut self, seed: u64, births: &crate::scene::playback::Births, i: usize, with: &mut BornWith) -> Option<Vec3> {
+		let birth = &births[i];
+		if i >= self.slots.end {
+			self.slots = i..i + 1;
+			while births.get(self.slots.end).is_some_and(|next| next.at == birth.at && next.stream >= Birth::BURST_STREAM) {
+				self.slots.end += 1;
+			}
+			if self.slots.len() >= 16 {
+				self.shift = count_sample(seed, birth.index).1;
+			}
+		}
+		let count = self.slots.len();
+		let rank = i - self.slots.start;
+		let (low, high) = with.lifetime;
+		if count > 1 && high > low && low.is_finite() && high.is_finite() {
+			let step = (high - low) / count as f32;
+			with.lifetime = (low + rank as f32 * step, low + (rank + 1) as f32 * step);
+		}
+		// Two sites per octant on average. A point or a surface keeps its usual launch.
+		if count >= 16 && birth.size != Vec3::ZERO && with.launch.shape == 0 && with.launch.shape_style == 0 {
+			Some(box_site(self.shift, (rank + 1) as u64, birth.size))
+		} else {
+			None
+		}
+	}
+}
+
 pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
+	simulate_with(emitter, false)
+}
+
+/// `for_cost`: the population of a recorded emitter is about its mean ([`CostStream`], [`CostBurst`]), not one draw of it.
+fn simulate_with(emitter: &ParticleEmitter, for_cost: bool) -> Vec<Particle> {
 	let mut particles = Vec::new();
 	if let Some(births) = &emitter.births {
 		if births.is_empty() || too_many_out(emitter, births) {
@@ -1501,21 +1817,33 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 		}
 		let sim = EmitterSim::new(emitter, births.len() >= 4);
 		particles.reserve(births.len().min(MAX_PARTICLES));
-		for birth in births.iter() {
+		let (mut burst, mut stream) = (CostBurst::default(), CostStream::default());
+		for (i, birth) in births.iter().enumerate() {
 			let mut rng = Rng::new(emitter.seed, birth.stream);
+			let mut with = emitter.born_with(birth.at);
+			let site = if !for_cost {
+				None
+			} else if birth.stream >= Birth::BURST_STREAM {
+				burst.sample(emitter.seed, births, i, &mut with)
+			} else if stream.keeps(emitter.age(birth).max(emitter.lived(birth)), &mut with) {
+				None
+			} else {
+				continue;
+			};
 			let flight = emitter.flight(birth.at);
 			// a part moved by its CFrame lends its particles no velocity, whatever VelocityInheritance
 			// (particle-moving inherit: the same still line as without it)
-			let Some(mut particle) = particle_with(
+			let Some(mut particle) = particle_at(
 				emitter,
 				&sim,
-				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), spin: inherited_spin(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.at), flight },
+				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), spin: inherited_spin(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with, flight },
 				&mut rng,
+				site,
 			) else {
 				continue;
 			};
 			// a burst's streams start at 2^40 (scene::playback), Rate's count up from 1
-			particle.rate = birth.stream < 1 << 40;
+			particle.rate = birth.stream < Birth::BURST_STREAM;
 			particle.stream = birth.stream;
 			// LockedToPart: the particles move with the emitter since their emission (not as physics moves it)
 			if flight.is_none() && emitter.locked_to_part {
@@ -1545,7 +1873,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 	}
 	for (burst, &(age, count)) in emitter.bursts.iter().enumerate() {
 		for index in 0..count {
-			let stream = (1 << 40) + ((burst as u64) << 20) + index as u64;
+			let stream = Birth::BURST_STREAM + ((burst as u64) << 20) + index as u64;
 			let mut rng = Rng::new(emitter.seed, stream);
 			if let Some(particle) = particle_with(
 				emitter,
@@ -2517,4 +2845,3 @@ fn off_view(view: &Mat4, corners: &[Vec3; 4]) -> bool {
 	let beyond = |side: &dyn Fn(glam::Vec4) -> f32| clips.iter().all(|clip| side(*clip) > 1e-4 * (clip.x.abs() + clip.y.abs() + clip.w.abs()) + 1e-6);
 	beyond(&|clip| clip.x - clip.w) || beyond(&|clip| -clip.x - clip.w) || beyond(&|clip| clip.y - clip.w) || beyond(&|clip| -clip.y - clip.w)
 }
-

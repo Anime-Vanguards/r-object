@@ -155,6 +155,7 @@ mod tests {
 			points,
 			time: 1.0,
 			dropped_length: 0.0,
+			expired: None,
 			laid: Default::default(),
 		}
 	}

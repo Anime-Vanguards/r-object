@@ -227,6 +227,9 @@ struct CostArgs {
 	/// of asset ids, each with its triangles under 250 studs and from 250, 500, 2,000 and 3,000 (docs/cost.md)
 	#[arg(long, value_name = "FILE")]
 	mesh_levels: Option<PathBuf>,
+	/// Meshes deliberately left out of a replay, as a JSON list of decimal asset id strings.
+	#[arg(long, value_name = "FILE")]
+	excluded_meshes: Option<PathBuf>,
 	/// Try edits in memory (docs/cost-loop.md): each trial of the file costed against the same views,
 	/// before and after per view (whatif.json)
 	#[arg(long, value_name = "FILE")]
@@ -2125,7 +2128,13 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			// --check without a quality sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
 			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
 			full_detail: args.full_detail || (args.check && checked_at.is_none()),
-			studio_lod: args.check && checked_at.is_some(),
+			studio: args.check,
+			excluded_meshes: args.excluded_meshes.as_ref().map(|file| -> Result<std::collections::BTreeSet<String>> {
+				let text = std::fs::read_to_string(file).with_context(|| format!("--excluded-meshes {}", file.display()))?;
+				let ids: std::collections::BTreeSet<String> = serde_json::from_str(&text).with_context(|| format!("--excluded-meshes {}: a list of decimal asset id strings", file.display()))?;
+				anyhow::ensure!(ids.iter().all(|id| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()), "--excluded-meshes {}: expected positive decimal asset ids", file.display());
+				Ok(ids)
+			}).transpose()?.unwrap_or_default(),
 			mesh_levels: args.mesh_levels.as_ref().map(|file| -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
 				let text = std::fs::read_to_string(file).with_context(|| format!("--mesh-levels {}", file.display()))?;
 				serde_json::from_str(&text).with_context(|| format!("--mesh-levels {}: an object of asset ids, each a list of triangle counts", file.display()))
@@ -2730,6 +2739,8 @@ mod tests {
 	fn cost_timeline_cli_flag_validation_honours_or_refuses_every_flag() {
 		assert!(parse_cost(&["--times", "0,0.2", "--every-frame"]).every_frame);
 		assert!(!parse_cost(&["--times", "0,0.2"]).every_frame);
+		assert!(parse_cost(&[]).excluded_meshes.is_none());
+		assert_eq!(parse_cost(&["--times", "0,0.2", "--excluded-meshes", "skip.json"]).excluded_meshes, Some(PathBuf::from("skip.json")));
 		assert!(Cli::try_parse_from(["r-object", "cost", "fx.rbxmx", "--every-frame"]).is_err());
 		// Supported timeline flags pass validation.
 		for ok in [

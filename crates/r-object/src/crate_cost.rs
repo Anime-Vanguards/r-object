@@ -78,6 +78,8 @@ pub mod scene {
     }
     pub mod extract {
         pub use r_object_extract::scene::extract::*;
+        #[allow(unused_imports)]
+        pub(crate) use r_object_scene::scene::extract::in_scene::walk_stops;
     }
     pub mod guis {
         pub use r_object_extract::scene::guis::*;

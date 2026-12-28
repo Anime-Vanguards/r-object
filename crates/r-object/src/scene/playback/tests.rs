@@ -11,6 +11,32 @@
 		}
 	}
 
+	/// Client 0.751 at level 3, which makes room for 3,600 particles: a crowd of fifty streams beside one, what each asks for and its
+	/// distance (notes/cost.md "Effects").
+	#[test]
+	fn a_full_level_thins_the_far_streams_most() {
+		let kept = |streams: [(f64, f32); 2]| {
+			let at_camera = StreamShare { room: 3_600.0 }.at_camera(&streams);
+			streams.map(|(_, distance)| StreamShare::at(at_camera, distance))
+		};
+		let near = |found: f64, read: f64| assert!((found / read - 1.0).abs() < 0.03, "{found} against {read}");
+		// what one keeps against the crowd at 40 studs
+		for (distance, read) in [(5.0, 1.051), (20.0, 1.03), (40.0, 1.0), (60.0, 0.963), (100.0, 0.902), (200.0, 0.609), (260.0, 0.437), (300.0, 0.32), (340.0, 0.206), (380.0, 0.088)] {
+			let [crowd, one] = kept([(12_000.0, 40.0), (1_200.0, distance)]);
+			near(one / crowd, read);
+			near(12_000.0 * crowd + 1_200.0 * one, 3_600.0);
+		}
+		assert_eq!(kept([(12_000.0, 40.0), (1_200.0, 600.0)])[1], 0.02);
+		// all there is room for, and the crowd far off that gets what the near one leaves
+		assert_eq!(kept([(2_400.0, 300.0), (1_200.0, 40.0)]), [1.0; 2]);
+		for (asked, read) in [(3_000.0, 0.812), (3_600.0, 0.67), (4_800.0, 0.505)] {
+			let [crowd, one] = kept([(asked, 300.0), (1_200.0, 40.0)]);
+			assert_eq!(one, 1.0);
+			near(crowd, read);
+		}
+		near(kept([(100_000.0, 40.0), (2_000.0, 40.0)])[0], 0.094);
+	}
+
 	/// The document that `cost` places its views by and hands to Studio is the one it counts: a part stands where the playback has put it
 	/// at its moment, and a recording's SpecialMesh keeps its MeshType.
 	#[test]
@@ -2241,7 +2267,7 @@
 	}
 
 	#[test]
-	fn emitters_out_of_the_viewers_view_stand_still() {
+	fn an_emitter_out_of_the_viewers_view_gives_no_particles() {
 		// particle-offscreen: a Rate 10 stream and a burst at 0.2 s while the camera looks away, the
 		// camera on them from 1 s: at 1.5 s the stream has emitted for 0.5 s and the burst aged 0.5 s
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -2273,6 +2299,83 @@
 		assert!((14..=16).contains(&stream) && (burst - 1.3).abs() < 0.02, "watched: {stream} particles, the burst {burst} s old");
 		// a box reaches into the view by its sides
 		assert!(!away.sees((Vec3::splat(-1.0), Vec3::splat(1.0))) && away.sees((Vec3::splat(-31.0), Vec3::splat(31.0))));
+	}
+
+	/// Client 0.751 as its camera looked away from an emitter for 0.1 to 2 s and back: what it had out went on ageing, Rate gave nothing
+	/// meanwhile, and a TimeScale of 0 set as it came back held its particles as they were when it left.
+	#[test]
+	fn what_an_emitter_has_out_goes_on_ageing_out_of_the_viewers_view() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let anchor = model.part(&PartSpec { name: "Anchor".into(), size: Vec3::splat(0.2), ..PartSpec::default() });
+		for (name, rate) in [("Stream", 10.0f32), ("Burst", 0.0), ("Told", 0.0)] {
+			model.child(anchor, InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Rate", rate).with_property("Lifetime", NumberRange::new(3.0, 3.0)).with_property("Speed", NumberRange::new(0.0, 0.0)));
+		}
+		let document = model.into_document();
+		let look = |at: f32, there: bool| {
+			let turn = if there { -1.0 } else { 1.0 };
+			ViewerKey { at, cframe: [0.0, 0.0, -30.0, turn, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, turn], fov: 30.0, aspect: 1.5 }
+		};
+		// the ages of what each has out at `time`, the camera away from 0.5 to 1.5 s
+		let ages = |time: f32, frozen: bool| {
+			let emit = |name: &str, at: f32| Action { at, target: format!("Fx.Anchor.{name}"), emit: Some(Emit::Count(2)), ..Default::default() };
+			let mut actions = vec![emit("Burst", 0.25), emit("Told", 1.0)];
+			if frozen {
+				actions.push(Action { at: 1.5, target: "Fx.Anchor".into(), time_scale: Some(0.0), ..Default::default() });
+			}
+			let playback = Playback { time, actions, viewer: vec![look(0.0, true), look(0.5, false), look(1.5, true)], ..Default::default() };
+			let resolved = playback.resolve(&document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			["Stream", "Burst", "Told"].map(|name| {
+				let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(name)).unwrap();
+				let mut ages: Vec<f32> = crate::render::particles::simulate(emitter).iter().map(|particle| particle.age).collect();
+				ages.sort_by(|a, b| b.total_cmp(a));
+				ages
+			})
+		};
+		let near = |ages: &[f32], age: f32| ages.iter().all(|&other| (other - age).abs() < 0.02);
+		let [stream, burst, told] = ages(2.0, false);
+		assert!(burst.len() == 2 && near(&burst, 1.75), "the burst of 0.25 s: {burst:?}");
+		assert!(told.len() == 2 && near(&told, 0.5), "told to emit while away, it does as it is back: {told:?}");
+		let (old, new): (Vec<f32>, Vec<f32>) = stream.iter().partition(|&&age| age > 0.5);
+		assert!((4..=5).contains(&old.len()) && old.iter().all(|&age| age > 1.5), "born before the camera left: {old:?}");
+		assert!((4..=5).contains(&new.len()), "born since it is back: {new:?}");
+		assert!(ages(3.3, false)[1].is_empty(), "three seconds old, half of a third of them unseen");
+		let [stream, burst, _] = ages(2.0, true);
+		assert!(burst.len() == 2 && near(&burst, 0.25), "frozen as the camera came back: {burst:?}");
+		assert!((4..=5).contains(&stream.len()) && stream.iter().all(|&age| age < 0.5), "{stream:?}");
+	}
+
+	/// Client 0.751 with each frame held to a length: Rate 40 gave 39 a second at frames of 33 and 40 ms, 2.6 to 2.7 a frame at 100, 150
+	/// and 250 ms.
+	#[test]
+	fn a_frame_gives_rate_four_sixtieths_of_a_second_at_most() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let anchor = model.part(&PartSpec { name: "Anchor".into(), ..PartSpec::default() });
+		model.child(anchor, InstanceBuilder::new("ParticleEmitter").with_property("Rate", 40.0f32).with_property("Lifetime", NumberRange::new(20.0, 20.0)));
+		let document = model.into_document();
+		let given = |length: f32| {
+			let frames: Vec<f32> = (0..=(3.0 / length).round() as u32).map(|frame| frame as f32 * length).collect();
+			let playback = Playback { time: *frames.last().unwrap(), frames: Some(frames.clone()), ..Default::default() };
+			let resolved = playback.resolve(&document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			(scene.particles[0].births.as_ref().map_or(0, |births| births.len()) as f32, frames.len() as f32 - 1.0)
+		};
+		for length in [1.0 / 60.0, 1.0 / 30.0, 0.04, 0.06] {
+			let (births, frames) = given(length);
+			assert!((births - 40.0 * length * frames).abs() <= 40.0 * length + 1.0, "{length} s a frame: {births} in {frames}");
+		}
+		for length in [0.1, 0.15, 0.25] {
+			let (births, frames) = given(length);
+			assert!((births - 40.0 * 4.0 / 60.0 * frames).abs() <= 4.0, "{length} s a frame: {births} in {frames}");
+		}
 	}
 
 	/// Emitters beside the view for three seconds in client 0.751, by how far they stand past its right side.
@@ -2315,7 +2418,7 @@
 	}
 
 	/// ParticleEmitter.Speed: "Each particle's velocity is chosen upon emission"; Lifetime, Rotation and RotSpeed are for "newly emitted
-	/// particles" too. Emitters 10,000 studs off, so out of the view with their clocks standing still, are brought into it at 0.5 s and
+	/// particles" too. Emitters 10,000 studs off, so out of the view, are brought into it at 0.5 s and
 	/// emit with what they were given in that frame, as those in view all along do.
 	#[test]
 	fn an_emitter_brought_into_view_emits_with_what_it_has_then() {
@@ -3175,8 +3278,8 @@
 			assert_eq!(grown.anew, None);
 			overlay.switch_to_applied(&mut document);
 			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
-			// Only the first and third steps advanced the particle clock.
-			assert_eq!(read(live.resolved(), &document), [1, 2]);
+			// Only the first and third steps gave a particle, by a clock that went on through the second.
+			assert_eq!(read(live.resolved(), &document), [1, 3]);
 		}
 	}
 
@@ -5294,22 +5397,21 @@
 	}
 
 	#[test]
-	fn a_live_view_mask_taken_on_through_new_turns_is_the_mask_made_anew() {
+	fn a_live_view_taken_on_through_new_turns_is_the_view_made_anew() {
 		let base = Timeline {
 			time_scale: vec![(-0.1, 0.5), (0.3, 1.0), (1.2, 0.25), (2.5, 2.0)],
 			spawn_scale: vec![(0.35, 0.75), (2.0, 1.5)],
+			emits: vec![Burst::at(0.5, 3), Burst::at(2.55, 1)],
 			..Timeline::default()
 		};
 		let bare = Timeline::default();
+		let grid: Vec<f32> = (0..600).map(|frame| frame as f32 / 60.0).collect();
 		// a view's turns as a live scene scans them: the first from the start of time, then where it changed
-		let view: Vec<(f32, f32)> = std::iter::once((f32::NEG_INFINITY, 1.0)).chain((1..40).map(|turn| (2.6 + turn as f32 * 0.137, (turn % 2) as f32))).collect();
-		let masked_by = |base: &Timeline, view: &[(f32, f32)], start: f32| {
-			Timeline { time_scale: masked(&base.time_scale, view), spawn_scale: masked(&base.spawn_scale, view), ..base.clone() }.with_curves(start)
-		};
+		let view: Vec<(f32, f32)> = std::iter::once((f32::NEG_INFINITY, 1.0)).chain((1..40).map(|turn| (2.6 + turn as f32 * 0.137, ((turn + 1) % 2) as f32))).collect();
 		for base in [&base, &bare] {
 			for start in [0.0f32, -0.05, -1.5] {
 				for split in [1, 2, 7, 39] {
-					let mut timeline = masked_by(base, &view[..split], start);
+					let mut timeline = Timeline::watched(base, &view[..split], &grid, None, start);
 					let mut at = split;
 					// taken on a few turns at a time, as frames come
 					for step in [1, 3, 5, 40] {
@@ -5317,20 +5419,79 @@
 						if at == to {
 							break;
 						}
-						assert!(timeline.masked_extends(base, &view[at..to], start));
-						timeline.extend_masked(base, &view[at..to]);
+						assert!(timeline.watch_extends(base, &view[at..to], start));
+						timeline.seen.extend(&view[at..to]);
 						at = to;
-						assert_eq!(format!("{timeline:?}"), format!("{:?}", masked_by(base, &view[..at], start)), "start {start}, split {split}, at {at}");
+						assert_eq!(format!("{timeline:?}"), format!("{:?}", Timeline::watched(base, &view[..at], &grid, None, start)), "start {start}, split {split}, at {at}");
 					}
 				}
 			}
 		}
-		// turns not after every time it holds are masked anew
-		let timeline = masked_by(&base, &view[..1], 0.0);
-		assert!(!timeline.masked_extends(&base, &[(2.0, 0.0)], 0.0));
-		assert!(!timeline.masked_extends(&base, &[(3.0, 0.0), (3.0, 1.0)], 0.0));
-		assert!(!timeline.masked_extends(&base, &[(3.0, 0.0)], -0.05));
-		assert!(!timeline.masked_extends(&base, &[], 0.0));
+		// turns not after every time it holds are worked out anew
+		let timeline = Timeline::watched(&base, &view[..1], &grid, None, 0.0);
+		assert!(!timeline.watch_extends(&base, &[(2.0, 0.0)], 0.0));
+		assert!(!timeline.watch_extends(&base, &[(3.0, 0.0), (3.0, 1.0)], 0.0));
+		assert!(!timeline.watch_extends(&base, &[(3.0, 0.0)], -0.05));
+		assert!(!timeline.watch_extends(&base, &[], 0.0));
+		// and those that end a time away in which it was told to emit, or its TimeScale changed
+		let away = [(f32::NEG_INFINITY, 1.0), (3.0, 0.0)];
+		for changed in [Timeline { emits: vec![Burst::at(3.5, 2)], ..base.clone() }, Timeline { time_scale: vec![(3.5, 0.0)], ..base.clone() }] {
+			assert!(!Timeline::watched(&changed, &away, &grid, None, 0.0).watch_extends(&changed, &[(4.0, 1.0)], 0.0));
+		}
+		assert!(Timeline::watched(&base, &away, &grid, None, 0.0).watch_extends(&base, &[(4.0, 1.0)], 0.0));
+	}
+
+	#[test]
+	fn a_burst_told_out_of_view_waits_and_a_timescale_set_there_counts_for_all_of_it() {
+		let grid: Vec<f32> = (0..=40).map(|frame| frame as f32 * 0.25).collect();
+		let base = Timeline { time_scale: vec![(0.0, 1.0), (3.0, 0.5), (6.0, 0.0)], emits: [0.5, 2.5, 6.5, 9.5].map(|at| Burst::at(at, 1)).to_vec(), clears: vec![6.75], ..Timeline::default() };
+		// out of view from the frame at 2.25 to the one at 4.25, from 6.25 to 7.25 and from 9.25 on
+		let view = [(f32::NEG_INFINITY, 1.0), (2.0, 0.0), (4.0, 1.0), (6.0, 0.0), (7.0, 1.0), (9.0, 0.0)];
+		let watched = Timeline::watched(&base, &view, &grid, None, 0.0);
+		assert_eq!(watched.emits.iter().map(|burst| (burst.at, burst.count)).collect::<Vec<_>>(), [(0.5, 1), (4.25, 1), (7.25, 0), (f32::INFINITY, 1)]);
+		assert_eq!(watched.time_scale, [(0.0, 1.0), (2.0, 0.5), (6.0, 0.0)]);
+		assert_eq!([0.0, 2.0, 4.0, 5.0, 8.0].map(|at| watched.particle_time(0.0, at)), [0.0, 2.0, 3.0, 3.5, 4.0]);
+		assert_eq!([1.9, 2.0, 3.9, 4.0, 6.5, 7.0, 9.5].map(|at| watched.runs(at)), [true, false, false, true, false, true, false]);
+	}
+
+	/// What came of an Emit out of the view stays once the turns it waited through are let go of, wherever that cuts them: given as the emitter
+	/// came back, taken by a Clear of a later frame, or waiting on; one told in a Clear's own frame after it is given.
+	#[test]
+	fn a_burst_that_waited_out_of_view_stays_given_without_its_turns() {
+		let grid: Vec<f32> = (0..=40).map(|frame| frame as f32 * 0.25).collect();
+		let start = -0.5f32;
+		let base = Timeline {
+			time_scale: vec![(start, 1.0), (2.75, 0.5), (3.25, 0.75), (6.0, 0.25), (6.5, 1.5), (8.0, 0.8)],
+			spawn_scale: vec![(start, 1.0), (3.0, 2.0), (6.5, 0.5)],
+			emits: [0.5, 2.5, 3.0, 6.5, 6.75, 9.5].iter().zip(1..).map(|(&at, count)| Burst::at(at, count)).collect(),
+			clears: vec![2.5, 6.75],
+			..Timeline::default()
+		}
+		.with_curves(start);
+		// (out of view from the frame at 2.25 to the one at 4.25, from 6.25 to 7.25 and from 9.25 on)
+		let view = [(f32::NEG_INFINITY, 1.0), (2.0, 0.0), (4.0, 1.0), (6.0, 0.0), (7.0, 1.0), (9.0, 0.0)];
+		let whole = Timeline::watched(&base, &view, &grid, None, start);
+		let emits = |timeline: &Timeline| timeline.emits.iter().map(|burst| (burst.at, burst.count)).collect::<Vec<_>>();
+		assert_eq!(emits(&whole), [(0.5, 1), (4.25, 2), (4.25, 3), (7.25, 0), (7.25, 5), (f32::INFINITY, 6)]);
+		let read = [0.5f32, 1.75, 4.25, 5.0];
+		// (cut once, and once more from there)
+		for first in 0..grid.len() {
+			for second in (first..grid.len()).step_by(3) {
+				let (mut kept, mut seen) = (base.clone(), whole.clone());
+				for cut in [grid[first], grid[second]] {
+					let folded = seen.fold_watched(&kept, cut, &read);
+					kept.fold(cut, &read);
+					seen = Timeline::watched(&kept, &view, &grid, Some(&folded), start);
+					let note = format!("cut at {}, then {}, at {cut}", grid[first], grid[second]);
+					assert_eq!(emits(&seen), emits(&whole), "{note}");
+					for t in read.into_iter().filter(|&t| t < cut).chain((0..80).map(|i| cut + i as f32 * 0.13)) {
+						let clocks = |timeline: &Timeline| [timeline.particle_time(start, t), timeline.spawn_time(start, t)].map(f32::to_bits);
+						assert_eq!(clocks(&seen), clocks(&whole), "{note}: {t}");
+						assert!(t < cut || seen.runs(t) == whole.runs(t), "{note}: {t}");
+					}
+				}
+			}
+		}
 	}
 
 	#[test]
@@ -5351,6 +5512,7 @@
 			Timeline { enabled, time_scale, spawn_scale, ..Default::default() }.with_curves(start)
 		};
 		let view: Vec<(f32, f32)> = std::iter::once((f32::NEG_INFINITY, 1.0)).chain((1..60).map(|turn| (turn as f32 * 0.151, (turn % 2) as f32))).collect();
+		let grid: Vec<f32> = (0..720).map(|frame| frame as f32 / 60.0).collect();
 		let read: Vec<f32> = [0, 3, 4, 90, 211, 298].map(at).into_iter().chain([-0.2, 1.2345]).collect();
 		let same = |a: &Timeline, b: &Timeline, cut: f32, note: &str| {
 			for t in read.iter().copied().chain((0..700).map(|i| cut + i as f32 * 0.013)) {
@@ -5359,11 +5521,11 @@
 			}
 			assert!(a.same_clocks_before(b, 100.0) && b.same_clocks_before(a, 100.0), "{note}");
 		};
-		let (mut kept, mut seen) = (of(300), Timeline::watched(&of(300), &view, None, start));
+		let (mut kept, mut seen) = (of(300), Timeline::watched(&of(300), &view, &grid, None, start));
 		// twice, the second time from the first, with what comes after put behind it
 		for (cut, from, end) in [(at(299), 300, 420), (at(414), 420, 500)] {
 			kept.fold(cut, &read);
-			let folded = seen.fold(cut, &read);
+			let folded = seen.fold_watched(&kept, cut, &read);
 			assert!(kept.time_scale.len() < 12 && kept.time_curve.knots.len() < 20 && kept.enabled.len() < 12, "{kept:?}");
 			let (whole, was) = (of(end), kept.lens());
 			let (enabled, time_scale, spawn_scale) = events(from..end);
@@ -5374,8 +5536,8 @@
 			assert!(kept.extend_curves(was, start));
 			assert_eq!(kept, anew);
 			same(&kept, &whole, cut, "its own");
-			seen = Timeline::watched(&kept, &view, Some(&folded), start);
-			same(&seen, &Timeline::watched(&whole, &view, None, start), cut, "seen");
+			seen = Timeline::watched(&kept, &view, &grid, Some(&folded), start);
+			same(&seen, &Timeline::watched(&whole, &view, &grid, None, start), cut, "seen");
 		}
 	}
 
@@ -5486,6 +5648,24 @@
 		}
 		// Idle emitter is never enabled -> 0 substeps; Stream skips [0, 0.5) and [1.5, 2.8) -> well below 2 * 240.
 		assert!(total_substeps > 0 && total_substeps < 200, "disabled spans must be fast-skipped (got {total_substeps} substeps)");
+	}
+
+	/// A recording's times are rounded, up for the first frame: what a frame sets changes in it alone.
+	#[test]
+	fn what_a_recorded_frame_sets_changes_in_that_frame_alone() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let dust = model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 5.0f32));
+		let document = model.into_document();
+		let set = |at: f32| Action { at, target: "Fx.Arm.Dust".into(), set: [("Rate".into(), serde_json::json!(10.0))].into(), ..Default::default() };
+		let playback = Playback { frames: Some(vec![0.0, 0.01667, 0.03333, 0.05]), actions: vec![set(0.01667), set(0.03333)], ..Default::default() };
+		for (frame, changed) in [(1.0f32, vec![dust]), (2.0, vec![]), (3.0, vec![])] {
+			let resolved = playback.resolve_at(&document, frame / 60.0).unwrap();
+			assert_eq!(resolved.changed_since((frame - 1.0) / 60.0).into_iter().collect::<Vec<_>>(), changed, "frame {frame}");
+		}
 	}
 
 	#[test]
@@ -5694,10 +5874,10 @@
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
-	/// A trail's kept history lets go of the points that expired, and its frames stay the ones a moment
-	/// resolved alone has: the same points and the same dropped length, bit for bit, with MinLength and
-	/// without, while Lifetime shrinks, and once it grows past the one the history was cut for (the
-	/// history is then made again from the first frame).
+	/// A trail's kept history lets go of the points that expired but for the few Roblox still keeps, and its
+	/// frames stay the ones a moment resolved alone has: the same points and the same dropped length, bit for
+	/// bit, with MinLength and without, while Lifetime shrinks, and once it grows past the one the history was
+	/// cut for (the history is then made again from the first frame).
 	#[test]
 	fn a_trail_s_history_keeps_no_expired_points() {
 		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
@@ -5762,15 +5942,82 @@
 				let (stepped, alone) = (&scene.trails[0], alone(time, lifetime));
 				assert_eq!(stepped.points, alone.points, "the trail's points at {time} (Lifetime {lifetime}, MinLength {min_length})");
 				assert_eq!(stepped.dropped_length.to_bits(), alone.dropped_length.to_bits(), "the trail's dropped length at {time}: {} and {} alone", stepped.dropped_length, alone.dropped_length);
+				// (while Lifetime shrank, one resolved alone had the short one all along)
+				if !(60..90).contains(&frame) {
+					assert_eq!(stepped.expired, alone.expired, "the expired points still kept at {time}");
+				}
 				let kept = resolved.trails.lock().get(&trail).map_or(0, |scan| scan.points.len());
-				assert!(kept <= stepped.points.len() + 1, "{kept} points kept at {time} for a trail of {}", stepped.points.len());
+				assert!(kept <= stepped.points.len() + TRAIL_HELD, "{kept} points kept at {time} for a trail of {}", stepped.points.len());
 				(most_kept, most_live) = (most_kept.max(kept), most_live.max(stepped.points.len()));
 				made = made.max(frame + 1);
 			}
-			assert!(most_live >= 20 && most_kept <= most_live + 1 && most_kept < made / 2, "MinLength {min_length}: {most_kept} points kept at most, {most_live} drawn at most, {made} frames");
+			assert!(most_live >= 20 && most_kept <= most_live + TRAIL_HELD && most_kept < made / 2, "MinLength {min_length}: {most_kept} points kept at most, {most_live} drawn at most, {made} frames");
 			assert!(resolved.trails.lock().get(&trail).is_some_and(|scan| scan.dropped > 0.0 && scan.cut_for == 0.5), "the history was cut for the Lifetime it ended with");
 			assert_eq!(resolved.trail_full_scans.load(std::sync::atomic::Ordering::Relaxed), 2, "the history is made once, and once more when Lifetime grew past the one it was cut for");
 		}
+	}
+
+	/// Flying swords (Lifetime 0.28, MinLength 0, 60 frames a second), 64 trails that client 0.751 drew until the box of their
+	/// last 17 to 26 points was out of the view: the expired ones stay until there are ten, then all go. By the 17 drawn alone 7 of
+	/// 36 moments a pass had the client's count, so 36 of 36.
+	#[test]
+	fn a_trail_keeps_its_expired_points_until_there_are_ten() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Variant;
+		let mut model = ModelBuilder::new("Sword");
+		let blade = model.part(&PartSpec { name: "Blade".into(), size: Vec3::splat(0.5), ..Default::default() });
+		let ends = [-1.0f32, 1.0].map(|y| model.child(blade, InstanceBuilder::new("Attachment").with_property("CFrame", Variant::CFrame(cframe(Affine3A::from_translation(Vec3::new(0.0, y, 0.0)))))));
+		let ribbon = InstanceBuilder::new("Trail").with_property("Attachment0", Variant::Ref(ends[0])).with_property("Attachment1", Variant::Ref(ends[1]));
+		model.child(blade, ribbon.with_property("Lifetime", 0.28f32).with_property("MinLength", 0.0f32));
+		let mut document = model.into_document();
+		// a second along x, a stud a frame
+		let key = |at: f32, x: f32| MotionKey { at, cframe: vec![x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], easing: None, direction: None };
+		let playback = Playback { motion: vec![Motion { target: "Sword.Blade".into(), keys: (0..=60).map(|frame| key(frame as f32 / 60.0, frame as f32)).collect(), ..Default::default() }], ..Default::default() };
+		for frame in 0..=60usize {
+			let resolved = playback.resolve_at(&document, frame as f32 / 60.0).unwrap();
+			let scene = drawn_scene(&resolved, &mut document);
+			let trail = &scene.trails[0];
+			// (what lies up to 16 frames back is 0.267 s old at most; ten more expire in as many frames, then none is left)
+			let held = frame.saturating_sub(16) % TRAIL_HELD;
+			assert_eq!(trail.points.len(), (frame + 1).min(17), "points drawn at frame {frame}");
+			let Some((low, high)) = trail.expired else {
+				assert_eq!(held, 0, "none kept at frame {frame}");
+				continue;
+			};
+			let from = (frame - 16 - held) as f32;
+			assert!(held > 0 && (low - Vec3::new(from, -1.0, 0.0)).length() < 1e-2 && (high - Vec3::new((frame - 17) as f32, 1.0, 0.0)).length() < 1e-2, "frame {frame}: {held} kept, {low} to {high}");
+		}
+	}
+
+	/// An emitter is in the view by its settings of each frame, whichever moment is drawn: the effects of a sun in a game's cutscene,
+	/// 0.3 of their size when they were first drawn, had grown to 1.5 as the camera turned to them, and client 0.751 drew some 280
+	/// triangles more than by the box of the small ones.
+	#[test]
+	fn an_emitter_is_in_the_view_by_its_size_of_the_frame() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Sun");
+		let part = model.part(&PartSpec { name: "Core".into(), size: Vec3::splat(0.2), ..Default::default() });
+		let still = NumberRange::new(0.0, 0.0);
+		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Glow").with_property("Rate", 60.0f32).with_property("Lifetime", NumberRange::new(0.5, 0.5)).with_property("Speed", still));
+		let mut document = model.into_document();
+		// 30 studs before the camera and 5 to the left of it, whose view reaches 2.6 to that side
+		let viewer = vec![ViewerKey { at: 0.0, cframe: [5.0, 0.0, 30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 10.0, aspect: 1.0 }];
+		let mut particles = |sizes: [f32; 2]| -> usize {
+			let set = |at: f32, size: f32| Action { at, target: "Sun.Core.Glow".into(), set: [("Size".into(), serde_json::json!([[0.0, size, 0.0], [1.0, size, 0.0]]))].into(), ..Default::default() };
+			let playback = Playback { time: 1.2, actions: vec![set(0.0, sizes[0]), set(1.0, sizes[1])], viewer: viewer.clone(), ..Default::default() };
+			let resolved = playback.resolve(&document).unwrap();
+			let scene = drawn_scene(&resolved, &mut document);
+			crate::render::particles::simulate(&scene.particles[0]).len()
+		};
+		// half a second's particles at 1.2 s: those of 0.7 to 1 s, then those since
+		let (shrunk, grown) = (particles([10.0, 0.1]), particles([0.1, 10.0]));
+		assert!((16..=20).contains(&shrunk), "large until 1 s: {shrunk}");
+		assert!((10..=14).contains(&grown), "large from 1 s on: {grown}");
+		assert_eq!(particles([0.1, 0.1]), 0);
+		assert!((28..=31).contains(&particles([10.0, 10.0])));
 	}
 
 	/// Where a trail's texture lies comes from the recorded changes alone: a moment resolved alone has the same points and places in
@@ -6142,8 +6389,8 @@
 		assert_eq!([f32::NAN, f32::NEG_INFINITY, -1.0, 0.5, 2.0, f32::INFINITY].map(crate::scene::props::time_scale_of), [0.0, 0.0, 0.0, 0.5, 1.0, 1.0]);
 	}
 
-	/// Frame times any length of time apart: an emitter draws the first 4,096 of the particles its Rate counts up between them, the same
-	/// in a still, a clip and a live scene.
+	/// Frame times any length of time apart: an emitter draws what its Rate counts up in 4/60 s ([`emission_step`]), the same in a
+	/// still, a clip and a live scene.
 	#[test]
 	fn an_emitter_draws_after_any_gap_between_frames() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -6155,7 +6402,7 @@
 			resolved.apply_history(document, &mut scene);
 			scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.stream, birth.index, birth.born.to_bits(), birth.spawned.to_bits())).collect::<Vec<_>>()
 		};
-		// (f32's next number after 1e9 is 64 on; the last gap counts up more particles than f64 has whole numbers for)
+		// (f32's next number after 1e9 is 64 on)
 		for (gap, next) in [(1e9f32, 1e9 + 64.0), (1e30, 2e30)] {
 			let mut model = ModelBuilder::new("Fx");
 			let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
@@ -6171,7 +6418,7 @@
 				births
 			};
 			let last = still(&mut document, next);
-			assert_eq!(last.len(), 4096, "{gap}");
+			assert!((26..=27).contains(&last.len()), "{gap}: {}", last.len());
 			assert!(last.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1 && pair[1].1 == pair[0].1 + 1), "{gap}");
 
 			let mut clip = whole.resolve_at(&document, 0.0).unwrap();

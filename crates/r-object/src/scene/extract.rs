@@ -1355,13 +1355,14 @@ pub struct Undrawn {
 	pub highlighted: std::collections::HashSet<Ref>,
 	/// The Highlights that Roblox heeds, in the file's order: the first [`MAX_HIGHLIGHTS`], those that are not enabled counted.
 	pub highlights: Vec<Ref>,
-	/// What each is over ([`adornee`]), and the last of several over one.
+	/// What each is over ([`adornee`]), and of several over one the last given its parent or its Adornee ([`Document::attached`]),
+	/// else the file's last.
 	over: std::collections::HashMap<Ref, Ref>,
 }
 
 impl Undrawn {
-	/// The one Highlight that shows on a part: the one over the nearest of the part and what holds it, the last of several over
-	/// one, and so none while that one is not enabled (client 0.751).
+	/// The one Highlight that shows on a part: the one over the nearest of the part and what holds it, the last attached of several
+	/// over one, and so none while that one is not enabled (client 0.751).
 	pub fn highlight_on(&self, document: &Document, part: Ref) -> Option<Ref> {
 		if self.over.is_empty() {
 			return None;
@@ -1403,8 +1404,13 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 		}
 	}
 	highlights.truncate(MAX_HIGHLIGHTS);
-	let highlighted: std::collections::HashSet<Ref> = highlighted(document, highlights.iter().copied()).into_iter().map(|(referent, _)| referent).collect();
-	let over: std::collections::HashMap<Ref, Ref> = highlights.iter().filter_map(|&highlight| Some((adornee(document, highlight)?.0, highlight))).collect();
+	let mut attached = highlights.clone();
+	if !document.attached.is_empty() {
+		let when = |highlight: &Ref| document.attached.get(highlight).copied().unwrap_or(f32::NEG_INFINITY);
+		attached.sort_by(|a, b| when(a).total_cmp(&when(b)));
+	}
+	let highlighted: std::collections::HashSet<Ref> = highlighted(document, attached.iter().copied()).into_iter().map(|(referent, _)| referent).collect();
+	let over: std::collections::HashMap<Ref, Ref> = attached.iter().filter_map(|&highlight| Some((adornee(document, highlight)?.0, highlight))).collect();
 	let mut parts = Vec::new();
 	for (referent, instance) in left_out {
 		let Some(cframe) = props::cframe(instance, "CFrame") else { continue };

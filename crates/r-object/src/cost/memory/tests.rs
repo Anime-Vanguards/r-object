@@ -1,8 +1,21 @@
 	use super::*;
+	use crate::render::camera::Camera;
+	use crate::scene::Scene;
 	use crate::scene::build::{ModelBuilder, PartSpec};
 	use glam::{Affine3A, Vec3};
+	use r_object_image::PixelFormat;
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::{ContentId, Enum, Vector3};
+
+	/// Views in which these parts stand this large, by index.
+	fn parts(parts: impl IntoIterator<Item = (usize, f32)>) -> Seen {
+		Seen { parts: parts.into_iter().collect(), ..Default::default() }
+	}
+
+	/// A view that shows all of `scene`'s effects.
+	fn effects(scene: &Scene) -> Seen {
+		Seen { effects: scene.particles.iter().map(|emitter| emitter.path.clone()).collect(), ..Default::default() }
+	}
 
 	fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: bool) -> u64 {
 		let file = std::fs::File::create(path).unwrap();
@@ -175,10 +188,12 @@
 				.with_property("WarpEnabled", true)
 				.with_property("WarpContent", ContentId::from(uri(&warp))),
 		);
-		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut scene = crate::scene::extract::extract(&model.into_document());
 		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
-		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		scene.particles[0].enabled = false;
+		let report = measure_seen(&scene, &Meshes::load(&scene.parts, &assets), &assets, &effects(&scene));
 
+		assert!(report.client.is_none(), "no texture needed by the idle emitter");
 		assert_eq!(report.textures.unique, 3, "the texture, its detail and its warp: {:?}", report.textures.top);
 		assert_eq!(report.textures.file_bytes, bytes);
 		let _ = std::fs::remove_dir_all(&dir);
@@ -390,6 +405,132 @@
 		let mut taken: Vec<(bool, u64, u64)> = report.textures.top.iter().map(|entry| (entry.id.ends_with("(GUI)"), entry.references, entry.desktop_bc_mip_bytes)).collect();
 		taken.sort();
 		assert_eq!(taken, [(false, 1, 2_744), (true, 2, 2 * 21_844)]);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn an_idle_emitter_first_loads_its_texture_on_emit_and_keeps_it_until_it_leaves() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new("ParticleEmitter").with_property("Enabled", false).with_property("Texture", ContentId::from("rbxassetid://1")));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let mut memory = MemoryCollector::default();
+		let seen = effects(&scene);
+		memory.add_seen(0.0, &scene, &seen);
+		assert!(memory.sets.is_empty());
+		scene.particles[0].bursts.push((1.0, 2));
+		memory.add_seen(0.5, &scene, &Seen::default());
+		assert!(memory.sets.is_empty(), "out of view");
+		memory.add_seen(1.0, &scene, &seen);
+		assert!(memory.moments.shows(0));
+		scene.particles[0].bursts.clear();
+		memory.add_seen(2.0, &scene, &Seen::default());
+		assert!(memory.moments.shows(0));
+		let particles = std::mem::take(&mut scene.particles);
+		memory.add_seen(3.0, &scene, &seen);
+		scene.particles = particles;
+		memory.add_seen(4.0, &scene, &seen);
+		assert!(!memory.moments.shows(0), "back idle");
+		scene.particles[0].enabled = true;
+		memory.add_seen(5.0, &scene, &seen);
+		assert!(memory.moments.shows(0));
+	}
+
+	/// Six 1024 square Decals with alpha, client 0.751. The 200 px view added 2,088,960 bytes
+	/// (six chains from 512 down, less the six tails from 32), the 600 px view another 6,291,456.
+	#[test]
+	fn a_plain_decal_loads_the_level_covering_twice_its_size() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let info = TextureInfo { source: TextureSource::Upload, width: 1024, height: 1024, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
+		let bytes = |pixels: f32| {
+			let mut memory = MemoryCollector::default();
+			memory.add_seen(0.0, &scene, &parts([(0, pixels)]));
+			let key = memory.sets[0].0.maps[0].clone().unwrap();
+			let infos = TextureInfos::from([(key, Some(info.clone()))]);
+			client_textures(&memory.sets, 1_398_128, &infos).seen_bytes
+		};
+		assert_eq!(bytes(0.0), 0);
+		assert_eq!(6 * (bytes(200.0) - 1_392), 2_088_960);
+		assert_eq!(6 * (bytes(600.0) - bytes(200.0)), 6_291_456);
+		// Another eight in two rows of four. Their positions put the nearer face half a side less
+		// half the thickness beyond the distance for the named size (a 720 px view at 70 degrees).
+		let camera = Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, 0.1);
+		let focal = 360.0 / 35.0_f32.to_radians().tan();
+		let wall = |size: f32| -> u64 {
+			let step = 10.0 / size * (size * 1.05).min(260.0);
+			(0..8)
+				.map(|i| {
+					let x = (((i % 4) as f32 - 1.5).abs() * step - 5.0).max(0.0);
+					let y = (0.5 * step - 5.0).max(0.0);
+					let z = 10.0 * focal / size * (1.0 + (i + 1) as f32 * 0.002) + 4.975;
+					bytes(pixels_on_screen(&camera, focal, Vec3::new(x, y, -z), 10.0, super::super::Kind::Decal))
+				})
+				.sum()
+		};
+		assert_eq!(wall(181.0) - wall(128.0), 2 << 20);
+		assert_eq!(wall(256.0), wall(181.0));
+		assert_eq!(wall(362.0) - wall(256.0), 8 << 20);
+		assert_eq!(wall(512.0), wall(362.0));
+	}
+
+	#[test]
+	fn tiles_pixelated_images_and_multi_map_decals_keep_their_own_size() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		let image = || ContentId::from("rbxassetid://1");
+		model.child(host, InstanceBuilder::new("Texture").with_property("Texture", image()));
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("ResampleMode", Enum::from_u32(1)));
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("RoughnessMap", ContentId::from("rbxassetid://2")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut memory = MemoryCollector::default();
+		memory.add_seen(0.0, &scene, &parts([(0, 110.0)]));
+		assert_eq!(memory.sets.len(), 3);
+		assert!(memory.sets.iter().all(|(_, pixels)| *pixels == 110.0));
+	}
+
+	/// A look's maps are one set: BC1 colour, BC3 normal, and metalness and roughness in one BC1 texture, where the upper bound counts both. Two
+	/// parts that wear it take it once, from the level nearest the larger of the two on the screen; a clear part takes none.
+	#[test]
+	fn a_client_loads_a_looks_maps_as_one_set_at_the_level_its_size_asks_for() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-sets-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let maps = ["color", "normal", "metalness", "roughness", "clear"].map(|name| {
+			let path = dir.join(format!("{name}.png"));
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		});
+		let mut model = ModelBuilder::new("Looks");
+		for name in ["Near", "Far"] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			let mut look = InstanceBuilder::new("SurfaceAppearance");
+			for (property, map) in ["ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap"].into_iter().zip(&maps) {
+				look = look.with_property(property, ContentId::from(map.as_str()));
+			}
+			model.child(part, look);
+		}
+		let clear = model.part(&PartSpec { name: "Clear".into(), transparency: 1.0, ..Default::default() });
+		model.child(clear, InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", ContentId::from(maps[4].as_str())));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let index = |name: &str| scene.parts.iter().position(|part| part.path.ends_with(name)).unwrap();
+		let client = |near: f32, far: f32| measure_seen(&scene, &meshes, &assets, &parts([(index("Near"), near), (index("Far"), far)])).client.unwrap();
+
+		let whole = client(64.0, 4.0);
+		assert_eq!((whole.sets, whole.seen_sets), (1, 1));
+		assert_eq!((whole.seen_bytes, whole.world_bytes), (2_744 + 5_488 + 2_744, 2_744 + 5_488 + 2_744));
+		// 32 pixels: the 32 x 32 level and those below, 696 bytes in BC1; 24 is nearer to that than to 16
+		for pixels in [32.0, 24.0] {
+			assert_eq!(client(pixels, 4.0).seen_bytes, 696 + 1_392 + 696, "{pixels} px");
+		}
+		assert_eq!(client(32.0, 4.0).world_bytes, whole.world_bytes);
+		let unseen = measure(&scene, &meshes, &assets);
+		assert!(unseen.client.is_none(), "no views, no figure for them");
+		assert!(unseen.textures.desktop_bc_mip_bytes >= 2_744 + 5_488 + 2 * 2_744, "the upper bound counts metalness and roughness each");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 

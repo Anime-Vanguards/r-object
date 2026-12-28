@@ -166,7 +166,7 @@ pub mod scene {
     pub mod playback {
         pub use r_object_scene::scene::playback::in_scene;
         #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::playback::in_scene::Birth;
+        pub(crate) use r_object_scene::scene::playback::in_scene::{Birth, Births};
     }
 }
 pub use r_object_base::script;

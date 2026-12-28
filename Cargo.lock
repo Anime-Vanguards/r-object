@@ -1457,6 +1457,7 @@ dependencies = [
  "r-object-mesh",
  "r-object-scene",
  "rayon",
+ "rbx_dom_weak",
  "serde",
  "serde_json",
  "web-time",

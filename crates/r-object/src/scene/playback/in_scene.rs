@@ -214,6 +214,12 @@ pub struct Birth {
 	pub follow: Option<Affine3A>,
 }
 
+impl Birth {
+	/// Rate spawns count up from one. Emit calls have their own stream range.
+	#[doc(hidden)]
+	pub const BURST_STREAM: u64 = 1 << 40;
+}
+
 /// An emitter's [`Birth`]s at the moment drawn ([`super::particles::ParticleEmitter::births`]): shared, so a live scene's
 /// emitter goes on from the frame before's ([`live_emitters`]) without copying them.
 pub type Births = std::sync::Arc<std::collections::VecDeque<Birth>>;

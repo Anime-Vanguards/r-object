@@ -3,8 +3,8 @@
 //! `timeline.json` (`r-object-cost-timeline/1`) plus a concise `analysis.txt`.
 //!
 //! By default, the timeline populates `Playback::viewer` from `--camera-track` (or the fixed
-//! camera) so emitters out of the camera's view stand still (neither emitting nor ageing, matching
-//! Roblox's client rule). Pass `--all-emitters-running` for the worst case where every emitter runs
+//! camera) so emitters out of the camera's view give no particles, while those they have go on ageing
+//! (Roblox's client rule). Pass `--all-emitters-running` for the worst case where every emitter runs
 //! regardless of camera view; `timeline.json` and `analysis.txt` record which rule ran.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 use super::agent;
 use super::attribute::{self, Owners, Work};
 use super::ids::InstanceIds;
+use super::loading::{self, LoadingReport};
 use super::memory::{self, MemoryCollector, MemoryReport};
-use super::meshes::{MeshStats, Meshes};
+use super::meshes::{MeshCache, MeshStats, Meshes};
+use super::motion::{Change, Held, Moment, Motion, guis_changed};
 use super::pixels;
 use super::prices::{self, Preset, Price, Quality};
 use super::{Analysis, CostOptions, CostReport, SceneCounts};
@@ -34,6 +36,11 @@ use crate::video::CameraKey;
 
 pub const TIMELINE_SCHEMA: &str = "r-object-cost-timeline/1";
 const MAX_TIMELINE_FRAMES: usize = 7200;
+/// Lighting.Technology's ShadowMap, whose sun casts shadow maps, and Future, whose lights do too (Unified draws none again: notes/cost.md "Shadows").
+const SHADOW_MAP: u32 = 3;
+const FUTURE: u32 = 4;
+/// The frame a client draws before each one, seconds: what moved is told from it, whatever the moments counted.
+const CLIENT_FRAME: f32 = 1.0 / 60.0;
 const TOP_INSTANCES: usize = 20;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -51,7 +58,8 @@ pub struct TimelineOptions {
 	/// Explicit list of sample moments in seconds (`--times`).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub times: Option<Vec<f32>>,
-	/// Each sample in `times` is an update. A playback with recorded frames keeps its own updates.
+	/// The moments of `times` are all the updates there were, however far apart (`--every-frame`). A playback with recorded frames keeps
+	/// its own.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub every_frame: bool,
 	/// Moving camera sampled at each frame moment (`--camera-track`).
@@ -198,6 +206,33 @@ pub fn validate_options(options: &CostOptions, tl: &TimelineOptions, view_count:
 	Ok(())
 }
 
+/// A frame's changes by what they are of ([`Change`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed {
+	/// Emitters given a property, on a part resized or on an Attachment moved in its part.
+	pub emitters: u64,
+	/// Decals and Textures given another picture, colour or transparency.
+	pub pictures: u64,
+	/// SpecialMeshes scaled or changed.
+	pub meshes: u64,
+	/// Parts given another Transparency (among the `movers` too).
+	pub faded: u64,
+	/// ScreenGuis with anything in them given a property, shown or not (priced where they draw).
+	pub screens: u64,
+	/// BillboardGuis and SurfaceGuis, the same.
+	pub guis: u64,
+	/// ViewportFrames with anything of their worlds given a property.
+	pub viewports: u64,
+}
+
+impl Changed {
+	fn of(motion: &Motion) -> Self {
+		let count = |of: Change| motion.changes.iter().filter(|&&(_, change)| change == of).count() as u64;
+		Self { emitters: count(Change::Emitter), pictures: count(Change::Picture), meshes: count(Change::Mesh), faded: count(Change::Fade), screens: count(Change::Screen), guis: count(Change::Gui), viewports: motion.viewports.len() as u64 }
+	}
+}
+
 /// Source work on a recorded update. Counts only. One track can move many parts, or none.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -266,13 +301,22 @@ pub struct FrameCost {
 	pub particle_fill: f64,
 	pub beams: u64,
 	pub trails: u64,
+	/// Parts that changed since the client's frame before (1/60 s), and the draws and triangles of the shadow maps drawn again for them
+	/// (Stats.ShadowsDrawcallCount, ShadowsTriangleCount: not in `draws`); `null` but on `--preset desktop`, which prices them.
+	pub movers: Option<u64>,
+	pub shadow_maps: Option<super::Count>,
+	/// What else changed since then that costs more than a part that moves; `null` as they are.
+	pub changed: Option<Changed>,
 	pub blended: f64,
 	pub blended_viewports: f64,
 	pub gpu_units: f64,
 	pub cpu_ms: f64,
+	/// What of `cpuMs` is textures loading again after their return (`loading`); left out of frames without any.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub loading_ms: Option<f64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub replay_work: Option<ReplayWork>,
-	/// Calibrated GPU ms, or `null` on `--preset desktop` where GPU ms is uncalibrated.
+	/// GPU ms (on `--preset desktop` one named card's, beside `ms`), or `null` there without counted pixels.
 	pub gpu_ms: Option<f64>,
 	pub ms: f64,
 }
@@ -302,7 +346,7 @@ pub struct TimelineSummary {
 	pub blended_viewports: MetricSummary,
 	pub gpu_units: MetricSummary,
 	pub cpu_ms: MetricSummary,
-	/// `null` on `--preset desktop` where GPU ms is uncalibrated.
+	/// `null` on `--preset desktop` without counted pixels.
 	pub gpu_ms: Option<MetricSummary>,
 	pub ms: MetricSummary,
 }
@@ -348,11 +392,108 @@ pub struct TimelineReport {
 	pub pixels_counted: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub memory: Option<MemoryReport>,
+	/// What the client loads again as textures come back into the world, which slows the frames it falls on (only on `--preset desktop`; textures
+	/// that aren't on disk are measured with `--memory` alone, which downloads them).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub loading: Option<LoadingReport>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub budget: Option<TimelineBudget>,
 	pub summary: TimelineSummary,
 	pub top_instances: Vec<TimelineInstance>,
 	pub frames: Vec<FrameCost>,
+}
+
+/// A simple particle view with the same population in both passes. If positions
+/// contribute more variance than lifetimes, round the front population once for
+/// the whole view. Preserve emitter membership, images, attribution and prices.
+fn expected_front(analysis: &Analysis, view: &super::ViewCost, camera: &crate::render::camera::Camera) -> Option<u64> {
+	let visible = &view.visible;
+	let alpha = view.passes.get(&super::Pass::Transparent)?;
+	let particles = view.passes.get(&super::Pass::Particles)?;
+	if visible.particles == 0 || visible.beams != 0 || visible.trails != 0 || alpha.draws != visible.emitters
+		|| particles.triangles != visible.particles * 2 || alpha.triangles != particles.triangles
+	{
+		return None;
+	}
+	// Most views have no candidate. Don't walk their particles a second time.
+	if !analysis.emitters.values().any(|cloud| {
+		let e = &cloud.emitter;
+		!e.attachment && e.shape == 0 && e.shape_style == 0 && e.spread_angle.x.abs() >= 90.0 && e.spread_angle.y.abs() >= 180.0
+	}) {
+		return None;
+	}
+	let look = -Vec3::from(camera.world.matrix3.z_axis);
+	let mut total = crate::render::particles::FrontPopulation::default();
+	let (mut seen, mut triangles) = (0u64, 0u64);
+	for &(index, _, count) in &view.drawn {
+		let Some(cloud) = analysis.emitters.get(&(index as usize)) else { continue };
+		let front = crate::render::particles::front_population(&cloud.emitter, camera.stand(), look)?;
+		if front.mean < 1.0 {
+			return None;
+		}
+		seen += 1;
+		triangles += count;
+		total.mean += front.mean;
+		total.by_life += front.by_life;
+		total.by_position += front.by_position;
+		total.clipped_volume |= front.clipped_volume;
+	}
+	if seen != visible.emitters || triangles != alpha.triangles {
+		return None;
+	}
+	front_count(&total)
+}
+
+fn front_count(total: &crate::render::particles::FrontPopulation) -> Option<u64> {
+	if total.clipped_volume && total.mean.is_finite() && total.by_position > total.by_life {
+		Some(total.mean.round() as u64)
+	} else {
+		None
+	}
+}
+
+/// On a timeline we want the expected number of draws, even where one particular set of
+/// random particle positions would keep or lose a whole emitter. Its particles, triangles,
+/// attribution and prices still describe that sample.
+fn cloud_draws(analysis: &Analysis, camera: &crate::render::camera::Camera, culler: &super::cull::Culler, options: &CostOptions) -> i64 {
+	let Some(blur) = analysis.far_blur else { return 0 };
+	let look = -Vec3::from(camera.world.matrix3.z_axis);
+	let mut changes = Vec::new();
+	for (&index, cloud) in &analysis.emitters {
+		let e = &cloud.emitter;
+		// A full, top-facing Sphere volume with at most a hundredth of a stud of travel.
+		if e.shape != 1 || e.shape_style != 0 || e.shape_partial != 1.0 || e.emission_direction != 1 || e.shape_in_out != 0
+			|| !e.locked_to_part || e.attachment || e.mount.is_some() || e.follow.is_some() || e.born_with.is_some()
+			|| e.speed.0.abs().max(e.speed.1.abs()) * e.lifetime.1 >= 0.01 || e.acceleration != Vec3::ZERO || e.drag != 0.0 || e.velocity_inheritance != 0.0
+			|| e.size.min_element() <= 0.0 || e.lifetime.0 != e.lifetime.1 || e.time_scale != 1.0
+		{
+			continue;
+		}
+		let item = &analysis.items[index];
+		let behind = -culler.depth_of(item.center);
+		// A surviving point must put the cloud's radius over one third of the far blur start.
+		// Then the emitter always draws in both lists. Respect all other visibility tests.
+		if behind <= blur.start / 3.0 || !culler.in_frustum(item.bounds)
+			|| crate::lod::box_distance(camera.stand(), item.bounds.0, item.bounds.1) > analysis.level.effects
+			|| (!options.no_occlusion && !culler.visible_box(item.tested()))
+			|| cloud.particles.iter().any(|p| !p.rate)
+			|| e.births.as_ref().is_none_or(|births| births.iter().any(|b| b.size != e.size || b.follow.is_some()))
+		{
+			continue;
+		}
+		let axis = Vec3::from(e.cframe.matrix3.transpose() * glam::Vec3A::from(look));
+		let share = crate::render::particles::sphere_front_share(e.size * 0.5, axis, behind);
+		let sampled = cloud.particles.iter().any(|p| (p.position - camera.stand()).dot(look) > 0.0);
+		changes.push((index, cloud_draw_change(share, cloud.particles.len(), sampled)));
+	}
+	// The map's iteration order must not decide a tie. Round only once, across emitters.
+	changes.sort_unstable_by_key(|&(index, _)| index);
+	changes.iter().map(|&(_, change)| change).sum::<f64>().round() as i64
+}
+
+fn cloud_draw_change(share: f64, living: usize, sampled: bool) -> f64 {
+	let expected = 1.0 - (1.0 - share).powi(living as i32);
+	2.0 * (expected - f64::from(u8::from(sampled)))
 }
 
 fn round4(value: f64) -> f64 {
@@ -465,7 +606,7 @@ pub fn summarize(series: &[f64], times: &[f64], uniform_dt: Option<f64>) -> Metr
 	}
 }
 
-fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>, desktop: bool) -> TimelineSummary {
+fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>) -> TimelineSummary {
 	let times: Vec<f64> = frames.iter().map(|f| f.time).collect();
 	let draws_s: Vec<f64> = frames.iter().map(|f| f.draws as f64).collect();
 	let tris_s: Vec<f64> = frames.iter().map(|f| f.triangles as f64).collect();
@@ -475,7 +616,7 @@ fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>, desktop: bool
 	let gpuu_s: Vec<f64> = frames.iter().map(|f| f.gpu_units).collect();
 	let cpu_s: Vec<f64> = frames.iter().map(|f| f.cpu_ms).collect();
 	let ms_s: Vec<f64> = frames.iter().map(|f| f.ms).collect();
-	let gpu_ms_summary = if desktop || frames.iter().any(|f| f.gpu_ms.is_none()) {
+	let gpu_ms_summary = if frames.iter().any(|f| f.gpu_ms.is_none()) {
 		None
 	} else {
 		let gpu_s: Vec<f64> = frames.iter().map(|f| f.gpu_ms.unwrap_or(0.0)).collect();
@@ -658,7 +799,7 @@ pub fn run(
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "playback-viewer",
-			note: "emitters out of the playback viewer's frustum stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the playback viewer's frustum give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	} else if let Some(track) = normalized_track.as_deref() {
 		owned_playback.viewer = track
@@ -668,7 +809,7 @@ pub fn run(
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "camera-track",
-			note: "emitters out of the camera track's view stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the camera track's view give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	} else {
 		let fixed_cam = match &base_camera {
@@ -705,13 +846,26 @@ pub fn run(
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "fixed-camera",
-			note: "emitters out of the camera's view stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the camera's view give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	};
 
+	// (a worst case's emitters run whatever is seen: its views share what the level leaves)
+	if !tl.all_emitters_running && !options.studio {
+		owned_playback.streams = super::levels::Level::client(options.quality()).streams;
+	}
 	let mut resolved = owned_playback.resolve_at(document, times[0] as f32)?;
-	let mut mesh_cache: HashMap<String, Result<Arc<MeshStats>, String>> = HashMap::new();
-	let mut mem_collector = options.memory.then(MemoryCollector::default);
+	// the playback a frame earlier, and the world of the moment counted last: what a frame moved
+	let mut earlier: Option<crate::scene::playback::Resolved<'_>> = None;
+	let mut last: Option<(f32, Moment)> = None;
+	let mut held = Held::default();
+	let mut blocks = super::BlockHistory::default();
+	let profile = prices::Profile::for_preset(&preset).counted(options.pixels);
+	let mut mesh_cache = MeshCache::new();
+	let mut pictures = super::slices::Pictures::default();
+	let mut mem_collector = (options.memory || desktop).then(MemoryCollector::default);
+	// (without --memory only what is on disk is measured: the frames' ms alone are no reason to download)
+	let measured = if options.memory { renderer.assets.clone() } else { renderer.assets.with_offline(true) };
 	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
 	let reuse = crate::scene::extract::scene_reuse();
 	let mut roots = (reuse != crate::scene::extract::Reuse::Off).then(|| crate::scene::extract::RootReuse::new(document, &resolved.touched()));
@@ -736,6 +890,28 @@ pub fn run(
 		if !resolved.at(t_f32) {
 			resolved = owned_playback.resolve_at(document, t_f32)?;
 		}
+		let before = match last.take() {
+			// (a timeline of every frame has it)
+			Some((at, moment)) if tl.every_frame || t_f32 > at && t_f32 - at < 1.5 * CLIENT_FRAME => Some((at, moment)),
+			_ if desktop && t_f32 > CLIENT_FRAME => {
+				let at = t_f32 - CLIENT_FRAME;
+				let resolved = match earlier.take().map(|mut resolved| (resolved.at(at), resolved)) {
+					Some((true, resolved)) => resolved,
+					_ => owned_playback.resolve_at(document, at)?,
+				};
+				let undo = resolved.apply_state(document)?;
+				let viewer = normalized_track.as_deref().map(|track| crate::video::track_camera(track, at, owned_playback.frames.as_deref()).0.place(None, preset.width.max(1), preset.height.max(1)));
+				let mut scene = crate::scene::extract::extract(document);
+				// (in the frame's own light, or its sun would seem to turn)
+				let lent = lend(&mut scene);
+				let moment = Moment::of(document, &scene, None, viewer.as_ref(), viewer_aspect);
+				undo.restore(document);
+				lent?;
+				earlier = Some(resolved);
+				Some((at, moment))
+			}
+			_ => None,
+		};
 		let undo = resolved.apply_state(document)?;
 		let step = (|| -> Result<()> {
 			let mut scene = match &mut roots {
@@ -777,8 +953,13 @@ pub fn run(
 			}
 			let undrawn = super::undrawn(&scene, document);
 			let world_parts = scene.parts.len() + undrawn.parts.len();
-			let meshes = Meshes::load_cached(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache);
-			let analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, options, &HashMap::new(), &mut kept);
+			let meshes = Meshes::load_for(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache, &options.excluded_meshes);
+			pictures.add(document, &renderer.assets);
+			let screen = options.preset.as_ref().map(|_| preset.gui_size());
+			let mut analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, &pictures, options, &HashMap::new(), screen, &mut kept);
+			if owned_playback.streams.is_some() {
+				analysis.level.streams = None;
+			}
 			if frame_idx == 0 {
 				technology = analysis.technology;
 				first_scene_counts = analysis.scene_counts();
@@ -789,7 +970,36 @@ pub fn run(
 				}
 			}
 			let frame_name = format!("frame-{frame_idx:04}");
-			let view_cost = analysis.view(&frame_name, &camera, aspect, options);
+			let (view_cost, culler) = analysis.view_with_culler(&frame_name, &camera, aspect, options, tl.every_frame.then_some(&mut blocks));
+			let lamps = quality.per_pixel_lights && analysis.technology == FUTURE;
+			let current = desktop.then(|| {
+				let mut now = Moment::of(document, &scene, Some(&analysis), Some(&camera), aspect);
+				if lamps && !options.no_occlusion {
+					now.test_lamps(&culler);
+				}
+				now
+			});
+			let mut draws = view_cost.total.draws;
+			let mut passes = view_cost.passes.clone();
+			if passes.contains_key(&super::Pass::Particles)
+				&& let Some(alpha) = passes.get_mut(&super::Pass::Transparent)
+			{
+				let before = alpha.draws;
+				alpha.draws = before.saturating_add_signed(cloud_draws(&analysis, &camera, &culler, options));
+				draws = draws - before + alpha.draws;
+			}
+			let mut particles = view_cost.visible.particles;
+			let mut triangles = view_cost.total.triangles;
+			if let Some(expected) = expected_front(&analysis, &view_cost, &camera) {
+				for pass in [super::Pass::Transparent, super::Pass::Particles] {
+					if let Some(count) = passes.get_mut(&pass) {
+						triangles = triangles - count.triangles + 2 * expected;
+						count.triangles = 2 * expected;
+					}
+				}
+				particles = expected;
+			}
+			drop(culler);
 			let (owners, ids) = Owners::for_frame(document, &scene, &analysis, lent_lighting, &mut frame_paths);
 			let counted = if options.pixels {
 				let req = crate::render::ViewRequest {
@@ -811,25 +1021,47 @@ pub fn run(
 			} else {
 				None
 			};
-			let view_work = attribute::view(&scene, &analysis, &owners, ids, &view_cost, &camera, counted.as_ref(), &preset, &quality);
+			let mut view_work = attribute::view(&scene, &analysis, &owners, ids, &view_cost, &camera, counted.as_ref(), &preset, &quality);
+			let motion = current.map(|now| {
+				let sun = attribute::sun_shadows(&scene, &quality) && matches!(analysis.technology, SHADOW_MAP | FUTURE);
+				// (the shadow maps tell what rests by the frames)
+				let clock = if tl.every_frame { (frame_idx + 1) as f32 * CLIENT_FRAME } else { t_f32 };
+				let motion = before.as_ref().map(|(at, before)| {
+					let set = resolved.changed_since(*at);
+					let mut motion = guis_changed(document, &set, |gui| {
+						let &covers = analysis.screen_areas.get(&gui)?;
+						Some(super::gui_content(document, gui, &super::Area::screen(preset.gui_size(), covers, &pictures), &set))
+					});
+					motion.changes.extend(now.changes(before, &set));
+					let Motion { moved, shadows, lit, .. } = now.since(before, &mut held, clock, sun, lamps);
+					Motion { moved, shadows, lit, ..motion }
+				}).unwrap_or_default();
+				last = Some((t_f32, now));
+				attribute::add_motion(&mut view_work, &motion, &profile);
+				motion
+			});
 			let total = view_work.total.rounded();
 
 			frames.push(FrameCost {
 				frame: frame_idx,
 				time: t,
-				draws: view_cost.total.draws,
-				triangles: view_cost.total.triangles,
-				passes: view_cost.passes.clone(),
+				draws,
+				triangles,
+				passes,
 				parts: view_cost.visible.parts,
 				emitters: view_cost.visible.emitters,
-				particles: view_cost.visible.particles,
+				particles,
 				particle_fill: round4(view_cost.visible.particle_fill),
 				beams: view_cost.visible.beams,
 				trails: view_cost.visible.trails,
+				movers: motion.as_ref().map(|motion| motion.moved.len() as u64),
+				shadow_maps: motion.as_ref().map(|motion| motion.shadows),
+				changed: motion.as_ref().map(Changed::of),
 				blended: total.blended,
 				blended_viewports: round4(total.blended / viewport_pixels),
 				gpu_units: total.gpu_units,
 				cpu_ms: total.cpu_ms,
+				loading_ms: None,
 				replay_work: tracks.as_ref().map(|counts| ReplayWork { tracks: counts[frame_idx], world_parts }),
 				gpu_ms: total.gpu_ms,
 				ms: total.ms,
@@ -912,7 +1144,8 @@ pub fn run(
 			}
 
 			if let Some(collector) = mem_collector.as_mut() {
-				collector.add_scene(&scene, &renderer.assets);
+				collector.add_scene(&scene, &measured);
+				collector.add_seen(t, &scene, &memory::seen(&scene, &analysis, [(&camera, preset.height.max(1), &view_cost)]));
 			}
 			Ok(())
 		})();
@@ -921,10 +1154,21 @@ pub fn run(
 	}
 
 	drop(frame_paths);
-	let memory = mem_collector.map(|collector| {
+	let (memory, loading) = mem_collector.map(|collector| {
 		let loaded_meshes: HashMap<String, Arc<MeshStats>> = mesh_cache.into_iter().filter_map(|(k, v)| v.ok().map(|s| (k, s))).collect();
-		collector.finish(&loaded_meshes, &renderer.assets)
-	});
+		collector.finish_timeline(&loaded_meshes, &measured)
+	}).unzip();
+	let (memory, loading) = (memory.filter(|_| options.memory), loading.filter(|_| desktop));
+	if let Some(loading) = &loading {
+		for frame in &mut frames {
+			let ms = loading.frame_ms(frame.time);
+			if ms > 0.0 {
+				frame.loading_ms = Some(ms);
+				frame.cpu_ms = round4(frame.cpu_ms + ms);
+				frame.ms = round4(frame.ms + ms);
+			}
+		}
+	}
 	if let Some(mem) = &memory {
 		for w in memory::missing_texture_warnings(mem) {
 			if !warnings.contains(&w) {
@@ -934,7 +1178,7 @@ pub fn run(
 	}
 
 	let uniform_dt = fps_opt.map(|fps| 1.0 / fps);
-	let summary = summarize_frames(&frames, uniform_dt, desktop);
+	let summary = summarize_frames(&frames, uniform_dt);
 
 	let looping = if !natural_info.looping_emitters.is_empty() {
 		let steady_at = round6(f64::from(natural_info.steady_state_at.unwrap_or(0.0)));
@@ -944,8 +1188,8 @@ pub fn run(
 		let climb_frames = climb_slice.len();
 		let steady_frames = steady_slice.len();
 		let steady_state_reached = steady_frames > 0;
-		let climb = (!climb_slice.is_empty()).then(|| summarize_frames(&climb_slice, uniform_dt, desktop));
-		let steady_state = (!steady_slice.is_empty()).then(|| summarize_frames(&steady_slice, uniform_dt, desktop));
+		let climb = (!climb_slice.is_empty()).then(|| summarize_frames(&climb_slice, uniform_dt));
+		let steady_state = (!steady_slice.is_empty()).then(|| summarize_frames(&steady_slice, uniform_dt));
 		let warning = if !steady_state_reached {
 			let last_t = frames.last().map(|f| f.time).unwrap_or(start);
 			let suggested = round4((steady_at + 1.0 - start).max(steady_at + 1.0));
@@ -1083,6 +1327,7 @@ pub fn run(
 		looping,
 		pixels_counted: options.pixels,
 		memory: memory.clone(),
+		loading,
 		budget,
 		summary,
 		top_instances,
@@ -1160,6 +1405,14 @@ pub fn run(
 	})
 }
 
+/// A desktop timeline's GPU work in words: the card's ms where pixels were counted.
+fn gpu_line(summary: &TimelineSummary) -> String {
+	match &summary.gpu_ms {
+		Some(gpu) => format!("GPU beside it: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s", gpu.mean, gpu.p95, gpu.peak, gpu.peak_time),
+		None => format!("GPU: mean {:.2} / peak {:.2} gpuUnits (gpuMs: null, no pixels counted)", summary.gpu_units.mean, summary.gpu_units.peak),
+	}
+}
+
 fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_over_budget: bool) -> Vec<String> {
 	let mut lines = Vec::new();
 	let quality_label = match report.quality.client_level {
@@ -1191,10 +1444,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 				));
 			} else {
 				lines.push(format!(
-					"steady-state desktop CPU frame time (t>={:.2}s, {} frames): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-					looping.steady_state_at, looping.steady_frames, steady.ms.mean, steady.ms.p95, steady.ms.peak, steady.ms.peak_time, steady.ms.peak_frame, steady.gpu_units.mean, steady.gpu_units.peak
+					"steady-state desktop CPU frame time (t>={:.2}s, {} frames): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+					looping.steady_state_at, looping.steady_frames, steady.ms.mean, steady.ms.p95, steady.ms.peak, steady.ms.peak_time, steady.ms.peak_frame, gpu_line(steady)
 				));
-				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and eight recordings (5.1 % off a view at the median, 6.0 % on a map left out of the fit); desktop GPU ms is one fast desktop card's at full clock (8.1 % off a view on average) and is not in ms".into());
 			}
 			lines.push(format!(
 				"steady-state counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1239,10 +1492,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 				));
 			} else {
 				lines.push(format!(
-					"desktop CPU frame time (climb-only, before steady state): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-					s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
+					"desktop CPU frame time (climb-only, before steady state): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+					s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, gpu_line(s)
 				));
-				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and eight recordings (5.1 % off a view at the median, 6.0 % on a map left out of the fit); desktop GPU ms is one fast desktop card's at full clock (8.1 % off a view on average) and is not in ms".into());
 			}
 			lines.push(format!(
 				"counts (climb-only, before steady state): draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1265,10 +1518,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 			));
 		} else {
 			lines.push(format!(
-				"desktop CPU frame time: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-				s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
+				"desktop CPU frame time: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+				s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, gpu_line(s)
 			));
-			lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+			lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and eight recordings (5.1 % off a view at the median, 6.0 % on a map left out of the fit); desktop GPU ms is one fast desktop card's at full clock (8.1 % off a view on average) and is not in ms".into());
 		}
 		lines.push(format!(
 			"counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1282,14 +1535,18 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 		if report.offscreen_emitters.rule == "all-running" {
 			"worst-case flag active: emitters out of view still emit and age, unlike Roblox client"
 		} else {
-			"emitters out of view neither emit nor age, matching Roblox client; --all-emitters-running for worst case"
+			"emitters out of view give no particles, matching Roblox client; --all-emitters-running for worst case"
 		}
 	));
 	if let Some(memory) = &report.memory {
 		lines.push(memory::summary_line(memory, !desktop));
+		lines.extend(memory::client_line(memory).filter(|_| desktop));
 		for warning in memory::missing_texture_warnings(memory) {
 			lines.push(format!("warning: {warning}"));
 		}
+	}
+	if let Some(loading) = &report.loading {
+		lines.extend(loading::lines(loading));
 	}
 	if let Some(budget) = &report.budget {
 		let verdict = if budget.over { "OVER" } else { "PASS" };
@@ -1428,6 +1685,18 @@ pub fn compare_timelines(after: &serde_json::Value, before_dir: &Path) -> Result
 			String::new()
 		};
 		lines.push(format!("  memory ({tag} est GPU upper bound): {ba:.2} -> {aa:.2} MB{pct}{caveat}"));
+		if desktop && b_mem.get("client").is_some() && a_mem.get("client").is_some() {
+			let of = |ptr: &str| format!("{:.1} -> {:.1}", mb(b_mem, ptr), mb(a_mem, ptr));
+			lines.push(format!("  client textures (estimate): {} MB for the views, {} MB loaded whole", of("/client/seenBytes"), of("/client/worldBytes")));
+		}
+	}
+	let again = |root: &serde_json::Value| {
+		let returns = root.pointer("/loading/returns")?.as_array()?;
+		let sum = |field: &str| returns.iter().filter_map(|back| back[field].as_f64()).sum::<f64>();
+		Some((returns.len(), sum("bytes") / (1024.0 * 1024.0), sum("cpuMs")))
+	};
+	if let (Some((b_count, b_mb, b_ms)), Some((a_count, a_mb, a_ms))) = (again(&before), again(after)) {
+		lines.push(format!("  loading again: {b_count} -> {a_count} times, {b_mb:.1} -> {a_mb:.1} MB, about {b_ms:.0} -> {a_ms:.0} ms of render CPU"));
 	}
 	Ok(lines)
 }
@@ -1440,6 +1709,41 @@ mod tests {
 	use glam::Affine3A;
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::NumberRange;
+
+	#[test]
+	fn a_clipped_volume_rounds_after_adding_the_visible_populations() {
+		// Two opaque boxes and a sampled 129 in front cost 540 triangles.
+		// Client 0.751 drew 504. The integrated populations total 121.8551.
+		let mut pop = crate::render::particles::FrontPopulation { mean: 121.8551, by_position: 28.9904, by_life: 5.2364, clipped_volume: true };
+		let n = front_count(&pop).unwrap();
+		assert_eq!(n, 122);
+		let triangles = 24 + 4 * n;
+		assert_eq!(triangles, 512);
+		assert!(triangles.abs_diff(504) * 20 <= 504);
+		pop.by_life = pop.by_position;
+		assert_eq!(front_count(&pop), None);
+		pop.by_life = 0.0;
+		pop.clipped_volume = false;
+		assert_eq!(front_count(&pop), None);
+	}
+
+	#[test]
+	fn sparse_sphere_draws_are_rounded_across_emitters() {
+		// Client 0.751 drew 81. Six particles in each of three volumes, 2, 2 and 1
+		// ahead of the eye in the sample. Their three pairs of draws made the estimate 86.
+		let half = Vec3::new(210.0, 108.395, 322.525);
+		let look = Vec3::new(-0.28036, -0.01349, 0.9598);
+		let share = crate::render::particles::sphere_front_share(half, look, 185.502);
+		let delta = 3.0 * cloud_draw_change(share, 6, true);
+		assert!((delta + 3.3213).abs() < 0.01);
+		let predicted = 86u64.saturating_add_signed(delta.round() as i64);
+		assert_eq!(predicted, 83);
+		assert!(20 * predicted.abs_diff(81) <= 81);
+		assert_eq!(crate::render::particles::sphere_front_share(half, Vec3::Z, 400.0), 0.0);
+		assert_eq!(cloud_draw_change(0.0, 27, false), 0.0);
+		assert_eq!(cloud_draw_change(1.0, 1, false), 2.0);
+		assert_eq!(cloud_draw_change(1.0, 1, true), 0.0);
+	}
 
 	#[test]
 	fn replay_counts_advancing_tracks_once_per_update() {
@@ -1635,7 +1939,7 @@ mod tests {
 	}
 
 	#[test]
-	fn timeline_desktop_refuses_gpu_ms_and_honest_memory_is_opt_in() {
+	fn timeline_desktop_without_pixels_gives_no_gpu_ms_and_honest_memory_is_opt_in() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-desk-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&temp);
 		std::fs::create_dir_all(&temp).unwrap();
@@ -1722,7 +2026,7 @@ mod tests {
 		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, ..Default::default() } }];
 		let cost_opts = CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() };
 
-		// Default: emitters out of the camera's view stand still; BehindStream starts from 0 at t=2.0.
+		// Default: emitters out of the camera's view give no particles; BehindStream starts from 0 at t=2.0.
 		let out_default = temp.join("default");
 		std::fs::create_dir_all(&out_default).unwrap();
 		let tl_default = TimelineOptions { start: 0.0, duration: Some(3.2), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
@@ -2025,6 +2329,27 @@ mod tests {
 	}
 
 	#[test]
+	fn every_frame_is_compared_with_the_one_given_before() {
+		let temp = std::env::temp_dir().join(format!("r-object-timeline-every-frame-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&temp);
+		std::fs::create_dir_all(&temp).unwrap();
+		let renderer = make_test_renderer(&temp.join("cache"));
+		let (mut doc, pb) = build_dynamic_scene();
+		let camera = CameraSpec::LookAt { eye: [0.0, 8.0, 22.0], target: [0.0, 2.0, 0.0], fov: 70.0 };
+		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, camera, ..Default::default() } }];
+		let options = CostOptions { attribute: true, pixels: false, no_images: true, preset: Some("desktop".into()), ..Default::default() };
+		let mut movers = |every_frame: bool| {
+			let timeline = TimelineOptions { times: Some(vec![0.0, 1.0, 2.0]), every_frame, ..Default::default() };
+			run(&renderer, &mut doc, Some(pb.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+			let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+			told["frames"].as_array().unwrap().iter().skip(1).map(|frame| frame["movers"].as_u64().unwrap()).collect::<Vec<_>>()
+		};
+		assert_eq!(movers(false), [0, 0], "all had come to rest a sixtieth of a second before");
+		assert_eq!(movers(true), [2, 0], "the mover and the box that fades did between the first two");
+		let _ = std::fs::remove_dir_all(&temp);
+	}
+
+	#[test]
 	fn timeline_explain_compare_top_and_refusals_work_end_to_end() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-flags-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&temp);
@@ -2171,6 +2496,12 @@ mod tests {
 		run(&renderer, &mut doc, Some(recorded.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
 		assert_eq!(told["frames"][1]["replayWork"], serde_json::json!({ "tracks": 0, "worldParts": 1 }));
+		let key = |at, x| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = Motion { target: "Fx.Anchor".into(), keys: vec![key(0.0, 0.0), key(0.25, 1.0)], ..Default::default() };
+		let moving = Playback { motion: vec![motion], ..recorded };
+		run(&renderer, &mut doc, Some(moving), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		assert_eq!(told["frames"][1]["replayWork"]["tracks"], 1);
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 

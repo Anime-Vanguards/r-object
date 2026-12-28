@@ -4428,7 +4428,7 @@ impl Renderer {
 				stats.insert(canonical, entry.stats.clone());
 			}
 		}
-		crate::cost::meshes::Meshes { stats, missing: Vec::new() }
+		crate::cost::meshes::Meshes { stats, missing: Vec::new(), absent: Default::default() }
 	}
 
 	#[doc(hidden)]

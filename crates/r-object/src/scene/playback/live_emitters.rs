@@ -447,7 +447,7 @@ impl Resolved<'_> {
 			};
 			let burst = worked.frames.get(gone).filter(|_| gone < worked.bursts);
 			let Some(made) = burst.into_iter().chain(worked.frames.get(worked.bursts)).copied().reduce(f32::min) else { continue };
-			// Out of the viewer's view, or at TimeScale 0, a birth doesn't age. Where sets place it, it is kept as drawn from
+			// At TimeScale 0, also the one its emitter comes back into the view with, a birth doesn't age. Where sets place it, it is kept as drawn from
 			// the longest life on (`Kept::drawn`), so its part's sets needn't be, and what it was emitted with is kept so too
 			// (`Kept::born`); the emitter's Emits and Clears are read back to its birth.
 			let settled = made.max(self.time - LONGEST_LIFE);
@@ -819,7 +819,7 @@ impl Resolved<'_> {
 			if rate.capped || rate.time > time || rate.rate.to_bits() != rates.file.to_bits() || rate.longest.to_bits() != longest.to_bits() || rate.index > self.frames.len() {
 				return None;
 			}
-			substeps = rate.step(&self.frames, timeline, start, now, cleared, longest, rates, true, |_, _, _, _| {});
+			substeps = rate.step(&self.frames, |_| 1.0, timeline, start, now, cleared, longest, rates, true, |_, _, _, _| {});
 			if rate.capped {
 				return None;
 			}
@@ -860,9 +860,10 @@ impl Resolved<'_> {
 		let ordinal = live.prior.get(&referent).map_or(0, |&(ordinal, _)| ordinal);
 		// (a frame grown but not drawn brings bursts its history has not counted)
 		let per_burst = u64::from(emitter.emit_count.unwrap_or(1));
+		let told = self.timelines.get(&referent).map_or(&[][..], |timeline| &timeline.emits);
 		while worked.bursts_before.len() <= emits.len() {
 			let last = worked.bursts_before.len() - 1;
-			worked.bursts_before.push(worked.bursts_before[last] + u64::from(emits[last].count) * per_burst);
+			worked.bursts_before.push(worked.bursts_before[last] + u64::from(told[last].count) * per_burst);
 		}
 		let mut new_bursts = false;
 		while worked.burst_next < emits.len() && emits[worked.burst_next].at <= time + 1e-6 {
@@ -878,7 +879,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			// after the bursts before it, in front of the Rate births
 			let made = worked.bursts_out.make(pt, count, emitter.emit_count);
-			let (stream, before) = ((1 << 40) + ((ordinal + burst as u64) << 20), worked.bursts_before[burst]);
+			let (stream, before) = (Birth::BURST_STREAM + ((ordinal + burst as u64) << 20), worked.bursts_before[burst]);
 			insert_all(births, worked.bursts, (0..made).map(|index| Birth { at, born: pt, spawned, cframe, velocity, spin: Vec3::ZERO, stream: stream + index, index: before + index, size, follow: None }));
 			insert_all(frames, worked.bursts, std::iter::repeat_n(at, made as usize));
 			if let Some(p) = birth_poses {

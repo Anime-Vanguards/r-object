@@ -1,7 +1,7 @@
 //! How an emitter's particles have come along since its Acceleration, Drag or LockedToPart changed ([`super::Resolved::flights`]),
 //! and what a live scene keeps of it from frame to frame: what lies longer ago than the longest life is folded once
 //! ([`Flown::fold`]) and the sets it was worked out from are forgotten ([`super::live::Needs::born`]), so an emitter whose
-//! clock stands still, out of view or at TimeScale 0, holds no more however long that lasts.
+//! clock stands still at TimeScale 0, or that is out of view, holds no more however long that lasts.
 
 use std::collections::{HashMap, VecDeque};
 

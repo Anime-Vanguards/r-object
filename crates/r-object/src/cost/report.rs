@@ -83,9 +83,10 @@ pub struct LevelGain {
 /// [`LevelGain`]s of one view (a camera at `eye`, its vertical field of view `fov` degrees): each mesh in
 /// view at Performance, with its level-of-detail chain or, without one, the levels Roblox makes for it.
 pub fn level_gains(analysis: &Analysis, batches: &[Batch], eye: glam::Vec3, fov: f32) -> Vec<LevelGain> {
-	// per batch label: its batches now, the (distance band, level) pairs its copies would take, and
-	// the triangles they would save
-	let mut labels: BTreeMap<&str, (u64, BTreeSet<(usize, usize)>, u64, bool)> = BTreeMap::new();
+	/// Its batches now, the (distance band, level) pairs its copies would take, the triangles they would save, and whether its levels
+	/// are not known.
+	type Label = (u64, BTreeSet<(u8, usize)>, u64, bool);
+	let mut labels: BTreeMap<&str, Label> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| batch.kind == Kind::Part && !batch.sorted && batch.label.starts_with("MeshPart ")) {
 		let first = &analysis.items[batch.items[0]];
 		if first.lod.is_some_and(|rule| rule.fidelity == crate::lod::PERFORMANCE) || first.cluster != Cluster::Static {
@@ -95,11 +96,10 @@ pub fn level_gains(analysis: &Analysis, batches: &[Batch], eye: glam::Vec3, fov:
 		entry.0 += 1;
 		for &index in &batch.items {
 			let item = &analysis.items[index];
-			let distance = item.center.distance(eye);
 			// what it draws now (Automatic may step its high-quality levels), and at Performance
 			let (_, now) = super::item_level(item, eye, fov);
 			let (level, then) = super::level_under(item, Some(super::ItemLod { fidelity: crate::lod::PERFORMANCE, high_quality: 1 }), eye, fov);
-			entry.1.insert((super::distance_band(distance), level));
+			entry.1.insert((analysis.distance_band(index, item, eye), level));
 			entry.2 += now.saturating_sub(then);
 			entry.3 |= item.triangles.len() < 2;
 		}

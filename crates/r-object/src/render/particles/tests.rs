@@ -1,6 +1,8 @@
 	use super::*;
+	use std::sync::Arc;
 	use crate::render::fixture_state::{FixtureState, file_uri, offline_renderer};
 	use crate::render::vfx_docs_tests::constant;
+	use crate::scene::playback::Birth;
 
 	/// [`coverage_at`] of an emitter that does not follow the camera.
 	fn coverage(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, aspect: f32, rate: f32) -> f32 {
@@ -69,6 +71,89 @@
 			born_with: None,
 			flights: None,
 		}
+	}
+
+	#[test]
+	fn a_recorded_burst_samples_the_lifetime_range_and_both_sides_of_its_box() {
+		let birth = Birth {
+			at: 0.0,
+			born: 0.0,
+			spawned: 0.0,
+			cframe: glam::Affine3A::IDENTITY,
+			velocity: Vec3::ZERO,
+			spin: Vec3::ZERO,
+			stream: 1 << 40,
+			index: 0,
+			size: Vec3::splat(8.0),
+			follow: None,
+		};
+		let births = (0..203).map(|i| Birth { stream: birth.stream + i, index: i, ..birth }).collect();
+		let mut e = ParticleEmitter { attachment: false, size: birth.size, births: Some(Arc::new(births)), lifetime: (0.2, 2.0), ..emitter() };
+		let mut outside = false;
+		for seed in 0..32 {
+			e.seed = seed;
+			e.clocks = (0.0, 0.0);
+			let full = for_cost(&e);
+			assert_eq!(full.len(), 203);
+			for axis in 0..3 {
+				let front = full.iter().filter(|p| p.position[axis] > 0.0).count();
+				assert!((95..=108).contains(&front));
+			}
+			// At 1.068 s the expected population is
+			// 203 × (2 - 1.068) / 1.8 = 105.1, before the camera cuts the box.
+			e.clocks = (1.068, 1.068);
+			let late = for_cost(&e);
+			assert!((105..=106).contains(&late.len()));
+			for p in &late {
+				let i = (p.stream - birth.stream) as usize;
+				assert_eq!(p.position, full[i].position);
+			}
+			outside |= !(105..=106).contains(&simulate(&e).len());
+		}
+		assert!(outside);
+		e.births = Some(Arc::new((1..=64).map(|stream| Birth { stream, index: stream - 1, ..birth }).collect()));
+		// Rate's: 64 x (2 - 1.068) / 1.8 = 33.1 live, each where it was born.
+		e.clocks = (0.0, 0.0);
+		let born: Vec<Vec3> = simulate(&e).iter().map(|p| p.position).collect();
+		e.clocks = (1.068, 1.068);
+		let kept = for_cost(&e);
+		assert_eq!(kept.len(), 33);
+		assert!(kept.iter().all(|p| p.position == born[p.stream as usize - 1]));
+		// A second Emit at a later time starts a new range, even when both share one emitter.
+		let first = (0..20).map(|i| Birth { stream: birth.stream + i, index: i, ..birth });
+		let later = (0..12).map(|i| Birth {
+			at: 0.5, born: 0.5, spawned: 0.5, stream: birth.stream + (1 << 20) + i, index: 20 + i, ..birth
+		});
+		e.births = Some(Arc::new(first.chain(later).collect()));
+		e.lifetime = (0.25, 2.25);
+		e.clocks = (1.25, 1.25);
+		let live = for_cost(&e);
+		assert_eq!(live.iter().filter(|p| p.stream < birth.stream + (1 << 20)).count(), 10);
+		assert_eq!(live.len(), 10 + 9);
+	}
+
+	/// Rate 11.15 and Lifetime 1.79 to 3.59, 30 particles on average: client 0.751 drew 30 to 34 of them in one take of a replay and 27 to 32
+	/// in another, a second long each.
+	#[test]
+	fn a_recorded_stream_has_its_mean_population() {
+		let birth = Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe: glam::Affine3A::IDENTITY, velocity: Vec3::ZERO, spin: Vec3::ZERO, stream: 1, index: 0, size: Vec3::ONE, follow: None };
+		let rate = 11.1538_f32;
+		let at = |seed: u64, time: f32| {
+			let births = (0..).map(|i| Birth { at: i as f32 / rate, born: i as f32 / rate, spawned: i as f32 / rate, stream: i + 1, index: i, ..birth }).take_while(|birth| birth.at <= time).collect();
+			ParticleEmitter { births: Some(Arc::new(births)), rate, lifetime: (1.7931, 3.5862), seed, clocks: (time, time), ..emitter() }
+		};
+		let mut outside = false;
+		for seed in 0..4 {
+			for step in 0..60 {
+				let e = at(seed, 4.0 + step as f32 * 0.093);
+				assert!((29..=31).contains(&for_cost(&e).len()), "{} at step {step}", for_cost(&e).len());
+				outside |= !(29..=31).contains(&simulate(&e).len());
+			}
+		}
+		assert!(outside, "one draw of the Lifetimes does not");
+		// (it fills as the client's does: all of the first second's births live, and one Lifetime for all is left to the death test)
+		assert_eq!(for_cost(&at(1, 1.0)).len(), 12);
+		assert_eq!(for_cost(&ParticleEmitter { lifetime: (2.0, 2.0), ..at(1, 6.0) }).len(), simulate(&ParticleEmitter { lifetime: (2.0, 2.0), ..at(1, 6.0) }).len());
 	}
 
 	#[test]
@@ -235,6 +320,51 @@
 	}
 
 	#[test]
+	fn a_still_count_samples_the_live_population() {
+		// Client 0.751, two emitters of Rate 5 and Lifetime 0.1 to 0.2: their view drew
+		// 22 times in 11 of 12 readings and 20 once. A picture keeps its random snapshot.
+		let sparse = ParticleEmitter { rate: 5.0, lifetime: (0.1, 0.2), ..emitter() };
+		let mut empty = 0;
+		for seed in 0..64 {
+			let e = ParticleEmitter { seed, ..sparse.clone() };
+			if simulate(&e).is_empty() {
+				empty += 1;
+			}
+			assert_eq!(for_cost(&e).len(), 1);
+		}
+		assert!(empty > 0 && empty < 64);
+		assert!(for_cost(&ParticleEmitter { rate: 2.0, ..sparse.clone() }).is_empty());
+
+		// Rate 30 with Lifetime 0.25 to 0.5 holds 11.25 on average. Repeating one
+		// path must not turn a single unusually long draw of lifetimes into 72 of them.
+		for seed in 0..64 {
+			let e = ParticleEmitter { seed, rate: 30.0, lifetime: (0.25, 0.5), ..emitter() };
+			let held = for_cost(&e);
+			assert!((11..=12).contains(&held.len()));
+			assert!(held.windows(2).all(|p| p[0].age >= p[1].age));
+			assert!(held.iter().all(|p| p.age < 0.5 && p.rate));
+		}
+		let capped = ParticleEmitter { rate: 2.0, lifetime: (10.0, 30.0), ..emitter() };
+		assert_eq!(for_cost(&capped).len(), 35);
+		let burst = ParticleEmitter { bursts: vec![(0.05, 7)], ..sparse };
+		assert_eq!(for_cost(&burst).len(), simulate(&burst).len());
+	}
+
+	#[test]
+	fn a_still_count_samples_both_sides_of_a_box() {
+		// A stationary 315-particle cloud on a part, cut through its middle along each axis.
+		let cloud = ParticleEmitter { attachment: false, size: Vec3::splat(40.0), rate: 42.0, lifetime: (7.5, 7.5), ..emitter() };
+		for seed in 0..32 {
+			let particles = for_cost(&ParticleEmitter { seed, ..cloud.clone() });
+			assert_eq!(particles.len(), 315);
+			for axis in 0..3 {
+				let front = particles.iter().filter(|p| p.position[axis] > 0.0).count();
+				assert!((150..=165).contains(&front), "{seed} axis {axis} drew {front}");
+			}
+		}
+	}
+
+	#[test]
 	fn steady_state_holds_rate_times_lifetime() {
 		let emitter = ParticleEmitter { rate: 40.0, lifetime: (1.5, 1.5), ..emitter() };
 		let count = simulate(&emitter).len();
@@ -314,6 +444,57 @@
 	/// Where [`EmitterSim::motion`] has a particle of `emitter` with this Acceleration and Drag, leaving the origin at `velocity`.
 	fn motion(velocity: Vec3, acceleration: Vec3, drag: f32, wind: Vec3, age: f32) -> (Vec3, Vec3) {
 		EmitterSim::new(&ParticleEmitter { drag, acceleration, ..emitter() }, false).motion(Vec3::ZERO, velocity, acceleration, wind, age, false)
+	}
+
+	#[test]
+	fn projected_births_require_supported_spread_only_at_the_eye_plane() {
+		let size = Vec3::splat(8.0);
+		let births = (1..=64).map(|stream| Birth {
+			at: 0.0,
+			born: 0.0,
+			spawned: 0.0,
+			cframe: glam::Affine3A::IDENTITY,
+			velocity: Vec3::ZERO,
+			spin: Vec3::ZERO,
+			stream,
+			index: stream - 1,
+			size,
+			follow: None,
+		}).collect();
+		let mut e = ParticleEmitter {
+			attachment: false,
+			size,
+			births: Some(Arc::new(births)),
+			clocks: (0.25, 0.25),
+			lifetime: (0.5, 1.0),
+			speed: (1.0, 2.0),
+			spread_angle: glam::Vec2::splat(720.0),
+			..emitter()
+		};
+		let front = front_population(&e, Vec3::ZERO, -Vec3::Z).unwrap();
+		assert!(front.clipped_volume && (front.mean - 32.0).abs() < 1e-10);
+		assert!((front.by_position - 16.0).abs() < 1e-10 && front.by_life == 0.0);
+		e.spread_angle.y = 45.0;
+		assert!(front_population(&e, Vec3::ZERO, -Vec3::Z).is_none());
+		let all = front_population(&e, 10.0 * Vec3::Z, -Vec3::Z).unwrap();
+		assert!(!all.clipped_volume && all.mean == 64.0);
+		e.clocks = (0.75, 0.75);
+		let fading = front_population(&e, 10.0 * Vec3::Z, -Vec3::Z).unwrap();
+		assert!((fading.mean - 31.9872).abs() < 1e-4 && fading.by_life > 0.0);
+	}
+
+	#[test]
+	fn a_box_clipped_by_the_eye_integrates_over_its_launch_sites() {
+		assert_eq!(box_front(0.0, [0.0; 3]), 0.0);
+		assert_eq!(box_front(0.25, [1.0, 0.0, 0.0]), 0.75);
+		assert_eq!(box_front(-0.5, [1.0, 1.0, 0.0]), 0.125);
+		assert!((box_front(-0.5, [1.0; 3]) - 1.0 / 6.0).abs() < 1e-12);
+		assert!((spread_front(0.0, [5.0, 3.0, 1.0], 0.0, 5.0) - 0.5).abs() < 1e-10);
+		assert_eq!(spread_front(1.0, [0.0; 3], 2.0, 2.0), 0.75);
+		let mut pop = FrontPopulation::default();
+		pop.add(1.0, 0.5, 0.25);
+		assert_eq!(pop.mean, 0.125);
+		assert_eq!(pop.by_position + pop.by_life, pop.mean * (1.0 - pop.mean));
 	}
 
 	#[test]

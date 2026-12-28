@@ -38,6 +38,10 @@ pub struct Document {
 	/// The seeds ([`super::Part::seed`]) of the parts a playback has moved or resized, as loaded; they
 	/// stay when it puts them back.
 	seeds: HashMap<Ref, u64>,
+	/// When the playback last gave each Highlight its parent or its Adornee by the moment drawn, of those it does
+	/// ([`super::extract::undrawn`]); empty without one.
+	#[doc(hidden)]
+	pub attached: HashMap<Ref, f32>,
 	/// Drawn as a running game draws it, a recording of play (the playback's `play`): see
 	/// [`super::Scene::play`].
 	pub play: bool,
@@ -681,7 +685,7 @@ impl Document {
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), attached: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -823,7 +827,7 @@ impl Document {
 	/// from; a file read again gets new referents). The two share every instance neither has changed
 	/// where r-object is built with vendor/rbx_dom_weak ([`Copier`]).
 	pub fn copy(&self) -> Document {
-		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), attached: self.attached.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Whether a file it was read from holds a BodyColors.

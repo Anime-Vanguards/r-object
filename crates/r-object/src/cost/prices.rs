@@ -54,28 +54,219 @@ pub const GPU_TO_FRAME: f64 = 0.874 * 5.65 / 25.3;
 /// reference place's 16 player views on the phone preset average 10.14 units a view, set to the 4.3 ms
 /// of phone GPU the live game loses when a full-screen window hides that place's map (25.3 -> 21.0 ms).
 pub const GPU_MS_PER_UNIT: f64 = 4.3 / 10.14;
-/// What a frame costs a desktop PC's CPU to render, in ms: [`Desktop`], fitted together to Stats.RenderCPUFrameTime over 64 views
-/// of four maps (122 to 5,459 parts, 9 to 386 draws, up to 5,500 particles) in client 0.751 on one desktop PC, its
-/// cores kept quiet, at 1920 x 1080 and quality 21, the middle of 90 frames a view, 2026-12-24 (notes/cost.md "Desktop prices"). The
-/// views read 1.2 to 4.4 ms; the fit misses one by 4.1 % on average, 4.3 % on a map it was not fitted to, and the sum by 0.5 %.
-/// Triangles read nothing.
-pub const DESKTOP: Desktop = Desktop { frame_ms: 1.352, draw_ms: 0.000_23, part_ms: 0.000_146, hidden_ms: 0.000_545, particle_ms: 0.000_09, effect_ms: 0.0079 };
+/// What a frame costs a desktop PC's CPU to render, in ms ([`Desktop`]): Stats.RenderCPUFrameTime of client 0.751 on one desktop PC, its cores kept quiet, at
+/// quality 21, 2026-12-25 (notes/cost.md "Desktop prices"). An emitter, its particles, a beam and a draw were each put in and out of a bare place in turn,
+/// seen and behind a wall. What parts cost beyond that (`part_draw_ms`, `group_ms`, `part_ms`) is fitted with those four held, as what is shown adds to a
+/// view of nothing: to 77 views of five maps (26 to 5,268 parts) and 264 half seconds of eight recordings of a game held still, on the counts made here,
+/// every emitter as full as it gets. The prices miss a map's view by 5.1 % at the median, 45 % of them by 5 % at most and none by more than 16 %; fitted
+/// without the view's map they miss it by 6.0 %. Triangles read nothing.
+///
+/// What motion adds on top ([`super::motion`]), in a timeline alone, from `mover_ms` on: read in that client from 1 to 200 of a kind changed every
+/// frame, in turn with the same held still, but for those from `shadow_draw_ms` to `lamp_waiting_ms`, fitted to eight recordings of a game and to 22 readings
+/// of lamps (notes/cost.md "What motion costs").
+///
+/// What interface adds, from `screens_ms` on: read in that client with hundreds of a kind put in and out of a view of nothing in turn, and fitted to seven
+/// HUDs of a game. With the prices of pictures below those HUDs at rest come out 4.3 % off on average (notes/cost.md "What interface costs").
+pub const DESKTOP: Desktop = Desktop { frame_ms: 1.39, draw_ms: 0.000_5, part_draw_ms: 0.003, part_ms: 0.000_066, group_ms: 0.000_95, emitter_ms: 0.0025, particle_ms: 0.000_184, beam_ms: 0.0027, mover_ms: 0.000_85, shadows_ms: 0.11, shadow_draw_ms: 0.001_7, lamp_map_ms: 0.002_2, lamp_part_ms: 0.000_028, lamp_waiting_ms: 0.007_7, emitters_changed_ms: 0.085, emitter_changed_ms: 0.014_7, picture_changed_ms: 0.008_1, mesh_changed_ms: 0.003_8, faded_ms: 0.005_8, screens_ms: 0.05, gui_ms: 0.001_2, gui_triangle_ms: 0.000_09, remake: REMAKE, name_ms: 0.003, viewport_ms: 0.009, viewport_changed_ms: 0.023, viewport_part_ms: 0.003_17, gui_changed_ms: 0.004_7 };
+
+/// Where a ScreenGui draws a picture again in another run. A thousand images of one picture took .280 ms over an
+/// empty view including the .050 ms of a screen, two pictures in turn .380 ms. How much the first of each
+/// takes isn't clear, so it keeps the price of any draw.
+const REPEATED_PICTURE_DRAW_MS: f64 = 0.000_1;
+const PICTURE_TRIANGLE_MS: f64 = 0.000_115;
+
+/// What a ScreenGui holds and shows, as far as it costs the client to make it again (`super::gui_content`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuiContent {
+	/// Objects outside the view or cut off by a clip, left out of the counts below.
+	pub outside: u32,
+	/// Plain frames in a group under a Frame in which no direct child changed.
+	pub steady_frames: u32,
+	pub objects: u32,
+	/// Those with GuiObjects in them.
+	pub holders: u32,
+	/// Shown backgrounds, pictures and texts, and the texts' glyphs.
+	pub backgrounds: u32,
+	pub pictures: u32,
+	pub texts: u32,
+	pub glyphs: u32,
+	/// The UIStrokes of texts and the glyphs those draw, then the UIStrokes of anything else.
+	pub text_strokes: u32,
+	pub stroke_glyphs: u32,
+	pub strokes: u32,
+	pub gradients: u32,
+	pub corners: u32,
+	pub shadows: u32,
+	/// The quads of sliced pictures past the first of each.
+	pub slices: u32,
+}
+
+/// What each of a ScreenGui's [`GuiContent`] costs the CPU as the client makes it again, in ms ([`REMAKE`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Remake {
+	/// The ScreenGui itself, whatever it holds.
+	pub screen_ms: f64,
+	/// In place of screen_ms where all its quads joined other ScreenGuis' draws.
+	pub shared_screen_ms: f64,
+	pub outside_ms: f64,
+	pub object_ms: f64,
+	pub holder_ms: f64,
+	pub background_ms: f64,
+	pub picture_ms: f64,
+	pub text_ms: f64,
+	pub glyph_ms: f64,
+	pub text_stroke_ms: f64,
+	pub stroke_glyph_ms: f64,
+	pub stroke_ms: f64,
+	pub gradient_ms: f64,
+	pub corner_ms: f64,
+	pub shadow_ms: f64,
+	pub slice_ms: f64,
+	/// How much more things of many kinds take together than each kind in a grid of its own.
+	pub mixed: f64,
+}
+
+impl Remake {
+	pub fn ms(&self, content: &GuiContent) -> f64 {
+		self.screen_ms + self.held_ms(content)
+	}
+
+	pub(super) fn shared_ms(&self, content: &GuiContent) -> f64 {
+		self.shared_screen_ms + self.held_ms(content)
+	}
+
+	fn held_ms(&self, content: &GuiContent) -> f64 {
+		let kinds = [
+			(self.object_ms, content.objects),
+			(self.holder_ms, content.holders),
+			(self.background_ms, content.backgrounds),
+			(self.picture_ms, content.pictures),
+			(self.text_ms, content.texts),
+			(self.glyph_ms, content.glyphs),
+			(self.text_stroke_ms, content.text_strokes),
+			(self.stroke_glyph_ms, content.stroke_glyphs),
+			(self.stroke_ms, content.strokes),
+			(self.gradient_ms, content.gradients),
+			(self.corner_ms, content.corners),
+			(self.shadow_ms, content.shadows),
+			(self.slice_ms, content.slices),
+		];
+		let sum = kinds.iter().map(|&(ms, count)| ms * f64::from(count)).sum::<f64>();
+		// A background alone doesn't make a second kind. Neither do a text's own stroke or a picture's slices.
+		let shown = [content.pictures, content.texts, content.strokes, content.gradients, content.corners, content.shadows];
+		let kinds = shown.into_iter().filter(|&count| count > 0).count();
+		let extra = if kinds >= 2 {
+			// Five holders deep the mix costs much the same again. Leave out plain fills and the cost of the
+			// holders past one per leaf when reckoning how much more the mix takes.
+			let leaves = content.objects.saturating_sub(content.holders);
+			let nested = f64::from(content.holders.saturating_sub(leaves)) * (self.object_ms + self.holder_ms);
+			(self.mixed - 1.0) * (sum - nested - f64::from(content.backgrounds) * self.background_ms)
+		} else if kinds == 0 {
+			// A group of plain frames left together keeps the full price of those frames.
+			(self.mixed - 1.0) * f64::from(content.steady_frames) * (self.object_ms + self.background_ms)
+		} else {
+			0.0
+		};
+		sum + extra + f64::from(content.outside) * self.outside_ms
+	}
+}
+
+/// What making a ScreenGui again costs a desktop PC's CPU: fitted to grids of 200 to 1,000 of a kind in client 0.751, in turn with the same at rest (notes/cost.md
+/// "What interface costs"). `mixed` is from 600 things of six kinds in turn. Its extent, the cost of visiting what lies outside
+/// the window and that of sharing a draw are estimates. Seven HUDs of a game at 1920 x 1080 come out 5 % off on average and 12 % at most.
+pub const REMAKE: Remake = Remake { screen_ms: 0.012_2, shared_screen_ms: 0.002_3, outside_ms: 0.000_2, object_ms: 0.000_48, holder_ms: 0.000_31, background_ms: 0.000_05, picture_ms: 0.000_66, text_ms: 0.001_39, glyph_ms: 0.000_117, text_stroke_ms: 0.000_2, stroke_glyph_ms: 0.000_116, stroke_ms: 0.000_69, gradient_ms: 0.001_37, corner_ms: 0.000_47, shadow_ms: 0.000_73, slice_ms: 0.000_14, mixed: 1.3 };
 
 /// A desktop PC's render CPU prices ([`DESKTOP`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Desktop {
 	/// Whatever is drawn.
 	pub frame_ms: f64,
-	/// A draw of parts: what little it adds to its parts is within the fit's noise.
+	/// A draw, whatever it draws.
 	pub draw_ms: f64,
+	/// More of a draw of parts, their Decals or Textures in the world. (Those of a place differ in mesh, material and look; parts alike but for one
+	/// property, each drawn alone, cost `draw_ms`.)
+	pub part_draw_ms: f64,
 	/// A part in the place, drawn or not.
 	pub part_ms: f64,
-	/// An object in the view that occlusion hides.
-	pub hidden_ms: f64,
-	/// A particle in the view.
+	/// The parts of one batch in one cell of the world ([`crate::lod::GROUP_CELL`]) that are in the view, however many, seen or hidden.
+	pub group_ms: f64,
+	/// An emitter in the view with particles, seen or hidden: occlusion takes its draw away, not the making of its particles.
+	pub emitter_ms: f64,
+	/// A particle of those.
 	pub particle_ms: f64,
-	/// A draw of an effect (an emitter, a beam, a trail), whose quads are made anew each frame.
-	pub effect_ms: f64,
+	/// A beam or a trail in the view, seen or hidden.
+	pub beam_ms: f64,
+	/// A part that changed since the frame before.
+	pub mover_ms: f64,
+	/// A frame in which any shadow map is drawn again, and each draw of the sun's or moon's.
+	pub shadows_ms: f64,
+	pub shadow_draw_ms: f64,
+	/// A light's shadow map drawn again, one of the six of a PointLight; each part of the groups whose box it meets, casting or not; and a light with a map due
+	/// that waits for its turn ([`super::motion::Lit`]).
+	pub lamp_map_ms: f64,
+	pub lamp_part_ms: f64,
+	pub lamp_waiting_ms: f64,
+	/// A frame in which any emitter changed, and each of them ([`super::motion::Change`]).
+	pub emitters_changed_ms: f64,
+	pub emitter_changed_ms: f64,
+	pub picture_changed_ms: f64,
+	pub mesh_changed_ms: f64,
+	/// A part given another Transparency, on top of `mover_ms`.
+	pub faded_ms: f64,
+	/// A view in which any ScreenGui draws.
+	pub screens_ms: f64,
+	/// A BillboardGui or SurfaceGui in the view.
+	pub gui_ms: f64,
+	/// A triangle of either or of a ScreenGui, but not one that softens the edge of what is turned. Screen pictures have prices of their own.
+	pub gui_triangle_ms: f64,
+	/// A ScreenGui that draws with anything in it changed, made again whole ([`super::motion::guis_changed`]).
+	pub remake: Remake,
+	/// A Humanoid's name that draws, on top of its draw and triangles.
+	pub name_ms: f64,
+	/// A ViewportFrame a ScreenGui draws, whatever its world holds; one with anything of its world changed, and each part of that world.
+	pub viewport_ms: f64,
+	pub viewport_changed_ms: f64,
+	pub viewport_part_ms: f64,
+	/// A BillboardGui or SurfaceGui in the view with anything in it changed.
+	pub gui_changed_ms: f64,
+}
+
+/// What a frame costs one named graphics card, in ms: [`Card`], fitted together to Stats.RenderGPUFrameTime of client 0.751 over 59 views of five maps
+/// and 12 moments of four recorded ultimates at 1280 x 720 and quality 21, the card held at its full clock (notes/cost.md "Desktop GPU").
+/// Two passes of the client differ by 6.4 %; the fit misses a map view by 7.4 % and a recorded moment by 11.7 % on average, 7.8 % and 12.9 %
+/// where the map or the recording was left out of it. A card at a lower clock, as one that has little to do, reads several times more.
+pub const DESKTOP_CARD: Card = Card { name: "one fast desktop card", frame_ms: 0.0682, screen_ms: 0.0712, opaque_ms: 0.0228, blended_ms: 0.00421, light_ms: 0.00766, draw_ms: 0.00138, shadow_triangle_ms: 0.622 };
+
+/// A graphics card's prices ([`DESKTOP_CARD`]); pixels by the million, so that they hold at any resolution.
+#[derive(Clone, Copy, Debug)]
+pub struct Card {
+	pub name: &'static str,
+	/// Whatever is drawn.
+	pub frame_ms: f64,
+	/// A million pixels of the window, whatever is on them (the sky and the full-screen passes).
+	pub screen_ms: f64,
+	/// A million opaque pixels in front.
+	pub opaque_ms: f64,
+	/// A million blended fragments: see-through parts, decals, particles, beams and trails alike, however transparent.
+	pub blended_ms: f64,
+	/// A million pixels lit by one local light.
+	pub light_ms: f64,
+	/// A draw call.
+	pub draw_ms: f64,
+	/// A million triangles of shadow maps drawn again (a timeline's: [`super::motion`]).
+	pub shadow_triangle_ms: f64,
+}
+
+impl Card {
+	/// The GPU ms of a view's or an instance's counts; `frames` is 1 on the view itself alone.
+	pub fn ms(&self, work: &super::attribute::Work) -> f64 {
+		work.frames * self.frame_ms
+			+ work.screen_pixels / 1e6 * self.screen_ms
+			+ work.pixels / 1e6 * self.opaque_ms
+			+ work.blended / 1e6 * self.blended_ms
+			+ work.light_pixels / 1e6 * self.light_ms
+			+ work.draws * self.draw_ms
+	}
 }
 
 /// Pricing profile for one device preset: CPU prices in frame ms and optional GPU ms conversion.
@@ -87,14 +278,42 @@ pub struct Profile {
 	pub draw_ms: f64,
 	pub part_ms: f64,
 	pub kilo_triangle_ms: f64,
-	/// What a frame costs before anything is drawn, and more of an object that occlusion hides, a particle and an effect's draw:
+	/// What a frame costs before anything is drawn, more of a draw of parts, and more of a group of parts, an emitter, a particle and a beam in the view:
 	/// measured on the desktop alone ([`DESKTOP`]), 0 on phones, whose fitted prices hold them.
 	pub frame_ms: f64,
-	pub hidden_ms: f64,
+	pub part_draw_ms: f64,
+	pub group_ms: f64,
+	pub emitter_ms: f64,
 	pub particle_ms: f64,
-	pub effect_ms: f64,
+	pub beam_ms: f64,
+	/// What motion adds in a timeline ([`super::motion`]), the desktop's alone too.
+	pub mover_ms: f64,
+	pub shadows_ms: f64,
+	pub shadow_draw_ms: f64,
+	pub lamp_map_ms: f64,
+	pub lamp_part_ms: f64,
+	pub lamp_waiting_ms: f64,
+	pub emitters_changed_ms: f64,
+	pub emitter_changed_ms: f64,
+	pub picture_changed_ms: f64,
+	pub mesh_changed_ms: f64,
+	pub faded_ms: f64,
+	/// What interface adds at rest and as it changes, the desktop's alone too ([`DESKTOP`]); a phone's GUIs cost their draws and triangles.
+	pub screens_ms: f64,
+	pub gui_ms: f64,
+	pub gui_triangle_ms: f64,
+	pub picture_triangle_ms: f64,
+	pub repeated_picture_draw_ms: f64,
+	pub remake: Remake,
+	pub name_ms: f64,
+	pub viewport_ms: f64,
+	pub viewport_changed_ms: f64,
+	pub viewport_part_ms: f64,
+	pub gui_changed_ms: f64,
 	pub gpu_ms_per_unit: Option<f64>,
 	pub gpu_to_frame: Option<f64>,
+	/// The desktop's graphics card ([`DESKTOP_CARD`]): its GPU ms stands beside the frame's ms, not in it. None where no pixels were counted.
+	pub card: Option<Card>,
 }
 
 impl Profile {
@@ -106,11 +325,36 @@ impl Profile {
 				part_ms: DESKTOP.part_ms,
 				kilo_triangle_ms: 0.0,
 				frame_ms: DESKTOP.frame_ms,
-				hidden_ms: DESKTOP.hidden_ms,
+				part_draw_ms: DESKTOP.part_draw_ms,
+				group_ms: DESKTOP.group_ms,
+				emitter_ms: DESKTOP.emitter_ms,
 				particle_ms: DESKTOP.particle_ms,
-				effect_ms: DESKTOP.effect_ms,
+				beam_ms: DESKTOP.beam_ms,
+				mover_ms: DESKTOP.mover_ms,
+				shadows_ms: DESKTOP.shadows_ms,
+				shadow_draw_ms: DESKTOP.shadow_draw_ms,
+				lamp_map_ms: DESKTOP.lamp_map_ms,
+				lamp_part_ms: DESKTOP.lamp_part_ms,
+				lamp_waiting_ms: DESKTOP.lamp_waiting_ms,
+				emitters_changed_ms: DESKTOP.emitters_changed_ms,
+				emitter_changed_ms: DESKTOP.emitter_changed_ms,
+				picture_changed_ms: DESKTOP.picture_changed_ms,
+				mesh_changed_ms: DESKTOP.mesh_changed_ms,
+				faded_ms: DESKTOP.faded_ms,
+				screens_ms: DESKTOP.screens_ms,
+				gui_ms: DESKTOP.gui_ms,
+				gui_triangle_ms: DESKTOP.gui_triangle_ms,
+				picture_triangle_ms: PICTURE_TRIANGLE_MS,
+				repeated_picture_draw_ms: REPEATED_PICTURE_DRAW_MS,
+				remake: DESKTOP.remake,
+				name_ms: DESKTOP.name_ms,
+				viewport_ms: DESKTOP.viewport_ms,
+				viewport_changed_ms: DESKTOP.viewport_changed_ms,
+				viewport_part_ms: DESKTOP.viewport_part_ms,
+				gui_changed_ms: DESKTOP.gui_changed_ms,
 				gpu_ms_per_unit: None,
 				gpu_to_frame: None,
+				card: Some(DESKTOP_CARD),
 			}
 		} else {
 			Self {
@@ -119,13 +363,43 @@ impl Profile {
 				part_ms: PART_MS,
 				kilo_triangle_ms: KILO_TRIANGLE_MS,
 				frame_ms: 0.0,
-				hidden_ms: 0.0,
+				part_draw_ms: 0.0,
+				group_ms: 0.0,
+				emitter_ms: 0.0,
 				particle_ms: 0.0,
-				effect_ms: 0.0,
+				beam_ms: 0.0,
+				mover_ms: 0.0,
+				shadows_ms: 0.0,
+				shadow_draw_ms: 0.0,
+				lamp_map_ms: 0.0,
+				lamp_part_ms: 0.0,
+				lamp_waiting_ms: 0.0,
+				emitters_changed_ms: 0.0,
+				emitter_changed_ms: 0.0,
+				picture_changed_ms: 0.0,
+				mesh_changed_ms: 0.0,
+				faded_ms: 0.0,
+				screens_ms: 0.0,
+				gui_ms: 0.0,
+				gui_triangle_ms: 0.0,
+				picture_triangle_ms: 0.0,
+				repeated_picture_draw_ms: DRAW_MS,
+				remake: Remake::default(),
+				name_ms: 0.0,
+				viewport_ms: 0.0,
+				viewport_changed_ms: 0.0,
+				viewport_part_ms: 0.0,
+				gui_changed_ms: 0.0,
 				gpu_ms_per_unit: Some(GPU_MS_PER_UNIT),
 				gpu_to_frame: Some(GPU_TO_FRAME),
+				card: None,
 			}
 		}
+	}
+
+	/// The same prices for a run that counted pixels or did not: without them a card's ms would miss most of its work.
+	pub fn counted(self, pixels: bool) -> Self {
+		Self { card: self.card.filter(|_| pixels), ..self }
 	}
 }
 
@@ -217,12 +491,15 @@ pub struct Preset {
 }
 
 impl Preset {
+	/// Device pixels per GUI point, independent of the sampling resolution.
+	const PHONE_SCALE: u32 = 3;
+
 	/// `phone`: 844 x 390 points at 3x (2532 x 1170, an iPhone of the 13-15 class), graphics quality 2
 	/// (most phones run below 4: no sun shadows, voxel lights, no bloom). `desktop`: 1920 x 1080 at
 	/// quality 21 (Studio's highest, where r-object's rules were measured).
 	pub fn named(name: &str) -> Option<Self> {
 		match name {
-			"phone" => Some(Self { name: name.into(), width: 2532, height: 1170, analysis_scale: 3, quality: 2, phone: true }),
+			"phone" => Some(Self { name: name.into(), width: 2532, height: 1170, analysis_scale: Self::PHONE_SCALE, quality: 2, phone: true }),
 			"desktop" => Some(Self { name: name.into(), width: 1920, height: 1080, analysis_scale: 2, quality: 21, phone: false }),
 			_ => None,
 		}
@@ -249,6 +526,12 @@ impl Preset {
 		self.name == "desktop"
 	}
 
+	/// The view's size in GUI pixels: a phone's hold three of its own each way, as its pixels are counted.
+	pub fn gui_size(&self) -> [f32; 2] {
+		let scale = if self.phone { Self::PHONE_SCALE } else { 1 };
+		[self.width, self.height].map(|length| length as f32 / scale as f32)
+	}
+
 	pub fn analysis_size(&self) -> (u32, u32) {
 		((self.width / self.analysis_scale).max(16), (self.height / self.analysis_scale).max(16))
 	}
@@ -270,23 +553,76 @@ pub fn table() -> Vec<Price> {
 
 /// The prices for a specific device preset. Phone and no-`--preset` (`custom`) runs use the
 /// calibrated phone fit and GPU wait anchor; `--preset desktop` uses CPU prices fitted to one desktop PC's
-/// client ([`DESKTOP`]) and refuses desktop GPU ms (`value: null`, `basis: "uncalibrated"`, work reported in `gpuUnits`).
+/// client ([`DESKTOP`]) and GPU prices fitted to its card ([`DESKTOP_CARD`]); how much of the GPU's time a desktop frame waits for is not known (`gpuToFrame`: `value: null`).
 pub fn table_for(preset: &Preset) -> Vec<Price> {
 	if !preset.uses_desktop_pricing() {
 		return table();
 	}
 	let profile = Profile::for_preset(preset);
-	let cpu_source = "fitted to Stats.RenderCPUFrameTime over 64 views of four maps in client 0.751 on one desktop PC (1920 x 1080, quality 21): 4.1 % off a view on average; other PCs are faster or slower";
+	let cpu_source = "fitted to Stats.RenderCPUFrameTime over 77 views of five maps and eight recordings of a game held still in client 0.751 on one desktop PC (quality 21): 5.1 % off a view at the median, 6.0 % on a map left out of the fit; other PCs are faster or slower";
+	let probe_source = "Stats.RenderCPUFrameTime with hundreds of them put in and out of a bare place in turn, seen and behind a wall";
+	let motion_source = "Stats.RenderCPUFrameTime in client 0.751 on that PC, 1 to 200 of a kind changed every frame in turn with the same held still";
+	let shadow_source = "fitted to Stats.RenderCPUFrameTime over eight recordings of a game played again in that client, each half second beside the same picture held still, and over 22 readings of lamps; the other prices given";
+	let gui_source = "Stats.RenderCPUFrameTime in client 0.751 on that PC with hundreds of them put in and out of a view of nothing in turn";
+	let hud_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over seven HUDs of a game, now 4.3 % off on average with pictures priced apart";
+	let remake_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over grids of 200 to 1,000 of a kind, one frame beside them moved every frame. Seven HUDs at 1920 x 1080 come out 5 % off on average and 12 % at most";
+	let gpu_source = "fitted to Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21: 8.1 % off a view on average; other cards are faster or slower";
 	vec![
 		Price { key: "frame", value: Some(profile.frame_ms), unit: "desktop CPU render ms a frame, whatever is drawn", basis: Basis::Fitted, source: cpu_source },
-		Price { key: "draw", value: Some(profile.draw_ms), unit: "desktop CPU render ms per draw call", basis: Basis::Fitted, source: "the same fit; within its noise" },
-		Price { key: "part", value: Some(profile.part_ms), unit: "desktop CPU render ms per part in the place", basis: Basis::Fitted, source: "the same fit" },
-		Price { key: "hidden", value: Some(profile.hidden_ms), unit: "desktop CPU render ms per object in the view that occlusion hides", basis: Basis::Fitted, source: "the same fit" },
-		Price { key: "particle", value: Some(profile.particle_ms), unit: "desktop CPU render ms per particle in the view", basis: Basis::Fitted, source: "the same fit" },
-		Price { key: "effect", value: Some(profile.effect_ms), unit: "desktop CPU render ms more per draw of an emitter, beam or trail", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "draw", value: Some(profile.draw_ms), unit: "desktop CPU render ms per draw call", basis: Basis::Measured, source: probe_source },
+		Price { key: "partDraw", value: Some(profile.part_draw_ms), unit: "desktop CPU render ms more per draw call of parts, their Decals or Textures", basis: Basis::Fitted, source: cpu_source },
+		Price { key: "part", value: Some(profile.part_ms), unit: "desktop CPU render ms per part in the place", basis: Basis::Fitted, source: cpu_source },
+		Price { key: "group", value: Some(profile.group_ms), unit: "desktop CPU render ms per batch of parts in a 128 x 64 x 128 cell of the view, seen or hidden", basis: Basis::Fitted, source: cpu_source },
+		Price { key: "emitter", value: Some(profile.emitter_ms), unit: "desktop CPU render ms per emitter with particles in the view, seen or hidden", basis: Basis::Measured, source: probe_source },
+		Price { key: "particle", value: Some(profile.particle_ms), unit: "desktop CPU render ms per particle in the view, seen or hidden", basis: Basis::Measured, source: probe_source },
+		Price { key: "beam", value: Some(profile.beam_ms), unit: "desktop CPU render ms per beam or trail in the view, seen or hidden", basis: Basis::Measured, source: probe_source },
 		Price { key: "kiloTriangle", value: Some(profile.kilo_triangle_ms), unit: "desktop CPU render ms per 1,000 triangles drawn", basis: Basis::Fitted, source: "the same views: none to be read" },
-		Price { key: "gpuToFrame", value: None, unit: "uncalibrated on desktop (GPU work reported in gpuUnits, not ms)", basis: Basis::Uncalibrated, source: "desktop GPU waits are not calibrated; compare gpuUnits directly" },
-		Price { key: "gpuUnit", value: None, unit: "uncalibrated on desktop (1.0 gpuUnit = 1 viewport of opaque Plastic)", basis: Basis::Uncalibrated, source: "desktop GPU ms is not calibrated; compare gpuUnits directly" },
+		Price { key: "mover", value: Some(profile.mover_ms), unit: "desktop CPU render ms per part that changed since the frame before (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "shadows", value: Some(profile.shadows_ms), unit: "desktop CPU render ms more of a timeline's frame in which any shadow map is drawn again", basis: Basis::Measured, source: motion_source },
+		Price { key: "shadowDraw", value: Some(profile.shadow_draw_ms), unit: "desktop CPU render ms per draw of a shadow map of the sun or moon drawn again (timelines)", basis: Basis::Fitted, source: shadow_source },
+		Price { key: "lampMap", value: Some(profile.lamp_map_ms), unit: "desktop CPU render ms per shadow map of a light drawn again, up to six for a PointLight (timelines)", basis: Basis::Fitted, source: shadow_source },
+		Price { key: "lampPart", value: Some(profile.lamp_part_ms), unit: "desktop CPU render ms per part, with CastShadow or without, of the 128 x 64 x 128 cells and Humanoids' models whose box each of those maps meets (timelines)", basis: Basis::Fitted, source: shadow_source },
+		Price { key: "lampWaiting", value: Some(profile.lamp_waiting_ms), unit: "desktop CPU render ms per light with a shadow map to draw again beyond the eight that a frame draws (timelines)", basis: Basis::Fitted, source: shadow_source },
+		Price { key: "emittersChanged", value: Some(profile.emitters_changed_ms), unit: "desktop CPU render ms more of a timeline's frame in which any emitter changed", basis: Basis::Measured, source: motion_source },
+		Price { key: "emitterChanged", value: Some(profile.emitter_changed_ms), unit: "desktop CPU render ms per emitter given a property, on a part resized or on an Attachment moved in its part (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "pictureChanged", value: Some(profile.picture_changed_ms), unit: "desktop CPU render ms per Decal or Texture given another picture, colour or transparency (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "meshChanged", value: Some(profile.mesh_changed_ms), unit: "desktop CPU render ms per SpecialMesh scaled or changed (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "faded", value: Some(profile.faded_ms), unit: "desktop CPU render ms more per part given another Transparency (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "screens", value: Some(profile.screens_ms), unit: "desktop CPU render ms more of a frame in which any ScreenGui draws", basis: Basis::Fitted, source: hud_source },
+		Price { key: "gui", value: Some(profile.gui_ms), unit: "desktop CPU render ms per BillboardGui or SurfaceGui in the view", basis: Basis::Measured, source: gui_source },
+		Price { key: "guiTriangle", value: Some(profile.gui_triangle_ms), unit: "desktop CPU render ms per triangle of a ScreenGui, BillboardGui, SurfaceGui, name or health bar (two a glyph, ten a name's; the soft edges of turned objects left out)", basis: Basis::Measured, source: gui_source },
+		Price { key: "pictureTriangle", value: Some(profile.picture_triangle_ms), unit: "desktop CPU render ms per triangle of a screen picture instead of guiTriangle, leaving out soft edges and rounded corners", basis: Basis::Fitted, source: "1,000 images of one picture in a ScreenGui against a view of nothing, in client 0.751" },
+		Price { key: "repeatedPictureDraw", value: Some(profile.repeated_picture_draw_ms), unit: "desktop CPU render ms per later draw of a picture in the same ScreenGui instead of draw", basis: Basis::Fitted, source: "1,000 images of two pictures in turn against as many alike, in client 0.751" },
+		Price { key: "remakeScreen", value: Some(profile.remake.screen_ms), unit: "desktop CPU render ms per changed ScreenGui that starts a draw (timelines)", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeSharedScreen", value: Some(profile.remake.shared_screen_ms), unit: "desktop CPU render ms per changed ScreenGui with all its quads in other screens' draws (timelines)", basis: Basis::Anchored, source: "100 ScreenGuis of eleven frames in one draw, one frame moved in each" },
+		Price { key: "remakeOutside", value: Some(profile.remake.outside_ms), unit: "desktop CPU render ms per GuiObject outside the view or clipped away in a changed ScreenGui (timelines)", basis: Basis::Estimated, source: "rounded from the median time per object left after the shown content of six individual ScreenGuis at 1280 x 720" },
+		Price { key: "remakeObject", value: Some(profile.remake.object_ms), unit: "desktop CPU render ms per shown GuiObject of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeHolder", value: Some(profile.remake.holder_ms), unit: "desktop CPU render ms per shown GuiObject that holds others, more, of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeBackground", value: Some(profile.remake.background_ms), unit: "desktop CPU render ms per shown background of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakePicture", value: Some(profile.remake.picture_ms), unit: "desktop CPU render ms per shown picture of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeText", value: Some(profile.remake.text_ms), unit: "desktop CPU render ms per shown text of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeGlyph", value: Some(profile.remake.glyph_ms), unit: "desktop CPU render ms per glyph of those of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeTextStroke", value: Some(profile.remake.text_stroke_ms), unit: "desktop CPU render ms per UIStroke of a text of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeStrokeGlyph", value: Some(profile.remake.stroke_glyph_ms), unit: "desktop CPU render ms per glyph of those of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeStroke", value: Some(profile.remake.stroke_ms), unit: "desktop CPU render ms per UIStroke of anything else of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeGradient", value: Some(profile.remake.gradient_ms), unit: "desktop CPU render ms per UIGradient of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeCorner", value: Some(profile.remake.corner_ms), unit: "desktop CPU render ms per UICorner of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeShadow", value: Some(profile.remake.shadow_ms), unit: "desktop CPU render ms per UIShadow of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeSlice", value: Some(profile.remake.slice_ms), unit: "desktop CPU render ms per quad of a sliced picture past its first of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeMixed", value: Some(profile.remake.mixed), unit: "times the sum for two or more kinds of picture, text, frame stroke, gradient, corner or shadow together, leaving out backgrounds and holders past one per leaf, or on groups of unchanged plain frames", basis: Basis::Fitted, source: "600 things of six kinds in turn, flat and five deep, against each kind in a grid of its own" },
+		Price { key: "name", value: Some(profile.name_ms), unit: "desktop CPU render ms per Humanoid whose name draws, on top of its draw and triangles", basis: Basis::Measured, source: gui_source },
+		Price { key: "viewport", value: Some(profile.viewport_ms), unit: "desktop CPU render ms per ViewportFrame a ScreenGui draws, whatever its world holds", basis: Basis::Measured, source: gui_source },
+		Price { key: "viewportChanged", value: Some(profile.viewport_changed_ms), unit: "desktop CPU render ms per ViewportFrame with anything of its world changed (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "viewportPart", value: Some(profile.viewport_part_ms), unit: "desktop CPU render ms per part of that world, moved or not", basis: Basis::Measured, source: motion_source },
+		Price { key: "guiChanged", value: Some(profile.gui_changed_ms), unit: "desktop CPU render ms per BillboardGui or SurfaceGui in the view with anything in it changed (timelines)", basis: Basis::Measured, source: motion_source },
+		Price { key: "gpuToFrame", value: None, unit: "uncalibrated on desktop (gpuMs is given beside ms, not in it)", basis: Basis::Uncalibrated, source: "how much of the GPU's time a desktop frame waits for is not measured" },
+		Price { key: "gpuFrame", value: Some(DESKTOP_CARD.frame_ms), unit: "GPU ms a frame, whatever is drawn", basis: Basis::Fitted, source: gpu_source },
+		Price { key: "gpuScreen", value: Some(DESKTOP_CARD.screen_ms), unit: "GPU ms per million pixels of the window", basis: Basis::Fitted, source: "the same views at two window sizes" },
+		Price { key: "gpuOpaque", value: Some(DESKTOP_CARD.opaque_ms), unit: "GPU ms per million opaque pixels", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "gpuBlended", value: Some(DESKTOP_CARD.blended_ms), unit: "GPU ms per million blended fragments (see-through parts, decals, particles, beams, trails)", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "gpuLight", value: Some(DESKTOP_CARD.light_ms), unit: "GPU ms per million pixels a local light holds", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "gpuDraw", value: Some(DESKTOP_CARD.draw_ms), unit: "GPU ms per draw call", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "gpuShadowTriangle", value: Some(DESKTOP_CARD.shadow_triangle_ms), unit: "GPU ms per million triangles of shadow maps drawn again (timelines)", basis: Basis::Fitted, source: "the same fit" },
 		Price { key: "weights", value: Some(1.0), unit: "relative per-pixel weights in gpuUnits (textured 1.4, neon 0.8, glass 1.2, sky 0.3, blended 1.6, alpha SurfaceAppearance 2.0, particle 1.3, light 0.25, sun shadow 0.2)", basis: Basis::Estimated, source: "relative shading work, not measured per shader" },
 		Price { key: "shadowRedraw", value: Some(super::attribute::SHADOW_REDRAW_SHARE), unit: "share of the casters' shadow triangles charged a frame", basis: Basis::Estimated, source: "Roblox caches shadow maps and redraws them as the camera moves" },
 	]
@@ -301,10 +637,10 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 	map.insert("pricing".into(), serde_json::json!(if desktop { "desktop" } else { "phone" }));
 	map.insert("status".into(), serde_json::json!(if desktop { "partial" } else { "calibrated" }));
 	map.insert("cpuCalibrated".into(), serde_json::json!(true));
-	map.insert("gpuCalibrated".into(), serde_json::json!(!desktop));
+	map.insert("gpuCalibrated".into(), serde_json::json!(!desktop || pixels));
 	map.insert("pixelsCounted".into(), serde_json::json!(pixels));
 	map.insert("cpuBasis".into(), serde_json::json!("fitted"));
-	map.insert("gpuBasis".into(), serde_json::json!(if desktop { "uncalibrated" } else { "anchored" }));
+	map.insert("gpuBasis".into(), serde_json::json!(if !desktop { "anchored" } else if pixels { "fitted" } else { "uncalibrated" }));
 	map.insert("msIncludesGpu".into(), serde_json::json!(!desktop));
 	map.insert("memoryBasis".into(), serde_json::json!("upper-bound-estimate"));
 	map.insert("memoryCalibrated".into(), serde_json::json!(false));
@@ -312,17 +648,29 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 		map.insert(
 			"cpuFit".into(),
 			serde_json::json!({
-				"reason": "Desktop CPU ms is the render CPU time of one desktop PC's client (Stats.RenderCPUFrameTime), fitted to 64 views of four maps: 4.1 % off a view on average, 4.3 % on a map left out of the fit. It is that PC's, not every player's, and leaves scripts and physics out.",
+				"reason": "Desktop CPU ms is the render CPU time of one desktop PC's client (Stats.RenderCPUFrameTime), from probes and a fit to 77 views of five maps and eight recordings of a game held still: 5.1 % off a view at the median, 6.0 % on a map left out of the fit, every emitter as full as it gets; screen GUIs are in it, their prices fitted to seven HUDs. It is that PC's, not every player's, and leaves scripts and physics out.",
 				"settleWith": "The same views on other players' desktops.",
 			}),
 		);
-		map.insert(
-			"gpuRefusal".into(),
-			serde_json::json!({
-				"reason": "Desktop GPU milliseconds and GPU-to-frame wait conversion are uncalibrated; gpuMs is null and shading/overdraw work is reported in gpuUnits instead.",
-				"settleWith": "Paired desktop frame times from Studio's Stats (RenderCPUFrameTime, RenderGPUFrameTime) across representative maps to fit ms per gpuUnit and GPU wait share.",
-			}),
-		);
+		if pixels {
+			map.insert(
+				"gpuFit".into(),
+				serde_json::json!({
+					"card": DESKTOP_CARD.name,
+					"meanMissPercent": 8.1,
+					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), fitted to 59 views of five maps (7.4 % off on average, 7.8 % on a map left out of the fit) and 12 moments of four recorded ultimates (11.7 % and 12.9 %); two passes of the client differ by 6.4 %. It is that card's, not every player's, a card with little to do clocks down and reads several times more, and ms does not include it.",
+					"settleWith": "The same views on other players' graphics cards.",
+				}),
+			);
+		} else {
+			map.insert(
+				"gpuRefusal".into(),
+				serde_json::json!({
+					"reason": "No pixels were counted (--no-pixels), and most of a GPU's time is theirs: gpuMs is null.",
+					"settleWith": "The same run without --no-pixels.",
+				}),
+			);
+		}
 	}
 	serde_json::Value::Object(map)
 }
@@ -345,7 +693,7 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 		serde_json::json!({
 			"kind": "textureStreaming",
 			"scope": "gpu,memory",
-			"reason": "Runtime texture streaming bandwidth and VRAM pressure are not converted into frame ms; memory totals count every mip level of every referenced texture whether drawn or streamed.",
+			"reason": "Runtime texture streaming bandwidth and VRAM pressure are not converted into frame ms; memory totals count every mip level of every referenced texture whether drawn or streamed (memory.client estimates what a desktop client loads, and a desktop timeline's loading what it loads again).",
 			"settleWith": "Device memory-pressure and streaming-budget benchmarks.",
 		}),
 		serde_json::json!({
@@ -363,10 +711,10 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 	];
 	if preset.uses_desktop_pricing() {
 		items.push(serde_json::json!({
-			"kind": "desktopGpuMs",
+			"kind": "desktopGpuToFrame",
 			"scope": "gpu",
-			"reason": "Desktop GPU milliseconds and GPU-to-frame wait conversion are uncalibrated; gpuMs is null and shader/overdraw work is reported in gpuUnits instead.",
-			"settleWith": "Paired desktop frame times from Studio's Stats (RenderCPUFrameTime, RenderGPUFrameTime) across representative maps to fit ms per gpuUnit and GPU wait share.",
+			"reason": "How much of the GPU's time a desktop frame waits for is not measured: gpuMs (one card's) stands beside ms and is not in it. Not priced by themselves: DepthOfField (0.06 to 0.14 ms at 1280 x 720 on that card), triangles, and what a material costs beside another.",
+			"settleWith": "Desktop frame times with the GPU as the limit, on several cards.",
 		}));
 	}
 	if !quality.per_pixel_lights {
@@ -404,7 +752,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn desktop_preset_uses_its_own_cpu_prices_and_uncalibrated_gpu_while_custom_keeps_phone() {
+	fn desktop_preset_uses_its_own_cpu_prices_and_card_while_custom_keeps_phone() {
 		let phone = Preset::named("phone").unwrap();
 		let custom = Preset::custom(1920, 1080, 21);
 		let desktop = Preset::named("desktop").unwrap();
@@ -414,23 +762,47 @@ mod tests {
 		assert!(!p_prof.desktop && p_prof.gpu_ms_per_unit.is_some() && p_prof.gpu_to_frame.is_some());
 		assert!(!c_prof.desktop && c_prof.draw_ms == p_prof.draw_ms && c_prof.gpu_ms_per_unit == p_prof.gpu_ms_per_unit);
 		assert!(d_prof.desktop && d_prof.gpu_ms_per_unit.is_none() && d_prof.gpu_to_frame.is_none());
-		assert_eq!((d_prof.frame_ms, d_prof.draw_ms, d_prof.effect_ms, d_prof.kilo_triangle_ms), (DESKTOP.frame_ms, DESKTOP.draw_ms, DESKTOP.effect_ms, 0.0));
-		assert_eq!((p_prof.frame_ms, p_prof.hidden_ms, p_prof.particle_ms, p_prof.effect_ms), (0.0, 0.0, 0.0, 0.0));
+		assert_eq!((d_prof.frame_ms, d_prof.draw_ms, d_prof.beam_ms, d_prof.kilo_triangle_ms), (DESKTOP.frame_ms, DESKTOP.draw_ms, DESKTOP.beam_ms, 0.0));
+		assert_eq!((p_prof.frame_ms, p_prof.part_draw_ms, p_prof.group_ms, p_prof.emitter_ms, p_prof.particle_ms, p_prof.beam_ms), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
 		let d_table = table_for(&desktop);
 		assert!(d_table.iter().all(|p| !p.unit.to_ascii_lowercase().contains("phone")));
-		let gpu_unit = d_table.iter().find(|p| p.key == "gpuUnit").unwrap();
-		assert_eq!(gpu_unit.basis, Basis::Uncalibrated);
-		assert_eq!(gpu_unit.value, None);
+		assert!(p_prof.card.is_none() && c_prof.card.is_none() && d_prof.card.is_some() && d_prof.counted(true).card.is_some() && d_prof.counted(false).card.is_none());
+		let blended = d_table.iter().find(|p| p.key == "gpuBlended").unwrap();
+		assert_eq!((blended.basis, blended.value), (Basis::Fitted, Some(DESKTOP_CARD.blended_ms)));
 		assert_eq!(d_table.iter().find(|p| p.key == "gpuToFrame").unwrap().value, None);
 		let p_fid = fidelity(&phone, true);
 		let c_fid = fidelity(&custom, true);
 		let d_fid = fidelity(&desktop, true);
 		assert_eq!((p_fid["cpuCalibrated"].as_bool(), p_fid["gpuCalibrated"].as_bool()), (Some(true), Some(true)));
 		assert_eq!((c_fid["pricing"].as_str(), c_fid["gpuCalibrated"].as_bool()), (Some("phone"), Some(true)));
-		assert_eq!((d_fid["cpuCalibrated"].as_bool(), d_fid["cpuBasis"].as_str(), d_fid["gpuCalibrated"].as_bool()), (Some(true), Some("fitted"), Some(false)));
-		assert!(d_fid["gpuRefusal"]["settleWith"].is_string());
+		assert_eq!((d_fid["cpuCalibrated"].as_bool(), d_fid["cpuBasis"].as_str(), d_fid["gpuCalibrated"].as_bool()), (Some(true), Some("fitted"), Some(true)));
+		assert!(d_fid["gpuFit"]["card"].is_string() && d_fid["gpuRefusal"].is_null() && d_fid["msIncludesGpu"] == false);
+		let unseen = fidelity(&desktop, false);
+		assert!(unseen["gpuRefusal"]["settleWith"].is_string() && unseen["gpuFit"].is_null() && unseen["gpuCalibrated"] == false);
 		let d_unm = unmodeled(&desktop, &Quality::of_scale(21, None, false));
-		assert!(d_unm.iter().any(|item| item["kind"] == "desktopGpuMs"));
-		assert!(!unmodeled(&custom, &Quality::of_scale(21, None, false)).iter().any(|item| item["kind"] == "desktopGpuMs"));
+		assert!(d_unm.iter().any(|item| item["kind"] == "desktopGpuToFrame"));
+		assert!(!unmodeled(&custom, &Quality::of_scale(21, None, false)).iter().any(|item| item["kind"] == "desktopGpuToFrame"));
+	}
+
+	#[test]
+	fn a_card_prices_views_as_the_client_read_them() {
+		// client 0.751, 1280 x 720, that card at full clock: viewports of opaque pixels, blended layers and lights, draws, millions of
+		// shadow triangles drawn again; ms read (notes/cost.md "Desktop GPU")
+		let view = 1280.0 * 720.0;
+		for (name, [opaque, blended, light, draws, shadow], read) in [
+			("map A, east", [0.48, 1.28, 0.01, 16.00, 0.00], 0.17),
+			("map B, north", [0.66, 16.22, 0.46, 25.00, 0.00], 0.24),
+			("map E, north", [0.99, 4.07, 0.15, 126.00, 0.00], 0.30),
+			("map C, north", [1.00, 12.98, 0.31, 133.00, 0.00], 0.40),
+			("map D, north", [0.50, 50.13, 0.00, 158.00, 0.00], 0.49),
+			("a recording at 24.17 s", [1.00, 8.13, 3.20, 76.00, 0.23], 0.42),
+			("a second at 31.88 s", [0.90, 37.14, 2.33, 132.00, 1.52], 1.30),
+			("a third at 21.81 s", [1.00, 9.98, 0.32, 21.00, 0.00], 0.27),
+			("a fourth at 15.59 s", [1.00, 0.00, 0.00, 26.00, 0.06], 0.24),
+		] {
+			let work = crate::cost::attribute::Work { frames: 1.0, screen_pixels: view, pixels: opaque * view, blended: blended * view, light_pixels: light * view, draws, ..Default::default() };
+			let ms = DESKTOP_CARD.ms(&work) + shadow * DESKTOP_CARD.shadow_triangle_ms;
+			assert!((ms / read - 1.0).abs() < 0.18, "{name}: {ms:.3} ms for {read}");
+		}
 	}
 }

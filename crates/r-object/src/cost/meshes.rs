@@ -3,7 +3,7 @@
 //! facing each face (a Decal on a MeshPart draws those) and, for a cheap one, its triangles as an
 //! occluder.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use glam::Vec3;
@@ -102,6 +102,9 @@ fn faces(triangles: &[[Vec3; 3]]) -> u32 {
 pub struct MeshStats {
 	/// Triangles at each level of detail, full detail first (one entry: the file has no chain).
 	pub lods: Vec<u32>,
+	/// Triangles at each of the five distances at RenderFidelity Performance, as Roblox was seen to draw them ([`Meshes::with_levels`];
+	/// empty: not seen).
+	pub performance: Vec<u32>,
 	/// FNV-1a of the full-detail positions and indices: equal for two uploads of one shape.
 	pub shape: u64,
 	/// The full-detail box in the mesh's own space (a MeshPart scales it to its Size).
@@ -147,6 +150,27 @@ pub struct MeshStats {
 pub struct Meshes {
 	pub stats: HashMap<String, Arc<MeshStats>>,
 	pub missing: Vec<String>,
+	/// Keys that are no asset or excluded in this replay ([`Meshes::nowhere`]).
+	pub absent: BTreeSet<String>,
+}
+
+/// The meshes decoded so far, by key.
+pub type MeshCache = HashMap<String, Result<Arc<MeshStats>, Unloaded>>;
+
+/// Why a mesh did not load.
+pub struct Unloaded {
+	/// The asset store's or the decoder's words
+	why: String,
+	/// There is no such asset (one refused, not downloaded or not readable here exists, and Roblox may draw it)
+	absent: bool,
+}
+
+fn unread(error: impl std::fmt::Display) -> Unloaded {
+	Unloaded { why: error.to_string(), absent: false }
+}
+
+fn unfetched(error: r_object_assets::AssetError) -> Unloaded {
+	Unloaded { absent: matches!(error, r_object_assets::AssetError::NotFound(_)), ..unread(&error) }
 }
 
 /// The key a part's mesh has in [`Meshes::stats`]: its content id, or a union's asset or data hash.
@@ -178,6 +202,11 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 	hash
 }
 
+#[doc(hidden)]
+pub fn excluded_id(excluded: &BTreeSet<String>, key: &str) -> bool {
+	!excluded.is_empty() && key.strip_prefix("rbxassetid://").is_some_and(|id| excluded.contains(id))
+}
+
 impl Meshes {
 	pub fn load(parts: &[Arc<Part>], assets: &r_object_assets::Assets) -> Self {
 		let mut cache = HashMap::new();
@@ -186,29 +215,40 @@ impl Meshes {
 
 	/// Loads every distinct mesh referenced by `parts`, reusing any previously decoded entries in
 	/// `cache` (used by multi-frame timeline costing to decode each mesh asset once).
-	pub fn load_cached(parts: &[Arc<Part>], assets: &r_object_assets::Assets, cache: &mut HashMap<String, Result<Arc<MeshStats>, String>>) -> Self {
+	pub fn load_cached(parts: &[Arc<Part>], assets: &r_object_assets::Assets, cache: &mut MeshCache) -> Self {
+		Self::load_for(parts, assets, cache, &BTreeSet::new())
+	}
+
+	/// An exclusion belongs to one replay. Keep the decoded mesh cache usable by another.
+	#[doc(hidden)]
+	pub fn load_for(parts: &[Arc<Part>], assets: &r_object_assets::Assets, cache: &mut MeshCache, excluded: &BTreeSet<String>) -> Self {
 		r_object_assets::set_stand_ins(crate::render::own_art::file);
 		let mut wanted: HashMap<String, &Geometry> = HashMap::new();
+		let mut absent = BTreeSet::new();
 		for part in parts {
 			if let Some(key) = mesh_key(&part.geometry) {
+				if matches!(&part.geometry, Geometry::MeshPart { .. } | Geometry::Special { .. }) && excluded_id(excluded, &key) {
+					absent.insert(key);
+					continue;
+				}
 				wanted.entry(key).or_insert(&part.geometry);
 			}
 		}
 		let uncached: Vec<(String, &Geometry)> = wanted.iter().filter(|(key, _)| !cache.contains_key(*key)).map(|(key, geometry)| (key.clone(), *geometry)).collect();
 		if !uncached.is_empty() {
-			let decoded: Vec<(String, Result<Arc<MeshStats>, String>)> = uncached
+			let decoded: Vec<(String, Result<Arc<MeshStats>, Unloaded>)> = uncached
 				.into_par_iter()
 				.map(|(key, geometry)| {
 					let result = match geometry {
-						Geometry::Union { mesh_data: Some(data), .. } => r_object_mesh::decode_union(data).map(|mesh| (mesh, data.len() as u64)).map_err(|error| error.to_string()),
-						Geometry::Union { asset: Some(asset), .. } => assets.fetch(asset).map_err(|error| error.to_string()).and_then(|fetched| {
+						Geometry::Union { mesh_data: Some(data), .. } => r_object_mesh::decode_union(data).map(|mesh| (mesh, data.len() as u64)).map_err(unread),
+						Geometry::Union { asset: Some(asset), .. } => assets.fetch(asset).map_err(unfetched).and_then(|fetched| {
 							let len = fetched.bytes.len() as u64;
-							r_object_mesh::decode_union(&fetched.bytes).map(|mesh| (mesh, len)).map_err(|error| error.to_string())
+							r_object_mesh::decode_union(&fetched.bytes).map(|mesh| (mesh, len)).map_err(unread)
 						}),
 						// the file Roblox clients draw, with the levels Roblox made for it
-						Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh: Some(mesh), .. } => assets.fetch(mesh).map_err(|error| error.to_string()).and_then(|fetched| {
+						Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh: Some(mesh), .. } => assets.fetch(mesh).map_err(unfetched).and_then(|fetched| {
 							let len = fetched.bytes.len() as u64;
-							r_object_mesh::decode_mesh(&fetched.bytes).map(|mesh| (mesh, len)).map_err(|error| error.to_string())
+							r_object_mesh::decode_mesh(&fetched.bytes).map(|mesh| (mesh, len)).map_err(unread)
 						}),
 						_ => unreachable!("mesh_key gives a key to the geometry above alone"),
 					};
@@ -226,26 +266,35 @@ impl Meshes {
 				Ok(entry) => {
 					stats.insert(key, entry.clone());
 				}
+				Err(error) if error.absent => {
+					absent.insert(key);
+				}
 				Err(error) => {
-					missing.push(format!("{key}: {error}"));
+					missing.push(format!("{key}: {}", error.why));
 				}
 			}
 		}
 		missing.sort();
-		Self { stats, missing }
+		Self { stats, missing, absent }
 	}
 
 	/// With the levels of detail Roblox was seen to draw meshes at (triangles by asset id, full detail first), which
 	/// RenderFidelity Automatic then takes all of. Roblox makes levels for some old meshes whose file holds none, and says
-	/// nowhere for which.
+	/// nowhere for which. Under `<id> Performance` those of its Performance copies, which Roblox makes for them all.
 	pub fn with_levels(mut self, levels: &std::collections::BTreeMap<String, Vec<u32>>) -> Self {
-		for (id, seen) in levels {
+		for (key, seen) in levels {
 			let mut seen: Vec<u32> = seen.iter().copied().take_while(|&triangles| triangles > 0).collect();
+			if let Some(id) = key.strip_suffix(" Performance") {
+				if let Some(stats) = self.stats.get_mut(&canonical(&format!("rbxassetid://{id}"))) {
+					*stats = Arc::new(MeshStats { performance: seen, ..(**stats).clone() });
+				}
+				continue;
+			}
 			// (a level that repeats the last one is the same mesh)
 			while seen.len() > 1 && seen[seen.len() - 1] == seen[seen.len() - 2] {
 				seen.pop();
 			}
-			if let Some(stats) = self.stats.get_mut(&canonical(&format!("rbxassetid://{id}"))).filter(|_| !seen.is_empty()) {
+			if let Some(stats) = self.stats.get_mut(&canonical(&format!("rbxassetid://{key}"))).filter(|_| !seen.is_empty()) {
 				let high_quality = seen.len() as u8;
 				*stats = Arc::new(MeshStats { lods: seen, high_quality, ..(**stats).clone() });
 			}
@@ -255,6 +304,13 @@ impl Meshes {
 
 	pub fn of(&self, geometry: &Geometry) -> Option<&Arc<MeshStats>> {
 		self.stats.get(&mesh_key(geometry)?)
+	}
+
+	/// Whether the mesh is excluded or is no asset at all. For a nonexistent mesh Roblox draws neither the part nor its Decals, nor does
+	/// a Highlight over it (client 0.751: sixty MeshParts, invisible in a Model with a Highlight, added nothing to the count; five of
+	/// either kind nothing, with a Decal, a Highlight or half see-through).
+	pub fn nowhere(&self, geometry: &Geometry) -> bool {
+		!self.absent.is_empty() && matches!(geometry, Geometry::MeshPart { .. } | Geometry::Special { .. }) && mesh_key(geometry).is_some_and(|key| self.absent.contains(&key))
 	}
 }
 
@@ -346,6 +402,7 @@ pub fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats {
 	let gpu_bytes = vertex_bytes + index_bytes + skinning_bytes;
 	MeshStats {
 		lods,
+		performance: Vec::new(),
 		shape: hash,
 		bounds,
 		facing,
@@ -403,11 +460,61 @@ mod tests {
 	}
 
 	#[test]
+	fn an_exclusion_is_local_to_one_replay_even_with_a_warm_cache() {
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let parts = ["123", "124"].map(|id| {
+			Arc::new(Part {
+				path: id.into(),
+				class: "MeshPart".into(),
+				cframe: glam::Affine3A::IDENTITY,
+				size: Vec3::ONE,
+				geometry: Geometry::MeshPart { mesh: format!("rbxassetid://{id}"), initial_size: Vec3::ONE, fidelity: 0 },
+				color: Vec3::ONE,
+				material: 256,
+				own_material: None,
+				material_variant: String::new(),
+				transparency: 0.0,
+				reflectance: 0.0,
+				cast_shadow: true,
+				shadow_only: false,
+				double_sided: false,
+				blends_opaque: false,
+				ripples: None,
+				texture: None,
+				vertex_color: Vec3::ONE,
+				surface_appearance: None,
+				decals: Vec::new(),
+				surfaces: [0; 6],
+				skeleton: None,
+				body_part: None,
+				composite: None,
+				in_character: false,
+				adorned: None,
+				seed: 1,
+				collision: None,
+				referent: None,
+			})
+		});
+		let stats = Arc::new(stats_of(&mesh_from_tris(&[tri_facing(Vec3::Y)]), 0));
+		let mut cache = MeshCache::from([("rbxassetid://123".to_owned(), Ok(stats.clone())), ("rbxassetid://124".to_owned(), Err(unread("offline")))]);
+		let masked = Meshes::load_for(&parts, &assets, &mut cache, &["123".to_owned()].into());
+		assert!(masked.nowhere(&parts[0].geometry));
+		assert!(!masked.nowhere(&parts[1].geometry));
+		assert_eq!(masked.missing, ["rbxassetid://124: offline"]);
+		assert!(masked.stats.is_empty());
+		let ordinary = Meshes::load_cached(&parts, &assets, &mut cache);
+		assert!(Arc::ptr_eq(ordinary.of(&parts[0].geometry).unwrap(), &stats));
+		assert!(ordinary.absent.is_empty());
+		assert_eq!(ordinary.missing, masked.missing);
+	}
+
+	#[test]
 	fn measured_levels_take_the_place_of_the_files() {
 		let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 		let mesh = Arc::new(stats_of(&mesh_from_tris(&[triangle; 8]), 0));
 		let of = |levels: &[(&str, &[u32])]| {
-			let meshes = Meshes { stats: [(canonical("rbxassetid://123"), mesh.clone())].into(), missing: Vec::new() };
+			let meshes = Meshes { stats: [(canonical("rbxassetid://123"), mesh.clone())].into(), missing: Vec::new(), absent: BTreeSet::new() };
 			let levels = levels.iter().map(|(id, seen)| (id.to_string(), seen.to_vec())).collect();
 			let stats = meshes.with_levels(&levels).stats.remove(&canonical("rbxassetid://123")).unwrap();
 			(stats.lods.clone(), stats.high_quality)
@@ -415,6 +522,7 @@ mod tests {
 		assert_eq!(of(&[("123", &[8, 4, 2, 2, 2])]), (vec![8, 4, 2], 3), "it steps to the last level that differs");
 		assert_eq!(of(&[("123", &[8, 8, 8, 8, 8])]), (vec![8], 1), "full detail at every distance");
 		assert_eq!(of(&[("124", &[8, 4, 2, 2, 2]), ("123", &[0])]), (vec![8], 0), "another mesh, and one that was not seen");
+		assert_eq!(of(&[("123 Performance", &[8, 4, 2, 2, 2])]), (vec![8], 0), "its Performance copies alone");
 	}
 
 	#[test]

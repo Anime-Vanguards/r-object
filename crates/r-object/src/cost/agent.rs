@@ -161,6 +161,9 @@ pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<P
 		Some(name) => Preset::for_view(name, width, height).with_context(|| format!("--preset {name}: phone or desktop"))?,
 		None => Preset::custom(width, height, options.quality()),
 	};
+	if preset.uses_desktop_pricing() {
+		(preset.width, preset.height) = (width, height);
+	}
 	if let Some(scale) = options.pixel_scale {
 		preset.analysis_scale = scale.clamp(1, 8);
 	}
@@ -170,7 +173,8 @@ pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<P
 /// Costs `scene` from every view: the model's counts, the layers' pixels and the attribution.
 pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>, measure_memory: bool) -> Result<Costed> {
 	let options = setup.options;
-	let analysis = Analysis::new_with(scene, document, &setup.renderer.assets, options, merges);
+	let screen = options.preset.as_ref().map(|_| setup.preset.gui_size());
+	let analysis = Analysis::with_screen(scene, document, &setup.renderer.assets, options, merges, screen);
 	let costs: Vec<ViewCost> = setup.names.par_iter().zip(setup.shots.par_iter()).map(|(name, (camera, width, height))| analysis.view(name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
 	let owners = Owners::new(document, scene, &analysis, setup.lent_lighting);
 	let (width, height) = setup.preset.analysis_size();
@@ -249,7 +253,7 @@ pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds
 		.zip(pixels.par_iter())
 		.map(|((cost, (camera, _, _)), counted)| attribute::view(scene, &analysis, &owners, ids, cost, camera, counted.as_ref(), &setup.preset, &setup.quality))
 		.collect();
-	let memory = measure_memory.then(|| memory::measure(scene, &analysis.meshes, &setup.renderer.assets));
+	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, &setup.renderer.assets, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, _, height), cost)| (camera, *height, cost)))));
 	Ok(Costed { analysis, owners, costs, pixels, works, frames, shown, memory })
 }
 
@@ -305,7 +309,7 @@ pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dy
 		})
 		.collect();
 	let tree = attribute::tree(&ids, &costed.works);
-	let profile = prices::Profile::for_preset(&setup.preset);
+	let profile = prices::Profile::for_preset(&setup.preset).counted(options.pixels);
 	let found = findings::find(&findings::Inputs {
 		scene,
 		document,
@@ -401,8 +405,9 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		}
 	} else {
 		lines.push(format!(
-			"per view, mean: {} desktop CPU frame (GPU uncalibrated: {:.2} gpuUnits, gpuMs: null); {:.0} draws, {:.0}k triangles, {:.2} viewports blended, {:.0} parts",
+			"per view, mean: {} desktop CPU frame (GPU beside it: {}, {:.2} gpuUnits); {:.0} draws, {:.0}k triangles, {:.2} viewports blended, {:.0} parts",
 			ms(mean.ms),
+			mean.gpu_ms.map_or("gpuMs: null, no pixels counted".to_string(), ms),
 			mean.gpu_units,
 			mean.draws,
 			mean.triangles / 1000.0,
@@ -412,10 +417,11 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		if let Some(worst) = worst {
 			lines.push(format!("worst view: {} {} ({:.2} gpuUnits, {:.0} draws, {:.0}k triangles)", worst.name, ms(worst.total.ms), worst.total.gpu_units, worst.total.draws, worst.total.triangles / 1000.0));
 		}
-		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null); findings rank by combined CPU + gpuUnits share".into());
+		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and eight recordings (5.1 % off a view at the median, 6.0 % on a map left out of the fit); desktop GPU ms is one fast desktop card's at full clock (8.1 % off a view on average) and is not in ms; findings rank by combined CPU + gpuUnits share".into());
 	}
 	if let Some(memory) = memory {
 		lines.push(memory::summary_line(memory, !desktop));
+		lines.extend(memory::client_line(memory).filter(|_| desktop));
 		for warning in memory::missing_texture_warnings(memory) {
 			lines.push(format!("warning: {warning}"));
 		}
@@ -940,7 +946,7 @@ mod tests {
 	}
 
 	#[test]
-	fn desktop_preset_prices_cpu_as_desktop_and_refuses_gpu_ms() {
+	fn desktop_preset_prices_cpu_as_desktop_and_gpu_by_its_card() {
 		let state = std::env::temp_dir().join(format!("r-object-desktop-pricing-test-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&state);
 		let gpu = crate::render::test_gpu();
@@ -1007,22 +1013,23 @@ mod tests {
 		assert!(custom_txt.contains("phone frame"), "no-preset analysis.txt must keep phone frame wording:\n{custom_txt}");
 		assert_eq!(custom_json["findings"][0]["kind"], "seeThrough", "GPU-heavy Fog must rank #1 on no-preset phone frame");
 
-		// Desktop preset (--preset desktop): estimated CPU, refused gpuMs as null, GPU findings not buried behind CPU
+		// Desktop preset (--preset desktop): fitted CPU, a named card's gpuMs beside ms, GPU findings not buried behind CPU
 		assert_eq!(desk_json["fidelity"]["pricing"], "desktop");
 		assert_eq!(desk_json["fidelity"]["cpuCalibrated"], true);
 		assert_eq!(desk_json["fidelity"]["cpuBasis"], "fitted");
-		assert_eq!(desk_json["fidelity"]["gpuCalibrated"], false);
+		assert_eq!(desk_json["fidelity"]["gpuCalibrated"], true);
+		assert_eq!(desk_json["fidelity"]["gpuBasis"], "fitted");
 		assert_eq!(desk_json["fidelity"]["status"], "partial");
-		assert!(desk_json["fidelity"]["gpuRefusal"]["settleWith"].is_string());
-		assert!(desk_json["unmodeled"].as_array().unwrap().iter().any(|u| u["kind"] == "desktopGpuMs"));
-		assert!(desk_json["mean"]["gpuMs"].is_null(), "desktop gpuMs must be null, not 0: {}", desk_json["mean"]);
-		assert!(desk_json["views"][0]["work"]["gpuMs"].is_null());
-		assert!(desk_json["prices"].as_array().unwrap().iter().find(|p| p["key"] == "gpuUnit").unwrap()["value"].is_null());
+		assert!(desk_json["fidelity"]["gpuFit"]["card"].is_string() && desk_json["fidelity"]["gpuRefusal"].is_null());
+		assert!(desk_json["unmodeled"].as_array().unwrap().iter().any(|u| u["kind"] == "desktopGpuToFrame"));
+		let least = prices::DESKTOP_CARD.frame_ms;
+		assert!(desk_json["mean"]["gpuMs"].as_f64().unwrap() > least, "desktop gpuMs holds the card's frame and more: {}", desk_json["mean"]);
+		assert!(desk_json["views"][0]["work"]["gpuMs"].as_f64().unwrap() > least);
 		assert!(desk_json["prices"].as_array().unwrap().iter().find(|p| p["key"] == "gpuToFrame").unwrap()["value"].is_null());
 		assert!(desk_json["mean"]["gpuUnits"].as_f64().unwrap() > 0.0);
 		assert!((desk_json["mean"]["ms"].as_f64().unwrap() - desk_json["mean"]["cpuMs"].as_f64().unwrap()).abs() <= 1e-4);
 		assert!(!desk_txt.to_ascii_lowercase().contains("phone"), "desktop analysis.txt mentioned phone:\n{desk_txt}");
-		assert!(desk_txt.contains("gpuMs: null") && !desk_txt.contains("GPU 0.00 ms"), "desktop analysis.txt must refuse GPU ms as null:\n{desk_txt}");
+		assert!(desk_txt.contains("GPU beside it") && desk_txt.contains("one fast desktop card"), "desktop analysis.txt must name the card its GPU ms is of:\n{desk_txt}");
 		let desk_findings = desk_json["findings"].as_array().unwrap();
 		let fog_rank = desk_findings.iter().find(|f| f["kind"] == "seeThrough").unwrap()["rank"].as_u64().unwrap();
 		let light_finding = desk_findings.iter().find(|f| f["kind"] == "lightRange").expect("desktop Q21 lightRange finding");

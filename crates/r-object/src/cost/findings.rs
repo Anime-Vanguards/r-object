@@ -134,11 +134,11 @@ impl Inputs<'_> {
 		(saving, why.scaled(1.0 / count).rounded())
 	}
 
-	/// A saving of draw calls per view.
+	/// A saving of draw calls of parts per view.
 	fn draws_saved(&self, per_view: &[f64]) -> Saving {
 		let mut saving = Saving::default();
 		for (work, &draws) in self.works.iter().zip(per_view) {
-			let ms = draws * self.profile.draw_ms;
+			let ms = draws * (self.profile.draw_ms + self.profile.part_draw_ms);
 			if draws > 0.0 {
 				saving.views.insert(work.name.clone(), round_ms(ms));
 				if ms > saving.worst_ms {
@@ -183,7 +183,7 @@ pub fn find(inputs: &Inputs) -> Vec<Finding> {
 	if inputs.profile.gpu_ms_per_unit.is_some() {
 		found.sort_by(|a, b| b.saving.mean_ms.total_cmp(&a.saving.mean_ms).then_with(|| a.id.cmp(&b.id)));
 	} else {
-		// Desktop GPU ms is uncalibrated: rank by combined share of the view's mean CPU ms and
+		// A desktop's ms holds no GPU time: rank by combined share of the view's mean CPU ms and
 		// mean gpuUnits so heavy GPU findings (fill, overdraw, local lights) are not hidden behind
 		// smaller CPU-only findings, without fabricating desktop GPU milliseconds.
 		let count = inputs.works.len().max(1) as f64;
@@ -373,7 +373,7 @@ fn see_through(inputs: &Inputs) -> Vec<Finding> {
 				if !inputs.profile.desktop {
 					"blended layers are GPU work: on phones the frame pays it through the GPU waits (estimated weights)"
 				} else {
-					"blended layers are GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)"
+					"blended layers are GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)"
 				}
 				.into(),
 			),
@@ -408,8 +408,9 @@ fn emitters(inputs: &Inputs) -> Vec<Finding> {
 		// the quality's rate cap (a phone's 100 a second): half of what it makes, not of its Rate
 		let made = rate.min(inputs.quality.max_rate);
 		let rate = ((made as f64) * 0.5 * 100.0).round() / 100.0;
-		// half the fill's GPU work, through the waits when calibrated; the draw stays
-		let half = |ms: f64, work: &Work| ((ms - work.draws * inputs.profile.draw_ms - work.triangles / 1000.0 * inputs.profile.kilo_triangle_ms) * 0.5).max(0.0);
+		// half the fill's GPU work, through the waits when calibrated; the draw and what an emitter costs with any particles stay
+		let stays = |work: &Work| work.draws * inputs.profile.draw_ms + work.emitters * inputs.profile.emitter_ms + work.triangles / 1000.0 * inputs.profile.kilo_triangle_ms;
+		let half = |ms: f64, work: &Work| ((ms - stays(work)) * 0.5).max(0.0);
 		let mut per_view = BTreeMap::new();
 		let mut total = 0.0;
 		let mut total_gpu = 0.0;
@@ -457,7 +458,7 @@ fn emitters(inputs: &Inputs) -> Vec<Finding> {
 				if !inputs.profile.desktop {
 					"particle fill is GPU work, priced through the waits (estimated weights)"
 				} else {
-					"particle fill is GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)"
+					"particle fill is GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)"
 				}
 				.into(),
 			),
@@ -494,7 +495,7 @@ fn lights(inputs: &Inputs) -> Vec<Finding> {
 				edit: Edit::Set { targets: vec![id], classes: Vec::new(), properties: [("Enabled".to_string(), json!(false))].into_iter().collect() },
 				look: "changes",
 				basis: "attribution",
-				note: inputs.profile.desktop.then(|| "per-pixel local light shading is GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)".into()),
+				note: inputs.profile.desktop.then(|| "per-pixel local light shading is GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)".into()),
 			});
 		}
 	}
@@ -657,7 +658,7 @@ fn levels_of_detail(inputs: &Inputs) -> Vec<Finding> {
 	for (mesh, gains) in by_mesh {
 		let mut saving = Saving::default();
 		for (view, triangles, batches) in &gains {
-			let ms = triangles / 1000.0 * inputs.profile.kilo_triangle_ms - batches * inputs.profile.draw_ms;
+			let ms = triangles / 1000.0 * inputs.profile.kilo_triangle_ms - batches * (inputs.profile.draw_ms + inputs.profile.part_draw_ms);
 			let name = &inputs.works[*view].name;
 			saving.views.insert(name.clone(), round_ms(ms));
 			if ms > saving.worst_ms {

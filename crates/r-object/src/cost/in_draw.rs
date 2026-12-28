@@ -11,6 +11,9 @@ pub const ALPHA_TRANSPARENCY: u32 = 1;
 /// A part that hides what is behind it.
 #[doc(hidden)]
 pub struct Occluder {
+	/// Scene index for this view's items and stable identity across a timeline (an ordinary block's).
+	#[doc(hidden)]
+	pub block: Option<(usize, rbx_dom_weak::types::Ref)>,
 	#[doc(hidden)]
 	pub bounds: (Vec3, Vec3),
 	/// Its own box, to leave it out when the camera is inside (oc1: a camera inside a block
@@ -37,6 +40,12 @@ pub struct Occluder {
 }
 
 impl Occluder {
+	/// Whether the eye stands in its own box (a mesh hides what is behind it all the same).
+	#[doc(hidden)]
+	pub fn encloses(&self, eye: Vec3) -> bool {
+		self.positions.is_none() && self.inv_cframe.transform_point3(eye).abs().cmple(self.size * 0.5).all()
+	}
+
 	/// Whether `culler`'s view shows it large enough for its detail, with the cells of the occlusion buffer its own box takes there
 	/// ([`cull::Culler::cells`]) and those it needs.
 	#[doc(hidden)]
@@ -75,11 +84,12 @@ pub const OCCLUDER_MIN_PIXELS: f32 = 2.0;
 /// wedge's or corner wedge's box, a ball's or cylinder's box inside it (oc1: both hid a wall's worth), a mesh
 /// cheap enough its own triangles (and its distinct vertex positions and [`meshes::Detail`]); else why a solid never
 /// occludes (a missed occluder), or nothing to say.
-#[allow(clippy::type_complexity)]
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
 pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Option<(u32, meshes::Detail)>), Option<String>> {
 	match &part.geometry {
+		// (one that names no mesh draws a block, which hides nothing: notes/cost.md "Parts")
+		Geometry::Block if part.class == "MeshPart" => Err(None),
 		Geometry::Block | Geometry::Wedge | Geometry::CornerWedge => Ok((cull::block_triangles(&part.cframe, part.size).to_vec(), None)),
 		Geometry::Ball => {
 			let side = part.size.min_element() / 3f32.sqrt();
@@ -115,7 +125,7 @@ pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	}
 	let (triangles, detail) = occluder_shape(part, meshes).ok()?;
 	let (positions, detail) = detail.unzip();
-	Some(Occluder { bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles: triangles.into(), positions, detail, path: part.path.clone(), mesh: None })
+	Some(Occluder { block: None, bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles: triangles.into(), positions, detail, path: part.path.clone(), mesh: None })
 }
 
 /// [`occluding`] for testing `boxes` alone ([`Culler::visible`]), each occluder with the box its triangles lie in: only the
