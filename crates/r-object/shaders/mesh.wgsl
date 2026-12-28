@@ -682,9 +682,10 @@ var<private> stored_tint: vec3<f32>;
 // predicted -0.144 -0.144 -0.156 in the logarithm of the light where it matters, seen -0.118 -0.116 -0.125, nothing fitted), and so did the
 // gaps between coloured LeafyGrass's leaves (materials/fuzz-04 and five more: this order is nearer to Roblox's picture on 27 of 28 faces).
 // Its alpha is spent: the mix isn't tinted again. A map that holds sRGB (a MaterialVariant's from a file, which Roblox doesn't have) keeps its
-// alpha and is tinted after the mix, once decoded.
+// alpha and is tinted after the mix, once decoded. So does a map that glows (an EmissiveMask's), whose glow is of the map as it is:
+// instance.material holds the colour already.
 fn tinted_texel(inst: u32, slot: u32, texel: vec4<f32>) -> vec4<f32> {
-	if (slot != MAT_COLOR || (instances[inst].flags.y & (TEX_ALPHA_TINTMASK | TEX_MATERIAL | TEX_SRGB)) != (TEX_ALPHA_TINTMASK | TEX_MATERIAL)) {
+	if (slot != MAT_COLOR || (instances[inst].flags.y & (TEX_ALPHA_TINTMASK | TEX_MATERIAL | TEX_SRGB | TEX_EMISSIVE)) != (TEX_ALPHA_TINTMASK | TEX_MATERIAL)) {
 		return texel;
 	}
 	return vec4<f32>(texel.rgb * mix(vec3<f32>(1.0), stored_tint, texel.a), 0.0);

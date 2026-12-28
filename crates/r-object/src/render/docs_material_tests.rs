@@ -1063,6 +1063,26 @@ fn a_masks_tint_comes_before_an_organic_patterns_mix() {
 	assert!(alike * 100 >= off.len() * 80, "{alike} of {} pixels alike, {} the furthest", off.len(), off.iter().max().unwrap());
 }
 
+/// A mask glows in the part's colour times the map's. In AlphaMode TintMask an Organic pattern's glow takes that colour once, as a Regular
+/// one's does: over a white map both look the same.
+#[test]
+fn an_organic_pattern_glows_as_a_regular_one() {
+	let images = [("7000002", flat([255; 4])), ("7000100", flat([255; 4])), ("7000000", flat([0, 0, 0, 255]))];
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let shown = |pattern: u32, light: fn(&mut Environment)| {
+		let mut place = Place::new().variant("Worn", "Plastic", |builder| {
+			map(map(builder, "ColorMap", "7000100"), "EmissiveMask", "7000002").with_property("EmissiveStrength", 0.2f32).with_property("AlphaMode", Enum::from_u32(2)).with_property("MaterialPattern", Enum::from_u32(pattern))
+		});
+		place.block("Plastic", "Worn", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [200, 120, 60], 0.0);
+		bench.view(&place.scene(light), front()).middle()
+	};
+	for (what, light) in [("in the dark", (|_| {}) as fn(&mut Environment)), ("lit", flat_light)] {
+		let regular = shown(0, light);
+		assert!(regular[0] > regular[1] + 20 && regular[1] > regular[2] + 20, "{what}: {regular:?}");
+		alike(what, shown(1, light), regular, 2);
+	}
+}
+
 /// MaterialVariant.StudsPerTile: "Larger values for this property will lead to the textures appearing larger, and repeating less
 /// frequently." A white stripe to a tile across 8 studs: 8 of them at 1 stud a tile, 4 at 2, 2 at 4.
 #[test]
