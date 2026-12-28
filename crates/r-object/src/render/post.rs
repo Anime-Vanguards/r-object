@@ -313,7 +313,7 @@ impl PostPipelines {
 				let (label, source) = if rays {
 					("sun rays", format!("{}\n{}", super::pipelines::shader_source("fullscreen.wgsl", super::pipelines::FULLSCREEN), super::pipelines::shader_source("sun_rays.wgsl", include_str!("../../shaders/sun_rays.wgsl"))))
 				} else {
-					("post", format!("{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", super::pipelines::COMMON), super::pipelines::shader_source("fullscreen.wgsl", super::pipelines::FULLSCREEN), super::pipelines::shader_source("post.wgsl", include_str!("../../shaders/post.wgsl"))))
+					("post", format!("{}\n{}\n{}", super::pipelines::common(self.maker.software), super::pipelines::shader_source("fullscreen.wgsl", super::pipelines::FULLSCREEN), super::pipelines::shader_source("post.wgsl", include_str!("../../shaders/post.wgsl"))))
 				};
 				device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
 			});

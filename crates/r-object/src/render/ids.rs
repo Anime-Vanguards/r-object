@@ -7,7 +7,6 @@ use wgpu::util::DeviceExt;
 use super::geometry::Vertex;
 use super::pipelines::DEPTH_FORMAT;
 
-const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const IDS: &str = include_str!("../../shaders/ids.wgsl");
 pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 pub const PART_ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
@@ -39,7 +38,8 @@ pub struct IdPipelines {
 }
 
 impl IdPipelines {
-	pub fn new(device: &wgpu::Device, frame_layout: &wgpu::BindGroupLayout, cache: Option<&wgpu::PipelineCache>) -> Self {
+	pub fn new(gpu: &super::gpu::Gpu, frame_layout: &wgpu::BindGroupLayout) -> Self {
+		let (device, cache) = (&gpu.device, gpu.pipeline_cache.as_ref());
 		let ids_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("ids"),
 			entries: &[wgpu::BindGroupLayoutEntry {
@@ -49,7 +49,7 @@ impl IdPipelines {
 				count: None,
 			}],
 		});
-		let source = format!("{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("ids.wgsl", IDS));
+		let source = format!("{}\n{}", super::pipelines::common(gpu.is_software()), super::pipelines::shader_source("ids.wgsl", IDS));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ids"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ids"), bind_group_layouts: &[frame_layout, &ids_layout], push_constant_ranges: &[] });
 		let pipeline = |label: &str, format: wgpu::TextureFormat, write_depth: bool, compare: wgpu::CompareFunction, write_ids: bool, cull_mode: Option<wgpu::Face>| {
@@ -154,7 +154,8 @@ pub struct LayerPipelines {
 }
 
 impl LayerPipelines {
-	pub fn new(device: &wgpu::Device, frame_layout: &wgpu::BindGroupLayout, cache: Option<&wgpu::PipelineCache>) -> Self {
+	pub fn new(gpu: &super::gpu::Gpu, frame_layout: &wgpu::BindGroupLayout) -> Self {
+		let (device, cache) = (&gpu.device, gpu.pipeline_cache.as_ref());
 		let storage = |binding: u32, read_only: bool, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
 			binding,
 			visibility,
@@ -175,7 +176,7 @@ impl LayerPipelines {
 				},
 			],
 		});
-		let source = format!("{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("layers.wgsl", LAYERS));
+		let source = format!("{}\n{}", super::pipelines::common(gpu.is_software()), super::pipelines::shader_source("layers.wgsl", LAYERS));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("layers"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("layers"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
 		let pipeline = |label: &str, cull_mode: Option<wgpu::Face>| {

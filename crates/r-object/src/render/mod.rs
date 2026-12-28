@@ -2896,7 +2896,7 @@ impl DevicePipelines {
 		}
 		let pipelines = Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity(), gpu.is_software());
 		// each kind of effect's, the first time a view draws one, over the frame's layout
-		let maker = pipelines::Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
+		let maker = pipelines::Maker::new(gpu);
 		let frame_layout = pipelines.frame_layout.clone();
 		let post = {
 			let maker = maker.clone();
@@ -3437,7 +3437,7 @@ impl Renderer {
 	fn id_pipelines(&self) -> &ids::IdPipelines {
 		self.ids.get_or_init(|| {
 			let _making = pipelines::making(&self.gpu.pipelines_made, &"ids");
-			ids::IdPipelines::new(&self.gpu.device, &self.pipelines.frame_layout, self.gpu.pipeline_cache.as_ref())
+			ids::IdPipelines::new(&self.gpu, &self.pipelines.frame_layout)
 		})
 	}
 
@@ -7713,7 +7713,7 @@ impl Renderer {
 		let id_pipelines = self.id_pipelines();
 		let pipelines = self.layers.get_or_init(|| {
 			let _making = pipelines::making(&self.gpu.pipelines_made, &"layers");
-			ids::LayerPipelines::new(device, &self.pipelines.frame_layout, self.gpu.pipeline_cache.as_ref())
+			ids::LayerPipelines::new(&self.gpu, &self.pipelines.frame_layout)
 		});
 		ids::encode_layers(device, encoder, id_pipelines, pipelines, &owners, prepared.part_draws.len(), frame_group, &prepared.draws, width, height, profile)
 	}

@@ -36,7 +36,6 @@ use crate::scene::guis::in_scene::fnv1a_extend;
 use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, Over, ScreenArea, TextPanel, ViewportKind};
 
 
-const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const GUI: &str = include_str!("../../shaders/gui.wgsl");
 const GUI_COMPOSITE: &str = include_str!("../../shaders/gui_composite.wgsl");
 const GUI_PREMULTIPLY: &str = include_str!("../../shaders/gui_premultiply.wgsl");
@@ -694,7 +693,7 @@ impl GuiPipelines {
 			layout: &layout,
 			entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&blank) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
 		});
-		let source = format!("{}\n{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", SHADOW), super::pipelines::shader_source("lights.wgsl", LIGHTS), super::pipelines::shader_source("gui.wgsl", GUI), super::pipelines::shader_source("voxel_read.wgsl", VOXEL_READ));
+		let source = format!("{}\n{}\n{}\n{}\n{}", super::pipelines::common(maker.software), super::pipelines::shader_source("shadow.wgsl", SHADOW), super::pipelines::shader_source("lights.wgsl", LIGHTS), super::pipelines::shader_source("gui.wgsl", GUI), super::pipelines::shader_source("voxel_read.wgsl", VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("gui"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gui"), bind_group_layouts: &[frame_layout, &layout, &window_layout], push_constant_ranges: &[] });
 		let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

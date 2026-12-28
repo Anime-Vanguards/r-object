@@ -15,7 +15,6 @@ pub use r_object_draw::render::beams::in_draw;
 pub use in_draw::{BeamVertex, extent};
 use in_draw::control;
 
-const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 
 /// An unlit beam shows Color² · Brightness at this radiance, a particle's (beam-shape: a white Brightness-1 beam displays 223 of 255).
@@ -72,7 +71,7 @@ impl BeamPipelines {
 			mipmap_filter: wgpu::FilterMode::Linear,
 			..Default::default()
 		});
-		let source = format!("{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
+		let source = format!("{}\n{}\n{}\n{}", super::pipelines::common(maker.software), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("beam"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("beam"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
 		Self { layout, sampler, module, pipeline_layout, pipelines: Default::default(), strip_ib: std::sync::OnceLock::new(), maker }

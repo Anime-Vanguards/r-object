@@ -73,13 +73,20 @@ pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unor
 pub fn surface_source(software: bool) -> String {
 	format!(
 		"const SHORT: bool = {software};\n{}\n{}\n{}\n{}\n{}\n{}",
-		shader_source("common.wgsl", COMMON),
+		common(software),
 		shader_source("shadow.wgsl", SHADOW),
 		shader_source("lights.wgsl", LIGHTS),
 		shader_source("mesh_bound.wgsl", MESH_BOUND),
 		shader_source("mesh.wgsl", MESH),
 		shader_source("voxel_read.wgsl", VOXEL_READ)
 	)
+}
+
+/// What every pass that draws the world shares (common.wgsl). `software`: Windows' software renderer draws, which rounds twice where a graphics
+/// card adds a product in one step (common.wgsl `one_step`)
+#[doc(hidden)]
+pub fn common(software: bool) -> String {
+	format!("const SOFTWARE: bool = {software};\n{}", shader_source("common.wgsl", COMMON))
 }
 
 /// Load a WGSL shader from `$R_OBJECT_SHADER_DIR/<name>` when set, falling back to `embedded`.
@@ -376,11 +383,13 @@ pub struct Maker {
 	pub device: wgpu::Device,
 	pub cache: Option<wgpu::PipelineCache>,
 	made: Arc<AtomicU64>,
+	/// Whether a processor draws, not a graphics card ([`common`])
+	pub software: bool,
 }
 
 impl Maker {
-	pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, made: &Arc<AtomicU64>) -> Self {
-		Self { device: device.clone(), cache: cache.cloned(), made: made.clone() }
+	pub fn new(gpu: &super::gpu::Gpu) -> Self {
+		Self { device: gpu.device.clone(), cache: gpu.pipeline_cache.clone(), made: gpu.pipelines_made.clone(), software: gpu.is_software() }
 	}
 
 	/// The pipeline kept in `slot`, made by `make` when nothing drew with it yet (`label`: its name in
@@ -856,7 +865,7 @@ impl Pipelines {
 	/// A shader module, its source read (naga) the first time a pipeline of its is made.
 	fn module(&self, module: Module) -> &wgpu::ShaderModule {
 		self.modules[module as usize].get_or_init(|| {
-			let common = || shader_source("common.wgsl", COMMON);
+			let common = || common(self.software);
 			let fullscreen = || shader_source("fullscreen.wgsl", FULLSCREEN);
 			let (label, source) = match module {
 				Module::Mesh => ("mesh", surface_source(self.software)),
@@ -875,7 +884,7 @@ impl Pipelines {
 				Module::Sky => ("sky", format!("{}\n{}\n{}\n{}", common(), fullscreen(), shader_source("clouds.wgsl", CLOUDS), shader_source("sky.wgsl", SKY))),
 				Module::Resolve => ("resolve", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("resolve.wgsl", RESOLVE))),
 				Module::Bloom => ("bloom", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("bloom.wgsl", BLOOM))),
-				Module::Ao => ("ao", format!("const SOFTWARE: bool = {};\n{}\n{}\n{}", self.software, common(), fullscreen(), shader_source("ao.wgsl", AO))),
+				Module::Ao => ("ao", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("ao.wgsl", AO))),
 				Module::SunBlur => ("sun blur", format!("const SOFTWARE: bool = {};\n{}\n{}", self.software, fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
 				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),

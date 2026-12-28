@@ -29,7 +29,6 @@ pub(crate) use in_light::{EmitterSummary, LayersLoaded, LoadedAs, ParticleGroup,
 pub use in_light::{Particle, PreparedParticles, lights_aside};
 pub(super) use crate::scene::props::cut_to_255ths;
 
-const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const PARTICLE: &str = include_str!("../../shaders/particle.wgsl");
 const LEGACY: &str = include_str!("../../shaders/legacy.wgsl");
 
@@ -1602,7 +1601,7 @@ impl ParticlePipelines {
 			})
 		};
 		let (sampler, layer_sampler) = (sampler("particle", wgpu::AddressMode::ClampToEdge), sampler("particle layers", wgpu::AddressMode::Repeat));
-		let particle_source = format!("{}\n{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("particle.wgsl", PARTICLE), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
+		let particle_source = format!("{}\n{}\n{}\n{}", super::pipelines::common(maker.software), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("particle.wgsl", PARTICLE), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("particle"), source: wgpu::ShaderSource::Wgsl(particle_source.into()) });
 		let pictures_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle light"), entries: &[filtered(0)] });
 		let pictures_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particle light"), bind_group_layouts: &[frame_layout], push_constant_ranges: &[] });

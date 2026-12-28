@@ -34,7 +34,7 @@
 		if !gpu.supports_gpu_driven() {
 			return;
 		}
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
+		let maker = Maker::new(&gpu);
 		let indirect = IndirectPipelines::new(maker);
 		let cull_pl = indirect.cull();
 
@@ -156,7 +156,7 @@
 		if !gpu.supports_gpu_driven() {
 			return;
 		}
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
+		let maker = Maker::new(&gpu);
 		let indirect = IndirectPipelines::new(maker);
 		let occ_pl = indirect.occlude();
 		let mega = GeometryMegabuffer::new();
@@ -530,7 +530,7 @@
 		let _ = pipelines.scene_depth_cutout_bindless(false, false);
 		let _ = pipelines.shadow_cutout_bindless(false);
 
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
+		let maker = Maker::new(&gpu);
 		let indirect = IndirectPipelines::new(maker);
 		let _ = indirect.cull();
 		let _ = indirect.occlude();

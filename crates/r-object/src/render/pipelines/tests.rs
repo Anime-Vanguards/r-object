@@ -85,7 +85,7 @@
 			names
 		};
 		let of_water = |name: &String| name.starts_with("water_") || name == "shade_water";
-		let bindless = ["const SHORT: bool = false;", COMMON, SHADOW, LIGHTS, include_str!("../../../shaders/mesh_bindless.wgsl"), include_str!("../../../shaders/mesh.wgsl"), VOXEL_READ].join("\n");
+		let bindless = ["const SHORT: bool = false;", &common(false), SHADOW, LIGHTS, include_str!("../../../shaders/mesh_bindless.wgsl"), include_str!("../../../shaders/mesh.wgsl"), VOXEL_READ].join("\n");
 		for (name, source) in [("mesh", surface_source(false)), ("mesh, short", surface_source(true)), ("mesh bindless", bindless)] {
 			let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
 			assert!(module.entry_points.len() > 20, "{name}: {} entries", module.entry_points.len());

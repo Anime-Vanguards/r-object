@@ -492,7 +492,32 @@ const WHITE_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 // strip of a thin plate shows through the floor under it (far_plane_tests.rs `a_plate_a_million_studs_up_shows_in_the_strip_recorded`; of 480
 // orders and roundings only this order, fused, gives the recorded strip). Every pass that asks which face is in front goes through here.
 fn clip_position(view_proj: mat4x4<f32>, at: vec3<f32>) -> vec4<f32> {
-	return fma(view_proj[2], vec4<f32>(at.z), fma(view_proj[1], vec4<f32>(at.y), view_proj[0] * at.x)) + view_proj[3];
+	return one_step(at.z, view_proj[2], one_step(at.y, view_proj[1], view_proj[0] * at.x)) + view_proj[3];
+}
+
+// `weight` · `value` + `sum`, rounded once, as a graphics card takes it in one step. Windows' software renderer (`const SOFTWARE: bool`,
+// render::pipelines `common`) rounds the product too, fma() or not: there what the two roundings lose is worked out and added, as
+// shadow_blur.wgsl's own does.
+fn one_step(weight: f32, value: vec4<f32>, sum: vec4<f32>) -> vec4<f32> {
+	if (!SOFTWARE) {
+		return fma(value, vec4<f32>(weight), sum);
+	}
+	// (0: no view and no place is near 1e30, but the compiler can't tell)
+	let nothing = select(0u, 1u, abs(weight) > 1e30);
+	let product = as_rounded(weight * value, nothing);
+	let weight_high = bitcast<f32>(bitcast<u32>(weight) & 0xfffff000u);
+	let value_high = bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) & vec4<u32>(0xfffff000u));
+	let weight_low = weight - weight_high;
+	let value_low = value - value_high;
+	let product_lost = ((weight_high * value_high - product) + weight_high * value_low + weight_low * value_high) + weight_low * value_low;
+	let whole = as_rounded(product + sum, nothing);
+	let added = as_rounded(whole - product, nothing);
+	return whole + ((product - (whole - added)) + (sum - added) + product_lost);
+}
+
+// `value` as the 32-bit number it was rounded to: the shader compiler takes (a + b) - a for b unless it can't tell that the bits stay the same
+fn as_rounded(value: vec4<f32>, nothing: u32) -> vec4<f32> {
+	return bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) ^ vec4<u32>(nothing));
 }
 
 // The line's cross section is in pixels. Use the same tube for colour, ids and layer counts.
