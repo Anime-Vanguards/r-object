@@ -1212,12 +1212,15 @@ impl KeptWalk {
 		if existing.shadow_only || super::shadow_only(instance) || existing.in_character || existing.body_part.is_some() {
 			return false;
 		}
-		let new_transparency = props::transparency(instance);
+		let (new_color, new_transparency) = super::drawn_look(instance, &existing.geometry);
 		let still_visible = new_transparency < 1.0 || !existing.decals.is_empty() || document.keep_invisible;
 		if !still_visible {
 			return false;
 		}
-		let new_color = props::color(instance, "Color", glam::Vec3::splat(163.0 / 255.0));
+		// (a part seen through, and one opaque again, hides the names behind it no more, or again: its occluder goes or comes)
+		if guis::hides_names(instance) != (slot.counts[OCCLUDERS] != 0) {
+			return false;
+		}
 		let new_reflectance = props::f32(instance, "Reflectance", 0.0);
 		let color_changed = existing.color != new_color;
 		let refl_changed = existing.reflectance.to_bits() != new_reflectance.to_bits();
@@ -3292,4 +3295,33 @@ mod fuzz_tests {
 		let h2 = kept.scene().guis[0].base_content_hash;
 		assert_eq!(h0, h2, "restoring GUI text must reproduce identical direct base_content_hash");
 	}
+
+	/// A part whose look alone changes is drawn as a fresh walk draws it: a wall that fades hides no name behind it any
+	/// more, a part coloured by its BrickColor keeps that colour, and a negated one its tint.
+	#[test]
+	fn a_parts_look_patched_is_a_fresh_walks() {
+		let mut model = crate::scene::build::ModelBuilder::new("World");
+		let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+		model.child(rig, InstanceBuilder::new("Part").with_name("Head").with_property("CFrame", make_cframe(0.0, 5.0, 0.0)).with_property("Size", Vector3::new(1.0, 1.0, 1.0)));
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		let wall = model.child(model.model, InstanceBuilder::new("Part").with_name("Wall").with_property("CFrame", make_cframe(0.0, 5.0, 6.0)).with_property("Size", Vector3::new(8.0, 8.0, 1.0)));
+		model.child(wall, InstanceBuilder::new("Decal").with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")));
+		let brick = model.child(model.model, InstanceBuilder::new("Part").with_name("Brick").with_property("BrickColor", rbx_dom_weak::types::BrickColor::BrightRed));
+		let negated = model.child(model.model, InstanceBuilder::new("NegateOperation").with_name("Hole").with_property("AssetId", rbx_dom_weak::types::ContentId::from("rbxassetid://2")).with_property("Color", rbx_dom_weak::types::Color3uint8::new(0, 90, 200)));
+		let mut doc = model.into_document();
+		let mut kept = KeptWalk::new(&doc, false);
+		let hides = |scene: &Scene| scene.guis.iter().find_map(|gui| if let GuiKind::NameTag(tag) = &gui.kind { Some(tag.occluders.len()) } else { None }).expect("its name");
+		let whole = hides(kept.scene());
+		for (transparency, fewer) in [(0.5f32, 0), (1.0, 1), (0.995, 1), (0.25, 0)] {
+			let mut changes = Changes::default();
+			for (part, value) in [(wall, transparency), (brick, transparency * 0.5), (negated, transparency * 0.5)] {
+				doc.dom.get_by_ref_mut(part).unwrap().properties.insert(ustr("Transparency"), Variant::Float32(value));
+				changes.props.push((part, ustr("Transparency")));
+			}
+			kept.update_seen(&doc, &changes, None);
+			assert_eq!(kept.scene(), KeptWalk::new(&doc, false).scene(), "at {transparency}");
+			assert_eq!(hides(kept.scene()), whole - fewer, "at {transparency}");
+		}
+	}
+
 }

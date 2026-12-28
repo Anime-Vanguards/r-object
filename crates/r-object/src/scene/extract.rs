@@ -1265,6 +1265,20 @@ const NEGATE_TINT: Vec3 = Vec3::new(1.0, 0.6, 0.634);
 /// the recording); at 0 it is opaque. At 1, not recorded, it is left undrawn as any part is.
 const NEGATE_TRANSPARENCY: f32 = 0.4;
 
+/// The colour and transparency a part is drawn with.
+/// A negated part "turns pink and translucent as an indicator of its state" (NegateOperation's page; parts/solid-modeling:
+/// "The part becomes translucent with a reddish tint to indicate its state"); one without a mesh draws nothing (as other unions, and
+/// 3d-surface/audit-unions/2026-12-18-180603-99eb75 in Studio's Edit mode).
+fn drawn_look(instance: &Instance, geometry: &Geometry) -> (Vec3, f32) {
+	let (color, transparency) = (props::part_color(instance), props::transparency(instance));
+	if instance.class != "NegateOperation" {
+		return (color, transparency);
+	}
+	// (its faces' colours come on top in the material: render's `tinted_faces`)
+	let color = if matches!(geometry, Geometry::Union { use_part_color: true, .. }) { color * NEGATE_TINT } else { NEGATE_TINT };
+	(color, if transparency > 0.0 && transparency < 1.0 { NEGATE_TRANSPARENCY } else { transparency })
+}
+
 /// A solid's mesh data from property `name`. Solids whose file or recording holds one shared string hold one copy of its bytes between
 /// them, as MeshParts of one mesh share its id: a place with thousands of copies of a solid kept its mesh thousands of times.
 fn solid_mesh_data(instance: &Instance, name: &str) -> Option<Arc<Vec<u8>>> {
@@ -1483,17 +1497,18 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		_ => (cframe, size),
 	};
 
+	let (color, transparency) = drawn_look(instance, &geometry);
 	let mut part = Part {
 		path: path.clone(),
 		class,
 		cframe: drawn_cframe,
 		size: drawn_size,
 		geometry,
-		color: props::part_color(instance),
+		color,
 		material: props::enum_value(instance, "Material", 256),
 		own_material: None,
 		material_variant: material_variant_name(instance),
-		transparency: props::transparency(instance),
+		transparency,
 		reflectance: props::f32(instance, "Reflectance", 0.0),
 		cast_shadow: props::bool(instance, "CastShadow", true) && !editable_mesh,
 		shadow_only: shadow_only(instance),
@@ -1521,16 +1536,6 @@ fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons:
 		collision,
 		referent: Some(referent),
 	};
-	// a negated part "turns pink and translucent as an indicator of its state" (NegateOperation's page; parts/solid-modeling:
-	// "The part becomes translucent with a reddish tint to indicate its state"); one without a mesh draws nothing (as above, and
-	// 3d-surface/audit-unions/2026-12-18-180603-99eb75 in Studio's Edit mode)
-	if part.class == "NegateOperation" {
-		// (its faces' colours come on top in the material: render's `tinted_faces`)
-		part.color = if matches!(part.geometry, Geometry::Union { use_part_color: true, .. }) { part.color * NEGATE_TINT } else { NEGATE_TINT };
-		if part.transparency > 0.0 && part.transparency < 1.0 {
-			part.transparency = NEGATE_TRANSPARENCY;
-		}
-	}
 	// Studio deforms only MeshParts saved with HasSkinnedMesh (skin-pose "flag-off")
 	if matches!(part.geometry, Geometry::MeshPart { .. }) && props::bool(instance, "HasSkinnedMesh", false) {
 		part.skeleton = skeletons.for_part(document, referent);
