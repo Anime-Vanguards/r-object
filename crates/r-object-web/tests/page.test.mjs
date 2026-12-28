@@ -1,12 +1,19 @@
 // The demo page's loading, with a server and a viewer of its own: node --test crates/r-object-web/tests/page.test.mjs
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
 import { CANVAS, LIMITS, Loader, canvasSize, inside } from "../www/page.js";
 
 const MB = 1 << 20;
 const FOLDERS = { models: "https://demo.example/r/models/", assets: "https://demo.example/r/assets/" };
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+// A connection that waits keeps Node running, and the page's own time limit (AbortSignal.timeout) doesn't. The stand-in for the network has
+// no connection, so Node 22 ended a test that waits for that limit before it came. (Not for ever: a test that hangs is still told.)
+let connection;
+beforeEach(() => { connection = setTimeout(() => {}, 30_000); });
+afterEach(() => {
+	clearTimeout(connection);
+	globalThis.fetch = realFetch;
+});
 
 /** Stands in for the network. `answer(path, request)` gives a Response, bytes, or null for a 404, now or later. */
 function serve(answer) {
