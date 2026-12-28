@@ -248,14 +248,14 @@ impl Staging {
 		for &(texture, base) in wanted {
 			let Some(source) = texture.source() else { continue };
 			let base = base.min(source.max_base);
-			if align(source.span(base).0) > most {
+			if align(source.span(gpu, base).0) > most {
 				texture.levels_from(gpu, base, room)?;
 			} else {
 				small.push((texture, source, base));
 			}
 		}
 		// as large as the batches need: a still of a few small textures takes a few MB of staging, not 32
-		let size = small.iter().map(|(_, source, base)| align(source.span(*base).0)).sum::<u64>().clamp(4, most);
+		let size = small.iter().map(|(_, source, base)| align(source.span(gpu, *base).0)).sum::<u64>().clamp(4, most);
 		let mut buffers = self.buffers.lock();
 		let mut turn = 0;
 		let mut rest = &small[..];
@@ -263,8 +263,8 @@ impl Staging {
 			// a batch: as many as fit, their files held until their levels are in (Source::file)
 			let mut count = 0;
 			let mut end = 0;
-			while count < rest.len() && end + align(rest[count].1.span(rest[count].2).0) <= most {
-				end += align(rest[count].1.span(rest[count].2).0);
+			while count < rest.len() && end + align(rest[count].1.span(gpu, rest[count].2).0) <= most {
+				end += align(rest[count].1.span(gpu, rest[count].2).0);
 				count += 1;
 			}
 			let (batch, next) = rest.split_at(count);
@@ -274,7 +274,7 @@ impl Staging {
 			if todo.is_empty() {
 				continue;
 			}
-			room(todo.iter().map(|&index| batch[index].1.span(batch[index].2).1).sum())?;
+			room(todo.iter().map(|&index| batch[index].1.span(gpu, batch[index].2).1).sum())?;
 			let slot = turn % 2;
 			turn += 1;
 			let staging = match buffers[slot].take() {
@@ -293,7 +293,7 @@ impl Staging {
 			let mut offset = 0;
 			for &index in &todo {
 				offsets.push(offset);
-				offset += align(batch[index].1.span(batch[index].2).0);
+				offset += align(batch[index].1.span(gpu, batch[index].2).0);
 			}
 			let read = {
 				let mut mapped = staging.slice(..).get_mapped_range_mut();
@@ -302,7 +302,7 @@ impl Staging {
 				for (position, &index) in todo.iter().enumerate() {
 					let length = offsets.get(position + 1).copied().unwrap_or(offset) - offsets[position];
 					let (slice, after) = std::mem::take(&mut free).split_at_mut(length as usize);
-					let span = batch[index].1.span(batch[index].2).0 as usize;
+					let span = batch[index].1.span(gpu, batch[index].2).0 as usize;
 					slices.push((index, &mut slice[..span]));
 					free = after;
 				}
@@ -311,7 +311,7 @@ impl Staging {
 				for (index, slice) in slices {
 					jobs.push((by_index[index].take().expect("one read per source"), batch[index].2, batch[index].1, slice));
 				}
-				let read = |(file, base, source, slice): (&mut std::fs::File, u32, &Source, &mut [u8])| source.read_into(file, base, slice);
+				let read = |(file, base, source, slice): (&mut std::fs::File, u32, &Source, &mut [u8])| source.read_into(source.drawn_format(gpu), file, base, slice);
 				if jobs.len() <= 1 {
 					jobs.into_iter().try_for_each(read)
 				} else {
@@ -362,6 +362,7 @@ pub fn open(path: &Path, label: &str) -> Option<GpuTexture> {
 		levels: header.levels,
 		max_base: max_base(header.format, header.width, header.height, header.levels),
 		label: label.to_string(),
+		relief: flag(FLAG_DXT5NM),
 	};
 	Some(GpuTexture::on_disk(source, header.width, header.height, [flag(FLAG_ALPHA), flag(FLAG_DXT5NM), flag(FLAG_NORMAL_RG)], header.bytes))
 }

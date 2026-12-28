@@ -254,12 +254,38 @@ pub fn header(bytes: &[u8; HEADER]) -> Option<Header> {
 /// block-compressed formats): block-compressed as it is where the device takes BC and its size is
 /// whole blocks, else expanded to RGBA8.
 pub(super) fn uploadable(image: &r_object_image::Image, bc: bool) -> std::borrow::Cow<'_, r_object_image::Image> {
-	if expands(image, bc) { std::borrow::Cow::Owned(r_object_image::to_rgba8(image)) } else { std::borrow::Cow::Borrowed(image) }
+	if expands(image, bc) { std::borrow::Cow::Owned(texels_of(image)) } else { std::borrow::Cow::Borrowed(image) }
+}
+
+/// `image`'s blocks as texels. A normal map's x lies in its alpha (`dxt5nm`), between a block's two alphas in sevenths, which a graphics card doesn't round to
+/// bytes: here each goes to the nearest byte. [`r_object_image::to_rgba8`] lets them fall 2/7 of a byte short on average, which leaned every map by as much: the top
+/// of a black Leather block had 147.1 of 255 in the sun instead of 149.5 (recorded_sun_tests `black_blocks_show_the_suns_highlight_as_recorded`).
+#[doc(hidden)]
+pub fn texels_of(image: &r_object_image::Image) -> r_object_image::Image {
+	use r_object_image::PixelFormat;
+	let mut texels = r_object_image::to_rgba8(image);
+	if image.format == PixelFormat::Bc3 && image.dxt5nm {
+		// (a BC3 block's first half is a BC4 block)
+		let alphas = |level: &Vec<u8>| level.chunks_exact(16).flat_map(|block| &block[..8]).copied().collect();
+		let x = r_object_image::Image { format: PixelFormat::Bc4, width: image.width, height: image.height, levels: image.levels.iter().map(alphas).collect(), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
+		for (level, x) in texels.levels.iter_mut().zip(r_object_image::to_rgba8(&x).levels) {
+			level.iter_mut().skip(3).step_by(4).zip(x.iter().step_by(4)).for_each(|(alpha, x)| *alpha = *x);
+		}
+	}
+	texels
 }
 
 fn expands(image: &r_object_image::Image, bc: bool) -> bool {
 	let block_aligned = image.width % 4 == 0 && image.height % 4 == 0;
 	image.format != r_object_image::PixelFormat::Rgba8 && (!bc || !block_aligned)
+}
+
+/// The format of the texture that shows a map kept in `format`: its own, but a normal map's BC3 (`relief`, [`r_object_image::Image::dxt5nm`]) goes up decoded
+/// where Windows' software renderer draws. That one cuts the number between the two greens of a block to a whole byte, a graphics card rounds it to the nearest.
+/// So the flat byte 127, which a block holds as two thirds of 125 and a third of 130, came out as 126, every flat map leaned by a byte, and a plate at the edge of
+/// the sun's light had 143 of 255 instead of 188 (docs_material_tests `a_variants_normal_map_of_127_is_flat`).
+pub(super) fn drawn_format(format: r_object_image::PixelFormat, relief: bool, software: bool) -> r_object_image::PixelFormat {
+	if software && relief && format == r_object_image::PixelFormat::Bc3 { r_object_image::PixelFormat::Rgba8 } else { format }
 }
 
 /// The bytes of [`uploadable`]'s levels, without making them.

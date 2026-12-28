@@ -115,6 +115,46 @@
 	}
 
 	/// A clip's effects load their textures together on rayon's threads, each waiting for its file while
+	/// Windows' software renderer gets a kept normal map's BC3 as texels (render::texels `drawn_format`): the ones its blocks decode to, from the level asked for
+	/// on, a flat map's 127 among them.
+	#[test]
+	fn a_kept_normal_maps_blocks_are_read_as_texels() {
+		use super::super::texels::texels_of;
+		use r_object_image::PixelFormat::{Bc3, Rgba8};
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let fixture = FixtureState::new("texture-relief");
+		let path = fixture.path().join("n.tex");
+		// flat on the left, slopes on the right
+		let rgba: Vec<u8> = (0..32 * 64).flat_map(|at| if at % 64 < 32 { [127, 127, 255, 255] } else { [(at * 7 % 200) as u8, (at * 13 % 220) as u8, 200, 255] }).collect();
+		let image = super::super::texels::normal_chain(r_object_image::Image::from_rgba8(64, 32, rgba), Bc3);
+		assert_eq!((image.format, image.dxt5nm), (Bc3, true));
+		assert!(write(&path, &image, TextureUse::Normal));
+		let loaded = open(&path, "test").unwrap();
+		let source = loaded.source().unwrap();
+		let texels = texels_of(&image);
+		assert_eq!((texels.levels[0][1], texels.levels[0][3]), (127, 127), "a flat texel's y in green and x in alpha");
+		// a block whose texels take the alphas 130 and 127 and the six between them, 129.57 to 127.43: each the nearest byte
+		let block = [130, 127, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa, 0, 0, 0, 0, 0, 0, 0, 0];
+		let steps = texels_of(&r_object_image::Image { format: Bc3, width: 4, height: 4, levels: vec![block.to_vec()], dxt5nm: true, ..image.clone() });
+		assert_eq!(steps.levels[0].iter().skip(3).step_by(4).take(8).copied().collect::<Vec<u8>>(), [130, 127, 130, 129, 129, 128, 128, 127]);
+		for base in [0, 1] {
+			let levels = &layout(Rgba8, 64, 32, image.levels.len() as u32).0[base..];
+			let mut staging = vec![0; levels.iter().map(|level| level.padded * level.rows).sum::<u64>() as usize];
+			source.read_into(Rgba8, &mut source.lock(), base as u32, &mut staging).unwrap();
+			for (level, texels) in levels.iter().zip(&texels.levels[base..]) {
+				let at = (level.offset - levels[0].offset) as usize;
+				let rows: Vec<u8> = staging[at..].chunks(level.padded as usize).take(level.rows as usize).flat_map(|row| &row[..level.row as usize]).copied().collect();
+				assert!(rows == *texels, "level of {} x {} from level {base} on", level.extent.width, level.extent.height);
+			}
+		}
+		// and so it goes up, kept or not
+		let held = [loaded.levels_from(&gpu, 0, &|_| Ok(())).unwrap(), GpuTexture::upload(&gpu, "test", &image, TextureUse::Normal).unwrap().held().unwrap()];
+		let (format, held_as) = if gpu.is_software() { (wgpu::TextureFormat::Rgba8Unorm, &texels) } else { (wgpu::TextureFormat::Bc3RgbaUnorm, &image) };
+		for held in held {
+			assert_eq!((held.texture.format(), held.bytes), (format, held_as.levels.iter().map(|level| level.len() as u64).sum::<u64>()));
+		}
+	}
+
 	/// another clip's maps are read: that read must not need one of those threads.
 	#[test]
 	fn a_batch_is_read_while_every_worker_waits_for_a_file() {

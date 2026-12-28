@@ -314,11 +314,16 @@ impl GpuTexture {
 	/// The bytes [`GpuTexture::upload`] writes of `image`, known before anything is expanded.
 	#[doc(hidden)]
 	pub fn upload_bytes(gpu: &Gpu, image: &r_object_image::Image) -> u64 {
-		super::texels::uploaded_bytes(image, gpu.supports_bc())
+		super::texels::uploaded_bytes(image, Self::keeps_blocks(gpu, image))
+	}
+
+	/// Whether `image`'s blocks go up as they are (`false`: as texels, if it has blocks)
+	fn keeps_blocks(gpu: &Gpu, image: &r_object_image::Image) -> bool {
+		gpu.supports_bc() && super::texels::drawn_format(image.format, image.dxt5nm, gpu.is_software()) == image.format
 	}
 
 	pub fn upload(gpu: &Gpu, label: &str, image: &r_object_image::Image, usage: TextureUse) -> Result<Self> {
-		let image = &*super::texels::uploadable(image, gpu.supports_bc());
+		let image = &*super::texels::uploadable(image, Self::keeps_blocks(gpu, image));
 		let format = texture_format(image.format);
 		let levels = image.levels.len().max(1) as u32;
 		check_size(gpu, label, image.width, image.height)?;
