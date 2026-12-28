@@ -138,23 +138,21 @@ fn faint_edge_off(name: &str) -> [f64; 2] {
 /// On this floor the edge is about a quarter of a level too dark. Under the eight lights recorded, from 255 down to the weakest, those rows are 0.30, 0.43, 0.20,
 /// 0.28, 0.22, 0.25, 0.27 and 0.26 darker than Roblox's. Over all recorded views the faint part of the shade is right to 0.05 on average (notes/render.md).
 #[test]
-#[ignore = "known failing: 1 of 2 differ: the floor's rows 296 to 301 are 155.38 of 255, in Roblox 155.68, 0.302 off for the 0.3 allowed; waiting for a weight of the samples that fits this floor and the other recorded views alike"]
+#[ignore = "known failing: 1 of 2 differ: the floor's rows 296 to 301 are 155.38 of 255, in Roblox 155.68, 0.302 off for the 0.3 allowed on the graphics card it was measured on; waiting for a weight of the samples that fits this floor and the other recorded views alike"]
 fn the_faint_edge_of_the_shade_settles_on_two_samples_a_place() {
 	for (off, (rows, roblox)) in faint_edge_off("edge").into_iter().zip(FAINT_EDGE) {
 		assert!(off.abs() < 0.3, "rows {rows:?}: {:.2} of 255, in Roblox {roblox}", roblox + off);
 	}
 }
 
-/// Holds the test above where it is while it is known to fail: the floor's rows may get no further off, and once they are within its 0.3 its mark has to go,
-/// and this test with it. The software renderer has them 0.294 off, so only a graphics card says that.
+/// Holds the test above where it is while it is known to fail: the floor's rows may get no further off, and once they are clearly within its 0.3 its mark has to
+/// go, and this test with it. That is asked for from 0.25 on: devices round differently, and the software renderer has them 0.294 off already.
 #[test]
 fn the_faint_edge_of_the_shade_gets_no_further_off() {
 	let [wall, floor] = faint_edge_off("edge-held");
 	assert!(wall.abs() < 0.3, "the wall's rows are {wall:.3} of 255 off Roblox's");
 	assert!(floor.abs() < 0.32, "the floor's rows are {floor:.3} of 255 off Roblox's, further than the 0.302 known");
-	if !r_object::render::gpu::Gpu::new().unwrap().is_software() {
-		assert!(floor.abs() >= 0.3, "the floor's rows are {floor:.3} of 255 off Roblox's, within the 0.3 allowed: take \"known failing\" off the test above and remove this one");
-	}
+	assert!(floor.abs() >= 0.25, "the floor's rows are {floor:.3} of 255 off Roblox's, well within the 0.3 allowed: take \"known failing\" off the test above and remove this one");
 }
 
 /// A bar 1.5 studs before a wall leaves the same shade beside it 12 and 400 studs away, where a pixel shows as much of the wall. The
