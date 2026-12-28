@@ -143,7 +143,7 @@ def main():
 	args = sys.argv[1:]
 	needle = args[0] if args and not args[0].startswith("--") else "vfx-attack-auto"
 	min_share = float(args[args.index("--min-share") + 1]) if "--min-share" in args else 0.04
-	records = []
+	records, failed = [], []
 	for experiment in sorted(os.listdir(ROOT)):
 		if needle not in experiment or not os.path.isdir(os.path.join(ROOT, experiment)):
 			continue
@@ -153,7 +153,12 @@ def main():
 				continue
 			group_dir = os.path.join(GROUPS, experiment, run)
 			if "--groups" in args or not os.path.exists(os.path.join(group_dir, "groups.json")):
-				subprocess.run(TOOL + [run_dir, group_dir, "0.5"], capture_output=True, text=True, check=False)
+				drawn = subprocess.run(TOOL + [run_dir, group_dir, "0.5"], capture_output=True, text=True, check=False)
+				# (groups an earlier run left there are not this one's: a run whose drawing failed is left out)
+				if drawn.returncode:
+					print(f"{experiment}/{run}: left out, its groups were not drawn ({drawn.returncode}): {(drawn.stderr or drawn.stdout).strip()[-300:]}", file=sys.stderr)
+					failed.append(f"{experiment}/{run}")
+					continue
 			if not os.path.exists(os.path.join(group_dir, "groups.json")):
 				print(f"{experiment}/{run}: no groups")
 				continue
@@ -196,6 +201,8 @@ def main():
 	if "--json" in args:
 		with open(args[args.index("--json") + 1], "w") as file:
 			json.dump([{key: value for key, value in row.items()} for row in records], file, indent=1)
+	if failed:
+		sys.exit(f"{len(failed)} runs left out, their groups were not drawn: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
