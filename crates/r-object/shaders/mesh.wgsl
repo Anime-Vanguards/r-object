@@ -90,17 +90,13 @@ fn closed_room(r: vec3<f32>, sky_lod: f32, metalness: f32) -> vec3<f32> {
 	room += vec3<f32>(0.0016, 0.0015, 0.0016) * closed_room_patch(r, spread, vec3<f32>(0.7823, -0.2971, 0.5475), 0.881);
 	return room * mix(1.0, CLOSED_ROOM_METAL, metalness);
 }
-// LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient
-// and sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel. It is the
-// published fit of light that bounces about in a crease (Jimenez et al., "Practical Realtime Strategies for Accurate Indirect Occlusion", 2016:
-// `bounced` with its numbers), taken on the picture as the scene stores it, the root of the light: a stored value c, 1 at EXPOSED_CAP,
-// stands for the surface's albedo, and the occlusion is the root of what Realistic leaves of the light. Nothing is fitted here: 0.10, 0.17 and
-// 0.28 of 255 left on four greys behind bars, on slots in deep shade and on strips of six colours (notes/render.md)
+// What LightingStyle Soft's ambient occlusion leaves of `light`, by that light itself (common.wgsl `soft_left`). The opaque parts and the Decals on
+// them take it with the whole picture instead (soft_shade.wgsl) and find no occlusion here: this is for what is drawn after them, Glass and
+// the Decals on it, and for every surface in an Atmosphere, whose haze lies over the shade
 fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
 	let a = sqrt(clamp(seen, 0.0, 1.0));
 	let c = sqrt(clamp(light * (frame.environment.z / EXPOSED_CAP), vec3<f32>(0.0), vec3<f32>(1.0)));
-	let bounced = ((a * (2.0404 * c - 0.3324) - 4.7951 * c + 0.6417) * a + 2.7552 * c + 0.6903) * a;
-	let left = max(vec3<f32>(a), bounced);
+	let left = soft_left(a, c);
 	return left * left;
 }
 

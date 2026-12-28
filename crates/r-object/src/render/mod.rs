@@ -8878,10 +8878,11 @@ impl Renderer {
 		// bit 1: every surface from the voxels; bit 2: LightingStyle Soft's ambient occlusion; bit 3: Glass
 		// moves nothing behind it, below quality level 16; bit 4: a ViewportFrame's world, whose Glass blends as a
 		// frame's (mesh.wgsl fs_glass); bit 5: one drawn on its frame's background; bit 6: with none of it under the
-		// picture already (fs_opaque); bit 7: its surfaces in the steps a frame's picture holds (below)
+		// picture already (fs_opaque); bit 7: its surfaces in the steps a frame's picture holds (below); bits 9 to 16: the
+		// render's pixels along one of the picture's (soft_shade.wgsl); from bit 17 on: how far ahead water mirrors the parts
 		let framed = environment.viewport.is_some();
 		let grounded = matches!(request.background, Background::Frame { .. });
-		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4 | if framed { 0 } else { (quality.water_mirror as u32) << 16 };
+		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4 | supersample << 8 | if framed { 0 } else { (quality.water_mirror as u32) << 16 };
 		match request.background {
 			Background::Frame { color: [r, g, b], under: true, .. } => frame.planes = [frame.planes[0], r, g, b],
 			Background::Frame { .. } => frame.counts[3] |= 1 << 5,
@@ -9387,9 +9388,12 @@ impl Renderer {
 		});
 		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast, scene.live || clip.is_some_and(|clip| clip.one_frame_shade)));
 		let occlusion = ao_targets.as_ref().map(|targets| &targets.occlusion).unwrap_or(&self.defaults.white.view);
+		// LightingStyle Soft's occlusion lies on the opaque picture once it is whole, by the light of a copy from before it
+		// (soft_shade.wgsl). Not in an Atmosphere, where each surface takes its own under the haze: no recording shows the two together
+		let shades_picture = ao_on && environment.soft_lighting() && frame.atmosphere[3] == 0.0;
 		// Glass shows the opaque scene through it, bent (mesh.wgsl `fs_glass`): a copy of it, taken before
 		// the transparent parts
-		let glass_copy = has_glass.then(|| {
+		let scene_copy = (has_glass || shades_picture).then(|| {
 			lease.scratch(&wgpu::TextureDescriptor {
 				label: Some("opaque scene"),
 				size: wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 },
@@ -9401,7 +9405,8 @@ impl Renderer {
 				view_formats: &[],
 			})
 		});
-		let glass_copy_view = glass_copy.as_ref().map(|texture| texture.create_view(&Default::default()));
+		let scene_copy_view = scene_copy.as_ref().map(|texture| texture.create_view(&Default::default()));
+		let glass_copy_view = scene_copy_view.as_ref().filter(|_| has_glass);
 		let water_depth_layout = water_depth_grid_layout(render_width, render_height);
 		let water_depth_grid = (mirror_plan.active && scene_depth.is_some()).then(|| {
 			lease.empty_buffer("water depth grid", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, water_depth_layout.2)
@@ -9414,12 +9419,13 @@ impl Renderer {
 				shadow: shadow_view,
 				scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow),
 				occlusion,
-				scene_color: glass_copy_view.as_ref().unwrap_or(&self.defaults.black.view),
+				scene_color: glass_copy_view.unwrap_or(&self.defaults.black.view),
 				water_depth: water_depth_grid.as_ref().unwrap_or(&self.defaults.no_water_depth),
 			},
 		);
-		// the opaque parts' pass resolves into the copy, so it binds the frame without it
-		let opaque_group = glass_copy_view.as_ref().map(|_| {
+		// the opaque parts' pass resolves into the copy, so it binds the frame without it, and without the occlusion that comes after
+		let opaque_occlusion = if shades_picture { &self.defaults.white.view } else { occlusion };
+		let opaque_group = scene_copy_view.as_ref().map(|_| {
 			self.frame_bind_group(
 				prepared,
 				&frame_buffer,
@@ -9427,7 +9433,7 @@ impl Renderer {
 				FrameViews {
 					shadow: shadow_view,
 					scene_depth: scene_depth.as_ref().unwrap_or(&self.defaults.empty_shadow),
-					occlusion,
+					occlusion: opaque_occlusion,
 					scene_color: &self.defaults.black.view,
 					water_depth: &self.defaults.no_water_depth,
 				},
@@ -9639,6 +9645,9 @@ impl Renderer {
 				}
 				if let Some(targets) = &ao_targets {
 					targets.wanted(&mut wanted, families.occluding, families.covered);
+				}
+				if shades_picture {
+					wanted.push(Key::SoftShade(samples));
 				}
 				wanted.extend([(&field_depth, false), (&field_near_depth, true)].into_iter().filter_map(|(target, nearest)| target.as_ref().map(|_| Key::FieldDepth(nearest))));
 				wanted
@@ -10630,16 +10639,44 @@ impl Renderer {
 				flush_gpu_caps(pass, &mut pending_gpu_caps, &mut trans_state, &mut cur_bg1);
 			}
 		};
+		// opaque parts of one side in their order, the terrain's water among them with its own entry
+		let draw_opaque = |pass: &mut wgpu::RenderPass, draws: &mut dyn Iterator<Item = &DrawItem>, double_sided: bool| {
+			let mut draws = draws.peekable();
+			while let Some(water) = draws.peek().map(|draw| draw.water) {
+				if water && double_sided {
+					let mut water_draws: Vec<&DrawItem> = Vec::new();
+					while let Some(draw) = draws.next_if(|draw| draw.water) {
+						water_draws.push(draw);
+					}
+					pass.set_pipeline(self.pipelines.get(Key::WaterOpaque(samples, false)));
+					let mut runs = runs::Runs::new(1);
+					for &draw in &water_draws {
+						runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+					}
+					runs.finish(pass);
+					pass.set_pipeline(self.pipelines.get(Key::WaterOpaqueBack(samples)));
+					let mut runs = runs::Runs::new(1);
+					for &draw in &water_draws {
+						runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+					}
+					runs.finish(pass);
+				} else {
+					pass.set_pipeline(self.pipelines.get(if water { Key::WaterOpaque(samples, double_sided) } else { Key::Opaque(samples, double_sided) }));
+					let mut runs = runs::Runs::new(1);
+					while let Some(draw) = draws.next_if(|draw| draw.water == water) {
+						runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+					}
+					runs.finish(pass);
+				}
+			}
+		};
+		let split = glass_copy_view.is_some() || !late_layers.is_empty();
+		let (scene_view, opaque_resolve) = match &color_msaa_view {
+			Some(msaa) => (msaa, Some(glass_copy_view.unwrap_or(&color_view))),
+			None => (&color_view, None),
+		};
 		{
-			let (view, resolve_target) = match &color_msaa_view {
-				Some(msaa) => (msaa, Some(&color_view)),
-				None => (&color_view, None),
-			};
-			let split = glass_copy_view.is_some() || !late_layers.is_empty();
-			let opaque_resolve = match (&color_msaa_view, &glass_copy_view) {
-				(Some(_), Some(copy)) => Some(copy),
-				_ => resolve_target,
-			};
+			let (view, opaque_resolve) = (scene_view, opaque_resolve.map(|resolve| if shades_picture { scene_copy_view.as_ref().unwrap_or(resolve) } else { resolve }));
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("main"),
 				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -10652,44 +10689,13 @@ impl Renderer {
 					view: &depth_view,
 					// kept for the transparent pass after Glass's copy, for the legacy effects' layer and for
 					// a window's opaque share
-					depth_ops: Some(wgpu::Operations { load: if depth_drawn { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) }, store: if split || legacy_targets.is_some() || opaque_share { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+					depth_ops: Some(wgpu::Operations { load: if depth_drawn { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) }, store: if split || shades_picture || legacy_targets.is_some() || opaque_share { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
 					stencil_ops: None,
 				}),
 				timestamp_writes: profile.pass("main"),
 				occlusion_query_set: None,
 			});
 			let mesh_time = profile.start(&mut pass, "main meshes");
-			// opaque parts of one side in their order, the terrain's water among them with its own entry
-			let draw_opaque = |pass: &mut wgpu::RenderPass, draws: &mut dyn Iterator<Item = &DrawItem>, double_sided: bool| {
-				let mut draws = draws.peekable();
-				while let Some(water) = draws.peek().map(|draw| draw.water) {
-					if water && double_sided {
-						let mut water_draws: Vec<&DrawItem> = Vec::new();
-						while let Some(draw) = draws.next_if(|draw| draw.water) {
-							water_draws.push(draw);
-						}
-						pass.set_pipeline(self.pipelines.get(Key::WaterOpaque(samples, false)));
-						let mut runs = runs::Runs::new(1);
-						for &draw in &water_draws {
-							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
-						}
-						runs.finish(pass);
-						pass.set_pipeline(self.pipelines.get(Key::WaterOpaqueBack(samples)));
-						let mut runs = runs::Runs::new(1);
-						for &draw in &water_draws {
-							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
-						}
-						runs.finish(pass);
-					} else {
-						pass.set_pipeline(self.pipelines.get(if water { Key::WaterOpaque(samples, double_sided) } else { Key::Opaque(samples, double_sided) }));
-						let mut runs = runs::Runs::new(1);
-						while let Some(draw) = draws.next_if(|draw| draw.water == water) {
-							runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
-						}
-						runs.finish(pass);
-					}
-				}
-			};
 			pass.set_bind_group(0, opaque_group.as_ref().unwrap_or(&frame_group), &[]);
 			if let Some((synced, mega_vb, mega_ib, _, bindless_bg, _)) = &gpu_driven {
 				let stride_bytes = synced.bucket_stride as u64 * indirect::INDIRECT_INDEXED_STRIDE;
@@ -10856,10 +10862,74 @@ impl Renderer {
 				self.draw_decal(&mut pass, groups, draw);
 			}
 			profile.end(&mut pass, decal_time);
-			if !split {
+			if !split && !shades_picture {
 				let transparent_time = profile.start(&mut pass, "main transparent");
 				draw_transparent(&mut pass, true, true, &mut first_run.clone());
 				profile.end(&mut pass, transparent_time);
+			}
+		}
+		if let (true, Some(copy), Some(copy_view)) = (shades_picture, &scene_copy, &scene_copy_view) {
+			if color_msaa_view.is_none() {
+				encoder.copy_texture_to_texture(color.as_image_copy(), copy.as_image_copy(), wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 });
+			}
+			let (layout, pipeline) = self.pipelines.soft_shade(samples);
+			let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("soft shade"),
+				layout,
+				entries: &[
+					wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
+					wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(occlusion) },
+					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(copy_view) },
+					wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
+					wgpu::BindGroupEntry { binding: 4 + (samples > 1) as u32, resource: wgpu::BindingResource::TextureView(&depth_view) },
+				],
+			});
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("soft shade"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: scene_view,
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: profile.pass("soft shade"),
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(pipeline);
+			pass.set_bind_group(0, &group, &[]);
+			pass.draw(0..3, 0..1);
+			drop(pass);
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("after soft shade"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: scene_view,
+					depth_slice: None,
+					resolve_target: opaque_resolve,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+					view: &depth_view,
+					depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if split || legacy_targets.is_some() || opaque_share { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+					stencil_ops: None,
+				}),
+				timestamp_writes: profile.pass("after soft shade"),
+				occlusion_query_set: None,
+			});
+			// adornments and constraints' pieces take none of it, and opaque water none that is measured: drawn over themselves again
+			pass.set_bind_group(0, opaque_group.as_ref().unwrap_or(&frame_group), &[]);
+			let unshaded = |draw: &&DrawItem| if draw.water_mirrors { demote_water_mirrors } else { !draw.transparent && !draw.decal && (!draw.occludes || draw.water) };
+			let unshaded: Vec<&DrawItem> = if gpu_driven.is_some() {
+				prepared.draws.iter().filter(unshaded).filter(|draw| draw.in_frustum(&frustum)).collect()
+			} else {
+				visible_draws.iter().copied().filter(unshaded).collect()
+			};
+			for double_sided in [false, true] {
+				draw_opaque(&mut pass, &mut unshaded.iter().copied().filter(|draw| draw.double_sided == double_sided), double_sided);
+			}
+			if !split {
+				pass.set_bind_group(0, &frame_group, &[]);
+				draw_transparent(&mut pass, true, true, &mut first_run.clone());
 			}
 		}
 		spans.mark("main pass");
@@ -10922,7 +10992,7 @@ impl Renderer {
 			drop(pass);
 			texture
 		});
-		if let Some(copy) = &glass_copy {
+		if let Some(copy) = scene_copy.as_ref().filter(|_| has_glass) {
 			if color_msaa_view.is_none() {
 				encoder.copy_texture_to_texture(color.as_image_copy(), copy.as_image_copy(), wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 });
 			}

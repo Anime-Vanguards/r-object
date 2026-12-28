@@ -65,6 +65,7 @@ const AO: &str = include_str!("../../shaders/ao.wgsl");
 const OPAQUE_SHARE: &str = include_str!("../../shaders/opaque_share.wgsl");
 const FIELD_DEPTH: &str = include_str!("../../shaders/field_depth.wgsl");
 const WATER_DEPTH: &str = include_str!("../../shaders/water_depth.wgsl");
+const SOFT_SHADE: &str = include_str!("../../shaders/soft_shade.wgsl");
 /// A window's world's opaque share (`ViewImage::opaque_share`)
 pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -226,12 +227,14 @@ pub enum Key {
 	SkySimple(u32),
 	/// A decal of an adornment drawn on top of everything (HandleAdornment.AlwaysOnTop), by sample count.
 	DecalOnTop(u32),
+	/// LightingStyle Soft's occlusion on the opaque picture, by sample count (soft_shade.wgsl)
+	SoftShade(u32),
 }
 
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 119;
+	pub const COUNT: usize = 122;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -255,6 +258,7 @@ impl Key {
 			Key::SkySimple(samples) => Key::SkySimple(listed(samples)),
 			Key::DecalOnTop(samples) => Key::DecalOnTop(listed(samples)),
 			Key::BallOutline(samples) => Key::BallOutline(listed(samples)),
+			Key::SoftShade(samples) => Key::SoftShade(listed(samples)),
 			other => other,
 		}
 	}
@@ -322,6 +326,7 @@ impl Key {
 			Key::BloomLowUp => 97,
 			Key::Finished(double_sided) => 98 + double_sided as usize,
 			Key::FinishedImage => 100,
+			Key::SoftShade(samples) => 119 + sample(samples),
 		}
 	}
 
@@ -363,6 +368,7 @@ impl Key {
 		keys.extend(SAMPLE_COUNTS.map(Key::BallOutline));
 		keys.extend(SAMPLE_COUNTS.map(Key::WaterBack));
 		keys.extend(SAMPLE_COUNTS.map(Key::WaterOpaqueBack));
+		keys.extend(SAMPLE_COUNTS.map(Key::SoftShade));
 		keys
 	}
 }
@@ -379,6 +385,7 @@ enum Module {
 	SunBlur,
 	OpaqueShare,
 	FieldDepth,
+	SoftShade,
 }
 
 /// [`Pipelines::highlight_cutout`]'s, as [`super::ids::IdPipelines`]' `highlight_depth` and `highlight_ids`
@@ -495,6 +502,8 @@ pub struct Pipelines {
 	opaque_share_layouts: [wgpu::BindGroupLayout; 2],
 	/// The depth of field's depth (`Key::FieldDepth`): the samples' and the single-sampled one
 	field_depth_layout: wgpu::BindGroupLayout,
+	/// LightingStyle Soft's occlusion on the opaque picture (`Key::SoftShade`), by whether the depth is multisampled
+	soft_shade_layouts: [wgpu::BindGroupLayout; 2],
 	/// The frame's bind group alone (the shadow passes' layout)
 	shadow_pipeline_layout: wgpu::PipelineLayout,
 	/// The frame's and a material's bind groups
@@ -511,7 +520,7 @@ pub struct Pipelines {
 	bloom_pipeline_layout: wgpu::PipelineLayout,
 	ao_resolve_pipeline_layout: wgpu::PipelineLayout,
 	ao_pipeline_layout: wgpu::PipelineLayout,
-	modules: [OnceLock<wgpu::ShaderModule>; 9],
+	modules: [OnceLock<wgpu::ShaderModule>; 10],
 	pipelines: [OnceLock<wgpu::RenderPipeline>; Key::COUNT],
 	/// Lazy bindless mesh pipelines (indexed by `sample_index * 2 + double_sided`).
 	opaque_bindless: [OnceLock<wgpu::RenderPipeline>; SAMPLE_COUNTS.len() * 2],
@@ -833,6 +842,19 @@ impl Pipelines {
 				count: None,
 			}),
 		});
+		let soft_shade_layouts = [false, true].map(|samples| {
+			let depth = if samples { multisampled(5, unfiltered) } else { texture_entry(4, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Depth) };
+			device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+				label: Some("soft shade"),
+				entries: &[
+					buffer_entry(0, wgpu::BufferBindingType::Uniform),
+					texture_entry(1, wgpu::TextureViewDimension::D2, float),
+					texture_entry(2, wgpu::TextureViewDimension::D2, float),
+					sampler_entry(3, wgpu::SamplerBindingType::Filtering),
+					depth,
+				],
+			})
+		});
 		let bloom_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
 			label: Some("bloom"),
 			bind_group_layouts: &[&bloom_layout],
@@ -859,6 +881,7 @@ impl Pipelines {
 			residency_layout,
 			opaque_share_layouts,
 			field_depth_layout,
+			soft_shade_layouts,
 			shadow_pipeline_layout: shadow_layout,
 			mesh_pipeline_layout: mesh_layout,
 			software,
@@ -917,6 +940,7 @@ impl Pipelines {
 				Module::SunBlur => ("sun blur", format!("const SOFTWARE: bool = {};\n{}\n{}", self.software, fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
 				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),
+				Module::SoftShade => ("soft shade", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("soft_shade.wgsl", SOFT_SHADE))),
 			};
 			let source = for_browser(source);
 			self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
@@ -1022,6 +1046,7 @@ impl Pipelines {
 			Key::AoPrepassCoverageSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.mesh_pipeline_layout, "fs_ao_prepass_coverage_samples", AO_SAMPLES),
 			Key::OpaqueShare(multisampled) => self.opaque_share_pipeline(multisampled),
 			Key::FieldDepth(nearest) => self.field_depth_pipeline(nearest),
+			Key::SoftShade(samples) => self.soft_shade_pipeline(samples),
 			Key::Opaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque", cull(double_sided), None, true, all),
 			Key::OpaqueSimple(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque_simple", cull(double_sided), None, true, all),
 			Key::OnTop(samples, double_sided) => self.mesh_pipeline_compare("vs_main", &[Vertex::layout()], samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all, wgpu::CompareFunction::Always),
@@ -1261,6 +1286,35 @@ impl Pipelines {
 		})
 	}
 
+	/// Multiplies the scene target by what the pass writes
+	fn soft_shade_pipeline(&self, samples: u32) -> wgpu::RenderPipeline {
+		let entry = if samples > 1 { "fs_soft_shade_samples" } else { "fs_soft_shade" };
+		let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+			label: Some("soft shade"),
+			bind_group_layouts: &[&self.soft_shade_layouts[(samples > 1) as usize]],
+			push_constant_ranges: &[],
+		});
+		let module = self.module(Module::SoftShade);
+		let factors = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+		let blend = wgpu::BlendState { color: factors(wgpu::BlendFactor::Zero, wgpu::BlendFactor::Src), alpha: factors(wgpu::BlendFactor::Zero, wgpu::BlendFactor::One) };
+		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+			label: Some(entry),
+			layout: Some(&layout),
+			vertex: wgpu::VertexState { module, entry_point: Some("vs_fullscreen"), buffers: &[], compilation_options: Default::default() },
+			primitive: Default::default(),
+			depth_stencil: None,
+			multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+			fragment: Some(wgpu::FragmentState {
+				module,
+				entry_point: Some(entry),
+				targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::COLOR })],
+				compilation_options: Default::default(),
+			}),
+			multiview: None,
+			cache: self.cache.as_ref(),
+		})
+	}
+
 	fn bloom_pipeline(&self, entry: &str, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
 		let module = self.module(Module::Bloom);
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1390,6 +1444,11 @@ impl Pipelines {
 	/// or a multisampled one.
 	pub fn opaque_share(&self, multisampled: bool) -> (&wgpu::BindGroupLayout, &wgpu::RenderPipeline) {
 		(&self.opaque_share_layouts[multisampled as usize], self.get(Key::OpaqueShare(multisampled)))
+	}
+
+	/// LightingStyle Soft's occlusion on the opaque picture: its bindings' layout and its pipeline.
+	pub fn soft_shade(&self, samples: u32) -> (&wgpu::BindGroupLayout, &wgpu::RenderPipeline) {
+		(&self.soft_shade_layouts[(samples > 1) as usize], self.get(Key::SoftShade(samples)))
 	}
 
 	/// The pipelines of a clip's occlusion kept between frames (render::ao::AoHistory, ao.wgsl

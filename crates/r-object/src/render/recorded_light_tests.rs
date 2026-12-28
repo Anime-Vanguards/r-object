@@ -707,7 +707,7 @@ fn a_turned_wall_holds_back_a_soft_lamps_light_as_recorded() {
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (corner + Vec3::new(dx, -4.0, dz), [level; 3])));
 }
 
-/// Under LightingStyle Soft contact shade goes by the light as ExposureCompensation leaves it (mesh.wgsl `soft_occlusion`): a light grey
+/// Under LightingStyle Soft contact shade goes by the light as ExposureCompensation leaves it (common.wgsl `soft_left`): a light grey
 /// corner with two blocks under an even Ambient of (255, 180, 128), at three exposures (studio-automation 3d-light/lane-voxel-lamps, its
 /// pictures `exposure-minus2`, `exposure-minus1` and `exposure-plus1`, the place's Technology Voxel, Studio 0.751). Behind the top of the
 /// larger block, at the back wall's foot and at the left wall's. By the light before the exposure the first point was 6.6 and 5.1 of 255 too
@@ -739,7 +739,7 @@ fn soft_contact_shade_goes_by_the_exposed_light_as_recorded() {
 	}
 }
 
-/// What LightingStyle Soft's contact shade leaves where Realistic's leaves more or less (mesh.wgsl `soft_occlusion`): four greys behind black bars
+/// What LightingStyle Soft's contact shade leaves where Realistic's leaves more or less (common.wgsl `soft_left`): four greys behind black bars
 /// under an Ambient of 1, both styles (studio-public-api 3d-surface/ao-greys-white-realistic and ao-greys-white-soft, Studio 0.751).
 /// `recorded` is, for each grey, the last of Realistic's levels that is deep shade, 0.4 to 0.65 of the plain light, and the level Soft shows
 /// where Realistic shows the first of each pair. The two pictures drawn here are held against each other, so the shade's own shape
@@ -801,6 +801,44 @@ fn soft_contact_shade_beside_realistics_as_recorded() {
 	assert!(mean(&middle_deep).abs() < 0.35, "Soft {} off the recording in the deep shade of the two middle greys", mean(&middle_deep));
 }
 
+/// Which colour LightingStyle Soft's contact shade goes by: not the pixel's own but the picture's at half its size (soft_shade.wgsl), so a black bar
+/// deepens the shade on the grey beside it. The scene of [`soft_contact_shade_beside_realistics_as_recorded`] and its recordings (studio-public-api
+/// 3d-surface/ao-greys-white-realistic and ao-greys-white-soft, Studio 0.751), in the recording's own pixels: the two or three columns of
+/// grey next to a bar's edges, and how much lighter Soft is there than Realistic. By the pixel's own colour Soft was up to 12 of 255 too light.
+#[test]
+fn soft_contact_shade_goes_by_the_picture_at_half_its_size_as_recorded() {
+	let parts: Vec<PartSpec> = [77, 140, 204, 255]
+		.into_iter()
+		.enumerate()
+		.flat_map(|(i, grey)| {
+			let at = Vec3::new(4.0 * i as f32 - 6.0, 2.0, 0.0);
+			let boxes = [([grey; 3], at - Vec3::Z * 2.0, Vec3::new(4.0, 30.0, 1.0)), ([0; 3], at - Vec3::Z * 0.25, Vec3::new(0.5, 30.0, 0.5))];
+			boxes.map(|(color, at, size)| PartSpec { color, cast_shadow: false, ..floor(at, size) })
+		})
+		.collect();
+	let even = Color3::new(1.0, 1.0, 1.0);
+	// (the recording is 2880 x 1620 at a field of view of 40; this is its middle, an even number of pixels in from each side, so that the
+	// same pixels make one of the half-size picture's)
+	let (width, height) = (1200, 360);
+	let fov = 2.0 * (20.0f32.to_radians().tan() * height as f32 / 1620.0).atan().to_degrees();
+	let camera = CameraSpec::LookAt { eye: [0.0, 2.0, 15.0], target: [0.0, 2.0, 0.0], fov };
+	let view = ViewRequest { width: width as u32, height: height as u32, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let [realistic, soft] = [0, crate::scene::environment::LIGHTING_STYLE_SOFT].map(|style| {
+		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
+		scene.environment.lighting_style = style;
+		views.draw(&scene, &view)
+	});
+	// the recording's column, and Soft's level there less Realistic's
+	let recorded = [(1104, 15.1), (1105, 11.9), (1189, 10.0), (1190, 14.0), (1191, 15.2), (1688, 31.0), (1689, 28.5), (1690, 23.9), (1774, 25.0), (1775, 30.7), (1776, 28.0)];
+	// the mean of 32 rows, along which nothing changes
+	let level = |pixels: &[[f32; 3]], x: usize| (height / 2 - 16..height / 2 + 16).map(|y| pixels[y * width + x][1]).sum::<f32>() / 32.0;
+	let off = recorded.map(|(x, lighter): (usize, f32)| level(&soft, x - 840) - level(&realistic, x - 840) - lighter);
+	let mean = off.iter().sum::<f32>() / off.len() as f32;
+	assert!(off.iter().all(|off| off.abs() < 2.5) && mean.abs() < 0.8, "Soft less Realistic is {off:?} of 255 off the recording's, {mean} in the mean");
+}
+
 /// Under LightingStyle Soft a Neon block's own light takes contact shade at its foot, as any light does; under Realistic it takes none. Its light is
 /// just over what the glow starts at, so the glow on the floor before it shows the shade several times enlarged (studio-public-api
 /// 3d-surface/ao-foot-neon-soft, Studio 0.751). Under the law before this one, a power of `seen`, the floor before the foot was up to 8.8 of 255 too
@@ -831,7 +869,7 @@ fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, fov, recorded.into_iter().map(|(point, level)| (Vec3::from(point), level)));
 }
 
-/// Under LightingStyle Soft contact shade acts on a surface's light as the scene stores it, at most 7.75 (mesh.wgsl `soft_shade`): a Neon ball gives
+/// Under LightingStyle Soft contact shade acts on a surface's light as the scene stores it, at most 7.75 (soft_shade.wgsl): a Neon ball gives
 /// off 25, and by that it would take no shade at its foot and its glow on the floor before it none either. The ball of the scene board's
 /// lighting-style/shiny-Compatibility-Soft-quality (our own automation tool, both takes the same), down its middle: the green of the ball, then
 /// the red its glow gives the floor. The floor here is an even Ambient's, as light as that scene's in red but not in green and blue, so those

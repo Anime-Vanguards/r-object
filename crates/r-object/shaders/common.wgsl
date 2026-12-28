@@ -493,6 +493,17 @@ const EXPOSED_CAP: f32 = 7.759;
 // (scene_scale_tests.rs)
 const WHITE_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 
+// What LightingStyle Soft's ambient occlusion leaves of a light as the scene stores it, its root: it acts on all the light a surface shows, the
+// sun's, the sky's reflection and Neon's glow with the ambient and sky light, where Realistic's takes the last two alone; and the more light there
+// is, the less of it goes, channel by channel. It is the published fit of light that bounces about in a crease (Jimenez et al., "Practical Realtime
+// Strategies for Accurate Indirect Occlusion", 2016: `bounced` with its numbers). A stored value `c`, 1 at EXPOSED_CAP, stands for the surface's
+// albedo, and `a`, the occlusion, is the root of what Realistic leaves of the light. Nothing is fitted here: 0.10, 0.17 and 0.28 of 255 left on four
+// greys behind bars, on slots in deep shade and on strips of six colours (notes/render.md)
+fn soft_left(a: f32, c: vec3<f32>) -> vec3<f32> {
+	let bounced = ((a * (2.0404 * c - 0.3324) - 4.7951 * c + 0.6417) * a + 2.7552 * c + 0.6903) * a;
+	return max(vec3<f32>(a), bounced);
+}
+
 // The clip position of a place in the world, summed as a client sums it: x, then y, then z, then the translation, each product and its sum
 // rounded once. The rounding shows where two faces lie in one plane: a million studs up, where heights go in steps of 0.0625, it decides which
 // strip of a thin plate shows through the floor under it (far_plane_tests.rs `a_plate_a_million_studs_up_shows_in_the_strip_recorded`; of 480

@@ -42,6 +42,7 @@ pub const SHADERS: &[(&str, &str)] = &[
 	("shadow.wgsl", include_str!("../../shaders/shadow.wgsl")),
 	("shadow_blur.wgsl", include_str!("../../shaders/shadow_blur.wgsl")),
 	("sky.wgsl", include_str!("../../shaders/sky.wgsl")),
+	("soft_shade.wgsl", include_str!("../../shaders/soft_shade.wgsl")),
 	("sun_rays.wgsl", include_str!("../../shaders/sun_rays.wgsl")),
 	("voxel_field.wgsl", include_str!("../../shaders/voxel_field.wgsl")),
 	("voxel_read.wgsl", include_str!("../../shaders/voxel_read.wgsl")),
