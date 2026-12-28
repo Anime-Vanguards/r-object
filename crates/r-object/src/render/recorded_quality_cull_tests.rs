@@ -1,9 +1,9 @@
 // parity-page: measured-rules group="Parts too far or too small at a graphics quality level"
 //! Which parts each graphics quality level leaves out for being too far away or too small, against a Roblox client: ladders of 41
 //! parts, each zoomed in on until its limit is known to a hundredth of a percent, and a field of 500 blocks, told by the documented
-//! counter `Stats.SceneTriangleCount` (client 0.751.0.7511587, inbox-r-object-99/limits.luau, one session a level, the level read
-//! back). A Part, a MeshPart, a union, a part with a Decal, a Decal on an invisible part and a Brick SpecialMesh have the
-//! same limits.
+//! counter `Stats.SceneTriangleCount` (client 0.751.0.7511587 run by our own automation tool: studio-automation
+//! inbox-r-object-99/limits.luau, two sessions a level, which agree to the last digit; the level read back). A Part, a MeshPart, a
+//! union, a part with a Decal, a Decal on an invisible part and a Brick SpecialMesh have the same limits.
 
 use glam::{Affine3A, Quat, Vec3};
 
