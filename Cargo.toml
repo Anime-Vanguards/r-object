@@ -163,6 +163,8 @@ opt-level = 1
 # (vendor/rbx_dom_weak/README.md)
 [patch.crates-io]
 rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
+# (its table of names starts small: vendor/ustr/README.md)
+ustr = { path = "vendor/ustr" }
 
 # Slower whole-program build for distribution and benchmarks
 [profile.dist]
