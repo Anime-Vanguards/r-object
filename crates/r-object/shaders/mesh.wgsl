@@ -1000,6 +1000,13 @@ fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
 }
 
 
+// What a metal mirrors with, the sky, the sun and lamps alike: its colour as the colour map decodes. What every colour map loses
+// (TEXTURE_ALBEDO_SCALE and the two beside it, `colour_loss`; 1 without a map) it loses only where it scatters light, which a metal's does
+// at EnvironmentSpecularScale 0. notes/materials.md, "Metals mirror with their map's own decode"
+fn mirrored_colour(albedo: vec3<f32>, colour_loss: vec3<f32>) -> vec3<f32> {
+	return min(albedo / colour_loss, vec3<f32>(1.0));
+}
+
 // What is left of a surface's sky specular (x) and metalness (y) at its view depth (notes/render.md
 // "Specular fade"): Studio fades both linearly to none, at 1 / frame.specular_fade.x and .y studs
 // (render::materials SPECULAR_FADE; ibl-fade: spheres as large on screen from 10 to 1000 studs, a
@@ -1012,7 +1019,7 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 }
 
 // The direct light, the sun's and local lights': the diffuse light Lambert's, (1 - m)(1 - s F) of the albedo; the
-// specular D V F (`highlight_lobe`) with Schlick's F = F0 + (1 - F0)(1 - v·h)⁵, F0 = mix(0.04, albedo, m): one lobe for
+// specular D V F (`highlight_lobe`) with Schlick's F = F0 + (1 - F0)(1 - v·h)⁵, F0 = mix(0.04, `mirrored_colour`, m): one lobe for
 // dielectrics and metals, m the metalness and s EnvironmentSpecularScale, both times the fade with the view depth.
 // `wrap` raises the n·l both terms take (at most 1; a SurfaceLight's face, `local_lights`: its specular takes the
 // size term as its diffuse does, notes/render.md "Local lights"), but not the one its masking goes by (`highlight_lobe`).
@@ -1611,6 +1618,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		emissive_texel = emissive_sample.rrr;
 	}
 	var own_colour = base;
+	// what the colour map took from the part's colour besides its decode (the textures' loss), 1 without a map: light a metal mirrors
+	// doesn't lose it (`mirrored_colour`)
+	var colour_loss = vec3<f32>(1.0);
 	// the colour map as decoded, before the textures' loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
 	var colour_map = texel.rgb / albedo_scale;
@@ -1627,14 +1637,19 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// Overlay map at alpha 0.5 as the gamma-2 mix of Color x colour and the map, within 3 %)
 			let map = texel.rgb * instance.tint.rgb;
 			// tint.w is the face decal's opacity, 1 for other overlays.
-			let mixed = mix(sqrt(base), sqrt(map), texel.a * instance.tint.w);
+			let part = sqrt(base);
+			let mixed = mix(part, sqrt(map), texel.a * instance.tint.w);
 			base = mixed * mixed;
+			// (the map's part of the mix alone loses)
+			let whole = mix(part, sqrt(map / albedo_scale), texel.a * instance.tint.w);
+			colour_loss = select(base / (whole * whole), vec3<f32>(1.0), base <= vec3<f32>(0.0));
 		} else if ((flags & TEX_ALPHA_TINTMASK) != 0u && (flags & TEX_MATERIAL) != 0u) {
 			// built-in packs: the part colour mixed towards white by the alpha in Roblox's gamma-2
 			// colour space, then squared (material-tint: black, gray and blue Brick, CeramicTiles,
 			// Carpet and WoodPlanks per pixel, rms 0.0095 against 0.071 for a linear mix)
 			let tint = mix(vec3<f32>(1.0), sqrt(base), texel.a);
 			base = texel.rgb * tint * tint;
+			colour_loss = vec3<f32>(albedo_scale);
 		} else if ((flags & TEX_ALPHA_TINTMASK) != 0u) {
 			// a SurfaceAppearance: the stored texel times Color mixed from white by the alpha, both as
 			// stored, then decoded as the map is (tintmask-ramp: an 8-step alpha ramp of (0.8, 0.5, 0.3)
@@ -1646,6 +1661,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 				colour_map = srgb_to_linear(stored);
 			}
 			base = colour_map * albedo_scale;
+			colour_loss = vec3<f32>(albedo_scale);
 		} else if (corners.older) {
 			base = terrain_shifted(texel.rgb, instance.tint.rgb);
 			// CrackedLava's glow: the texel in the slot's colour, stronger where the map's own is brighter, whatever that colour
@@ -1658,6 +1674,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// TextureID within 1 of 255 of texel² x 0.97 to 0.98 x colour², whatever the part's Color); a
 			// SurfaceAppearance's map in AlphaMode Transparency multiplies the appearance's Color
 			base *= texel.rgb;
+			colour_loss = vec3<f32>(albedo_scale);
 			// (so the image is the colour Glass tints the sky it mirrors by, too; a material's map isn't)
 			if ((flags & TEX_MATERIAL) == 0u) {
 				own_colour *= colour_map;
@@ -1707,7 +1724,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	surface.metalness = fade.y * map_metalness * specular_scale;
 	// the sky specular's level: s and the fade
 	let sky_specular = fade.x * specular_scale;
-	let f0 = mix(vec3<f32>(surface.f0), surface.albedo, surface.metalness);
+	let f0 = mix(vec3<f32>(surface.f0), mirrored_colour(surface.albedo, colour_loss), surface.metalness);
 	surface.specular_f0 = f0;
 	// the sun's and local lights' diffuse gives up what the surface reflects of them (`direct_light`), s and the fade
 	// of it; where there is no half vector what the sky specular reflects head-on
@@ -2570,6 +2587,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	}
 	var roughness = clamp(instance.params.x, 0.0, 1.0);
 	var metalness = instance.params.y;
+	var colour_loss = 1.0;
 	let gn = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
 	var n = gn;
 
@@ -2579,11 +2597,13 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		let uv = select(input.uv, tiles + instance.tiling.xy, (flags & TEX_MATERIAL) != 0u);
 		if ((flags & TEX_COLOR) != 0u) {
 			let raw = smooth_mips(input.instance, MAT_COLOR, uv);
-			var tex = raw.rgb * raw.rgb * select(TEXTURE_ALBEDO_SCALE, MATERIAL_ALBEDO_SCALE, (flags & TEX_MATERIAL) != 0u);
+			colour_loss = select(TEXTURE_ALBEDO_SCALE, MATERIAL_ALBEDO_SCALE, (flags & TEX_MATERIAL) != 0u);
+			var tex = raw.rgb * raw.rgb;
 			if ((flags & TEX_SRGB) != 0u) {
-				tex = srgb_to_linear(raw.rgb) * MAP_ALBEDO_SCALE;
+				colour_loss = MAP_ALBEDO_SCALE;
+				tex = srgb_to_linear(raw.rgb);
 			}
-			base *= tex;
+			base *= tex * colour_loss;
 		}
 		if ((flags & TEX_ROUGHNESS) != 0u) {
 			let rs = smooth_mips(input.instance, MAT_ROUGHNESS, uv);
@@ -2618,7 +2638,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let spec_scale = frame.environment.y;
 	let eff_metal = fade.y * metalness * spec_scale;
 	let sky_spec = fade.x * spec_scale;
-	let f0 = mix(vec3<f32>(instance.specular.x), base, eff_metal);
+	let f0 = mix(vec3<f32>(instance.specular.x), mirrored_colour(base, vec3<f32>(colour_loss)), eff_metal);
 
 	var surface: Surface;
 	surface.albedo = base;

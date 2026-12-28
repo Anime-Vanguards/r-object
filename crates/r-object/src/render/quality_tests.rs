@@ -212,6 +212,48 @@ fn the_lower_shadings_keep_the_diffuse_the_sky_specular_leaves() {
 	}
 }
 
+/// The Metal plate of the two tests below, in the light of a sky of one colour alone.
+struct MetalPlate {
+	views: Views,
+	scene: Scene,
+}
+
+impl MetalPlate {
+	fn new() -> Self {
+		let views = Views::with(|state| super::direct_light_tests::serve_even_maps(state, 1088, [[227; 3], [127, 127, 255], [255; 3], [45; 3]]));
+		let mut model = ModelBuilder::new("Metal");
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.2, 0.0)), size: Vec3::new(12.0, 0.4, 12.0), color: [163, 162, 165], material: 1088, ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 1.0, 1.0);
+		(environment.brightness, environment.global_shadows) = (0.0, false);
+		Self { views, scene }
+	}
+
+	/// Its mean red, green and blue (0-255) from `height` studs over it, under a sky of this colour.
+	fn shown(&mut self, sky: [u8; 3], height: f32, quality: u32) -> [f32; 3] {
+		self.scene.environment.sky = Some(self.views.sky(sky));
+		let fov = 2.0 * (4.0f32 / height).atan().to_degrees();
+		self.views.channels(&self.scene, view(Vec3::new(0.0, height, 0.05), Vec3::ZERO, fov, Some(quality)))
+	}
+}
+
+/// What Metal mirrors it mirrors with its colour map's own decode, without the 2.65 % the map loses where it scatters light (mesh.wgsl
+/// `mirrored_colour`): the plate below at level 21, in red and green. With the loss the white sky's four levels are 2.0 to 2.3 too low.
+/// Blue is left out: it comes out 1.6 to 2.3 too low, since the mirrored sky is stored with a loss of 4.7 % in blue that a client's poles
+/// don't have under an even sky (environment::FILTERED_STEPS, measured at lower angles).
+/// Source: studio-automation measure-doc/rules-packs (2026-12-24, two takes)
+#[test]
+fn metal_mirrors_the_sky_with_its_maps_own_decode() {
+	let mut plate = MetalPlate::new();
+	for (sky, height, client) in
+		[([255, 255, 255], 20.0, [144.3f32, 143.3]), ([255, 255, 255], 150.0, [136.0, 135.1]), ([89, 169, 226], 20.0, [28.8, 83.9]), ([89, 169, 226], 150.0, [26.3, 77.8])]
+	{
+		let [red, green, _] = plate.shown(sky, height, 21);
+		assert!((red - client[0]).abs() < 1.5 && (green - client[1]).abs() < 1.5, "sky {sky:?}, {height} studs: {red:.1} {green:.1}, the client {client:?}");
+	}
+}
+
 /// A Metal plate under a sky of one colour, seen from 20 and from 150 studs over it, the focus on the plate. In the client the
 /// level counts at both distances: at 7 the plate reads 127 of 255 from 20 studs where it reads 144 at 21, under a white sky, and
 /// 147 against 136 from 150 studs, past that level's 55 studs of high-quality shading. The skies are even pictures the client
@@ -221,13 +263,7 @@ fn the_lower_shadings_keep_the_diffuse_the_sky_specular_leaves() {
 #[test]
 #[ignore = "known failing: 7 of 12 views differ, 4 of them at level 7: blue sky, 20 studs: [29.0, 82.4, 124.7], the client [23.2, 71.3, 109.3]; blue sky, 150 studs: [31.0, 88.0, 133.0], the client [25.0, 74.0, 114.8]; white sky, 20 studs: [144.0, 142.0, 143.1], the client [127.5, 126.8, 128.7]; and more"]
 fn metals_reflect_the_sky_within_the_high_quality_radius() {
-	let views = Views::with(|state| super::direct_light_tests::serve_even_maps(state, 1088, [[227; 3], [127, 127, 255], [255; 3], [45; 3]]));
-	let mut model = ModelBuilder::new("Metal");
-	model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.2, 0.0)), size: Vec3::new(12.0, 0.4, 12.0), color: [163, 162, 165], material: 1088, ..Default::default() });
-	let mut scene = crate::scene::extract::extract(&model.into_document());
-	let environment = &mut scene.environment;
-	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 1.0, 1.0);
-	(environment.brightness, environment.global_shadows) = (0.0, false);
+	let mut plate = MetalPlate::new();
 	let mut apart = Vec::new();
 	for (sky, height, quality, client) in [
 		([89, 169, 226], 20.0, 7, [23.2, 71.3, 109.3]),
@@ -243,9 +279,7 @@ fn metals_reflect_the_sky_within_the_high_quality_radius() {
 		([255, 255, 255], 150.0, 21, [136.0, 135.1, 137.2]),
 		([255, 255, 255], 150.0, 18, [134.8, 133.9, 136.3]),
 	] {
-		scene.environment.sky = Some(views.sky(sky));
-		let fov = 2.0 * (4.0f32 / height).atan().to_degrees();
-		let shown = views.channels(&scene, view(Vec3::new(0.0, height, 0.05), Vec3::ZERO, fov, Some(quality)));
+		let shown = plate.shown(sky, height, quality);
 		if shown.iter().zip(client).any(|(shown, client): (&f32, f32)| (shown - client).abs() > 2.0) {
 			apart.push(format!("sky {sky:?}, {height} studs, level {quality}: {shown:.1?}, the client {client:?}"));
 		}

@@ -471,8 +471,9 @@ const FACE_RIGHT = array<vec3<f32>, 6>(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(-1.0
 const FACE_DOWN = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0));
 
 const PI: f32 = 3.14159265359;
-// what a colour texture reflects of its decode: an image (a Decal's, a Texture's, a mesh's TextureID), a material's or SurfaceAppearance's
-// map kept as sRGB (TEX_SRGB), and a material's map in a client's own packing. Over the scene board's floors under Decals and Textures and
+// what a colour texture scatters of its decode (a metal mirrors with all of it, mesh.wgsl `mirrored_colour`): an image (a Decal's, a
+// Texture's, a mesh's TextureID), a material's or SurfaceAppearance's map kept as sRGB (TEX_SRGB), and a material's map in a client's own
+// packing. Over the scene board's floors under Decals and Textures and
 // at grazing angles (57 scenes, studio-automation sim-53d9d2c) the images ask for 0.976 / 0.977 / 0.974 per channel, and white blocks of
 // the eight materials whose maps always start in a side's corner, under ambient light alone (automation/3d-surface/lane-mat-amb-s0), show
 // 0.9758 +- 0.0005 of their unpacked maps' decode against SmoothPlastic. Packed as a client packs them they show 0.9735 +- 0.0005: a card

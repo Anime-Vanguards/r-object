@@ -149,20 +149,30 @@ fn highlight(roughness: f32, nh: f32, mean: f32) -> f32 {
 fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (view, [x, y, normal]) = frame(place);
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
-	let (albedo, metalness, roughness) = match plate.maps {
-		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
+	// what it scatters light with, and what a metal of it mirrors with: a colour map's loss is the first's alone (mesh.wgsl
+	// `mirrored_colour`)
+	let ((albedo, mirrored), metalness, roughness) = match plate.maps {
+		Some((color, metalness, roughness)) => {
+			let color = color as f32 / 255.0;
+			((materials::TEXTURE_ALBEDO * color, color), metalness as f32 / 255.0, roughness as f32 / 255.0)
+		}
 		None if plate.decal || plate.own => {
 			let (roughness, metalness): (f32, f32) = match plate.material {
 				_ if plate.variant => METAL_MAPS[0].map(|(left, right)| (left as f32 + right as f32) / 510.0).into(),
 				1088 => METAL_MAPS[plate.use_2022 as usize].map(|(left, right)| (left as f32 + right as f32) / 510.0).into(),
 				material => materials::decal_shine(material, plate.use_2022, |_| None),
 			};
-			(0.0, metalness, roughness)
+			((0.0, 0.0), metalness, roughness)
 		}
-		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, GLASS_ROUGHNESS as f32 / 255.0),
-		// (a material's packed colour map: shaders/common.wgsl MATERIAL_ALBEDO_SCALE)
-		None if plate.material == 1088 => (0.9735 * (plate.color as f32 / 255.0).powi(2), 1.0, EVEN_METAL[3][0] as f32 / 255.0),
-		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
+		None => {
+			let color = (plate.color as f32 / 255.0).powi(2);
+			match plate.material {
+				1568 => ((color, color), 0.0, GLASS_ROUGHNESS as f32 / 255.0),
+				// (a material's packed colour map: shaders/common.wgsl MATERIAL_ALBEDO_SCALE)
+				1088 => ((0.9735 * color, color), 1.0, EVEN_METAL[3][0] as f32 / 255.0),
+				_ => ((color, color), 0.0, 0.4),
+			}
+		}
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = plate.normal.map_or(Vec2::ZERO, |(nx, ny)| Vec2::new(nx as f32, ny as f32) / 127.5 - 1.0);
@@ -174,7 +184,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let m = metalness * scale * fade;
-	let f0 = 0.04 * (1.0 - m) + albedo * m;
+	let f0 = 0.04 * (1.0 - m) + mirrored * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
 	// per π of the sun's radiance, as the diffuse term is
 	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + highlight(roughness, nh, (nl + nv) / 2.0) * f)
