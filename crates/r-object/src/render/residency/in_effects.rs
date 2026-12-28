@@ -71,6 +71,9 @@ pub struct WholeCache {
 	pub guards: HashMap<usize, std::sync::Weak<MaterialBinding>>,
 	#[doc(hidden)]
 	pub groups: Arc<HashMap<usize, wgpu::BindGroup>>,
+	/// A full GPU left maps of the last frame's short: the groups of the parts marked [`UNREAD`] are made again
+	#[doc(hidden)]
+	pub short: bool,
 }
 
 struct Seen {

@@ -228,7 +228,8 @@ impl Renderer {
 	/// Fast path for live views (`whole == true`) keeping a `ClipResidency`: checks only parts whose
 	/// `PreparedPart::id` changed, loads any unloaded maps to base 0, and reuses the cached `ViewGroups`
 	/// with zero per-frame frustum cull or HashMap rebuild when steady-state materials are unchanged.
-	pub(super) fn view_groups_whole(&self, prepared: &Prepared, clip: &ClipResidency, report: &mut Report, degrade: bool) -> Result<ViewGroups> {
+	#[doc(hidden)]
+	pub fn view_groups_whole(&self, prepared: &Prepared, clip: &ClipResidency, report: &mut Report, degrade: bool) -> Result<ViewGroups> {
 		let start = Instant::now();
 		let mut cache = clip.whole.lock();
 		if let Some(whole) = cache.as_mut()
@@ -237,6 +238,9 @@ impl Renderer {
 			let mut changed_materials: Vec<&Arc<MaterialBinding>> = Vec::new();
 			let mut changed_parts: Vec<usize> = Vec::new();
 			let mut seen = std::collections::HashSet::new();
+			// (after a frame a full GPU left short, the kept groups hold those maps' stand-ins or coarser levels, whatever
+			// the maps hold now)
+			let short = std::mem::take(&mut whole.short);
 			for (i, part) in prepared.parts.iter().enumerate() {
 				if whole.part_ids[i] != part.id {
 					whole.part_ids[i] = part.id;
@@ -244,7 +248,8 @@ impl Renderer {
 					for draw in &part.draws {
 						let ptr = Arc::as_ptr(&draw.material) as usize;
 						if seen.insert(ptr) {
-							let cached_ok = whole.guards.get(&ptr).is_some_and(|w| w.strong_count() > 0)
+							let cached_ok = !short
+								&& whole.guards.get(&ptr).is_some_and(|w| w.strong_count() > 0)
 								&& draw.material.maps.iter().flatten().all(|m| m.id == 0 || m.held().is_some_and(|h| h.base == 0));
 							if !cached_ok {
 								changed_materials.push(&draw.material);
@@ -271,8 +276,11 @@ impl Renderer {
 				for i in changed_parts {
 					whole.part_ids[i] = UNREAD;
 				}
+				whole.short = true;
 			}
-			let mut next_groups = (*whole.groups).clone();
+			// (the groups of materials nothing draws any more go with them: each holds its textures on the GPU)
+			whole.guards.retain(|_, material| material.strong_count() > 0);
+			let mut next_groups: HashMap<usize, wgpu::BindGroup> = whole.groups.iter().filter(|(ptr, _)| whole.guards.contains_key(ptr)).map(|(&ptr, group)| (ptr, group.clone())).collect();
 			for mat in changed_materials {
 				let ptr = Arc::as_ptr(mat) as usize;
 				whole.guards.insert(ptr, Arc::downgrade(mat));
@@ -315,6 +323,7 @@ impl Renderer {
 			part_ids: prepared.parts.iter().map(|p| if short { UNREAD } else { p.id }).collect(),
 			guards,
 			groups: arc.clone(),
+			short,
 		});
 		report.ms += start.elapsed().as_secs_f64() * 1000.0;
 		Ok(ViewGroups { groups: arc })

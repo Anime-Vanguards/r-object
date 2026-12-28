@@ -178,3 +178,49 @@
 		let (whole, _) = renderer.render(&scene_at(-74.0), std::slice::from_ref(&request)).unwrap();
 		assert!(near == whole[0].rgba, "the frame is the one drawn on its own");
 	}
+
+	/// A live view's kept groups are made again once the maps a full GPU left short are there, though another draw put them there, and the
+	/// groups of what is drawn no more go.
+	#[test]
+	fn a_live_views_groups_follow_their_maps_and_go_with_their_materials() {
+		use crate::render::in_light::Prepared;
+		use crate::render::residency::in_effects::{ClipResidency, ViewGroups};
+		let state = FixtureState::new("whole-groups");
+		let renderer = feedback_renderer(&state);
+		let maps = [("rbxassetid://454501", 11), ("rbxassetid://454502", 12), ("rbxassetid://454503", 13)].map(|(uri, seed)| (uri, image_file(&state, &renderer, uri, 256, seed)));
+		let scene_with = |uri: &str| {
+			let mut model = crate::scene::build::ModelBuilder::new("Plate");
+			model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: glam::Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { surface: Default::default(), face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+			scene
+		};
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
+		let clip = ClipResidency::default();
+		let current = |prepared: &Prepared, groups: &ViewGroups| prepared.draws.iter().all(|draw| *groups.of(&draw.material) == renderer.material_group(&draw.material));
+		{
+			let ahead = renderer.prepare_views(&scene_with(maps[0].0), std::slice::from_ref(&request), None, None, None).unwrap();
+			let mut report = Report::default();
+			renderer.refuse_room_for_tests(true);
+			for _ in 0..2 {
+				renderer.view_groups_whole(&ahead.prepared, &clip, &mut report, true).unwrap();
+			}
+			assert!(!report.refused.is_empty(), "the GPU is full");
+			renderer.refuse_room_for_tests(false);
+			// (another view reads the map meanwhile)
+			maps[0].1.levels_from(&renderer.gpu, 0, &|_| Ok(())).unwrap();
+			let groups = renderer.view_groups_whole(&ahead.prepared, &clip, &mut Report::default(), true).unwrap();
+			assert!(current(&ahead.prepared, &groups), "a stand-in is kept");
+		}
+		for round in 0..6 {
+			let ahead = renderer.prepare_views(&scene_with(maps[round % maps.len()].0), std::slice::from_ref(&request), None, None, None).unwrap();
+			let groups = renderer.view_groups_whole(&ahead.prepared, &clip, &mut Report::default(), true).unwrap();
+			assert!(current(&ahead.prepared, &groups));
+			let whole = clip.whole.lock();
+			let whole = whole.as_ref().unwrap();
+			assert_eq!(whole.guards.len(), whole.groups.len());
+			assert!(whole.guards.values().all(|material| material.strong_count() > 0), "round {round}: groups of materials long gone");
+			drop(ahead);
+			renderer.release_idle();
+		}
+	}
