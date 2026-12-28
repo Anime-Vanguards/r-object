@@ -179,8 +179,8 @@ fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 /// Glass tints the sky it mirrors by 1/2 + c²/2, channel by channel, c its stored colour from 0 to 1, and Glass's colour map tints none of it.
 /// Twelve slabs of Reflectance 1 under a white sky: the mean of a slab's middle in the client's 640 x 640 view (studio-automation avprobe6, view
 /// slabs, 2026-12-25, Roblox 0.751; two takes at most 0.2 of 255 apart). Before, black Glass kept 0.48 of the sky: up to 3.0 too dark. The
-/// white slab, which nothing tints, has 1.2 too much blue (a blurred level of the mirrored sky keeps 0.970 of it, the client's 0.956), and so
-/// have the others: 1.0 on average, red and green 0.3.
+/// white slab, which nothing tints, had 1.2 too much blue before the mirrored sky's levels were kept as the client keeps them (environment.rs
+/// `kept_level`), and so had the others: 1.0 on average, red and green 0.3.
 #[test]
 fn glass_mirrors_the_sky_by_the_square_of_its_colour() {
 	const SIZE: u32 = 640;

@@ -391,7 +391,7 @@ struct Surface {
 
 // Image-based lighting (notes/render.md "Sky", "Metals"; ibl-spheres, ibl-scale): the sky specular is
 // its Fresnel times the prefiltered sky (whose levels lose what Studio's storage cuts,
-// render::environment::stored), metalness and the sky specular both fading with the view depth
+// render::environment::kept_level), metalness and the sky specular both fading with the view depth
 // (`specular_fade`), and the prefiltered sky's level for a roughness (ibl-spheres)
 const SPECULAR_LOD_BIAS: f32 = 0.36;
 const SPECULAR_LOD_SCALE: f32 = 4.5;

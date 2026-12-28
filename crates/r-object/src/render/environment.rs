@@ -8,6 +8,8 @@
 use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
+use super::scene_scale::WHITE_RADIANCE;
+
 #[doc(hidden)]
 pub use r_object_scene::render::environment::in_scene;
 pub use in_scene::{moon_direction, sun_direction};
@@ -437,9 +439,9 @@ fn about(h: Vec3, normal: Vec3, tangent: Vec3, bitangent: Vec3) -> Vec3 {
 /// The specular mip chain: level 0 is the sky at 128 texels a side, each further level half the size and GGX-filtered
 /// (N = V = R) at roughness `i / (levels - 1)` from the level before it, so the blur accumulates down the chain: 6
 /// levels, looked up at lod 0.375 + 4.5 · roughness (shaders/mesh.wgsl), explain metal spheres of roughness 0..1 under
-/// Studio's sky (ibl-spheres; a quarter of a level less since the levels are kept as they are here). Level 0 is kept as
-/// [`stored`] keeps it; every other level is filtered from the half-size mip of the one before, and that mip and the level
-/// are kept at [`SKY_LEVEL_SCALE`] of their light.
+/// Studio's sky (ibl-spheres; a quarter of a level less since the levels are kept as they are here). The
+/// first blurred level is filtered from the half-size mip of the sky's own light, each further one from the mip of the stored level
+/// before it, and every level is kept as Roblox's client keeps it ([`kept_level`]).
 pub fn prefilter_specular(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
 	let [chain] = prefilter_specular_all([source], levels);
 	chain
@@ -547,15 +549,10 @@ impl Mirrored {
 /// for all of them, and every level's rows are filtered in parallel (a clip whose Lighting changes
 /// filters a chain, and the haze's, each frame).
 pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: u32) -> [Vec<CubeImage>; N] {
-	let kept = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
-	let map = |mut cube: CubeImage, keep: &(dyn Fn(Vec3) -> Vec3 + Sync)| {
-		cube.faces.par_iter_mut().flatten().for_each(|texel| *texel = keep(*texel));
-		cube
-	};
-	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![map(source.clone(), &stored)]);
+	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![source.clone()]);
 	for level in 1..levels as usize {
 		let roughness = level as f32 / (levels - 1) as f32;
-		let mips: [CubeImage; N] = std::array::from_fn(|index| map(chains[index][level - 1].downsample(), &kept));
+		let mips: [CubeImage; N] = std::array::from_fn(|index| chains[index][level - 1].downsample());
 		let size = mips.first().map_or(1, |mip| mip.size);
 		assert!(mips.iter().all(|mip| mip.size == size), "cubes of one size");
 		let mips = mips.map(|mip| Bordered::new(&mip));
@@ -581,28 +578,53 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 						}
 					}
 					for (pixels, sum) in pixels.iter_mut().zip(sums) {
-						pixels.push(kept(if weight > 0.0 { sum.truncate() / weight } else { Vec3::ZERO }));
+						pixels.push(if weight > 0.0 { sum.truncate() / weight } else { Vec3::ZERO });
 					}
 				}
 				pixels
 			})
 			.collect();
 		for (index, chain) in chains.iter_mut().enumerate() {
-			let faces: [Vec<Vec3>; 6] = std::array::from_fn(|face| rows[face * size as usize..(face + 1) * size as usize].iter().flat_map(|row| row[index].iter().copied()).collect());
+			let faces: [Vec<Vec3>; 6] =
+				std::array::from_fn(|face| rows[face * size as usize..(face + 1) * size as usize].iter().flat_map(|row| row[index].iter().map(move |&texel| kept_level(texel, level))).collect());
 			chain.push(CubeImage { size, faces });
 		}
+	}
+	for sky in chains.iter_mut().filter_map(|chain| chain.first_mut()) {
+		sky.faces.par_iter_mut().flatten().for_each(|texel| *texel = kept_level(*texel, 0));
 	}
 	chains
 }
 
-/// The share of their light the mirrored sky's filtered levels are stored at, which moves where an R11G11B10 texel's steps
-/// fall. Measured on a SmoothPlastic ball under the default sky (the scene board's recordings, Studio 0.751, quality 21)
-/// against the light it mirrors: of 45 ways to keep the chain, the best have level 0 as it is, the rest at 0.66 to 0.74 and
-/// each filtered from the stored mip, and need no colour correction on top (0.998). With the rest as they are too, blue
-/// comes out 2.6 % too bright. Within 0.66 to 0.74, 0.70 is best for blue on a 2022 Metal floor seen low (0.64 % off, 1.20 % at
-/// 0.72) and, held out, on 106 black SmoothPlastic faces of the board (1.07 levels rms against 1.22). Balls of
-/// Reflectance 0.5 to 1, which show level 0, fit a scale of 1 (0.99 to 1.08) best.
-const SKY_LEVEL_SCALE: f32 = 0.70;
+/// What Roblox's client keeps of a texel of the mirrored sky's `level`: R11G11B10 of its light in white's own ([`WHITE_RADIANCE`]),
+/// and of the first blurred level [`FILTERED_STEPS`] whole steps less. White's light is 1, which is a step: the sky's own level keeps
+/// it, and the first blurred one, its weights a hair under 1 together, falls to the step below. A further level is filtered from
+/// stored texels: where they are all alike it keeps them, elsewhere rounding takes half a step more on average at every level.
+fn kept_level(color: Vec3, level: usize) -> Vec3 {
+	let light = color / WHITE_RADIANCE;
+	if level != 1 {
+		return stored(light * 1.000_01) * WHITE_RADIANCE;
+	}
+	let less = |value: f32, step: u32| f32::from_bits(value.to_bits().saturating_sub(FILTERED_STEPS * step));
+	let kept = stored(light * 0.999_99);
+	Vec3::new(less(kept.x, 0x2_0000), less(kept.y, 0x2_0000), less(kept.z, 0x4_0000)) * WHITE_RADIANCE
+}
+
+/// The whole steps of R11G11B10 the first blurred level of the mirrored sky loses beside the one that rounding it towards zero takes.
+/// Under an even white sky slabs of Glass at Reflectance 1 show 0.9783 of the sky's red and green and 0.9559 of its blue (twelve colours,
+/// two takes, studio-automation avprobe6): the level keeps 0.9766 and 0.9531 of it, and the ninth of the sky's own level that Glass reads
+/// with it brings that to 0.979 and 0.958. A white sky loses nothing further down: its image on surfaces of roughness 0.2 to 0.8 has 0.975 to
+/// 0.978 of green in blue (studio-automation low-angle), here 0.976 at every level.
+///
+/// The default sky does, half a step a level, as its haze shows: an Atmosphere of Offset 1 takes it from the last level, of
+/// which Roblox shows 0.948, 0.950 and 0.917 of the red, green and blue on far pillars (recorded_atmosphere_offset_1); here 0.953, 0.952 and
+/// 0.912, and with the two steps taken from every level's own light 0.976, 0.972 and 0.953, 2.7 of 255 too bright. That sky
+/// on SmoothPlastic at roughness 0.4 is right to 0.3 % this way and 0.9 % that way (studio-automation grid-20261225T121626).
+///
+/// A sky of one even colour doesn't lose the steps straight up and down: balls of Glass under a white one lose 3 steps from 51 degrees off the
+/// pole, 2 at 38, 1.1 at 15 and 0.3 at it (studio-automation measure-doc rules-packs, rules-rest). So a Metal plate seen from above under one is
+/// 1.6 to 2.3 of 255 too dark in blue here.
+const FILTERED_STEPS: u32 = 2;
 
 /// What an R11G11B10 float texel keeps of a colour: its mantissas cut to 6 bits (red, green) and 5
 /// (blue), rounded towards zero, a mean loss of 0.35 · 2⁻⁶ and 0.35 · 2⁻⁵ (as Studio's bloom levels
@@ -1628,31 +1650,66 @@ mod tests {
 		}
 	}
 
+	/// The mirrored sky keeps of an even white sky what Roblox's client shows of it at every level but the first: the slabs of
+	/// [`FILTERED_STEPS`], each channel within 0.003. With every level stored at 0.70 of its light, as before, levels 1 to 4 kept
+	/// 0.978, 0.978, 0.967 and 0.967 of red and green and 0.967, 0.963, 0.944 and 0.942 of blue.
 	#[test]
-	fn every_level_of_the_chain_is_stored() {
-		// level 0 as it is, the filtered levels at SKY_LEVEL_SCALE of their light
-		// (a little under a white sky's, which is stored as it is)
-		let white = Vec3::splat(1.93);
-		let sky = cube_from(8, |_, _, _| white);
-		let chain = prefilter_specular(&sky, 3);
-		let first = stored(white);
-		assert!(first.z < first.x && first.x < white.x);
-		assert!(chain[0].faces.iter().flatten().all(|&texel| texel == first), "level 0: {:?}", chain[0].faces[0][0]);
-		let once = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
-		let kept = once(once(first));
-		assert!(chain[1].faces.iter().flatten().all(|&texel| (texel - kept).abs().max_element() < 1e-6), "level 1: {:?}", chain[1].faces[0][0]);
+	fn every_filtered_level_keeps_the_same_of_a_white_sky_as_recorded() {
+		let recorded = Vec3::new(0.9783, 0.9783, 0.9559);
+		let chain = prefilter_specular(&cube_from(16, |_, _, _| Vec3::splat(WHITE_RADIANCE)), 5);
+		for (level, image) in chain.iter().enumerate() {
+			let (want, limit) = if level == 0 { (Vec3::ONE, 1e-6) } else { (recorded, 0.003) };
+			let apart = |texel: &Vec3| (*texel / WHITE_RADIANCE - want).abs().max_element();
+			assert!(image.faces.iter().flatten().all(|texel| apart(texel) < limit), "level {level}: {:?}", image.faces[0][0] / WHITE_RADIANCE);
+		}
+	}
+
+	/// The first level of the mirrored sky keeps the blue that Roblox's client shows of the default sky's own level of 128: two balls of
+	/// Reflectance 1 (the scene board's color/SmoothPlastic-reflectance-1 and tricks/mirror-1), by the level of 255 of the images'
+	/// texels, in 64ths of white's light, for every level that 500 pixels or more lie on. Each is a whole step of R11G11B10 in white's
+	/// own light, to 0.3 of one. Kept in the scene's light, as before, 236 was 0.56 off, 217 0.55 and 222 0.52.
+	#[test]
+	fn the_first_level_keeps_the_blue_of_a_sky_as_recorded() {
+		let recorded = [
+			(181, 31.94),
+			(189, 34.93),
+			(192, 35.92),
+			(195, 36.91),
+			(197, 37.94),
+			(200, 38.94),
+			(203, 39.95),
+			(206, 40.90),
+			(208, 41.85),
+			(211, 43.12),
+			(214, 44.72),
+			(217, 45.92),
+			(219, 46.73),
+			(222, 47.94),
+			(225, 49.00),
+			(228, 50.72),
+			(230, 51.85),
+			(233, 52.84),
+			(236, 54.09),
+			(239, 55.76),
+			(241, 56.85),
+			(244, 57.87),
+			(247, 59.93),
+		];
+		for (level, want) in recorded {
+			let light = (level as f32 / 255.0).powi(2) * WHITE_RADIANCE;
+			let blue = 64.0 * kept_level(Vec3::splat(light), 0).z / WHITE_RADIANCE;
+			assert!((blue - want).abs() < 0.3, "level {level}: {blue}, recorded {want}");
+		}
 	}
 
 	#[test]
 	fn prefiltering_cubes_together_changes_no_texel() {
 		// the chain as it was filtered: face by face, one cube at a time, each sample turned anew
 		fn one_at_a_time(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
-			let kept = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
-			let mut chain = vec![cube_from(source.size, |face, index, _| stored(source.faces[face][index]))];
+			let mut chain = vec![source.clone()];
 			for level in 1..levels {
 				let roughness = level as f32 / (levels - 1) as f32;
-				let half = chain[level as usize - 1].downsample();
-				let previous = &cube_from(half.size, |face, index, _| kept(half.faces[face][index]));
+				let previous = &chain[level as usize - 1].downsample();
 				let size = previous.size;
 				let faces: [Vec<Vec3>; 6] = std::array::from_fn(|face| {
 					let mut pixels = Vec::new();
@@ -1669,13 +1726,14 @@ mod tests {
 									weight += n_dot_l;
 								}
 							}
-							pixels.push(kept(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
+							pixels.push(if weight > 0.0 { sum / weight } else { Vec3::ZERO });
 						}
 					}
 					pixels
 				});
-				chain.push(CubeImage { size, faces });
+				chain.push(cube_from(size, |face, index, _| kept_level(faces[face][index], level as usize)));
 			}
+			chain[0] = cube_from(source.size, |face, index, _| kept_level(source.faces[face][index], 0));
 			chain
 		}
 		let sky = gradient_cube(16, Vec3::new(0.2, 0.4, 0.9), Vec3::new(0.6, 0.7, 0.9), Vec3::new(0.3, 0.3, 0.2));
