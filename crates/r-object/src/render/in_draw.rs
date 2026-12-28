@@ -1397,6 +1397,7 @@ pub fn half(value: f32) -> u16 {
 	if exponent >= 31 {
 		return sign | 0x7c00;
 	}
-	let rounded = (exponent as u32) << 10 | (mantissa + 0x1000) >> 13;
+	// (added: a mantissa that rounds up to the next power of two carries into the exponent)
+	let rounded = ((exponent as u32) << 10) + ((mantissa + 0x1000) >> 13);
 	sign | rounded.min(0x7bff) as u16
 }

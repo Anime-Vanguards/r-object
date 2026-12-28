@@ -189,7 +189,15 @@ fn parts_share_the_box_of_their_cell() {
 mod sun_shadow_tests {
 	use super::*;
 	use glam::DVec3;
-	use crate::render::in_draw::{add_outermost, SUN_DEPTH_AHEAD, SUN_ROWS, SUN_ROW_FIRST};
+	use crate::render::in_draw::{add_outermost, half, SUN_DEPTH_AHEAD, SUN_ROWS, SUN_ROW_FIRST};
+
+	/// Rounding up past a power of two carries into the exponent: 0.99999 is 1, where it came out as 0.5.
+	#[test]
+	fn a_half_float_rounds_up_to_the_next_power_of_two() {
+		for (value, bits) in [(1.0, 0x3c00), (0.5, 0x3800), (0.99999, 0x3c00), (1.9999, 0x4000), (-3.9999, 0xc400), (0.75, 0x3a00)] {
+			assert_eq!(half(value), bits, "{value}");
+		}
+	}
 
 	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
 	#[test]
