@@ -96,6 +96,7 @@ fn view_key(plans: &[ViewPlan]) -> Vec<u32> {
 
 /// The index of `draw` among `prepared`'s draws (each raster's draws borrow them).
 #[doc(hidden)]
+#[inline]
 pub fn draw_index(prepared: &Prepared, draw: &DrawItem) -> usize {
 	(std::ptr::from_ref(draw) as usize - prepared.draws.as_ptr() as usize) / std::mem::size_of::<DrawItem>()
 }

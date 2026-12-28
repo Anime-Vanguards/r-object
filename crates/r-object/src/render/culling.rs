@@ -178,12 +178,15 @@ pub fn hollow_in((middle, radius): (Vec3, f32), world: Affine3A) -> (Vec3, f32) 
 #[doc(hidden)]
 pub struct Frustum {
 	planes: [Vec4; 6],
+	abs_normals: [Vec3; 6],
 }
 
 impl Frustum {
 	pub fn new(projection: Mat4) -> Self {
 		let [x, y, z, w] = std::array::from_fn(|index| projection.row(index));
-		Self { planes: [w + x, w - x, w + y, w - y, z, w - z] }
+		let planes = [w + x, w - x, w + y, w - y, z, w - z];
+		let abs_normals = planes.map(|plane| plane.truncate().abs());
+		Self { planes, abs_normals }
 	}
 
 	/// Bit-exact key of the six frustum planes, for view-level caches.
@@ -202,10 +205,12 @@ impl Frustum {
 
 	#[inline]
 	pub fn intersects(&self, bounds: Bounds) -> bool {
-		!self.planes.iter().any(|plane| {
-			let normal = plane.truncate();
-			normal.dot(bounds.center) + plane.w + normal.abs().dot(bounds.extent) < 0.0
-		})
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
+			if plane.truncate().dot(bounds.center) + plane.w + abs_n.dot(bounds.extent) < 0.0 {
+				return false;
+			}
+		}
+		true
 	}
 
 	/// Strictly inside `intersects` with generous margin so any box containing `[low, high]`
@@ -216,13 +221,15 @@ impl Frustum {
 		let center = (low + high) * 0.5;
 		let extent = (high - low) * 0.5;
 		let abs_c = center.abs();
-		self.planes.iter().all(|plane| {
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
 			let normal = plane.truncate();
-			let abs_n = normal.abs();
 			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
 			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
-			lhs > 1e-3 * scale
-		})
+			if !matches!(lhs.partial_cmp(&(1e-3 * scale)), Some(std::cmp::Ordering::Greater)) {
+				return false;
+			}
+		}
+		true
 	}
 
 	/// Strictly outside `intersects` with generous margin so any box contained in `[low, high]`
@@ -237,14 +244,16 @@ impl Frustum {
 		// sub-box `[sub_low, sub_high] ⊆ [low, high]`.
 		let max_coord = low.abs().max(high.abs()).max_element();
 		let bounds_margin = 2e-4 + (max_coord + extent.max_element()) * 4e-6;
-		self.planes.iter().any(|plane| {
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
 			let normal = plane.truncate();
-			let abs_n = normal.abs();
 			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
 			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
 			let extra = (abs_n.x + abs_n.y + abs_n.z) * bounds_margin;
-			lhs + extra < -1e-3 * scale
-		})
+			if lhs + extra < -1e-3 * scale {
+				return true;
+			}
+		}
+		false
 	}
 
 	pub fn intersects_oriented(&self, bounds: OrientedBounds) -> bool {

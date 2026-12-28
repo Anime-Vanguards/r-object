@@ -134,6 +134,9 @@ pub struct ClipKept {
 	/// Persistent GPU-driven draw metadata, indirect scratch buffers, and occluder cache (`render::indirect`)
 	#[doc(hidden)]
 	pub indirect: indirect::IndirectScene,
+	/// Persistent `blend_order::Listed` and patch deltas kept across frames of a non-live clip (`ClipKept::new()`).
+	#[doc(hidden)]
+	pub blend_listed: blend_order::ClipListed,
 }
 
 /// Each part's occluder ([`crate::cost::part_occluder`], with the box its triangles lie in; None: it occludes nothing)
@@ -1977,6 +1980,7 @@ fn part_depth(camera: &camera::Camera, draw: &DrawItem) -> f32 {
 }
 
 /// A blended draw: a transparent part, a beam, a trail, an emitter's particles, a legacy effect's or a GUI.
+#[derive(Clone, Copy)]
 enum Blended<'a> {
 	Part(&'a DrawItem),
 	/// a see-through part's decal, after its part
@@ -6244,15 +6248,16 @@ impl Renderer {
 		// frame's with the parts that changed written over, where those draw as much as they did there
 		let mut prepared = prepared.into_iter();
 		let parts: Vec<Arc<prepared::PreparedPart>> = kept.into_iter().map(|part| part.unwrap_or_else(|| prepared.next().expect("a part prepared for each one not kept"))).collect();
-		let laid = match (last.as_ref().and_then(|last| last.patched(&parts, &reused)), prepared::clip_geometry()) {
+		let last_geom_id = last.as_ref().map_or(0, |last| last.geometry.clip_geom_id);
+		let (laid, patched_ok) = match (last.as_ref().and_then(|last| last.patched(&parts, &reused)), prepared::clip_geometry()) {
 			(Some(patched), prepared::ClipGeometryMode::Check) => {
 				if let Some(difference) = prepared::Layout::of(&parts).difference(&patched) {
 					panic!("a clip frame's layout patched from the last frame's differs from the one laid out anew: {difference}");
 				}
-				patched
+				(patched, true)
 			}
-			(Some(patched), _) => patched,
-			(None, _) => prepared::Layout::of(&parts),
+			(Some(patched), _) => (patched, true),
+			(None, _) => (prepared::Layout::of(&parts), false),
 		};
 		drop(last);
 		let prepared::Layout { mut instances, draws, part_draws, draw_parts, drawn, offsets } = laid;
@@ -6320,6 +6325,27 @@ impl Renderer {
 		let bytes = grid.as_ref().map_or(0, |grid| grid.bytes) + instance_buffer.size() + no_lights.size() + std::mem::size_of_val(draws.as_slice()) as u64;
 		// (counted for a scene kept whole: a moving one is not, prepare)
 		let held = if moving { 0 } else { Self::held_by(&draws, organic_noise.as_ref(), surface_maps.as_ref()) };
+		let clip_geom_id = if let Some(clip_ref) = clip.filter(|clip| !clip.live_gpu) {
+			let to_id = blend_order::next_clip_geom_id();
+			let edits = (patched_ok && last_geom_id != 0).then(|| {
+				reused
+					.iter()
+					.enumerate()
+					.filter_map(|(pos, &same)| {
+						(!same).then(|| blend_order::PendingEdit {
+							part: pos as u32,
+							first_draw: offsets[pos].1,
+							draw_count: parts[pos].draws.len() as u32,
+							full: false,
+						})
+					})
+					.collect()
+			});
+			clip_ref.blend_listed.record_delta(last_geom_id, to_id, edits, parts.len());
+			to_id
+		} else {
+			0
+		};
 		let prepared = prepared::PreparedGeometry {
 			draws,
 			instances: instance_buffer,
@@ -6342,6 +6368,7 @@ impl Renderer {
 			families: std::sync::OnceLock::new(),
 			local_fillers: Arc::new(std::sync::OnceLock::new()),
 			listed: Arc::new(std::sync::OnceLock::new()),
+			clip_geom_id,
 			frame_views: Arc::new(std::sync::OnceLock::new()),
 		};
 		if none {
@@ -9321,8 +9348,11 @@ impl Renderer {
 		spans.mark("targets");
 		// handles over the finished picture (`scene::Adorned::finished`), drawn once it is there
 		let mut finished: Vec<(f32, &DrawItem)> = Vec::new();
+		let mut any_by_size = false;
+		let mut any_glass = false;
+		let mut any_drawn_last = false;
 		let (mut transparent, mut see_through_decals): (Vec<(f32, Blended)>, Vec<&DrawItem>) = if let Some((synced, ..)) = &gpu_driven {
-			let mut trans = Vec::new();
+			let mut trans = Vec::with_capacity(synced.side.transparent_draws.len());
 			let mut st_decals = Vec::new();
 			for &i in &synced.side.transparent_draws {
 				let draw = &prepared.draws[i as usize];
@@ -9332,18 +9362,38 @@ impl Renderer {
 				if draw.finished {
 					finished.push((part_depth(&camera, draw), draw));
 				} else if draw.decal {
+					any_drawn_last |= draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass;
 					st_decals.push(draw);
 				} else {
+					any_by_size |= draw.by_size;
+					any_glass |= draw.glass || draw.with_glass;
+					any_drawn_last |= draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass;
 					trans.push((part_depth(&camera, draw), Blended::Part(draw)));
 				}
 			}
 			(trans, st_decals)
 		} else {
-			finished.extend(visible_draws.iter().copied().filter(|draw| draw.finished && draw.transparent).map(|draw| (part_depth(&camera, draw), draw)));
-			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.finished && !draw.decal).filter(|draw| (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
-			let st_decals = visible_draws.iter().copied().filter(|draw| draw.decal && draw.transparent && !draw.finished).collect();
+			let mut trans = Vec::new();
+			let mut st_decals = Vec::new();
+			for &draw in &visible_draws {
+				if !draw.transparent {
+					continue;
+				}
+				if draw.finished {
+					finished.push((part_depth(&camera, draw), draw));
+				} else if draw.decal {
+					any_drawn_last |= draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass;
+					st_decals.push(draw);
+				} else if (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth) {
+					any_by_size |= draw.by_size;
+					any_glass |= draw.glass || draw.with_glass;
+					any_drawn_last |= draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass;
+					trans.push((part_depth(&camera, draw), Blended::Part(draw)));
+				}
+			}
 			(trans, st_decals)
 		};
+		let parts_only_len = transparent.len();
 		// the higher orders last, in one order the nearer last, an image after what it lies on
 		finished.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.decal.cmp(&b.1.decal)));
 		see_through_decals.sort_by_key(|draw| draw.decal_order);
@@ -9361,8 +9411,10 @@ impl Renderer {
 		// themselves, before what blends
 		let interleaved = depth_of_field.is_none() || scene_depth.is_none();
 		let mut legacy_draws: Vec<(f32, &particles::ParticleDraw)> = Vec::new();
+		let mut any_legacy = false;
 		for draw in particle_view.draws.iter().filter(|draw| scene.particles[draw.emitter].linear) {
 			if interleaved {
+				any_legacy = true;
 				transparent.push((camera.depth(draw.center), Blended::Legacy(draw)));
 			} else {
 				legacy_draws.push((camera.depth(draw.center), draw));
@@ -9373,6 +9425,7 @@ impl Renderer {
 		// (guis::surface_sort_offset): a SurfaceGui of ZOffset 3 draws over particles up to 2.9 studs in
 		// front of its face, so a higher ZOffset on a shared face draws later too
 		transparent.extend(view_guis.draws.iter().filter(|draw| !draw.overlay).map(|draw| (camera.depth(draw.center) - draw.sort_offset, Blended::Gui(draw))));
+		let all_plain_parts = transparent.len() == parts_only_len && !any_glass && !any_by_size;
 		// at one distance parts, beams and trails draw before particles and GUIs after them
 		// (particle-part-ties: a white particle at the centre of a red ball, ForceField or
 		// SmoothPlastic, draws over it whatever their sizes or their order in the file); emitters
@@ -9404,59 +9457,98 @@ impl Renderer {
 		// A legacy effect goes by a box of its own (scene/legacy.rs `reckon`), one for all its systems, so they keep their own order, back to front: a
 		// Fire's sparks over its flame. An Explosion's go one by one: its smoke over its fireball (recording expl-1 of 2026-12-24: from 10 to 27
 		// frames the fireball shows half the light it has with the smoke behind it), and what stands at its place between them
-		let by_size: std::collections::HashSet<u32> = transparent
-			.iter()
-			.filter(|(_, blended)| matches!(blended, Blended::Part(draw) if draw.by_size))
-			.map(|(depth, _)| depth.to_bits())
-			.collect();
-		let tie = |(depth, blended): &(f32, Blended), place: usize| match blended {
-			Blended::Part(draw) if draw.glass || draw.with_glass => (0, -1.0, -draw.bound.1, place as i64),
-			Blended::Part(draw) if by_size.contains(&depth.to_bits()) => (0, 0.0, -draw.bound.1, place as i64),
-			Blended::Part(_) => (0, 0.0, f32::NEG_INFINITY, place as i64),
-			Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
-			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
-			Blended::Particles(draw) => (1, draw.reach, 0.0, 0),
-			// a ForceField's rings and stars at one place keep their own order, over the emitters there
-			Blended::Legacy(_) => (1, f32::MAX, 0.0, 0),
-			Blended::Gui(_) => (2, 0.0, 0.0, 0),
-		};
-		// (each item's place in the order the scene made them: what the sort keeps for ties but parts')
-		let mut placed: Vec<(usize, (f32, Blended))> = std::mem::take(&mut transparent).into_iter().enumerate().collect();
-		placed.sort_by(|(a_place, a), (b_place, b)| {
-			b.0.total_cmp(&a.0).then_with(|| {
-				let (first, second) = (tie(a, *a_place), tie(b, *b_place));
-				first.0.cmp(&second.0).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
-			})
-		});
-		// parts at one distance, and emitters at one, in the order the whole list of see-through things gives them: from the 33rd thing on
-		// that turns many pairs round. Only where all of it is recorded: with a beam, a trail, a GUI or a legacy effect in view, or a
-		// ForceField, an adornment or a character's see-through part in a cell in view, they keep the order above
-		let alike = |(a_depth, a): &(f32, Blended), (b_depth, b): &(f32, Blended)| {
-			a_depth == b_depth
-				&& match (a, b) {
-					(Blended::Part(a), Blended::Part(b)) => !a.glass && !a.with_glass && !b.glass && !b.with_glass,
-					(Blended::Particles(_), Blended::Particles(_)) => true,
-					_ => false,
-				}
-		};
 		let mut tied_runs: Vec<std::ops::Range<usize>> = Vec::new();
-		let mut next_transparent = Vec::with_capacity(placed.len());
-		for (_, item) in placed {
-			let idx = next_transparent.len();
-			if let Some(prev) = next_transparent.last()
-				&& alike(prev, &item)
-			{
-				if let Some(last) = tied_runs.last_mut()
-					&& last.end == idx
-				{
-					last.end = idx + 1;
+		if transparent.len() > 1 {
+			// Pack `(depth_desc_u32 << 32) | place` so LSD radix sort orders by descending `f32::total_cmp`
+			// while preserving each item's original `place` for ties; resolve non-plain ties only within equal-depth runs.
+			let mut keys: Vec<u64> = Vec::with_capacity(transparent.len());
+			for (idx, &(depth, _)) in transparent.iter().enumerate() {
+				keys.push((u64::from(blend_order::depth_desc_u32(depth)) << 32) | (idx as u64));
+			}
+			blend_order::sort_desc_keys_u64(&mut keys);
+			if !all_plain_parts {
+				let by_size: std::collections::HashSet<u32> = if any_by_size {
+					transparent
+						.iter()
+						.filter(|(_, blended)| matches!(blended, Blended::Part(draw) if draw.by_size))
+						.map(|(depth, _)| depth.to_bits())
+						.collect()
 				} else {
-					tied_runs.push(idx - 1..idx + 1);
+					std::collections::HashSet::new()
+				};
+				let tie = |(depth, blended): &(f32, Blended), place: usize| match blended {
+					Blended::Part(draw) if draw.glass || draw.with_glass => (0, -1.0, -draw.bound.1, place as i64),
+					Blended::Part(draw) if any_by_size && by_size.contains(&depth.to_bits()) => (0, 0.0, -draw.bound.1, place as i64),
+					Blended::Part(_) => (0, 0.0, f32::NEG_INFINITY, place as i64),
+					Blended::Decal(draw) => (0, 0.0, f32::MAX, i64::from(draw.decal_order.1)),
+					Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
+					Blended::Particles(draw) => (1, draw.reach, 0.0, 0),
+					// a ForceField's rings and stars at one place keep their own order, over the emitters there
+					Blended::Legacy(_) => (1, f32::MAX, 0.0, 0),
+					Blended::Gui(_) => (2, 0.0, 0.0, 0),
+				};
+				let mut start = 0usize;
+				while start + 1 < keys.len() {
+					let hi = (keys[start] >> 32) as u32;
+					let mut end = start + 1;
+					while end < keys.len() && (keys[end] >> 32) as u32 == hi {
+						end += 1;
+					}
+					if end - start > 1 {
+						keys[start..end].sort_by(|&ka, &kb| {
+							let (a_place, b_place) = (ka as u32 as usize, kb as u32 as usize);
+							let (first, second) = (tie(&transparent[a_place], a_place), tie(&transparent[b_place], b_place));
+							first.0.cmp(&second.0).then(first.1.total_cmp(&second.1)).then(first.2.total_cmp(&second.2)).then(first.3.cmp(&second.3))
+						});
+					}
+					start = end;
 				}
 			}
-			next_transparent.push(item);
+			let mut next_transparent = Vec::with_capacity(transparent.len());
+			for &k in &keys {
+				next_transparent.push(transparent[k as u32 as usize]);
+			}
+			transparent = next_transparent;
+			// parts at one distance, and emitters at one, in the order the whole list of see-through things gives them: from the 33rd thing on
+			// that turns many pairs round. Only where all of it is recorded: with a beam, a trail, a GUI or a legacy effect in view, or a
+			// ForceField, an adornment or a character's see-through part in a cell in view, they keep the order above
+			if all_plain_parts {
+				let mut prev_hi = (keys[0] >> 32) as u32;
+				for (idx, &k) in keys.iter().enumerate().skip(1) {
+					let cur_hi = (k >> 32) as u32;
+					if blend_order::desc_u32_f32_eq(prev_hi, cur_hi) {
+						if let Some(last) = tied_runs.last_mut()
+							&& last.end == idx
+						{
+							last.end = idx + 1;
+						} else {
+							tied_runs.push(idx - 1..idx + 1);
+						}
+					}
+					prev_hi = cur_hi;
+				}
+			} else {
+				let alike = |(a_depth, a): &(f32, Blended), (b_depth, b): &(f32, Blended)| {
+					a_depth == b_depth
+						&& match (a, b) {
+							(Blended::Part(a), Blended::Part(b)) => !a.glass && !a.with_glass && !b.glass && !b.with_glass,
+							(Blended::Particles(_), Blended::Particles(_)) => true,
+							_ => false,
+						}
+				};
+				for idx in 1..transparent.len() {
+					if alike(&transparent[idx - 1], &transparent[idx]) {
+						if let Some(last) = tied_runs.last_mut()
+							&& last.end == idx
+						{
+							last.end = idx + 1;
+						} else {
+							tied_runs.push(idx - 1..idx + 1);
+						}
+					}
+				}
+			}
 		}
-		transparent = next_transparent;
 		let effect = |draw: &particles::ParticleDraw| scene.particles[draw.emitter].linear || scene.particles[draw.emitter].mount.is_some();
 		if !tied_runs.is_empty()
 			&& beam_view.draws.is_empty()
@@ -9464,11 +9556,15 @@ impl Renderer {
 			&& view_guis.draws.iter().all(|draw| draw.overlay)
 			&& !particle_view.draws.iter().any(effect)
 		{
-			let live = clip.is_some_and(|kept| kept.live_gpu);
 			let casters = prepared.casters();
-			let listed = casters.listed.get_or_init(|| Mutex::new(blend_order::Listed::new_for(scene, casters, live)));
-			let mut listed = listed.lock();
-			listed.apply_pending(scene, casters);
+			let mut listed = if let Some(kept) = clip.filter(|kept| !kept.live_gpu) {
+				kept.blend_listed.sync_for(scene, casters)
+			} else {
+				let live = clip.is_some_and(|kept| kept.live_gpu);
+				let mut guard = casters.listed.get_or_init(|| Mutex::new(blend_order::Listed::new_for(scene, casters, live))).lock();
+				guard.apply_pending(scene, casters);
+				parking_lot::MutexGuard::map(guard, |listed| listed)
+			};
 			// (parts sort PART_SORT_BACK further back than they are, which the list takes off the emitters)
 			let emitters = particle_view.draws.iter().map(|draw| (draw.emitter, draw.reach, camera.depth(draw.center) - scene.particles[draw.emitter].z_offset - PART_SORT_BACK));
 			let draws_len = prepared.draws.len();
@@ -9491,14 +9587,20 @@ impl Renderer {
 		}
 		// a character's see-through parts after all of that but what is drawn over the world; Glass and the opaque parts whose alpha blends keep
 		// their places. (Under a depth of field each stays in its far blur's layer.) A Trail and a Fire weren't recorded: they go as Beams do
-		let on_top = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.on_top.is_some());
-		let last = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass);
-		transparent = moved_behind(transparent, |(_, item)| last(item) && !on_top(item), |(_, item)| !last(item) && !on_top(item));
+		if any_drawn_last {
+			let on_top = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.on_top.is_some());
+			let last = |blended: &Blended| matches!(blended, Blended::Part(draw) | Blended::Decal(draw) if draw.drawn_last && !draw.write_depth && !draw.glass && !draw.with_glass);
+			transparent = moved_behind(transparent, |(_, item)| last(item) && !on_top(item), |(_, item)| !last(item) && !on_top(item));
+		}
 		// the order's runs: what blends up to the first legacy effect goes with the scene; then each run of
 		// legacy effects into their layer, composited over what is drawn so far, and each run of what blends
 		// after one into a layer of its own (premultiplied in √x over transparent black, as the scene would
 		// take it) laid over that, turn by turn
-		let runs = blend_runs(&transparent.iter().map(|(_, item)| matches!(item, Blended::Legacy(_))).collect::<Vec<_>>());
+		let runs = if any_legacy {
+			blend_runs(&transparent.iter().map(|(_, item)| matches!(item, Blended::Legacy(_))).collect::<Vec<_>>())
+		} else {
+			vec![BlendRun::Blended(0..transparent.len())]
+		};
 		let first_run = match runs.first() {
 			Some(BlendRun::Blended(range)) => range.clone(),
 			_ => 0..0,

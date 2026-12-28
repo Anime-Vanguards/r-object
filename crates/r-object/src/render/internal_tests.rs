@@ -1043,3 +1043,151 @@ fn live_many_ties_matches_fresh_render_byte_for_byte_and_skips_when_nothing_ties
 	let cache = untied_kept.live_cache.lock();
 	assert!(cache.as_ref().expect("live layout").geometry.listed.get().is_none(), "no ties -> list must not be built");
 }
+
+/// A non-live clip (`ClipKept::new()`) keeps its list across frames and stays byte-identical to a fresh
+/// render on every frame across moves, cell crossings, solid/see-through flips, additions, removals,
+/// untied intermediate frames, and crossing 32 see-through parts in both directions.
+#[test]
+fn clip_many_ties_matches_fresh_render_byte_for_byte_across_mutations_and_32_boundary() {
+	let studio = Studio::without_an_install("many-ties-clip");
+	let forty = recorded().into_iter().find(|scene| scene.name == "forty").expect("forty scene");
+	let mut model = ModelBuilder::new("ManyClip");
+	for thing in &forty.things {
+		let red = forty.things.iter().any(|other| other.pair == thing.pair && other.size.x > thing.size.x);
+		model.part(&PartSpec {
+			cframe: thing.frame(),
+			size: thing.size,
+			color: if red { [255, 13, 13] } else { [13, 26, 255] },
+			material: SMOOTH_PLASTIC,
+			transparency: 0.4,
+			cast_shadow: false,
+			..Default::default()
+		});
+	}
+	// Extra solid parts: Wood (non-plain, keeps `draw_group` when flipping transparency -> exercises `patched = Some` Auto->Full)
+	// and SmoothPlastic (plain, changes `draw_group` -> exercises `patched = None` Rebuild).
+	let wood_idx = forty.things.len();
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(395.0, -3.0, 2.0)),
+		size: Vec3::splat(0.6),
+		color: [200, 140, 40],
+		material: 512,
+		transparency: 0.0,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let sp_idx = wood_idx + 1;
+	model.part(&PartSpec {
+		cframe: Affine3A::from_translation(Vec3::new(397.0, -3.0, 2.0)),
+		size: Vec3::splat(0.6),
+		color: [40, 200, 140],
+		material: SMOOTH_PLASTIC,
+		transparency: 0.0,
+		cast_shadow: false,
+		..Default::default()
+	});
+	let mut scene = lit(model, daylight);
+	let side_cam = forty.pictures[1].camera();
+	let front_cam = forty.pictures[0].camera();
+	let side_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: side_cam, ..view(Vec3::NEG_Z, 0.0) }];
+	let front_views = [ViewRequest { width: SIZE.0, height: SIZE.1, camera: front_cam, ..view(Vec3::NEG_Z, 0.0) }];
+	let kept = super::ClipKept::new();
+
+	let check_frame = |scene: &crate::scene::Scene, views: &[ViewRequest], label: &str| {
+		let (clip_imgs, _) = studio.renderer.render_kept(scene, views, &kept).unwrap();
+		let (fresh_imgs, _) = studio.renderer.render_kept(scene, views, &super::ClipKept::new()).unwrap();
+		assert_eq!(clip_imgs[0].rgba, fresh_imgs[0].rgba, "{label}: clip render diverged from fresh render");
+	};
+
+	// Frame 0: initial 40 see-through parts (> 32, side camera turns pairs).
+	check_frame(&scene, &side_views, "clip frame 0 initial");
+
+	// Frame 1: solid part slides inside its X cell (`patched = Some`, `Auto -> Move`, `still_hits`).
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 0.5;
+	check_frame(&scene, &side_views, "clip frame 1 solid slide");
+
+	// Frame 2: see-through part slides inside its cell.
+	Arc::make_mut(&mut scene.parts[0]).cframe.translation.z += 0.2;
+	check_frame(&scene, &side_views, "clip frame 2 trans slide");
+	Arc::make_mut(&mut scene.parts[0]).cframe.translation.z -= 0.2;
+
+	// Frame 3: solid part crosses Y cell boundary (`patched = Some`, `Auto -> Move -> cross`).
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.y += 70.0;
+	check_frame(&scene, &side_views, "clip frame 3 Y cell cross");
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.y -= 70.0;
+
+	// Frame 4: solid part crosses X cell boundary (`patched = None` -> `Rebuild`).
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x -= 140.0;
+	check_frame(&scene, &side_views, "clip frame 4 X cell cross");
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 140.0;
+
+	// Frame 5-6: Wood part flips solid -> see-through -> solid (`patched = Some`, `Auto -> Full`).
+	Arc::make_mut(&mut scene.parts[wood_idx]).transparency = 0.4;
+	check_frame(&scene, &side_views, "clip frame 5 wood solid->trans");
+	Arc::make_mut(&mut scene.parts[wood_idx]).transparency = 0.0;
+	check_frame(&scene, &side_views, "clip frame 6 wood trans->solid");
+
+	// Frame 7-8: SmoothPlastic part flips solid -> see-through -> solid (`patched = None` -> `Rebuild`).
+	Arc::make_mut(&mut scene.parts[sp_idx]).transparency = 0.4;
+	check_frame(&scene, &side_views, "clip frame 7 sp solid->trans");
+	Arc::make_mut(&mut scene.parts[sp_idx]).transparency = 0.0;
+	check_frame(&scene, &side_views, "clip frame 8 sp trans->solid");
+
+	// Frame 9-10: cross 32 downward (40 -> 30 see-through parts), then slide a part while <= 32.
+	for part in &mut scene.parts[30..40] {
+		Arc::make_mut(part).transparency = 0.0;
+	}
+	check_frame(&scene, &side_views, "clip frame 9 cross below 32");
+	Arc::make_mut(&mut scene.parts[sp_idx]).cframe.translation.x += 0.25;
+	check_frame(&scene, &side_views, "clip frame 10 slide while <= 32");
+
+	// Frame 11: cross 32 upward (30 -> 34 see-through parts).
+	for part in &mut scene.parts[30..34] {
+		Arc::make_mut(part).transparency = 0.4;
+	}
+	check_frame(&scene, &side_views, "clip frame 11 cross above 32");
+
+	// Frame 12-13: add new see-through parts (34 -> 40) and remove them (40 -> 30, crossing 32 again).
+	for part in &mut scene.parts[34..40] {
+		Arc::make_mut(part).transparency = 0.4;
+	}
+	let mut added = (*scene.parts[0]).clone();
+	added.cframe.translation.x += 1.5;
+	scene.parts.push(Arc::new(added));
+	check_frame(&scene, &side_views, "clip frame 12 part added");
+	scene.parts.pop();
+	let removed: Vec<_> = scene.parts.drain(30..40).collect();
+	check_frame(&scene, &side_views, "clip frame 13 parts removed below 32");
+	scene.parts.splice(30..30, removed);
+	check_frame(&scene, &side_views, "clip frame 14 parts restored above 32");
+
+	// Frame 15: intermediate untied/front view + move during untied state, then back to side view.
+	Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z += 0.5;
+	check_frame(&scene, &front_views, "clip frame 15 front view");
+	Arc::make_mut(&mut scene.parts[wood_idx]).cframe.translation.z -= 0.5;
+	check_frame(&scene, &side_views, "clip frame 16 back to side view");
+
+	// Frame 17-18: ahead-prepared next frame (`prepare_frame(N+1)` before `finish_frame(N)` as `video.rs` does).
+	let mut next_scene = scene.clone();
+	Arc::make_mut(&mut next_scene.parts[sp_idx]).cframe.translation.x += 0.5;
+	let sky0 = studio.renderer.prepare_environment(&scene);
+	let mut sky1 = Some(studio.renderer.prepare_environment(&next_scene));
+	let ahead0 = studio.renderer.prepare_frame(&scene, &side_views, sky0, &kept).unwrap();
+	let mut ahead1 = None;
+	let (pending0, mut stats0) = studio
+		.renderer
+		.finish_frame(ahead0, &scene, &side_views, None, Default::default(), (&kept, true), &mut || {
+			ahead1 = Some(studio.renderer.prepare_frame(&next_scene, &side_views, sky1.take().expect("sky1"), &kept).unwrap());
+		})
+		.unwrap();
+	let img0 = pending0.into_iter().next().expect("frame 0 view").finish(&mut stats0).unwrap();
+	let (fresh0, _) = studio.renderer.render_kept(&scene, &side_views, &super::ClipKept::new()).unwrap();
+	assert_eq!(img0.rgba, fresh0[0].rgba, "clip frame 17 ahead-overlap frame 0 diverged");
+	let (pending1, mut stats1) = studio
+		.renderer
+		.finish_frame(ahead1.expect("prepared ahead"), &next_scene, &side_views, None, Default::default(), (&kept, true), &mut || {})
+		.unwrap();
+	let img1 = pending1.into_iter().next().expect("frame 1 view").finish(&mut stats1).unwrap();
+	let (fresh1, _) = studio.renderer.render_kept(&next_scene, &side_views, &super::ClipKept::new()).unwrap();
+	assert_eq!(img1.rgba, fresh1[0].rgba, "clip frame 18 ahead-overlap frame 1 diverged");
+}

@@ -82,6 +82,73 @@ pub(super) fn key_to_u32(key: i32) -> u32 {
 	(key as u32) ^ 0x8000_0000
 }
 
+/// Monotonic descending `f32::total_cmp` key in `u32`: `depth_desc_u32(a) < depth_desc_u32(b)`
+/// iff `b.total_cmp(&a).is_lt()` for every pair of the `2^32` IEEE-754 `f32` bit patterns.
+#[inline(always)]
+pub fn depth_desc_u32(depth: f32) -> u32 {
+	key_to_u32(f32_desc_key(depth))
+}
+
+/// Exact `a == b` test on adjacent ascending [`depth_desc_u32`] keys (`prev_hi <= cur_hi`),
+/// matching IEEE-754 `f32` equality for all `2^32` values (`+0.0 == -0.0`, `NaN != NaN`).
+#[inline(always)]
+pub fn desc_u32_f32_eq(prev_hi: u32, cur_hi: u32) -> bool {
+	// `+inf` maps to `0x007F_FFFF` (`+NaN < 0x007F_FFFF`), `-inf` to `0xFF80_0000` (`-NaN > 0xFF80_0000`),
+	// `+0.0` to `0x7FFF_FFFF`, and `-0.0` to `0x8000_0000`.
+	if prev_hi == cur_hi {
+		(0x007F_FFFF..=0xFF80_0000).contains(&cur_hi)
+	} else {
+		prev_hi == 0x7FFF_FFFF && cur_hi == 0x8000_0000
+	}
+}
+
+/// Stably sorts packed `(hi32 << 32) | lo32` keys by their high 32 bits (preserving initial order
+/// on equal `hi32` when `lo32` starts ascending) using 8-bit 4-pass LSD radix sort, skipping constant bytes.
+pub fn sort_desc_keys_u64(keys: &mut [u64]) {
+	let n = keys.len();
+	if n <= 64 {
+		keys.sort_unstable();
+		return;
+	}
+	let mut counts = [[0u32; 256]; 4];
+	for &k in keys.iter() {
+		let hi = (k >> 32) as u32;
+		counts[0][(hi & 0xFF) as usize] += 1;
+		counts[1][((hi >> 8) & 0xFF) as usize] += 1;
+		counts[2][((hi >> 16) & 0xFF) as usize] += 1;
+		counts[3][(hi >> 24) as usize] += 1;
+	}
+	let mut tmp = vec![0u64; n];
+	let mut in_tmp = false;
+	for (pass, c) in counts.iter_mut().enumerate() {
+		let mut active = 0usize;
+		let mut sum = 0u32;
+		for slot in c.iter_mut() {
+			let v = *slot;
+			if v != 0 {
+				active += 1;
+			}
+			*slot = sum;
+			sum += v;
+		}
+		if active <= 1 {
+			continue;
+		}
+		let shift = 32 + pass * 8;
+		let (src, dst): (&[u64], &mut [u64]) = if !in_tmp { (keys, tmp.as_mut_slice()) } else { (tmp.as_slice(), keys) };
+		for &k in src {
+			let b = ((k >> shift) & 0xFF) as usize;
+			let pos = c[b] as usize;
+			c[b] = (pos + 1) as u32;
+			dst[pos] = k;
+		}
+		in_tmp = !in_tmp;
+	}
+	if in_tmp {
+		keys.copy_from_slice(&tmp);
+	}
+}
+
 /// Packs `(key: i32, id: u32)` into one `u64` (low 32 bits = key, high 32 bits = id).
 #[inline(always)]
 pub(super) fn pack_entry(key: i32, id: u32) -> u64 {
@@ -1020,6 +1087,33 @@ pub(super) fn sort_targeted(
 /// Full sort of packed `(key, id)` `u64`s matching Microsoft STL's `std::sort` steps (used by [`super::Listed::places`]).
 pub(super) fn sort_u64(items: &mut [u64]) {
 	sort_u64_within(items, items.len());
+}
+
+/// Partition-only form of [`sort_u64`]: runs the exact same Microsoft STL pivots and partitions down to
+/// `<= KEPT` (32) leaves (and stable `sort_by_key` if `budget == 0`), skipping leaf insertion sorts so
+/// `(key_to_u32(entry_key(e)) << 32) | pos` yields the exact same total order as [`sort_u64`].
+pub(super) fn sort_u64_for_ranks(items: &mut [u64]) {
+	sort_u64_for_ranks_within(items, items.len());
+}
+
+fn sort_u64_for_ranks_within(mut items: &mut [u64], mut budget: usize) {
+	while items.len() > KEPT && budget > 0 {
+		budget = budget / 2 + budget / 4;
+		let (from, to, pivot) = choose_pivot_u64(items);
+		let ties = part_fast_u64::<0>(items, from, to, pivot);
+		let (before, rest) = items.split_at_mut(ties.start);
+		let after = &mut rest[ties.len()..];
+		if before.len() < after.len() {
+			sort_u64_for_ranks_within(before, budget);
+			items = after;
+		} else {
+			sort_u64_for_ranks_within(after, budget);
+			items = before;
+		}
+	}
+	if items.len() > KEPT {
+		items.sort_by_key(|&e| entry_key(e));
+	}
 }
 
 fn sort_u64_within(mut items: &mut [u64], mut budget: usize) {

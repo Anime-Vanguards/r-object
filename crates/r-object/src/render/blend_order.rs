@@ -8,14 +8,18 @@ mod sort;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use glam::{Affine3A, IVec3, Vec3};
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 
 use self::cells::{Cell, CellMap, PartCellIdx, PartThingIdx, SortScratch, box_distance_fast, flush_cells, world_box_fast};
 use self::sort::{
-	TREE_NONE, TreeNode, entry_id, entry_key, f32_desc_key, pack_entry, sort_targeted, sort_u64, tree_invariant_for_edit,
+	TREE_NONE, TreeNode, entry_id, entry_key, f32_desc_key, key_to_u32, pack_entry, sort_targeted, sort_u64, sort_u64_for_ranks, tree_invariant_for_edit,
 };
+pub use self::sort::{depth_desc_u32, desc_u32_f32_eq, sort_desc_keys_u64};
 use super::culling::{Bounds, CLUSTER_CELL, Frustum};
 use super::{DrawItem, camera::Camera, materials, prepared::PreparedGeometry};
 use crate::scene::{Part, Scene};
@@ -53,6 +57,119 @@ pub struct PendingEdit {
 	pub first_draw: u32,
 	pub draw_count: u32,
 	pub full: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EditKind {
+	Full = 0,
+	Auto = 1,
+	Move = 2,
+}
+
+#[derive(Clone, Copy)]
+struct QueuedEdit {
+	part: u32,
+	first_draw: u32,
+	draw_count: u32,
+	kind: EditKind,
+}
+
+/// Process-unique monotonic ID for clip-frame `PreparedGeometry` instances (`0` = unclipped or live).
+pub fn next_clip_geom_id() -> u64 {
+	static NEXT: AtomicU64 = AtomicU64::new(1);
+	NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
+struct ClipDeltaEntry {
+	from_id: u64,
+	to_id: u64,
+	edits: Option<Vec<PendingEdit>>,
+}
+
+#[derive(Default)]
+struct ClipListedState {
+	listed: Option<Listed>,
+	synced_id: u64,
+}
+
+/// Thread-safe persistent [`Listed`] carrier for video clips (`ClipKept::new()`): `prepare_frame`
+/// appends compact patch deltas on its ahead thread while `render_view` sequentially replays them
+/// onto the kept `Listed` on the drawing thread without contending on the sort mutex.
+#[derive(Default)]
+pub struct ClipListed {
+	deltas: Mutex<VecDeque<ClipDeltaEntry>>,
+	state: Mutex<ClipListedState>,
+}
+
+impl ClipListed {
+	const MAX_DELTAS: usize = 64;
+
+	/// Records a clip frame transition `from_id -> to_id` (`edits == None` marks a full layout rebuild).
+	pub fn record_delta(&self, from_id: u64, to_id: u64, edits: Option<Vec<PendingEdit>>, part_count: usize) {
+		let full_limit = (part_count / 2).saturating_add(16);
+		let edits = edits.filter(|v| v.len() <= full_limit);
+		let mut deltas = self.deltas.lock();
+		if deltas.len() >= Self::MAX_DELTAS {
+			deltas.pop_front();
+		}
+		deltas.push_back(ClipDeltaEntry { from_id, to_id, edits });
+	}
+
+	/// Synchronizes the clip's kept [`Listed`] to `casters` (replaying any contiguous patch chain or
+	/// rebuilding if the layout changed) and returns a lock guard to it.
+	pub fn sync_for(&self, scene: &Scene, casters: &PreparedGeometry) -> MappedMutexGuard<'_, Listed> {
+		let target_id = casters.clip_geom_id;
+		let mut state = self.state.lock();
+		if state.listed.is_none() || target_id == 0 {
+			if target_id != 0 {
+				let mut deltas = self.deltas.lock();
+				while deltas.front().is_some_and(|entry| entry.to_id <= target_id) {
+					deltas.pop_front();
+				}
+			}
+			state.listed = Some(Listed::new_for(scene, casters, true));
+			state.synced_id = target_id;
+		} else if state.synced_id != target_id {
+			let mut cursor = state.synced_id;
+			let mut need_rebuild = false;
+			let mut batch: Vec<PendingEdit> = Vec::new();
+			{
+				let mut deltas = self.deltas.lock();
+				while deltas.front().is_some_and(|entry| entry.to_id <= target_id) {
+					let entry = deltas.pop_front().expect("checked front");
+					if entry.to_id <= cursor {
+						continue;
+					}
+					if entry.from_id == cursor {
+						if !need_rebuild {
+							if let Some(edits) = entry.edits {
+								batch.extend(edits);
+							} else {
+								need_rebuild = true;
+								batch.clear();
+							}
+						}
+						cursor = entry.to_id;
+					} else {
+						need_rebuild = true;
+						batch.clear();
+					}
+				}
+			}
+			if cursor != target_id {
+				need_rebuild = true;
+			}
+			let listed = state.listed.as_mut().expect("checked is_some");
+			if need_rebuild {
+				listed.rebuild_from(scene, casters);
+			} else if !batch.is_empty() {
+				listed.record_clip_edits(batch.into_iter(), scene.parts.len());
+				listed.apply_pending(scene, casters);
+			}
+			state.synced_id = target_id;
+		}
+		MutexGuard::map(state, |inner| inner.listed.as_mut().expect("initialized above"))
+	}
 }
 
 /// A part's draw, or one of its Decals'.
@@ -108,6 +225,7 @@ struct TestPathStats {
 	base_patch_sort_hits: usize,
 	vis_gather_hits: usize,
 	full_gather_hits: usize,
+	bulk_sort_hits: usize,
 	rebuild_hits: usize,
 	unknown_early_returns: usize,
 }
@@ -118,6 +236,8 @@ struct Scratch {
 	cache_valid: bool,
 	base_valid: bool,
 	tree_valid: bool,
+	cache_full_rank_ready: bool,
+	cache_resolved_table_ready: bool,
 	tree_root: u16,
 	cache_cam: [u32; 6],
 	cache_frustum: [u32; 24],
@@ -165,10 +285,10 @@ pub struct Listed {
 	box_gen: u64,
 	struct_gen: u64,
 	thing_gen: u64,
-	/// Deferred edits from `live_gpu`, flushed lazily only when a view actually ties.
-	pending: Vec<PendingEdit>,
-	pending_buf: Vec<PendingEdit>,
-	pending_any_full: bool,
+	/// Deferred edits from `live_gpu` or `ClipListed`, flushed lazily only when a view actually ties.
+	pending: Vec<QueuedEdit>,
+	pending_buf: Vec<QueuedEdit>,
+	pending_any_non_move: bool,
 	next_dedup_at: usize,
 	needs_rebuild: bool,
 	/// Cells whose `draw_flags` hold `REMOVED_DRAW` entries awaiting single-pass compaction at the end of `apply_pending`.
@@ -426,7 +546,7 @@ impl Listed {
 			thing_gen: 1,
 			pending: Vec::new(),
 			pending_buf: Vec::new(),
-			pending_any_full: false,
+			pending_any_non_move: false,
 			next_dedup_at: 0,
 			needs_rebuild: false,
 			cells_to_compact: Vec::new(),
@@ -525,7 +645,7 @@ impl Listed {
 			thing_gen: 1,
 			pending: Vec::new(),
 			pending_buf: Vec::new(),
-			pending_any_full: false,
+			pending_any_non_move: false,
 			next_dedup_at: 0,
 			needs_rebuild: false,
 			cells_to_compact: Vec::new(),
@@ -537,13 +657,38 @@ impl Listed {
 
 	/// Queues part mutations from `live_gpu` in amortized O(1) per edit, costing nothing on frames where nothing ties.
 	pub fn record_live_edits(&mut self, edits: impl Iterator<Item = PendingEdit>, part_count: usize) {
+		self.record_queued_edits(
+			edits.map(|edit| QueuedEdit {
+				part: edit.part,
+				first_draw: edit.first_draw,
+				draw_count: edit.draw_count,
+				kind: if edit.full { EditKind::Full } else { EditKind::Move },
+			}),
+			part_count,
+		);
+	}
+
+	/// Queues patched clip-frame edits whose listing stability is checked automatically per part in `apply_pending`.
+	fn record_clip_edits(&mut self, edits: impl Iterator<Item = PendingEdit>, part_count: usize) {
+		self.record_queued_edits(
+			edits.map(|edit| QueuedEdit {
+				part: edit.part,
+				first_draw: edit.first_draw,
+				draw_count: edit.draw_count,
+				kind: if edit.full { EditKind::Full } else { EditKind::Auto },
+			}),
+			part_count,
+		);
+	}
+
+	fn record_queued_edits(&mut self, edits: impl Iterator<Item = QueuedEdit>, part_count: usize) {
 		if self.needs_rebuild {
 			return;
 		}
 		if !self.live || self.part_cell.len() != part_count {
 			self.needs_rebuild = true;
 			self.pending.clear();
-			self.pending_any_full = false;
+			self.pending_any_non_move = false;
 			self.next_dedup_at = 0;
 			return;
 		}
@@ -554,28 +699,28 @@ impl Listed {
 		let full_limit = (part_count / 2).saturating_add(16);
 		let dedup_floor = part_count.saturating_mul(2).saturating_add(64);
 		if self.next_dedup_at == 0 {
-			self.next_dedup_at = if self.pending_any_full { full_limit } else { dedup_floor };
+			self.next_dedup_at = if self.pending_any_non_move { full_limit } else { dedup_floor };
 		}
 		for edit in edits {
 			if let Some(last) = self.pending.last_mut()
 				&& last.part == edit.part
 			{
-				if edit.full && !last.full {
+				if edit.kind < last.kind {
 					*last = edit;
-					if !self.pending_any_full {
-						self.pending_any_full = true;
+					if !self.pending_any_non_move {
+						self.pending_any_non_move = true;
 						self.next_dedup_at = self.next_dedup_at.min(full_limit).max(self.pending.len().saturating_add(1));
 					}
 				}
 				continue;
 			}
-			if edit.full && !self.pending_any_full {
-				self.pending_any_full = true;
+			if edit.kind != EditKind::Move && !self.pending_any_non_move {
+				self.pending_any_non_move = true;
 				self.next_dedup_at = self.next_dedup_at.min(full_limit).max(self.pending.len().saturating_add(1));
 			}
 			self.pending.push(edit);
 			if self.pending.len() >= self.next_dedup_at {
-				self.pending.sort_unstable_by_key(|e| (e.part, !e.full));
+				self.pending.sort_unstable_by_key(|e| (e.part, e.kind));
 				let mut write = 0usize;
 				let mut prev_part = u32::MAX;
 				let mut full_count = 0usize;
@@ -585,7 +730,7 @@ impl Listed {
 						self.pending[write] = e;
 						write += 1;
 						prev_part = e.part;
-						if e.full {
+						if e.kind == EditKind::Full {
 							full_count += 1;
 						}
 					}
@@ -594,7 +739,7 @@ impl Listed {
 				if full_count >= full_limit {
 					self.needs_rebuild = true;
 					self.pending.clear();
-					self.pending_any_full = false;
+					self.pending_any_non_move = false;
 					self.next_dedup_at = 0;
 					return;
 				}
@@ -610,6 +755,8 @@ impl Listed {
 		rebuilt.scratch.cache_valid = false;
 		rebuilt.scratch.base_valid = false;
 		rebuilt.scratch.tree_valid = false;
+		rebuilt.scratch.cache_full_rank_ready = false;
+		rebuilt.scratch.cache_resolved_table_ready = false;
 		rebuilt.scratch.prev_vis_cids.clear();
 		#[cfg(test)]
 		{
@@ -618,7 +765,62 @@ impl Listed {
 		*self = rebuilt;
 	}
 
-	/// Applies any queued live edits against the current `scene` and `geometry`.
+	/// Checks whether `part_idx`'s current draws preserve its stored cell-listing state (allowing the O(1)
+	/// move path without bumping `struct_gen` when a patched clip part only changed transform or size).
+	#[inline]
+	fn listing_matches_stored(&self, part_idx: usize, part: &Part, geometry: &PreparedGeometry, first_draw: usize, draw_count: usize) -> bool {
+		let old_cid = self.part_cell.get(part_idx);
+		if old_cid == NO_CELL {
+			return false;
+		}
+		let tslot = self.part_thing.get(part_idx);
+		let place = Vec3::from(part.cframe.translation);
+		let mut any = false;
+		let mut has_unknown = false;
+		let mut listed_count = 0usize;
+		let mut single_df = 0u32;
+		let mut single_plain = false;
+		for offset in 0..draw_count {
+			let draw_idx = first_draw + offset;
+			let draw = &geometry.draws[draw_idx];
+			let listing = Listing::of(draw, part);
+			if draw_skips(draw, part, listing) {
+				continue;
+			}
+			any = true;
+			match listing {
+				Listing::Beside => {}
+				Listing::Unknown => has_unknown = true,
+				Listing::In | Listing::Blended => {
+					listed_count += 1;
+					if listed_count == 1 {
+						single_df = (draw_idx as u32) | if listing == Listing::Blended { BLENDED_FLAG } else { 0 };
+						single_plain = is_plain_middle(draw, part, place);
+					}
+				}
+			}
+		}
+		if !any {
+			return false;
+		}
+		if has_unknown {
+			return tslot == PART_HAS_UNKNOWN;
+		}
+		if listed_count == 0 {
+			return tslot == NO_THING;
+		}
+		if listed_count > 1 || tslot >= PART_HAS_UNKNOWN || (tslot & MULTI_THING_BIT) != 0 {
+			return false;
+		}
+		if ((tslot & PLAIN_MIDDLE_BIT) != 0) != single_plain {
+			return false;
+		}
+		let idx = (tslot & THING_IDX_MASK) as usize;
+		let cell = &self.cells[old_cid as usize];
+		idx < cell.len && cell.draw_flags[idx] == single_df
+	}
+
+	/// Applies any queued live or clip edits against the current `scene` and `geometry`.
 	pub fn apply_pending(&mut self, scene: &Scene, geometry: &PreparedGeometry) {
 		let part_count = scene.parts.len();
 		if self.needs_rebuild
@@ -632,13 +834,13 @@ impl Listed {
 			return;
 		}
 		std::mem::swap(&mut self.pending, &mut self.pending_buf);
-		let any_full = self.pending_any_full;
-		self.pending_any_full = false;
+		let any_non_move = self.pending_any_non_move;
+		self.pending_any_non_move = false;
 		self.next_dedup_at = 0;
 
-		if any_full && self.pending_buf.len() > 1 {
-			// Ensure a full edit wins over an earlier/later transform edit for the same part.
-			self.pending_buf.sort_unstable_by_key(|edit| (edit.part, !edit.full));
+		if any_non_move && self.pending_buf.len() > 1 {
+			// Ensure a stronger edit (`Full < Auto < Move`) wins for the same part.
+			self.pending_buf.sort_unstable_by_key(|edit| (edit.part, edit.kind));
 			let mut write = 0usize;
 			let mut prev_part = u32::MAX;
 			for read in 0..self.pending_buf.len() {
@@ -662,11 +864,26 @@ impl Listed {
 				let p = edit.part as usize;
 				let fd = edit.first_draw as usize;
 				let dc = edit.draw_count as usize;
-				if edit.full {
-					self.update_part_full(p, scene, geometry, fd, dc);
-					structural_edits += 1;
-				} else if self.update_part_move::<false>(p, scene, geometry, fd, dc) {
-					structural_edits += 1;
+				match edit.kind {
+					EditKind::Full => {
+						self.update_part_full(p, scene, geometry, fd, dc);
+						structural_edits += 1;
+					}
+					EditKind::Auto => {
+						if self.listing_matches_stored(p, &scene.parts[p], geometry, fd, dc) {
+							if self.update_part_move::<false>(p, scene, geometry, fd, dc) {
+								structural_edits += 1;
+							}
+						} else {
+							self.update_part_full(p, scene, geometry, fd, dc);
+							structural_edits += 1;
+						}
+					}
+					EditKind::Move => {
+						if self.update_part_move::<false>(p, scene, geometry, fd, dc) {
+							structural_edits += 1;
+						}
+					}
 				}
 				if structural_edits >= structural_limit && idx + 1 < count {
 					self.pending_buf.clear();
@@ -681,11 +898,26 @@ impl Listed {
 				let p = edit.part as usize;
 				let fd = edit.first_draw as usize;
 				let dc = edit.draw_count as usize;
-				if edit.full {
-					self.update_part_full(p, scene, geometry, fd, dc);
-					structural_edits += 1;
-				} else if self.update_part_move::<true>(p, scene, geometry, fd, dc) {
-					structural_edits += 1;
+				match edit.kind {
+					EditKind::Full => {
+						self.update_part_full(p, scene, geometry, fd, dc);
+						structural_edits += 1;
+					}
+					EditKind::Auto => {
+						if self.listing_matches_stored(p, &scene.parts[p], geometry, fd, dc) {
+							if self.update_part_move::<true>(p, scene, geometry, fd, dc) {
+								structural_edits += 1;
+							}
+						} else {
+							self.update_part_full(p, scene, geometry, fd, dc);
+							structural_edits += 1;
+						}
+					}
+					EditKind::Move => {
+						if self.update_part_move::<true>(p, scene, geometry, fd, dc) {
+							structural_edits += 1;
+						}
+					}
 				}
 				if structural_edits >= structural_limit && idx + 1 < count {
 					self.pending_buf.clear();
@@ -1146,43 +1378,6 @@ impl Listed {
 		self.scratch.emitters.clear();
 		self.scratch.emitters.extend(emitters);
 		let has_emitters = !self.scratch.emitters.is_empty();
-		if has_emitters {
-			// Sort emitters once by ID so tied-target depth lookup is O(log E) instead of O(ties * E).
-			self.scratch.emitters.sort_unstable_by_key(|&(em, _, _)| em);
-		}
-
-		// Collect the exact unique `f32_desc_key(depth)` values of all tied items so the sort only descends into their branches.
-		self.scratch.targets.clear();
-		let mut any_tied_id = false;
-		for run in tied_runs {
-			for item in &transparent[run.clone()] {
-				let Some(id) = id_of(item) else { continue };
-				any_tied_id = true;
-				if id < draws_len {
-					let draw = &casters.draws[id];
-					let owner = casters.draw_parts[id] as usize;
-					let part = &scene.parts[owner];
-					let (place, low, high) = part_world_bounds(part);
-					if !place.is_finite() || !low.is_finite() || !high.is_finite() {
-						continue;
-					}
-					let middle = draw_middle(draw, part, place, low, high);
-					self.scratch.targets.push(f32_desc_key(camera.depth(middle)));
-				} else {
-					let em_idx = id - draws_len;
-					let mut pos = self.scratch.emitters.partition_point(|&(em, _, _)| em < em_idx);
-					while pos < self.scratch.emitters.len() && self.scratch.emitters[pos].0 == em_idx {
-						self.scratch.targets.push(f32_desc_key(self.scratch.emitters[pos].2));
-						pos += 1;
-					}
-				}
-			}
-		}
-		if !any_tied_id {
-			return;
-		}
-		self.scratch.targets.sort_unstable();
-		self.scratch.targets.dedup();
 
 		let cam_bits = camera_bits(camera);
 		let frustum_bits = frustum.bits();
@@ -1194,18 +1389,83 @@ impl Listed {
 			&& self.scratch.cache_coverage == coverage
 			&& self.scratch.cache_struct_gen == self.struct_gen;
 
-		// Fast path 1: camera, boxes, listed things and tied targets all unchanged -> reuse last ranks.
+		// Fast path 1a: camera, boxes, structure, and listed things all unchanged and `rank_table`
+		// already holds the complete visible order -> skip target extraction, sort, and table rebuild.
 		if same_cam_struct
 			&& self.scratch.cache_box_gen == self.box_gen
 			&& self.scratch.cache_thing_gen == self.thing_gen
-			&& self.scratch.last_targets == self.scratch.targets
+			&& self.scratch.cache_full_rank_ready
 		{
 			#[cfg(test)]
 			{
 				self.scratch.stats.still_hits += 1;
 			}
-			lay_over_tied(&mut self.scratch, transparent, tied_runs, &id_of);
+			lay_over_from_table(&self.scratch.rank_table, self.scratch.rank_epoch, transparent, tied_runs, &id_of);
 			return;
+		}
+
+		// High-tie scenes skip per-item target extraction and `sort_targeted` binary searches, running a
+		// single partition-only sort straight into `rank_table` while keeping sparse tree invariance for low-tie live views.
+		let tied_items: usize = tied_runs.iter().map(|r| r.len()).sum();
+		let bulk_eager = tied_runs.len() >= 128 || (!self.live && tied_runs.len() >= 32);
+
+		if bulk_eager {
+			let any_tied_id = tied_runs.iter().any(|run| transparent[run.clone()].iter().any(|item| id_of(item).is_some()));
+			if !any_tied_id {
+				return;
+			}
+		} else {
+			if has_emitters {
+				// Sort emitters once by ID so tied-target depth lookup is O(log E) instead of O(ties * E).
+				self.scratch.emitters.sort_unstable_by_key(|&(em, _, _)| em);
+			}
+
+			// Collect the exact unique `f32_desc_key(depth)` values of all tied items so the sort only descends into their branches.
+			self.scratch.targets.clear();
+			let mut any_tied_id = false;
+			for run in tied_runs {
+				for item in &transparent[run.clone()] {
+					let Some(id) = id_of(item) else { continue };
+					any_tied_id = true;
+					if id < draws_len {
+						let draw = &casters.draws[id];
+						let owner = casters.draw_parts[id] as usize;
+						let part = &scene.parts[owner];
+						let (place, low, high) = part_world_bounds(part);
+						if !place.is_finite() || !low.is_finite() || !high.is_finite() {
+							continue;
+						}
+						let middle = draw_middle(draw, part, place, low, high);
+						self.scratch.targets.push(f32_desc_key(camera.depth(middle)));
+					} else {
+						let em_idx = id - draws_len;
+						let mut pos = self.scratch.emitters.partition_point(|&(em, _, _)| em < em_idx);
+						while pos < self.scratch.emitters.len() && self.scratch.emitters[pos].0 == em_idx {
+							self.scratch.targets.push(f32_desc_key(self.scratch.emitters[pos].2));
+							pos += 1;
+						}
+					}
+				}
+			}
+			if !any_tied_id {
+				return;
+			}
+			self.scratch.targets.sort_unstable();
+			self.scratch.targets.dedup();
+
+			// Fast path 1b: sparse camera, boxes, listed things and tied targets all unchanged -> reuse last ranks.
+			if same_cam_struct
+				&& self.scratch.cache_box_gen == self.box_gen
+				&& self.scratch.cache_thing_gen == self.thing_gen
+				&& self.scratch.last_targets == self.scratch.targets
+			{
+				#[cfg(test)]
+				{
+					self.scratch.stats.still_hits += 1;
+				}
+				lay_over_tied(&mut self.scratch, transparent, tied_runs, &id_of);
+				return;
+			}
 		}
 
 		// Recompute visible cells when camera, boxes or structure changed.
@@ -1232,6 +1492,8 @@ impl Listed {
 							if cell.unknown_count > 0 {
 								self.scratch.cache_valid = false;
 								self.scratch.base_valid = false;
+								self.scratch.cache_full_rank_ready = false;
+								self.scratch.cache_resolved_table_ready = false;
 								#[cfg(test)]
 								{
 									self.scratch.stats.unknown_early_returns += 1;
@@ -1252,6 +1514,8 @@ impl Listed {
 						if cell.unknown_count > 0 {
 							self.scratch.cache_valid = false;
 							self.scratch.base_valid = false;
+							self.scratch.cache_full_rank_ready = false;
+							self.scratch.cache_resolved_table_ready = false;
 							#[cfg(test)]
 							{
 								self.scratch.stats.unknown_early_returns += 1;
@@ -1319,7 +1583,7 @@ impl Listed {
 		let eye = camera.eye;
 		let fwd = -Vec3::from(camera.world.matrix3.z_axis);
 
-		let mut can_patch_base = vis_unchanged && self.scratch.base_valid && !self.dirty_overflow;
+		let mut can_patch_base = !bulk_eager && vis_unchanged && self.scratch.base_valid && !self.dirty_overflow;
 		if can_patch_base && coverage {
 			for &(cid, _) in &self.dirty_in_cell {
 				let cell = &self.cells[cid as usize];
@@ -1384,7 +1648,7 @@ impl Listed {
 				self.scratch.stats.vis_gather_hits += 1;
 			}
 			// Same visible cells, >DIRTY_PATCH_LIMIT movers or `base_keys` skipped: AVX2 packed gather directly into `work`.
-			let want_base = !self.dirty_overflow;
+			let want_base = !bulk_eager && !self.dirty_overflow;
 			self.dirty_in_cell.clear();
 			self.dirty_overflow = false;
 			let total_len: usize = self
@@ -1417,9 +1681,9 @@ impl Listed {
 			{
 				self.scratch.stats.full_gather_hits += 1;
 			}
-			// Full packed gather directly into `work` (skip `base_keys` while camera moves or >DIRTY_PATCH_LIMIT move).
+			// Full packed gather directly into `work` (skip `base_keys` while camera moves, in bulk mode, or >DIRTY_PATCH_LIMIT movers).
 			let cam_moving = self.scratch.cache_valid && self.scratch.cache_cam != cam_bits;
-			let want_base = !cam_moving && !has_emitters && !self.dirty_overflow;
+			let want_base = !bulk_eager && !cam_moving && !has_emitters && !self.dirty_overflow;
 			self.dirty_in_cell.clear();
 			self.dirty_overflow = false;
 			for &cid in &self.scratch.prev_vis_cids {
@@ -1465,11 +1729,36 @@ impl Listed {
 			self.scratch.cache_has_emitters = has_emitters;
 		}
 
+		let total_len = self.scratch.work.len();
+		let use_bulk = bulk_eager || (tied_runs.len() >= 32 && tied_items.saturating_mul(4) >= total_len);
+		if use_bulk {
+			#[cfg(test)]
+			{
+				self.scratch.stats.bulk_sort_hits += 1;
+			}
+			self.scratch.resolved.clear();
+			self.scratch.tree.clear();
+			self.scratch.tree_valid = false;
+			self.scratch.tree_root = TREE_NONE;
+			self.scratch.cache_resolved_table_ready = false;
+			if total_len > 0 {
+				sort_u64_for_ranks(&mut self.scratch.work);
+				fill_rank_table_from_work(&mut self.scratch);
+				self.scratch.cache_full_rank_ready = !has_emitters;
+				lay_over_from_table(&self.scratch.rank_table, self.scratch.rank_epoch, transparent, tied_runs, &id_of);
+			} else {
+				self.scratch.cache_full_rank_ready = false;
+				lay_over_runs(transparent, tied_runs, |item| if id_of(item).is_some() { u64::MAX } else { 0u64 });
+			}
+			return;
+		}
+
 		self.scratch.resolved.clear();
 		self.scratch.tree.clear();
 		self.scratch.tree_valid = false;
 		self.scratch.tree_root = TREE_NONE;
-		let total_len = self.scratch.work.len();
+		self.scratch.cache_full_rank_ready = false;
+		self.scratch.cache_resolved_table_ready = false;
 		if !self.scratch.targets.is_empty() && total_len > 0 {
 			let mut tree_ok = self.scratch.base_valid;
 			let root = sort_targeted(
@@ -1537,6 +1826,48 @@ fn lay_over_runs<T>(transparent: &mut [T], tied_runs: &[Range<usize>], rank_of: 
 	}
 }
 
+fn fill_rank_table_from_work(scratch: &mut Scratch) {
+	let mut max_id = 0usize;
+	for &e in &scratch.work {
+		let id = entry_id(e) as usize;
+		if id > max_id {
+			max_id = id;
+		}
+	}
+	let need = max_id + 1;
+	if scratch.rank_table.len() < need {
+		scratch.rank_table.resize(need, (0, 0));
+	}
+	scratch.rank_epoch = scratch.rank_epoch.wrapping_add(1);
+	if scratch.rank_epoch == 0 {
+		scratch.rank_table.fill((0, 0));
+		scratch.rank_epoch = 1;
+	}
+	let epoch = scratch.rank_epoch;
+	let table = &mut scratch.rank_table;
+	for (pos, &e) in scratch.work.iter().enumerate() {
+		let id = entry_id(e) as usize;
+		let rank = (u64::from(key_to_u32(entry_key(e))) << 32) | (pos as u64);
+		let slot = &mut table[id];
+		if slot.0 != epoch || rank > slot.1 {
+			*slot = (epoch, rank);
+		}
+	}
+}
+
+fn lay_over_from_table<T>(
+	table: &[(u32, u64)],
+	epoch: u32,
+	transparent: &mut [T],
+	tied_runs: &[Range<usize>],
+	id_of: &impl Fn(&T) -> Option<usize>,
+) {
+	lay_over_runs(transparent, tied_runs, |item| {
+		let Some(id) = id_of(item) else { return 0u64 };
+		if id < table.len() && table[id].0 == epoch { table[id].1 } else { u64::MAX }
+	});
+}
+
 fn lay_over_tied<T>(
 	scratch: &mut Scratch,
 	transparent: &mut [T],
@@ -1550,26 +1881,25 @@ fn lay_over_tied<T>(
 			resolved.binary_search_by_key(&(id as u32), |&(k, _)| k).map_or(u64::MAX, |p| resolved[p].1)
 		});
 	} else {
-		let max_id = scratch.resolved.iter().map(|&(id, _)| id as usize).max().unwrap_or(0) + 1;
-		if scratch.rank_table.len() < max_id {
-			scratch.rank_table.resize(max_id, (0, 0));
-		}
-		scratch.rank_epoch = scratch.rank_epoch.wrapping_add(1);
-		if scratch.rank_epoch == 0 {
-			scratch.rank_table.fill((0, 0));
-			scratch.rank_epoch = 1;
-		}
-		let epoch = scratch.rank_epoch;
-		for &(id, rank) in &scratch.resolved {
-			let slot = &mut scratch.rank_table[id as usize];
-			if slot.0 != epoch || rank > slot.1 {
-				*slot = (epoch, rank);
+		if !scratch.cache_resolved_table_ready {
+			let max_id = scratch.resolved.iter().map(|&(id, _)| id as usize).max().unwrap_or(0) + 1;
+			if scratch.rank_table.len() < max_id {
+				scratch.rank_table.resize(max_id, (0, 0));
 			}
+			scratch.rank_epoch = scratch.rank_epoch.wrapping_add(1);
+			if scratch.rank_epoch == 0 {
+				scratch.rank_table.fill((0, 0));
+				scratch.rank_epoch = 1;
+			}
+			let epoch = scratch.rank_epoch;
+			for &(id, rank) in &scratch.resolved {
+				let slot = &mut scratch.rank_table[id as usize];
+				if slot.0 != epoch || rank > slot.1 {
+					*slot = (epoch, rank);
+				}
+			}
+			scratch.cache_resolved_table_ready = true;
 		}
-		let table = &scratch.rank_table;
-		lay_over_runs(transparent, tied_runs, |item| {
-			let Some(id) = id_of(item) else { return 0u64 };
-			if id < table.len() && table[id].0 == epoch { table[id].1 } else { u64::MAX }
-		});
+		lay_over_from_table(&scratch.rank_table, scratch.rank_epoch, transparent, tied_runs, id_of);
 	}
 }

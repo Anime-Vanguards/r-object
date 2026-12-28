@@ -268,6 +268,7 @@ fn the_list_of_see_through_things_turns_the_recorded_pairs_round_and_no_others()
 			families: std::sync::OnceLock::new(),
 			local_fillers: Arc::new(std::sync::OnceLock::new()),
 			listed: Arc::new(std::sync::OnceLock::new()),
+			clip_geom_id: 0,
 			frame_views: Arc::new(std::sync::OnceLock::new()),
 		};
 		let mut fast_listed = Listed::new_for(&r_scene, &r_geom, true);

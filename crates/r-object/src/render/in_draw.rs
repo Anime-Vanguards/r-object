@@ -920,6 +920,7 @@ impl DrawItem {
 	/// box round its mesh, as its Scale and Offset draw it, however far its part is, where opaque ones in one plane still go by
 	/// `center` (recorded_mesh_sort_tests.rs).
 	#[doc(hidden)]
+	#[inline]
 	pub fn blend_point(&self) -> Vec3 {
 		if self.file_mesh { self.drawn_bounds.center_extent().0 } else { self.center }
 	}
@@ -989,17 +990,19 @@ impl DrawItem {
 	}
 
 	#[doc(hidden)]
+	#[inline]
 	pub fn in_frustum(&self, frustum: &culling::Frustum) -> bool {
 		// a part a view's levels of detail leave out (render::levels) draws nothing anywhere
 		if self.indices.is_empty() && self.mesh.lods.first().is_some_and(|indices| !indices.is_empty()) {
 			return false;
 		}
-		!self.bounded() || frustum.intersects(self.drawn_bounds)
+		frustum.intersects(self.drawn_bounds) || !self.bounded()
 	}
 
 	/// View-selected lower levels can reach beyond the finest level (render::levels).
 	/// A manually forced lower level has no such adjustment.
 	#[doc(hidden)]
+	#[inline]
 	pub fn bounded(&self) -> bool {
 		if self.line_handle {
 			return false;

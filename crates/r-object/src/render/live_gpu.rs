@@ -455,6 +455,7 @@ impl Renderer {
 				families: std::sync::OnceLock::new(),
 				local_fillers: arc.local_fillers.clone(),
 				listed: arc.listed.clone(),
+				clip_geom_id: 0,
 				frame_views: arc.frame_views.clone(),
 			},
 		};
@@ -1263,6 +1264,7 @@ impl Renderer {
 			families: if full_reprepare.is_empty() && !layout_changed { prev_families } else { std::sync::OnceLock::new() },
 			local_fillers: if local_filler_touched { Arc::new(std::sync::OnceLock::new()) } else { prev_local_fillers },
 			listed,
+			clip_geom_id: 0,
 			frame_views: if organic_changed { Arc::new(std::sync::OnceLock::new()) } else { prev_frame_views },
 		});
 		cache.geometry = prepared_geom.clone();

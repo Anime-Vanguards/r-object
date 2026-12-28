@@ -11,12 +11,13 @@ use glam::{Affine3A, IVec3, Vec3};
 
 use super::cells::{CellMap, PartCellIdx, PartThingIdx, SortScratch, box_distance_fast, flush_cells, world_box_fast};
 use super::sort::{
-	KEPT, MidChunk8, choose_pivot_u64, entry_id, entry_key, f32_desc_key, for_each_in_cell_u16, for_each_in_cell_u32, gather_chunks_packed,
-	pack_entry, part_fast_u64, with_force_scalar,
+	KEPT, MidChunk8, choose_pivot_u64, depth_desc_u32, desc_u32_f32_eq, entry_id, entry_key, f32_desc_key, for_each_in_cell_u16,
+	for_each_in_cell_u32, gather_chunks_packed, key_to_u32, pack_entry, part_fast_u64, sort_desc_keys_u64, sort_u64, sort_u64_for_ranks,
+	with_force_scalar,
 };
 use super::{
-	DRAW_MASK, FACES, Listed, Listing, MULTI_THING_BIT, NO_CELL, NO_THING, PART_HAS_UNKNOWN, PLAIN_MIDDLE_BIT, PendingEdit, Thing, cell_coord,
-	set_ext_bit,
+	ClipListed, DRAW_MASK, FACES, Listed, Listing, MULTI_THING_BIT, NO_CELL, NO_THING, PART_HAS_UNKNOWN, PLAIN_MIDDLE_BIT, PendingEdit, Thing,
+	cell_coord, next_clip_geom_id, set_ext_bit,
 };
 use crate::lod::{box_distance, world_box};
 use crate::render::camera::{Camera, CameraSpec};
@@ -514,6 +515,7 @@ fn test_dummy_geom(gpu: &crate::render::gpu::Gpu, draws: Vec<DrawItem>, draw_par
 		families: std::sync::OnceLock::new(),
 		local_fillers: Arc::new(std::sync::OnceLock::new()),
 		listed: Arc::new(std::sync::OnceLock::new()),
+		clip_geom_id: 0,
 		frame_views: Arc::new(std::sync::OnceLock::new()),
 	}
 }
@@ -2015,5 +2017,287 @@ fn bench_blend_order_scaling() {
 		eprintln!(
 			"{label:<18} {ref_bld_us:>8.1} {bld_us:>8.1} {ref_mv_us:>8.1} {ref_st_us:>8.1} {still_us:>7.2} {one_op_us:>7.2} {one_tr_us:>7.2} {k_mix_us:>8.2} {k_tr_us:>8.2} {cam_mov_us:>8.2} {ref_kb:>7.1} {mem_kb:>7.1}"
 		);
+	}
+}
+
+#[test]
+fn depth_desc_u32_and_radix_sort_match_total_cmp_on_all_edge_floats() {
+	let edges: [f32; 16] = [
+		f32::from_bits(0xFFFF_FFFF), // -NaN max payload
+		f32::from_bits(0xFFC0_0001), // -qNaN
+		f32::NEG_INFINITY,
+		-f32::MAX,
+		-1000.5,
+		-1.0,
+		-f32::MIN_POSITIVE,
+		-f32::from_bits(1), // -smallest subnormal
+		-0.0,
+		0.0,
+		f32::from_bits(1), // +smallest subnormal
+		f32::MIN_POSITIVE,
+		1.0,
+		1000.5,
+		f32::MAX,
+		f32::INFINITY,
+	];
+	let mut all = edges.to_vec();
+	all.push(f32::from_bits(0x7FC0_0001)); // +qNaN
+	all.push(f32::from_bits(0x7FFF_FFFF)); // +NaN max payload
+	for &a in &all {
+		for &b in &all {
+			let ka = depth_desc_u32(a);
+			let kb = depth_desc_u32(b);
+			assert_eq!(ka.cmp(&kb), b.total_cmp(&a), "desc key order mismatch for {a:?} ({:#x}) vs {b:?} ({:#x})", a.to_bits(), b.to_bits());
+			if ka <= kb {
+				assert_eq!(desc_u32_f32_eq(ka, kb), a == b, "eq mismatch for {a:?} ({:#x}) vs {b:?} ({:#x})", a.to_bits(), b.to_bits());
+			}
+		}
+	}
+
+	let mut rng = Rng(0x5A17_9502);
+	for n in [0usize, 1, 2, 32, 64, 65, 100, 1000, 10000] {
+		let mut keys = Vec::with_capacity(n);
+		for i in 0..n {
+			let d = match i % 23 {
+				0 => -0.0f32,
+				1 => 0.0f32,
+				2 => f32::NAN,
+				3 => -f32::NAN,
+				4 => f32::INFINITY,
+				5 => f32::NEG_INFINITY,
+				6 | 7 => 42.5f32, // ties to verify stability on lo32
+				_ => rng.f32(-500.0, 500.0),
+			};
+			keys.push((u64::from(depth_desc_u32(d)) << 32) | (i as u64));
+		}
+		let mut expected = keys.clone();
+		expected.sort_unstable();
+		sort_desc_keys_u64(&mut keys);
+		assert_eq!(keys, expected, "sort_desc_keys_u64 diverged at n={n}");
+	}
+	// Constant high bytes (all positive depths in [50.0, 51.0]) exercises pass skipping.
+	let mut narrow: Vec<u64> = (0..500usize)
+		.map(|i| {
+			let d = 50.0 + ((i * 37) % 100) as f32 * 0.01;
+			(u64::from(depth_desc_u32(d)) << 32) | (i as u64)
+		})
+		.collect();
+	let mut expected = narrow.clone();
+	expected.sort_unstable();
+	sort_desc_keys_u64(&mut narrow);
+	assert_eq!(narrow, expected, "narrow-range radix sort diverged");
+}
+
+#[test]
+fn sort_u64_for_ranks_matches_sort_u64_bit_for_bit() {
+	let mut rng = Rng(0x9502_5027);
+	for force_scalar in [false, true] {
+		with_force_scalar(force_scalar, || {
+			for n in [1usize, 2, 16, 31, 32, 33, 41, 42, 64, 127, 128, 129, 500, 2800] {
+				for pattern in 0..4u32 {
+					let base: Vec<u64> = (0..n as u32)
+						.map(|id| {
+							let d = match pattern {
+								0 => 10.0f32, // all equal (exercises budget / equal-pivot)
+								1 => ((id / 2) as f32) * 0.25, // 100% tied pairs
+								2 => (rng.next() % 7) as f32, // heavy ties
+								_ => rng.f32(-100.0, 100.0), // general
+							};
+							pack_entry(f32_desc_key(d), id)
+						})
+						.collect();
+					let mut full = base.clone();
+					sort_u64(&mut full);
+					let mut by_pos = vec![0usize; n];
+					for (pos, &e) in full.iter().enumerate() {
+						by_pos[entry_id(e) as usize] = pos;
+					}
+
+					let mut ranked = base;
+					sort_u64_for_ranks(&mut ranked);
+					let mut order: Vec<(u64, u32)> = ranked
+						.iter()
+						.enumerate()
+						.map(|(pos, &e)| ((u64::from(key_to_u32(entry_key(e))) << 32) | (pos as u64), entry_id(e)))
+						.collect();
+					order.sort_unstable();
+					for (pos, &(_, id)) in order.iter().enumerate() {
+						assert_eq!(by_pos[id as usize], pos, "scalar={force_scalar} n={n} pattern={pattern} id={id}");
+					}
+				}
+			}
+		});
+	}
+}
+
+#[test]
+fn bulk_mode_still_cache_and_clip_listed_match_c682d2665_across_mutations_and_32_boundary() {
+	let (gpu, mesh, mat) = test_dummy_gpu_fixtures();
+	let n_pairs = 500usize;
+	let n_solid = 200usize;
+	let n = n_pairs * 2 + n_solid;
+	let side = 16usize;
+	let mut parts = Vec::with_capacity(n);
+	let mut draws = Vec::with_capacity(n);
+	let mut draw_parts = Vec::with_capacity(n);
+	for i in 0..n {
+		let (pos, transparent, mat_id) = if i < n_pairs * 2 {
+			let p = i / 2;
+			let x = (p % side) as f32 - 8.0;
+			let y = ((p / side) % side) as f32 - 8.0;
+			let z = (p / (side * side)) as f32;
+			(Vec3::new(x, y, z), true, SMOOTH_PLASTIC)
+		} else {
+			let s = i - n_pairs * 2;
+			(Vec3::new((s % 20) as f32 * 5.0 - 50.0, -12.0, (s / 20) as f32 * 5.0 - 25.0), false, 512) // Wood
+		};
+		let mut part = test_make_part(pos, Vec3::splat(0.5), mat_id, None, Vec::new());
+		Arc::make_mut(&mut part).transparency = if transparent { 0.4 } else { 0.0 };
+		parts.push(part);
+		draws.push(test_make_draw(&mesh, &mat, transparent, false, false, false, false, 0, pos, false));
+		draw_parts.push(i as u32);
+	}
+	let mut scene = Scene { parts, ..Default::default() };
+	let mut geom = test_dummy_geom(&gpu, draws, draw_parts);
+	geom.clip_geom_id = next_clip_geom_id();
+
+	let build_trans_and_runs = |geom: &PreparedGeometry, cam: &Camera| -> (Vec<(f32, usize)>, Vec<Range<usize>>) {
+		let mut trans: Vec<(f32, usize)> = geom
+			.draws
+			.iter()
+			.enumerate()
+			.filter(|(_, d)| d.transparent && !d.glass && !d.finished)
+			.map(|(id, d)| (cam.depth(d.blend_point()) + 0.10, id))
+			.collect();
+		trans.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+		let mut runs: Vec<Range<usize>> = Vec::new();
+		for idx in 1..trans.len() {
+			if trans[idx - 1].0 == trans[idx].0 {
+				if let Some(last) = runs.last_mut()
+					&& last.end == idx
+				{
+					last.end = idx + 1;
+				} else {
+					runs.push(idx - 1..idx + 1);
+				}
+			}
+		}
+		(trans, runs)
+	};
+
+	let check_parity = |listed: &mut Listed, scene: &Scene, geom: &PreparedGeometry, cam: &Camera, fru: &Frustum, label: &str| {
+		let (mut fast, runs) = build_trans_and_runs(geom, cam);
+		let mut expected = fast.clone();
+		listed.reorder_tied(scene, geom, cam, fru, true, geom.draws.len(), std::iter::empty(), &mut fast, &runs, |&(_, id)| Some(id));
+		if let Some(places) = ref_places(scene, &geom.draws, &geom.draw_parts, cam, fru, true, Vec::new()) {
+			for run in &runs {
+				expected[run.clone()].sort_by_key(|&(_, id)| places[id]);
+			}
+		}
+		assert_eq!(fast, expected, "{label}: fast order diverged from c682d2665 reference");
+	};
+
+	// 1. Bulk mode on cold cameras (AVX2 & scalar) + non-live bulk + opaque-mover still cache hit.
+	for force_scalar in [false, true] {
+		with_force_scalar(force_scalar, || {
+			let mut non_live = Listed::new_for(&scene, &geom, false);
+			for k in 0..4 {
+				let cam = CameraSpec::LookAt { eye: [-30.0 + k as f32 * 10.0, 18.0, -55.0], target: [0.0, 0.0, 1.0], fov: 50.0 }.place(None, 320, 180);
+				let fru = Frustum::new(cam.view_projection(320.0 / 180.0));
+				check_parity(&mut non_live, &scene, &geom, &cam, &fru, "non_live bulk");
+			}
+			assert_eq!(non_live.scratch.stats.bulk_sort_hits, 4);
+		});
+	}
+
+	// 2. ClipListed delta replay: opaque move -> still_hits, transparent move, Wood solid<->transparent,
+	//    ahead-prepared frame delta pushed BEFORE previous frame renders, skipped untied frame, and crossing 32.
+	let clip = ClipListed::default();
+	let cam = CameraSpec::LookAt { eye: [-24.0, 16.0, -52.0], target: [0.0, 0.0, 1.0], fov: 50.0 }.place(None, 320, 180);
+	let fru = Frustum::new(cam.view_projection(320.0 / 180.0));
+
+	// Frame 0: initial full frame.
+	let id0 = geom.clip_geom_id;
+	clip.record_delta(0, id0, None, scene.parts.len());
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 0");
+		assert_eq!(listed.scratch.stats.bulk_sort_hits, 1);
+	}
+
+	// Simulate ahead preparation: prepare Frame 1 delta AND Frame 2 delta before rendering Frame 1.
+	let solid_idx = n_pairs * 2;
+	let id1 = next_clip_geom_id();
+	clip.record_delta(id0, id1, Some(vec![PendingEdit { part: solid_idx as u32, first_draw: solid_idx as u32, draw_count: 1, full: false }]), scene.parts.len());
+	let id2 = next_clip_geom_id();
+	clip.record_delta(id1, id2, Some(vec![PendingEdit { part: 0, first_draw: 0, draw_count: 1, full: false }]), scene.parts.len());
+
+	// Render Frame 1 (opaque interior move -> must hit still_hits with zero rebuild/sort).
+	geom.clip_geom_id = id1;
+	Arc::make_mut(&mut scene.parts[solid_idx]).cframe.translation.x += 0.25;
+	geom.draws[solid_idx].center.x += 0.25;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 1 opaque move");
+		assert_eq!(listed.scratch.stats.still_hits, 1);
+		assert_eq!(listed.scratch.stats.bulk_sort_hits, 1);
+	}
+
+	// Render Frame 2 (transparent move -> bulk vis_gather_hits, ahead delta id1->id2 must still be intact).
+	geom.clip_geom_id = id2;
+	Arc::make_mut(&mut scene.parts[0]).cframe.translation.z += 0.5;
+	geom.draws[0].center.z += 0.5;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 2 trans move");
+		assert_eq!(listed.scratch.stats.vis_gather_hits, 1);
+		assert_eq!(listed.scratch.stats.bulk_sort_hits, 2);
+	}
+
+	// Frame 3 (skipped / untied frame: Wood solid -> transparent) + Frame 4 (another solid move) replayed together.
+	let id3 = next_clip_geom_id();
+	clip.record_delta(id2, id3, Some(vec![PendingEdit { part: solid_idx as u32, first_draw: solid_idx as u32, draw_count: 1, full: false }]), scene.parts.len());
+	let id4 = next_clip_geom_id();
+	clip.record_delta(id3, id4, Some(vec![PendingEdit { part: (solid_idx + 1) as u32, first_draw: (solid_idx + 1) as u32, draw_count: 1, full: false }]), scene.parts.len());
+	Arc::make_mut(&mut scene.parts[solid_idx]).transparency = 0.4;
+	geom.draws[solid_idx].transparent = true;
+	Arc::make_mut(&mut scene.parts[solid_idx + 1]).cframe.translation.x += 0.5;
+	geom.draws[solid_idx + 1].center.x += 0.5;
+	geom.clip_geom_id = id4;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 4 replayed wood toggle + move");
+	}
+
+	// Cross 32 see-through boundary downward (1000 -> 30) and back upward (30 -> 34) through ClipListed.
+	let id5 = next_clip_geom_id();
+	let mut down_edits = Vec::new();
+	for i in 30..(n_pairs * 2) {
+		Arc::make_mut(&mut scene.parts[i]).transparency = 0.0;
+		geom.draws[i].transparent = false;
+		down_edits.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
+	}
+	Arc::make_mut(&mut scene.parts[solid_idx]).transparency = 0.0;
+	geom.draws[solid_idx].transparent = false;
+	down_edits.push(PendingEdit { part: solid_idx as u32, first_draw: solid_idx as u32, draw_count: 1, full: false });
+	clip.record_delta(id4, id5, Some(down_edits), scene.parts.len());
+	geom.clip_geom_id = id5;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 5 crossed below 32");
+	}
+
+	let id6 = next_clip_geom_id();
+	let mut up_edits = Vec::new();
+	for i in 30..34 {
+		Arc::make_mut(&mut scene.parts[i]).transparency = 0.4;
+		geom.draws[i].transparent = true;
+		up_edits.push(PendingEdit { part: i as u32, first_draw: i as u32, draw_count: 1, full: false });
+	}
+	clip.record_delta(id5, id6, Some(up_edits), scene.parts.len());
+	geom.clip_geom_id = id6;
+	{
+		let mut listed = clip.sync_for(&scene, &geom);
+		check_parity(&mut listed, &scene, &geom, &cam, &fru, "clip frame 6 crossed above 32");
 	}
 }

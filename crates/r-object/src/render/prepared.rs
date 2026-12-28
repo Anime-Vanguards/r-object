@@ -159,6 +159,8 @@ pub struct PreparedGeometry {
 	/// Its see-through parts as the order of what blends lists them (`blend_order::Listed`), built by the first view with two at one
 	/// distance and shared as `local_fillers` is.
 	pub listed: Arc<std::sync::OnceLock<parking_lot::Mutex<super::blend_order::Listed>>>,
+	/// Process-unique monotonic identifier for clip-frame `blend_order::ClipListed` delta tracking (0 when unclipped or live).
+	pub clip_geom_id: u64,
 	/// Cached `[organic_noise, surface_albedo, surface_normal]` views (all loaded whole) so
 	/// `frame_bind_group` avoids per-call texture mutex locks.
 	pub frame_views: Arc<std::sync::OnceLock<[wgpu::TextureView; 3]>>,
@@ -201,6 +203,7 @@ impl PreparedGeometry {
 			families: std::sync::OnceLock::new(),
 			local_fillers: self.local_fillers.clone(),
 			listed: self.listed.clone(),
+			clip_geom_id: self.clip_geom_id,
 			frame_views: self.frame_views.clone(),
 		}
 	}

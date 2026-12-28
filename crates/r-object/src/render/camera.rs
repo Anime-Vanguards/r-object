@@ -221,6 +221,7 @@ impl Camera {
 	/// nearest, the eye unmoved; a row nearer the eye than the part's middle by 16 studs but 8 deeper
 	/// along the look draws under; of the 1,260 readings in the 63 frames kept, 1,028 follow this and
 	/// 912 follow distance).
+	#[inline]
 	pub fn depth(&self, point: Vec3) -> f32 {
 		(point - self.eye).dot(-Vec3::from(self.world.matrix3.z_axis))
 	}
