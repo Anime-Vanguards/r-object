@@ -1639,15 +1639,15 @@ def _score_case(c, run, held=None):
 	n = h * w
 	client_share = float((spread > 1).sum()) / n
 	past_share = float(past.sum()) / n
-	d0 = dists[0]
 	at = np.unravel_index(int(np.argmax(d - floor)), d.shape)
 	out.update({
 		"clientShare": round(client_share, 6),
 		"clientMax": int(spread.max()),
 		"pastShare": round(past_share, 6),
 		"pastPixels": int(past.sum()),
-		"within2": round(float((d0 <= 2).sum()) / n, 6),
-		"within8": round(float((d0 <= 8).sum()) / n, 6),
+		# (of the nearest take, as everything here)
+		"within2": round(float((d <= 2).sum()) / n, 6),
+		"within8": round(float((d <= 8).sum()) / n, 6),
 		"maxDiff": int(d.max()),
 		"maxPast": int((d - floor).max()),
 		"maxAt": [int(at[1]), int(at[0])],

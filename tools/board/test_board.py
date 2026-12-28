@@ -1109,6 +1109,15 @@ class Score(unittest.TestCase):
 		shade = self.score(lambda frame: frame + 3)
 		self.assertEqual((shade["status"], shade["near"], shade["tiles"]["far"] > 0), ("differs", True, True))
 
+	def test_the_pixels_within_8_levels_are_counted_from_the_nearest_take(self):
+		def moved(frame):  # (a take that shows the square elsewhere, which r-object draws as that take does)
+			frame[60:120, 100:200] = 120
+			frame[60:120, 104:204] = 200
+			return frame
+
+		scored = self.score(moved, other=moved)
+		self.assertEqual((scored["maxDiff"], scored["within2"], scored["within8"]), (0, 1.0, 1.0))
+
 	def test_a_scene_without_two_settled_takes_is_not_scored(self):
 		self.assertEqual(self.score(takes=1)["status"], "uncaptured")
 		self.assertEqual(self.score(settled=False)["status"], "unsettled")
