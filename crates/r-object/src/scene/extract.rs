@@ -436,10 +436,18 @@ fn has_child_parts(document: &Document, referent: Ref) -> bool {
 }
 
 /// The stretches of the walk at and under `referent`, inside a touched root ([`RootReuse::new`]).
-fn expand(document: &Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return;
-	};
+fn expand(document: &Document, root: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
+	let mut stack = vec![root];
+	while let Some(referent) = stack.pop() {
+		if let Some(children) = expand_one(document, referent, dirty, named_by, above, units) {
+			stack.extend(children.iter().rev());
+		}
+	}
+}
+
+/// The stretch at `referent`, and what it holds when that has stretches of its own.
+fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) -> Option<&'a [Ref]> {
+	let instance = document.dom.get_by_ref(referent)?;
 	let class = instance.class.as_str();
 	// a part that is no character's limb (its look reads its model's Humanoid, clothing and body
 	// colours: scene::character): kept, touched or not (a part's children draw with it); except a
@@ -450,25 +458,23 @@ fn expand(document: &Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &F
 	if part {
 		let container_dirty = dirty.contains(&referent) && has_child_parts(document, referent);
 		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb() && self_contained(document, referent, Some(named_by)) });
-		return;
+		return None;
 	}
 	if !dirty.contains(&referent) {
 		if class == "Model" {
 			units.push(Unit::Tree { root: referent, kept: !above && self_contained(document, referent, Some(named_by)) });
-			return;
+			return None;
 		}
 		if class != "Folder" {
 			units.push(Unit::Tree { root: referent, kept: false });
-			return;
+			return None;
 		}
 	} else if walk_stops(document, referent, class) {
 		units.push(Unit::Tree { root: referent, kept: false });
-		return;
+		return None;
 	}
 	units.push(Unit::One(referent));
-	for &child in instance.children() {
-		expand(document, child, dirty, named_by, above, units);
-	}
+	Some(instance.children())
 }
 
 /// Whether nothing at or under `root` names an instance outside it, nor (with `named_by`) does

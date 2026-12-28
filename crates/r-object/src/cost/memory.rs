@@ -715,25 +715,23 @@ fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 
 /// The images the shown objects of a GUI draw, from `referent` down.
 fn add_gui_images(out: &mut BTreeMap<String, TextureWanted>, dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) {
-	let Some(object) = dom.get_by_ref(referent) else { return };
-	if !props::bool(object, "Visible", true) {
-		return;
-	}
-	if matches!(object.class.as_str(), "ImageLabel" | "ImageButton")
-		&& props::f32(object, "ImageTransparency", 0.0) < 1.0
-		&& let Some(image) = props::content(object, &["ImageContent", "Image"])
-	{
-		let wanted = out.entry(format!("{} (GUI)", meshes::canonical(image.trim()))).or_insert_with(|| TextureWanted {
-			uri: image.trim().to_string(),
-			is_normal: false,
-			uncompressed: true,
-			gui: true,
-			references: 0,
-		});
-		wanted.references += 1;
-	}
-	for &child in object.children() {
-		add_gui_images(out, dom, child);
+	let mut stack = vec![referent];
+	while let Some(current) = stack.pop() {
+		let Some(object) = dom.get_by_ref(current).filter(|object| props::bool(object, "Visible", true)) else { continue };
+		if matches!(object.class.as_str(), "ImageLabel" | "ImageButton")
+			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
+			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
+		{
+			let wanted = out.entry(format!("{} (GUI)", meshes::canonical(image.trim()))).or_insert_with(|| TextureWanted {
+				uri: image.trim().to_string(),
+				is_normal: false,
+				uncompressed: true,
+				gui: true,
+				references: 0,
+			});
+			wanted.references += 1;
+		}
+		stack.extend(object.children().iter().rev());
 	}
 }
 

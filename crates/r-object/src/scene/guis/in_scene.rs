@@ -152,13 +152,219 @@ pub enum TextPanel {
 	Clear,
 }
 
+/// What the objects that hold an object each give it, from the outermost in, and its own last. Objects under one holder share what is
+/// above them.
+#[derive(Clone)]
+pub struct Chain<T>(Option<Arc<Link<T>>>);
+
+/// One value of a [`Chain`], and those above it.
+#[doc(hidden)]
+pub struct Link<T> {
+	pub value: T,
+	/// How many the chain has down to this one.
+	pub depth: usize,
+	above: Chain<T>,
+}
+
+impl<T> Link<T> {
+	#[doc(hidden)]
+	pub fn above(&self) -> Option<&Self> {
+		self.above.0.as_deref()
+	}
+}
+
+impl<T> Chain<T> {
+	/// These with `value` after them.
+	#[must_use]
+	pub fn with(&self, value: T) -> Self {
+		Self(Some(Arc::new(Link { value, depth: self.len() + 1, above: Self(self.0.clone()) })))
+	}
+
+	pub fn len(&self) -> usize {
+		self.0.as_ref().map_or(0, |link| link.depth)
+	}
+
+	pub fn is_empty(&self) -> bool {
+		self.0.is_none()
+	}
+
+	/// From the innermost out.
+	#[doc(hidden)]
+	pub fn links(&self) -> impl Iterator<Item = &Link<T>> {
+		std::iter::successors(self.0.as_deref(), |link| link.above())
+	}
+
+	/// From the outermost in.
+	pub fn iter(&self) -> impl Iterator<Item = &T> {
+		let values: Vec<&T> = self.links().map(|link| &link.value).collect();
+		values.into_iter().rev()
+	}
+}
+
+impl<T> Default for Chain<T> {
+	fn default() -> Self {
+		Self(None)
+	}
+}
+
+/// One link after the other: a long chain's would nest as deep as it is long.
+impl<T> Drop for Chain<T> {
+	fn drop(&mut self) {
+		let mut next = self.0.take();
+		while let Some(mut link) = next.and_then(Arc::into_inner) {
+			next = link.above.0.take();
+		}
+	}
+}
+
+impl<T: PartialEq> PartialEq for Chain<T> {
+	fn eq(&self, other: &Self) -> bool {
+		self.len() == other.len() && self.links().zip(other.links()).all(|(a, b)| a.value == b.value)
+	}
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Chain<T> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_list().entries(self.iter()).finish()
+	}
+}
+
+impl<T> From<Vec<T>> for Chain<T> {
+	fn from(values: Vec<T>) -> Self {
+		values.into_iter().fold(Self::default(), |chain, value| chain.with(value))
+	}
+}
+
+impl<T> std::ops::Index<usize> for Chain<T> {
+	type Output = T;
+
+	fn index(&self, at: usize) -> &T {
+		&self.links().nth(self.len() - 1 - at).expect("a place in the chain").value
+	}
+}
+
+/// A GUI as its contents over its ViewportFrames, images and shapes have it ([`Over`]), read once for all of them.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Layers {
+	/// The GUI, with what is drawn apart taken out of it.
+	pub dom: WeakDom,
+	/// What it draws, in that order, each by its place in [`nodes`].
+	pub order: Vec<usize>,
+	/// The local files it names, sorted, each once.
+	pub local_files: Vec<PathBuf>,
+}
+
+impl Layers {
+	/// A copy whose first `under` objects draw none of their own, and the GUI in it.
+	#[doc(hidden)]
+	pub fn over(&self, under: usize) -> (WeakDom, Ref) {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let clone = self.dom.clone_into_external(self.dom.root().children()[0], &mut dom);
+		let root = dom.root_ref();
+		dom.transfer_within(clone, root);
+		let copies = nodes(&dom, clone);
+		for &object in &self.order[..under] {
+			clear_own(&mut dom, copies[object]);
+		}
+		(dom, clone)
+	}
+}
+
+/// An object and all it holds, each before what it holds and siblings in their order.
+#[doc(hidden)]
+pub fn nodes(dom: &WeakDom, referent: Ref) -> Vec<Ref> {
+	let mut found = Vec::new();
+	let mut stack = vec![referent];
+	while let Some(referent) = stack.pop() {
+		if let Some(instance) = dom.get_by_ref(referent) {
+			found.push(referent);
+			stack.extend(instance.children().iter().rev());
+		}
+	}
+	found
+}
+
+/// Whether an object draws round the one that holds it.
+#[doc(hidden)]
+pub fn decorates(instance: &Instance) -> bool {
+	matches!(instance.class.as_str(), "UIStroke" | "UIShadow")
+}
+
+/// Has a GuiObject draw none of its own, its place and what it holds kept (no layout moves): its
+/// background and border, image, text, scroll bars, strokes and shadows. A ViewportFrame draws only its
+/// background in r-interface, so what draws over two frames with nothing shown between them (an emote
+/// portrait's rim and bust) is one content, one image. A shadow kept would be drawn a second time, over
+/// the world: with the background gone, one shown behind its parent (ShowBehindParent, the default)
+/// fills the parent's shape.
+#[doc(hidden)]
+pub fn clear_own(dom: &mut WeakDom, referent: Ref) {
+	let decorations: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(decorates)).collect();
+	for decoration in decorations {
+		if let Some(decoration) = dom.get_by_ref_mut(decoration) {
+			decoration.properties.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
+		}
+	}
+	let Some(instance) = dom.get_by_ref_mut(referent) else {
+		return;
+	};
+	let clear: &[&str] = match instance.class.as_str() {
+		"ImageLabel" | "ImageButton" => &["BackgroundTransparency", "ImageTransparency"],
+		"TextLabel" | "TextButton" | "TextBox" => &["BackgroundTransparency", "TextTransparency", "TextStrokeTransparency"],
+		"ScrollingFrame" => &["BackgroundTransparency", "ScrollBarImageTransparency"],
+		_ => &["BackgroundTransparency"],
+	};
+	for name in clear {
+		instance.properties.insert(rbx_dom_weak::ustr(name), Variant::Float32(1.0));
+	}
+}
+
+/// What a GUI draws over one of its ViewportFrames, images or shapes ([`Framed::over`]): a content made when it is drawn, for a GUI
+/// has one for each of them, nearly all of it the same.
+#[derive(Clone, Default)]
+pub struct Over {
+	/// The same for the same content (before local-file stamps).
+	pub hash: u64,
+	/// How many of the GUI's objects draw none of their own in it, from the first drawn.
+	#[doc(hidden)]
+	pub under: usize,
+	#[doc(hidden)]
+	pub layers: Arc<Layers>,
+}
+
+impl Over {
+	/// It as rbx_binary writes it.
+	pub fn content(&self) -> Result<Vec<u8>, rbx_binary::EncodeError> {
+		let (dom, gui) = self.layers.over(self.under);
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &dom, &[gui])?;
+		Ok(bytes)
+	}
+
+	pub fn local_files(&self) -> &[PathBuf] {
+		&self.layers.local_files
+	}
+}
+
+impl PartialEq for Over {
+	fn eq(&self, other: &Self) -> bool {
+		self.hash == other.hash
+	}
+}
+
+impl std::fmt::Debug for Over {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "Over({:016x})", self.hash)
+	}
+}
+
 /// A GUI's ViewportFrame that draws a world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
 	/// The frame's own place in its GUI: each GuiObject's Size, Position and AnchorPoint from the GUI's child
 	/// down to the frame, without the layout objects that move or size it; where its world is drawn when r-interface does
 	/// not say where it laid the frame out ([`Viewport::placed`]).
-	pub placement: Vec<Placement>,
+	pub placement: Chain<Placement>,
 	/// `ImageColor3` (sRGB 0..1) and the image's opacity, 1 - `ImageTransparency`; a ViewportFrame's with the GroupColor3 and
 	/// GroupTransparency of the CanvasGroups it is in ([`Groups`]).
 	pub tint: [f32; 4],
@@ -169,7 +375,7 @@ pub struct Viewport {
 	/// background; `None` without one.
 	pub corner_radius: Option<[f32; 2]>,
 	/// The objects that cut it, from the outermost in ([`Viewport::clip`]).
-	pub clips: Vec<Clip>,
+	pub clips: Chain<Clip>,
 	/// Its Rotation (degrees, clockwise): a Roblox client turns its picture with its background, as one
 	/// layer, about the frame's centre (fixtures/screen-guis.luau "vp-rotation").
 	pub rotation: f32,
@@ -239,8 +445,7 @@ pub struct Shaped {
 	/// Its UIGradient (never beside a stroke).
 	pub gradient: Option<Gradient>,
 	/// What the GUI draws over it, as [`Framed::over`].
-	pub over: Option<(Arc<Vec<u8>>, u64)>,
-	pub over_local_files: Vec<PathBuf>,
+	pub over: Option<Over>,
 	/// Whether that is text alone.
 	pub over_text: bool,
 }
@@ -268,8 +473,7 @@ pub struct Pictured {
 	/// ResampleMode Pixelated.
 	pub pixelated: bool,
 	/// What the GUI draws over it, as [`Framed::over`].
-	pub over: Option<(Arc<Vec<u8>>, u64)>,
-	pub over_local_files: Vec<PathBuf>,
+	pub over: Option<Over>,
 	/// Whether that is text alone.
 	pub over_text: bool,
 	/// Its UIGradient.
@@ -359,11 +563,8 @@ pub struct Framed {
 	/// Its Camera itself, when more than its CFrame and vertical field of view make its view.
 	pub instance: Option<super::super::camera::CameraInstance>,
 	/// What the GUI draws over the frame: its content with everything drawn up to and including the
-	/// frame drawing none of its own (where each is and what it holds kept), and that content's base
-	/// FNV-1a (before local-file stamps); `None` when nothing draws after the frame.
-	pub over: Option<(Arc<Vec<u8>>, u64)>,
-	/// Local files referenced by `over`'s encoded subtree, sorted and deduplicated.
-	pub over_local_files: Vec<PathBuf>,
+	/// frame drawing none of its own (where each is and what it holds kept); `None` when nothing draws after the frame.
+	pub over: Option<Over>,
 	/// Its UIGradient, which shades its picture as it shades an image.
 	pub gradient: Option<Gradient>,
 	/// What its picture is drawn on: its BackgroundColor3 (sRGB 0..1) and that background's opacity. The two are one layer, which
@@ -480,8 +681,8 @@ impl Placement {
 }
 
 impl Viewport {
-	/// What the GUI draws over it, as content of its own with that content's hash; none over a window.
-	pub fn over(&self) -> Option<&(Arc<Vec<u8>>, u64)> {
+	/// What the GUI draws over it, as content of its own; none over a window.
+	pub fn over(&self) -> Option<&Over> {
 		match &self.kind {
 			ViewportKind::Window => None,
 			ViewportKind::Framed(framed) => framed.over.as_ref(),
@@ -492,12 +693,7 @@ impl Viewport {
 
 	/// The local files [`Viewport::over`] names.
 	pub fn over_local_files(&self) -> &[PathBuf] {
-		match &self.kind {
-			ViewportKind::Window => &[],
-			ViewportKind::Framed(framed) => &framed.over_local_files,
-			ViewportKind::Image(image) => &image.over_local_files,
-			ViewportKind::Shape(shape) => &shape.over_local_files,
-		}
+		self.over().map_or(&[], Over::local_files)
 	}
 
 	/// Whether what [`Viewport::over`] holds is text alone, on nothing ([`TextPanel::Clear`]).
@@ -590,24 +786,50 @@ impl Gui {
 			return Windows::default();
 		}
 		let numbers: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = holders(&self.viewports).into_iter().enumerate().map(|(at, holder)| (holder, self.viewports.len() + at)).collect();
-		// (an automatic canvas is at least as large as the frames in it need; what else it holds only r-interface knows)
+		let mut places = Places::new(layout);
 		let mut held: std::collections::HashMap<Ref, Held, foldhash::fast::RandomState> = Default::default();
-		for (at, viewport) in self.viewports.iter().enumerate() {
-			// (the holder it is at, by the frames' own placements, and that one's parent: the clips go from the outermost in)
-			let (mut depth, mut rect, mut parent) = (0, layout, layout);
-			let mut frame = None;
-			for clip in &viewport.clips {
-				for placement in viewport.placement.iter().take(clip.depth).skip(depth) {
-					(parent, rect) = (rect, placement.layout(rect));
+		let mut order: Vec<&Link<Clip>> = Vec::new();
+		for viewport in &self.viewports {
+			let mut placed = viewport.placement.links().next();
+			// (from the innermost out: what holds one that is known is known too)
+			for link in viewport.clips.links() {
+				let clip = &link.value;
+				if held.contains_key(&clip.holder) {
+					break;
 				}
-				depth = depth.max(clip.depth);
-				let (holder, bars, _, reach) = held.entry(clip.holder).or_insert_with(|| {
-					let holder = numbers.get(&clip.holder).and_then(|&number| laid(number)).unwrap_or(Laid { rect, scale: 1.0 });
-					(holder, clip.bars, [parent[2], parent[3]], [0.0; 2])
-				});
-				if bars.is_some_and(|bars| bars.automatic != [false; 2]) {
-					let [x, y, width, height] = *frame.get_or_insert_with(|| viewport.placed(layout, laid(at)).rect);
-					*reach = [reach[0].max(x + width - holder.rect[0]), reach[1].max(y + height - holder.rect[1])];
+				while let Some(at) = placed.filter(|at| at.depth > clip.depth) {
+					placed = at.above();
+				}
+				// (the holder by the frames' own placements, and that one's parent)
+				let (rect, parent) = (places.of(placed), places.of(placed.and_then(Link::above)));
+				let holder = numbers.get(&clip.holder).and_then(|&number| laid(number)).unwrap_or(Laid { rect, scale: 1.0 });
+				held.insert(clip.holder, (holder, clip.bars, [parent[2], parent[3]], [0.0; 2]));
+				order.push(link);
+			}
+		}
+		// (an automatic canvas is at least as large as the frames in it need; what else it holds only r-interface knows)
+		if order.iter().any(|link| link.value.bars.is_some_and(|bars| bars.automatic != [false; 2])) {
+			let mut ends: std::collections::HashMap<Ref, [f32; 2], foldhash::fast::RandomState> = Default::default();
+			let mut reach = |holder: Ref, [right, bottom]: [f32; 2]| {
+				let end = ends.entry(holder).or_insert([f32::NEG_INFINITY; 2]);
+				*end = [end[0].max(right), end[1].max(bottom)];
+				*end
+			};
+			for (at, viewport) in self.viewports.iter().enumerate() {
+				if let Some(link) = viewport.clips.links().next() {
+					let [x, y, width, height] = laid(at).map_or_else(|| places.of(viewport.placement.links().next()), |laid| laid.rect);
+					reach(link.value.holder, [x + width, y + height]);
+				}
+			}
+			// (each after all it holds: how far that reaches, it reaches in what holds this one too)
+			order.sort_by_key(|link| std::cmp::Reverse(link.depth));
+			for link in order {
+				let [right, bottom] = reach(link.value.holder, [f32::NEG_INFINITY; 2]);
+				if let Some(above) = link.above() {
+					reach(above.value.holder, [right, bottom]);
+				}
+				if let Some((holder, _, _, needed)) = held.get_mut(&link.value.holder) {
+					*needed = [(right - holder.rect[0]).max(0.0), (bottom - holder.rect[1]).max(0.0)];
 				}
 			}
 		}
@@ -615,11 +837,48 @@ impl Gui {
 	}
 }
 
+/// Where objects lie in a GUI laid out in a rect, by their own placements and those of what holds them, each found once.
+struct Places {
+	layout: [f32; 4],
+	known: std::collections::HashMap<*const Link<Placement>, [f32; 4], foldhash::fast::RandomState>,
+}
+
+impl Places {
+	fn new(layout: [f32; 4]) -> Self {
+		Self { layout, known: Default::default() }
+	}
+
+	/// The rect (x, y, width, height) of the object `link` places; the layout's without one.
+	fn of(&mut self, link: Option<&Link<Placement>>) -> [f32; 4] {
+		let mut path = Vec::new();
+		let mut rect = self.layout;
+		for link in std::iter::successors(link, |link| link.above()) {
+			if let Some(&known) = self.known.get(&std::ptr::from_ref(link)) {
+				rect = known;
+				break;
+			}
+			path.push(link);
+		}
+		for link in path.into_iter().rev() {
+			rect = link.value.layout(rect);
+			self.known.insert(link, rect);
+		}
+		rect
+	}
+}
+
 /// What cuts the worlds of `viewports`, each once.
 #[doc(hidden)]
 pub fn holders(viewports: &[Viewport]) -> Vec<Ref> {
 	let mut seen: std::collections::HashSet<Ref, foldhash::fast::RandomState> = Default::default();
-	viewports.iter().filter(|viewport| viewport.has_world()).flat_map(|viewport| &viewport.clips).map(|clip| clip.holder).filter(|&holder| seen.insert(holder)).collect()
+	let mut found = Vec::new();
+	for viewport in viewports.iter().filter(|viewport| viewport.has_world()) {
+		let known = found.len();
+		// (what holds one that was met was met with it)
+		found.extend(viewport.clips.links().map(|link| link.value.holder).take_while(|&holder| seen.insert(holder)));
+		found[known..].reverse();
+	}
+	found
 }
 
 impl ScrollBars {

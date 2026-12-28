@@ -1,5 +1,5 @@
 	use super::*;
-	use crate::render::guis::GuiSnaps;
+	use crate::render::guis::{Content, GuiSnaps};
 	use crate::scene::chrome::tests::{frames, recording};
 
 	/// A clip's frames with their keys in a view of `width` x 720 (at `scale` device pixels a GUI pixel).
@@ -15,7 +15,7 @@
 	}
 
 	fn members<'a>(clip: &'a [(GuiKey, Gui)], snaps: &'a GuiSnaps) -> Vec<Members<'a>> {
-		clip.iter().map(|(key, gui)| vec![(*key, gui, &gui.content, snaps)]).collect()
+		clip.iter().map(|(key, gui)| vec![(*key, gui, Content::Held(&gui.content), snaps)]).collect()
 	}
 
 	/// The jobs of a clip whose first `resolving` frames are resolved, with none of its images drawn yet but those `have`.

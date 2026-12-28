@@ -539,23 +539,24 @@ use crate::render::gui_letters::Look;
 		let gui = |path: &str| Gui { clips: true, ..bare_gui(path, billboard()) };
 		let guis: Vec<Gui> = (0..9).map(|index| gui(&format!("Gui{index}"))).collect();
 		let content = Arc::new(Vec::new());
+		let content = Content::Held(&content);
 		let snaps: GuiSnaps = Arc::from([]);
 		// 1000 x 1000 canvases at 1.5: 2.25 M device pixels, one to a batch of BATCH_PIXELS (4.2 M)
 		let big = |content| GuiKey::new(content, [1000.0, 1000.0], 1.5, true);
 		let small = |content| GuiKey::new(content, [100.0, 100.0], 1.5, true);
 		let other_scale = |content| GuiKey::new(content, [100.0, 100.0], 2.0, true);
 		let images = vec![
-			(0, small(1), &guis[0], &content, &snaps),
-			(0, other_scale(2), &guis[1], &content, &snaps),
-			(0, small(3), &guis[2], &content, &snaps),
-			(1, small(4), &guis[3], &content, &snaps),
-			(1, big(5), &guis[4], &content, &snaps),
-			(1, big(6), &guis[5], &content, &snaps),
-			(3, small(7), &guis[6], &content, &snaps),
+			(0, small(1), &guis[0], content, &snaps),
+			(0, other_scale(2), &guis[1], content, &snaps),
+			(0, small(3), &guis[2], content, &snaps),
+			(1, small(4), &guis[3], content, &snaps),
+			(1, big(5), &guis[4], content, &snaps),
+			(1, big(6), &guis[5], content, &snaps),
+			(3, small(7), &guis[6], content, &snaps),
 			// a GUI's own image and what draws over its ViewportFrame: one batch while they fit two
-			(4, big(8), &guis[7], &content, &snaps),
-			(4, big(9), &guis[7], &content, &snaps),
-			(4, big(10), &guis[8], &content, &snaps),
+			(4, big(8), &guis[7], content, &snaps),
+			(4, big(9), &guis[7], content, &snaps),
+			(4, big(10), &guis[8], content, &snaps),
 		];
 		let batches = frame_batches(images, &HashMap::new());
 		let contents: Vec<Vec<u64>> = batches.iter().map(|(_, members, _)| members.iter().map(|(key, _, _, _)| key.content).collect()).collect();
@@ -573,11 +574,11 @@ use crate::render::gui_letters::Look;
 
 		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [8.0, 0.0, 6.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO };
 		let frame = Placement { size: [0.9, 0.0, 0.8, 0.0], position: [0.5, 0.0, 0.5, 0.0], anchor: [0.5, 0.5] };
-		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 };
+		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some(crate::scene::guis::in_scene::Over { hash: 99, ..Default::default() }), gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 };
 		let gui = Gui {
 			base_content_hash: 7,
 			content_hash: 7,
-			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, clips: Vec::new(), rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
+			viewports: vec![Viewport { placement: vec![frame].into(), tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, clips: Default::default(), rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
 			..bare_gui("Billboard", GuiKind::Billboard(billboard))
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
@@ -611,12 +612,12 @@ use crate::render::gui_letters::Look;
 		use crate::scene::guis::{Framed, Placement, ScreenGui, Viewport};
 
 		let framed = |size: [f32; 4], position: [f32; 4]| Viewport {
-			placement: vec![Placement { size, position, anchor: [0.0, 0.0] }],
+			placement: vec![Placement { size, position, anchor: [0.0, 0.0] }].into(),
 			tint: [1.0; 4],
 			scene: Arc::new(Scene::default()),
-			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 }),
+			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 }),
 			corner_radius: None,
-			clips: Vec::new(),
+			clips: Default::default(),
 			rotation: 0.0,
 			frame: rbx_dom_weak::types::Ref::none(),
 		};
@@ -1705,8 +1706,9 @@ use crate::render::gui_letters::Look;
 		// a SurfaceGui's image and a BillboardGui's at one scale: never in one r-interface call
 		let gui = &scene.guis[0];
 		let (content, snaps): (Arc<Vec<u8>>, GuiSnaps) = (Arc::new(Vec::new()), Arc::from([]));
+		let content = Content::Held(&content);
 		let plain = |content| GuiKey::new(content, [100.0, 100.0], SURFACE_SCALE, true);
-		let images = vec![(0, plain(1), gui, &content, &snaps), (0, plain(2).with_glyph_scale(1.0), gui, &content, &snaps), (0, plain(3), gui, &content, &snaps), (0, plain(4).with_glyph_scale(1.0), gui, &content, &snaps)];
+		let images = vec![(0, plain(1), gui, content, &snaps), (0, plain(2).with_glyph_scale(1.0), gui, content, &snaps), (0, plain(3), gui, content, &snaps), (0, plain(4).with_glyph_scale(1.0), gui, content, &snaps)];
 		let batches = frame_batches(images, &HashMap::new());
 		let calls: Vec<(Option<f32>, Vec<u64>)> = batches.iter().map(|(_, members, _)| (members[0].0.glyph_scale(), members.iter().map(|(key, ..)| key.content).collect())).collect();
 		assert_eq!(calls, vec![(None, vec![1, 3]), (Some(1.0), vec![2, 4])]);
@@ -1808,12 +1810,12 @@ use crate::render::gui_letters::Look;
 		let mut world = ModelBuilder::new("Window");
 		world.part(&PartSpec { size: Vec3::new(20.0, 20.0, 0.5), ..Default::default() });
 		scene.guis[0].viewports.push(Viewport {
-			placement: vec![Placement { size: [0.125, 0.0, 0.125, 0.0], position: [0.4375, 0.0, 0.0, 0.0], anchor: [0.0; 2] }],
+			placement: vec![Placement { size: [0.125, 0.0, 0.125, 0.0], position: [0.4375, 0.0, 0.0, 0.0], anchor: [0.0; 2] }].into(),
 			tint: [1.0; 4],
 			scene: Arc::new(crate::scene::extract::extract(&world.into_document())),
 			kind: ViewportKind::Window,
 			corner_radius: None,
-			clips: Vec::new(),
+			clips: Default::default(),
 			rotation: 0.0,
 			frame: rbx_dom_weak::types::Ref::new(),
 		});
@@ -2332,12 +2334,12 @@ use crate::render::gui_letters::Look;
 		let frames = |count: u64, over: u64| -> Vec<Viewport> {
 			(0..count)
 				.map(|index| Viewport {
-					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 }),
-					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }],
+					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some(crate::scene::guis::in_scene::Over { hash: over, ..Default::default() }), gradient: None, background: [0.0; 4], ground: 0.0, group: 1.0 }),
+					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }].into(),
 					tint: [1.0; 4],
 					scene: Arc::new(Scene::default()),
 					corner_radius: None,
-					clips: Vec::new(),
+					clips: Default::default(),
 					rotation: 0.0,
 					frame: ids[index as usize],
 				})
@@ -2882,8 +2884,8 @@ use crate::render::gui_letters::Look;
 		let place = |offset: f32| Placement { size: [0.0, 50.0, 0.0, 50.0], position: [0.0, offset, 0.0, offset], anchor: [0.0; 2] };
 		let mut gui = bare_gui("Shop", scene.guis[0].kind.clone());
 		gui.viewports = vec![Viewport {
-			placement: vec![place(10.0), place(5.0), place(0.0)],
-			clips: vec![Clip { depth: 1, holder: since, bars: None }, Clip { depth: 2, holder: known, bars: None }],
+			placement: vec![place(10.0), place(5.0), place(0.0)].into(),
+			clips: vec![Clip { depth: 1, holder: since, bars: None }, Clip { depth: 2, holder: known, bars: None }].into(),
 			..scene.guis[0].viewports[0].clone()
 		}];
 		assert_eq!(gui.numbered(), [gui.viewports[0].frame, since, known]);

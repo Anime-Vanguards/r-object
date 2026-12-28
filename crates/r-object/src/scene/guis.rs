@@ -18,7 +18,7 @@ use in_scene::{eight_bits, face_size, fnv1a_extend, holders, model_box, name_can
 #[cfg(test)]
 use in_scene::{NAME_EDGE_LIGHT, NAME_STROKE_GREY, name_edge, name_look};
 pub use in_scene::{
-    BillboardGui, Clip, FACE_DOWN, FACE_NORMAL, FACE_RIGHT, Framed, GRADIENT_KEYS, Gradient, Gui, GuiDom, GuiKind,
+    BillboardGui, Chain, Clip, FACE_DOWN, FACE_NORMAL, FACE_RIGHT, Framed, GRADIENT_KEYS, Gradient, Gui, GuiDom, GuiKind,
     GuiReport, ImageFit, ImagePlace, Laid, NAME_RISE, NAME_SIZES, NameTag, Occluder, Occlusion, Pictured,
     Placement, ScreenArea, ScreenGui, ScrollBars, Shaped, Side, SkippedGui, Stroke, SurfaceGui, TagPart, TextPanel, Viewer,
     Viewport, ViewportKind, Windows, chrome, health_colour, on_pixel, stamp_gui_hash, top_bar_buttons_end, top_bar_inset,
@@ -900,7 +900,7 @@ pub(crate) fn kept_world_form(gui: &mut Gui) {
 }
 
 /// Copies a GUI subtree directly without ViewportFrame worlds and with ViewportFrames rewritten to
-/// plain Frames (omitting [`VIEWPORT_ONLY`] properties), matching [`subtree`] + [`encode`] without
+/// plain Frames (omitting [`VIEWPORT_ONLY`] properties), matching [`subtree`] + [`worlds_out`] without
 /// cloning and immediately destroying potentially large 3D worlds on every frame. Also returns the
 /// `doc_ref -> clone_ref` map and whether every descendant is pure 2D (no nested `LayerCollector`,
 /// `ViewportFrame`, `BasePart`, `Model`, `Light`, `Bone`, `Decal`, `Texture`, `DataModelMesh`, or
@@ -930,27 +930,18 @@ fn subtree_gui_only_mapped(
 			anc = inst.parent();
 		}
 	}
-	/// What becomes of the ViewportFrames' own backgrounds
-	struct Backgrounds<'a> {
-		/// All are left out
-		empty: bool,
-		/// The frames whose background is taken out later (`ground_out`)
-		grounds: &'a std::collections::HashSet<Ref, foldhash::fast::RandomState>,
-	}
-	fn copy(
-		src: &WeakDom,
-		dst: &mut WeakDom,
-		id: Ref,
-		parent: Ref,
-		backgrounds: &Backgrounds,
-		map: &mut std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState>,
-		patch_safe: &mut bool,
-	) -> Option<Ref> {
-		let inst = src.get_by_ref(id)?;
+	let root = dom.root_ref();
+	let mut clone = None;
+	let mut shaded = Vec::new();
+	let mut stack = vec![(referent, root)];
+	while let Some((id, parent)) = stack.pop() {
+		let Some(inst) = document.dom.get_by_ref(id) else {
+			continue;
+		};
 		let class = inst.class.as_str();
 		let viewport = class == "ViewportFrame";
-		if *patch_safe
-			&& parent != dst.root_ref()
+		if patch_safe
+			&& parent != root
 			&& (viewport
 				|| props::class_is_a(class, "LayerCollector")
 				|| props::is_a(inst, "BasePart")
@@ -959,7 +950,7 @@ fn subtree_gui_only_mapped(
 				|| props::is_a(inst, "DataModelMesh")
 				|| matches!(class, "Bone" | "Attachment" | "Decal" | "Texture" | "SurfaceAppearance" | "Humanoid" | "Clouds" | "Highlight" | "Beam" | "Trail" | "ParticleEmitter"))
 		{
-			*patch_safe = false;
+			patch_safe = false;
 		}
 		let mut builder = InstanceBuilder::new(if viewport { "Frame" } else { class }).with_name(inst.name.as_str());
 		for (&k, v) in &inst.properties {
@@ -968,24 +959,23 @@ fn subtree_gui_only_mapped(
 			}
 			builder = builder.with_property(k, v.clone());
 		}
-		let cloned = dst.insert(parent, builder);
-		if viewport && backgrounds.empty && let Some(copy) = dst.get_by_ref_mut(cloned) {
+		let cloned = dom.insert(parent, builder);
+		clone.get_or_insert(cloned);
+		if viewport && empty && let Some(copy) = dom.get_by_ref_mut(cloned) {
 			copy.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
 		}
 		map.insert(id, cloned);
-		for &child in inst.children() {
-			if viewport && src.get_by_ref(child).is_some_and(|c| !is_gui(c)) {
-				continue;
-			}
-			copy(src, dst, child, cloned, backgrounds, map, patch_safe);
+		// (each before the ones after it, with all it holds)
+		stack.extend(inst.children().iter().rev().filter(|&&child| !(viewport && document.dom.get_by_ref(child).is_some_and(|child| !is_gui(child)))).map(|&child| (child, cloned)));
+		if viewport && !grounds.contains(&id) {
+			shaded.push((cloned, frame_tint(inst)));
 		}
-		if viewport && !backgrounds.grounds.contains(&id) {
-			shade_background(dst, cloned, frame_tint(inst));
-		}
-		Some(cloned)
 	}
-	let root = dom.root_ref();
-	let clone = copy(&document.dom, &mut dom, referent, root, &Backgrounds { empty, grounds }, &mut map, &mut patch_safe).expect("GUI referent exists in document");
+	// (after all they hold: a border made a stroke is the last of it)
+	for (frame, tint) in shaded {
+		shade_background(&mut dom, frame, tint);
+	}
+	let clone = clone.expect("GUI referent exists in document");
 	let mut stack = vec![clone];
 	while let Some(id) = stack.pop() {
 		let Some(inst) = dom.get_by_ref_mut(id) else {
@@ -1268,11 +1258,11 @@ fn stroked_inside(dom: &WeakDom, referent: Ref) -> bool {
 	})
 }
 
-/// [`subtree`]'s model as rbx_binary writes it, its ViewportFrames as plain Frames without their
+/// [`subtree`]'s model with its ViewportFrames as plain Frames without their
 /// worlds: what r-interface draws of them is their background (and what they hold of GUI), the same pixels as
 /// a ViewportFrame's, and render::guis draws their worlds. Given a ViewportFrame, r-interface can ask an r-object
-/// worker for a picture of each new state of it (its `r-interface-viewport://` images), which nothing here uses.
-fn encode(mut dom: WeakDom, clone: Ref) -> Result<(Vec<u8>, Vec<PathBuf>), rbx_binary::EncodeError> {
+/// worker for a picture of each new state of it (its `r-interface-viewport://` images), which nothing here uses. Whether it had one.
+fn worlds_out(dom: &mut WeakDom, clone: Ref) -> bool {
 	let mut worlds = Vec::new();
 	let mut frames = Vec::new();
 	let mut stack = vec![clone];
@@ -1295,9 +1285,9 @@ fn encode(mut dom: WeakDom, clone: Ref) -> Result<(Vec<u8>, Vec<PathBuf>), rbx_b
 	for world in worlds {
 		dom.destroy(world);
 	}
-	for frame in frames {
+	for &frame in &frames {
 		if let Some(tint) = dom.get_by_ref(frame).map(frame_tint) {
-			shade_background(&mut dom, frame, tint);
+			shade_background(dom, frame, tint);
 		}
 		if let Some(instance) = dom.get_by_ref_mut(frame) {
 			instance.class = rbx_dom_weak::ustr("Frame");
@@ -1306,10 +1296,7 @@ fn encode(mut dom: WeakDom, clone: Ref) -> Result<(Vec<u8>, Vec<PathBuf>), rbx_b
 			}
 		}
 	}
-	let local_files = collect_local_files(&dom, clone);
-	let mut bytes = Vec::new();
-	rbx_binary::to_writer(&mut bytes, &dom, &[clone])?;
-	Ok((bytes, local_files))
+	!frames.is_empty()
 }
 
 /// The GuiObjects under a GUI in the order it draws them, as r-interface draws them (its export's walk): with
@@ -1317,123 +1304,173 @@ fn encode(mut dom: WeakDom, clone: Ref) -> Result<(Vec<u8>, Vec<PathBuf>), rbx_b
 /// with Global all of them by ZIndex, then that order. A Folder holds its objects where it stands; a
 /// hidden object (Visible off) draws nothing of itself or what it holds and is left out.
 fn draw_order(dom: &WeakDom, gui: Ref, global: bool) -> Vec<Ref> {
-	fn children(dom: &WeakDom, referent: Ref, out: &mut Vec<Ref>) {
-		for &child in dom.get_by_ref(referent).map(Instance::children).unwrap_or_default() {
+	let z_index = |referent: &Ref| dom.get_by_ref(*referent).map_or(1, |instance| props::i32(instance, "ZIndex", 1));
+	let children = |referent: Ref| dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().rev();
+	let mut order = Vec::new();
+	// (the next one drawn last)
+	let mut stack = vec![gui];
+	let mut folders = Vec::new();
+	while let Some(referent) = stack.pop() {
+		if referent != gui {
+			order.push(referent);
+		}
+		let mut list = Vec::new();
+		folders.extend(children(referent));
+		while let Some(child) = folders.pop() {
 			match dom.get_by_ref(child) {
-				Some(instance) if props::class_is_a(instance.class.as_str(), "GuiObject") => out.push(child),
-				Some(instance) if instance.class == "Folder" => children(dom, child, out),
+				Some(instance) if props::class_is_a(instance.class.as_str(), "GuiObject") => {
+					if props::bool(instance, "Visible", true) {
+						list.push(child);
+					}
+				}
+				Some(instance) if instance.class == "Folder" => folders.extend(children(child)),
 				_ => {}
 			}
 		}
-	}
-	let z_index = |referent: &Ref| dom.get_by_ref(*referent).map_or(1, |instance| props::i32(instance, "ZIndex", 1));
-	fn walk(dom: &WeakDom, referent: Ref, global: bool, z_index: &dyn Fn(&Ref) -> i32, out: &mut Vec<Ref>) {
-		let mut list = Vec::new();
-		children(dom, referent, &mut list);
-		list.retain(|child| dom.get_by_ref(*child).is_some_and(|instance| props::bool(instance, "Visible", true)));
 		if !global {
-			list.sort_by_key(|child| z_index(child));
+			list.sort_by_key(z_index);
 		}
-		for child in list {
-			out.push(child);
-			walk(dom, child, global, z_index, out);
-		}
+		stack.extend(list.into_iter().rev());
 	}
-	let mut order = Vec::new();
-	walk(dom, gui, global, &z_index, &mut order);
 	if global {
-		order.sort_by_key(|referent| z_index(referent));
+		order.sort_by_key(z_index);
 	}
 	order
 }
 
-/// Has a GuiObject draw none of its own, its place and what it holds kept (no layout moves): its
-/// background and border, image, text, scroll bars, strokes and shadows. A ViewportFrame draws only its
-/// background in r-interface, so what draws over two frames with nothing shown between them (an emote
-/// portrait's rim and bust) is one content, one image. A shadow kept would be drawn a second time, over
-/// the world: with the background gone, one shown behind its parent (ShowBehindParent, the default)
-/// fills the parent's shape.
-fn clear_own(dom: &mut WeakDom, referent: Ref) {
-	let decorations: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "UIStroke" | "UIShadow"))).collect();
-	for decoration in decorations {
-		if let Some(decoration) = dom.get_by_ref_mut(decoration) {
-			decoration.properties.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
-		}
-	}
-	let Some(instance) = dom.get_by_ref_mut(referent) else {
-		return;
-	};
-	let clear: &[&str] = match instance.class.as_str() {
-		"ImageLabel" | "ImageButton" => &["BackgroundTransparency", "ImageTransparency"],
-		"TextLabel" | "TextButton" | "TextBox" => &["BackgroundTransparency", "TextTransparency", "TextStrokeTransparency"],
-		"ScrollingFrame" => &["BackgroundTransparency", "ScrollBarImageTransparency"],
-		_ => &["BackgroundTransparency"],
-	};
-	for name in clear {
-		instance.properties.insert(rbx_dom_weak::ustr(name), Variant::Float32(1.0));
-	}
+/// What a GUI draws over each of its ViewportFrames, images or shapes that are drawn apart ([`Framed::over`]), read once for all of them:
+/// what the GUI draws up to and including the frame draws none of its own.
+struct Overs {
+	layers: Arc<in_scene::Layers>,
+	/// The objects of `layers`, by their places in it.
+	nodes: Vec<Ref>,
+	/// Where in the draw order each object of the document is, how many are before it there and still in `layers`, and whether it is
+	/// itself over what is drawn apart of it.
+	at: std::collections::HashMap<Ref, (usize, usize, bool), foldhash::fast::RandomState>,
+	/// How many objects that order has.
+	count: usize,
+	/// For each count of objects that draw none of their own: how many do where the next ones have nothing to draw either, and the
+	/// content's hash.
+	contents: std::cell::OnceCell<Vec<(usize, u64)>>,
+	viewports: bool,
 }
 
-/// What a GUI draws over one of its ViewportFrames (`frame`), as content of its own ([`Framed::over`]):
-/// what the GUI draws up to and including the frame draws none of its own. `None` when nothing draws
-/// after the frame. The images of `pictures` and the backgrounds of `shapes` are drawn apart from the content ([`pictures`]) and
-/// left out of it; over a background lies its own object's text too. So are the backgrounds of the ViewportFrames whose pictures hold
-/// them ([`grounded`]), `grounds`: a UIStroke that lies on the
-/// picture of such a `frame` ([`stroked_inside`]), or its border, is drawn over it. With it, whether it is text alone.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], grounds: &[Ref], strokes_apart: bool, global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
-	let (mut dom, clone) = subtree(document, gui);
-	if leaves_viewports_empty(document, gui) {
-		let frames: Vec<Ref> = dom.descendants_of(clone).filter(|instance| instance.class == "ViewportFrame").map(Instance::referent).collect();
-		for frame in frames {
-			if let Some(frame) = dom.get_by_ref_mut(frame) {
-				frame.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
+impl Overs {
+	/// The images of `pictures` and the backgrounds of `shapes` are drawn apart from the content ([`pictures`]) and
+	/// left out of it; over a background lies its own object's text too. So are the backgrounds of the ViewportFrames whose pictures hold
+	/// them ([`grounded`]), `grounds`: a UIStroke that lies on the picture of such a frame ([`stroked_inside`]), or its border, is drawn
+	/// over it.
+	fn new(document: &Document, gui: Ref, pictures: &[Ref], shapes: &[Ref], grounds: &[Ref], strokes_apart: bool, global: bool) -> Self {
+		let (mut dom, clone) = subtree(document, gui);
+		// (found before any is changed: a border's stroke taken out moves the ones after it)
+		let copies: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState> = in_scene::nodes(&document.dom, gui).into_iter().zip(in_scene::nodes(&dom, clone)).collect();
+		if leaves_viewports_empty(document, gui) {
+			let frames: Vec<Ref> = dom.descendants_of(clone).filter(|instance| instance.class == "ViewportFrame").map(Instance::referent).collect();
+			for frame in frames {
+				if let Some(frame) = dom.get_by_ref_mut(frame) {
+					frame.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
+				}
 			}
 		}
-	}
-	// an object's copy, found by its child indices from the GUI
-	let copy_of = |dom: &WeakDom, object: Ref| {
-		let mut path = Vec::new();
-		let mut current = object;
-		while current != gui {
-			let parent = document.dom.get_by_ref(current)?.parent();
-			path.push(document.dom.get_by_ref(parent)?.children().iter().position(|&child| child == current)?);
-			current = parent;
+		// (the copy hides what a NaN or an infinity leaves undrawn, so its draw order isn't the document's)
+		let order = draw_order(&dom, clone, global);
+		for picture in pictures.iter().filter_map(|picture| copies.get(picture)) {
+			if let Some(picture) = dom.get_by_ref_mut(*picture) {
+				picture_out(picture);
+			}
 		}
-		path.iter().rev().try_fold(clone, |at, &index| dom.get_by_ref(at)?.children().get(index).copied())
-	};
-	let copy = copy_of(&dom, frame)?;
-	// (found before any is changed: a border's stroke taken out moves the ones after it)
-	let shaped: Vec<Ref> = shapes.iter().filter_map(|&shape| copy_of(&dom, shape)).collect();
-	// (by their copies: the copy hides what a NaN or an infinity leaves undrawn, so its draw order isn't the document's)
-	let grounded: std::collections::HashSet<Ref, foldhash::fast::RandomState> = grounds.iter().filter_map(|&ground| copy_of(&dom, ground)).collect();
-	let order = draw_order(&dom, clone, global);
-	let at = order.iter().position(|&referent| referent == copy)?;
-	for &picture in pictures {
-		if let Some(picture) = copy_of(&dom, picture).and_then(|picture| dom.get_by_ref_mut(picture)) {
-			picture_out(picture);
+		for &shape in shapes.iter().filter_map(|shape| copies.get(shape)) {
+			shape_out(&mut dom, shape);
 		}
+		for &ground in grounds.iter().filter_map(|ground| copies.get(ground)) {
+			ground_out(&mut dom, ground);
+		}
+		let itself: std::collections::HashSet<Ref, foldhash::fast::RandomState> = shapes
+			.iter()
+			.filter_map(|shape| copies.get(shape).copied())
+			.chain(grounds.iter().filter_map(|ground| copies.get(ground).copied()).filter(|&ground| stroked_inside(&dom, ground)))
+			.collect();
+		if strokes_apart {
+			text_strokes_out(&mut dom, clone);
+		}
+		let viewports = worlds_out(&mut dom, clone);
+		let nodes = in_scene::nodes(&dom, clone);
+		let places: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = nodes.iter().enumerate().map(|(place, &node)| (node, place)).collect();
+		let mut kept = Vec::with_capacity(order.len());
+		let mut drawn: std::collections::HashMap<Ref, (usize, usize, bool), foldhash::fast::RandomState> = Default::default();
+		for (at, referent) in order.iter().enumerate() {
+			drawn.insert(*referent, (at, kept.len(), itself.contains(referent)));
+			// (an object in a Folder of a ViewportFrame goes with its world)
+			kept.extend(places.get(referent));
+		}
+		let at = copies.into_iter().filter_map(|(object, copy)| Some((object, *drawn.get(&copy)?))).collect();
+		let local_files = collect_local_files(&dom, clone);
+		Self { layers: Arc::new(in_scene::Layers { dom, order: kept, local_files }), nodes, at, count: order.len(), contents: std::cell::OnceCell::new(), viewports }
 	}
-	for &shape in &shaped {
-		shape_out(&mut dom, shape);
+
+	/// What the GUI draws over `frame`. `None` when nothing draws after it.
+	fn over(&self, frame: Ref) -> Option<in_scene::Over> {
+		let &(at, before, itself) = self.at.get(&frame)?;
+		if !itself && at + 1 == self.count {
+			return None;
+		}
+		let (under, hash) = self.contents.get_or_init(|| self.contents())[(before + usize::from(!itself)).min(self.layers.order.len())];
+		Some(in_scene::Over { hash, under, layers: self.layers.clone() })
 	}
-	// (what is under the frame draws nothing here)
-	for &ground in order[at..].iter().filter(|&referent| grounded.contains(referent)) {
-		ground_out(&mut dom, ground);
+
+	/// Whether what `over` holds is text alone, on nothing.
+	fn is_text(&self, over: &in_scene::Over) -> bool {
+		let (dom, clone) = self.layers.over(over.under);
+		!self.viewports && text_panel(&dom, clone) == Some(TextPanel::Clear)
 	}
-	let over_itself = shapes.contains(&frame) || grounded.contains(&copy) && stroked_inside(&dom, copy);
-	let under = at + usize::from(!over_itself);
-	if under == order.len() {
-		return None;
+
+	/// The hashes of all the contents, from those of the GUI's objects as they are and as they are when they draw none of their own.
+	fn contents(&self) -> Vec<(usize, u64)> {
+		let hashes = |dom: &WeakDom, nodes: &[Ref]| -> Vec<u64> {
+			let ordinals = nodes.iter().zip(1u32..).map(|(&node, ordinal)| (node, ordinal)).collect();
+			let (mut props, mut text) = (Vec::new(), String::new());
+			nodes.iter().map(|&node| dom.get_by_ref(node).map_or(0, |instance| hash_gui_node(fnv1a(&[]), instance, &ordinals, &mut props, &mut text, None))).collect()
+		};
+		let (dom, order) = (&self.layers.dom, &self.layers.order);
+		let shown = hashes(dom, &self.nodes);
+		let cleared = {
+			let (dom, clone) = self.layers.over(order.len());
+			hashes(&dom, &in_scene::nodes(&dom, clone))
+		};
+		let places: std::collections::HashMap<Ref, usize, foldhash::fast::RandomState> = self.nodes.iter().enumerate().map(|(place, &node)| (node, place)).collect();
+		// an object, and those of its children that draw as it does ([`in_scene::clear_own`])
+		let own = |object: usize| {
+			let children = dom.get_by_ref(self.nodes[object]).map(Instance::children).unwrap_or_default();
+			let decorations = children.iter().filter(|&&child| dom.get_by_ref(child).is_some_and(in_scene::decorates)).filter_map(|child| places.get(child).copied());
+			std::iter::once(object).chain(decorations)
+		};
+		let with = |hash: u64, place: usize, node: u64| fnv1a_extend(fnv1a_extend(hash, &(place as u64).to_le_bytes()), &node.to_le_bytes());
+		let mut rest = vec![true; self.nodes.len()];
+		for place in order.iter().flat_map(|&object| own(object)) {
+			rest[place] = false;
+		}
+		// (what each content has the same, then the objects from the first on that draw none of their own, and from the last back those that do)
+		let mut under = shown.iter().enumerate().filter(|&(place, _)| rest[place]).fold(fnv1a(b"R_OBJECT_GUI_OVER_V1\0"), |hash, (place, &node)| with(hash, place, node));
+		let mut unders = vec![under];
+		for &object in order {
+			under = own(object).fold(under, |hash, place| with(hash, place, cleared[place]));
+			unders.push(under);
+		}
+		let (mut over, mut next) = (fnv1a(&[]), order.len());
+		let mut contents = vec![(next, fnv1a_extend(unders[next], &over.to_le_bytes()))];
+		for (at, &object) in order.iter().enumerate().rev() {
+			over = own(object).fold(over, |hash, place| with(hash, place, shown[place]));
+			// (one that draws nothing leaves the content what it is with it among those before)
+			if draws_own(dom, self.nodes[object], false) {
+				next = at;
+				contents.push((next, fnv1a_extend(unders[next], &over.to_le_bytes())));
+			} else {
+				contents.push(contents[contents.len() - 1]);
+			}
+		}
+		contents.reverse();
+		contents
 	}
-	for &referent in &order[..under] {
-		clear_own(&mut dom, referent);
-	}
-	if strokes_apart {
-		text_strokes_out(&mut dom, clone);
-	}
-	let text = text_panel(&dom, clone) == Some(TextPanel::Clear);
-	Some(encode(dom, clone).map(|(bytes, files)| (bytes, files, text)))
 }
 
 /// Whether an object's UIGradients are linear, end where they end and fill it, as [`Gradient`] has them.
@@ -1534,7 +1571,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 	let mut found = Vec::new();
 	let mut framed = Vec::new();
 	// (held: in something r-interface turns with the backgrounds in it)
-	let mut stack = vec![(gui, Vec::new(), Vec::new(), 0.0, false, Groups::NONE)];
+	let mut stack = vec![(gui, Chain::default(), Chain::default(), 0.0, false, Groups::NONE)];
 	while let Some((referent, placement, clips, turned, held, groups)) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
 			continue;
@@ -1553,12 +1590,11 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) || !turn(item, placed).is_finite() {
 				continue;
 			}
-			let mut own = placement.clone();
-			own.push(Placement::of(item));
+			let own = placement.with(Placement::of(item));
 			if item.class != "ViewportFrame" {
-				let (mut clips, own_turn) = (clips.clone(), turn(item, placed));
+				let own_turn = turn(item, placed);
 				let (turned, held) = (turned + own_turn, held || own_turn != 0.0);
-				clips.extend(cuts(item, turned, global).then(|| Clip { depth: own.len(), holder: child, bars: scroll_bars(document, item) }));
+				let clips = if cuts(item, turned, global) { clips.with(Clip { depth: own.len(), holder: child, bars: scroll_bars(document, item) }) } else { clips.clone() };
 				stack.push((child, own, clips, turned, held, groups.and(document, item, global)));
 				continue;
 			}
@@ -1570,7 +1606,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let corner_radius = corner_radius(document, item);
 			let rotation = turn(item, placed);
 			let Some((camera, fov, instance)) = camera else {
-				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, clips: Vec::new(), rotation, frame: child });
+				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, clips: Chain::default(), rotation, frame: child });
 				frames.drawn.push(child);
 				continue;
 			};
@@ -1578,7 +1614,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let (alpha, ground) = if held || groups.shaped || shaped_apart(document, item) || border_shaded(document, item) { (0.0, shown) } else { (shown, 0.0) };
 			let [r, g, b] = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0).to_array().map(|value| super::nonfinite::channel(value).clamp(0.0, 1.0));
 			let background = [r, g, b, alpha];
-			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over: None, over_local_files: Vec::new(), gradient: gradient(document, item), background, ground, group: groups.tint.w });
+			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over: None, gradient: gradient(document, item), background, ground, group: groups.tint.w });
 			framed.push((child, groups.outermost, Viewport { placement, tint, scene, kind, corner_radius, clips: clips.clone(), rotation, frame: child }));
 		}
 	}
@@ -1596,13 +1632,10 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			}
 		}
 		let grounds: Vec<Ref> = framed.iter().filter(|(.., viewport)| grounded(viewport)).map(|&(frame, ..)| frame).collect();
+		let overs = Overs::new(document, gui, &[], &[], &grounds, false, global);
 		for (frame, _, mut viewport) in framed {
 			if let ViewportKind::Framed(framed) = &mut viewport.kind {
-				match over_content(document, gui, frame, &[], &[], &grounds, false, global) {
-					Some(Ok((bytes, local_files, _))) => (framed.over, framed.over_local_files) = (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
-					Some(Err(error)) => warnings.push(format!("{}: could not serialise what draws over its ViewportFrame (drawn under its world): {error}", document.path_of(frame))),
-					None => {}
-				}
+				framed.over = overs.over(frame);
 			}
 			frames.drawn.push(frame);
 			found.push(viewport);
@@ -1624,7 +1657,7 @@ const PICTURES: usize = 64;
 /// text or a layout object a clipping one.
 /// With `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]). Also how many of the first have everything
 /// else the GUI draws over them, which its own image holds ([`Gui::under`]).
-fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, warnings: &mut Vec<String>) -> (Vec<Viewport>, usize) {
+fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool) -> (Vec<Viewport>, usize) {
 	static NO_WORLD: std::sync::LazyLock<Arc<Scene>> = std::sync::LazyLock::new(|| Arc::new(Scene::default()));
 	let order = draw_order(&document.dom, gui, global);
 	let class = |referent: &Ref| document.dom.get_by_ref(*referent).map_or("", |instance| instance.class.as_str());
@@ -1641,7 +1674,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 			class => matches!(class, "Folder" | "UICorner" | "UIStroke" | "UIGradient"),
 		});
 	let mut found = Vec::new();
-	let mut stack = vec![(gui, Vec::new(), Vec::new())];
+	let mut stack = vec![(gui, Chain::default(), Chain::default())];
 	while let Some((referent, placement, clips)) = stack.pop() {
 		for &child in document.dom.get_by_ref(referent).map(Instance::children).unwrap_or_default() {
 			let Some(item) = document.dom.get_by_ref(child) else {
@@ -1657,8 +1690,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) {
 				continue;
 			}
-			let mut own = placement.clone();
-			own.push(Placement::of(item));
+			let own = placement.with(Placement::of(item));
 			if let Some(picture) = pictured(document, item) {
 				found.push(Viewport {
 					placement: own.clone(),
@@ -1685,8 +1717,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 			let clips_own = props::bool(item, "ClipsDescendants", false);
 			let plain = !matches!(item.class.as_str(), "CanvasGroup" | "ScrollingFrame") && (!clips_own || cut && clipping(item)) && props::f32(item, "Rotation", 0.0) == 0.0;
 			if plain {
-				let mut clips = clips.clone();
-				clips.extend(clips_own.then_some(Clip { depth: own.len(), holder: child, bars: None }));
+				let clips = if clips_own { clips.with(Clip { depth: own.len(), holder: child, bars: None }) } else { clips.clone() };
 				stack.push((child, own, clips));
 			}
 		}
@@ -1711,24 +1742,23 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 	}
 	let all = others(&order);
 	let under = if all > 0 { found.iter().take_while(|picture| after(picture.frame) == all).count() } else { 0 };
+	let overs = std::cell::LazyCell::new(|| Overs::new(document, gui, &images, &shapes, &[], strokes_apart, global));
+	let mut last = None;
 	for picture in &mut found[under..] {
 		if after(picture.frame) == 0 {
 			continue;
 		}
-		let (content, files, text) = match over_content(document, gui, picture.frame, &images, &shapes, &[], strokes_apart, global) {
-			Some(Ok((bytes, files, text))) => {
-				let hash = fnv1a(&bytes);
-				((Arc::new(bytes), hash), files, text)
-			}
-			Some(Err(error)) => {
-				warnings.push(format!("{}: could not serialise what draws over it (drawn with the GUI's own): {error}", document.path_of(picture.frame)));
-				return (Vec::new(), 0);
-			}
-			None => continue,
+		let Some(over) = overs.over(picture.frame) else {
+			continue;
 		};
+		let text = match last {
+			Some((under, text)) if under == over.under => text,
+			_ => overs.is_text(&over),
+		};
+		last = Some((over.under, text));
 		match &mut picture.kind {
-			ViewportKind::Image(image) => (image.over, image.over_local_files, image.over_text) = (Some(content), files, text),
-			ViewportKind::Shape(shape) => (shape.over, shape.over_local_files, shape.over_text) = (Some(content), files, text),
+			ViewportKind::Image(image) => (image.over, image.over_text) = (Some(over), text),
+			ViewportKind::Shape(shape) => (shape.over, shape.over_text) = (Some(over), text),
 			ViewportKind::Window | ViewportKind::Framed(_) => {}
 		}
 	}
@@ -1781,7 +1811,7 @@ fn shaped(document: &Document, item: &Instance, plain: bool, clipping: bool) -> 
 		return None;
 	}
 	let color = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0);
-	Some((Shaped { stroke, gradient, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity].map(eight_bits)))
+	Some((Shaped { stroke, gradient, over: None, over_text: false }, [color.x, color.y, color.z, opacity].map(eight_bits)))
 }
 
 /// What an ImageLabel or ImageButton draws from its own texture; `None` when it draws no image or r-interface draws it
@@ -1805,7 +1835,7 @@ fn pictured(document: &Document, item: &Instance) -> Option<Pictured> {
 	let ([x, y], [width, height]) = (props::vec2(item, "ImageRectOffset", [0.0; 2]), props::vec2(item, "ImageRectSize", [0.0; 2]));
 	let part = (width != 0.0 && height != 0.0).then_some([x, y, width, height]);
 	let pixelated = props::enum_value(item, "ResampleMode", 0) == 1;
-	Some(Pictured { image, fit, part, pixelated, over: None, over_local_files: Vec::new(), over_text: false, gradient: gradient(document, item) })
+	Some(Pictured { image, fit, part, pixelated, over: None, over_text: false, gradient: gradient(document, item) })
 }
 
 /// Whether a GuiObject may draw something of its own besides its image when that one is drawn apart (`apart`).
@@ -1828,7 +1858,8 @@ struct Frames {
 /// A ViewportFrame's `ImageColor3` and its image's opacity.
 fn frame_tint(frame: &Instance) -> [f32; 4] {
 	let color = props::color(frame, "ImageColor3", Vec3::ONE);
-	[color.x, color.y, color.z, 1.0 - props::f32(frame, "ImageTransparency", 0.0).clamp(0.0, 1.0)]
+	let [r, g, b] = color.to_array().map(super::nonfinite::channel);
+	[r, g, b, 1.0 - super::nonfinite::clamped_unit(props::f32(frame, "ImageTransparency", 0.0)).clamp(0.0, 1.0)]
 }
 
 /// A ViewportFrame's world as it draws it, and the camera it shows it by (its place and field of view; none for a window, in
@@ -2285,7 +2316,8 @@ pub(crate) fn read_inner(
 	// player's)
 	let (mut viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
 	// (a frame that shows neither a world nor a background is as Studio draws it)
-	let shows = |frame: &Ref| frames.drawn.contains(frame) || document.dom.get_by_ref(*frame).is_some_and(|frame| props::f32(frame, "BackgroundTransparency", 0.0) < 1.0);
+	let drawn: std::collections::HashSet<Ref, foldhash::fast::RandomState> = frames.drawn.iter().copied().collect();
+	let shows = |frame: &Ref| drawn.contains(frame) || document.dom.get_by_ref(*frame).is_some_and(|frame| props::f32(frame, "BackgroundTransparency", 0.0) < 1.0);
 	if !matches!(kind, GuiKind::Screen(_)) && !document.play && !document.is_place && frames.reached.iter().any(shows) && !in_player_gui(document, instance) {
 		warnings.push(format!("{path}: its ViewportFrames are drawn, but Studio leaves them empty in a GUI outside PlayerGui (in PlayerGui, with the part as the GUI's Adornee, they show)"));
 	}
@@ -2302,7 +2334,7 @@ pub(crate) fn read_inner(
 	let mut text_stroke = (panel && matches!(kind, GuiKind::Surface(_))).then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
 	let read = loop {
 		if panel {
-			(viewports, under) = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some(), warnings);
+			(viewports, under) = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some());
 		}
 		// (the frames whose worlds or images are drawn, numbered in the content as in `viewports`)
 		let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
@@ -2531,7 +2563,7 @@ mod tests {
 		let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
 		fill(&mut model, gui);
 		let scene = extract(model);
-		(scene.guis[0].under, scene.guis[0].viewports.iter().map(|viewport| viewport.over().map(|over| over.1)).collect())
+		(scene.guis[0].under, scene.guis[0].viewports.iter().map(|viewport| viewport.over().map(|over| over.hash)).collect())
 	}
 
 	#[test]
@@ -2725,7 +2757,7 @@ mod tests {
 	#[test]
 	fn an_image_lies_in_its_object_as_its_scale_type_says() {
 		use super::{ImageFit, ImagePlace, Pictured};
-		let image = |fit: ImageFit, part: Option<[f32; 4]>| Pictured { image: String::new(), fit, part, pixelated: false, over: None, over_local_files: Vec::new(), over_text: false, gradient: None };
+		let image = |fit: ImageFit, part: Option<[f32; 4]>| Pictured { image: String::new(), fit, part, pixelated: false, over: None, over_text: false, gradient: None };
 		// a wide object and a square image
 		let object = [10.0, 20.0, 200.0, 100.0];
 		let place = |fit, part, size: f32| image(fit, part).place(object, 1.0, [size, size], None).unwrap();
@@ -3108,7 +3140,7 @@ mod tests {
 			let gui = dom.insert(world, InstanceBuilder::new("SurfaceGui").with_child(frame));
 			let document = crate::scene::load::Document::new(dom);
 			assert!(super::leaves_viewports_empty(&document, gui));
-			let (shapes, _) = super::pictures(&document, gui, false, false, &mut Vec::new());
+			let (shapes, _) = super::pictures(&document, gui, false, false);
 			assert_eq!(shapes.iter().filter(|shape| document.dom.get_by_ref(shape.frame).is_some_and(|shape| shape.class == "Frame")).count(), drawn, "in a Folder: {in_folder}");
 		}
 	}
@@ -3204,9 +3236,7 @@ mod tests {
 		assert!(content.iter().any(|(class, name, _)| class == "Frame" && name == "Portrait"), "{content:?}");
 		assert!(content.iter().all(|(class, _, _)| !matches!(class.as_str(), "ViewportFrame" | "WorldModel" | "Part" | "Camera")), "{content:?}");
 		assert!(content.iter().any(|(_, name, background)| name == "Backdrop" && *background == Some(0.0)));
-		let (over, hash) = framed.over.as_ref().expect("the label draws over it");
-		assert_eq!(*hash, super::fnv1a(over));
-		let over = names(over);
+		let over = names(&framed.over.as_ref().expect("the label draws over it").content().unwrap());
 		assert!(over.iter().any(|(_, name, background)| name == "Backdrop" && *background == Some(1.0)), "{over:?}");
 		assert!(over.iter().any(|(class, name, _)| class == "ImageLabel" && name == "Eye"));
 	}
@@ -3261,7 +3291,7 @@ mod tests {
 				panic!("expected own camera");
 			};
 			assert_eq!([first.background, second.background], [[40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]; 2]);
-			let (over, _) = first.over.as_ref().unwrap();
+			let over = first.over.as_ref().unwrap().content().unwrap();
 			for bytes in [gui.content.as_slice(), over.as_slice()] {
 				let dom = rbx_binary::from_reader(bytes).unwrap();
 				for name in ["Default", "TintOrange"] {
@@ -3378,7 +3408,7 @@ mod tests {
 				model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
 			}
 			let gui = extract(model).guis[0].clone();
-			let over = rbx_binary::from_reader(gui.viewports[0].over().expect("the second lies over the first").0.as_slice()).unwrap();
+			let over = rbx_binary::from_reader(gui.viewports[0].over().expect("the second lies over the first").content().unwrap().as_slice()).unwrap();
 			for name in ["First", "Second"] {
 				let frame = over.descendants().find(|item| item.name == name).unwrap();
 				let border = frame.children().iter().filter_map(|&child| over.get_by_ref(child)).any(|child| child.class == "UIStroke" && super::props::bool(child, "Enabled", true));
@@ -3408,6 +3438,112 @@ mod tests {
 		}
 	}
 
+	/// A SurfaceGui with a ViewportFrame of one Part under `levels` of `class`, one in the other.
+	fn nested(class: &str, levels: usize) -> crate::scene::Scene {
+		let mut model = ModelBuilder::new("Scene");
+		let part = model.part(&PartSpec::default());
+		let mut holder = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("ZIndexBehavior", Enum::from_u32(1)));
+		let size = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+		for _ in 0..levels {
+			holder = model.child(holder, InstanceBuilder::new(class).with_property("Size", size));
+		}
+		viewport_frame(&mut model, holder);
+		model.child(holder, InstanceBuilder::new("TextLabel"));
+		extract(model)
+	}
+
+	fn viewport_frame(model: &mut ModelBuilder, holder: rbx_dom_weak::types::Ref) -> rbx_dom_weak::types::Ref {
+		let frame = model.child(holder, InstanceBuilder::new("ViewportFrame").with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+		model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+		frame
+	}
+
+	#[test]
+	fn a_gui_as_deep_as_100_000_levels_is_read() {
+		for class in ["Frame", "CanvasGroup", "Folder"] {
+			let scene = nested(class, 100_000);
+			let gui = &scene.guis[0];
+			let viewport = &gui.viewports[0];
+			let levels = if class == "Folder" { 0 } else { 100_000 };
+			assert_eq!(viewport.placement.len(), levels + 1, "{class}");
+			assert_eq!(viewport.clips.len(), if class == "CanvasGroup" { levels } else { 0 }, "{class}");
+			assert_eq!(gui.numbered().len(), 1 + viewport.clips.len(), "{class}");
+			assert_eq!(gui.windows([0.0, 0.0, 800.0, 600.0], |_| None).len(), viewport.clips.len(), "{class}");
+			assert!(viewport.over().is_some_and(|over| over.content().is_ok()), "{class}: the label lies over the frame");
+		}
+	}
+
+	/// Many ViewportFrames in one GUI share what holds them and what the GUI draws over them.
+	#[test]
+	fn a_gui_of_2_000_viewport_frames_is_read_once_for_all_of_them() {
+		let mut model = ModelBuilder::new("Scene");
+		let part = model.part(&PartSpec::default());
+		let mut holder = model.child(part, InstanceBuilder::new("SurfaceGui"));
+		for _ in 0..200 {
+			holder = model.child(holder, InstanceBuilder::new("Frame").with_property("ClipsDescendants", true));
+		}
+		for _ in 0..2_000 {
+			viewport_frame(&mut model, holder);
+			model.child(holder, InstanceBuilder::new("TextLabel"));
+		}
+		let scene = extract(model);
+		let viewports = &scene.guis[0].viewports;
+		assert_eq!(viewports.len(), 2_000);
+		let overs: Vec<_> = viewports.iter().map(|viewport| viewport.over().expect("a label over each")).collect();
+		assert!(overs.iter().all(|over| Arc::ptr_eq(&over.layers, &overs[0].layers)));
+		assert_eq!(overs.iter().map(|over| over.hash).collect::<std::collections::HashSet<_>>().len(), 2_000, "each has other labels over it");
+		let above = |viewport: &super::Viewport| viewport.clips.links().next().map(std::ptr::from_ref);
+		assert!(viewports.iter().all(|viewport| viewport.clips.len() == 200 && above(viewport) == above(&viewports[0])));
+	}
+
+	/// What lies over two ViewportFrames with nothing shown between them is one content, and each content has what draws after its frame
+	/// and nothing else.
+	#[test]
+	fn a_content_over_a_viewport_frame_shows_what_the_gui_draws_after_it() {
+		let read = |between: Option<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			model.child(gui, InstanceBuilder::new("TextLabel").with_name("Under"));
+			let bare = |model: &mut ModelBuilder| {
+				let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("BorderSizePixel", 0i32).with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+				model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			};
+			bare(&mut model);
+			if let Some(between) = between {
+				model.child(gui, between.with_name("Between"));
+			}
+			bare(&mut model);
+			model.child(gui, InstanceBuilder::new("TextLabel").with_name("Over"));
+			let gui = extract(model).guis[0].clone();
+			let shown = |over: &super::in_scene::Over| -> Vec<String> {
+				let dom = rbx_binary::from_reader(over.content().unwrap().as_slice()).unwrap();
+				let mut shown: Vec<String> = dom.descendants().filter(|item| super::props::class_is_a(item.class.as_str(), "GuiObject") && super::props::f32(item, "BackgroundTransparency", 0.0) < 1.0).map(|item| item.name.clone()).collect();
+				shown.sort();
+				shown
+			};
+			let overs: Vec<_> = gui.viewports.iter().map(|viewport| viewport.over().unwrap().clone()).collect();
+			(overs[0].hash == overs[1].hash, overs.iter().map(shown).collect::<Vec<_>>())
+		};
+		assert_eq!(read(None), (true, vec![vec!["Over".to_owned()]; 2]));
+		assert_eq!(read(Some(InstanceBuilder::new("Frame").with_property("BackgroundTransparency", 1.0f32))), (true, vec![vec!["Over".to_owned()]; 2]), "a frame that draws nothing");
+		assert_eq!(read(Some(InstanceBuilder::new("Frame"))), (false, vec![vec!["Between".to_owned(), "Over".to_owned()], vec!["Over".to_owned()]]));
+	}
+
+	#[test]
+	fn an_image_colour_without_a_number_draws_as_none_of_that_channel() {
+		use rbx_dom_weak::types::Color3;
+		for (channel, shown) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (f32::NEG_INFINITY, 0.0), (0.25, 0.25)] {
+			let mut model = ModelBuilder::new("Scene");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let frame = InstanceBuilder::new("ViewportFrame").with_property("ImageColor3", Color3::new(channel, 0.5, 1.0));
+			let frame = model.child(gui, frame.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))));
+			model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			assert_eq!(extract(model).guis[0].viewports[0].tint, [shown, 0.5, 1.0, 1.0], "{channel}");
+		}
+	}
+
 	/// The border of a ViewportFrame whose background is in its picture is a UIStroke in what r-interface draws, where its BorderMode has
 	/// it and under the frame's own strokes. What reaches into the frame lies over the picture.
 	#[test]
@@ -3434,7 +3570,7 @@ mod tests {
 				};
 				shown.map(|item| (super::props::enum_value(item, "BorderStrokePosition", 0), z_index(item))).collect()
 			};
-			(strokes(&gui.content), gui.viewports[0].over().map(|over| strokes(&over.0)))
+			(strokes(&gui.content), gui.viewports[0].over().map(|over| strokes(&over.content().unwrap())))
 		};
 		let read = |border: i32, mode: u32, stroke: Option<u32>| turned(border, mode, stroke, 0.0);
 		let border = |position: u32| (position, Some(-32768));
@@ -3969,8 +4105,7 @@ mod tests {
 			let under = shadows(&gui.content);
 			assert!(under.len() == 2 && under.iter().all(|(_, on)| *on) && under.iter().any(|(name, _)| name == owner), "{case}: {under:?}");
 			// over the world: the caption's alone
-			let (over, _) = framed.over.as_ref().expect("the caption draws over it");
-			let over = shadows(over);
+			let over = shadows(&framed.over.as_ref().expect("the caption draws over it").content().unwrap());
 			let shown: Vec<&str> = over.iter().filter(|(_, on)| *on).map(|(name, _)| name.as_str()).collect();
 			assert_eq!(shown, ["Caption"], "{case}: {over:?}");
 		}

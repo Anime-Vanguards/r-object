@@ -158,7 +158,7 @@ pub mod scene {
     pub mod guis {
         pub use r_object_scene::scene::guis::in_scene;
         #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::guis::in_scene::{GRADIENT_KEYS, Gui, GuiKind, GuiReport, ImagePlace, Laid, NAME_RISE, NameTag, Pictured, ScreenArea, Shaped, SkippedGui, TagPart, TextPanel, Viewport, ViewportKind, Windows, chrome, on_pixel, stamp_gui_hash, top_bar_buttons_end, top_bar_inset};
+        pub(crate) use r_object_scene::scene::guis::in_scene::{GRADIENT_KEYS, Gui, GuiKind, GuiReport, ImagePlace, Laid, NAME_RISE, NameTag, Over, Pictured, ScreenArea, Shaped, SkippedGui, TagPart, TextPanel, Viewport, ViewportKind, Windows, chrome, on_pixel, stamp_gui_hash, top_bar_buttons_end, top_bar_inset};
     }
     pub mod legacy {
         pub use r_object_scene::scene::legacy::in_scene;

@@ -527,7 +527,7 @@ impl Renderer {
 					Some(texture) => {
 						textures.insert(key, texture);
 					}
-					None => match gui.solid.filter(|_| key.inset().is_none() && Arc::ptr_eq(content, &gui.content)) {
+					None => match gui.solid.filter(|_| key.inset().is_none() && content.is_own(gui)) {
 						Some(rgba) => {
 							if let Ok(mut image) = GuiImage::from_rgba(1, 1, rgba.to_vec()) {
 								// (drawn without r-interface: no layout object in it, its frames where they place themselves)
@@ -789,12 +789,12 @@ impl Renderer {
 				.iter()
 				.zip(&drawn_with)
 				.map(|((key, gui, content, snaps), fit)| {
-					let dom = (key.inset().is_none() && Arc::ptr_eq(content, &gui.content)).then(|| gui.dom.clone()).flatten();
+					let dom = (key.inset().is_none() && content.is_own(gui)).then(|| gui.dom.clone()).flatten();
 					// (the GUI's own content numbers its frames; what draws over one numbers none)
-					let frames = if Arc::ptr_eq(content, &gui.content) { gui.numbered().len() } else { 0 };
-					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames, letters: Arc::ptr_eq(content, &gui.content) && letters_apart(gui, key, fit) }
+					let frames = if content.is_own(gui) { gui.numbered().len() } else { 0 };
+					Ok(r_interface::Request { content: laid_out(key, &content.bytes()?), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames, letters: content.is_own(gui) && letters_apart(gui, key, fit) })
 				})
-				.collect();
+				.collect::<Result<_>>()?;
 			let (pieces, report) = r_interface::render(&r_interface, &requests, scales.0, scales.1, &directory, offline)?;
 			let mut drawn = Vec::new();
 			let reaches = report.reaches.into_iter().chain(std::iter::repeat(None));

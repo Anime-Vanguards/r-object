@@ -32,7 +32,8 @@ use super::resources::{GpuTexture, Weighed};
 use super::{ViewRequest, r_interface};
 use super::gui_letters::Look;
 use crate::scene::Scene;
-use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, ScreenArea, TextPanel, ViewportKind};
+use crate::scene::guis::in_scene::fnv1a_extend;
+use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, Over, ScreenArea, TextPanel, ViewportKind};
 
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -1433,6 +1434,8 @@ const FRAMED_MIN: f32 = 8.0;
 /// A GUI's framed ViewportFrames as a draw of it shows them: its image keyed as `key`, the view showing them so large
 /// (`shown`). Where each one is drawn is known with the image ([`FramedDraw::place`]).
 fn plan_framed(gui: &Gui, key: &GuiKey, shown: Shown) -> Vec<FramedDraw> {
+	// (one GUI's contents name the same files: each is looked at once)
+	let mut stamped: Option<(*const PathBuf, u64, GuiSnaps)> = None;
 	gui.viewports
 		.iter()
 		.enumerate()
@@ -1441,9 +1444,15 @@ fn plan_framed(gui: &Gui, key: &GuiKey, shown: Shown) -> Vec<FramedDraw> {
 				return None;
 			}
 			let (over, over_snaps) = match viewport.over() {
-				Some((_, base_hash)) => {
-					let (stamped, snaps) = crate::scene::guis::stamp_gui_hash(*base_hash, viewport.over_local_files());
-					(Some(GuiKey { content: stamped, ..*key }), Arc::from(snaps))
+				Some(over) if over.local_files().is_empty() => (Some(GuiKey { content: over.hash, ..*key }), Arc::from([])),
+				Some(over) => {
+					let files = over.local_files();
+					if stamped.as_ref().is_none_or(|&(of, ..)| of != files.as_ptr()) {
+						let (stamp, snaps) = crate::scene::guis::stamp_gui_hash(0, files);
+						stamped = Some((files.as_ptr(), stamp, Arc::from(snaps)));
+					}
+					let (stamp, snaps) = stamped.as_ref().map(|(_, stamp, snaps)| (*stamp, snaps.clone())).unwrap_or_default();
+					(Some(GuiKey { content: fnv1a_extend(over.hash, &stamp.to_le_bytes()), ..*key }), snaps)
 				}
 				None => (None, Arc::from([])),
 			};
@@ -1947,7 +1956,32 @@ pub type GuiSnaps = Arc<[(PathBuf, Option<r_object_assets::FileSnapshot>)]>;
 /// own, or what draws over one of its framed ViewportFrames), and the local-file snapshots captured
 /// when `key` was built.
 #[doc(hidden)]
-pub type Members<'a> = Vec<(GuiKey, &'a Gui, &'a Arc<Vec<u8>>, &'a GuiSnaps)>;
+pub type Members<'a> = Vec<(GuiKey, &'a Gui, Content<'a>, &'a GuiSnaps)>;
+
+/// What a GUI image shows.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum Content<'a> {
+	Held(&'a Arc<Vec<u8>>),
+	/// What the GUI draws over one of its frames, made when an image of it is.
+	Over(&'a Over),
+}
+
+impl Content<'_> {
+	/// Whether it is the GUI's own.
+	#[doc(hidden)]
+	pub fn is_own(self, gui: &Gui) -> bool {
+		matches!(self, Self::Held(content) if Arc::ptr_eq(content, &gui.content))
+	}
+
+	#[doc(hidden)]
+	pub fn bytes(self) -> anyhow::Result<Arc<Vec<u8>>> {
+		match self {
+			Self::Held(content) => Ok(content.clone()),
+			Self::Over(over) => over.content().map(Arc::new).map_err(|error| anyhow::anyhow!("could not serialise what a GUI draws over a frame of its: {error}")),
+		}
+	}
+}
 
 /// The GUI images `draws` of `scene` need ([`GuiDraw::keys`]).
 #[doc(hidden)]
@@ -1961,10 +1995,10 @@ pub fn wanted<'a>(scene: &'a Scene, draws: &[&'a GuiDraw]) -> Members<'a> {
 			(GuiKind::NameTag(tag), Some((size, part))) => tag.content(size, part).map_or(&gui.content, |(content, _)| content),
 			_ => &gui.content,
 		};
-		wanted.push((draw.key, gui, content, &draw.local_snaps));
+		wanted.push((draw.key, gui, Content::Held(content), &draw.local_snaps));
 		for framed in &draw.framed {
-			if let (Some(key), Some((content, _))) = (framed.over, gui.viewports.get(framed.viewport).and_then(crate::scene::guis::Viewport::over)) {
-				wanted.push((key, gui, content, &framed.over_snaps));
+			if let (Some(key), Some(over)) = (framed.over, gui.viewports.get(framed.viewport).and_then(crate::scene::guis::Viewport::over)) {
+				wanted.push((key, gui, Content::Over(over), &framed.over_snaps));
 			}
 		}
 	}
@@ -2131,7 +2165,7 @@ pub type BatchScales = (f32, Option<f32>);
 
 /// A GUI image of a frame: the frame, its key, the GUI, its content and its snaps.
 #[doc(hidden)]
-pub type FrameImage<'a> = (usize, GuiKey, &'a Gui, &'a Arc<Vec<u8>>, &'a GuiSnaps);
+pub type FrameImage<'a> = (usize, GuiKey, &'a Gui, Content<'a>, &'a GuiSnaps);
 
 /// r-interface's batches for GUI images (frame, key, GUI, content) in frame order, made frame by frame as each
 /// frame alone would make them: one scale and glyph scale each (a call takes one of each for its whole

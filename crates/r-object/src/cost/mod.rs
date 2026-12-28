@@ -728,14 +728,17 @@ fn glass_draws_twice(technology: u32, quality: u32) -> bool {
 
 /// The Bones under a part (not those under parts inside it): each takes a bone of its FastCluster.
 fn bones_under(document: &Document, referent: rbx_dom_weak::types::Ref) -> u32 {
-	let Some(instance) = document.dom.get_by_ref(referent) else { return 0 };
-	instance
-		.children()
-		.iter()
-		.filter_map(|child| document.dom.get_by_ref(*child))
-		.filter(|child| !props::class_is_a(child.class.as_str(), "BasePart"))
-		.map(|child| (child.class == "Bone") as u32 + bones_under(document, child.referent()))
-		.sum()
+	let mut bones = 0;
+	let mut stack = vec![referent];
+	while let Some(current) = stack.pop() {
+		for &child in document.dom.get_by_ref(current).map(rbx_dom_weak::Instance::children).unwrap_or_default() {
+			if let Some(instance) = document.dom.get_by_ref(child).filter(|child| !props::class_is_a(child.class.as_str(), "BasePart")) {
+				bones += u32::from(instance.class == "Bone");
+				stack.push(child);
+			}
+		}
+	}
+	bones
 }
 
 /// A FastCluster's number after the first, for its batch labels.
@@ -805,7 +808,55 @@ fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, u32))>) ->
 /// frame's content, and a text's contextual UIStroke joins its glyphs (Studio 0.751, one case at a time). `turned`: how far
 /// the parents turn them, in degrees. `area`: where they are placed.
 fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, turned: f32, area: &Area, quads: &mut Vec<(i32, GuiTexture, u32)>) {
-	let Some(instance) = document.dom.get_by_ref(referent) else { return };
+	let mut steps = vec![GuiStep::Under { holder: referent, global, turned, area: *area }];
+	while let Some(step) = steps.pop() {
+		match step {
+			GuiStep::Under { holder, global, turned, area } => {
+				let Some(instance) = document.dom.get_by_ref(holder) else { continue };
+				let first = steps.len();
+				gui_children(document, instance, global, turned, &area, &mut steps);
+				steps[first..].reverse();
+			}
+			GuiStep::Object { object, global, turned, place, laid_out } => {
+				let first = steps.len();
+				object_quads(document, object, GuiPlace { global, screen, turned, place, laid_out }, quads, &mut steps);
+				steps[first..].reverse();
+			}
+			GuiStep::Quads(more) => quads.extend(more),
+			GuiStep::Group { object, turned, first } => {
+				let z = props::i32(object, "ZIndex", 1);
+				let content = texture_runs(quads.split_off(first).into_iter().map(|quad| (0, quad)));
+				for (_, quad_count) in content {
+					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
+				}
+				quads.push((z, GuiTexture::Own(quads.len()), if corner(document, object).is_none() && softened(turned) { 5 } else { 1 }));
+				gui_strokes(document, object, false, 0, screen, z, quads);
+			}
+		}
+	}
+}
+
+/// What [`gui_quads`] has left to do, the next last.
+enum GuiStep<'a> {
+	/// What `holder` holds.
+	Under { holder: rbx_dom_weak::types::Ref, global: bool, turned: f32, area: Area },
+	Object { object: &'a rbx_dom_weak::Instance, global: bool, turned: f32, place: Area, laid_out: bool },
+	Quads(Vec<(i32, GuiTexture, u32)>),
+	/// A CanvasGroup's own draws, its content's quads there from `first` on.
+	Group { object: &'a rbx_dom_weak::Instance, turned: f32, first: usize },
+}
+
+/// Where an object is drawn: `turned` by its parents.
+struct GuiPlace {
+	global: bool,
+	screen: bool,
+	turned: f32,
+	place: Area,
+	laid_out: bool,
+}
+
+/// The steps of what `instance` holds, in the order it draws.
+fn gui_children<'a>(document: &'a Document, instance: &'a rbx_dom_weak::Instance, global: bool, turned: f32, area: &Area, steps: &mut Vec<GuiStep<'a>>) {
 	let mut children: Vec<_> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).collect();
 	if !global {
 		children.sort_by_key(|child| props::i32(child, "ZIndex", 1));
@@ -817,83 +868,87 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 	for object in children {
 		let class = object.class.as_str();
 		if !props::class_is_a(class, "GuiObject") {
-			gui_quads(document, object.referent(), global, screen, turned, area, quads);
+			steps.push(GuiStep::Under { holder: object.referent(), global, turned, area: *area });
 			continue;
 		}
 		let place = places.next().unwrap_or(*area);
-		if !props::bool(object, "Visible", true) {
-			continue;
+		if props::bool(object, "Visible", true) {
+			steps.push(GuiStep::Object { object, global, turned, place, laid_out });
 		}
-		let z = props::i32(object, "ZIndex", 1);
-		let turned = turned + props::f32(object, "Rotation", 0.0);
-		let within = place.within(document, object, turned != 0.0);
-		if class == "CanvasGroup" {
-			if props::f32(object, "GroupTransparency", 0.0) < 1.0 && place.drawn() {
-				let content = texture_runs(ordered_quads(document, object.referent(), screen, turned, &within).into_iter().map(|quad| (0, quad)));
-				for (_, quad_count) in content {
-					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
-				}
-				quads.push((z, GuiTexture::Own(quads.len()), if corner(document, object).is_none() && softened(turned) { 5 } else { 1 }));
-				gui_strokes(document, object, false, 0, screen, z, quads);
+	}
+}
+
+/// An object's quads up to what it holds, and the steps of the rest.
+fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, at: GuiPlace, quads: &mut Vec<(i32, GuiTexture, u32)>, steps: &mut Vec<GuiStep<'a>>) {
+	let GuiPlace { global, screen, turned, place, laid_out } = at;
+	let class = object.class.as_str();
+	let z = props::i32(object, "ZIndex", 1);
+	let turned = turned + props::f32(object, "Rotation", 0.0);
+	let within = place.within(document, object, turned != 0.0);
+	if class == "CanvasGroup" {
+		if props::f32(object, "GroupTransparency", 0.0) < 1.0 && place.drawn() {
+			// (a group draws what it holds in the order of its siblings)
+			steps.push(GuiStep::Under { holder: object.referent(), global: false, turned, area: within });
+			steps.push(GuiStep::Group { object, turned, first: quads.len() });
+		}
+		return;
+	}
+	if !place.drawn() {
+		steps.push(GuiStep::Under { holder: object.referent(), global, turned, area: within });
+		return;
+	}
+	let shaded = object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
+	let corner = corner(document, object);
+	let edges = if shaded || corner.is_some() || !softened(turned) { 1 } else { 5 };
+	let drawn = |texture: GuiTexture| match &corner {
+		Some(corner) => GuiTexture::Rounded(format!("{texture:?} {corner}")),
+		None => texture,
+	};
+	let gradient = screen && shaded;
+	if gradient {
+		quads.push((z, GuiTexture::Break, 0));
+	}
+	let roomless = !laid_out && takes_no_room(document, object);
+	if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
+		let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
+		quads.push((z, drawn(GuiTexture::Plain), (1 + border) * edges));
+	}
+	if matches!(class, "ImageLabel" | "ImageButton")
+		&& !roomless
+		&& props::f32(object, "ImageTransparency", 0.0) < 1.0
+		&& let Some(image) = props::content(object, &["ImageContent", "Image"])
+	{
+		quads.push((z, drawn(GuiTexture::Image(image)), edges));
+	}
+	let mut glyphs = 0;
+	if matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::f32(object, "TextTransparency", 0.0) < 1.0 {
+		glyphs = visible_glyphs(object);
+		if glyphs > 0 {
+			let mut copies = if props::f32(object, "TextStrokeTransparency", 1.0) < 1.0 { 5 } else { 1 };
+			// a RichText <stroke> draws its glyphs once more
+			if screen && props::bool(object, "RichText", false) && props::string(object, "Text").is_some_and(|text| text.contains("<stroke")) {
+				copies += 1;
 			}
-			continue;
+			quads.push((z, GuiTexture::Glyphs, glyphs * copies));
 		}
-		if !place.drawn() {
-			gui_quads(document, object.referent(), global, screen, turned, &within, quads);
-			continue;
-		}
-		let shaded = object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
-		let corner = corner(document, object);
-		let edges = if shaded || corner.is_some() || !softened(turned) { 1 } else { 5 };
-		let drawn = |texture: GuiTexture| match &corner {
-			Some(corner) => GuiTexture::Rounded(format!("{texture:?} {corner}")),
-			None => texture,
-		};
-		let gradient = screen && shaded;
-		if gradient {
-			quads.push((z, GuiTexture::Break, 0));
-		}
-		let roomless = !laid_out && takes_no_room(document, object);
-		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
-			let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
-			quads.push((z, drawn(GuiTexture::Plain), (1 + border) * edges));
-		}
-		if matches!(class, "ImageLabel" | "ImageButton")
-			&& !roomless
-			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
-			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
-		{
-			quads.push((z, drawn(GuiTexture::Image(image)), edges));
-		}
-		let mut glyphs = 0;
-		if matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::f32(object, "TextTransparency", 0.0) < 1.0 {
-			glyphs = visible_glyphs(object);
-			if glyphs > 0 {
-				let mut copies = if props::f32(object, "TextStrokeTransparency", 1.0) < 1.0 { 5 } else { 1 };
-				// a RichText <stroke> draws its glyphs once more
-				if screen && props::bool(object, "RichText", false) && props::string(object, "Text").is_some_and(|text| text.contains("<stroke")) {
-					copies += 1;
-				}
-				quads.push((z, GuiTexture::Glyphs, glyphs * copies));
-			}
-		}
-		let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
-		gui_strokes(document, object, text_object, glyphs, screen, z, quads);
-		if gradient {
-			quads.push((z, GuiTexture::Break, 0));
-		}
-		let clips = screen && props::bool(object, "ClipsDescendants", class == "ScrollingFrame");
-		if clips {
-			quads.push((z, GuiTexture::Break, 0));
-		}
-		gui_quads(document, object.referent(), global, screen, turned, &within, quads);
-		let bars = if roomless { 0 } else { scroll_bars(object) };
-		for piece in (0..bars).flat_map(|_| ["top", "middle", "bottom"]) {
-			quads.push((z, GuiTexture::Image(format!("scroll bar {piece}")), 1));
-		}
-		if clips {
-			quads.push((z, GuiTexture::Break, 0));
-		}
+	}
+	let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
+	gui_strokes(document, object, text_object, glyphs, screen, z, quads);
+	if gradient {
+		quads.push((z, GuiTexture::Break, 0));
+	}
+	let clips = screen && props::bool(object, "ClipsDescendants", class == "ScrollingFrame");
+	if clips {
+		quads.push((z, GuiTexture::Break, 0));
+	}
+	steps.push(GuiStep::Under { holder: object.referent(), global, turned, area: within });
+	let bars = if roomless { 0 } else { scroll_bars(object) };
+	let mut after: Vec<_> = (0..bars).flat_map(|_| ["top", "middle", "bottom"]).map(|piece| (z, GuiTexture::Image(format!("scroll bar {piece}")), 1)).collect();
+	if clips {
+		after.push((z, GuiTexture::Break, 0));
+	}
+	if !after.is_empty() {
+		steps.push(GuiStep::Quads(after));
 	}
 }
 
@@ -3023,6 +3078,22 @@ mod tests {
 			// (the view widens with the depth of the box's far side)
 			let found = [high.x - right * low.z, -low.x - right * low.z, -low.y - up * low.z];
 			assert!(found.iter().zip(edges).all(|(found, edge)| (found - edge).abs() < 0.05), "{name}: {found:?}, the client's {edges:?}");
+		}
+	}
+
+	/// Objects nested however deep in a GUI are counted.
+	#[test]
+	fn a_deep_guis_texture_runs_are_counted() {
+		let full = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+		for (class, levels, draws) in [("Frame", 50_000, vec![50_000]), ("CanvasGroup", 5_000, vec![1; 5_000])] {
+			let mut model = ModelBuilder::new("Guis");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let mut holder = gui;
+			for _ in 0..levels {
+				holder = model.child(holder, InstanceBuilder::new(class).with_property("BorderSizePixel", 0i32).with_property("Size", full));
+			}
+			assert_eq!(gui_runs(&model.into_document(), gui, [100.0, 100.0]), draws, "{class}");
 		}
 	}
 

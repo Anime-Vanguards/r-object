@@ -2447,21 +2447,14 @@ fn slot_can_emit(document: &Document, instance: &Instance) -> bool {
 
 /// Whether an `Attachment` or `Bone` (or any nested `Attachment`/`Bone` under it) holds a Light.
 fn attachment_has_light(document: &Document, referent: Ref) -> bool {
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return false;
-	};
-	for &child in instance.children() {
-		let Some(inside) = document.dom.get_by_ref(child) else {
-			continue;
-		};
-		match inside.class.as_str() {
-			"PointLight" | "SpotLight" | "SurfaceLight" => return true,
-			"Attachment" | "Bone" => {
-				if attachment_has_light(document, child) {
-					return true;
-				}
+	let mut stack = vec![referent];
+	while let Some(current) = stack.pop() {
+		for &child in document.dom.get_by_ref(current).map(Instance::children).unwrap_or_default() {
+			match document.dom.get_by_ref(child).map_or("", |inside| inside.class.as_str()) {
+				"PointLight" | "SpotLight" | "SurfaceLight" => return true,
+				"Attachment" | "Bone" => stack.push(child),
+				_ => {}
 			}
-			_ => {}
 		}
 	}
 	false
