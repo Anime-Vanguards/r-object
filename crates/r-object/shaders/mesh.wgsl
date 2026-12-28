@@ -2138,9 +2138,11 @@ fn shade_water(input: VertexOutput, plane: WaterPlane) -> Water {
 	let albedo = select(instance.color.rgb, input.color.rgb * input.color.rgb, (instance.flags.y & TEX_VERTEX_COLOR) != 0u);
 	var water: Water;
 	let v = normalize(frame.camera_position.xyz - input.world_position);
-	let reach = light_grid_sky(input.world_position, n);
-	let shadow = sun_shade(input.world_position, input.world_position, n) * cloud_sun(input.world_position);
-	let ambient = flat_ambient_light(reach) + light_grid_sky_light(n, sky_light(frame, n), reach) * frame.environment.x;
+	// (its light is its outer face's, from below too)
+	let outer = normalize(input.world_normal);
+	let reach = light_grid_sky(input.world_position, outer);
+	let shadow = sun_shade(input.world_position, input.world_position, outer) * cloud_sun(input.world_position);
+	let ambient = flat_ambient_light(reach) + light_grid_sky_light(outer, sky_light(frame, outer), reach) * frame.environment.x;
 	water.body = albedo * (WATER_AMBIENT * ambient + WATER_SUN / PI * frame.sun_color.rgb * shadow);
 	if (instance.tiling.y > 0.0) {
 		water.lean = water_ripple(input.instance, plane.at, plane.dx, plane.dy);
@@ -2179,8 +2181,25 @@ fn water_opacity(opacity: f32, position: vec4<f32>, seen: vec2<i32>) -> f32 {
 	return saturate(opacity + WATER_DEPTH_LOSS * under + saturate((own - WATER_CLOSES.x) / (WATER_CLOSES.y - WATER_CLOSES.x)));
 }
 
+// Below quality level 16 (frame.counts.w bit 3, but for a ViewportFrame's world, bit 4) the water is an ordinary see-through surface: the sky it
+// reflects is mixed into its own colour, and that covers what is behind it in the square root of light. How far under it something is
+// makes no difference. WATER_PLAIN of its WaterTransparency lets light through right at the camera, and in a line with the view depth none does
+// from WATER_CLOSES.x on (recorded from 6 to 300 studs at level 10, from 6 to 160 at 1 and 15)
+const WATER_PLAIN: f32 = 0.5525;
+
+fn water_is_plain() -> bool {
+	return (frame.counts.w & 12u) == 4u;
+}
+fn water_plain_share(depth: f32) -> f32 {
+	return WATER_PLAIN * saturate(1.0 - depth / WATER_CLOSES.x);
+}
+
 // The water at `opacity` over the light behind it
 fn water_light(water: Water, opacity: f32, behind: vec3<f32>) -> vec3<f32> {
+	if (water_is_plain()) {
+		let root = mix(sqrt(behind), sqrt(mix(water.body, water.sky, water.share)), opacity);
+		return root * root + water.glint;
+	}
 	return mix(mix(behind, water.body, opacity), water.sky, water.share) + water.glint;
 }
 
@@ -2197,7 +2216,12 @@ fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		at = input.clip.xy;
 	}
 	let through = textureSampleLevel(scene_color, linear_sampler, at / extent, 0.0);
-	let opacity = water_opacity(instances[input.instance].color.a, input.clip, vec2<i32>(at));
+	var opacity = instances[input.instance].color.a;
+	if (water_is_plain()) {
+		opacity = 1.0 - (1.0 - opacity) * water_plain_share(frame.camera_position.w / max(input.clip.z, 1e-9));
+	} else {
+		opacity = water_opacity(opacity, input.clip, vec2<i32>(at));
+	}
 	let shown = fade(input, vec4<f32>(water_light(water, opacity, through.rgb * through.rgb), 1.0));
 	return vec4<f32>(sqrt(max(shown.rgb, vec3<f32>(0.0))), max(through.a, opacity));
 }

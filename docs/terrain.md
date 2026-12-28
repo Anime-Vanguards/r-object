@@ -93,6 +93,12 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   - WaterColor takes the sun's light whatever the sun's angle.
   - WaterTransparency mixes it, in linear light, with what is behind it. Every stud under the water takes 0.00048 from the
     transparency, counted to 500 studs from the camera. The water closes from 250 studs away to 500, where nothing shows through.
+  - Below graphics quality level 16 it is mixed as a part with Transparency is, in the square root of light, and lets less through:
+    0.5525 of its WaterTransparency at the camera, falling in a line to nothing at 250 studs, however deep something lies.
+    (Fitted without the views from 120 studs and from 15 degrees over the water, which it meets within one step of 255. The share at 120
+    studs had been seen before the fit.)
+  - From below it has the same colours as from above. A SelectionBox under the water shows at every level here. In Studio it shows
+    only below 16.
   - WaterReflectance times 0.31 seen from above, up to 1 at grazing views, gives way to the sky.
   - Parts with Transparency and Glass do not show through it, as in Studio.
   - Ripples bend what is behind it by up to 0.05 of the picture's width and height, whatever the depth or distance (from graphics

@@ -679,7 +679,8 @@ pub fn water_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, (pha
 	};
 	// (a part at Transparency 1 is not drawn: clear water still reflects, and hides what is far)
 	let transparency = transparency.min(CLEAR_WATER);
-	Some(Part { material: WATER, ripples: Some(ripples), ..shaped(&format!("{path}{WATER_SUFFIX}"), referent, shape, key, transparency, reflectance, false, false) })
+	// (both sides of it: from below it shows what is above in the same colours as from above what is under it)
+	Some(Part { material: WATER, ripples: Some(ripples), ..shaped(&format!("{path}{WATER_SUFFIX}"), referent, shape, key, transparency, reflectance, false, true) })
 }
 
 #[doc(hidden)]

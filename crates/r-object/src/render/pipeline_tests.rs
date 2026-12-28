@@ -66,7 +66,7 @@
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())).with_property("WaterTransparency", transparency));
 			renderer.render(&crate::scene::extract::extract(&crate::scene::load::Document::new(dom)), &views).unwrap();
-			[Key::WaterOpaque(samples, false), Key::Water(samples, false), Key::Opaque(samples, false), Key::Glass(samples, false)].map(|key| renderer.pipelines.is_made(key))
+			[Key::WaterOpaque(samples, true), Key::Water(samples, true), Key::Opaque(samples, false), Key::Glass(samples, false)].map(|key| renderer.pipelines.is_made(key))
 		};
 		assert_eq!(made(0.0), [true, false, false, false], "a WaterTransparency of 0");
 		assert_eq!(made(0.5), [true, true, false, false], "a WaterTransparency of 0.5");

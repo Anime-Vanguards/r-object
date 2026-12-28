@@ -84,7 +84,11 @@ fn seen(studio: &Studio, color: [f32; 3], transparency: f32, reflectance: f32, e
 /// [`seen`] from `height` studs over the water, the plates about as large in the picture as from 70.
 fn seen_from(height: f32, studio: &Studio, color: [f32; 3], transparency: f32, reflectance: f32, extra: Option<InstanceBuilder>, light: impl FnOnce(&mut Environment)) -> [[i32; 3]; 2] {
 	let scene = pool(studio, color, transparency, reflectance, extra, light, 0.0);
-	let pixels = from_above(studio, &scene, height, None);
+	patches(&from_above(studio, &scene, height, None))
+}
+
+/// The colours at the middle of the picture's left and right halves
+fn patches(pixels: &[[u8; 4]]) -> [[i32; 3]; 2] {
 	[60, 140].map(|x| {
 		let patch: Vec<_> = (90..110).flat_map(|y| (x - 10..x + 10).map(move |x| (x, y))).map(|(x, y)| pixels[y * 200 + x]).collect();
 		[0, 1, 2].map(|channel| patch.iter().map(|pixel| i32::from(pixel[channel])).sum::<i32>() / patch.len() as i32)
@@ -227,6 +231,60 @@ fn far_water_hides_what_is_under_it() {
 	}
 }
 
+/// Color3.fromRGB(160, 110, 60), the water of the recordings from below and at every level
+const BROWN: [f32; 3] = [160.0 / 255.0, 110.0 / 255.0, 60.0 / 255.0];
+
+fn soft_ambient(environment: &mut Environment) {
+	(environment.ambient, environment.outdoor_ambient) = (Vec3::splat(0.8), Vec3::splat(0.8));
+}
+
+/// From 6 studs under it water shows a white and a black plate over it in the colours it shows those under it in from above, and the
+/// farther of two as much weaker (studio-automation water-levels, up).
+#[test]
+fn water_shows_what_is_over_it_from_below() {
+	let studio = Studio::without_an_install("water-below");
+	for (transparency, over, white, black) in [
+		(0.3, 4.0, [160, 138, 120], [104, 59, 20]),
+		(0.6, 4.0, [181, 173, 167], [69, 36, 12]),
+		(0.6, 40.0, [180, 171, 165], [71, 38, 12]),
+		(1.0, 4.0, [200; 3], [0; 3]),
+		(1.0, 40.0, [199; 3], [4, 2, 1]),
+	] {
+		let plates = [(-10.0, 1.0), (10.0, 0.0)].map(|(x, shade)| plate(Vec3::new(x * over / 4.0, over + 0.5, 0.0), Color3::new(shade, shade, shade)).with_property("Size", Vector3::new(5.0 * over, 1.0, 5.0 * over)));
+		let scene = pool(&studio, BROWN, transparency, 0.0, Some(InstanceBuilder::new("Folder").with_children(plates)), soft_ambient, 0.0);
+		let up = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, -6.0, 0.02], target: [0.0; 3], fov: 50.0 }, ..above(70.0, None) };
+		let (images, _) = studio.renderer.render(&scene, &[up]).unwrap();
+		let shown = patches(images[0].rgba.as_chunks::<4>().0);
+		near(&format!("{transparency}, white {over} studs over it"), shown[0], white, 3);
+		near(&format!("{transparency}, black {over} studs over it"), shown[1], black, 3);
+	}
+}
+
+/// Below graphics quality level 16 water lets about half as much through, less with every stud to the camera, and is mixed as a
+/// see-through part is (studio-automation water-levels, down, far and h80 to h300). How deep a plate lies makes no difference there.
+#[test]
+fn water_hides_more_below_level_16() {
+	let studio = Studio::without_an_install("water-levels");
+	for (qualities, height, transparency, white, black) in [
+		(&[1, 10, 15][..], 40.0, 0.3, [143, 101, 54], [109, 63, 22]),
+		(&[1, 10, 15], 40.0, 0.6, [155, 122, 84], [86, 48, 16]),
+		(&[1, 10, 15], 40.0, 1.0, [169, 147, 122], [56, 30, 10]),
+		(&[1, 10, 15], 160.0, 0.6, [141, 97, 51], [112, 66, 23]),
+		(&[10], 80.0, 1.0, [162, 136, 104], [71, 39, 14]),
+		(&[10], 120.0, 1.0, [155, 123, 86], [86, 48, 17]),
+		(&[10], 200.0, 1.0, [140, 96, 49], [114, 67, 24]),
+		(&[10], 240.0, 1.0, [133, 82, 33], [127, 76, 28]),
+		(&[10], 300.0, 1.0, [130, 79, 29], [130, 79, 29]),
+	] {
+		let scene = pool(&studio, BROWN, transparency, 0.0, None, soft_ambient, 0.0);
+		for &quality in qualities {
+			let shown = patches(&from_above(&studio, &scene, height, Some(quality)));
+			near(&format!("level {quality}, {height} studs over it, {transparency} over white"), shown[0], white, 2);
+			near(&format!("level {quality}, {height} studs over it, {transparency} over black"), shown[1], black, 2);
+		}
+	}
+}
+
 /// The first map of the ripples' loop level and the thirteenth leaning along X all over, half the loop on: what is behind the water
 /// moves by 0.05 of the picture's width then, and by half of it half way between two maps. The same scene at the same time is the same
 /// picture, and a WaterWaveSpeed of 0 holds it still. Below graphics quality level 16 nothing moves, as with Glass: Studio's ripples
@@ -241,8 +299,8 @@ fn ripples_shift_what_is_behind_the_water_with_time() {
 		let mut scene = pool(&studio, [0.0; 3], 1.0, 0.0, None, ambient, speed);
 		crate::scene::terrain::advance(&mut scene, time);
 		let pixels = from_above(&studio, &scene, 70.0, quality);
-		// where the white plate on the left ends on the middle row
-		let end = (0..200).rfind(|x| pixels[100 * 200 + x][0] > 120).expect("the white plate") as i32;
+		// where the white plate on the left ends on the middle row (dim below level 16: 0.4 of it shows through there, in the root of light)
+		let end = (0..200).rfind(|x| pixels[100 * 200 + x][0] > 40).expect("the white plate") as i32;
 		(end, pixels)
 	};
 	let edge = |speed: f32, time: f32| edge_at(None, speed, time);
