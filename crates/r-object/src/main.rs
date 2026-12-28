@@ -129,8 +129,8 @@ struct CostArgs {
 	/// The cost by where the camera stands: a far gameplay camera every STUDS studs (20 suits a match
 	/// map) over the track's placement area, looking four ways; each cell painted by its views' draws,
 	/// triangles and occlusion work over the map seen from above (grid.draws.png, grid.triangles.png,
-	/// grid.occlusion.png, grid.json)
-	#[arg(long, value_name = "STUDS", conflicts_with_all = ["cameras", "sweep", "paths", "camera_from", "check"])]
+	/// grid.occlusion.png, grid.json). At least 8
+	#[arg(long, value_name = "STUDS", value_parser = grid_spacing, conflicts_with_all = ["cameras", "sweep", "paths", "camera_from", "check"])]
 	grid: Option<f32>,
 	/// The grid's area, X0,Z0,X1,Z1 in studs (default: the track's placement area, the box of the
 	/// enemy path's nodes and 40 studs around it, where a match lets units stand; without a path,
@@ -1795,7 +1795,7 @@ fn track_nodes(document: &r_object::scene::load::Document) -> Vec<glam::Vec3> {
 }
 
 /// `--grid STUDS`: a cell every STUDS studs where some part lies under the cell's centre, each seen
-/// four ways from a far gameplay camera; over `region`, else the track's placement area (the path
+/// four ways from a far gameplay camera (`spacing` as [`grid_spacing`] takes it); over `region`, else the track's placement area (the path
 /// nodes' box and TRACK_PADDING around it, the camera over the nearest node's height), else the whole
 /// map (the floor: the top of the widest part under the cell). Also what area that was, for the report.
 fn grid_views(document: &r_object::scene::load::Document, spacing: f32, fov: f32, region: Option<(glam::Vec2, glam::Vec2, Option<f32>)>) -> (Vec<(String, CameraSpec)>, String) {
@@ -1817,7 +1817,6 @@ fn grid_views(document: &r_object::scene::load::Document, spacing: f32, fov: f32
 	let track_height = |point: glam::Vec2| -> Option<f32> {
 		nodes.iter().min_by(|a, b| (glam::Vec2::new(a.x, a.z) - point).length_squared().total_cmp(&(glam::Vec2::new(b.x, b.z) - point).length_squared())).map(|node| node.y)
 	};
-	let spacing = spacing.max(8.0);
 	let boxes: Vec<(glam::Vec3, glam::Vec3)> = scene.parts.iter().filter(|part| part.transparency < 1.0).map(|part| r_object::cost::cull::world_box(&part.cframe, part.size)).collect();
 	let (columns, rows) = (((high.x - low.x) / spacing).ceil().max(1.0) as i32, ((high.z - low.z) / spacing).ceil().max(1.0) as i32);
 	let (back, up, pitch) = r_object::cost::grid::FAR;
@@ -1965,6 +1964,12 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		let playback = Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?;
 		Playback::document_at(&bytes, args.select.as_deref(), playback.as_ref()).with_context(|| format!("parsing {}", args.input))
 	};
+	if args.check {
+		let given = playback_given()?;
+		if emits(r_object::scene::Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?.as_ref()) {
+			bail!("--check counts the scene as Studio loads it, without the particles a playback or --emit emits: leave those out");
+		}
+	}
 	let named = |name: String, camera: CameraSpec| job::NamedView { name, view: r_object::render::ViewRequest { width, height, camera, background: Background::Sky, ..Default::default() } };
 	// a grid run's area, for its report
 	let mut grid_area = None;
@@ -2050,6 +2055,8 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
 	let client_quality = args.client_quality.or_else(|| args.lod.as_deref().and_then(r_object::lod::parse_client_bar));
+	let quality = client_quality.map(r_object::lod::client_to_engine_quality).or(lod.map(|lod| lod.quality)).or(args.quality).or(preset.as_ref().map(|preset| preset.quality));
+	let checked_at = check_lod(lod, quality);
 	let timeline = if args.duration.is_some() || args.times.is_some() {
 		let start = args.start.unwrap_or(0.0);
 		if !start.is_finite() || start < 0.0 {
@@ -2112,13 +2119,13 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		map: None,
 		cost: Some(r_object::cost::CostOptions {
 			technology,
-			quality: client_quality.map(r_object::lod::client_to_engine_quality).or(lod.map(|lod| lod.quality)).or(args.quality).or(preset.as_ref().map(|preset| preset.quality)),
+			quality,
 			client_quality,
 			no_occlusion: args.no_occlusion,
-			// --check without --lod sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
+			// --check without a quality sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
 			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
-			full_detail: args.full_detail || (args.check && lod.is_none()),
-			studio_lod: args.check && lod.is_some(),
+			full_detail: args.full_detail || (args.check && checked_at.is_none()),
+			studio_lod: args.check && checked_at.is_some(),
 			mesh_levels: args.mesh_levels.as_ref().map(|file| -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
 				let text = std::fs::read_to_string(file).with_context(|| format!("--mesh-levels {}", file.display()))?;
 				serde_json::from_str(&text).with_context(|| format!("--mesh-levels {}: an object of asset ids, each a list of triangle counts", file.display()))
@@ -2212,7 +2219,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	if args.check {
 		#[cfg(windows)]
-		cost_check(&args, &read_document()?, &result, &report, &out, width, height)?;
+		cost_check(&args, &read_document()?, checked_at, &result, &report, &out, width, height)?;
 		#[cfg(not(windows))]
 		bail!("--check needs Windows (the capture Studio)");
 	}
@@ -2290,11 +2297,36 @@ fn cost_compare(report: &serde_json::Value, dir: &std::path::Path) -> Result<Vec
 	Ok(lines)
 }
 
-/// `r-object cost --check`: the views measured in the capture Studio, beside the model's counts.
+/// `--grid`'s studs: from 8 on, closer cells would each see what their neighbours do.
+fn grid_spacing(text: &str) -> Result<f32, String> {
+	match text.trim().parse::<f32>() {
+		Ok(spacing) if spacing >= 8.0 && spacing.is_finite() => Ok(spacing),
+		_ => Err("a number of studs, at least 8".into()),
+	}
+}
+
+/// What `cost --check` has Studio count at: `--lod`'s levels of detail and quality, or those of the quality that `quality` gives r-object's
+/// own side (--quality, --client-quality, --preset), which leaves out what is too far or too small there. `None`: every mesh at full detail and
+/// quality 21, on both sides.
+fn check_lod(lod: Option<r_object::lod::Lod>, quality: Option<u32>) -> Option<r_object::lod::Lod> {
+	lod.or(quality.map(|quality| r_object::lod::Lod { quality, cull: true }))
+}
+
+/// Whether a playback emits particles, which `cost --check` cannot have in Studio.
+fn emits(playback: Option<&r_object::scene::Playback>) -> bool {
+	playback.is_some_and(|playback| playback.actions.iter().any(|action| action.emit.is_some()))
+}
+
+/// `r-object cost --check`: the views measured in the capture Studio at `lod` ([`check_lod`]), beside the model's counts.
 #[cfg(windows)]
-fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, result: &serde_json::Value, report: &serde_json::Value, out: &std::path::Path, width: u32, height: u32) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, lod: Option<r_object::lod::Lod>, result: &serde_json::Value, report: &serde_json::Value, out: &std::path::Path, width: u32, height: u32) -> Result<()> {
 	use r_object::studio::compare::{CaptureSession, material_bytes, model_bytes};
 	let mut scene = r_object::scene::extract::extract(document);
+	let lender = args.materials_from.as_deref().map(r_object::scene::load::read_file).transpose()?;
+	if let Some(lender) = &lender {
+		scene.take_materials(&r_object::scene::extract::extract(lender).materials);
+	}
 	if let Some(place) = &args.lighting_from {
 		let place = r_object::scene::load::read_settings_file(place)?;
 		scene.set_environment(r_object::scene::extract::environment(&place).context("--lighting-from has no Lighting")?);
@@ -2311,14 +2343,10 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	let model = model_bytes(document)?;
 	r_object::cost::studio::load(&mut studio, &model)?;
 	let mut session = CaptureSession::attach(&mut studio, &model)?;
-	session.set_materials(material_bytes(document, &scene.materials)?.as_ref())?;
+	session.set_materials(material_bytes(lender.as_ref().unwrap_or(document), &scene.materials)?.as_ref())?;
 	session.set_environment(&scene.environment)?;
-	// counted as a game draws (--lod): Studio's levels of detail and quality while it measures; else every mesh at
-	// full detail, as r-object counts then (the session sets Studio's MeshPartDetailLevel either way, never the profile's)
-	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
-	if let Some(lod) = lod {
-		session.set_capture_quality(Some(lod))?;
-	}
+	// (never at the profile's own quality and MeshPartDetailLevel)
+	session.set_capture_quality(lod)?;
 	eprintln!("r-object: the capture Studio counts at MeshPartDetailLevel {}", session.detail);
 	let detail = session.detail.clone();
 	let measured = r_object::cost::studio::measure(&mut session, &cameras)?;
@@ -2763,6 +2791,29 @@ mod tests {
 			_ => panic!("expected cost"),
 		}
 		assert!(Cli::try_parse_from(["r-object", "render", "a.rbxmx", "--yaw", "--json"]).is_err(), "an option is no angle");
+	}
+
+	/// Cells closer than 8 studs are refused: they stood 8 apart and were reported as asked for.
+	#[test]
+	fn a_grid_closer_than_eight_studs_is_refused() {
+		assert_eq!(parse_cost(&["--grid", "8"]).grid, Some(8.0));
+		for spacing in ["5", "0", "nan", "inf"] {
+			assert!(Cli::try_parse_from(["r-object", "cost", "a.rbxm", "--grid", spacing]).is_err(), "{spacing}");
+		}
+	}
+
+	/// `cost --check` has Studio count at the quality r-object's side counts at, whichever option gives it, and sees the particles of a
+	/// playback, which Studio would not have.
+	#[test]
+	fn a_check_counts_both_sides_alike() {
+		use r_object::lod::Lod;
+		assert_eq!(check_lod(None, None), None, "full detail on both");
+		assert_eq!(check_lod(None, Some(2)), Some(Lod { quality: 2, cull: true }), "--quality, --client-quality and --preset");
+		let levels = Lod { quality: 21, cull: false };
+		assert_eq!(check_lod(Some(levels), Some(21)), Some(levels), "--lod as it is");
+		let playback = |action: serde_json::Value| serde_json::from_value::<r_object::scene::Playback>(serde_json::json!({"actions": [action]})).unwrap();
+		assert!(emits(Some(&playback(serde_json::json!({"at": 0.0, "target": "Fx.Host.Burst", "emit": 10})))));
+		assert!(!emits(Some(&playback(serde_json::json!({"at": 0.0, "target": "Fx.Host.Burst", "enabled": true})))) && !emits(None));
 	}
 
 	#[test]
