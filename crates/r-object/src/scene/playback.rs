@@ -394,6 +394,25 @@ fn keep_emitter_seeds(file: &Document, parents: &std::collections::HashMap<Ref, 
 	}
 }
 
+/// Whether an instance is in the world at a moment of a playback, each instance's parent then from `parent_of`.
+fn stands_in_world(document: &Document, referent: Ref, parent_of: impl Fn(Ref) -> Ref) -> bool {
+	let mut current = referent;
+	for _ in 0..4096 {
+		if document.roots.contains(&current) && document.root_stands(current, &parent_of) {
+			return true;
+		}
+		current = parent_of(current);
+		// (nil, or a GUI above: nothing in the world)
+		let Some(holder) = document.dom.get_by_ref(current) else {
+			return false;
+		};
+		if super::extract::walk_stops(document, current, holder.class.as_str()) {
+			return false;
+		}
+	}
+	false
+}
+
 /// When each of `instances` is in the world while the playback parents things elsewhere (`parents`, each
 /// instance's (time, new parent; none out of the world) in time order): (time, in the world) from `start`,
 /// a change at every parenting that moves it in or out, for those whose own or an ancestor's parent the
@@ -413,23 +432,7 @@ fn world_spans(document: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], start: f
 			None => document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
 		}
 	};
-	let in_world = |referent: Ref, time: f32| -> bool {
-		let mut current = referent;
-		for _ in 0..4096 {
-			if document.roots.contains(&current) && document.root_stands(current, |referent| parent_at(referent, time)) {
-				return true;
-			}
-			current = parent_at(current, time);
-			// (nil, or a GUI above: nothing in the world)
-			let Some(holder) = document.dom.get_by_ref(current) else {
-				return false;
-			};
-			if super::extract::walk_stops(document, current, holder.class.as_str()) {
-				return false;
-			}
-		}
-		false
-	};
+	let in_world = |referent: Ref, time: f32| stands_in_world(document, referent, |referent| parent_at(referent, time));
 	let mut out = Vec::new();
 	for referent in instances {
 		// only what has the playback's parenting in its line

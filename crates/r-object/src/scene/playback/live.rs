@@ -3068,17 +3068,7 @@ fn in_world(file: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], parent_by_ref: 
 			None => file.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
 		}
 	};
-	let mut current = referent;
-	for _ in 0..4096 {
-		if file.roots.contains(&current) {
-			return true;
-		}
-		current = parent_at(current);
-		if current.is_none() {
-			return false;
-		}
-	}
-	false
+	super::stands_in_world(file, referent, parent_at)
 }
 
 /// A timeline's lists after events were added at their ends (`lens`: their lengths before): each in time order, the

@@ -1258,6 +1258,31 @@
 		}
 	}
 
+	/// A top-level part parked out of the world and brought back starts its effects afresh, live as in a clip.
+	#[test]
+	fn a_top_level_part_out_of_the_world_and_back_starts_its_effects_afresh() {
+		let mut live = Live::new().with_mode(super::Mode::Check);
+		for frame in 0..60 {
+			let mut roots = Vec::new();
+			if frame == 0 {
+				let sparks = InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Rate", 30.0f32);
+				roots.push((InstanceBuilder::new("Part").with_name("Fx").with_child(sparks), String::new()));
+				roots.push((InstanceBuilder::new("Folder").with_name("World"), String::new()));
+			}
+			let actions = match frame {
+				20 => serde_json::json!([{"at": at(frame), "parent": "", "target": "Fx"}]),
+				40 => serde_json::json!([{"at": at(frame), "parent": "World", "target": "Fx"}]),
+				_ => serde_json::json!([]),
+			};
+			let camera = serde_json::json!([{"at": at(frame), "cframe": [0.0, 0.0, 14.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}]);
+			push_take(&mut [&mut live], (roots, Vec::new(), serde_json::json!({"actions": actions, "motion": [], "frames": [at(frame)]}), camera));
+			let scene = live.scene().unwrap();
+			let births = scene.particles.first().and_then(|emitter| emitter.births.as_ref()).map_or(0, |births| births.len());
+			assert!(frame < 40 || births <= (frame as usize - 40) / 2 + 1, "{births} particles at frame {frame}: some were born while it was away");
+		}
+		assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+	}
+
 	/// A board of ViewportFrames on a part in the world, as a shop's billboard shows its units: a skinned rig whose Bones and
 	/// parts move, one in a frame the GUI hides, one that fades away whole, a camera in a frame's world, a joint that takes
 	/// another part, parts that come into a world and leave it for the place's; and a label beside them.
