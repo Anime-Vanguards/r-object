@@ -776,6 +776,21 @@ fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
 /// 9.1 and 8.1 of 255 off in the white and the orange one, and the others 3.9 to 6.4.
 #[test]
 fn soft_contact_shade_lies_on_the_fog_as_recorded() {
+	let points = [Vec3::new(3.51, 0.0, -0.66), Vec3::new(-12.85, 0.0, 1.2), Vec3::new(-2.58, 0.0, -1.44), Vec3::new(-9.58, 0.0, 0.16)];
+	let recorded: [(f32, [f32; 3], [[f32; 3]; 4]); 3] = [
+		(0.7, [0.0; 3], [[93.0, 17.0, 2.0], [62.125; 3], [29.5625; 3], [2.0, 29.3125, 93.0625]]),
+		(0.7, [1.0; 3], [[190.625, 171.3125, 167.6875], [191.5; 3], [178.125; 3], [178.5, 183.5, 197.375]]),
+		(0.35, [1.0, 0.5, 0.1], [[174.0625, 70.875, 4.0], [182.75, 88.6875, 21.0625], [173.5625, 76.625, 11.1875], [178.25, 81.6875, 32.3125]]),
+	];
+	for (ambient, [r, g, b], levels) in recorded {
+		let (drawn, [eye, target]) = strips_in_fog(ambient, Color3::new(r, g, b));
+		assert_levels(&drawn, eye, target, 62.0, points.into_iter().zip(levels));
+	}
+}
+
+/// The scene of studio-automation 3d-light/lane-fog-shade under Soft and an even `ambient`, in a fog that ends 44 studs off, as r-object draws
+/// it, and the camera's eye and target: a floor in strips of six colours, a wall behind it and a row of blocks between them.
+fn strips_in_fog(ambient: f32, fog: Color3) -> (Picture, [Vec3; 2]) {
 	let colors = [[102; 3], [230; 3], [204, 77, 26], [38; 3], [166; 3], [26, 102, 204]];
 	let parts: Vec<PartSpec> = (0..15)
 		.flat_map(|strip| {
@@ -784,19 +799,27 @@ fn soft_contact_shade_lies_on_the_fog_as_recorded() {
 			boxes.map(|(at, size)| PartSpec { color: colors[strip % 6], cast_shadow: false, ..floor(at, size) })
 		})
 		.collect();
+	let even = Color3::new(ambient, ambient, ambient);
+	let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into()), ("FogColor", fog.into()), ("FogStart", 0.0f32.into()), ("FogEnd", 44.0f32.into())]);
+	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 	let (eye, target) = (Vec3::new(0.0, 7.0, 14.0), Vec3::new(0.0, 2.6, -4.0));
-	let points = [Vec3::new(3.51, 0.0, -0.66), Vec3::new(-12.85, 0.0, 1.2), Vec3::new(-2.58, 0.0, -1.44), Vec3::new(-9.58, 0.0, 0.16)];
-	let recorded: [(f32, [f32; 3], [[f32; 3]; 4]); 3] = [
-		(0.7, [0.0; 3], [[93.0, 17.0, 2.0], [62.125; 3], [29.5625; 3], [2.0, 29.3125, 93.0625]]),
-		(0.7, [1.0; 3], [[190.625, 171.3125, 167.6875], [191.5; 3], [178.125; 3], [178.5, 183.5, 197.375]]),
-		(0.35, [1.0, 0.5, 0.1], [[174.0625, 70.875, 4.0], [182.75, 88.6875, 21.0625], [173.5625, 76.625, 11.1875], [178.25, 81.6875, 32.3125]]),
+	let drawn = picture(&scene, eye, target, 62.0, Background::Color([0.0; 3]));
+	(Picture::of(&drawn, VIEW.0), [eye, target])
+}
+
+/// Lighting's fog takes 2 (1 - 2^-u) of a surface's light at u of the way from FogStart to FogEnd (common.wgsl `linear_fog_share`): points of the
+/// floor and the wall without contact shade, a dark strip in a white fog at u 0.27 to 0.55 and a light one in a black fog at 0.27 to 0.41
+/// (studio-automation 3d-light/lane-fog-shade, Roblox 0.751; means of 24x24 pixels, the same in all four takes, Soft and Realistic). With
+/// u (1 + 0.325 (1 - u)), fitted before on rows of tiles, they were 0.7 to 1.6 of 255 off.
+#[test]
+fn fog_thickens_with_the_distance_as_recorded() {
+	let recorded = [
+		(1.0, vec![(Vec3::new(6.4, 0.0, 6.7), 155.762), (Vec3::new(7.4, 0.0, 5.4), 163.128), (Vec3::new(9.1, 0.0, 3.7), 172.444), (Vec3::new(8.7, 4.8, -4.0), 188.661), (Vec3::new(-15.7, 11.5, -4.0), 198.941)]),
+		(0.0, vec![(Vec3::new(-0.5, 0.0, 4.4), 135.08), (Vec3::new(0.3, 0.0, 2.7), 130.573), (Vec3::new(-1.3, 0.0, -0.1), 122.575), (Vec3::new(0.6, 4.3, -4.0), 114.295)]),
 	];
-	for (ambient, [r, g, b], levels) in recorded {
-		let even = Color3::new(ambient, ambient, ambient);
-		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into()), ("FogColor", Color3::new(r, g, b).into()), ("FogStart", 0.0f32.into()), ("FogEnd", 44.0f32.into())]);
-		scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
-		let drawn = picture(&scene, eye, target, 62.0, Background::Color([0.0; 3]));
-		assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 62.0, points.into_iter().zip(levels));
+	for (fog, points) in recorded {
+		let (drawn, [eye, target]) = strips_in_fog(0.7, Color3::new(fog, fog, fog));
+		assert_means(0.6, &drawn, 24, eye, target, 62.0, points.into_iter().map(|(at, level): (Vec3, f32)| (at, [level; 3])).collect());
 	}
 }
 

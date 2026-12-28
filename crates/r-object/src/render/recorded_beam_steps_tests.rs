@@ -143,7 +143,7 @@ const EDGES: [Edge; 23] = [
 
 /// Where the light goes up a step: 24 stacks from just under the border to just over it, recorded as stacks of 30 particles and of 30
 /// beams, 100 studs off in a default place (studio-automation beamedge, two takes, all with the same border). The fog here takes from a
-/// layer's light what it takes there, 0.13 %.
+/// layer's light what it takes there, 0.14 %.
 #[test]
 fn a_faint_beams_light_goes_up_a_step_where_robloxs_does() {
 	let studio = Studio::new("beam-edges");

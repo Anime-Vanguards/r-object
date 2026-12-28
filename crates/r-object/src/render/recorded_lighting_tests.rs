@@ -6,7 +6,7 @@
 use rbx_dom_weak::types::{Color3, Enum};
 
 use super::recorded_light_tests::{Block, Case};
-use super::recorded_scenes::Shot;
+use super::recorded_scenes::{Picture, Shot, Verdict};
 
 static LIGHTING_FOGSTART_20: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-20", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
 static LIGHTING_FOGSTART_60: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-60", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
@@ -904,6 +904,49 @@ fn recorded_lighting_fogstart_60() {
 		([1680, 781], [165.0, 165.0, 165.0]),
 		([2019, 773], [191.0, 191.0, 191.0]),
 	]);
+}
+
+/// Lighting's fog takes 2 (1 - 2^-u) of a surface's light at u of the way from FogStart to FogEnd (common.wgsl `linear_fog_share`), wherever it
+/// starts: the fronts of blocks 23 to 94 studs away with FogStart 20, and 32 to 94 studs away with FogStart 60, FogEnd 100 in both. Means of 16x16
+/// pixels in the recordings of the two tests above, whose takes are alike. With u (1 + 0.325 (1 - u)) four points of the first scene and two of the
+/// second were 0.8 to 1.3 of 255 off.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn fog_thickens_the_same_way_from_a_later_start_as_recorded() {
+	LIGHTING_FOGSTART_20.judged(fronts_in_fog(&[
+		([772, 868], [83.301, 82.445, 84.117]),
+		([1001, 829], [111.914, 111.406, 112.195]),
+		([1168, 810], [132.406, 131.984, 133.0]),
+		([1311, 798], [148.0, 148.0, 148.199]),
+		([1440, 791], [161.0, 161.0, 161.0]),
+		([1562, 785], [171.074, 171.008, 171.375]),
+		([1680, 781], [180.148, 180.086, 180.312]),
+		([1795, 778], [188.0, 188.0, 188.0]),
+	]));
+	LIGHTING_FOGSTART_60.judged(fronts_in_fog(&[
+		([1001, 829], [70.344, 70.0, 72.0]),
+		([1311, 798], [70.336, 70.0, 72.0]),
+		([1562, 785], [131.383, 131.066, 132.25]),
+		([1680, 781], [164.98, 164.922, 165.0]),
+		([1795, 778], [184.871, 184.836, 184.906]),
+	]));
+}
+
+/// Every point lies within 0.7 of 255 of what Studio recorded there, by means of 16x16 pixels (at most 0.38 off on a card, 0.52 on Windows' software
+/// renderer).
+fn fronts_in_fog(points: &'static [([usize; 2], [f32; 3])]) -> impl FnOnce(&Picture) -> Verdict {
+	move |picture| {
+		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: points.len() };
+		for &(at, studio) in points {
+			let level = picture.mean(at, 16);
+			let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
+			verdict.worst = verdict.worst.max(off);
+			if off > 0.7 {
+				verdict.misses.push(format!("{at:?}: {level:.2?}, Studio {studio:.2?}"));
+			}
+		}
+		verdict
+	}
 }
 
 /// Decides "Lighting.ExtendLightRangeTo120 true". A PointLight of Range 120, alone in the dark, with

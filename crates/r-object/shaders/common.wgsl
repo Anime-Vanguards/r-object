@@ -597,12 +597,14 @@ fn camera_distance(frame: Frame, position: vec3<f32>) -> f32 {
 }
 
 // Lighting's fog (FogStart, FogEnd, FogColor), unless an Atmosphere with Density replaces it: with u
-// the distance's share of the way from FogStart to FogEnd, the fog takes u (1 + 0.325 (1 - u)) of
-// the colour (fog: tile rows at 5-150 studs, rms 0.006; linear in u misses by 0.06), its colour the
-// light of a skybox texel (render::fog_light; frame.fog_color). Additive light fades.
+// the distance's share of the way from FogStart to FogEnd, the fog takes 2 (1 - 2^-u) of the colour
+// (studio-automation 3d-light/lane-fog-shade: strips under a black, a white and no fog, u 0.23 to 0.61,
+// rms 0.0013 in four takes. The family (1 - e^(-k u)) / (1 - e^-k) fits best at k 0.684 by what the black
+// fog takes and at 0.694 by what the white one adds, and this is k = ln 2), its colour the light of a
+// skybox texel (render::fog_light; frame.fog_color). Additive light fades.
 fn linear_fog_share(frame: Frame, distance: f32) -> f32 {
 	let u = saturate((distance - frame.fog.x) / max(frame.fog.y - frame.fog.x, 1e-3));
-	return u * (1.0 + 0.325 * (1.0 - u));
+	return 2.0 * (1.0 - exp2(-u));
 }
 
 fn linear_fog(frame: Frame, position: vec3<f32>, color: vec3<f32>, additive: f32) -> vec3<f32> {
@@ -668,7 +670,7 @@ const TARGET_STEP: f32 = 2.785498 / 1023.0;
 // range, then put on the nearest of its steps. So light goes up a step from 0.562 of one on, from 0.500 on at 63 steps, from 0.562 again
 // at 64, and so on: 99.99 % of 130,000 lights drawn into such a target on a graphics card. 2,099 stacks of 30 particles or beams
 // recorded close around those places, at -2, 0 and +2 EV and at opacity 1 and 4 of 255, all lie on the right side with what the fog of a
-// default place takes 100 studs off (0.13 %), and 831 of them on the wrong one from a half on (studio-automation beamedge, two takes)
+// default place takes 100 studs off (0.14 %), and 831 of them on the wrong one from a half on (studio-automation beamedge, two takes)
 const BLEND_STEPS: f32 = 16384.0;
 
 // A finished colour (a GUI's) on the nearest step: 45 of the 49 recorded greys (recorded_gui_greys_tests.rs)
