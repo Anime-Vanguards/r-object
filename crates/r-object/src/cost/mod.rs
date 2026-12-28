@@ -2748,10 +2748,15 @@ mod tests {
 	}
 
 	fn analyze_document(document: Document) -> (Analysis, Scene) {
+		analyze_under(document, 4)
+	}
+
+	/// [`analyze`] with the lighting of `technology`: 4 Future, 5 Unified.
+	fn analyze_under(document: Document, technology: u32) -> (Analysis, Scene) {
 		let scene = crate::scene::extract::extract(&document);
 		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		(Analysis::new(&scene, &document, &assets, &CostOptions { technology: Some(4), ..Default::default() }), scene)
+		(Analysis::new(&scene, &document, &assets, &CostOptions { technology: Some(technology), ..Default::default() }), scene)
 	}
 
 	/// The view from 80 studs south and 60 up, looking at the origin.
@@ -2907,7 +2912,7 @@ mod tests {
 		assert_eq!(saved(&view, "decalFaces"), [0u64; 0]);
 	}
 
-	/// See-through parts save the draws that others between them part, not those each takes by itself: a Glass part's two.
+	/// See-through parts save the draws that others between them part, not those each takes by itself: a Glass part's two under Unified.
 	#[test]
 	fn see_through_parts_save_only_the_draws_others_between_them_part() {
 		let row = |materials: &[u32]| {
@@ -2915,9 +2920,11 @@ mod tests {
 			for (index, &material) in materials.iter().enumerate() {
 				model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, index as f32 * 8.0 - 12.0)), size: Vec3::new(6.0, 6.0, 0.5), material, transparency: 0.5, ..Default::default() });
 			}
-			view(&analyze(model).0)
+			view(&analyze_under(model.into_document(), 5).0)
 		};
-		assert_eq!(saved(&row(&[GLASS]), "sorted"), [0u64; 0], "a pane alone");
+		let pane = row(&[GLASS]);
+		assert_eq!(pane.batches.iter().filter(|batch| batch.sorted).map(|batch| batch.draws).collect::<Vec<_>>(), [2], "a pane's draws");
+		assert_eq!(saved(&pane, "sorted"), [0u64; 0], "a pane alone");
 		assert_eq!(saved(&row(&[SMOOTH_PLASTIC, SMOOTH_PLASTIC, SMOOTH_PLASTIC]), "sorted"), [0u64; 0], "neighbours share a draw");
 		assert_eq!(saved(&row(&[SMOOTH_PLASTIC, WOOD, SMOOTH_PLASTIC]), "sorted"), [1], "the wooden one parts the others");
 	}
