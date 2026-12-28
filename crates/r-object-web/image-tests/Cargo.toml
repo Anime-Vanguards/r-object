@@ -1,7 +1,7 @@
 [package]
 name = "r-object-image-tests"
 description = "r-object-image's own tests, with the zstd decoder the browser build has"
-version = "0.35.0"
+version = "0.36.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-2.0-or-later"
