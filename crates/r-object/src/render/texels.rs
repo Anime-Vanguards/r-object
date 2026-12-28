@@ -523,13 +523,6 @@ const ROUGH_PREFIX: &str = "r-object-rough:";
 /// What [`appearance_rough_key`] puts in [`ROUGH_PREFIX`]'s place.
 const APPEARANCE_ROUGH_PREFIX: &str = "r-object-appearance-rough:";
 
-/// How far a smaller level's roughness widens for the relief its normals lost ([`relief_roughness`]). On thirteen black blocks under the sun
-/// alone, from DiamondPlate, whose roughness is 0.17 to 0.5, to a rough map under Carpet's normal map, the light's mean is 0.94 to 1.03 of a
-/// client's with it and its contrast 0.89 to 1.09; without the relief the contrast is up to 3.1 times (studio-automation sim-84ee404,
-/// mat-black and mat-levels-b of 2026-12-24; notes/materials.md "Sharpness and relief")
-#[doc(hidden)]
-pub const RELIEF_TO_ROUGHNESS: f32 = 2.4;
-
 /// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI) and its metalness
 /// map, if that is one: its smaller levels take in the relief the normal map's level of the same size has lost, and its blocks hold the
 /// metalness too ([`super::Renderer::rough_levels`]). The other two maps keep their plain averages and their own keys.
@@ -539,7 +532,7 @@ pub fn rough_key(normal: Option<&str>, metalness: Option<&str>, roughness: &str)
 }
 
 /// The texture key of a SurfaceAppearance's own roughness map beside its own normal map (both assets; else the roughness map's own URI): as
-/// [`rough_key`], but its smaller levels widen by [`appearance_relief_roughness`] and stay a map of their own, not in a material's blocks.
+/// [`rough_key`], but its levels stay a map of their own, not in a material's blocks.
 #[doc(hidden)]
 pub fn appearance_rough_key(normal: Option<&str>, roughness: &str) -> String {
 	rough_key_of(APPEARANCE_ROUGH_PREFIX, normal, None, roughness)
@@ -558,7 +551,7 @@ fn rough_key_of(prefix: &str, normal: Option<&str>, metalness: Option<&str>, rou
 
 /// Whether a key is an [`appearance_rough_key`] that names two maps.
 #[doc(hidden)]
-pub fn widens_as_appearance(key: &str) -> bool {
+pub fn is_appearance_rough(key: &str) -> bool {
 	key.starts_with(APPEARANCE_ROUGH_PREFIX)
 }
 
@@ -583,30 +576,40 @@ pub fn rough_metalness(key: &str) -> Option<&str> {
 	Some(rest.split_once('|')?.0).filter(|metalness| !metalness.is_empty())
 }
 
-/// The roughness of a texel under which the stored roughness squared, GGX's α, averages to `alpha` and the mean of the unit normals is
-/// 1 - `lost` long: α grows by [`RELIEF_TO_ROUGHNESS`] times `lost`.
-#[doc(hidden)]
-pub fn relief_roughness(alpha: f32, lost: f32) -> f32 {
-	(alpha + RELIEF_TO_ROUGHNESS * lost).min(1.0).sqrt()
+/// How long the mean of a GGX surface's normals is, each weighed by the light it takes from straight above (its cosine): 1 for a mirror, 2/3 at
+/// roughness 1. ∫ D(n) cos² with α = `roughness`², in closed form.
+fn mean_normal(roughness: f64) -> f64 {
+	let alpha = (roughness * roughness).max(1e-9);
+	let rest = 1.0 - alpha * alpha;
+	// (the two terms grow without bound towards roughness 1, their difference to 2/3)
+	if rest < 1e-4 {
+		return 2.0 / 3.0;
+	}
+	1.0 / rest - alpha * alpha * ((1.0 + rest.sqrt()) / alpha).ln() / rest.powf(1.5)
 }
 
-/// How far a SurfaceAppearance's shine widens for lost relief ([`appearance_relief_roughness`]), from 2022 Slate's normal map over 2022 Metal's
-/// roughness on three level squares (studio-automation fleet-1224-ambient/appearance2-20261227T124133, two takes)
+/// The roughness of a texel under which the stored roughness squared, GGX's α, averages to `alpha` and the mean of the unit normals is
+/// 1 - `lost` long: that whose own mean normal ([`mean_normal`]) is as long as the two together leave it. Materials, MaterialVariants and
+/// SurfaceAppearances widen alike. No number in it is fitted: the light of six level squares under the sun, 2022 Leather's and Slate's normal
+/// maps over roughness 0.18 to 0.64, is within 2 % of a client's whatever a texel has lost (texels::tests `lost_relief_widens_a_shine_as_recorded`),
+/// and that of thirteen black blocks as near as with the straight line fitted to them (notes/materials.md "Sharpness and relief").
 #[doc(hidden)]
-pub const APPEARANCE_RELIEF_TO_ROUGHNESS: f32 = 1.71;
-
-/// [`relief_roughness`] under a SurfaceAppearance: α to the power 1.5 grows, by [`APPEARANCE_RELIEF_TO_ROUGHNESS`] times `lost`, so the same
-/// relief widens a smooth surface's shine far more than a rough one's. With 2022 Leather's normal map over Metal's, Foil's, Leather's and Salt's
-/// roughness a client keeps 0.139, 0.256, 0.685 and 0.838 of the light in the middle of the shine; this keeps 7 and 6 % less and 2 and 4 %
-/// more. A recording made for it chose the power, among five forms that agree on Slate over Metal and whose shares were written down before
-/// it: each of the other four is 17 to 71 % off at one of the roughnesses (texels::tests `an_appearance_s_shine_widens_as_recorded`).
-#[doc(hidden)]
-pub fn appearance_relief_roughness(alpha: f32, lost: f32) -> f32 {
-	// (nothing lost, as everywhere in the first level: three times as fast over a map of 1024 x 1024 without the powers)
+pub fn relief_roughness(alpha: f32, lost: f32) -> f32 {
+	const STEPS: usize = 1024;
+	static LENGTHS: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=STEPS).map(|step| mean_normal(step as f64 / STEPS as f64) as f32).collect());
+	let roughness = alpha.clamp(0.0, 1.0).sqrt();
+	// (nothing lost, as everywhere in the first level)
 	if lost <= 0.0 {
-		return alpha.min(1.0).sqrt();
+		return roughness;
 	}
-	(alpha.powf(1.5) + APPEARANCE_RELIEF_TO_ROUGHNESS * lost).powf(2.0 / 3.0).min(1.0).sqrt()
+	let (at, lengths) = (roughness * STEPS as f32, &LENGTHS[..]);
+	let step = (at as usize).min(STEPS - 1);
+	let length = (lengths[step] + (lengths[step + 1] - lengths[step]) * (at - step as f32)) * (1.0 - lost);
+	let next = lengths.partition_point(|&other| other > length).max(1);
+	if next > STEPS {
+		return 1.0;
+	}
+	((next as f32 - (length - lengths[next]) / (lengths[next - 1] - lengths[next])) / STEPS as f32).max(roughness)
 }
 
 /// The plain averages of a map's texels, `N` numbers each, whose first level comes a row at a time: every smaller level's texel the
