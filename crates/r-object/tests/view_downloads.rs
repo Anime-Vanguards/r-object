@@ -34,7 +34,7 @@ const PARTS: usize = 200;
 
 #[test]
 fn a_name_on_many_parts_is_copied_once() {
-	let uri = |id: usize| Content::from_uri(format!("rbxassetid://{id}?name={}", "n".repeat(LONG)));
+	let uri = |id: usize| Content::from_uri(format!("rbxassetid://{id}&name={}", "n".repeat(LONG)));
 	let mut model = ModelBuilder::new("Names");
 	let maps = ["ColorMapContent", "NormalMapContent", "MetalnessMapContent", "RoughnessMapContent"];
 	let variant = maps.into_iter().zip(1..).fold(InstanceBuilder::new("MaterialVariant").with_name("Mine"), |variant, (map, id)| variant.with_property(map, uri(id)));
