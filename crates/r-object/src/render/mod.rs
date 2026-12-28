@@ -4335,7 +4335,7 @@ impl Renderer {
 			let client = view.quality.filter(|_| view.lod.is_none()).map(|level| crate::lod::Lod { quality: level.clamp(1, crate::quality::TOP), cull: true });
 			// (an orthographic view is drawn at full detail: which its distances leave out is not documented)
 			let lod = view.lod.or(client).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
-				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.is_some());
+				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.is_some(), view_quality(view, &scene.environment).water_mirror > 0.0);
 				if let Some(geometry) = geometry {
 					prepared.casters = Some(std::mem::replace(&mut prepared.geometry, Arc::new(geometry)));
 				}
@@ -6904,6 +6904,7 @@ impl Renderer {
 					cuts_highlight: false,
 					glass: false,
 					water: false,
+					water_mirrors: false,
 					with_glass: false,
 					by_size: false,
 					drawn_last: drawn_last(part),
@@ -7180,7 +7181,9 @@ impl Renderer {
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
 			// A SelectionSphere's outline draws with what blends, opaque or not, and writes no depth: its surface, a smaller ball
 			// behind it, shows over it when see-through (scene::adornments)
-			let transparent = forcefield || part.blends_opaque || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
+			// opaque water that reflects something mirrors the parts too, so it draws after them (DrawItem::water_mirrors)
+			let water_mirrors = params.shading == materials::SHADING_WATER && opacity >= 1.0 && reflectance > 0.0 && !part.shadow_only;
+			let transparent = water_mirrors || forcefield || part.blends_opaque || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			// a terrain's material over another (scene::terrain::layers), drawn as a decal is
@@ -7245,8 +7248,9 @@ impl Renderer {
 				write_depth: !forcefield && opacity >= 1.0 && flags & TEX_ALPHA_TRANSPARENCY != 0 && !part.shadow_only,
 				cuts_highlight: !forcefield && opacity >= 1.0 && flags & (TEX_ALPHA_TRANSPARENCY | TEX_MATERIAL) == TEX_ALPHA_TRANSPARENCY && !part.shadow_only,
 				// (the terrain's water too: it mixes with what is behind it in linear light, which it reads as Glass does)
-				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && opacity < 1.0 && !part.shadow_only,
+				glass: matches!(params.shading, materials::SHADING_GLASS | materials::SHADING_WATER) && (opacity < 1.0 || water_mirrors) && !part.shadow_only,
 				water: params.shading == materials::SHADING_WATER,
+				water_mirrors,
 				with_glass: part.decal_material() == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				by_size: piece,
 				drawn_last: drawn_last(part),
@@ -7342,6 +7346,7 @@ impl Renderer {
 					cuts_highlight: false,
 					glass: false,
 					water: false,
+					water_mirrors: false,
 					with_glass: false,
 					by_size: false,
 					drawn_last: false,
@@ -8631,7 +8636,7 @@ impl Renderer {
 		// picture already (fs_opaque); bit 7: its surfaces in the steps a frame's picture holds (below)
 		let framed = environment.viewport.is_some();
 		let grounded = matches!(request.background, Background::Frame { .. });
-		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4;
+		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4 | if framed { 0 } else { (quality.water_mirror as u32) << 16 };
 		match request.background {
 			Background::Frame { color: [r, g, b], under: true, .. } => frame.planes = [frame.planes[0], r, g, b],
 			Background::Frame { .. } => frame.counts[3] |= 1 << 5,

@@ -2152,6 +2152,8 @@ struct Water {
 	glint: vec3<f32>,
 	// the ripple's lean along the picture's right and up, as its maps hold it
 	lean: vec2<f32>,
+	// where what it reflects comes from
+	ray: vec3<f32>,
 }
 
 fn shade_water(input: VertexOutput, plane: WaterPlane) -> Water {
@@ -2175,7 +2177,8 @@ fn shade_water(input: VertexOutput, plane: WaterPlane) -> Water {
 	let straight = sqrt(max(1.0 - dot(water.lean, water.lean), 0.0)) * n;
 	let mirror = normalize(straight + WATER_MIRROR * lean);
 	water.share = instance.params.z * clamp(WATER_GRAZING.x - WATER_GRAZING.y * abs(dot(mirror, v)), WATER_REFLECTED, 1.0);
-	water.sky = textureSampleLevel(environment_map, linear_sampler, reflect(-v, mirror), 0.0).rgb;
+	water.ray = reflect(-v, mirror);
+	water.sky = textureSampleLevel(environment_map, linear_sampler, water.ray, 0.0).rgb;
 	let glossy = normalize(straight + lean);
 	let l = frame.sun_direction.xyz;
 	let h = normalize(l + v);
@@ -2236,10 +2239,73 @@ fn water_overhead(water: Water) -> vec3<f32> {
 	return EXPOSED_CAP / frame.environment.z * water.albedo * water.albedo;
 }
 
+// What the water mirrors besides the sky (as far ahead of the camera as crate::quality::Quality::water_mirror, frame.counts.w's upper half): the ray it
+// reflects is followed through the picture of the opaque parts, WATER_SCENE_REACH times as far as the water is from the camera, but no farther than
+// WATER_SCENE_LONGEST studs, and to the picture's edge, to the first thing it meets there. What a part hides from the camera is not in the picture, so
+// a ray that passes farther behind something than WATER_SCENE_BEHIND of the water's way goes on. A ray a ripple turns down is
+// turned up again.
+// The light it meets takes the sky's place; a is 0 where it meets nothing.
+// (Studio 0.752, posts of coloured bands 70 to 600 studs away: studio-automation water-mirror.)
+const WATER_SCENE_REACH: f32 = 1.4;
+const WATER_SCENE_LONGEST: f32 = 195.0;
+const WATER_SCENE_BEHIND: f32 = 0.004;
+const WATER_SCENE_STEPS: i32 = 24;
+fn water_scene_depth(at: vec2<f32>, extent: vec2<f32>) -> f32 {
+	return textureLoad(scene_depth, vec2<i32>(clamp((at * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), extent - 1.0)), 0);
+}
+fn water_scene(origin: vec3<f32>, ray: vec3<f32>) -> vec4<f32> {
+	let near = frame.camera_position.w;
+	let from_camera = length(frame.camera_position.xyz - origin);
+	let up = vec3<f32>(ray.x, abs(ray.y), ray.z);
+	let from_here = clip_position(frame.view_proj, origin);
+	let farthest = clip_position(frame.view_proj, origin + up * min(WATER_SCENE_REACH * from_camera, WATER_SCENE_LONGEST));
+	// (a ray towards the camera ends just before its near plane)
+	let ahead = select(1.0, (from_here.w - near * 1.01) / (from_here.w - farthest.w), farthest.w < near * 1.01);
+	let end = mix(from_here, farthest, ahead);
+	let start = from_here.xyz / from_here.w;
+	let way = end.xyz / end.w - start;
+	let edge = (sign(way.xy) - start.xy) / select(way.xy, vec2<f32>(1e-9), abs(way.xy) < vec2<f32>(1e-9));
+	let last = clamp(min(edge.x, edge.y), 0.0, 1.0);
+	let extent = vec2<f32>(textureDimensions(scene_color));
+	var before = 0.0;
+	for (var i = 1; i <= WATER_SCENE_STEPS; i++) {
+		let step = last * f32(i) / f32(WATER_SCENE_STEPS);
+		let at = start + way * step;
+		if (water_scene_depth(at.xy, extent) < at.z) {
+			before = step;
+			continue;
+		}
+		var low = before;
+		var high = step;
+		for (var j = 0; j < 6; j++) {
+			let middle = 0.5 * (low + high);
+			let there = start + way * middle;
+			if (water_scene_depth(there.xy, extent) < there.z) {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		let hit = start + way * high;
+		if (near / hit.z - near / water_scene_depth(hit.xy, extent) > WATER_SCENE_BEHIND * from_camera) {
+			before = step;
+			continue;
+		}
+		let found = textureLoad(scene_color, vec2<i32>(clamp((hit.xy * vec2<f32>(0.5, -0.5) + 0.5) * extent, vec2<f32>(0.0), extent - 1.0)), 0).rgb;
+		return vec4<f32>(found * found, 1.0);
+	}
+	return vec4<f32>(0.0);
+}
+
 // Water that shows what is behind it, in the see-through pass over the copy of the opaque scene as Glass is
 @fragment
 fn fs_water(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let water = shade_water(input, water_plane(input, front_facing));
+	var water = shade_water(input, water_plane(input, front_facing));
+	// (near over clip.z is how far ahead of the camera the water lies)
+	if (front_facing && water.share > 0.0 && f32(frame.counts.w >> 16u) * input.clip.z > frame.camera_position.w) {
+		let found = water_scene(input.world_position, water.ray);
+		water.sky = mix(water.sky, found.rgb, found.a);
+	}
 	// what the ripple bends into view, held at the picture's edge; nothing nearer than the water, and nothing at all where Glass
 	// bends nothing either (frame.counts.w bit 3, below quality level 16: recorded at every level from 1 to 21, Studio's ripples bend
 	// from 16 on, and at 15 what little shows through the water stands straight)

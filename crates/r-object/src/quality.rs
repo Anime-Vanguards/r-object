@@ -73,6 +73,10 @@ pub struct Quality {
 	pub msaa: u32,
 	/// Glass refracts what is behind it (from 16; plain blending below; mesh.wgsl `fs_glass`), and so do the water's ripples (`fs_water`).
 	pub glass_refraction: bool,
+	/// How far ahead of the camera, in studs, the terrain's water mirrors the opaque parts of the picture and not the sky alone (mesh.wgsl
+	/// `water_scene`): 0 at levels 1 to 15 (recorded at 1, 5, 10 and 15), 250 at 17. The others are our own between what is recorded:
+	/// 150 to 222 at 16, 306 to 400 at 21 (18 to 20 alike, as far as their pictures tell: 294 to 400).
+	pub water_mirror: f32,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
 	/// How many particles the Rates of the scene's emitters may keep alive together before each makes less ([`Quality::particle_share`]):
@@ -285,6 +289,12 @@ impl Quality {
 				_ => 4,
 			},
 			glass_refraction: level >= 16,
+			water_mirror: match level {
+				0..=15 => 0.0,
+				16 => 200.0,
+				17 => 250.0,
+				_ => 350.0,
+			},
 			sun_rays_depth_of_field: level >= 16,
 			particle_budget: if level < TOP { 1_806.0 + 624.0 * level as f32 } else { f32::INFINITY },
 		}

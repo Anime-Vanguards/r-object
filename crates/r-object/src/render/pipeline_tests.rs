@@ -44,7 +44,6 @@
 		assert!(renderer.pipelines.is_made(Key::Transparent(samples, false)) || renderer.pipelines.is_made(Key::Transparent(samples, true)), "{:?}", renderer.pipelines.made_keys());
 		assert!(made() > count);
 	}
-
 	/// The cut-out shadows of single-sided parts and of double-sided ones each have a pipeline that is made when first drawn with.
 	#[test]
 	fn a_cut_out_shadow_makes_the_pipeline_of_its_sides() {
@@ -57,8 +56,8 @@
 		assert_eq!(made(), 2);
 	}
 
-	/// Water draws with entries of its own: at a WaterTransparency of 0 with the opaque parts, and only past it with the copy of the
-	/// opaque scene that Glass reads.
+	/// Water draws with entries of its own: at a WaterTransparency of 0 with the opaque parts, unless it mirrors them, and past it with the
+	/// copy of the opaque scene that Glass reads.
 	#[test]
 	fn water_draws_with_its_own_pipelines() {
 		use crate::scene::terrain::{Cell, VOXELS, Voxels};
@@ -73,16 +72,17 @@
 		}
 		let views = [ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [0.0, 30.0, 12.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() }];
 		let samples = view_samples(&views[0], renderer.two_samples);
-		let made = |transparency: f32| {
+		let made = |transparency: f32, reflectance: f32| {
 			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 			let root = dom.root_ref();
 			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
-			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())).with_property("WaterTransparency", transparency));
+			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())).with_property("WaterTransparency", transparency).with_property("WaterReflectance", reflectance));
 			renderer.render(&crate::scene::extract::extract(&crate::scene::load::Document::new(dom)), &views).unwrap();
 			[Key::WaterOpaque(samples, true), Key::Water(samples, true), Key::Opaque(samples, false), Key::Glass(samples, false)].map(|key| renderer.pipelines.is_made(key))
 		};
-		assert_eq!(made(0.0), [true, false, false, false], "a WaterTransparency of 0");
-		assert_eq!(made(0.5), [true, true, false, false], "a WaterTransparency of 0.5");
+		assert_eq!(made(0.0, 0.0), [true, false, false, false], "a WaterTransparency of 0");
+		assert_eq!(made(0.0, 1.0), [true, true, false, false], "a WaterTransparency of 0 with reflections");
+		assert_eq!(made(0.5, 0.0), [true, true, false, false], "a WaterTransparency of 0.5");
 	}
 
 	/// Renderers on one device draw with the same pipelines, kept in the device as a value of any type: a second

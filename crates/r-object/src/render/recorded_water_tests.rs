@@ -435,7 +435,7 @@ fn a_kept_scene_draws_the_ripples_of_the_moment() {
 
 /// Opaque water draws by itself between the other opaque parts and the cut-outs, which are drawn with other maps bound: a pool with two
 /// parts standing out of it and a cut-out over it is the same picture in a view that keeps its scene as drawn anew, with one, two and
-/// four samples a pixel, while the ripples run and WaterTransparency goes from 0 to 0.5 and back.
+/// four samples a pixel, while the ripples run and WaterTransparency goes from 0 to 0.5 and back, and so is water that mirrors them.
 #[test]
 fn opaque_water_leaves_the_parts_around_it_as_they_are_in_a_kept_view() {
 	let studio = Studio::without_an_install("water-among-parts");
@@ -445,7 +445,7 @@ fn opaque_water_leaves_the_parts_around_it_as_they_are_in_a_kept_view() {
 	let holes: Vec<[u8; 4]> = (0..256).map(|pixel| [0, 200, 0, if pixel % 16 / 4 % 2 == 0 { 255 } else { 0 }]).collect();
 	let holes = studio.image("holes.dds", 16, &holes);
 	let mesh = studio.file("quad.mesh", &super::vertex_colour_tests::quad_mesh([255; 4]));
-	let scene_at = |step: u32, transparency: f32| {
+	let scene_at = |step: u32, transparency: f32, reflectance: f32| {
 		let block = |at: Vec3, size: Vector3, color: Color3| plate(at, color).with_property("Size", size);
 		// (the quad faces -Z: turned to face up)
 		let up = Matrix3::new(Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, -1.0), Vector3::new(0.0, 1.0, 0.0));
@@ -466,28 +466,104 @@ fn opaque_water_leaves_the_parts_around_it_as_they_are_in_a_kept_view() {
 			sunlit(environment);
 			environment.prioritize_lighting_quality = true;
 		};
-		let mut scene = pool(&studio, [0.0; 3], transparency, 0.0, Some(parts), bright, 10.0);
+		let mut scene = pool(&studio, [0.0; 3], transparency, reflectance, Some(parts), bright, 10.0);
 		crate::scene::terrain::advance(&mut scene, step as f32 / 96.0);
 		scene
 	};
-	for quality in [10, 17, 21] {
+	for (quality, reflectance) in [(10, 0.0), (17, 0.0), (21, 0.0), (10, 1.0), (21, 1.0)] {
 		let view = [above(70.0, Some(quality))];
 		// (the fresh still's contact shade takes 24 frames)
 		let kept = ClipKept { one_frame_shade: false, ..ClipKept::live() };
 		let mut before = Vec::new();
 		for (step, transparency) in [(4u32, 0.0f32), (5, 0.0), (8, 0.0), (9, 0.5), (10, 0.5), (11, 0.0), (40, 0.0)] {
-			let scene = scene_at(step, transparency);
+			let scene = scene_at(step, transparency, reflectance);
 			let fresh = from_above(&studio, &scene, 70.0, Some(quality));
 			let (images, stats) = studio.renderer.render_kept(&scene, &view, &kept).unwrap();
 			assert!(stats.missing.is_empty(), "{:?}", stats.missing);
 			let off = images[0].rgba.as_chunks::<4>().0.iter().zip(&fresh).filter(|(kept, fresh)| kept != fresh).count();
-			assert_eq!(off, 0, "level {quality}, step {step}, WaterTransparency {transparency}: pixels other than drawn anew");
-			assert!(before != fresh, "level {quality}, step {step}: nothing moved");
+			assert_eq!(off, 0, "level {quality}, WaterReflectance {reflectance}, step {step}, WaterTransparency {transparency}: pixels other than drawn anew");
+			assert!(before != fresh, "level {quality}, WaterReflectance {reflectance}, step {step}: nothing moved");
 			before = fresh;
 		}
 		// each of the three parts shows: how many pixels are mostly red, green and blue
 		let mostly = |channel: usize| before.iter().filter(|pixel| (0..3).all(|other| other == channel || i32::from(pixel[channel]) > i32::from(pixel[other]) + 40)).count();
 		let shares = [0, 1, 2].map(mostly);
 		assert!(shares.iter().all(|&share| share > 100), "level {quality}: {shares:?} pixels mostly red, green and blue");
+	}
+}
+
+/// What smooth black water shows of a 40-stud post, 8 studs wide, whose front stands 20 studs past the middle of the pool, from a camera 12 studs over
+/// the water and `back` studs before the pool's middle: the picture's colour where the ray off the water meets the post `ratio` times as far from the water as the water is from the camera, for each
+/// of `ratios`. The sky is black, and the middle of the picture looks at the water.
+fn mirrored(studio: &Studio, post: InstanceBuilder, transparency: f32, reflectance: f32, quality: u32, back: f32, ratios: &[f32]) -> Vec<[u8; 4]> {
+	let scene = pool(studio, [0.0; 3], transparency, reflectance, Some(post), ambient, 0.0);
+	let fov = 60.0 * 30.0 / back;
+	let view = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 12.0, back], target: [0.0; 3], fov }, ..above(70.0, Some(quality)) };
+	let (images, _) = studio.renderer.render(&scene, &[view]).unwrap();
+	let (eye, ahead) = (Vec3::new(0.0, 12.0, back), Vec3::new(0.0, -12.0, -back).normalize());
+	ratios
+		.iter()
+		.map(|ratio| {
+			let there = Vec3::new(0.0, 0.0, back - (back + 20.0) / (1.0 + ratio)) - eye;
+			let row = 100.0 - 100.0 / (0.5 * fov).to_radians().tan() * there.dot(Vec3::X.cross(ahead)) / there.dot(ahead);
+			images[0].rgba.as_chunks::<4>().0[row as usize * 200 + 100]
+		})
+		.collect()
+}
+
+/// A green post for [`mirrored`]: Neon, whose light is its own
+fn green_post() -> InstanceBuilder {
+	plate(Vec3::new(0.0, 20.0, -22.0), Color3::new(0.0, 1.0, 0.0)).with_property("Size", Vector3::new(8.0, 40.0, 4.0)).with_property("Material", Enum::from_u32(288))
+}
+
+/// Water mirrors the parts the picture shows, where the ray off it to them is no longer than 1.4 times the water's way to the camera: posts 70 and
+/// 160 studs from Studio's camera end there in the water, at 1.37 and 1.43 (studio-automation water-mirror, level, down and low).
+#[test]
+fn water_mirrors_a_post_as_far_up_as_studios() {
+	let studio = Studio::without_an_install("water-mirror");
+	let shown = mirrored(&studio, green_post(), 0.0, 1.0, 21, 30.0, &[0.1, 0.5, 1.0, 1.3, 1.5, 1.8, 2.2]);
+	let green: Vec<bool> = shown.iter().map(|pixel| pixel[1] > 60 && pixel[0] < 40 && pixel[2] < 40).collect();
+	assert_eq!(green, [true, true, true, true, false, false, false], "{shown:?}");
+	assert!(shown[4..].iter().all(|pixel| pixel[..3].iter().all(|&value| value < 8)), "the sky past it: {shown:?}");
+}
+
+/// It does so from graphics quality level 16, not at 15 or 10, and at a WaterTransparency of 0 as at 0.3; without WaterReflectance not at
+/// all (studio-automation water-mirror, levels 10, 15, 16, 17, 18, 19 and 21, trans and half).
+#[test]
+fn water_mirrors_parts_from_level_16() {
+	let studio = Studio::without_an_install("water-mirror-levels");
+	let green = |transparency: f32, reflectance: f32, quality: u32| i32::from(mirrored(&studio, green_post(), transparency, reflectance, quality, 30.0, &[0.5])[0][1]);
+	for transparency in [0.0, 0.3] {
+		for quality in [16, 17, 18, 19, 21] {
+			assert!(green(transparency, 1.0, quality) > 60, "WaterTransparency {transparency}, level {quality}");
+		}
+		for quality in [10, 15] {
+			assert!(green(transparency, 1.0, quality) < 8, "WaterTransparency {transparency}, level {quality}");
+		}
+		let (whole, half, none) = (green(transparency, 1.0, 21), green(transparency, 0.5, 21), green(transparency, 0.0, 21));
+		assert!(none < 8 && half > 40 && half < whole - 20, "WaterTransparency {transparency}: {whole}, {half} at a WaterReflectance of 0.5, {none} at 0");
+	}
+}
+
+/// A see-through part and a Glass one are not mirrored (studio-automation water-mirror, level).
+#[test]
+fn water_does_not_mirror_see_through_parts() {
+	let studio = Studio::without_an_install("water-mirror-clear");
+	for (name, material) in [("see-through", 272), ("Glass", 1568)] {
+		let post = green_post().with_property("Material", Enum::from_u32(material)).with_property("Transparency", 0.5f32);
+		let shown = mirrored(&studio, post, 0.0, 1.0, 21, 30.0, &[0.1, 0.5, 1.0]);
+		assert!(shown.iter().all(|pixel| pixel[1] < 8), "{name}: {shown:?}");
+	}
+}
+
+/// How far ahead the water mirrors goes by the quality level: at 17 to 250 studs, where Studio's mirror of a post stops on a straight row of the picture, at 16
+/// nearer than 222 and not nearer than 150, at 18 to 21 farther than 290 (studio-automation water-mirror, levels 16 to 21, both takes).
+#[test]
+fn far_water_mirrors_by_the_quality_level() {
+	let studio = Studio::without_an_install("water-mirror-far");
+	// (the ray meets the post 20 studs past where the water lies)
+	let green = |quality: u32, ahead: f32| mirrored(&studio, green_post(), 0.0, 1.0, quality, ahead, &[20.0 / ahead])[0][1] > 60;
+	for (quality, ahead, mirrors) in [(16, 150.0, true), (16, 225.0, false), (17, 240.0, true), (17, 260.0, false), (18, 290.0, true), (21, 305.0, true), (21, 400.0, false)] {
+		assert_eq!(green(quality, ahead), mirrors, "level {quality}, {ahead} studs ahead");
 	}
 }

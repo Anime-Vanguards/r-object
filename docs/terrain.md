@@ -102,9 +102,15 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
     the most light a picture holds. Ambient, OutdoorAmbient, Brightness and ExposureCompensation do not change that colour, only
     that of the water in front of it (recorded at 14:00). At midnight Studio shows about 0.4 of its light. r-object does not follow that:
     the hours between are not measured.
+    At a WaterTransparency of 0 Studio's camera sees nothing but WaterColor from there. r-object still shows the parts in the water and the sky's reflection.
   - From below it has the same colours as from above. A SelectionBox under the water shows at every level here. In Studio it shows
     only below 16.
   - WaterReflectance times 0.31 seen from above, up to 1 at grazing views, gives way to the sky.
+  - From graphics quality level 16 it mirrors the opaque parts of the picture too (Neon among them), at a WaterTransparency of 0 as at 0.3
+    (recorded at levels 1, 5, 10 and 15 to 21). The ray off the water ends 1.4 times as far as the water is from the camera, and at 195
+    studs, so a tall post shows its foot and not its top. What the camera does not see is not mirrored, and neither are parts with
+    Transparency or Glass. At level 17 water farther ahead than 250 studs mirrors the sky alone. r-object ends it at 200 studs at 16 and at
+    350 from 18 (own: Studio's end lies between 150 and 222, and between 306 and 400).
   - Parts with Transparency and Glass do not show through it, as in Studio.
   - Ripples bend what is behind it by up to 0.05 of the picture's width and height, whatever the depth or distance (from graphics
     quality level 16, as Glass). They turn the sky's reflection by a quarter of their lean, and break the sun's highlight into

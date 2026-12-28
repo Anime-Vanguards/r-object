@@ -926,6 +926,10 @@ pub struct DrawItem {
 	/// The terrain's water, drawn by entries of its own (`Key::Water` where `glass`, else `Key::WaterOpaque`)
 	#[doc(hidden)]
 	pub water: bool,
+	/// Water at a WaterTransparency of 0 that is `transparent` and `glass` for its mirror alone: it reads the opaque scene, which the pass
+	/// after it has. A view at a level that mirrors nothing draws it with the opaque parts (levels::for_view)
+	#[doc(hidden)]
+	pub water_mirrors: bool,
 	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
 	/// everything else that blends, and writes no depth, so what is behind it draws over it too
 	#[doc(hidden)]
@@ -989,6 +993,7 @@ impl DrawItem {
 			&& self.by_size == other.by_size
 			&& self.drawn_last == other.drawn_last
 			&& self.water == other.water
+			&& self.water_mirrors == other.water_mirrors
 			&& self.on_top == other.on_top
 			&& self.finished == other.finished
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)

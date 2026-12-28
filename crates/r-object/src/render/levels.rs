@@ -61,8 +61,9 @@ pub fn clip_bounds(scene: &Scene, geometry: &PreparedGeometry, index: usize) -> 
 /// every draw shows as prepared (all at full detail, nothing left out). Parts are left out by their distance from the
 /// camera, wherever Camera.Focus is (a client at level 1 with its Focus held 1,020 studs ahead draws the floor and the pillars
 /// near its camera: the board's view-distance scenes). `client`: the level comes from [`super::ViewRequest::quality`].
+/// `mirrors`: the view's water mirrors the parts (crate::quality::Quality::water_mirror over 0); where it doesn't, opaque water draws with the opaque parts.
 #[doc(hidden)]
-pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod: Lod, client: bool) -> (Option<PreparedGeometry>, LodView) {
+pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod: Lod, client: bool, mirrors: bool) -> (Option<PreparedGeometry>, LodView) {
 	let mut report = LodView { quality: lod.quality, cull: lod.cull, client, ..Default::default() };
 	let eye = camera.eye;
 	let mut shown: Vec<Option<Shown>> = vec![None; scene.parts.len()];
@@ -140,6 +141,10 @@ pub fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Camera, lod
 				changed = true;
 			}
 			Shown::Level(_) => {}
+		}
+		if draw.water_mirrors && !mirrors {
+			(draw.transparent, draw.glass, draw.water_mirrors) = (false, false, false);
+			changed = true;
 		}
 		draws.push(draw);
 	}

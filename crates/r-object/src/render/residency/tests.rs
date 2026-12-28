@@ -47,7 +47,7 @@
 				assert!(groups.get(&draw.material).is_some());
 			}
 			if let Some(lod) = request.lod {
-				let (selected, _) = crate::render::levels::for_view(&scene, prepared, &plan.camera, lod, false);
+				let (selected, _) = crate::render::levels::for_view(&scene, prepared, &plan.camera, lod, false, true);
 				let selected = selected.expect("the lower level enters the view");
 				for draw in &selected.draws {
 					assert_eq!(draw.indices, draw.mesh.lods[1]);
