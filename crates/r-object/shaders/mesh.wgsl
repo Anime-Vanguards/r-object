@@ -88,19 +88,18 @@ fn closed_room(r: vec3<f32>, sky_lod: f32, metalness: f32) -> vec3<f32> {
 	room += vec3<f32>(0.0016, 0.0015, 0.0016) * closed_room_patch(r, spread, vec3<f32>(0.7823, -0.2971, 0.5475), 0.881);
 	return room * mix(1.0, CLOSED_ROOM_METAL, metalness);
 }
-// LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient and
-// sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel: of a light L
-// where Realistic leaves the plain light `seen`, Soft leaves L seen^(1 - SOFT_OCCLUSION_LIGHT L^SOFT_OCCLUSION_POWER), L in the exponent as
-// ExposureCompensation leaves it. Nearly all of the darkening on a dark surface, two thirds on a white one under an Ambient of 0.8. The two
-// constants are fitted on four greys behind black bars that Studio drew under both styles, lit by a flat Ambient; that the sun and the
-// reflection go with it was found on a block on a floor in fourteen lights, nothing fitted there (notes/render.md). The exposure: a corner
-// under one flat Ambient at four exposures (studio-automation 3d-light/lane-voxel-lamps), where green at 0 is the same light on the screen as
-// red at -1 and as blue at 1, and is darkened alike: 0.3 and 1.0 of 255 apart on average over 112,000 shaded pixels
-const SOFT_OCCLUSION_LIGHT: f32 = 0.298;
-const SOFT_OCCLUSION_POWER: f32 = 0.609;
+// LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient
+// and sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel. It is the
+// published fit of light that bounces about in a crease (Jimenez et al., "Practical Realtime Strategies for Accurate Indirect Occlusion", 2016:
+// `bounced` with its numbers), taken on the picture as the scene stores it, the root of the light: a stored value c, 1 at EXPOSED_CAP,
+// stands for the surface's albedo, and the occlusion is the root of what Realistic leaves of the light. Nothing is fitted here: 0.10, 0.17 and
+// 0.28 of 255 left on four greys behind bars, on slots in deep shade and on strips of six colours (notes/render.md)
 fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
-	let share = vec3<f32>(1.0) - SOFT_OCCLUSION_LIGHT * pow(max(light, vec3<f32>(0.0)) * frame.environment.z, vec3<f32>(SOFT_OCCLUSION_POWER));
-	return pow(vec3<f32>(max(seen, 1e-4)), max(share, vec3<f32>(0.0)));
+	let a = sqrt(clamp(seen, 0.0, 1.0));
+	let c = sqrt(clamp(light * (frame.environment.z / EXPOSED_CAP), vec3<f32>(0.0), vec3<f32>(1.0)));
+	let bounced = ((a * (2.0404 * c - 0.3324) - 4.7951 * c + 0.6417) * a + 2.7552 * c + 0.6903) * a;
+	let left = max(vec3<f32>(a), bounced);
+	return left * left;
 }
 
 // What LightingStyle Soft's occlusion sees at this pixel, 1 where it has none
@@ -115,13 +114,18 @@ fn soft_shade(light: vec3<f32>, kept: f32) -> vec3<f32> {
 // A surface's light with Lighting's fog before it and Soft's occlusion on both: the occlusion fades by what the fog leaves at the pixel's
 // depth along the camera's axis, where the fog itself goes by distance (studio-automation 3d-light/lane-fog-shade: a corner in black, white and orange
 // fog, 40,000 shaded pixels within 0.5 to 0.6 of 255 rms; by distance 0.9 to 1.1, on the surface's light alone, before the fog, 3.2 to 4.6)
+// The occlusion acts on the light as the scene stores it, at most EXPOSED_CAP once exposed: a Neon ball gives off 25 and would take no shade
+// at its foot, where the recorded one takes some, and its glow with it (the scene board's lighting-style, its shiny scene). In an Atmosphere's
+// haze (`fade`) the light goes to the haze uncut, shaded and unshaded alike: no recording shows the two together, and a cut on the shaded
+// side alone would draw the shade's edge into the Neon
 fn fogged(input: VertexOutput, surface: vec3<f32>) -> vec3<f32> {
+	let stored = vec3<f32>(EXPOSED_CAP / frame.environment.z);
 	if (frame.fog.z <= 0.5) {
-		return soft_shade(surface, 1.0);
+		return soft_shade(min(surface, stored), 1.0);
 	}
 	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
 	let depth = max(dot(input.world_position - frame.camera_position.xyz, forward) - frame.fog.w, 0.0);
-	return soft_shade(linear_fog(frame, input.world_position, surface, 0.0), 1.0 - linear_fog_share(frame, depth));
+	return soft_shade(min(linear_fog(frame, input.world_position, surface, 0.0), stored), 1.0 - linear_fog_share(frame, depth));
 }
 
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`

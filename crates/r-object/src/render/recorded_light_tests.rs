@@ -739,11 +739,73 @@ fn soft_contact_shade_goes_by_the_exposed_light_as_recorded() {
 	}
 }
 
+/// What LightingStyle Soft's contact shade leaves where Realistic's leaves more or less (mesh.wgsl `soft_occlusion`): four greys behind black bars
+/// under an Ambient of 1, both styles (studio-public-api 3d-surface/ao-greys-white-realistic and ao-greys-white-soft, Studio 0.751).
+/// `recorded` is, for each grey, the last of Realistic's levels that is deep shade, 0.4 to 0.65 of the plain light, and the level Soft shows
+/// where Realistic shows the first of each pair. The two pictures drawn here are held against each other, so the shade's own shape
+/// doesn't enter. In the deep shade of the two middle greys the law before this one, a power of `seen`, is 0.4 to 1.0 of a level too dark, this one
+/// at most 0.3 off (worked out on Roblox's own Realistic picture; drawn here, 0.2, and one column 0.6).
+#[test]
+fn soft_contact_shade_beside_realistics_as_recorded() {
+	type Curve = [(f32, f32); 8];
+	let recorded: [(f32, f32, Curve); 4] = [
+		(0.3, 44.0, [(29.0, 31.1), (33.0, 35.2), (37.0, 39.1), (41.0, 42.9), (46.0, 47.6), (50.0, 51.4), (54.0, 55.1), (58.0, 58.6)]),
+		(0.55, 113.0, [(81.0, 94.7), (89.0, 101.3), (97.0, 107.6), (105.0, 114.1), (113.0, 120.5), (121.0, 126.5), (129.0, 132.8), (137.0, 139.0)]),
+		(0.8, 170.0, [(133.0, 158.8), (142.0, 164.4), (150.0, 169.2), (159.0, 174.7), (167.0, 179.3), (176.0, 184.9), (184.0, 189.7), (193.0, 195.3)]),
+		(1.0, 201.0, [(168.0, 197.2), (175.0, 200.6), (183.0, 204.1), (190.0, 207.3), (197.0, 210.5), (204.0, 213.6), (212.0, 217.4), (219.0, 221.1)]),
+	];
+	let bars = |i: usize| Vec3::new(4.0 * i as f32 - 6.0, 2.0, 0.0);
+	let parts: Vec<PartSpec> = (0..4)
+		.flat_map(|i| {
+			let grey = [(recorded[i].0 * 255.0).round() as u8; 3];
+			let boxes = [(grey, bars(i) - Vec3::Z * 2.0, Vec3::new(4.0, 30.0, 1.0)), ([0; 3], bars(i) - Vec3::Z * 0.25, Vec3::new(0.5, 30.0, 0.5))];
+			boxes.map(|(color, at, size)| PartSpec { color, cast_shadow: false, ..floor(at, size) })
+		})
+		.collect();
+	let even = Color3::new(1.0, 1.0, 1.0);
+	let (eye, target, fov) = (Vec3::new(0.0, 2.0, 7.0), Vec3::new(0.0, 2.0, 0.0), 70.0f32);
+	let drawn = [0, crate::scene::environment::LIGHTING_STYLE_SOFT].map(|style| {
+		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
+		scene.environment.lighting_style = style;
+		picture(&scene, eye, target, fov, Background::Color([0.0; 3]))
+	});
+	let (width, height) = (VIEW.0 as usize, VIEW.1 as usize);
+	// the mean of 32 rows, along which nothing changes
+	let level = |picture: &[u8], x: usize| (height / 2 - 16..height / 2 + 16).map(|y| picture[(y * width + x) * 4 + 1] as f32).sum::<f32>() / 32.0;
+	// pixels a stud on the greys, 8.5 studs away
+	let stud = height as f32 / (2.0 * 8.5 * (fov.to_radians() / 2.0).tan());
+	let mean = |off: &[f32]| off.iter().sum::<f32>() / off.len() as f32;
+	let mut middle_deep: Vec<f32> = Vec::new();
+	for (i, (grey, deep_to, curve)) in recorded.iter().enumerate() {
+		let middle = width as f32 / 2.0 + bars(i).x * stud;
+		let (mut deep, mut faint) = (Vec::new(), Vec::new());
+		for x in (middle - 1.9 * stud) as usize..(middle + 1.9 * stud) as usize {
+			// (a column the bar's outline crosses is part black)
+			if level(&drawn[0], x - 2).min(level(&drawn[0], x + 2)) < curve[0].0 * 0.8 {
+				continue;
+			}
+			let (realistic, soft) = (level(&drawn[0], x), level(&drawn[1], x));
+			let Some(pair) = curve.windows(2).find(|pair| pair[0].0 <= realistic && realistic <= pair[1].0) else { continue };
+			let expected = pair[0].1 + (pair[1].1 - pair[0].1) * (realistic - pair[0].0) / (pair[1].0 - pair[0].0);
+			assert!((soft - expected).abs() < 1.5, "grey {grey}, column {x}: Realistic {realistic}, Soft {soft}, recorded {expected}");
+			if realistic <= *deep_to { deep.push(soft - expected) } else { faint.push(soft - expected) }
+		}
+		assert!(deep.len() > 8 && faint.len() > 8, "grey {grey}: only {} and {} columns in the shade", deep.len(), faint.len());
+		for (which, off) in [("deep", &deep), ("faint", &faint)] {
+			assert!(mean(off).abs() < 0.45, "grey {grey}: Soft {} off the recording over {} columns of {which} shade", mean(off), off.len());
+		}
+		if i == 1 || i == 2 {
+			middle_deep.extend(deep);
+		}
+	}
+	assert!(mean(&middle_deep).abs() < 0.35, "Soft {} off the recording in the deep shade of the two middle greys", mean(&middle_deep));
+}
+
 /// Under LightingStyle Soft a Neon block's own light takes contact shade at its foot, as any light does; under Realistic it takes none. Its light is
 /// just over what the glow starts at, so the glow on the floor before it shows the shade several times enlarged (studio-public-api
-/// 3d-surface/ao-foot-neon-soft, Studio 0.751; mesh.wgsl's `soft_occlusion` wasn't fitted on it). The floor before the foot is up to 8.8 of 255 too light.
+/// 3d-surface/ao-foot-neon-soft, Studio 0.751). Under the law before this one, a power of `seen`, the floor before the foot was up to 8.8 of 255 too
+/// light.
 #[test]
-#[ignore = "known failing: 4 of 9 differ, red of the floor in front of the foot: 105, Studio 96 at 0.1 studs; 99, Studio 93 at 0.2; 102, Studio 96 at 0.2 further along; 91, Studio 87 at 0.4. Soft's contact shade takes too little of the block's light, about 4"]
 fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
 	let grey = [163, 162, 165];
 	let parts = [
@@ -767,6 +829,65 @@ fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
 		([0.0, 0.0, 1.2], [74.1875, 73.5, 75.6875]),
 	];
 	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, fov, recorded.into_iter().map(|(point, level)| (Vec3::from(point), level)));
+}
+
+/// Under LightingStyle Soft contact shade acts on a surface's light as the scene stores it, at most 7.75 (mesh.wgsl `soft_shade`): a Neon ball gives
+/// off 25, and by that it would take no shade at its foot and its glow on the floor before it none either. The ball of the scene board's
+/// lighting-style/shiny-Compatibility-Soft-quality (our own automation tool, both takes the same), down its middle: the green of the ball, then
+/// the red its glow gives the floor. The floor here is an even Ambient's, as light as that scene's in red but not in green and blue, so those
+/// aren't compared. With the shade before the cap the floor was 6 to 10 of 255 too red.
+#[test]
+fn soft_contact_shade_acts_on_neon_as_the_scene_stores_it_as_recorded() {
+	let parts = [
+		PartSpec { color: [63, 77, 92], cast_shadow: false, ..floor(Vec3::Y * -0.5, Vec3::new(60.0, 1.0, 60.0)) },
+		PartSpec { shape: Some(0), color: [255, 102, 26], material: 288, cast_shadow: false, ..floor(Vec3::Y * 0.9, Vec3::splat(1.8)) },
+	];
+	let even = Color3::new(1.0, 1.0, 1.0);
+	let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
+	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	// (the recording is the middle 640 x 360 of a window of 644 x 404, whose size the glow goes by)
+	let (width, aside, above) = (644, 2, 22);
+	let camera = CameraSpec::LookAt { eye: [0.0, 3.0, 7.0], target: [0.0, 0.9, 0.0], fov: 49.861_748 };
+	let view = ViewRequest { width: width as u32, height: 404, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	// the recording's row, the channel and its mean over columns 316 to 323
+	let recorded: [(usize, usize, f32); 9] = [
+		(216, 1, 203.25), (222, 1, 198.0), (228, 1, 183.375), (231, 1, 166.125),
+		(234, 0, 200.25), (237, 0, 140.75), (240, 0, 85.875), (243, 0, 62.875), (246, 0, 52.5),
+	];
+	let off = recorded.map(|(row, channel, level)| (316..324).map(|x| pixels[(row + above) * width + x + aside][channel]).sum::<f32>() / 8.0 - level);
+	assert!(off.iter().all(|off| off.abs() <= MATCH), "the ball's green and the floor's red are {off:?} of 255 off");
+}
+
+/// In an Atmosphere's haze LightingStyle Soft's contact shade draws no edge into bright Neon: the shaded foot of the Neon ball of
+/// [`soft_contact_shade_acts_on_neon_as_the_scene_stores_it_as_recorded`] is as red as the rest of it. (No recording shows
+/// the two together. With the ball's light cut to what the scene stores before the haze where the shade lies, and after it elsewhere, the foot
+/// was 11 of 255 darker.)
+#[test]
+fn soft_contact_shade_draws_no_edge_into_neon_in_an_atmosphere() {
+	let parts = [
+		PartSpec { color: [63, 77, 92], cast_shadow: false, ..floor(Vec3::Y * -0.5, Vec3::new(60.0, 1.0, 60.0)) },
+		PartSpec { shape: Some(0), color: [255, 102, 26], material: 288, cast_shadow: false, ..floor(Vec3::Y * 0.9, Vec3::splat(1.8)) },
+	];
+	let even = Color3::new(1.0, 1.0, 1.0);
+	let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
+	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+	// (an Atmosphere shows beside a Sky alone)
+	scene.environment.sky = Some(crate::scene::environment::Sky { celestial_bodies_shown: false, ..Default::default() });
+	let haze = Vec3::splat(0.78);
+	scene.environment.atmosphere = Some(crate::scene::environment::Atmosphere { density: 1.0, offset: 0.0, color: haze, decay: haze * 0.5, glare: 0.0, haze: 0.0 });
+	let width = 644;
+	let camera = CameraSpec::LookAt { eye: [0.0, 3.0, 7.0], target: [0.0, 0.9, 0.0], fov: 49.861_748 };
+	let view = ViewRequest { width: width as u32, height: 404, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	// (from the ball's upper part down to its last rows)
+	let red = [182, 222, 232, 242, 250].map(|y| (318..326).map(|x| pixels[y * width + x][0]).sum::<f32>() / 8.0);
+	let (least, most) = red.into_iter().fold((255.0f32, 0.0f32), |(least, most), red| (least.min(red), most.max(red)));
+	assert!(least > 200.0 && most - least < 1.5, "the ball's red goes from {least} to {most} of 255");
 }
 
 /// Under LightingStyle Soft contact shade darkens a surface and the fog before it alike, as far as the fog at the pixel's depth leaves the
