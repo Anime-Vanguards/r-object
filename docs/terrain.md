@@ -46,7 +46,8 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   side's, from -0.8 an overhang's, below that the bottom's. A side's is
   half way between two where the normal goes at least half as far along one level axis as along the other; a slope that leans as far
   along X as along Z lies along Z (measured). On WoodPlanks and Brick every face takes its own side's. Every vertex also shifts its maps by a random amount, and a triangle mixes the
-  three it gets, so no tile repeats across a field. No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
+  three it gets, so no tile repeats across a field. Each of the three takes the material's colour, as far as its own texel's alpha says, before
+  they are mixed (measured on Pavement, whose dark joints take little of it). No larger copy comes in with distance, as on parts of Cobblestone and Salt (measured on
   Cobblestone). How far a vertex may shift them is the maps' own: Brick,
   WoodPlanks, Basalt, Cobblestone and Pavement's top stay in place, every other top but Grass's moves by a measured step, and so do the sides
   of Pavement and Sand (the other sides move as their tops, own); which vertex gets which shift is our own choice. Twelve materials have other maps on their sides, and Grass and Glacier others

@@ -673,17 +673,29 @@ fn corner_texel(inst: u32, slot: u32, i: i32, wang: bool) -> vec4<f32> {
 	return studio_mips(inst, slot, at, corners.dx[i], corners.dy[i]);
 }
 
+// A corner's texel of a map in the material's colour: Roblox tints the three texels by the colour map's alpha, as stored, and mixes them
+// then. Tinted once mixed, the dark joints of a slope's Pavement drew up to 18 % too bright over its stones, which take the colour that
+// the joints don't (studio-automation sim-53d9d2c, terrain-Pavement: predicted -0.144 -0.144 -0.156 in the logarithm of the light where it
+// matters, seen -0.118 -0.116 -0.125, nothing fitted). Its alpha is spent: the mix isn't tinted again. A map that holds sRGB (a MaterialVariant's
+// from a file, which Roblox doesn't have) keeps its alpha and is tinted after the mix, once decoded.
+fn tinted_corner(inst: u32, slot: u32, texel: vec4<f32>) -> vec4<f32> {
+	if (slot != MAT_COLOR || (instances[inst].flags.y & (TEX_ALPHA_TINTMASK | TEX_MATERIAL | TEX_SRGB)) != (TEX_ALPHA_TINTMASK | TEX_MATERIAL)) {
+		return texel;
+	}
+	return vec4<f32>(texel.rgb * mix(vec3<f32>(1.0), sqrt(instances[inst].color.rgb), texel.a), 0.0);
+}
+
 // A terrain's map at a pixel
 fn terrain_texel(inst: u32, slot: u32, wang: bool) -> vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	if (corners.share.x > 0.0) {
-		sum += corners.share.x * corner_texel(inst, slot, 0, wang);
+		sum += corners.share.x * tinted_corner(inst, slot, corner_texel(inst, slot, 0, wang));
 	}
 	if (corners.share.y > 0.0) {
-		sum += corners.share.y * corner_texel(inst, slot, 1, wang);
+		sum += corners.share.y * tinted_corner(inst, slot, corner_texel(inst, slot, 1, wang));
 	}
 	if (corners.share.z > 0.0) {
-		sum += corners.share.z * corner_texel(inst, slot, 2, wang);
+		sum += corners.share.z * tinted_corner(inst, slot, corner_texel(inst, slot, 2, wang));
 	}
 	return sum;
 }
@@ -908,7 +920,7 @@ fn short_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 		}
 		let texel = told_mips(inst, slot, at, dx, dy, linear && !terrain);
 		if (terrain) {
-			sum += corners.share[i] * texel;
+			sum += corners.share[i] * tinted_corner(inst, slot, texel);
 		} else if (i == 0) {
 			sum = texel;
 		} else {

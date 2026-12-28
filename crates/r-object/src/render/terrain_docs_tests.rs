@@ -239,6 +239,40 @@ fn halves(studio: &Studio, name: &str, left: [u8; 4], right: [u8; 4]) -> Content
 	studio.image(name, size, &pixels)
 }
 
+/// Where a triangle's corners lay a map differently, each corner's texel takes the material's colour by the map's alpha before the three are
+/// mixed. So a map painted in the colour beforehand draws the same bumpy ground as one that leaves the tint to its alpha. Roblox's own Pavement
+/// shows the order (studio-automation sim-53d9d2c, terrain-Pavement at 0.544 of the stored colour): its joints, dark and hardly tinted, over
+/// its stones, light and tinted, in even shares, come out at 0.933 of the mix that is tinted last (1,961 pixels), where this order alone gives 0.918.
+#[test]
+fn a_masks_tint_comes_before_the_corners_mix() {
+	const WIDTH: usize = 64;
+	let (masked, painted) = ("7000100", "7000101");
+	// (dark stripes that the colour leaves alone between light ones that take it. A map is sRGB and a colour's light its square, so 82, 120 and
+	// 191 have the light of 237 times that of the colour 80, 120 and 200)
+	let stripes = |light: [u8; 4], dark: [u8; 4]| (0..WIDTH * WIDTH).map(|index| if index % WIDTH < WIDTH / 2 { dark } else { light }).collect::<Vec<_>>();
+	let images = [(masked, stripes([237, 237, 237, 255], [128, 128, 128, 0])), (painted, stripes([82, 120, 191, 255], [128, 128, 128, 255]))];
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let ground = |map: &str, alpha_mode: u32, color: [u8; 3]| {
+		let mut voxels = Voxels::default();
+		voxels.slots.push(SlotEntry { slot: SLOT, base: SAND, color, cleared: false, variant: "Stripes".into() });
+		// (steps of a cell, two cells wide: tops and slopes of all four ways within a triangle or two)
+		for (x, z) in (0..8).flat_map(|x| (0..8).map(move |z| (x, z))) {
+			for y in 0..=4 + (x / 2 + z / 2) % 2 {
+				voxels.set(IVec3::new(x, y, z), Cell { slot: SLOT, solid: 255, liquid: 0 });
+			}
+		}
+		let material = variant("Stripes", SAND).with_property("ColorMap", ContentId::from(format!("rbxassetid://{map}"))).with_property("StudsPerTile", 8.0f32).with_property("AlphaMode", Enum::from_u32(alpha_mode));
+		let middle = Vec3::new(16.0, 24.0, 16.0);
+		drawn(&bench.renderer, &place(&voxels, &[], &[], vec![material], daylight), middle + Vec3::new(60.0, 160.0, 80.0), middle, 7.0)
+	};
+	let (tinted, ready) = (ground(masked, 2, [80, 120, 200]), ground(painted, 3, [255; 3]));
+	let off: Vec<i32> = tinted.iter().zip(&ready).map(|(a, b)| (0..3).map(|channel| (a[channel] - b[channel]).abs()).max().unwrap()).collect();
+	let alike = off.iter().filter(|&&off| off <= 3).count();
+	// (a texel's width between two stripes is mixed by the card before any tint, in both orders. Tinted after the mix, half the picture has a
+	// light and a dark stripe over each other in another colour)
+	assert!(alike * 100 >= off.len() * 80, "{alike} of {} pixels alike, {} the furthest", off.len(), off.iter().max().unwrap());
+}
+
 mod mapped_reflections;
 mod projection;
 
