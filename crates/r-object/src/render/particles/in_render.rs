@@ -335,7 +335,7 @@ impl super::super::Renderer {
 				for (particle, pre) in list.iter().zip(pre_list) {
 					let rate_val = if particle.rate && need_rate_rng { thinned(rate_share, draw(emitter, RATE_SEED, particle)) } else { 1.0 };
 					let keep_val = if need_keep_rng { thinned(keep, draw(emitter, OVERDRAW_SEED, particle)) } else { 1.0 };
-					let fade = pre.huge_fade * rate_val * keep_val;
+					let fade = rate_val * keep_val;
 					if particle.size <= 0.0 || particle.opacity <= 0.0 || fade <= 0.0 {
 						continue;
 					}

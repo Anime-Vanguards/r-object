@@ -128,15 +128,6 @@ pub const SOFT_DEPTH: f32 = 1.0;
 #[doc(hidden)]
 pub const FLAT_SOFT_DEPTH: f32 = 1e-3;
 
-/// Huge particles fade by their Size alone (vfx-particle-cover, -cover2: a white square covering the
-/// view, 6, 60 or 600 studs off, shows 0.99 / 0.94 / 0.83 / 0.65 / 0.50 / 0.30 / 0.11 / 0.01 of itself
-/// at Size 1,000 / 3,000 / 10,000 / 20,000 / 30,000 / 45,000 / 60,000 / 70,000 and none beyond;
-/// 1 - (Size / 67,441)^0.883 within 0.010 rms).
-#[doc(hidden)]
-pub fn huge_fade(size: f32) -> f32 {
-	(1.0 - (size.max(0.0) / 67_441.0).powf(0.883)).clamp(0.0, 1.0)
-}
-
 /// The most a view's particles may cover, in viewports' worth of blended pixels: beyond it every
 /// emitter is thinned evenly, so that no render pass runs long (a GPU pass of seconds can reset the
 /// driver for every application). Studio thins nothing (particle-overdraw: 50 to 600 faint particles
@@ -1951,7 +1942,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 				vel_norm: Vec3::ZERO,
 				sin_r: 0.0,
 				cos_r: 1.0,
-				huge_fade: 0.0,
 				stretch,
 				vel_ok: false,
 			}
@@ -1977,7 +1967,6 @@ pub fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<
 				vel_norm,
 				sin_r,
 				cos_r,
-				huge_fade: huge_fade(p.size),
 				stretch,
 				vel_ok,
 			}
@@ -2036,6 +2025,9 @@ pub fn coverage_depth(emitter: &ParticleEmitter, camera: &Camera, min_depth: f32
 }
 
 /// Both builders and the budget must project exactly the same four rounded positions.
+/// The quad reaches one Size to each side of its middle, so its corners lie √2 Size away, and there Lighting's fog takes it (particle.wgsl).
+/// That is all that fades a huge particle: FogEnd is 100,000 studs at most, so one of a Size over 70,711 shows nothing
+/// (documented_tests `a_huge_particle_fades_by_the_fog_at_its_corners_alone`).
 #[doc(hidden)]
 pub fn quad_corners(center: Vec3, axes: (Vec3, Vec3), size: f32, stretch: f32, turn: (f32, f32), spin_texture: bool) -> ([Vec3; 4], (f32, f32)) {
 	let (right, up) = axes;
@@ -2272,7 +2264,7 @@ pub fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Came
 	};
 	for particle in ordered {
 		let rate = if particle.rate { thinned(rate_share, draw(emitter, RATE_SEED, particle)) } else { 1.0 };
-		let fade = huge_fade(particle.size) * rate * thinned(keep, draw(emitter, OVERDRAW_SEED, particle));
+		let fade = rate * thinned(keep, draw(emitter, OVERDRAW_SEED, particle));
 		if particle.size <= 0.0 || particle.opacity <= 0.0 || fade <= 0.0 {
 			continue;
 		}

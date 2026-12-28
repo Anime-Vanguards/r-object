@@ -548,6 +548,34 @@ fn fog_takes_a_particle_by_its_corners_and_a_beam_by_its_pixels() {
 	assert!(beam[0] > beam[1] + 8 && beam[1] > beam[2] + 60 && beam[0] > square[0] + 60, "{beam:?} and {square:?}");
 }
 
+/// A square far larger than the view fades with its Size, from 6, 60 or 600 studs alike, because Lighting's fog takes it at its corners, √2 Size from
+/// its middle, and ends 100,000 studs off. A white square of Transparency 0.8 before a night sky shows 0.934, 0.648 and 0.291 of itself at
+/// Size 3,000, 20,000 and 45,000 and nothing at 124,113 (studio-automation vfx-particle-cover and -cover2, FogStart 0 and FogEnd 100000,
+/// each to 0.01). So each shows as a small one of that opacity does.
+#[test]
+fn a_huge_particle_fades_by_the_fog_at_its_corners_alone() {
+	let studio = Studio::new("huge-particle");
+	let blank = ContentId::from(studio.flat("white", [255; 4]).as_str());
+	let seen = |size: f32, opacity: f32| -> i32 {
+		let mut model = ModelBuilder::new("Docs");
+		let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		let middle = model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::IDENTITY)));
+		let hidden = NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 1.0 - opacity, 0.0), NumberSequenceKeypoint::new(1.0, 1.0 - opacity, 0.0)] };
+		model.child(middle, InstanceBuilder::new("ParticleEmitter").with_property("LightInfluence", 0.0f32).with_property("Texture", blank.clone()).with_property("Transparency", hidden));
+		let mut scene = lit(model, |environment| (environment.fog_start, environment.fog_end) = (0.0, 100_000.0));
+		for emitter in &mut scene.particles {
+			(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, size, 0.0), (1.0, size, 0.0)]);
+		}
+		studio.picture(&scene, 0.0)[(48 * SIDE + 48) * 4] as i32
+	};
+	assert!(seen(2.0, 1.0) > 60, "a small square shows");
+	for (size, share) in [(3_000.0, 0.934), (20_000.0, 0.648), (45_000.0, 0.291)] {
+		let (huge, small) = (seen(size, 1.0), seen(2.0, share));
+		assert!((huge - small).abs() <= 3, "Size {size}: {huge}, a small one of opacity {share} {small}");
+	}
+	assert_eq!(seen(124_113.0, 1.0), 0, "past the fog's end");
+}
+
 /// HandleAdornment.AlwaysOnTop on an ImageHandleAdornment: "If true, forces this adornment to render on top of all 3D objects in the
 /// workspace."; ImageHandleAdornment.ImageContent: "The rendered image is tinted by the inherited HandleAdornment.Color3 property".
 #[test]

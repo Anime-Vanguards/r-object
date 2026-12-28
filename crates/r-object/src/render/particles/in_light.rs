@@ -60,8 +60,6 @@ pub struct PrecomputedParticle {
 	#[doc(hidden)]
 	pub cos_r: f32,
 	#[doc(hidden)]
-	pub huge_fade: f32,
-	#[doc(hidden)]
 	pub stretch: f32,
 	#[doc(hidden)]
 	pub vel_ok: bool,

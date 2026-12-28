@@ -1210,7 +1210,7 @@
 		assert_eq!(total, 1.0);
 		quads_at(&visible, &[particle], &camera, 1.0, 1.0, Some(&view), true, &mut vertices, None);
 		assert_eq!(vertices.len(), 6);
-		assert_eq!(vertices[0].color[3], particle.opacity * huge_fade(particle.size));
+		assert_eq!(vertices[0].color[3], particle.opacity);
 		// The cost estimator still receives the unshifted triangles.
 		quads(&burst, &[particle], &camera, 1.0, Some(&view), &mut vertices);
 		assert_eq!(vertices.len(), 12);
