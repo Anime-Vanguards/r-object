@@ -176,7 +176,8 @@ standard library. Run the normal renderer tests for shaders, GPU drawing and int
 
 `tests/host` is a program that depends on r-object. It is built without this workspace's `[patch]`, so with the crates.io
 versions of the crates in `vendor/`. After a change to those, or to code that calls them:
-`cp Cargo.lock tests/host/Cargo.lock && cargo test --manifest-path tests/host/Cargo.toml --lib`.
+`cargo test --manifest-path tests/host/Cargo.toml --lib`. Without a `Cargo.lock` in that folder it takes the newest versions
+r-object's requirements allow, as a new program does. CI also runs it at the workspace's versions.
 
 `--profile iter` keeps the release profile's semantics (no debug assertions or overflow checks, the
 same panic strategy) and builds only this workspace's crates cheaply: opt-level 1, no ThinLTO, while

@@ -26,5 +26,5 @@ __pycache__/
 /tools/archive-xcheck/rbx-dom/
 /tools/archive-xcheck/Cargo.lock
 
-# The workspace's, copied there by CI (tests/host/Cargo.toml)
+# Made anew where it is built (tests/host/Cargo.toml)
 /tests/host/Cargo.lock

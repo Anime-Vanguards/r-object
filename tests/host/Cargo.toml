@@ -11,13 +11,14 @@ path = "host.rs"
 doctest = false
 
 # A program that depends on r-object, as any other: a workspace of its own without a [patch], so it gets the crates of crates.io
-# where r-object's workspace has those in vendor/. It has no Cargo.lock in the repository: CI gives it the workspace's.
+# where r-object's workspace has those in vendor/. Its Cargo.lock isn't in the repository: CI tests it at the workspace's versions,
+# then with the newest rbx-dom crates, which a new program gets.
 [workspace]
 resolver = "3"
 
 [dependencies]
 r-object = { path = "../../crates/r-object", default-features = false }
-rbx_dom_weak = "=4.2.0"
+rbx_dom_weak = "4.2.0"
 
 # Built whole for one small test: 5.8 GB with debug information
 [profile.dev]

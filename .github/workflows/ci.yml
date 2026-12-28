@@ -62,11 +62,21 @@ jobs:
       - name: Test material rules without the renderer
         run: cargo test --release --locked --manifest-path tests/materials/Cargo.toml --lib
       # A [patch] counts only in the workspace that is built, so a program that depends on r-object gets the crates.io versions of
-      # what is in vendor/, which nothing else here compiles with. The rest is at the workspace's versions.
-      - name: Test r-object in a program that depends on it
+      # what is in vendor/, which nothing else here compiles with.
+      - name: Test r-object in a program that depends on it, at the workspace's versions
         shell: bash
         run: |
           cp Cargo.lock tests/host/Cargo.lock
+          version=$(sed -n '/^name = "rbx_dom_weak"/{n;s/^version = "\([^"]*\)".*/\1/p;}' Cargo.lock)
+          # (the workspace's lock names the crate in vendor/: cargo puts the newest of crates.io in its place, then this version)
+          cargo metadata --manifest-path tests/host/Cargo.toml --format-version 1 > /dev/null
+          cargo update --manifest-path tests/host/Cargo.toml rbx_dom_weak --precise "$version"
+          cargo test --manifest-path tests/host/Cargo.toml --lib
+      # What a new program gets, which has no lock file yet
+      - name: Test it with the newest rbx-dom crates its requirements allow
+        shell: bash
+        run: |
+          cargo update --manifest-path tests/host/Cargo.toml rbx_dom_weak rbx_binary rbx_xml rbx_types rbx_reflection rbx_reflection_database
           cargo test --manifest-path tests/host/Cargo.toml --lib
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
