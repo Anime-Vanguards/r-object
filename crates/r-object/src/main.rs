@@ -1958,8 +1958,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		let bytes = if input_path.is_file() {
 			std::fs::read(&input_path).with_context(|| format!("reading {}", input_path.display()))?
 		} else {
-			let uri = if args.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", args.input) } else { args.input.clone() };
-			assets(args.offline)?.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?.bytes.clone()
+			assets(args.offline)?.fetch(&r_object_assets::typed_uri(&args.input)).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?.bytes.clone()
 		};
 		let given = playback_given()?;
 		let playback = Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?;

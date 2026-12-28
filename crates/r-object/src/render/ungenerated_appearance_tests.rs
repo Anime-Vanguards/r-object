@@ -52,3 +52,37 @@
 			assert!(drawn.iter().zip(plain).all(|(&a, b)| a.abs_diff(b) <= 1), "{label}: {drawn:?}, where a SmoothPlastic card of Color {grey} draws {plain:?}");
 		}
 	}
+
+	/// A ColorMap id that a running game can't ask for (a `/` after it, a `?version=`) leaves the part in that flat grey, as an
+	/// asset that does not exist does, and says why. One it doesn't take for an asset id (its scheme in capitals, a space before
+	/// it) is no map: the part draws as with an empty appearance. (Rendered client 0.751.0.7511587, 32 spellings of one asset
+	/// on each map: notes/assets.md, "Asset ids".)
+	#[test]
+	fn a_map_id_no_client_reads_is_no_map_or_leaves_the_flat_grey() {
+		let (state, renderer) = offline_renderer("unread-appearance");
+		let mesh_path = state.path().join("card.mesh");
+		std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
+		let mesh = file_uri(&mesh_path);
+		let draw = |map: Option<&str>| {
+			let mut scene = scene(&mesh, [200, 40, 40], 256, Some((map.unwrap_or_default().into(), Vec3::ONE)));
+			if map.is_none() {
+				let part = scene.parts.iter_mut().find(|part| part.surface_appearance.is_some()).unwrap();
+				Arc::make_mut(part).surface_appearance.as_mut().unwrap().color_map = None;
+			}
+			middle(&renderer, &scene)
+		};
+		let (empty, _) = draw(None);
+		let (grey, _) = draw(Some(&file_uri(&state.path().join("not-there.png"))));
+		assert_ne!(empty, grey);
+		let why = "a Roblox client loads nothing for this content id: ";
+		for (uri, colour, reason) in [
+			("rbxassetid://1/", grey, "\"/\" follows its id"),
+			("rbxassetid://1?version=2", grey, "\"?version=2\" follows its id"),
+			("RBXASSETID://1", empty, "its scheme is not in lower case"),
+			(" rbxassetid://1", empty, "white space comes before its scheme"),
+		] {
+			let (drawn, missing) = draw(Some(uri));
+			assert_eq!(drawn, colour, "{uri:?}");
+			assert!(missing.iter().any(|line| line.contains(&format!("{why}{reason}"))), "{uri:?}: {missing:?}");
+		}
+	}

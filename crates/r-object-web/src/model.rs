@@ -281,7 +281,7 @@ mod tests {
 		for uri in ["rbxassetid://42", "http://www.roblox.com/asset/?id=42", "42"] {
 			assert_eq!(asset_id(uri), Some(42), "{uri}");
 		}
-		let others = ["rbxassetid://42?version=1", "rbxassetid://42&version=2", "https://www.roblox.com/asset/?id=42&version=2", "rbxthumb://type=Asset&id=42&w=420&h=420", "rbxasset://textures/face.png", "C:/42", ""];
+		let others = ["rbxassetid://42&version=1", "rbxassetid://42?version=1", "https://www.roblox.com/asset/?id=42&version=2", "rbxthumb://type=Asset&id=42&w=420&h=420", "rbxasset://textures/face.png", "C:/42", ""];
 		for uri in others {
 			assert_eq!(asset_id(uri), None, "{uri}");
 		}
@@ -292,7 +292,7 @@ mod tests {
 	fn two_pinned_versions_are_two_assets() {
 		let mut model = model("pins");
 		let decal = |face: u32, uri: &str| item("Decal", &format!("<Content name=\"Texture\"><url>{uri}</url></Content><token name=\"Face\">{face}</token>"), "");
-		let decals = decal(0, "rbxassetid://42?version=1") + &decal(1, "rbxassetid://42?version=2") + &decal(2, "rbxassetid://42") + &decal(3, "http://www.roblox.com/asset/?id=42");
+		let decals = decal(0, "rbxassetid://42&amp;version=1") + &decal(1, "rbxassetid://42&amp;version=2") + &decal(2, "rbxassetid://42") + &decal(3, "http://www.roblox.com/asset/?id=42");
 		model.load(&file(&item("Part", "", &decals))).unwrap();
 		let wanted = model.wanted();
 		assert_eq!(wanted.len(), 3, "one name for each file: {wanted:?}");
@@ -300,7 +300,7 @@ mod tests {
 		let plain = wanted.iter().find(|uri| asset_id(uri).is_some()).unwrap();
 		model.provide(plain, png(8, [255, 0, 0])).unwrap();
 		assert!(model.assets.is_provided("rbxassetid://42") && model.assets.is_provided("http://www.roblox.com/asset/?id=42"));
-		assert!(!model.assets.is_provided("rbxassetid://42?version=1"));
+		assert!(!model.assets.is_provided("rbxassetid://42&version=1"));
 		let brought = model.brought;
 		assert!(model.provide("http://www.roblox.com/asset/?id=42", png(8, [0, 255, 0])).is_err(), "given twice");
 		assert_eq!(model.brought, brought);

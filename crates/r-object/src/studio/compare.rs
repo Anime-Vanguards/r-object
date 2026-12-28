@@ -840,8 +840,7 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 		scene::load::read_file(&options.input)?
 	} else {
 		let input = options.input.to_string_lossy();
-		let uri = if input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{input}") } else { input.to_string() };
-		let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
+		let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(&input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
 		scene::load::read_bytes(&fetched.bytes)?
 	};
 	if let Some(select) = &options.select {

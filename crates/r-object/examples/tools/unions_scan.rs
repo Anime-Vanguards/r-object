@@ -42,7 +42,7 @@ pub fn main() -> anyhow::Result<()> {
 		match arg.as_str() {
 			"--all" => all = true,
 			"--props" => show_props = true,
-			"--decode" => decode.extend(args.next()),
+			"--decode" => decode.extend(args.next().map(|uri| r_object_assets::typed_uri(&uri))),
 			_ => files.push(arg),
 		}
 	}

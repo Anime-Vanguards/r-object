@@ -231,6 +231,9 @@ pub fn string(instance: &Instance, name: &str) -> Option<String> {
 /// holds, the class's defaults only when it holds none of them: an emitter saved with the old Texture
 /// alone draws that image, not TextureContent's default sparkles (particle-orient-texture), and one
 /// saved with them empty draws none.
+///
+/// An asset id comes as it is written, white space and all: a Roblox client loads nothing for some spellings
+/// ([`r_object_assets::ContentId::parse`]). Other content comes without the white space around it.
 pub fn content(instance: &Instance, names: &[&str]) -> Option<String> {
 	let uri = |value: &Variant| -> Option<String> {
 		let uri = match value {
@@ -239,8 +242,11 @@ pub fn content(instance: &Instance, names: &[&str]) -> Option<String> {
 			Variant::String(value) => value.clone(),
 			_ => return None,
 		};
-		let uri = uri.trim();
-		(!uri.is_empty()).then(|| uri.to_string())
+		let trimmed = uri.trim();
+		if trimmed.get(..13).is_some_and(|scheme| scheme.eq_ignore_ascii_case("rbxassetid://")) {
+			return Some(uri);
+		}
+		(!trimmed.is_empty()).then(|| trimmed.to_string())
 	};
 	let own: Vec<&Variant> = names.iter().filter_map(|name| instance.properties.get(&rbx_dom_weak::ustr(name))).collect();
 	if !own.is_empty() {
@@ -346,6 +352,23 @@ mod tests {
 			let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("BodyColors").with_property("HeadColor", value));
 			assert_eq!(super::color_or_brick(dom.root(), "HeadColor3", "HeadColor"), expected);
 		}
+	}
+
+	/// An asset id leaves the scene as the file writes it, so one a client loads nothing for never comes to read as an asset:
+	/// not for the white space cut off it, and not for a lenient reading (that is a command's input's alone).
+	#[test]
+	fn an_asset_id_comes_as_the_file_writes_it() {
+		let read = |uri: &str| {
+			let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri(uri)));
+			content(dom.root(), &["TextureContent", "Texture"])
+		};
+		for uri in [" rbxassetid://1", "\nrbxassetid://1&version=2", "rbxassetid://1\t", "RBXASSETID://1", "rbxassetid://1/", "rbxassetid://1?version=2"] {
+			assert_eq!(read(uri).as_deref(), Some(uri));
+			assert!(r_object_assets::ContentId::parse(uri).is_err(), "{uri:?}");
+		}
+		// what isn't an asset id has no such reading: the white space around it goes, as ever
+		assert_eq!(read(" rbxasset://textures/face.png ").as_deref(), Some("rbxasset://textures/face.png"));
+		assert_eq!(read("  "), None);
 	}
 
 	/// A file's own texture properties before the class's defaults (particle-orient-texture)

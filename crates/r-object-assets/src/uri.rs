@@ -1,5 +1,6 @@
 //! Content URI parsing and normalisation.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::AssetError;
@@ -11,8 +12,7 @@ pub enum ContentId {
 	/// leading slash and no `..` components.
 	StudioAsset(String),
 	/// An asset on assetdelivery: `rbxassetid://N`, `rbxassetid://N&version=V` (how Roblox pins a
-	/// version), `rbxassetid://N?version=V`, the `roblox.com/asset/?id=N` URL spellings, assetdelivery
-	/// URLs, bare numeric ids.
+	/// version), the `roblox.com/asset/?id=N` URL spellings, assetdelivery URLs, bare numeric ids.
 	Asset { id: u64, version: Option<u64> },
 	/// `rbxthumb://type=…&id=…&w=…&h=…[&filters=circular]`
 	Thumbnail(Thumbnail),
@@ -77,8 +77,15 @@ impl ThumbnailKind {
 impl ContentId {
 	/// Parses a content URI. Unknown and empty URIs are [`AssetError::InvalidUri`]; strings that look
 	/// like file paths become [`ContentId::File`] (whether or not the file exists).
+	///
+	/// `rbxassetid://` reads as a Roblox client reads it: a spelling it loads nothing for (`N?version=V`, `N/`, an
+	/// upper-case scheme, white space before it) is invalid, and the error says why. What a person types goes through
+	/// [`typed_uri`] first.
 	pub fn parse(uri: &str) -> Result<ContentId, AssetError> {
 		let invalid = || AssetError::InvalidUri(uri.to_string());
+		if let Some(asset) = client_asset(uri) {
+			return asset.map_err(|_| invalid());
+		}
 		let text = uri.trim();
 		if text.is_empty() {
 			return Err(invalid());
@@ -86,9 +93,6 @@ impl ContentId {
 
 		if let Some(rest) = strip_prefix_ci(text, "rbxasset://") {
 			return studio_path(rest).map(ContentId::StudioAsset).ok_or_else(invalid);
-		}
-		if let Some(rest) = strip_prefix_ci(text, "rbxassetid://") {
-			return parse_assetid(rest).ok_or_else(invalid);
 		}
 		if let Some(rest) = strip_prefix_ci(text, "rbxthumb://") {
 			return parse_thumb(rest).map(ContentId::Thumbnail).ok_or_else(invalid);
@@ -114,13 +118,13 @@ impl ContentId {
 	}
 
 	/// Canonical spelling, used as the cache key: `rbxasset://<lowercase path>`,
-	/// `rbxassetid://N[?version=V]`, `rbxthumb://type=…&id=…&w=…&h=…[&filters=circular]`,
+	/// `rbxassetid://N[&version=V]`, `rbxthumb://type=…&id=…&w=…&h=…[&filters=circular]`,
 	/// `file://<absolute path>`.
 	pub fn canonical(&self) -> String {
 		match self {
 			ContentId::StudioAsset(path) => format!("rbxasset://{}", path.to_ascii_lowercase()),
 			ContentId::Asset { id, version: None } => format!("rbxassetid://{id}"),
-			ContentId::Asset { id, version: Some(v) } => format!("rbxassetid://{id}?version={v}"),
+			ContentId::Asset { id, version: Some(v) } => format!("rbxassetid://{id}&version={v}"),
 			ContentId::Thumbnail(t) => format!(
 				"rbxthumb://type={}&id={}&w={}&h={}{}",
 				t.kind.name(),
@@ -134,6 +138,24 @@ impl ContentId {
 				format!("file://{}", absolute.display())
 			}
 		}
+	}
+}
+
+const ASSET_SCHEME: &str = "rbxassetid://";
+
+/// The URI of what a person typed (a command's input): an id alone, or an `rbxassetid://` URI in any case, with white space around it, a
+/// `/` after its id or its version as `?version=V` comes back in the spelling a Roblox client reads. Any other text comes
+/// back as it is. Never for a scene's content, which loads here only where it loads in Roblox ([`ContentId::parse`]).
+pub fn typed_uri(text: &str) -> String {
+	let typed = text.trim();
+	strip_prefix_ci(typed, ASSET_SCHEME).or(Some(typed).filter(|id| id.bytes().all(|b| b.is_ascii_digit()))).and_then(typed_asset).map_or_else(|| text.to_string(), |id| id.canonical())
+}
+
+/// Why a Roblox client loads nothing for `uri`, as [`AssetError::InvalidUri`] ends: empty for text that is no asset id.
+pub(crate) fn refusal(uri: &str) -> String {
+	match client_asset(uri) {
+		Some(Err(why)) => format!(": {why}"),
+		_ => String::new(),
 	}
 }
 
@@ -176,8 +198,40 @@ fn query_pairs(query: &str) -> Vec<(String, String)> {
 		.collect()
 }
 
-fn parse_assetid(rest: &str) -> Option<ContentId> {
-	// An `&` before any `?`: how Roblox spells a pinned version. The `?` spelling below never read these.
+/// An `rbxassetid://` URI as a Roblox client reads it, or why it loads nothing; `None` for any other text.
+///
+/// The id is the digits after the scheme, without the spaces around and between them (`12 3` is asset 123; a tab or a line
+/// break is no such space). A `#` anywhere, any other text after the id, a scheme not in lower case and white space
+/// before it each leave a client with an id it cannot request. A version follows an `&` ([`parse_pinned`]). Measured for
+/// each kind of content: notes/assets.md, "Asset ids".
+fn client_asset(uri: &str) -> Option<Result<ContentId, String>> {
+	let nothing = |why: &str| Some(Err(format!("a Roblox client loads nothing for this content id: {why}")));
+	let Some(rest) = uri.strip_prefix(ASSET_SCHEME) else {
+		let text = uri.trim_start();
+		strip_prefix_ci(text, ASSET_SCHEME)?;
+		return nothing(if text.len() == uri.len() { "its scheme is not in lower case" } else { "white space comes before its scheme" });
+	};
+	if rest.contains('#') {
+		return nothing("it holds a #");
+	}
+	let (id, query) = rest.split_once('&').map_or((rest, None), |(id, query)| (id, Some(query)));
+	let digits = if id.contains(' ') { Cow::Owned(id.replace(' ', "")) } else { Cow::Borrowed(id) };
+	let after = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+	if !after.is_empty() && after.len() < digits.len() {
+		return nothing(&format!("{after:?} follows its id"));
+	}
+	let Some(id) = parse_id(&digits) else {
+		return nothing("it names no asset");
+	};
+	match query.map_or(Some(ContentId::Asset { id, version: None }), |query| parse_pinned(&digits, query)) {
+		Some(asset) => Some(Ok(asset)),
+		None => nothing("it names an asset version by its own id"),
+	}
+}
+
+/// What a person means by the text after `rbxassetid://`: [`typed_uri`].
+fn typed_asset(rest: &str) -> Option<ContentId> {
+	// An `&` before any `?`: how Roblox spells a pinned version
 	if let Some(amp) = rest.find('&')
 		&& rest.find('?').is_none_or(|question| amp < question)
 	{
@@ -195,7 +249,7 @@ fn parse_assetid(rest: &str) -> Option<ContentId> {
 }
 
 /// `rbxassetid://N&version=V[&…]`, the spelling Roblox saves a pinned version in, read the way a Roblox
-/// client reads it: the id with spaces around it at most; no `#` anywhere; keys and values
+/// client reads it: the id without the spaces around and between its digits; no `#` anywhere; keys and values
 /// percent-decoded (`+` a space) and trimmed. Each `version` key, in any case, whose value is an
 /// [`integer`] replaces the one before it, 0 or less meaning the latest version; the first that is
 /// not one (empty, `abc`, `4/`, past i64) ends the reading, keeping what was read. A lowercase `id`
@@ -358,8 +412,6 @@ mod tests {
 	fn asset_spellings() {
 		let cases = [
 			("rbxassetid://123", asset(123, None)),
-			("  RBXASSETID://123/  ", asset(123, None)),
-			("rbxassetid://123?version=4", asset(123, Some(4))),
 			("http://www.roblox.com/asset/?id=123", asset(123, None)),
 			("https://www.roblox.com/asset/?id=123&version=2", asset(123, Some(2))),
 			("http://www.roblox.com/asset?id=123", asset(123, None)),
@@ -375,15 +427,10 @@ mod tests {
 			// how Studio saves a union's Content
 			("https://www.roblox.com//asset/?id=123456789", asset(123456789, None)),
 			("123", asset(123, None)),
-			// `?` before any `&` reads as it always did
-			("rbxassetid://123?version=4&foo=bar", asset(123, Some(4))),
-			("rbxassetid://123?foo=bar&version=4", asset(123, Some(4))),
-			("rbxassetid://123/?version=4&version=5", asset(123, Some(5))),
 		];
 		for (text, expected) in cases {
 			assert_eq!(ContentId::parse(text).unwrap(), expected, "{text}");
 		}
-		assert_eq!(asset(5, Some(2)).canonical(), "rbxassetid://5?version=2");
 	}
 
 	/// `rbxassetid://N&version=V`, how Roblox saves a pinned version, read as a Roblox client loads it
@@ -409,7 +456,7 @@ mod tests {
 			("rbxassetid://123&id=abc", asset(123, None)),
 			// spaces around the id
 			("rbxassetid://123 &version=4", asset(123, Some(4))),
-			("rbxassetid:// 123\t&version=4", asset(123, Some(4))),
+			("rbxassetid:// 123&version=4", asset(123, Some(4))),
 			("rbxassetid://00123&version=4", asset(123, Some(4))),
 			// what reads as the integer
 			("rbxassetid://123&version=04", asset(123, Some(4))),
@@ -456,11 +503,163 @@ mod tests {
 		for (text, expected) in cases {
 			assert_eq!(ContentId::parse(text).unwrap(), expected, "{text}");
 		}
-		// the same asset as the `?` spelling, under one cache key
-		for (pinned, question) in [("rbxassetid://5&version=2", "rbxassetid://5?version=2"), ("rbxassetid://5&Version=02&x=y", "rbxassetid://5?version=2")] {
-			assert_eq!(ContentId::parse(pinned).unwrap().canonical(), ContentId::parse(question).unwrap().canonical(), "{pinned}");
+		// one cache key for every spelling of it
+		assert_eq!(ContentId::parse("rbxassetid://5&Version=02&x=y").unwrap().canonical(), "rbxassetid://5&version=2");
+	}
+
+	/// What a Roblox client says of an id a scene gives (one test for each spelling): `Ok`, the asset it asks for; `Err`, why
+	/// it asks for none. Recorded for every kind of content r-object loads: notes/assets.md, "Asset ids".
+	fn scene_id(uri: &str) -> Result<ContentId, String> {
+		ContentId::parse(uri).map_err(|error| error.to_string())
+	}
+
+	fn loads_nothing(uri: &str, why: &str) {
+		assert_eq!(scene_id(uri), Err(format!("invalid content URI {uri:?}: a Roblox client loads nothing for this content id: {why}")));
+	}
+
+	#[test]
+	fn a_space_after_the_id_is_dropped() {
+		assert_eq!(scene_id("rbxassetid://123 "), Ok(asset(123, None)));
+	}
+
+	#[test]
+	fn a_space_before_the_id_is_dropped() {
+		assert_eq!(scene_id("rbxassetid:// 123"), Ok(asset(123, None)));
+	}
+
+	#[test]
+	fn a_space_in_the_id_is_dropped() {
+		assert_eq!(scene_id("rbxassetid://12 3"), Ok(asset(123, None)));
+	}
+
+	#[test]
+	fn zeros_before_the_id_are_dropped() {
+		assert_eq!(scene_id("rbxassetid://00123"), Ok(asset(123, None)));
+	}
+
+	#[test]
+	fn a_tab_after_the_id_loads_nothing() {
+		loads_nothing("rbxassetid://123\t", "\"\\t\" follows its id");
+	}
+
+	#[test]
+	fn a_line_break_after_the_id_loads_nothing() {
+		loads_nothing("rbxassetid://123\n", "\"\\n\" follows its id");
+	}
+
+	#[test]
+	fn a_tab_in_the_id_loads_nothing() {
+		loads_nothing("rbxassetid://12\t3", "\"\\t3\" follows its id");
+	}
+
+	#[test]
+	fn a_tab_before_a_version_loads_nothing() {
+		loads_nothing("rbxassetid://123\t&version=4", "\"\\t\" follows its id");
+	}
+
+	#[test]
+	fn a_slash_after_the_id_loads_nothing() {
+		loads_nothing("rbxassetid://123/", "\"/\" follows its id");
+	}
+
+	#[test]
+	fn a_slash_before_a_version_loads_nothing() {
+		loads_nothing("rbxassetid://123/&version=4", "\"/\" follows its id");
+	}
+
+	#[test]
+	fn letters_after_the_id_load_nothing() {
+		loads_nothing("rbxassetid://123abc", "\"abc\" follows its id");
+	}
+
+	#[test]
+	fn a_version_after_a_question_mark_loads_nothing() {
+		loads_nothing("rbxassetid://123?version=4", "\"?version=4\" follows its id");
+	}
+
+	#[test]
+	fn another_query_loads_nothing() {
+		loads_nothing("rbxassetid://123?foo=bar&version=4", "\"?foo=bar\" follows its id");
+	}
+
+	#[test]
+	fn an_escaped_space_loads_nothing() {
+		loads_nothing("rbxassetid://123%20", "\"%20\" follows its id");
+	}
+
+	#[test]
+	fn a_plus_before_the_id_loads_nothing() {
+		loads_nothing("rbxassetid://+123", "it names no asset");
+	}
+
+	#[test]
+	fn a_hash_loads_nothing() {
+		loads_nothing("rbxassetid://123#x", "it holds a #");
+	}
+
+	#[test]
+	fn a_hash_before_a_version_loads_nothing() {
+		loads_nothing("rbxassetid://123#x&version=4", "it holds a #");
+	}
+
+	#[test]
+	fn an_upper_case_scheme_loads_nothing() {
+		loads_nothing("RBXASSETID://123", "its scheme is not in lower case");
+	}
+
+	#[test]
+	fn a_mixed_case_scheme_loads_nothing() {
+		loads_nothing("RbxAssetId://123", "its scheme is not in lower case");
+	}
+
+	#[test]
+	fn a_space_before_the_scheme_loads_nothing() {
+		loads_nothing(" rbxassetid://123", "white space comes before its scheme");
+	}
+
+	#[test]
+	fn a_line_break_before_the_scheme_loads_nothing() {
+		loads_nothing("\nrbxassetid://123", "white space comes before its scheme");
+	}
+
+	#[test]
+	fn spaces_in_a_pinned_id_are_dropped() {
+		for uri in ["rbxassetid://12 3&version=4", "rbxassetid://123 &version=4", "rbxassetid:// 123&version=4"] {
+			assert_eq!(scene_id(uri), Ok(asset(123, Some(4))), "{uri}");
 		}
-		assert_eq!(ContentId::parse("rbxassetid://5&version=2").unwrap().canonical(), "rbxassetid://5?version=2");
+	}
+
+	/// A canonical spelling is one a client reads, so it names the same asset when it is read again.
+	#[test]
+	fn a_canonical_spelling_reads_as_itself() {
+		for id in [asset(123, None), asset(123, Some(4))] {
+			assert_eq!(ContentId::parse(&id.canonical()).unwrap(), id);
+		}
+		assert_eq!(asset(123, Some(4)).canonical(), "rbxassetid://123&version=4");
+	}
+
+	/// What a person types may be any spelling these commands ever took; it is read before a scene's reading, not by it.
+	#[test]
+	fn typed_ids_stay_lenient() {
+		let cases = [
+			("  RBXASSETID://123/  ", asset(123, None)),
+			("RbxAssetId://123", asset(123, None)),
+			("rbxassetid://123?version=4", asset(123, Some(4))),
+			("rbxassetid://123?version=4&foo=bar", asset(123, Some(4))),
+			("rbxassetid://123?foo=bar&version=4", asset(123, Some(4))),
+			("rbxassetid://123/?version=4&version=5", asset(123, Some(5))),
+			("rbxassetid://123&version=4", asset(123, Some(4))),
+			("rbxassetid://12 3", asset(123, None)),
+			("123", asset(123, None)),
+			("https://www.roblox.com/asset/?id=123&version=2", asset(123, Some(2))),
+		];
+		for (text, expected) in cases {
+			assert_eq!(ContentId::parse(&typed_uri(text)).unwrap(), expected, "{text}");
+		}
+		assert_eq!(typed_uri(" 123 "), "rbxassetid://123");
+		for text in ["C:/models/a.rbxm", "file:///C:/a%20b.rbxm", " a b.rbxm", "rbxassetid://abc", "rbxassetid://123?version=abc", ""] {
+			assert_eq!(typed_uri(text), text);
+		}
 	}
 
 	#[test]

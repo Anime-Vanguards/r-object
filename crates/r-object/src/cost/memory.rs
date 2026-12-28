@@ -693,11 +693,10 @@ fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 
 /// [`add_uri`] for a map that may be read uncompressed (a Pixelated Decal, Texture or SurfaceAppearance).
 fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool, uncompressed: bool) {
-	let trimmed = uri.trim();
-	if trimmed.is_empty() {
+	if uri.trim().is_empty() {
 		return;
 	}
-	let key = meshes::canonical(trimmed);
+	let key = meshes::canonical(uri);
 	out.entry(key)
 		.and_modify(|item| {
 			item.references += 1;
@@ -705,7 +704,7 @@ fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 			item.uncompressed |= uncompressed;
 		})
 		.or_insert_with(|| TextureWanted {
-			uri: trimmed.to_string(),
+			uri: uri.to_string(),
 			is_normal,
 			uncompressed,
 			gui: false,
@@ -722,8 +721,8 @@ fn add_gui_images(out: &mut BTreeMap<String, TextureWanted>, dom: &rbx_dom_weak:
 			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
 			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
 		{
-			let wanted = out.entry(format!("{} (GUI)", meshes::canonical(image.trim()))).or_insert_with(|| TextureWanted {
-				uri: image.trim().to_string(),
+			let wanted = out.entry(format!("{} (GUI)", meshes::canonical(&image))).or_insert_with(|| TextureWanted {
+				uri: image,
 				is_normal: false,
 				uncompressed: true,
 				gui: true,

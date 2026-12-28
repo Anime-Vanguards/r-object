@@ -3,7 +3,7 @@
 //! - `rbxasset://path` → the local Roblox Studio install, looked up in `PlatformContent/pc/`, then
 //!   `content/`, then `ExtraContent/` (see `studio.rs` for detection and the evidence for the order);
 //!   the old avatar meshes (`fonts/head.mesh`, ...) → the installed files they match
-//! - `rbxassetid://N`, `rbxassetid://N&version=V` (or `?version=V`),
+//! - `rbxassetid://N`, `rbxassetid://N&version=V`,
 //!   `http(s)://www.roblox.com/asset/?id=N` (and the other asset URL spellings), bare numeric ids →
 //!   assetdelivery.roblox.com (public route first, then an Open Cloud API key's route, then the
 //!   account cookie; a refusal carries assetdelivery's reason, [`RefusalReason`]), then the CDN
@@ -66,7 +66,7 @@ pub use fetcher::Fetcher;
 pub use ratelimit::{PROBE_AFTER, RateLimit, Waiting};
 pub use sniff::sniff_kind;
 pub use stamp::{FileSnapshot, FileStamp};
-pub use uri::{ContentId, Thumbnail, ThumbnailKind};
+pub use uri::{ContentId, Thumbnail, ThumbnailKind, typed_uri};
 pub use warm::{BATCH, Download, WarmReport};
 
 use cache::{DiskCache, MemoryCache, Meta, Refusal};
@@ -306,7 +306,7 @@ impl Fetched {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AssetError {
-	#[error("invalid content URI {0:?}")]
+	#[error("invalid content URI {0:?}{why}", why = uri::refusal(.0))]
 	InvalidUri(String),
 	#[error("{0} not found")]
 	NotFound(String),

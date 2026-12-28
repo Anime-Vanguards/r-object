@@ -86,7 +86,7 @@ one's are all asked for again. A part whose asset is missing draws without it, a
 Roblox install (`rbxasset://`) are never there; r-object's own stand-ins draw in their place.
 
 The demo page has one file for an asset ID, and `asset_id(uri)` gives that ID. It gives none for an asset pinned to a version
-(`rbxassetid://42?version=1`) or for a thumbnail (`rbxthumb://`): those are other files than the asset's own, so the demo page
+(`rbxassetid://42&version=1`) or for a thumbnail (`rbxthumb://`): those are other files than the asset's own, so the demo page
 lists them as missing rather than draw the wrong picture. The module takes them like any other asset, each version as its own,
 from a page that has files for them.
 

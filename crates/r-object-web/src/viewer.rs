@@ -214,7 +214,7 @@ fn compiled_ahead(renderer: &Renderer, scene: Option<&Scene>, quality: Option<u3
 }
 
 /// The ID of the asset a URI names, for a page that has a file per asset. None for what such a file is not: an asset pinned to
-/// a version (`rbxassetid://42?version=1`), a thumbnail (`rbxthumb://`), a file of a Roblox install or a local one.
+/// a version (`rbxassetid://42&version=1`), a thumbnail (`rbxthumb://`), a file of a Roblox install or a local one.
 #[wasm_bindgen]
 pub fn asset_id(uri: &str) -> Option<String> {
 	crate::model::asset_id(uri).map(|id| id.to_string())

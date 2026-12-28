@@ -178,7 +178,7 @@ fn resolve(document: &Document, ids: &InstanceIds, target: &str, classes: &[Stri
 	};
 	let mut found: Vec<Ref> = if let Some(mesh) = target.strip_prefix("mesh:") {
 		let mesh = mesh.trim();
-		let wanted = super::meshes::canonical(if mesh.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{mesh}") } else { mesh.to_string() }.as_str());
+		let wanted = super::meshes::canonical(&r_object_assets::typed_uri(mesh));
 		let mut hits: Vec<(String, Ref)> = ids
 			.all()
 			.filter_map(|(referent, id)| {

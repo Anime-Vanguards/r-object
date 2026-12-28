@@ -719,8 +719,7 @@ pub(crate) fn input_bytes(renderer: &Renderer, input: &str) -> Result<Vec<u8>> {
 	if path.is_file() {
 		return std::fs::read(path).with_context(|| format!("reading {}", path.display()));
 	}
-	let uri = if input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{input}") } else { input.to_string() };
-	let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
+	let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
 	Ok(fetched.bytes.to_vec())
 }
 
@@ -1097,8 +1096,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 		input_untrusted += usize::from(untrusted);
 		(scene, cached)
 	} else {
-		let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-		let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
+		let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(&job.input)).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
 		let mut document = scene::load::read_bytes(&fetched.bytes)?;
 		document.keep_invisible = job.collision.is_some();
 		if let Some(select) = &job.select {
@@ -1322,8 +1320,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				let mut document = if path.is_file() {
 					scene::load::read_file(path)?
 				} else {
-					let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-					scene::load::read_bytes(&renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{}: {error}", job.input))?.bytes)?
+					scene::load::read_bytes(&renderer.assets.fetch(&r_object_assets::typed_uri(&job.input)).map_err(|error| anyhow::anyhow!("{}: {error}", job.input))?.bytes)?
 				};
 				if let Some(select) = &job.select {
 					document.select(select)?;

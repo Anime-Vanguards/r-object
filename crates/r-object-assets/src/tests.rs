@@ -492,7 +492,7 @@ fn concurrent_fetches_share_one_download() {
 	});
 	let a = assets(AssetConfig::new(temp_state("dedup")), endpoints(&ad, &cdn), false);
 
-	let spellings = ["rbxassetid://5", "http://www.roblox.com/asset/?id=5", "5", "rbxassetid://5/"];
+	let spellings = ["rbxassetid://5", "http://www.roblox.com/asset/?id=5", "5", "rbxassetid://5 "];
 	let results: Vec<_> = std::thread::scope(|scope| {
 		let handles: Vec<_> = (0..16).map(|i| {
 			let a = a.clone();
@@ -532,13 +532,17 @@ fn both_pinned_version_spellings_share_one_download() {
 	assert_eq!((fetched.source, fetched.bytes.as_slice()), (Source::Network, MESH));
 	assert!(fetched.downloaded());
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/88/version/3"]);
-	assert!(first.inner.disk.read_meta("rbxassetid://88?version=3").is_some());
+	assert!(first.inner.disk.read_meta("rbxassetid://88&version=3").is_some());
 
-	// the `?` spelling is the same entry: in memory, and in the disk cache for another instance
-	assert_eq!(first.fetch("rbxassetid://88?version=3").unwrap().bytes, MESH);
+	// a web address of the same version is the same entry: in memory, and in the disk cache for another instance
+	let web = "https://www.roblox.com/asset/?id=88&version=3";
+	assert_eq!(first.fetch(web).unwrap().bytes, MESH);
 	let second = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert_eq!(second.fetch("rbxassetid://88?version=3").unwrap().source, Source::DiskCache);
+	assert_eq!(second.fetch(web).unwrap().source, Source::DiskCache);
 	assert_eq!(second.fetch("rbxassetid://88&version=3").unwrap().source, Source::DiskCache);
+	// and what a person types with a `?` is it too, which a scene's `?` is not: a client loads nothing for that
+	assert_eq!(second.fetch(&crate::typed_uri("rbxassetid://88?version=3")).unwrap().source, Source::DiskCache);
+	assert!(matches!(second.fetch("rbxassetid://88?version=3"), Err(AssetError::InvalidUri(_))));
 	assert_eq!(ad.requests().len(), 1);
 	assert_eq!(cdn.requests().len(), 1);
 }
@@ -1048,7 +1052,7 @@ fn a_broker_carries_what_the_cookie_would() {
 	let a = via_broker(config, endpoints(&ad, &cdn), &broker);
 	let fetched = a.fetch("rbxassetid://42").unwrap();
 	assert_eq!((fetched.bytes.as_slice(), fetched.source), (MESH, Source::Network));
-	assert_eq!(a.fetch("rbxassetid://42?version=3").unwrap().bytes, MESH);
+	assert_eq!(a.fetch("rbxassetid://42&version=3").unwrap().bytes, MESH);
 
 	// the public route as ever, then the same request behind the broker with the token
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/42", "/v1/assetId/42/version/3"]);
@@ -1290,7 +1294,7 @@ fn an_api_key_goes_only_to_open_clouds_route() {
 	let a = with_key(config, with_open_cloud(endpoints(&ad, &cdn), &oc), false);
 	let fetched = a.fetch("rbxassetid://42").unwrap();
 	assert_eq!((fetched.bytes.as_slice(), fetched.source), (MESH, Source::Network));
-	assert_eq!(a.fetch("rbxassetid://42?version=3").unwrap().bytes, MESH);
+	assert_eq!(a.fetch("rbxassetid://42&version=3").unwrap().bytes, MESH);
 
 	// the public route first, then the same asset on the key's route with the key alone
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/42", "/v1/assetId/42/version/3"]);

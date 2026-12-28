@@ -2,7 +2,7 @@
 //   cargo run -p r-object --release --example tools -- mesh_bounds <uri>...
 pub fn main() -> anyhow::Result<()> {
 	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { repo_dir: Some(std::env::current_dir()?), ..r_object_assets::AssetConfig::new(r_object::output::state_dir()) });
-	for uri in std::env::args().skip(1) {
+	for uri in std::env::args().skip(1).map(|uri| r_object_assets::typed_uri(&uri)) {
 		let fetched = assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
 		let mesh = r_object_mesh::decode_any(&fetched.bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
 		let mut low = [f32::MAX; 3];

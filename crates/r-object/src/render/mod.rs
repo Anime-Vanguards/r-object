@@ -1876,6 +1876,13 @@ fn variant_unloadable(variant: &crate::scene::MaterialVariant) -> bool {
 	[&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten().any(|uri| local(uri))
 }
 
+/// Why a client cannot ask for one of `variant`'s maps (`rbxassetid://1/`), which it then makes no pack of any of, as with an
+/// asset that does not exist. `None` where it can, and for a map it takes for none at all ([`names_no_map`]).
+fn variant_unaskable(variant: &crate::scene::MaterialVariant) -> Option<String> {
+	let maps = [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask];
+	maps.into_iter().flatten().filter(|uri| uri.starts_with("rbxassetid://")).find_map(|uri| r_object_assets::ContentId::parse(uri).err()).map(|error| error.to_string())
+}
+
 /// Whether a MaterialVariant with a map whose asset id Roblox will not give draws as a client draws it, without its maps at
 /// half its colour (unless `R_OBJECT_VARIANT_REFUSED_MAPS=0`: in its whole colour, as before).
 /// [`Renderer::variant_refused`]
@@ -1887,10 +1894,34 @@ fn variant_refused_maps() -> bool {
 /// Whether the asset store's answer for an asset id is Roblox's own that it will not give it: not found, or refused (401,
 /// 403, 409). Asked through [`r_object_assets::Assets::local_only`], which never downloads, it gives those only for a
 /// refusal the store remembers, which it does once the refusal is final; offline, not downloaded yet, timed out or rate
-/// limited (429) is no such answer.
+/// limited (429) is no such answer. A spelling that no client can ask for ([`r_object_assets::ContentId::parse`]) is never
+/// given either.
 #[doc(hidden)]
 pub fn refused_for_good(error: &r_object_assets::AssetError) -> bool {
-	matches!(error, r_object_assets::AssetError::NotFound(_) | r_object_assets::AssetError::Http { status: 401 | 403 | 404 | 409, .. })
+	matches!(error, r_object_assets::AssetError::InvalidUri(_) | r_object_assets::AssetError::NotFound(_) | r_object_assets::AssetError::Http { status: 401 | 403 | 404 | 409, .. })
+}
+
+/// Whether a map of a SurfaceAppearance or a MaterialVariant is an asset id a client takes for no map at all: its scheme is not
+/// in lower case, or has white space before it. The surface draws as one without that map, where any other id it gets nothing
+/// for (`rbxassetid://1/`, an asset that does not exist) leaves it without its look (notes/assets.md, "Asset ids").
+fn names_no_map(uri: &str) -> bool {
+	const SCHEME: &str = "rbxassetid://";
+	!uri.starts_with(SCHEME) && uri.trim_start().get(..SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
+/// `of`, a SurfaceAppearance or a MaterialVariant, without the maps a client takes for none ([`names_no_map`]): `missing` says why for
+/// each. `maps` are its maps, `own` the same of a copy.
+fn with_read_maps<'a, T: Clone>(of: &'a T, maps: [&Option<String>; 5], own: fn(&mut T) -> [&mut Option<String>; 5], path: &str, missing: &mut Vec<String>) -> std::borrow::Cow<'a, T> {
+	if !maps.into_iter().flatten().any(|uri| names_no_map(uri)) {
+		return std::borrow::Cow::Borrowed(of);
+	}
+	let mut read = of.clone();
+	for map in own(&mut read) {
+		if let Some(error) = map.take_if(|uri| names_no_map(uri)).and_then(|uri| r_object_assets::ContentId::parse(&uri).err()) {
+			missing.push(format!("{path}: {error}"));
+		}
+	}
+	std::borrow::Cow::Owned(read)
 }
 
 /// Whether `error` is the GPU's refusal of a load it has no room for ([`GPU_FULL`]).
@@ -11088,6 +11119,10 @@ impl Renderer {
 			}
 			self.composite_loads(key, &part.path, missing, stand_ins)
 		});
+		let appearance = part.surface_appearance.as_ref().map(|appearance| {
+			let maps = [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask];
+			with_read_maps(appearance, maps, |own| [&mut own.color_map, &mut own.normal_map, &mut own.metalness_map, &mut own.roughness_map, &mut own.emissive_mask], &part.path, missing)
+		});
 		let mut pack_proofs: Vec<(String, resources::StampProof)> = Vec::new();
 		let mut pack_or = |pack: Option<&String>, maps: [Option<String>; 5]| -> [Option<String>; 5] {
 			// the per-map properties win; a published pack fills in when they are all empty
@@ -11108,7 +11143,7 @@ impl Renderer {
 				None => maps,
 			}
 		};
-		if let Some(appearance) = &part.surface_appearance {
+		if let Some(appearance) = &appearance {
 			// its maps one by one, a published pack's where it names none of its own
 			{
 				let [color, normal, metalness, roughness, pack_emissive] =
@@ -11191,7 +11226,11 @@ impl Renderer {
 		} else if in_draw::shows_material(part) {
 			// material textures: the part's MaterialVariant (or the base material's override), else
 			// the built-in material's maps; the colour map's texels sRGB-encoded
-			let variant = materials.variant(part.material, &part.material_variant);
+			let variant = materials.variant(part.material, &part.material_variant).map(|variant| {
+				let maps = [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask];
+				with_read_maps(variant, maps, |own| [&mut own.color_map, &mut own.normal_map, &mut own.metalness_map, &mut own.roughness_map, &mut own.emissive_mask], &part.path, missing)
+			});
+			let variant = variant.as_deref();
 			material.varied = variant.is_some();
 			// (what the variant's colour map's alpha does: set with the map)
 			let mut variant_alpha = 0;
@@ -11208,14 +11247,17 @@ impl Renderer {
 			}
 			let local = variant.is_some_and(variant_unloadable);
 			// (a live frame never waits for the store's answer: its maps stream in, the variant drawn whole meanwhile)
-			let refused = if local || streaming.is_some() || !self.assets.allows_fetches() || !variant_refused_maps() {
+			let unaskable = variant.and_then(variant_unaskable);
+			let refused = if unaskable.is_some() {
+				unaskable
+			} else if local || streaming.is_some() || !self.assets.allows_fetches() || !variant_refused_maps() {
 				None
 			} else {
 				// (a terrain's older picture is the place's own, no pack a client makes of a MaterialVariant's maps: what it has, it shows)
 				variant.filter(|_| old_materials::laid(part.material, &part.material_variant).is_none()).and_then(|variant| self.variant_refused(variant, stand_ins))
 			};
 			let maps = if local || refused.is_some() {
-				// a map that is a local file a client never loads, or an asset id Roblox will not give, and then makes no
+				// a map that is a local file a client never loads, or an asset id it can't ask for or Roblox will not give, and then makes no
 				// pack of the variant's maps: it draws the part without any of them, in its colour at half
 				// (materials::VARIANT_UNLOADED_ALBEDO names the recordings: a local ColorMap, an id that does not exist,
 				// and a NormalMap that never loads with no ColorMap, draw alike)

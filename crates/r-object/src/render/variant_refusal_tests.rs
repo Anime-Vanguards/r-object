@@ -146,3 +146,30 @@
 		assert!(!refused_for_good(&AssetError::Offline { uri: ID.into() }));
 		assert!(!refused_for_good(&AssetError::Network { uri: ID.into(), detail: "timed out".into() }));
 	}
+
+	/// A map id that a client can't ask for (a `/` after it, a `?version=`) halves the variant's colour as one that does not exist
+	/// does, on whichever map, offline too (there is nothing to ask), and says why; one it doesn't take for an asset id (its
+	/// scheme in capitals, white space before it) is no map, and the variant keeps its whole colour. (Rendered client
+	/// 0.751.0.7511587: notes/assets.md, "Asset ids".)
+	#[test]
+	fn a_map_id_no_client_reads_halves_the_variant_or_is_no_map() {
+		let state = FixtureState::new("variant-unread");
+		let renderer = renderer(state.path(), true);
+		let part = crate::scene::Part { path: "Block".into(), material: 256, material_variant: "Bad".into(), ..super::lightgrid::tests::block(Vec3::splat(-2.0), Vec3::splat(2.0)) };
+		let why = "a Roblox client loads nothing for this content id: ";
+		for (uri, albedo, reason) in [
+			("rbxassetid://1/", materials::VARIANT_UNLOADED_ALBEDO, "\"/\" follows its id"),
+			("rbxassetid://1?version=2", materials::VARIANT_UNLOADED_ALBEDO, "\"?version=2\" follows its id"),
+			("RBXASSETID://1", 1.0, "its scheme is not in lower case"),
+			("\nrbxassetid://1", 1.0, "white space comes before its scheme"),
+		] {
+			for normal in [false, true] {
+				let map = |here: bool| here.then(|| uri.to_string());
+				let materials = Materials { variants: vec![crate::scene::MaterialVariant { color_map: map(!normal), normal_map: map(normal), ..variant() }], ..Materials::default() };
+				let mut missing = Vec::new();
+				let material = renderer.part_material(&part, &materials, &mut missing, None, None);
+				assert_eq!(material.albedo, albedo, "{uri:?}");
+				assert!(missing.iter().any(|line| line.contains(&format!("{why}{reason}"))), "{uri:?}: {missing:?}");
+			}
+		}
+	}

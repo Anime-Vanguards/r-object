@@ -2,13 +2,14 @@
 //!
 //! Disk layout: `<state_dir>/assets/<2 hex>/<32 hex>.bin` (content) and `.json` (metadata: uri,
 //! fetch time, source host, size, sniffed kind), named by the FNV-1a 128-bit hash of the canonical
-//! URI; `.refused` remembers a download the API refused (its status, until when, why). Files are written to a unique temporary name in the same directory and renamed into place,
+//! URI (a pinned version's as [`disk_key`] spells it); `.refused` remembers a download the API refused (its status, until when, why). Files are written to a unique temporary name in the same directory and renamed into place,
 //! so readers in any process see either nothing or a complete file. No secret is ever written.
 //!
 //! A cached file is never written into, only replaced by a rename. So one file may have several
 //! names (hard links: another state dir's download taken on a miss, [`crate::AssetConfig::shared`],
 //! or identical files linked by `r-object clean`), and replacing one name leaves the others as they were.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,12 +21,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Fetched, FileStamp, RefusalReason};
 
-/// FNV-1a, 128 bits, as 32 hex digits.
+/// The spelling a cached file goes by on disk, in its name's hash and its metadata: `?version=V` for a pinned version, as
+/// every cache written before the canonical URI was `&version=V` has it (and builds from then share the content store).
+fn disk_key(key: &str) -> Cow<'_, str> {
+	match key.strip_prefix("rbxassetid://").and_then(|rest| rest.split_once("&version=")) {
+		Some((id, version)) => Cow::Owned(format!("rbxassetid://{id}?version={version}")),
+		None => Cow::Borrowed(key),
+	}
+}
+
+/// FNV-1a of `key`'s [`disk_key`], 128 bits, as 32 hex digits.
 pub(crate) fn hash_key(key: &str) -> String {
 	const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
 	const PRIME: u128 = 0x0000000001000000000000000000013b;
 	let mut hash = OFFSET;
-	for b in key.as_bytes() {
+	for b in disk_key(key).as_bytes() {
 		hash ^= *b as u128;
 		hash = hash.wrapping_mul(PRIME);
 	}
@@ -154,7 +164,7 @@ impl DiskCache {
 		if let Some(store) = &self.store {
 			let (store_bin, store_json) = files(store, &hash);
 			if let Ok(bytes) = std::fs::read(&store_bin) {
-				if meta_of(&store_json).is_some_and(|meta| meta.uri == key && meta.size == bytes.len()) {
+				if meta_of(&store_json).is_some_and(|meta| meta.uri == disk_key(key) && meta.size == bytes.len()) {
 					crate::store::touch(&store_bin);
 					crate::store::touch(&store_json);
 					// a failed link only costs the next process the same lookup
@@ -187,7 +197,7 @@ impl DiskCache {
 				continue;
 			};
 			// one its metadata disagrees with (damaged, or written into through another name) is left
-			if meta_of(&shared_json).is_some_and(|meta| meta.uri != key || meta.size != bytes.len()) {
+			if meta_of(&shared_json).is_some_and(|meta| meta.uri != disk_key(key) || meta.size != bytes.len()) {
 				continue;
 			}
 			// a failed link only costs the next process the same lookup
@@ -222,7 +232,7 @@ impl DiskCache {
 		let (bin, json) = self.paths(key);
 		write_atomic(&bin, bytes)?;
 		// (compact: nothing reads it but `read`, and every asset has one)
-		let text = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+		let text = serde_json::to_vec(&Meta { uri: disk_key(key).into_owned(), ..meta.clone() }).map_err(std::io::Error::other)?;
 		write_atomic(&json, &text)?;
 		self.publish(&hash_key(key));
 		Ok(())
@@ -234,7 +244,7 @@ impl DiskCache {
 		let (src_bin, _) = self.paths(source_key);
 		let (bin, json) = self.paths(key);
 		link_atomic(&src_bin, &bin)?;
-		let text = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+		let text = serde_json::to_vec(&Meta { uri: disk_key(key).into_owned(), ..meta.clone() }).map_err(std::io::Error::other)?;
 		write_atomic(&json, &text)?;
 		self.publish(&hash_key(key));
 		Ok(())
@@ -494,6 +504,31 @@ mod tests {
 		let leftovers = std::fs::read_dir(dir.join("x")).unwrap().count();
 		assert_eq!(leftovers, 1);
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A pinned version's file keeps the name and the metadata every cache made before had for it (`?version=V`), in a state dir
+	/// and in the content store that older builds share: this one's downloads are theirs, and theirs this one's.
+	#[test]
+	fn a_pinned_versions_files_keep_their_older_name() {
+		let root = std::env::temp_dir().join(format!("r-object-assets-older-name-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let store = root.join("store");
+		let name = "fb7f15dc6dc5ffc78acf6795df18f77f"; // hash_key("rbxassetid://88?version=3") of those builds
+		let (old_bin, old_json) = files(&store.join("assets"), name);
+		let meta = |uri: &str| Meta { uri: uri.into(), fetched_at: 1, source_host: "test".into(), size: 7, kind: "bin".into() };
+		write_atomic(&old_json, &serde_json::to_vec(&meta("rbxassetid://88?version=3")).unwrap()).unwrap();
+		write_atomic(&old_bin, b"payload").unwrap();
+		write_atomic(&files(&root.join("a/assets"), name).0.with_extension("refused"), br#"{"status":404,"until":100}"#).unwrap();
+		let key = crate::ContentId::Asset { id: 88, version: Some(3) }.canonical();
+		let disk = DiskCache::new(&root.join("a"), &[], Some(&store));
+		assert_eq!(disk.read_refusal(&key, 0).map(|refusal| refusal.status), Some(404));
+		assert_eq!(disk.read(&key).as_deref(), Some(&b"payload"[..]), "an older build's download");
+
+		let disk = DiskCache::new(&root.join("b"), &[], None);
+		disk.write(&key, b"payload", &meta(&key)).unwrap();
+		assert_eq!(disk.paths(&key), files(&root.join("b/assets"), name));
+		assert_eq!(disk.read_meta(&key).unwrap().uri, "rbxassetid://88?version=3", "what an older build looks for");
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	#[test]
