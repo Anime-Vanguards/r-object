@@ -196,6 +196,9 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 	let light_charge = if quality.per_pixel_lights { weight::LIGHT } else { 0.0 };
 	let shadow_charge = if sun_shadows { weight::SUN_SHADOW } else { 0.0 };
 	let weights: Vec<f64> = scene.parts.iter().map(|part| shading_weight(part)).collect();
+	// sums per part and per light, in the maps once every pixel is counted: (pixels, units, light evaluations) and (pixels, units)
+	let mut of_part: Vec<(u64, f64, u64)> = vec![(0, 0.0, 0); layers.opaque.iter().copied().max().unwrap_or(0) as usize];
+	let mut of_light: Vec<(u64, f64)> = vec![(0, 0.0); lights.len()];
 	for (index, (&opaque, &depth)) in layers.opaque.iter().zip(&layers.depth).enumerate() {
 		if opaque == 0 || depth <= 0.0 {
 			out.sky_units += weight::SKY * per_pixel;
@@ -204,8 +207,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		}
 		let part = opaque as usize - 1;
 		let shade = weights.get(part).copied().unwrap_or(weight::PLAIN) + shadow_charge;
-		*out.part_pixels.entry(part).or_default() += 1;
-		*out.part_units.entry(part).or_default() += shade * per_pixel;
+		of_part[part].0 += 1;
+		of_part[part].1 += shade * per_pixel;
 		let mut cost = shade;
 		if !lights.is_empty() {
 			let (x, y) = ((index % width as usize) as f32, (index / width as usize) as f32);
@@ -213,20 +216,31 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			let distance = camera.near / depth;
 			let point = camera.eye + right * (ndc.0 * tan * aspect * distance) + up * (ndc.1 * tan * distance) + look * distance;
 			let mut reached = 0u16;
-			for light in &lights {
+			for (light, sums) in lights.iter().zip(&mut of_light) {
 				if light.holds(point) {
 					reached += 1;
-					*out.light_pixels.entry(light.index).or_default() += 1;
-					*out.light_units.entry(light.index).or_default() += light_charge * per_pixel;
+					sums.0 += 1;
+					sums.1 += light_charge * per_pixel;
 				}
 			}
 			if reached > 0 {
 				out.lights[index] = reached;
-				*out.part_light_pixels.entry(part).or_default() += reached as u64;
+				of_part[part].2 += reached as u64;
 				cost += light_charge * reached as f64;
 			}
 		}
 		out.cost[index] = cost as f32;
+	}
+	for (part, &(pixels, units, lit)) in of_part.iter().enumerate().filter(|(_, sums)| sums.0 > 0) {
+		out.part_pixels.insert(part, pixels);
+		out.part_units.insert(part, units);
+		if lit > 0 {
+			out.part_light_pixels.insert(part, lit);
+		}
+	}
+	for (light, &(pixels, units)) in lights.iter().zip(&of_light).filter(|(_, sums)| sums.0 > 0) {
+		out.light_pixels.insert(light.index, pixels);
+		out.light_units.insert(light.index, units);
 	}
 	// see-through parts and decals: the renderer counted their fragments per part and per pixel
 	for (part, &fragments) in layers.part_blended.iter().enumerate() {

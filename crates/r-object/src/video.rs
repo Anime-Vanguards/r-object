@@ -23,6 +23,7 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::scene::extract::{Reuse, scene_reuse};
 use crate::job::{SceneCache, ViewResult, input_bytes, input_name};
 use crate::output;
 use crate::render::camera::CameraSpec;
@@ -1463,25 +1464,6 @@ fn take_kept<'s>(kept: &Mutex<Vec<Kept<'s>>>, time: f32) -> Option<Kept<'s>> {
 /// (`R_OBJECT_DOCUMENT_PER_THREAD=1`), as before copies shared their instances.
 fn a_document_per_thread() -> bool {
 	std::env::var("R_OBJECT_DOCUMENT_PER_THREAD").as_deref() == Ok("1")
-}
-
-/// What [`scene_reuse`] and [`frame_reuse`] are set to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Reuse {
-	On,
-	Off,
-	Check,
-}
-
-/// Whether a clip's frames reuse the extraction of the roots its playback never changes
-/// (`R_OBJECT_SCENE_REUSE`: `off`, or `check`: compare every frame's scene with its whole extraction).
-fn scene_reuse() -> Reuse {
-	static REUSE: OnceLock<Reuse> = OnceLock::new();
-	*REUSE.get_or_init(|| match std::env::var("R_OBJECT_SCENE_REUSE").as_deref() {
-		Ok("off") => Reuse::Off,
-		Ok("check") => Reuse::Check,
-		_ => Reuse::On,
-	})
 }
 
 /// Whether a frame whose scene and camera are the frame before's ([`same_scene`]) is that frame's image

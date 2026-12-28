@@ -1034,7 +1034,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			let cost = crate::cost::timeline::run(
 				renderer,
 				&mut document,
-				playback.as_ref(),
+				playback,
 				options,
 				tl,
 				&job.views,

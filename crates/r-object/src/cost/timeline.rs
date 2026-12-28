@@ -531,7 +531,7 @@ fn camera_in(camera: &CameraSpec, scene: &Scene) -> Result<CameraSpec> {
 pub fn run(
 	renderer: &Renderer,
 	document: &mut Document,
-	playback: Option<&Playback>,
+	playback: Option<Playback>,
 	options: &CostOptions,
 	tl: &TimelineOptions,
 	views: &[NamedView],
@@ -586,7 +586,7 @@ pub fn run(
 		}
 	}
 
-	let mut owned_playback = playback.cloned().unwrap_or_default();
+	let mut owned_playback = playback.unwrap_or_default();
 	let natural_info = owned_playback.natural_end_info(document);
 	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info)?;
 	let tracks = (tl.every_frame && recorded_grid(&owned_playback, &times)).then(|| changing_tracks(&owned_playback, &times));
@@ -712,6 +712,9 @@ pub fn run(
 	let mut resolved = owned_playback.resolve_at(document, times[0] as f32)?;
 	let mut mesh_cache: HashMap<String, Result<Arc<MeshStats>, String>> = HashMap::new();
 	let mut mem_collector = options.memory.then(MemoryCollector::default);
+	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
+	let reuse = crate::scene::extract::scene_reuse();
+	let mut roots = (reuse != crate::scene::extract::Reuse::Off).then(|| crate::scene::extract::RootReuse::new(document, &resolved.touched()));
 	let mut frame_paths = None;
 	let mut inst_acc: BTreeMap<String, InstAcc> = BTreeMap::new();
 	let mut frames = Vec::with_capacity(times.len());
@@ -734,7 +737,13 @@ pub fn run(
 		}
 		let undo = resolved.apply_state(document)?;
 		let step = (|| -> Result<()> {
-			let mut scene = crate::scene::extract::extract(document);
+			let mut scene = match &mut roots {
+				Some(roots) => crate::scene::extract::extract_reusing(document, roots, &undo),
+				None => crate::scene::extract::extract(document),
+			};
+			if reuse == crate::scene::extract::Reuse::Check && scene != crate::scene::extract::extract(document) {
+				bail!("R_OBJECT_SCENE_REUSE=check: the scene at {t} s with its untouched roots extracted once differs from the whole extraction");
+			}
 			resolved.apply_history(document, &mut scene);
 			lend(&mut scene)?;
 
@@ -1557,8 +1566,8 @@ mod tests {
 		let out1 = temp.join("tl1");
 		std::fs::create_dir_all(&out0).unwrap();
 		std::fs::create_dir_all(&out1).unwrap();
-		run(&renderer, &mut doc, Some(&playback), &cost_opts, &tl_opts, &views, None, None, &out0, None, "test.rbxm", false, &|_| Ok(())).unwrap();
-		run(&renderer, &mut doc, Some(&playback), &cost_opts, &tl_opts, &views, None, None, &out1, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &cost_opts, &tl_opts, &views, None, None, &out0, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &cost_opts, &tl_opts, &views, None, None, &out1, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 
 		// Determinism: byte-identical timeline.json and analysis.txt across repeats.
 		assert_eq!(std::fs::read(out0.join("timeline.json")).unwrap(), std::fs::read(out1.join("timeline.json")).unwrap());
@@ -1644,7 +1653,7 @@ mod tests {
 		let out_desk = temp.join("desk");
 		std::fs::create_dir_all(&out_desk).unwrap();
 		let desk_opts = CostOptions { attribute: true, pixels: false, preset: Some("desktop".into()), no_images: true, memory: false, ..Default::default() };
-		run(&renderer, &mut doc, Some(&playback), &desk_opts, &tl_opts, &views, None, None, &out_desk, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &desk_opts, &tl_opts, &views, None, None, &out_desk, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let tl_str = std::fs::read_to_string(out_desk.join("timeline.json")).unwrap();
 		let txt_str = std::fs::read_to_string(out_desk.join("analysis.txt")).unwrap();
 		let tl_val: serde_json::Value = serde_json::from_str(&tl_str).unwrap();
@@ -1660,7 +1669,7 @@ mod tests {
 		let out_mem = temp.join("desk_mem");
 		std::fs::create_dir_all(&out_mem).unwrap();
 		let mem_opts = CostOptions { memory: true, ..desk_opts };
-		run(&renderer, &mut doc, Some(&playback), &mem_opts, &tl_opts, &views, None, None, &out_mem, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &mem_opts, &tl_opts, &views, None, None, &out_mem, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let mem_str = std::fs::read_to_string(out_mem.join("timeline.json")).unwrap();
 		let mem_val: serde_json::Value = serde_json::from_str(&mem_str).unwrap();
 		assert_eq!(mem_val["memory"]["kind"].as_str(), Some("upper-bound-estimate"));
@@ -1863,7 +1872,7 @@ mod tests {
 		let out_auto = temp.join("auto");
 		std::fs::create_dir_all(&out_auto).unwrap();
 		let tl_auto = TimelineOptions { start: 0.0, duration: None, auto_duration: true, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
-		run(&renderer, &mut doc, Some(&pb_with_burst), &cost_opts, &tl_auto, &views, None, None, &out_auto, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb_with_burst.clone()), &cost_opts, &tl_auto, &views, None, None, &out_auto, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_auto: serde_json::Value = serde_json::from_slice(&std::fs::read(out_auto.join("timeline.json")).unwrap()).unwrap();
 		let t_auto = std::fs::read_to_string(out_auto.join("analysis.txt")).unwrap();
 		assert_eq!(j_auto["durationSource"]["mode"], "auto");
@@ -1959,7 +1968,7 @@ mod tests {
 		let out_pass = temp.join("pass");
 		std::fs::create_dir_all(&out_pass).unwrap();
 		let pass_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some("draws=500,triangles=500k,ms=50".into()), fail_over_budget: true, ..Default::default() };
-		let rep_pass = run(&renderer, &mut doc, Some(&pb), &pass_opts, &tl_opts, &views, None, None, &out_pass, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_pass = run(&renderer, &mut doc, Some(pb.clone()), &pass_opts, &tl_opts, &views, None, None, &out_pass, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert_eq!(rep_pass.over_budget, 0);
 		let j_pass: serde_json::Value = serde_json::from_slice(&std::fs::read(out_pass.join("timeline.json")).unwrap()).unwrap();
 		let t_pass = std::fs::read_to_string(out_pass.join("analysis.txt")).unwrap();
@@ -1973,7 +1982,7 @@ mod tests {
 		let out_fail = temp.join("fail");
 		std::fs::create_dir_all(&out_fail).unwrap();
 		let fail_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some("draws=1".into()), fail_over_budget: true, ..Default::default() };
-		let rep_fail = run(&renderer, &mut doc, Some(&pb), &fail_opts, &tl_opts, &views, None, None, &out_fail, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_fail = run(&renderer, &mut doc, Some(pb.clone()), &fail_opts, &tl_opts, &views, None, None, &out_fail, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert!(rep_fail.over_budget > 0, "over-budget timeline must set CostReport.over_budget > 0");
 		let j_fail: serde_json::Value = serde_json::from_slice(&std::fs::read(out_fail.join("timeline.json")).unwrap()).unwrap();
 		let t_fail = std::fs::read_to_string(out_fail.join("analysis.txt")).unwrap();
@@ -1993,7 +2002,7 @@ mod tests {
 		let out_worst = temp.join("worst_only");
 		std::fs::create_dir_all(&out_worst).unwrap();
 		let worst_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some(format!("draws={mid}")), fail_over_budget: true, ..Default::default() };
-		let rep_worst = run(&renderer, &mut doc, Some(&pb), &worst_opts, &tl_opts, &views, None, None, &out_worst, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_worst = run(&renderer, &mut doc, Some(pb.clone()), &worst_opts, &tl_opts, &views, None, None, &out_worst, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert!(rep_worst.over_budget > 0);
 		let j_worst: serde_json::Value = serde_json::from_slice(&std::fs::read(out_worst.join("timeline.json")).unwrap()).unwrap();
 		assert!(!j_worst["budget"]["worstFrame"]["over"].as_array().unwrap().is_empty());
@@ -2034,7 +2043,7 @@ mod tests {
 		let out_a = temp.join("before");
 		std::fs::create_dir_all(&out_a).unwrap();
 		let opts_a = CostOptions { attribute: true, pixels: false, no_images: true, top: Some(1), explain: vec!["Root.Mover".into()], ..Default::default() };
-		run(&renderer, &mut doc, Some(&pb), &opts_a, &tl_opts, &views, None, None, &out_a, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb.clone()), &opts_a, &tl_opts, &views, None, None, &out_a, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let j_a: serde_json::Value = serde_json::from_slice(&std::fs::read(out_a.join("timeline.json")).unwrap()).unwrap();
 		let t_a = std::fs::read_to_string(out_a.join("analysis.txt")).unwrap();
 		assert_eq!(j_a["topInstances"].as_array().unwrap().len(), 1, "--top 1 must cap topInstances");
@@ -2049,7 +2058,7 @@ mod tests {
 		let out_bad = temp.join("bad_explain");
 		std::fs::create_dir_all(&out_bad).unwrap();
 		let opts_bad = CostOptions { attribute: true, pixels: false, no_images: true, explain: vec!["Root.DoesNotExist".into()], ..Default::default() };
-		assert!(run(&renderer, &mut doc, Some(&pb), &opts_bad, &tl_opts, &views, None, None, &out_bad, None, "test.rbxm", false, &|_| Ok(())).is_err());
+		assert!(run(&renderer, &mut doc, Some(pb.clone()), &opts_bad, &tl_opts, &views, None, None, &out_bad, None, "test.rbxm", false, &|_| Ok(())).is_err());
 
 		// --compare compares two timeline runs and warns on rule/preset changes.
 		let out_b = temp.join("after");
@@ -2058,7 +2067,7 @@ mod tests {
 		pb_smaller.actions[0].emit = Some(Emit::Count(5));
 		let tl_b = TimelineOptions { all_emitters_running: true, ..tl_opts.clone() };
 		let opts_b = CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() };
-		run(&renderer, &mut doc, Some(&pb_smaller), &opts_b, &tl_b, &views, None, None, &out_b, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb_smaller.clone()), &opts_b, &tl_b, &views, None, None, &out_b, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let j_b: serde_json::Value = serde_json::from_slice(&std::fs::read(out_b.join("timeline.json")).unwrap()).unwrap();
 		let cmp_lines = compare_timelines(&j_b, &out_a).unwrap();
 		let cmp_text = cmp_lines.join("\n");
@@ -2105,7 +2114,7 @@ mod tests {
 			let out = temp.join(name);
 			std::fs::create_dir_all(&out).unwrap();
 			let options = CostOptions { attribute: true, pixels, no_images: true, memory: true, preset: Some("desktop".into()), ..Default::default() };
-			run(renderer, &mut document, Some(&playback), &options, &timeline, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(()))?;
+			run(renderer, &mut document, Some(playback.clone()), &options, &timeline, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(()))?;
 			Ok::<_, anyhow::Error>(std::fs::read(out.join("timeline.json"))?)
 		};
 		assert!(report(&counting, "counting", false).unwrap() == report(&drawing, "drawing", false).unwrap());
@@ -2140,7 +2149,7 @@ mod tests {
 		let mut particles = |every_frame, recorded| {
 			let pb = Playback { frames: if recorded { Some(times.clone()) } else { None }, ..pb.clone() };
 			let timeline = TimelineOptions { times: Some(times.clone()), every_frame, ..Default::default() };
-			run(&renderer, &mut doc, Some(&pb), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+			run(&renderer, &mut doc, Some(pb.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 			let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
 			assert!(told["frames"].as_array().unwrap().iter().all(|f| f.get("replayWork").is_none()));
 			told["frames"].as_array().unwrap().iter().map(|frame| frame["particles"].as_u64().unwrap()).collect::<Vec<_>>()
@@ -2155,7 +2164,7 @@ mod tests {
 		let grid = vec![0.0, 0.25];
 		let recorded = Playback { play: true, frames: Some(grid.clone()), ..pb };
 		let timeline = TimelineOptions { times: Some(grid), every_frame: true, ..Default::default() };
-		run(&renderer, &mut doc, Some(&recorded), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(recorded.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
 		assert_eq!(told["frames"][1]["replayWork"], serde_json::json!({ "tracks": 0, "worldParts": 1 }));
 		let _ = std::fs::remove_dir_all(&temp);
@@ -2217,7 +2226,7 @@ mod tests {
 		let cost_opts = CostOptions { attribute: true, pixels: true, preset: Some("phone".into()), no_images: true, ..Default::default() };
 		let out = temp.join("out");
 		std::fs::create_dir_all(&out).unwrap();
-		run(&renderer, &mut doc, Some(&pb), &cost_opts, &tl_opts, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb.clone()), &cost_opts, &tl_opts, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 
 		let j: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("timeline.json")).unwrap()).unwrap();
 		let txt = std::fs::read_to_string(out.join("analysis.txt")).unwrap();

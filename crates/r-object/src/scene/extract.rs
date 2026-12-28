@@ -181,6 +181,27 @@ struct FrameChanges {
 	joints_hold: bool,
 }
 
+/// What a switch that reuses work between frames is set to ([`scene_reuse`], and a clip's frames, video.rs).
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reuse {
+	On,
+	Off,
+	Check,
+}
+
+/// Whether the frames of a clip or a costed timeline reuse the extraction of the roots their playback never changes
+/// (`R_OBJECT_SCENE_REUSE`: `off`, or `check`: compare every frame's scene with its whole extraction).
+#[doc(hidden)]
+pub fn scene_reuse() -> Reuse {
+	static REUSE: std::sync::OnceLock<Reuse> = std::sync::OnceLock::new();
+	*REUSE.get_or_init(|| match std::env::var("R_OBJECT_SCENE_REUSE").as_deref() {
+		Ok("off") => Reuse::Off,
+		Ok("check") => Reuse::Check,
+		_ => Reuse::On,
+	})
+}
+
 /// A clip's document's walk cut into stretches, the entries of those that read only their own
 /// instances as last walked, and what the moment's state had changed in them then
 /// ([`extract_reusing`]). A clone goes on from what is kept so far, for a document that is a copy of this one's
