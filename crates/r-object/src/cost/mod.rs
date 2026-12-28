@@ -1815,25 +1815,20 @@ pub struct TestedGroup {
 	pub hidden: u64,
 }
 
-/// An instance path's names: `A.B["C.d"].E` is A, B, C.d, E.
-pub fn path_names(path: &str) -> Vec<&str> {
-	let mut names = Vec::new();
-	let mut rest = path;
-	while !rest.is_empty() {
-		if let Some(quoted) = rest.strip_prefix("[\"") {
-			let end = quoted.find("\"]").unwrap_or(quoted.len());
-			names.push(&quoted[..end]);
-			rest = quoted.get(end + 2..).unwrap_or("");
-		} else {
-			let end = rest.find(['.', '[']).unwrap_or(rest.len());
-			if end > 0 {
-				names.push(&rest[..end]);
-			}
-			rest = &rest[end..];
-		}
-		rest = rest.strip_prefix('.').unwrap_or(rest);
+/// An instance path's names ([`crate::scene::load::path_steps`]): `A.B["C.d"].E` is A, B, C.d, E. What isn't a path is one name.
+pub fn path_names(path: &str) -> Vec<String> {
+	crate::scene::load::path_steps(path).unwrap_or_else(|_| vec![path.to_string()])
+}
+
+/// The path an instance's path leads on from: `A.B` for `A.B["C.d"]`.
+pub fn parent_path(path: &str) -> String {
+	let mut names = path_names(path);
+	names.pop();
+	let mut parent = String::new();
+	for name in &names {
+		crate::scene::load::push_segment(&mut parent, name);
 	}
-	names
+	parent
 }
 
 /// The model or folder an object belongs to for [`TestedGroup`]: its nearest ancestor with a name of
@@ -3915,6 +3910,13 @@ mod tests {
 	#[test]
 	fn tested_objects_group_by_their_named_model() {
 		assert_eq!(path_names(r#"Map.Assets.Bush["Plane.049"].Leaf"#), vec!["Map", "Assets", "Bush", "Plane.049", "Leaf"]);
+		// a name that holds a double quote is written in single ones; what isn't a path is one name
+		assert_eq!(path_names(r#"Map['5" pipe [old]'].Leaf"#), vec!["Map", r#"5" pipe [old]"#, "Leaf"]);
+		assert_eq!(path_names("Map.[x['y"), vec!["Map.[x['y"]);
+		assert!(path_names("").is_empty());
+		for (path, parent) in [("Map.Leaf", "Map"), (r#"Map.Bush["Plane.049"]"#, "Map.Bush"), (r#"Map["v1.2"].Leaf"#, r#"Map["v1.2"]"#), ("Map", ""), ("", "")] {
+			assert_eq!(parent_path(path), parent, "{path}");
+		}
 		assert_eq!(tested_group("MainLobby.Assets.Model.Model.challengedoor1.default"), "challengedoor1 (MainLobby.Assets.Model.Model)");
 		assert_eq!(tested_group("MainLobby.Assets.Model.Part"), "loose parts in MainLobby.Assets.Model");
 		assert_eq!(tested_group(r#"Map.Assets.Bush["Plane.049"]"#), "Bush (Map.Assets)");

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{Analysis, Batch, Cluster, Count, CostReport, Kind, Pass, ViewCost};
+use super::{Analysis, Batch, Cluster, Count, CostReport, Kind, Pass, ViewCost, parent_path, path_names};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +57,8 @@ fn split(label: &str) -> (&str, &str) {
 
 /// What a batch's first instance is called (the last name of its path), to tell ids apart.
 fn named(batch: &Batch) -> String {
-	batch.examples.first().map(|path| path.rsplit(['.', '/']).next().unwrap_or(path).to_string()).unwrap_or_default()
+	let name = batch.examples.first().and_then(|path| path_names(path).pop()).unwrap_or_default();
+	name.rsplit('/').next().unwrap_or(&name).to_string()
 }
 
 /// What RenderFidelity Performance would change for one mesh in one view. Roblox steps a mesh down
@@ -242,8 +243,7 @@ pub fn opportunities(analysis: &Analysis, batches: &[Batch]) -> Vec<Opportunity>
 	let mut emitters: BTreeMap<String, usize> = BTreeMap::new();
 	for batch in batches.iter().filter(|batch| batch.kind == Kind::Emitter) {
 		let path = &analysis.items[batch.items[0]].path;
-		let parent = path.rsplit_once('.').map(|(parent, _)| parent.to_string()).unwrap_or_default();
-		*emitters.entry(parent).or_default() += 1;
+		*emitters.entry(parent_path(path)).or_default() += 1;
 	}
 	let emitter_count = batches.iter().filter(|batch| batch.kind == Kind::Emitter).count() as u64;
 	if emitter_count > 0 {
@@ -759,6 +759,25 @@ mod tests {
 	use glam::{Affine3A, Vec3};
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::NumberRange;
+
+	/// A batch is called by its first copy's whole name, dots, quotes and all.
+	#[test]
+	fn a_batch_is_called_by_its_copys_whole_name() {
+		for (name, called) in [("Gate 2.5", "Gate 2.5"), ("5\" pipe [old]", "5\" pipe [old]"), ("Wall", "Wall")] {
+			let mut model = ModelBuilder::new("Root");
+			model.part(&PartSpec { name: name.into(), size: Vec3::splat(4.0), ..Default::default() });
+			let document = model.into_document();
+			let scene = crate::scene::extract::extract(&document);
+			let state = std::env::temp_dir().join(format!("r-object-report-name-test-{}", std::process::id()));
+			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+			let options = super::super::CostOptions::default();
+			let camera = CameraSpec::LookAt { eye: [0.0, 12.0, 30.0], target: [0.0; 3], fov: 70.0 }.place(None, 1644, 1116);
+			let view = Analysis::new(&scene, &document, &assets, &options).view("test", &camera, 1644.0 / 1116.0, &options);
+			let batch = view.batches.iter().find(|batch| batch.kind == Kind::Part).unwrap();
+			assert_eq!(named(batch), called, "{:?}", batch.examples);
+			let _ = std::fs::remove_dir_all(&state);
+		}
+	}
 
 	#[test]
 	fn opportunities_order_is_deterministic_on_tied_emitters() {
