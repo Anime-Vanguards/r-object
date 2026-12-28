@@ -13,6 +13,7 @@
 
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
 
 use glam::Vec3;
 use rbx_dom_weak::types::{Color3, Color3uint8, Content, ContentId, Enum, Ref, Vector3};
@@ -43,8 +44,11 @@ type Pixel = [i32; 3];
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
 pub(super) struct Bench {
 	pub(super) renderer: Renderer,
-	_state: FixtureState,
+	_state: Arc<FixtureState>,
 }
+
+/// The images of [`Bench::sharing`], by who asks for them ([`Varied`]'s five, [`bench`], [`ramp`]).
+static SHARED: [Mutex<Weak<FixtureState>>; 7] = [const { Mutex::new(Weak::new()) }; 7];
 
 /// An image 16 texels a side from its texels' colours.
 fn image(texel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<[u8; 4]> {
@@ -68,7 +72,21 @@ impl Bench {
 		for (path, _) in files {
 			renderer.assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
 		}
-		Self { renderer, _state: state }
+		Self { renderer, _state: Arc::new(state) }
+	}
+
+	/// [`Bench::new`] with a renderer of its own over a folder that every test running just now shares: a test only reads the
+	/// images, and each has a thread of its own, so with a folder a thread every test wrote and deleted them anew (some
+	/// seven hundred files). The last test that uses the folder deletes it.
+	fn sharing(of: usize, images: impl FnOnce() -> Vec<(String, Vec<[u8; 4]>)>, files: &[(&str, Vec<u8>)]) -> Self {
+		let mut shared = SHARED[of].lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+		if let Some(state) = shared.upgrade() {
+			drop(shared);
+			return Self { renderer: Views::renderer_in(&state), _state: state };
+		}
+		let bench = Self::new(&images(), files);
+		*shared = Arc::downgrade(&bench._state);
+		bench
 	}
 
 	/// The scene from 10 studs before the face at -Z, nothing missing.
@@ -258,26 +276,29 @@ fn listed(varied: Varied) -> Rc<Bench> {
 	}
 	BENCHES.with(|benches| {
 		benches[varied as usize].get_or_init(|| {
-			let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
-			// (a table at a time: maps that both list are the same image)
-			for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
-				// (CrackedLava glows where it is bright and rough, render::texels::LAVA_GLOW: at this none of its stand-ins does)
-				let rough = if *name == "CrackedLava" { 120 } else { 255 };
-				let stand_ins = [
-					if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
-					// 30 degrees up the picture, the high sun straight on it
-					if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
-					if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
-					if varied == Varied::Roughness { [40, 40, 40, 255] } else { [rough, rough, rough, 255] },
-				];
-				// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
-				for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
-					if !images.iter().any(|(known, _)| known == id) {
-						images.push((id.to_string(), flat(color)));
+			let images = || {
+				let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
+				// (a table at a time: maps that both list are the same image)
+				for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
+					// (CrackedLava glows where it is bright and rough, render::texels::LAVA_GLOW: at this none of its stand-ins does)
+					let rough = if *name == "CrackedLava" { 120 } else { 255 };
+					let stand_ins = [
+						if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
+						// 30 degrees up the picture, the high sun straight on it
+						if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
+						if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
+						if varied == Varied::Roughness { [40, 40, 40, 255] } else { [rough, rough, rough, 255] },
+					];
+					// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
+					for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
+						if !images.iter().any(|(known, _)| known == id) {
+							images.push((id.to_string(), flat(color)));
+						}
 					}
 				}
-			}
-			Rc::new(Bench::new(&images, &[]))
+				images
+			};
+			Rc::new(Bench::sharing(varied as usize, images, &[]))
 		}).clone()
 	})
 }
@@ -369,7 +390,7 @@ fn bench() -> Rc<Bench> {
 				// black in each tile's left half, white in its right
 				(BLACK_WHITE, image(|x, _| if x < 8 { [0, 0, 0, 255] } else { [255; 4] })),
 			];
-			Rc::new(Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]))
+			Rc::new(Bench::sharing(5, || images.map(|(id, pixels)| (id.to_string(), pixels)).into(), &[]))
 		};
 	}
 	BENCH.with(Rc::clone)
@@ -2469,8 +2490,8 @@ fn ramp(name: &str, use_2022: bool, seconds: f32) -> Vec<i32> {
 	thread_local! {
 		static BENCH: Rc<Bench> = {
 			let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
-			let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
-			Rc::new(Bench::new(&images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))]))
+			let images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
+			Rc::new(Bench::sharing(6, || images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))]))
 		};
 	}
 	let bench = BENCH.with(Rc::clone);

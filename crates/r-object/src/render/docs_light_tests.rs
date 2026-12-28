@@ -34,9 +34,15 @@ impl Views {
 			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 			std::fs::write(path, bytes).unwrap();
 		}
-		let gpu = crate::render::test_gpu();
+		Self { renderer: Self::renderer_in(&state), state }
+	}
+
+	/// A renderer over the files [`Views::with_studio`] made in `state`.
+	#[doc(hidden)]
+	pub fn renderer_in(state: &FixtureState) -> Renderer {
+		let content = state.path().join("content");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+		Renderer::new(crate::render::test_gpu(), assets).expect("a renderer")
 	}
 
 	#[doc(hidden)]
