@@ -1,6 +1,6 @@
 //! The pictures the recorded tests read. Several tests read one picture, so it is drawn once and kept; a picture is 2880 x 1620
 //! pixels (18.7 MB) and there are over a hundred, which kept whole for the run's end took 2 GB. Each is packed in bands of rows,
-//! a reader unpacks the bands it looks at, and only the last ones read stay ([`MOST`]): the tests of one picture run close
+//! a reader unpacks the bands it looks at, and only the last ones read stay ([`most`]): the tests of one picture run close
 //! together, and one asked for after it has gone is drawn again.
 
 use std::cell::OnceCell;
@@ -8,12 +8,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The rows packed together: a point's 4 x 4 pixels take one band or two.
 const BAND: usize = 16;
-/// The most bytes of packed pictures kept: about 25 of them, more than any module has.
-const MOST: usize = 64 << 20;
+/// The most bytes of packed pictures kept, about 25 of them, more than any module has (`R_OBJECT_TEST_PICTURES_MB` sets it).
+fn most() -> usize {
+	std::env::var("R_OBJECT_TEST_PICTURES_MB").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(64) << 20
+}
 
-/// Held while a picture of the recordings' size is drawn: the GPU draws them one after another whoever asks, and each takes
-/// 0.3 GB of its own beside the targets renderers share.
-pub(super) fn one_at_a_time() -> MutexGuard<'static, ()> {
+/// Held while a picture of the recordings' size is drawn, or a test draws clips that keep their shadows: the GPU draws them one
+/// after another whoever asks, and each takes 0.3 GB and more of its own beside the targets renderers share.
+#[doc(hidden)]
+pub fn one_at_a_time() -> MutexGuard<'static, ()> {
 	static DRAWING: Mutex<()> = Mutex::new(());
 	DRAWING.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -41,14 +44,16 @@ impl Packed {
 }
 
 /// A kept picture as one test reads it, its rows unpacked as they are looked at.
-pub(super) struct Picture {
+#[doc(hidden)]
+pub struct Picture {
 	packed: Arc<Packed>,
 	bands: Vec<OnceCell<Vec<u8>>>,
 }
 
 impl Picture {
 	/// A picture that one test alone reads, nothing missing.
-	pub(super) fn of(rgba: &[u8], width: u32) -> Self {
+	#[doc(hidden)]
+	pub fn of(rgba: &[u8], width: u32) -> Self {
 		let bands = rgba.chunks(BAND * width as usize * 4).map(|band| OnceCell::from(band.to_vec())).collect();
 		Self { packed: Arc::new(Packed { width: width as usize, height: rgba.len() / (width as usize * 4), bands: Vec::new(), missing: Vec::new() }), bands }
 	}
@@ -58,7 +63,8 @@ impl Picture {
 		Self { packed, bands }
 	}
 
-	pub(super) fn missing(&self) -> &[String] {
+	#[doc(hidden)]
+	pub fn missing(&self) -> &[String] {
 		&self.packed.missing
 	}
 
@@ -68,7 +74,8 @@ impl Picture {
 	}
 
 	/// The pixel at column `x` of row `y`: red, green, blue, alpha.
-	pub(super) fn at(&self, x: usize, y: usize) -> [u8; 4] {
+	#[doc(hidden)]
+	pub fn at(&self, x: usize, y: usize) -> [u8; 4] {
 		let width = self.packed.width;
 		assert!(x < width && y < self.packed.height, "({x}, {y}) of {width} x {}", self.packed.height);
 		let band = self.bands[y / BAND].get_or_init(|| zstd::bulk::decompress(&self.packed.bands[y / BAND], BAND * width * 4).expect("a band packed here"));
@@ -77,15 +84,30 @@ impl Picture {
 	}
 
 	/// The mean of the 4 x 4 pixels round a point, per channel.
-	pub(super) fn level(&self, [x, y]: [usize; 2]) -> [f32; 3] {
-		let mut sums = [0.0f32; 3];
-		for index in 0..16 {
-			let pixel = self.at(x - 2 + index % 4, y - 2 + index / 4);
-			for (sum, level) in sums.iter_mut().zip(pixel) {
-				*sum += level as f32;
+	#[doc(hidden)]
+	pub fn level(&self, at: [usize; 2]) -> [f32; 3] {
+		self.mean(at, 4)
+	}
+
+	/// The mean of the `side` x `side` pixels round a point, per channel.
+	#[doc(hidden)]
+	pub fn mean(&self, [x, y]: [usize; 2], side: usize) -> [f32; 3] {
+		let (left, top) = (x - side / 2, y - side / 2);
+		self.over([[left, top], [left + side, top + side]])
+	}
+
+	/// The mean of an area's pixels, per channel: its left and top, its right and bottom, these two not in it.
+	#[doc(hidden)]
+	pub fn over(&self, [[left, top], [right, bottom]]: [[usize; 2]; 2]) -> [f32; 3] {
+		let mut sums = [0.0f64; 3];
+		for y in top..bottom {
+			for x in left..right {
+				for (sum, level) in sums.iter_mut().zip(self.at(x, y)) {
+					*sum += f64::from(level);
+				}
 			}
 		}
-		sums.map(|sum| sum / 16.0)
+		sums.map(|sum| (sum / ((right - left) * (bottom - top)) as f64) as f32)
 	}
 }
 
@@ -97,7 +119,7 @@ struct Shelf {
 }
 
 impl Shelf {
-	const fn new(most: usize) -> Self {
+	fn new(most: usize) -> Self {
 		Self { pictures: Mutex::new(Vec::new()), most }
 	}
 
@@ -121,19 +143,22 @@ impl Shelf {
 }
 
 /// A picture's place among the kept ones: a static's, so its address is its own for the whole run.
-pub(super) struct Place {
+#[doc(hidden)]
+pub struct Place {
 	/// Held while it is drawn: tests that ask for it together draw it once
 	drawing: Mutex<()>,
 }
 
 impl Place {
-	pub(super) const fn new() -> Self {
+	#[doc(hidden)]
+	pub const fn new() -> Self {
 		Self { drawing: Mutex::new(()) }
 	}
 
 	/// The picture kept here, or drawn now by `draw` (its RGBA pixels, their width and what was missing).
-	pub(super) fn picture(&'static self, draw: impl FnOnce() -> (Vec<u8>, u32, Vec<String>)) -> Picture {
-		static KEPT: Shelf = Shelf::new(MOST);
+	#[doc(hidden)]
+	pub fn picture(&'static self, draw: impl FnOnce() -> (Vec<u8>, u32, Vec<String>)) -> Picture {
+		static KEPT: std::sync::LazyLock<Shelf> = std::sync::LazyLock::new(|| Shelf::new(most()));
 		self.picture_on(&KEPT, draw)
 	}
 

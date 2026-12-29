@@ -187,7 +187,7 @@ def load(root, kind, name):
 def enum_items(root, name):
 	page = load(root, "enums", name)
 	if not page:
-		return []
+		raise SystemExit(f"documented: the docs have no page for the enum {name}, whose items the list should hold: was it renamed?")
 	return [i["name"] for i in page["items"] if not i.get("deprecation_message") and "NotBrowsable" not in (i.get("tags") or [])]
 
 

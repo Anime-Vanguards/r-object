@@ -12,6 +12,7 @@ board.json names are there.
 """
 
 import argparse
+import base64
 import concurrent.futures as futures
 import hashlib
 import importlib.util
@@ -22,8 +23,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
+import zlib
+from contextlib import ExitStack
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +36,7 @@ ROOT = HERE.parent.parent
 SCENES = HERE / "scenes"
 # Place files a case's scene is (kit.case place_file)
 PLACES = HERE / "places"
+RETIRED = HERE / "retired.json"
 GROUPS = HERE / "groups"
 CACHE = Path(os.environ.get("BOARD_CACHE", "board-cache"))
 RUNS = Path(os.environ.get("BOARD_RUNS", "board-runs"))
@@ -42,12 +48,19 @@ MACHINE = json.loads((CACHE / "machine.json").read_text()) if (CACHE / "machine.
 # The recording the Roblox frames come from (BOARD_CACHE/client.json): `id` names its folder under refs/, `build`, `studio`
 # and `source` are what board.json and the page say about it.
 CLIENT = json.loads((CACHE / "client.json").read_text(encoding="utf-8")) if (CACHE / "client.json").exists() else None
-# Scenes whose frames come from another recording than CLIENT's (score --refs-from): key -> that recording's client entry
-# ({id, build, studio, source}); its takes are in BOARD_CACHE/refs/<its id>/<key>. The board's client cannot record them.
+# A case from another recording (render and score --refs-from): key -> client entry. Its takes are under
+# BOARD_CACHE/refs/<its id>/<key>, or <directory>/<key> for a recording kept in its own folder.
 REFS_FROM = {}
 # Scenes that draw a downloaded texture, each with the recorder's takes whose own log shows every texture it draws loaded
-# (score --checked-takes): no other take of the recorder's may score them
+# (render and score --checked-takes): no other take of the recorder's may score them
 CHECKED_TAKES = {}
+# Scenes whose textures the client places anew every time a part is made (score --texture-spreads; textures.py, README.md "Textures that move"):
+# how far the client's own pictures lie apart on each of the figures their textured parts are judged by. `images` reads the material images
+# Roblox's Materials page lists (score --texture-images).
+TEXTURES = {"scenes": {}, "images": None}
+# Whether a scene is drawn with its parts' textures where one of its takes shows them (render and score --texture-starts; starts.py, README.md
+# "Where a take's textures start")
+STARTS = {"on": False}
 SCHEMA = 1
 
 
@@ -66,7 +79,7 @@ def load_groups(only=None, per_group=0):
 	sys.path.insert(0, str(HERE))
 	out = []
 	mods = []
-	restorable = restored()
+	restorable, gone = restored(), retired()
 	for path in sorted(GROUPS.glob("*.py")):
 		if path.name.startswith("_"):
 			continue
@@ -78,7 +91,7 @@ def load_groups(only=None, per_group=0):
 		spec.loader.exec_module(mod)
 		mods.append((getattr(mod, "ORDER", 50), gid, mod))
 	for _, gid, mod in sorted(mods, key=lambda m: (m[0], m[1])):
-		cases = mod.cases()
+		cases = [c for c in mod.cases() if f"{gid}/{c['name']}" not in gone]
 		names = [c["name"] for c in cases]
 		dupes = {n for n in names if names.count(n) > 1}
 		if dupes:
@@ -91,6 +104,11 @@ def load_groups(only=None, per_group=0):
 			cases = cases[:: max(1, len(cases) // per_group)][:per_group]
 		out.append((gid, mod.TITLE, cases))
 	return out
+
+
+def retired():
+	"""The scenes no longer on the board (retired.json), each with the scene that asks its question now and why the old one couldn't be decided."""
+	return json.loads(RETIRED.read_text(encoding="utf-8"))
 
 
 def restored():
@@ -123,8 +141,9 @@ def case_key(c):
 	"""What decides a case's pixels: its scene's sources, Context, camera, size, quality, settle and frames."""
 	body = {"prelude": code(source("_board")), "builder": code(source(c["scene"])), "context": c["context"],
 		"camera": c["camera"], "size": c["size"], "quality": c["quality"], "settle": c["settle"], "frames": c["frames"]}
-	if "time" in c:
-		body["time"] = c["time"]
+	for name in ("time", "view", "at"):
+		if name in c:
+			body[name] = c[name]
 	if c.get("place_file"):
 		body["place_file"] = hashlib.sha256((PLACES / c["place_file"]).read_bytes()).hexdigest()
 	if c.get("gui"):
@@ -261,6 +280,13 @@ def lighting_sets(c):
 		"--set", f"Lighting.PrioritizeLightingQuality={'true' if prioritize else 'false'}"]
 
 
+def map_sets(c):
+	"""The uploaded maps of a case's plates (scenes/appearance.luau). A script may not write a SurfaceAppearance's maps, only a saved place
+	holds them, so r-object takes them as playback sets."""
+	return [text for n, plate in enumerate(c["context"].get("plates") or [], 1) for name, uri in plate["maps"].items() if isinstance(uri, str)
+		for text in ("--set", f"Plate{n}.SurfaceAppearance.{name}Content={uri}")]
+
+
 def r_object_script(c, ctx=None):
 	"""The .luau input r-object renders for a case: the prelude, the case's Context (r-object's side of it) and its builder."""
 	ctx = r_object_side(c)[0] if ctx is None else ctx
@@ -325,31 +351,219 @@ def emits(c):
 	return walk((c.get("context") or {}).get("world"))
 
 
-def render_case(c, r_object, out, extra=(), extra_env=None):
-	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
-	(classes.py draws the same view without shadows, without AO and with part ids)."""
-	d = out / c["group"]
-	d.mkdir(parents=True, exist_ok=True)
-	name = c.get("draw_key", c["key"])  # (flat_case draws under a name of its own, its takes and settings the case's)
-	png = d / f"{name}.png"
-	script = d / f"{name}.luau"
-	ctx, place = r_object_side(c)
-	text = r_object_script(c, ctx)
+def render_camera(c, size):
 	# The client sets Camera.FieldOfView, while --camera draws the value as given.
 	cam = {"mode": "lookAt", **c["camera"]}
 	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
 	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
 	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
-	size = recorded_view(c) or tuple(c["size"])
-	if size != tuple(c["size"]):
+	# (a case that names its view gives the camera of the whole of it)
+	if size != tuple(c["size"]) and "view" not in c:
 		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
 		if cam["fov"] > 120.0:
-			return c, f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}"
+			raise ValueError(f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}")
 	# Camera.FieldOfView "is clamped between 1 and 120 degrees" (the Camera reference), and the client clamps the value it
 	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
 	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
-	vdir = d / name
-	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
+	return cam
+
+
+def needs_flat(c):
+	return has_maps(c) and not c.get("place_file")
+
+
+DRAWING = {}  # frame -> the lock of whoever draws it (render_case)
+SHARING_FAILED = set()  # (pool, reason) already told (tell_once)
+
+
+def write_new(path, text):
+	"""Writes `path` as a new file: a run may hold another run's files as hard links, and writing into one would change both."""
+	new = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}")
+	new.write_text(text, encoding="utf-8")
+	new.replace(path)
+
+
+def pack(text):
+	"""A long text as <name>.given.json keeps it: deflated (read_given opens it again)."""
+	return {"deflate": base64.b85encode(zlib.compress(text.encode(), 9)).decode()}
+
+
+# --- frames that are there already ---
+
+def frame_pool():
+	"""The folder of frames several runs share, or None: off, unless whoever starts the drawing names one in BOARD_FRAME_POOL. (Not a setting of
+	the machine: what draws frames to throw them away, such as loop.py, would leave them all in it.)"""
+	named = os.environ.get("BOARD_FRAME_POOL", "")
+	return None if named.lower() in ("", "0", "off", "none") else Path(named)
+
+
+def make_pool(pool):
+	"""Makes the folder with a rule its files get as they are made: nobody writes into them. Unlike the read-only mark the rule leaves the names
+	alone, so a run can still replace or delete its own frame, and no other run's changes. The rule is there before the folder has its name."""
+	if pool.is_dir():
+		return
+	pool.parent.mkdir(parents=True, exist_ok=True)
+	new = Path(tempfile.mkdtemp(prefix=f".{pool.name}-", dir=pool.parent))
+	try:
+		if os.name == "nt":
+			# (everyone; for files only, in every folder below: no writing of data, no adding to it)
+			subprocess.run(["icacls", str(new), "/deny", "*S-1-1-0:(OI)(IO)(WD,AD)"], capture_output=True, check=True, timeout=60)
+		new.rename(pool)
+	except OSError:
+		if not pool.is_dir():
+			raise
+	finally:
+		if new.is_dir():
+			new.rmdir()
+
+
+def open_beside(path, flags):
+	"""os.open for a file of the pool, which another run may be giving its name at this moment. The rename holds the name until it returns, and
+	Windows refuses Python's own open meanwhile, because that open doesn't let others delete the file. This one does."""
+	if os.name != "nt":
+		return os.open(path, flags)
+	import ctypes
+	import msvcrt
+	create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+	create.argtypes, create.restype = [ctypes.c_wchar_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p], ctypes.c_void_p
+	# (GENERIC_WRITE or GENERIC_READ; others may read, write and delete; a file that is there)
+	handle = create(str(path), 0x40000000 if flags & os.O_WRONLY else 0x80000000, 7, None, 3, 0, None)
+	if handle == ctypes.c_void_p(-1).value:
+		code = ctypes.get_last_error()
+		raise OSError(None, ctypes.FormatError(code), str(path), code)
+	return msvcrt.open_osfhandle(handle, flags)
+
+
+def takes_no_writing(path):
+	"""Whether a file of the pool refuses to be written into, asked of the file itself."""
+	try:
+		os.close(open_beside(path, os.O_WRONLY))
+	except PermissionError:
+		return True
+	return False
+
+
+def drive_of(path):
+	"""The drive a path really is on: a run's folder may be a junction to another one. (The nearest folder there is, for one still to be made.)"""
+	return next(p for p in (path, *path.parents) if p.exists()).stat().st_dev
+
+
+def tell_once(pool, kind, text):
+	"""Says why frames are not shared, once for each kind of reason and not for every frame."""
+	if (pool, kind) not in SHARING_FAILED:
+		SHARING_FAILED.add((pool, kind))
+		print(f"board: {text}", file=sys.stderr, flush=True)
+
+
+def fit_to_share(pool, path, data):
+	"""Whether a file of the pool has exactly these bytes and can't be written into."""
+	with open(path, "rb", opener=open_beside) as f:
+		same = f.read() == data
+	if not same:
+		tell_once(pool, path, f"{path} is not the frame its name says: frames like it stay files of their own")
+	elif not takes_no_writing(path):
+		tell_once(pool, "writable", f"files in {pool} can be written into: frames stay files of their own")
+	else:
+		return True
+	return False
+
+
+def share_frame(png):
+	"""Makes a frame just drawn one file with the same frame of earlier runs: `png` becomes a name (a hard link) of the pool's file that has the
+	same bytes, all of them compared, and a frame the pool hasn't got is added to it. Returns whether it is shared. When anything is in the way
+	(no pool, another drive, a file that isn't what its name says or that could be written into, no room for another name) the run keeps its own
+	file, and a frame that can't be linked is not added to the pool. `png` is replaced in one step and has the same bytes before and after.
+	Nothing that goes wrong here fails the frame."""
+	pool = frame_pool()
+	if not pool:
+		return False
+	mine = []  # the files this call has made and not yet given their name: only these are cleared up
+	try:
+		if drive_of(pool) != drive_of(png):
+			raise OSError(f"it is on another drive than {png.parent.resolve()}")
+		make_pool(pool)
+		data, own = png.read_bytes(), uuid.uuid4().hex
+		name = hashlib.sha256(data).hexdigest()
+		held, link = pool / name[:2] / f"{name}.png", png.with_name(f"{png.name}.{own}")
+		if not held.exists():
+			held.parent.mkdir(exist_ok=True)
+			made = held.with_name(f"{name}.{own}")
+			with open(made, "xb") as f:
+				mine.append(made)
+				f.write(data)
+			if os.name != "nt":
+				made.chmod(0o444)
+			if not fit_to_share(pool, made, data):
+				return False
+			# (the run's link before the pool's name: a frame that can't be linked never gets into the pool)
+			os.link(made, link)
+			mine.append(link)
+			try:
+				# (fails when another run was first, never writes over: os.rename on Windows, a link elsewhere)
+				if os.name == "nt":
+					made.rename(held)
+					mine.remove(made)
+				else:
+					os.link(made, held)
+			except FileExistsError:
+				link.unlink()
+				mine.remove(link)
+		if link not in mine:
+			if not fit_to_share(pool, held, data):
+				return False
+			os.link(held, link)
+			mine.append(link)
+		link.replace(png)
+		mine.remove(link)
+		return True
+	except (OSError, subprocess.SubprocessError) as err:
+		tell_once(pool, (type(err), getattr(err, "errno", None)), f"frames are not shared through {pool}: {err!r}")
+		return False
+	finally:
+		for left in mine:
+			try:
+				left.unlink()
+			except OSError as err:
+				print(f"board: {left} is left behind: {err!r}", file=sys.stderr, flush=True)
+
+
+def read_given(path):
+	"""What r-object was given for a frame, its script and place as text (a run drawn before 24 December 2026 has them as text)."""
+	given = json.loads(path.read_text(encoding="utf-8"))
+	given.pop("drawn_with", None)
+	for name in ("script", "place"):
+		if isinstance(given.get(name), dict):
+			given[name] = zlib.decompress(base64.b85decode(given[name]["deflate"])).decode()
+	return given
+
+
+def render_case(c, r_object, out, extra=(), extra_env=None, folder=None):
+	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
+	(classes.py draws the same view without shadows, without AO and with part ids). The run keeps the frame, what r-object was given
+	and its log. The whole view goes with the folder it is drawn into, unless `folder` names one, and the files r-object draws from
+	go once the frame is there: a case that fails keeps them. Cases of one key have one frame, so one is drawn at a time."""
+	d = out / c["group"]
+	d.mkdir(parents=True, exist_ok=True)
+	with DRAWING.setdefault(str(d / c.get("draw_key", c["key"])), threading.Lock()):
+		if folder:
+			return draw_case(c, r_object, d, extra, extra_env, folder)
+		with tempfile.TemporaryDirectory(prefix=".view-", dir=d, ignore_cleanup_errors=True) as own:
+			return draw_case(c, r_object, d, extra, extra_env, Path(own))
+
+
+def draw_case(c, r_object, d, extra, extra_env, folder):
+	name = c.get("draw_key", c["key"])  # (flat_case draws under a name of its own, its takes and settings the case's)
+	png = d / f"{name}.png"
+	script, materials, printed = d / f"{name}.luau", d / f"{name}.materials.rbxlx", d / f"{name}.log"
+	ctx, place = r_object_side(c)
+	text = r_object_script(c, ctx)
+	size = recorded_view(c) or tuple(c["size"])
+	try:
+		cam = render_camera(c, size)
+	except ValueError as err:
+		return c, str(err)
+	vdir = folder / name
+	args = ["--camera", json.dumps(cam), "--size", render_size(c, size), "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
 	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
 	# saves only what the takes logged, Realistic and PrioritizeLightingQuality true, as the Technology that loads as them, Future:
@@ -358,19 +572,22 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		args += ["--lighting-from", str(PLACES / "clouds-stage.rbxlx")]
 	# A case's own time, or else, for a case that builds an emitter or a GeometryService union, intersection or subtraction, the
 	# moment the client's take is kept: its kept frame / 60.
-	# (12-19, OBJ-DOCS: without it r-object drew the moment the script built the scene, before Fire, Smoke or Sparkles had
-	# emitted anything: 68 of 69 effects scenes drew no particle. 12-19, OBJ-PARTS: GeometryService's async operations yield, so
-	# at time 0 a CSG case showed its source parts and not the result.) The default is not in the case's key, so the takes stand.
+	# (Without it r-object draws the moment the script built the scene, before Fire, Smoke or Sparkles have emitted anything;
+	# GeometryService's async operations yield, so at time 0 a CSG case shows its source parts and not the result.) The default is
+	# not in the case's key, so the takes stand.
 	time = c.get("time")
 	if time is None and (emits(c) or (c.get("context") or {}).get("csg")):
 		time = (c["settle"] + 30 * (c["frames"] - 1)) / 60
 	if time is not None:
 		args += ["--time", repr(time)]
-	args += lighting_sets(c)
+	args += lighting_sets(c) + map_sets(c)
 	# (a case that writes SmoothingAngle: Studio's Edit mode, where its takes were recorded, allows the write; a play run refuses it and
 	# the script stops. r-object before 0ee386387 refuses the option.)
 	if any(name == "SmoothingAngle" for op in ctx.get("csg") or [] for name, _ in op.get("props") or []):
 		args += ["--mode", "edit"]
+	starts = "draw_key" not in c and texture_starts(c)      # (not flat_case's: it draws no texture)
+	if starts and "starts" in starts:
+		args += ["--texture-starts", json.dumps(starts["starts"])]
 	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
 	# when what r-object would be given now differs from what it was given then
@@ -385,21 +602,31 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# (the engine that runs a .luau case's script is part of what r-object is given: a frame drawn with another one is drawn again)
 	if env.get("R_OBJECT_R_ENGINE"):
 		now["r_engine"] = env["R_OBJECT_R_ENGINE"]
-	if png.exists() and given.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
+	errors = d / f"{name}.errors.json"
+	if png.exists() and given.exists() and not errors.exists() and read_given(given) == now:
 		return c, None
-	for old in (png, given, d / f"{name}.errors.json"):
+	# (each is a new file, never written over: a run may hold another run's files as links)
+	for old in (png, given, errors, script, materials, printed):
 		old.unlink(missing_ok=True)
 	script.write_text(text, encoding="utf-8")
 	# (a case whose scene is a place file: r-object draws the file itself, the place as it loads; its key covers the file)
 	source_file = PLACES / c["place_file"] if c.get("place_file") else script
 	cmd = [r_object, "render", str(source_file), *args, "--out", str(vdir), "--json"]
 	if place:
-		(d / f"{name}.materials.rbxlx").write_text(place, encoding="utf-8")
-		cmd += ["--materials-from", str(d / f"{name}.materials.rbxlx")]
+		materials.write_text(place, encoding="utf-8")
+		cmd += ["--materials-from", str(materials)]
+	programs = programs_now(r_object, env)
 	p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-	(d / f"{name}.log").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
+	printed.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
 	try:
+		from PIL import Image
 		res = json.loads(p.stdout.strip().splitlines()[-1])
+		script_errors = (res.get("script") or {}).get("errors") or []
+		if script_errors:
+			errors.write_text(json.dumps(script_errors, indent=1))
+			return c, f"r-object's script stopped before the scene was finished: {script_errors[0]}"
+		if p.returncode:
+			return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
 		wrong = gui_mismatch(c, res.get("guis") or {})
 		if wrong:
 			return c, wrong
@@ -407,28 +634,76 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		view = view if view.is_absolute() else Path(res.get("out", vdir)).parent / view
 		if not view.exists():
 			view = vdir / view.name
-		script_errors = (res.get("script") or {}).get("errors") or []
-		if size == tuple(c["size"]):
-			shutil.copyfile(view, png)
-		else:
-			from PIL import Image
-			x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
-			Image.open(view).convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
-		if script_errors:
-			(d / f"{name}.errors.json").write_text(json.dumps(script_errors, indent=1))
-		given.write_text(json.dumps(now), encoding="utf-8")
+		with Image.open(view) as original:
+			if original.format != "PNG":
+				return c, "r-object did not draw a PNG"
+			if original.size != size:
+				return c, f"r-object drew {original.width}x{original.height}, expected {size[0]}x{size[1]} before cropping"
+			original.load()
+			if size == tuple(c["size"]):
+				shutil.copyfile(view, png)
+			else:
+				x, y = frame_at(c, size)
+				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
+		share_frame(png)
+		drawn_with = note_drawn_with(d.parent, programs, r_object, env)
+		given.write_text(json.dumps({**now, "script": pack(text), **({"place": pack(place)} if place else {}), "drawn_with": drawn_with}), encoding="utf-8")
+		script.unlink()
+		materials.unlink(missing_ok=True)
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
-		return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
+		said = (p.stderr or p.stdout)[-400:]
+		if p.returncode:
+			return c, f"r-object failed ({p.returncode}): {said}"
+		return c, f"r-object ended well, but its picture could not be kept ({err!r}). It printed: {said}"
+
+
+def draw_scene(c, r_object, out):
+	"""A case as score_case wants it: its frame and, beside it as <key>-flat.png, a textured case's untextured floor (flat_case)."""
+	got = render_case(c, r_object, out)
+	if not got[1] and needs_flat(c):
+		flat_err = render_case(flat_case(c), r_object, out)[1]
+		if flat_err:
+			return c, f"its untextured floor: {flat_err}"
+	return got
 
 
 # --- the Roblox takes ---
+
+def load_recordings(a):
+	"""Draw and score with the same recordings, including the view and device scale of each case's flat frame."""
+	checked = json.loads(Path(a.checked_takes).read_text(encoding="utf-8")) if a.checked_takes else {}
+	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
+	refs = {}
+	for entry in others:
+		for key in entry["keys"]:
+			if key in refs:
+				raise SystemExit(f"board: more than one recording for {key} in {a.refs_from}")
+			refs[key] = entry["client"]
+	REFS_FROM.clear()
+	REFS_FROM.update(refs)
+	CHECKED_TAKES.clear()
+	CHECKED_TAKES.update(checked)
+	return others
+
+
+def load_textures(a):
+	"""The client's spreads and the listed images that the scenes whose textures move are judged by."""
+	TEXTURES.update(scenes={}, images=None)
+	if not a.texture_spreads:
+		return
+	import textures
+	doc = json.loads(Path(a.texture_spreads).read_text(encoding="utf-8"))
+	files = json.loads(Path(a.texture_images).read_text(encoding="utf-8"))
+	TEXTURES.update(scenes=doc["scenes"], images=textures.Images(textures.listed_images(), files))
+
 
 def ref_dir(c):
 	"""A case's recorded Roblox frames: take-<n>.webp (lossless), each with a .json saying how it was taken."""
 	if CLIENT is None:
 		raise SystemExit(f"board: no recorded Roblox frames: {CACHE / 'client.json'} is missing")
-	return CACHE / "refs" / REFS_FROM.get(c["key"], CLIENT)["id"] / c["key"]
+	client = REFS_FROM.get(c["key"], CLIENT)
+	return Path(client.get("directory", CACHE / "refs" / client["id"])) / c["key"]
 
 
 def recorded_scale(c):
@@ -437,7 +712,12 @@ def recorded_scale(c):
 	in offsets comes out as large on both sides. Takes drawn at different scales do not stand for one another."""
 	if CLIENT is None:
 		return 1.0
-	scales = {float(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("device_scale") or 1.0) for t in takes(c)}
+	scales = set()
+	for take in takes(c):
+		scale = json.loads(take.with_suffix(".json").read_text(encoding="utf-8")).get("device_scale", 1.0)
+		if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+			raise SystemExit(f"board: {take} has invalid device_scale {scale}")
+		scales.add(float(scale))
 	if len(scales) > 1:
 		raise SystemExit(f"board: {c['group']}/{c['name']} has takes drawn at different device scales ({sorted(scales)})")
 	return next(iter(scales), 1.0)
@@ -446,22 +726,112 @@ def recorded_scale(c):
 def recorded_view(c):
 	"""The size of the view a case's recorded frames were cut from the centre of (their .json's `view`, with
 	`centre_of_view`), or None: no takes, or frames that are the whole view. Takes cut from views of different sizes do
-	not stand for one another, so a case that has them is refused."""
+	not stand for one another, so a case that has them is refused. A case may name its view and where its frame lies in it
+	(kit.case `view`, `at`): each of its takes must say the same (`view`, `frame_at`)."""
+	named = tuple(c["view"]) if "view" in c else None
 	if CLIENT is None:
-		return None
+		return named
 	views = set()
+	size = list(c["size"])
+	quality = c["quality"]
 	for take in takes(c):
 		meta = json.loads(take.with_suffix(".json").read_text(encoding="utf-8"))
-		if meta.get("centre_of_view") and meta.get("view"):
-			views.add(tuple(meta["view"]))
-		else:
-			views.add(tuple(c["size"]))
+		for field, expected in (("size", size), ("quality", quality), ("render_quality_level", quality),
+				("edit_quality", f"Enum.QualityLevel.Level{quality:02d}")):
+			if field in meta and (meta[field] != expected or isinstance(meta[field], bool)):
+				raise SystemExit(f"board: {take} declares {field} {meta[field]}, expected {expected}")
+		settings = meta.get("client_settings") or {}
+		if settings.get("render_quality_set_by_tool", quality) != quality:
+			raise SystemExit(f"board: {take} has a different render_quality_set_by_tool than {quality}")
+		if named:
+			if (meta.get("view"), meta.get("frame_at")) != (c["view"], c["at"]):
+				raise SystemExit(f"board: {take} is not the frame at {c['at']} of a {named[0]}x{named[1]} view")
+			continue
+		view = meta.get("view", size)
+		centre = meta.get("centre_of_view", False)
+		if (not isinstance(view, list) or len(view) != 2 or any(type(v) is not int or v < n for v, n in zip(view, size))
+				or type(centre) is not bool or (centre and "view" not in meta) or (view != size and not centre)):
+			raise SystemExit(f"board: {take} has no centred {size[0]}x{size[1]} frame in view {view}")
+		views.add(tuple(view))
+	if named:
+		return named
 	if len(views) > 1:
 		raise SystemExit(f"board: {c['group']}/{c['name']} has takes cut from views of different sizes ({sorted(views)})")
 	view = next(iter(views), None)
 	if view is not None and ((view[0] - c["size"][0]) % 2 or (view[1] - c["size"][1]) % 2):
 		raise SystemExit(f"board: {c['group']}/{c['name']} was recorded from a {view[0]}x{view[1]} view, which has no centred {c['size'][0]}x{c['size'][1]} frame")
 	return None if view is None or view == tuple(c["size"]) else view
+
+
+def frame_at(c, view):
+	"""The corner of a case's frame in a view of that size: the one the case names, or that of the frame in its centre."""
+	return tuple(c["at"]) if "at" in c else ((view[0] - c["size"][0]) // 2, (view[1] - c["size"][1]) // 2)
+
+
+def render_size(c, size):
+	scale = str(recorded_scale(c)).removesuffix(".0")
+	return f"{size[0]}x{size[1]}@{scale}"
+
+
+def render_frames(c, run, res=None):
+	"""All outputs the renderer owes this case, plus any other floor the loaded check would read."""
+	frame = run / c["group"] / f"{c['key']}.png"
+	yield frame
+	flat = frame.with_name(f"{c['key']}-flat.png")
+	if needs_flat(c) or (flat.exists() and ("takesDetail" in (res or {}) or needs_loaded_check(c, takes(c)))):
+		yield flat
+
+
+def camera_arg(text):
+	try:
+		return json.loads(text)
+	except ValueError:
+		return None
+
+
+def check_render_settings(c, run, res=None):
+	"""Validate the selected takes and the renderer's inputs before a floor or verdict can set the row apart."""
+	from PIL import Image
+	view = recorded_view(c) or tuple(c["size"])
+	size = render_size(c, view)
+	for frame in render_frames(c, run, res):
+		errors = frame.with_suffix(".errors.json")
+		if errors.exists():
+			raise SystemExit(f"board: {errors} reports a stopped script. Render again.")
+		if not frame.exists():
+			if frame.stem != c["key"] and (frame.parent / f"{c['key']}.png").exists():
+				raise SystemExit(f"board: missing required untextured render {frame}")
+			continue  # score_case counts a missing primary as a miss
+		try:
+			camera = render_camera(c, view)
+		except ValueError as err:
+			raise SystemExit(f"board: {frame}: {err}") from err
+		given = frame.with_suffix(".given.json")
+		try:
+			args = json.loads(given.read_text(encoding="utf-8"))["args"] if given.exists() else []
+			if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+				raise ValueError("expected a list of arguments")
+		except (KeyError, TypeError, ValueError) as err:
+			raise SystemExit(f"board: invalid render arguments in {given}") from err
+		for flag, expected in (("--size", size), ("--quality", str(c["quality"])), ("--camera", camera)):
+			values = [args[i + 1] if i + 1 < len(args) and arg == flag else None
+				for i, arg in enumerate(args) if arg == flag or arg.startswith(flag + "=")]
+			if flag == "--camera" and len(values) == 1 and values[0] is not None:
+				values = [camera_arg(values[0])]
+			if values != [expected]:
+				raise SystemExit(f"board: {frame} needs {flag} {expected} for its selected takes, got {values}. "
+					"Render again with the same --refs-from and --checked-takes as score.")
+		starts = frame.stem == c["key"] and texture_starts(c)
+		starts = [json.dumps(starts["starts"])] if starts and "starts" in starts else []
+		if given.exists() and [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--texture-starts"] != starts:
+			raise SystemExit(f"board: {frame} was drawn with other texture starts than its takes have now. Render again with the same --texture-starts as score.")
+		try:
+			with Image.open(frame) as image:
+				if image.format != "PNG" or image.size != tuple(c["size"]):
+					raise SystemExit(f"board: {frame} must be a {c['size'][0]}x{c['size'][1]} PNG")
+				image.load()
+		except OSError as err:
+			raise SystemExit(f"board: cannot read {frame}: {err}") from err
 
 
 def checked_only(c):
@@ -471,10 +841,37 @@ def checked_only(c):
 
 
 def takes(c):
+	if c.get("takes"):  # (some of a scene's takes: score_either)
+		return c["takes"]
 	if checked_only(c):
 		return [Path(t) for t in CHECKED_TAKES[c["key"]]]
 	d = ref_dir(c)
 	return sorted(d.glob("take-*.webp")) if d.exists() else []
+
+
+def texture_starts(c):
+	"""Where a case's parts' textures start in the take of it that shows most of them clearly (starts.py): {take, starts: what r-object is given,
+	parts: how many, of: how many could}; {why} where no take has a clear start, None where nothing was searched. A take's starts count only
+	while its picture is the one they were found in."""
+	if not STARTS["on"]:
+		return None
+	import starts
+	best, whys = None, []
+	for take in takes(c):
+		file = take.with_name(f"{take.stem}.start.json")
+		if not file.exists():
+			continue
+		got = json.loads(file.read_text(encoding="utf-8"))
+		if got["version"] != starts.VERSION or got["take_sha256"] != hashlib.sha256(take.read_bytes()).hexdigest():
+			whys.append("its take or the search is newer than its starts")
+			continue
+		clear = [p for p in got["parts"] if not p["why"]]
+		px = sum(p["px"] for p in clear)
+		if clear and (best is None or px > best[0]):
+			best = px, {"take": take.stem, "starts": [{"at": p["at"], "start": p["start"]} for p in clear], "parts": len(clear), "of": len(got["parts"]) + len(got["elsewhere"])}
+		if got["why"]:
+			whys.append(got["why"])
+	return best[1] if best else {"why": whys[0]} if whys else None
 
 
 def sides(c, run, held=None):
@@ -483,7 +880,7 @@ def sides(c, run, held=None):
 	tk = takes(c)
 	if held is None:
 		return tk, run / c["group"] / f"{c['key']}.png"
-	own = next((t for t in tk if t.stem == f"take-{held}"), ref_dir(c) / f"take-{held}.webp")
+	own = next((t for t in tk if t.stem == f"take-{held}"), None)
 	return [t for t in tk if t != own], own
 
 
@@ -550,7 +947,81 @@ class ExclusiveGate:
 			self.looked = self.clock()
 
 
+DRAWN_WITH, NOTING = {}, threading.Lock()
+# The settings of r-object, r-engine and r-interface that a note keeps with their values: which programs and files they draw from, and
+# what changes the drawing. Of any other one that is set, the note keeps the name alone.
+NOTED = ("R_OBJECT_R_ENGINE", "R_OBJECT_R_INTERFACE", "R_INTERFACE_BIN", "R_INTERFACE_HOME", "R_OBJECT_ROBLOX_CONTENT",
+	"R_INTERFACE_ROBLOX_CONTENT", "R_OBJECT_SHADER_DIR", "R_OBJECT_SHADER_DIR_UNCHECKED", "R_OBJECT_STATE_DIR", "R_OBJECT_STORE",
+	"R_OBJECT_BACKEND", "R_OBJECT_VULKAN_ADAPTER", "R_OBJECT_MOBILE_FAST", "R_OBJECT_MAIN_DEPTH")
+NOTED_KINDS = ("R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_COST_", "R_OBJECT_AO_")
+# What says that a checkout is the one of a project: a file and the name in it
+PROJECTS = {"board": ("crates/r-object/Cargo.toml", "r-object"), "r_object": ("crates/r-object/Cargo.toml", "r-object"),
+	"r_engine": ("Cargo.toml", "r-engine"), "r_interface": ("native/Cargo.toml", "r-interface")}
+
+
+def programs_now(r_object, env):
+	"""(name, path, (time, size)) of the three programs that draw a frame, as they are now; r-object knows its own build by the same two.
+	None if one of them can't be looked at: the frame then has no note."""
+	try:
+		engine = env.get("R_OBJECT_R_ENGINE") or MACHINE.get("rEngine")
+		paths = {"r_object": Path(shutil.which(str(r_object)) or r_object).resolve(),
+			"r_engine": Path(engine).resolve() / "target" / "release" / ("r-engine.exe" if os.name == "nt" else "r-engine") if engine else None,
+			"r_interface": Path(env["R_INTERFACE_BIN"]).resolve() if env.get("R_INTERFACE_BIN") else None}
+		return tuple((name, str(path), (path.stat().st_mtime_ns, path.stat().st_size)) for name, path in paths.items() if path)
+	except (OSError, ValueError, RuntimeError):
+		return None
+
+
+def checkout_of(name, folder):
+	"""The checkout of project `name` that `folder` lies in: its commit, and the files changed there and not committed (`changed` is None when
+	Git couldn't say). None if it lies in none: a checkout of something else above it isn't looked into."""
+	def git(*args):
+		p = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=60)
+		return p.stdout.decode(errors="replace").strip() if p.returncode == 0 else None
+	top = git("rev-parse", "--show-toplevel")
+	file, project = PROJECTS[name]
+	if not top or not (Path(top) / file).is_file() or f'name = "{project}"' not in (Path(top) / file).read_text(encoding="utf-8"):
+		return None
+	changed = git("diff", "--name-only", "--no-ext-diff", "HEAD")
+	files = None if changed is None else changed.splitlines()
+	return {"project": name, "checkout": top, "commit": git("rev-parse", "HEAD"), "changed": files and files[:50],
+		**({"changed_more": len(files) - 50} if files and len(files) > 50 else {})}
+
+
+def note_drawn_with(run, programs, r_object, env):
+	"""Says in <run>/drawn-with/<id>.json what drew a frame and returns the id, which the frame's given.json names: r-object, r-engine and
+	r-interface with their hashes, and their settings. `programs` is programs_now from before the frame was drawn: when one of the three has
+	changed since, up to the end of the note, or anything can't be read, the id is None, and the frame stands all the same. The checkouts in it
+	are as they were when the run first used these programs. That the programs were built from them is not checked."""
+	try:
+		if not programs or programs_now(r_object, env) != programs:
+			return None
+		settings = {k: v for k, v in sorted(env.items()) if k in NOTED or k.startswith(NOTED_KINDS)}
+		others = sorted(k for k in env if k.startswith(("R_OBJECT_", "R_INTERFACE_", "R_ENGINE_")) and k not in settings)
+		key = (str(run), programs, json.dumps([settings, others]))
+		with NOTING:
+			if key not in DRAWN_WITH:
+				note = {name: {"path": path, "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()} for name, path, _ in programs}
+				note.update(settings=settings, other_settings_set=others)
+				at = {"board": HERE, **{name: Path(path).parent for name, path, _ in programs}}
+				note["checkouts_when_first_used"] = [c for c in (checkout_of(name, folder) for name, folder in at.items()) if c]
+				if programs_now(r_object, env) != programs:
+					return None
+				name = hashlib.sha256(json.dumps(note, sort_keys=True).encode()).hexdigest()[:16]
+				file = run / "drawn-with" / f"{name}.json"
+				if not file.exists():
+					file.parent.mkdir(parents=True, exist_ok=True)
+					write_new(file, json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **note}, indent=1))
+				DRAWN_WITH[key] = name
+		return DRAWN_WITH[key] if programs_now(r_object, env) == programs else None
+	except Exception as err:  # noqa: BLE001 - a note that can't be made costs no frame
+		print(f"board: what draws the frames of {run} could not be noted: {err!r}", file=sys.stderr, flush=True)
+		return None
+
+
 def cmd_render(a):
+	load_recordings(a)
+	STARTS["on"] = a.texture_starts
 	gate = ExclusiveGate()
 	gate.wait()
 	out = run_dir(a.run)
@@ -562,19 +1033,14 @@ def cmd_render(a):
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
 		def draw(c):
 			gate.wait()
-			got = render_case(c, a.r_object, out)
-			# (a textured case's untextured floor, flat_case: drawn beside it as <key>-flat.png)
-			if not got[1] and has_maps(c) and not c.get("place_file"):
-				flat_err = render_case(flat_case(c), a.r_object, out)[1]
-				if flat_err:
-					return c, f"its untextured floor: {flat_err}"
-			return got
+			return draw_scene(c, a.r_object, out)
 
 		for c, err in pool.map(draw, cases):
 			if err:
 				fails[f"{c['group']}/{c['name']}"] = err
 				log(f"board: {c['group']}/{c['name']}: {err}")
-	(out / "render-failures.json").write_text(json.dumps(fails, indent=1))
+	out.mkdir(parents=True, exist_ok=True)
+	write_new(out / "render-failures.json", json.dumps(fails, indent=1))
 	log(f"board: rendered {len(cases)} cases in {time.time() - t0:.0f} s, {len(fails)} failed")
 
 
@@ -600,14 +1066,15 @@ def load_frame(c, path):
 	"""A frame of case `c` to score or show: load_rgb, and in a GUI case both sides' icons covered alike, so the board
 	publishes no picture of Roblox's logo and counts nothing there. Every frame scored or written goes through here."""
 	img = load_rgb(path)
+	if img.shape[:2] != (c["size"][1], c["size"][0]):
+		raise SystemExit(f"board: {path} is {img.shape[1]}x{img.shape[0]}, expected {c['size'][0]}x{c['size'][1]}")
 	if not c.get("gui"):
 		return img
 	img = img.copy()
 	# (the boxes are at device scale 1 from the view's top-left: scaled with the recorded device scale, then moved by the
-	# frame's offset in its view when the frame is the centre of a larger one)
+	# frame's offset in its view when the frame is cut from a larger one)
 	scale = recorded_scale(c)
-	view = recorded_view(c) or tuple(c["size"])
-	ox, oy = (view[0] - c["size"][0]) // 2, (view[1] - c["size"][1]) // 2
+	ox, oy = frame_at(c, recorded_view(c) or tuple(c["size"]))
 	for x, y, w, h in CLIENT_ICONS:
 		x0, y0 = max(0, round(x * scale) - ox), max(0, round(y * scale) - oy)
 		img[y0:y0 + round(h * scale), x0:x0 + round(w * scale)] = CLIENT_ICON_FILL
@@ -652,16 +1119,21 @@ def calibration_half(key):
 	return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 2
 
 
-def tile_tests(frames, dists, past, spread):
+def tile_tests(frames, dists, past, spread, seen=None):
 	"""The rule's two tests in every tile (README.md "The rule"): `dists` are the frame's channel distances to each take,
-	`past` its pixels past the floor that count, `spread` the client's own. Returns the tiles as (x0, y0, x1, y1), the
-	ones that hold too many pixels past the floor and the ones too far from the takes, each as (tile, figure, limit)."""
+	`past` its pixels past the floor that count, `spread` the client's own, `seen` the pixels judged here (all of them, unless
+	told; the others are the same in every picture given). Returns the tiles as (x0, y0, x1, y1), the ones that hold too many
+	pixels past the floor and the ones too far from the takes, each as (tile, figure, limit)."""
 	import numpy as np
 	h, w = past.shape
 	ys, xs = tile_starts(h, TILE), tile_starts(w, TILE)
 	boxes = [[(x, y, min(x + TILE, w), min(y + TILE, h)) for x in xs] for y in ys]
 	pasts, noisy = integral(past), integral(spread > 1)
 	mine = [integral(d) for d in dists]
+	judged = integral(seen) if seen is not None else None
+
+	def area(y0, y1, x0, x1):
+		return (y1 - y0) * (x1 - x0) if judged is None else max(box_sum(judged, y0, y1, x0, x1), 1)
 	pair = {}
 	for i in range(len(frames)):
 		for j in range(i + 1, len(frames)):
@@ -669,18 +1141,18 @@ def tile_tests(frames, dists, past, spread):
 	own = np.zeros((len(ys), len(xs)))
 	for a, row in enumerate(boxes):
 		for b, (x0, y0, x1, y1) in enumerate(row):
-			n = (y1 - y0) * (x1 - x0)
+			n = area(y0, y1, x0, x1)
 			own[a, b] = max(min(box_sum(pair[(i, j)], y0, y1, x0, x1) for j in range(len(frames)) if j != i)
 				for i in range(len(frames))) / n
 	own = grow_max(own, 1)
 	crowded, far = [], []
 	for a, row in enumerate(boxes):
 		for b, (x0, y0, x1, y1) in enumerate(row):
-			n = (y1 - y0) * (x1 - x0)
+			n = area(y0, y1, x0, x1)
 			count = box_sum(pasts, y0, y1, x0, x1)
 			if count:
 				X0, Y0, X1, Y1 = max(0, x0 - TILE), max(0, y0 - TILE), min(w, x1 + TILE), min(h, y1 + TILE)
-				allowed = COUNT_K * box_sum(noisy, Y0, Y1, X0, X1) * n / ((Y1 - Y0) * (X1 - X0)) + COUNT_C
+				allowed = COUNT_K * box_sum(noisy, Y0, Y1, X0, X1) * n / area(Y0, Y1, X0, X1) + COUNT_C
 				if count > allowed:
 					crowded.append(((x0, y0, x1, y1), count, allowed))
 			dist = min(box_sum(m, y0, y1, x0, x1) for m in mine) / n
@@ -733,8 +1205,8 @@ FIT_MEDIAN = 1.2
 FIT_OWN_MAX = 64.0
 # The window fit is for one cause only (coordinator 12-19, after a spot check of the window-fit matches): takes that differ because
 # the client places a textured material anew in every session. A scene whose takes vary for another reason (moving content,
-# content that differs between sessions) cannot be decided window by window and counts as not matching until it can be scored
-# strictly. A scene places textures anew when its own parts use one of these materials (2022 or legacy textures).
+# content that differs between sessions) cannot be decided window by window: it differs if r-object misses where they agree
+# (rest_tests), and otherwise isn't measured. A scene places textures anew when its own parts use one of these materials (2022 or legacy textures).
 TEXTURED_MATERIALS = {"Asphalt", "Basalt", "Brick", "Cardboard", "Carpet", "CeramicTiles", "ClayRoofTiles", "Cobblestone", "Concrete",
 	"CorrodedMetal", "CrackedLava", "DiamondPlate", "Fabric", "Foil", "Glacier", "Granite", "Grass", "Ground", "Ice", "LeafyGrass",
 	"Leather", "Limestone", "Marble", "Metal", "Mud", "Pavement", "Pebble", "Plaster", "Rock", "RoofShingles", "Rubber", "Salt",
@@ -749,7 +1221,7 @@ DETAIL_HIGH = 1.5
 
 def places_textures(c):
 	"""Whether a case's own parts use a material the client places anew in every session (TEXTURED_MATERIALS), or a
-	MaterialVariant with a texture map of its own. (A material a scene's script sets, as on a built mesh, is not seen here.)"""
+	MaterialVariant with a texture map of its own. (A material a scene's script sets, as on a built mesh, is not seen here: places_anew.)"""
 	found, variants, textured = set(), set(), set()
 
 	def walk(specs):
@@ -764,6 +1236,26 @@ def places_textures(c):
 			walk(spec.get("children"))
 	walk((c.get("context") or {}).get("world"))
 	return bool(found & TEXTURED_MATERIALS or variants & textured)
+
+
+def dressed(c):
+	"""Whether a case shows an R15 body (these are built from Parts) with a Shirt, Pants or ShirtGraphic on."""
+	return any(r.get("type") == "R15" and any(r.get(worn) for worn in ("shirt", "pants", "graphic")) for r in (c.get("context") or {}).get("rigs") or [])
+
+
+def places_anew(c):
+	"""Whether anything in a case is drawn with a pattern the client places anew in every session: its own parts (places_textures), and
+	what its scene's script builds from the rest of its context (a grid's parts, a mesh, a rig's plate). Glass counts too: its faint
+	smudges lie elsewhere in every session. Not a dressed R15 body, whatever it carries: its clothes change more than their place, so its
+	takes fit each other badly, and a fit held to that would pass a body drawn bare."""
+	if dressed(c):
+		return places_textures(c)
+	def used(value):
+		if isinstance(value, dict):
+			named = str(value.get("$e", "")).split(".")
+			return "Material" in named[:-1] and named[-1] in TEXTURED_MATERIALS | {"Glass"} or any(used(v) for v in value.values())
+		return isinstance(value, list) and any(used(v) for v in value)
+	return places_textures(c) or used(c.get("context") or {})
 
 
 # Scenes whose takes' textures may have been captured before they loaded (score --unverified, from the recorder's coverage list)
@@ -841,8 +1333,8 @@ def flat_case(c):
 # a take recorded before its textures loaded measured 2-5x less at close range, 12-19)
 TAKES_DETAIL_AGREE = 1.25
 # ... and count as loaded only when the lower of them shows at least this times the fine detail of r-object's untextured render
-# of the scene (flat_case): two takes can agree by both being flat. The coordinator's value (12-19), set before any scores were
-# seen with it, and not tuned on them.
+# of the scene (flat_case): two takes can agree by both being flat. Set before any scores were seen with it, and not tuned on
+# them.
 TAKES_ABOVE_FLAT = 1.5
 # Both sides of that are measured where the textures are: the pixels where r-object's frame of the scene and its untextured frame
 # differ by more than TEXTURED_LEVELS (r-object's textures only say where, not how much). A whole frame would let the untextured
@@ -915,19 +1407,14 @@ def fit_windows(frames, r, varying):
 	"""Each judged window of a varying scene as (x, y, r-object's fit, the client's own fit): r-object's window looked up in every
 	take, the best of them, and each take's window looked up in the others, the worst take's best."""
 	import numpy as np
-
-	def starts(n):
-		s = list(range(0, n - FIT_WIN + 1, FIT_WIN))
-		return s if s[-1] == n - FIT_WIN else s + [n - FIT_WIN]
-
 	h, w = varying.shape
 	if h < FIT_WIN or w < FIT_WIN:
 		return []
 	takes = [FitFrame(f) for f in frames]
 	rf = FitFrame(r)
 	out = []
-	for y in starts(h):
-		for x in starts(w):
+	for y in tile_starts(h, FIT_WIN):
+		for x in tile_starts(w, FIT_WIN):
 			if varying[y:y + FIT_WIN, x:x + FIT_WIN].mean() < FIT_JUDGED:
 				continue
 			own = max(min(best_fit(t, y, x, o) for o in takes if o is not t) for t in takes)
@@ -940,37 +1427,155 @@ def fit_windows(frames, r, varying):
 	return out
 
 
+# rest_tests: the client's own pixels further apart than this many levels are left out, with those within REST_REACH px of them
+REST_LEVELS = 2
+REST_REACH = 8
+
+
+def rest_tests(frames, r, spread, d):
+	"""The tile tests on the part of a picture the client draws the same in every session: (share left out, crowded, far). Left out are
+	the pixels where the takes are more than REST_LEVELS apart and, as r-object places such content anew too, every pixel where r-object is
+	that far from all of them. So only r-object's small misses are left to find: a failure is one no placement explains, and a pass says nothing."""
+	import numpy as np
+	anew = grow_max((np.maximum(spread, d) > REST_LEVELS).astype(np.uint8), REST_REACH) > 0
+	kept = [np.where(anew[..., None], frames[0], f) for f in frames]
+	mine = np.where(anew[..., None], frames[0], r)
+	apart = np.zeros_like(spread)
+	for i in range(len(kept)):
+		for j in range(i + 1, len(kept)):
+			apart = np.maximum(apart, np.abs(kept[i] - kept[j]).max(axis=2))
+	floor = np.maximum(grow_max(apart, FLOOR_REACH), 1)
+	dists = [np.abs(mine - f).max(axis=2) for f in kept]
+	_, crowded, far = tile_tests(kept, dists, np.min(np.stack(dists), axis=0) > floor, apart)
+	return float(anew.mean()), crowded, far
+
+
+# What is said of a scene whose textured parts are outside a family of figures' limit (textures.py)
+TEXTURE_WORDS = {
+	"share": "the pattern isn't the material's texture at the size, direction and place Roblox shows it",
+	"whole": "the pattern isn't the material's texture at the size, direction and place Roblox shows it",
+	"left": "there is a pattern the material's texture doesn't have",
+	"mix": "the texture's colour, relief or shine shows too strongly or too weakly",
+	"fine": "there is too much or too little fine detail",
+	"mid": "there is too much or too little medium-sized detail",
+	"coarse": "there is too much or too little coarse detail",
+	"light": "the brightness or colour of a part is off",
+	"tone": "the brightness or colour of an area is off"}
+
+
+def texture_figures(c, r, out):
+	"""Judges frame `r`'s textured parts (textures.py) and notes the figures in `out`. Returns the pixels they don't cover, which the pixel
+	rule still judges, and the families of figures outside their limit."""
+	import textures
+	scene, known, limits = textures.Scene(c, TEXTURES["images"]), TEXTURES["scenes"][c["key"]], textures.LIMITS
+	figures, places = scene.numbers(r)
+	away = textures.away(known["spread"], figures)
+	off = [f for f, (z, _) in away.items() if z > limits[f]]
+	out["textures"] = {"pictures": known["pictures"], **({"faint": True} if (textures.generation(c), c["name"]) in textures.FAINT else {}), "share": round(float(scene.mask.mean()), 4), "places": places, "outside": off,
+		"figures": {f: {"off": round(z, 1), "limit": limits[f], "at": at, "r_object": round(figures[at], 4), "client": known["spread"][at]}
+			for f, (z, at) in away.items()}}
+	return ~scene.mask, off
+
+
 def score_case(c, run, held=None):
-	"""One case's verdict (_score_case), with its loaded check applied (coordinator 12-19): a scene whose takes did not clear
-	their untextured floor may not match, so a match is listed apart as texture load unverified, but a miss stays a miss, marked
-	referenceTextureLoad unverified. The floor cannot tell loaded takes from flat ones well enough to move a miss out of the
-	count; only takes that disagree (direct evidence the reference is unstable) list a miss apart."""
-	out = _score_case(c, run, held)
+	"""One case's verdict (_score_case), with its loaded check applied: a scene whose takes did not clear their untextured floor may show
+	the client without its textures, so it isn't measured, whether r-object's picture agrees with them or not; it is in the total."""
+	out = score_either(c, run) if held is None and f"{c['group']}/{c['name']}" in EITHER else _score_case(c, run, held)
 	floor = out.pop("_floor", None)
+	if out["status"] == "matches" and out.get("textures", {}).get("faint"):
+		out.update(status="excluded", reason="its texture shows too faintly for the rule to tell a wrong one")
 	if checked_only(c):
 		return out  # (its takes' own logs show the textures loaded, which is what the floor can only guess at)
 	proven = held is None and takes_proven(takes(c))
 	if proven:
 		out["texturesProven"] = True
 		floor = None  # (the same, from an ordinary Studio's takes; a MaterialVariant's images are still not covered)
-	if held is None and out["status"] in ("matches", "differs") and variants_unverified(c):
+	# (only a verdict that compared pixels: r-object drawing nothing is a miss whatever the takes show)
+	compared = "pastShare" in out and out["status"] in ("matches", "differs")
+	if held is None and compared and variants_unverified(c):
 		out["variantTextureLoad"] = "unverified"
 		floor = floor or "it draws a MaterialVariant, whose own images no check of the recorder covers yet"
-	if floor and out["status"] == "matches":
-		out.update(status="excluded", reason=f"texture load unverified: {floor}")
-	elif floor and out["status"] == "differs":
-		out["referenceTextureLoad"] = "unverified"
-		out["reason"] = out.get("reason") or f"reference texture load unverified: {floor}"
+	if floor and compared:
+		textures_unproven(out, floor)
 	return out
+
+
+def textures_unproven(out, why):
+	"""Turns a verdict into a scene that isn't measured, since its takes may lack its textures. What was measured of the picture stays."""
+	out.pop("near", None)
+	out.update(status="unchecked", reason=f"texture load unverified: {why}")
+
+
+def loaded_floor(frames, drawn, flat_frame):
+	"""Whether a textured scene's takes `frames` clear their untextured floor (TAKES_ABOVE_FLAT), by r-object's frame of the scene and its
+	frame without textures (or None): (the figures, why they do not or None)."""
+	import numpy as np
+	if flat_frame is None:
+		return {}, "it cannot be checked, as r-object's untextured render of it was not drawn"
+	textured = np.abs(drawn.astype(np.int16) - flat_frame.astype(np.int16)).max(axis=2) > TEXTURED_LEVELS
+	if textured.sum() < TEXTURED_MIN:
+		return {}, f"its textures cover too little of the frame to check ({int(textured.sum())} px)"
+	on = [fine_detail(f, textured) for f in frames]
+	flat = fine_detail(flat_frame, textured)
+	why = None
+	if min(on) < TAKES_ABOVE_FLAT * flat:
+		why = (f"where the textures are, the client's takes show little more detail ({', '.join(f'{d:.2f}' for d in on)}) "
+			f"than the scene drawn without textures ({flat:.2f}): both may have been taken before their textures loaded")
+	return {"flatDetail": round(flat, 2), "texturedDetail": [round(d, 2) for d in on], "texturedPixels": int(textured.sum())}, why
+
+
+def stars_of(frames, tk):
+	"""The stars of a night scene's takes `tk` (stars.py Night), None for any other scene."""
+	import stars
+	return stars.night(frames, sessions_of(tk))
+
+
+def sessions_of(tk):
+	"""The recording session of each take, by the name its .json gives; a take without one is a session of its own."""
+	return [str(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("session") or t.name) for t in tk]
+
+
+# Scenes the client shows in one of two ways, which it picks anew in every session: which of two equal panels in the same place is in front.
+# r-object has to draw one of the two, as closely as any scene. The names are fixed here, never found by a scene's own takes.
+EITHER = {"coplanar/order-equal-red-first", "coplanar/order-equal-blue-first"}
+
+
+def alike(c):
+	"""A scene's takes, put together where they show the same picture: no more than VARIES_SHARE of the pixels apart from the group's first."""
+	groups = []
+	for take in takes(c):
+		frame = load_frame(c, take)
+		same = next((g for g in groups if float((abs(g[0][1] - frame).max(axis=2) > 1).mean()) <= VARIES_SHARE), None)
+		if same:
+			same.append((take, frame))
+		else:
+			groups.append([(take, frame)])
+	return [[take for take, _ in g] for g in groups]
+
+
+def score_either(c, run):
+	"""The verdict of a scene of EITHER: r-object's picture held to each of the client's two by itself, and the better of the two verdicts.
+	Each needs two takes of its own, for its noise floor. Two takes that show different pictures say nothing of either's noise."""
+	groups = alike(c)
+	if len(groups) != 2 or min(map(len, groups)) < 2:
+		out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(takes(c)), "size": list(c["size"]), "quality": c["quality"]}
+		return {**out, "status": "varies", "reason": f"the client shows this scene in one of two ways, and its takes hold {len(groups)} "
+			f"({' and '.join(str(len(g)) for g in groups)} takes) where two of each are needed"}
+	rows = [{**_score_case({**c, "takes": g}, run), "_takes": g} for g in groups]
+	best = min(rows, key=lambda r: (r["status"] != "matches", r.get("pastShare", 1)))
+	return {**best, "takes": sum(map(len, groups)), "either": {"takes": [len(g) for g in groups], "nearest": rows.index(best)}}
 
 
 def _score_case(c, run, held=None):
 	import numpy as np
 	tk, png = sides(c, run, held)
 	out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(tk), "size": list(c["size"]), "quality": c["quality"]}
-	# (the view both sides were drawn at, when the frames are the centre of a larger one: recorded_view)
+	# (the view both sides were drawn at, when the frames are cut from a larger one: recorded_view)
 	if held is None and recorded_view(c):
 		out["view"] = list(recorded_view(c))
+	starts = held is None and texture_starts(c)
+	if starts:
+		out["textureStarts"] = {k: v for k, v in starts.items() if k != "starts"}
 	if len(tk) < 2 and checked_only(c):
 		out.update(status="unchecked", reason=UNCHECKED)
 		return out
@@ -985,17 +1590,38 @@ def _score_case(c, run, held=None):
 		# (the case needs more settle frames, or frames=1 if what it shows never stops moving)
 		out.update(status="unsettled", reason=f"the client was still changing at its last frame ({', '.join(moving)})")
 		return out
-	errs = run / c["group"] / f"{c['key']}.errors.json"
-	if held is not None and not png.exists():
+	if held is None:
+		for frame in render_frames(c, run):
+			errs = frame.with_suffix(".errors.json")
+			if errs.exists():
+				out["rObjectErrors"] = json.loads(errs.read_text())[:3]
+				prefix = "" if frame == png else "untextured render: "
+				message = out["rObjectErrors"][0] if out["rObjectErrors"] else "see the render errors"
+				out.update(status="differs", reason=f"{prefix}r-object's script stopped before the scene was finished: {message}")
+				return out
+	if held is not None and (png is None or not png.exists()):
 		out.update(status="uncaptured", reason=f"no client take {held}")
 		return out
 	if not png.exists():
 		out.update(status="differs", reason="r-object drew nothing (render failed)")
 		return out
 	frames = [load_frame(c, p) for p in tk]
+	r = drawn = load_frame(c, png)
+	# (a scene whose textures move: its textured parts are judged by their figures and are black in everything below, or their flecks
+	# would pass for stars)
+	seen, off = None, []
+	if held is None and c["key"] in TEXTURES["scenes"]:
+		seen, off = texture_figures(c, drawn, out)
+		frames, r = [f * seen[..., None] for f in frames], drawn * seen[..., None]
+		drawn = r
+	# (a night scene's stars leave the pixel rule, and are judged by themselves where the rest passes: stars.py)
+	night = stars_of(frames, tk)
+	if night:
+		frames, r, out["_stars"] = night.left_out(frames, drawn)  # (_stars: for frame_images; not written out)
 	# (a textured scene whose takes disagree on fine detail had one captured before its textures loaded: set apart, not a miss;
-	# 12-19, OBJ-SURF-2 and the coordinator: the recorder's asset wait covered only Metal, Glass and Foil)
-	if held is None and needs_loaded_check(c, tk):
+	# the recorder's asset wait covered only Metal, Glass and Foil)
+	# (a scene whose textures move is judged by other pictures, each proven loaded, wherever a texture shows: no check needed here)
+	if held is None and needs_loaded_check(c, tk) and c["key"] not in TEXTURES["scenes"]:
 		fine = [fine_detail(f) for f in frames]
 		if min(fine) <= 0 or max(fine) / min(fine) > TAKES_DETAIL_AGREE:
 			out.update(status="excluded", reason=f"the client's takes disagree on texture detail ({', '.join(f'{d:.2f}' for d in fine)}): "
@@ -1004,27 +1630,11 @@ def _score_case(c, run, held=None):
 		# (the floor: what it finds goes in _floor, applied to the verdict by score_case)
 		out["takesDetail"] = [round(d, 2) for d in fine]
 		flat_png = run / c["group"] / f"{c['key']}-flat.png"
-		flat_frame = load_frame(c, flat_png) if flat_png.exists() else None
-		drawn = load_frame(c, png)
-		if flat_frame is None:
-			out["_floor"] = "it cannot be checked, as r-object's untextured render of it was not drawn"
-		else:
-			same = flat_frame.shape == drawn.shape == frames[0].shape
-			textured = (np.abs(drawn.astype(np.int16) - flat_frame.astype(np.int16)).max(axis=2) > TEXTURED_LEVELS) if same else np.zeros(1, bool)
-			if textured.sum() < TEXTURED_MIN:
-				out["_floor"] = f"its textures cover too little of the frame to check ({int(textured.sum())} px)"
-			else:
-				on = [fine_detail(f, textured) for f in frames]
-				flat = fine_detail(flat_frame, textured)
-				out.update(flatDetail=round(flat, 2), texturedDetail=[round(d, 2) for d in on], texturedPixels=int(textured.sum()))
-				if min(on) < TAKES_ABOVE_FLAT * flat:
-					out["_floor"] = (f"where the textures are, the client's takes show little more detail ({', '.join(f'{d:.2f}' for d in on)}) "
-						f"than the scene drawn without textures ({flat:.2f}): both may have been taken before their textures loaded")
+		figures, why = loaded_floor(frames, drawn, load_frame(c, flat_png) if flat_png.exists() else None)
+		out.update(figures)
+		if why:
+			out["_floor"] = why
 	h, w, _ = frames[0].shape
-	r = load_frame(c, png)
-	if r.shape != frames[0].shape:
-		out.update(status="differs", reason=f"r-object drew {r.shape[1]}x{r.shape[0]}, the client {w}x{h}")
-		return out
 	spread = np.zeros((h, w), dtype=np.int16)
 	for i in range(len(frames)):
 		for j in range(i + 1, len(frames)):
@@ -1036,16 +1646,15 @@ def _score_case(c, run, held=None):
 	n = h * w
 	client_share = float((spread > 1).sum()) / n
 	past_share = float(past.sum()) / n
-	d0 = dists[0]
 	at = np.unravel_index(int(np.argmax(d - floor)), d.shape)
 	out.update({
-		"size": [w, h],
 		"clientShare": round(client_share, 6),
 		"clientMax": int(spread.max()),
 		"pastShare": round(past_share, 6),
 		"pastPixels": int(past.sum()),
-		"within2": round(float((d0 <= 2).sum()) / n, 6),
-		"within8": round(float((d0 <= 8).sum()) / n, 6),
+		# (of the nearest take, as everything here)
+		"within2": round(float((d <= 2).sum()) / n, 6),
+		"within8": round(float((d <= 8).sum()) / n, 6),
 		"maxDiff": int(d.max()),
 		"maxPast": int((d - floor).max()),
 		"maxAt": [int(at[1]), int(at[0])],
@@ -1054,11 +1663,27 @@ def _score_case(c, run, held=None):
 	# pixels, as two takes can agree there by chance)
 	judged = np.zeros((h, w), dtype=bool)
 	fit_fails = False
-	if client_share > VARIES_SHARE:
-		if not places_textures(c):
-			out.update(status="differs", reason="the client's takes differ on most pixels for a reason other than texture placement "
-				"(moving content, or content that differs between sessions): it cannot be decided window by window, and counts as "
-				"not matching until it can be scored strictly")
+	if client_share > VARIES_SHARE and seen is None:
+		if not places_anew(c):
+			# (what the client draws anew each session cannot decide the scene, but the rest of the picture can fail it)
+			left_out, crowded, far = rest_tests(frames, r, spread, d)
+			out["rest"] = {"leftOut": round(left_out, 6), "crowded": len(crowded), "far": len(far)}
+			# (and where any two of the pictures differ, r-object's among them, it shows as much fine detail as the client's, by the limits
+			# of a scene whose textures vary: over the takes' own differences alone, what it places elsewhere would count as left out)
+			anew = np.maximum(spread, np.max(np.stack(dists), axis=0)) > 1
+			takes_detail, r_detail = [detail(f, anew) for f in frames], detail(r, anew)
+			out["rest"]["detail"] = {"r_object": round(r_detail, 2), "takes": [round(t, 2) for t in takes_detail]}
+			outside = not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail)
+			if outside:
+				out["rest"]["detail"]["outside"] = True
+			if crowded or far:
+				more = f" and shows {'less' if r_detail < min(takes_detail) else 'more'} fine detail than any take where the pictures differ"
+				out.update(status="differs", reason="the client's takes differ on many pixels for a reason other than texture placement "
+					"(moving content, or content that differs between sessions), and r-object differs from them outside those pixels too"
+					+ (more if outside else ""))
+				return out
+			out.update(status="varies", reason="the client's takes differ on most pixels for a reason other than texture placement "
+				"(moving content, or content that differs between sessions): pixels cannot decide this scene")
 			return out
 		fits = fit_windows(frames, r, spread > 1)
 		if not fits:
@@ -1084,7 +1709,7 @@ def _score_case(c, run, held=None):
 		if not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail):
 			fit_fails = True
 			out["fit"]["detail"]["outside"] = True
-	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread)
+	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread, seen)
 	out["tiles"] = {"size": TILE, "count": len(tiles), "crowded": len(crowded), "far": len(far)}
 	if crowded:
 		_, count, allowed = max(crowded, key=lambda t: t[1] - t[2])
@@ -1104,24 +1729,24 @@ def _score_case(c, run, held=None):
 	if bad.any():
 		ys, xs = np.nonzero(bad)
 		out["region"] = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
-	tol = c.get("tolerance")
-	if not crowded and not far and not fit_fails:
+	if not crowded and not far and not fit_fails and not off:
 		out["status"] = "matches"
-	elif tol and "fit" not in out and past_share <= tol.get("share", 0) and out["maxPast"] <= tol.get("levels", 255):
-		out["status"] = "tolerated"
-		out["tolerance"] = tol
 	else:
 		out["status"] = "differs"
 		out["near"] = "fit" not in out and (past_share < NEAR_SHARE or out["maxPast"] <= NEAR_LEVELS)
+		if off:
+			out["near"] = False
+			out["reason"] = "on its textured parts, " + "; ".join(TEXTURE_WORDS[f] for f in off)
 		if out.get("fit", {}).get("detail", {}).get("outside") and not crowded and not far:
 			d = out["fit"]["detail"]
 			out["reason"] = (f"r-object draws {'less' if d['r_object'] < min(d['takes']) else 'more'} fine detail where the client's takes "
 				f"vary ({d['r_object']} against the takes' {min(d['takes'])}-{max(d['takes'])}) than the window fit allows")
-	if errs.exists():
-		out["rObjectErrors"] = json.loads(errs.read_text())[:3]
-		# (12-19, OBJ-PARTS: nine CSG scenes were drawn half-built after their script stopped, and read as plain picture misses)
-		if out["status"] == "differs" and not out.get("reason"):
-			out["reason"] = f"r-object's script stopped before the scene was finished: {out['rObjectErrors'][0]}"
+	if night:
+		out["stars"] = {"takes": [len(t) for t in night.takes]}
+		if out["status"] == "matches":
+			out.update(night.judge(drawn))
+			if out["status"] == "differs":
+				out["near"] = False
 	return out
 
 
@@ -1144,8 +1769,7 @@ def crop_window(past, w, h):
 		x = min(max((x0 + x1 - cw) // 2, 0), w - cw)
 		y = min(max((y0 + y1 - ch) // 2, 0), h - ch)
 		return x, y, cw, ch
-	sat = np.zeros((h + 1, w + 1), dtype=np.int64)
-	sat[1:, 1:] = past.astype(np.int64).cumsum(0).cumsum(1)
+	sat = integral(past)
 	counts = sat[ch:, cw:] - sat[:-ch, cw:] - sat[ch:, :-cw] + sat[:-ch, :-cw]
 	y, x = np.unravel_index(int(np.argmax(counts)), counts.shape)
 	return int(x), int(y), cw, ch
@@ -1170,8 +1794,12 @@ def frame_images(c, run, res, folder, held=None):
 			d = np.min(np.stack([np.abs(r - f).max(axis=2) for f in frames]), axis=0)
 			past = res.get("_bad")
 			past = np.zeros((h, w), dtype=bool) if past is None else past.copy()
-			level = np.clip(d * 4, 0, 255).astype(np.uint8)
 			caption = "Difference (x4; red: past the client's noise floor, in the tiles that fail)"
+			if res.get("stars", {}).get("outside"):
+				past, caption = res["_stars"], "Difference (x4; red: the client's stars and r-object's, compared as a whole and not each at its place)"
+			elif "_stars" in res:
+				d, caption = np.where(res["_stars"], 0, d), caption[:-1] + "; the stars left out)"
+			level = np.clip(d * 4, 0, 255).astype(np.uint8)
 			if "_windows" in res:
 				# (a varying scene: each judged window grey by r-object's fit over its limit, red where it fails)
 				for x, y, fit, own in res["_windows"]:
@@ -1209,8 +1837,26 @@ UNCHECKED = "not recorded with checked textures"
 SCORE_THREADS = min(8, os.cpu_count() or 1)
 
 
+def thinned(run):
+	"""The pictures an older run no longer has, <group>/<key>.png: they were let go after it was scored, so they are no misses."""
+	try:
+		return json.loads((run / "thinned.json").read_text(encoding="utf-8"))["gone"]
+	except FileNotFoundError:
+		return []
+
+
 def cmd_score(a):
-	if a.client_take and (a.write or a.frames):
+	# A worker, an image encoder or the client check can still fail after another row finishes.
+	# Stage each file on its destination volume. Nothing live changes until the whole batch is ready.
+	with ExitStack() as stack:
+		def stage(folder):
+			return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=folder)))
+
+		score_board(a, stage)
+
+
+def score_board(a, stage):
+	if a.client_take is not None and (a.write or a.frames):
 		raise SystemExit("board: --client-take tests the rule on the client; it writes no board.json or frames")
 	run = run_dir(a.run)
 	groups = load_groups(a.groups, a.per_group)
@@ -1221,52 +1867,65 @@ def cmd_score(a):
 	UNVERIFIED.update(unverified)
 	pending = json.loads(Path(a.texture_pending).read_text(encoding="utf-8")) if a.texture_pending else {}
 	was = json.loads(Path(a.unchecked_notes).read_text(encoding="utf-8")) if a.unchecked_notes else {}
-	CHECKED_TAKES.clear()
-	CHECKED_TAKES.update(json.loads(Path(a.checked_takes).read_text(encoding="utf-8")) if a.checked_takes else {})
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
-	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
-	for entry in others:
-		for k in entry["keys"]:
-			REFS_FROM[k] = entry["client"]
+	others = load_recordings(a)
+	STARTS["on"] = a.texture_starts
+	load_textures(a)
+	chance = json.loads(Path(a.chance).read_text(encoding="utf-8")) if a.chance else {}
+	items = [(title, c) for _, title, cases in groups for c in cases]
+	gone = [f for f in thinned(run) if not (run / f).exists()]
+	if any(f"{c['group']}/{c['key']}{end}.png" in gone for _, c in items for end in ("", "-flat")):
+		raise SystemExit(f"board: {len(gone)} pictures of {run.name} were let go after it was scored ({run / 'thinned.json'}): draw a new run")
+	if a.client_take is None:
+		with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
+			list(pool.map(lambda item: check_render_settings(item[1], run), items))
+	folder = stage(HERE) if a.frames or a.write else None
+	nights = night_scenes()
 
 	def one(item):
 		title, c = item
 		res = score_case(c, run, a.client_take)
 		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
-		# (a scene whose textures may have been captured before they loaded: its verdict stands but is marked, score --unverified)
-		if c["key"] in unverified and not checked_only(c) and not res.get("texturesProven") and res.get("status") in ("matches", "differs"):
-			res["textureLoad"] = "unverified"
-			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
-				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
-		# (a miss in a material whose texture files the recorder's map does not hold yet: texture pending, not a renderer miss;
-		# still counted, score --texture-pending)
-		if c["key"] in pending and not checked_only(c) and not res.get("texturesProven") and res.get("status") == "differs":
-			res["texturePending"] = pending[c["key"]]
-			if not res.get("reason") and c["key"] not in notes:
-				res["reason"] = f"texture pending: the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet, so this miss may be the reference's, not r-object's"
+		# (a scene whose textures may have been captured before they loaded, score --unverified, and whose takes cleared the untextured
+		# floor in score_case: a match shows that they had loaded, since r-object draws them loaded, but a miss may come from a take
+		# that lacks one of them, so it isn't measured. The same for a miss in a material whose texture files the recorder's map does
+		# not hold yet, score --texture-pending)
+		if not checked_only(c) and not res.get("texturesProven") and "pastShare" in res and res["status"] in ("matches", "differs"):
+			if c["key"] in unverified:
+				res["textureLoad"] = "unverified"
+				if res["status"] == "differs":
+					textures_unproven(res, "the recorder may have taken a picture before this scene's material textures loaded")
+			if c["key"] in pending and res["status"] == "differs":
+				res["texturePending"] = pending[c["key"]]
+				textures_unproven(res, f"the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet")
 		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
 		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
 			res["reason"] = notes[c["key"]]
 		# (a waiting scene's result on its older takes, kept beside it and in no count: score --unchecked-notes)
-		if res["status"] == "unchecked" and c["key"] in was:
+		if res["status"] == "unchecked" and res["reason"] == UNCHECKED and c["key"] in was:
 			res["older"] = {k: was[c["key"]][k] for k in ("status", "passedOlderTest")}
 			res["reason"] = f"{UNCHECKED}; {was[c['key']]['note']}"
+		if "stars" in res:
+			nights.add((c["group"], c["name"]))
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
+		if c["key"] in chance:
+			res = by_chance(res, chance[c["key"]])
 		if c["key"] in REFS_FROM and res["status"] != "excluded":
 			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
-		if a.frames and res["status"] not in UNSCORED:
-			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
-		res.pop("_windows", None)
-		res.pop("_bad", None)
+		if a.frames and res["status"] not in UNSCORED and "chance" not in res:
+			shown = {**c, "takes": res["_takes"]} if "_takes" in res else c
+			res["frames"] = frame_images(shown, run, res, folder / "frames", a.client_take)
+		for kept in ("_windows", "_bad", "_stars", "_takes"):
+			res.pop(kept, None)
 		return res
 
 	# (on threads: a varying scene's window search is FFTs, which numpy runs without the GIL)
 	with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
-		results = list(pool.map(one, [(title, c) for _, title, cases in groups for c in cases]))
+		results = list(pool.map(one, items))
 	by = {}
 	for r in results:
 		by.setdefault(r["group"], []).append(r)
@@ -1276,36 +1935,102 @@ def cmd_score(a):
 		log(f"{gid:24s} {m:4d} / {len(scored):4d} match ({len(rs) - len(scored)} uncaptured, unsettled, varying or set apart)")
 	scored = [r for r in results if r["status"] not in UNSCORED]
 	m = sum(r["status"] == "matches" for r in scored)
-	waiting = sum(r["status"] == "unchecked" for r in results)
-	log(f"{'all':24s} {m:4d} / {len(scored):4d} match; {waiting} more wait for checked textures and count as not matching: {m} / {len(scored) + waiting}")
+	# (as the page counts them: a scene that isn't measured is in the total and not a match)
+	log(f"{'all':24s} {m:4d} / {len(results):4d} match, {len(scored) - m} differ, {len(results) - len(scored)} not measured: {m / max(len(results), 1):.2%}")
 	out = Path(a.out) if a.out else run / "scores.json"
-	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), "cases": results}
-	out.write_text(json.dumps(doc, indent=1))
+	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), **({"textureStarts": True} if STARTS["on"] else {}), "cases": results}
+	scores = stage(out.parent) / "scores.json"
+	scores.write_text(json.dumps(doc, indent=1), encoding="utf-8")
 	if a.write:
-		if a.frames:
-			# (a frame no case shows any more goes, so the folder holds exactly what board.json names)
-			named = {f["src"] for r in results for f in r.get("frames", [])}
-			for path in (HERE / "frames").rglob("*.webp"):
-				if path.relative_to(HERE / "frames").as_posix() not in named:
-					os.remove(path)
 		board = {"schema": SCHEMA, "r_object": a.r_object_sha or "", "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE,
+			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE + (STARTS_RULE if STARTS["on"] else ""),
 			"groups": [{"id": gid, "title": title} for gid, title, _ in groups], "cases": [
 				{k: r[k] for k in r if k not in ("title",)} for r in results]}
+		# (the scenes that are no longer asked, each with the one that asks its question now, for the page to say so)
+		if not a.groups:
+			board["retired"] = {old: row["now"] for old, row in retired().items()}
 		if a.client_check:
 			board["clientCheck"] = client_check(Path(a.client_check), results)
 		if others:
 			board["otherClients"] = [{**{k: e["client"][k] for k in ("id", "build", "studio", "source")},
 				"cases": sum(r.get("client") == e["client"]["id"] for r in results)} for e in others]
 		# (other rulings' columns, each its own category on the page, never merged into this rule's count: --columns)
-		if a.columns:
-			cols = json.loads(Path(a.columns).read_text(encoding="utf-8"))
-			board["columns"] = [c for c in cols if not c.get("retired")]
-			# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
-			if any(c.get("retired") for c in cols):
-				board["retiredColumns"] = [c for c in cols if c.get("retired")]
-		(HERE / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
+		cols = json.loads(Path(a.columns).read_text(encoding="utf-8")) if a.columns else []
+		night = night_column(results, nights)
+		board["columns"] = [*([night] if night["cases"] else []), *(c for c in cols if not c.get("retired") and c["id"] != night["id"])]
+		# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
+		if any(c.get("retired") for c in cols):
+			board["retiredColumns"] = [c for c in cols if c.get("retired")]
+		(folder / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
+	if a.frames:
+		named = [f["src"] for r in results for f in r.get("frames", [])]
+		keep = set(named)
+		if len(keep) != len(named) or any(not r.get("frames") for r in scored):
+			raise SystemExit("board: missing or duplicate page frames")
+		for src in named:
+			if not FRAME_SRC.fullmatch(src) or not (folder / "frames" / src).is_file():
+				raise SystemExit(f"board: invalid or missing page frame {src}")
+		frames = HERE / "frames"
+		for src in named:
+			(frames / src).parent.mkdir(parents=True, exist_ok=True)
+			(folder / "frames" / src).replace(frames / src)
+	scores.replace(out)
+	if a.write:
+		(folder / "board.json").replace(HERE / "board.json")
+		if a.frames:
+			# (a frame no case shows any more goes, so the folder holds exactly what board.json names)
+			for path in frames.rglob("*.webp"):
+				if path.relative_to(frames).as_posix() not in keep:
+					os.remove(path)
 	log(f"board: scores in {out}")
+
+
+def by_chance(res, given):
+	"""The row of a scene whose particles are random: chance.py's verdict on many pictures of it (score --chance), in place of the pixels'."""
+	out = {k: res[k] for k in ("group", "name", "key", "size", "quality") if k in res}
+	out.update(takes=given["roblox"]["pictures"], status=given["status"], **({"reason": given["reason"]} if given.get("reason") else {}))
+	return {**out, "chance": {k: given[k] for k in ("roblox", "rObject", "sees") if k in given}}
+
+
+NIGHT_SCENES = HERE / "night-scenes.json"
+
+
+def night_scenes():
+	"""The scenes of the night column, (group, name), of night-scenes.json: some of them have no two takes to find stars in yet.
+	score adds every other scene whose takes hold stars."""
+	listed = json.loads(NIGHT_SCENES.read_text(encoding="utf-8"))
+	return {(group, name) for group, names in listed.items() for name in names}
+
+
+def night_column(results, nights):
+	"""The night scenes once more, as a category of their own. A night scene has one verdict, on its ordinary pixels and its
+	stars together, so every status and reason here is copied from the scene (night_disagreements)."""
+	return {"id": "scenes-stars", "name": "Night skies", "match": NIGHT_MATCH, "how": NIGHT_HOW,
+		"cases": [{k: r[k] for k in ("group", "name", "key", "status", "reason") if k in r} for r in results if (r["group"], r["name"]) in nights]}
+
+
+def night_disagreements(board):
+	"""The scenes of the night column whose status or reason is not the one they have among the scenes."""
+	verdicts = {(r["group"], r["name"]): (r["status"], r.get("reason")) for r in board["cases"]}
+	return [f"{r['group']}/{r['name']}" for col in board.get("columns", []) if col["id"] == "scenes-stars" for r in col["cases"]
+		if verdicts.get((r["group"], r["name"])) != (r["status"], r.get("reason"))]
+
+
+NIGHT_MATCH = ("Night scenes r-object draws the same as Roblox, its stars held to how many there are, how bright, how large and how "
+	"spread out, not to their exact places.")
+NIGHT_HOW = [
+	"Roblox places a night sky's stars anew in every session, so the stars (each one's peak and its 3 x 3 px, in any take or in r-object) "
+	"leave the pixel rule; everything between them stays under it. A scene whose other pixels miss differs, whatever its stars.",
+	"Where those pixels pass, r-object's stars are held to Roblox's own takes of the scene, one per session, in nine ways: their number, "
+	"their number in each of four bands of brightness, their share left of and above the takes' middle star, their number in nine parts of "
+	"the sky, and the pixels a star covers. All nine must hold. The limits were set on 216 of Roblox's takes, from half of the recording "
+	"sessions. Of 175 takes from the other half, 168 pass them (96 %).",
+	"A scene is decided only if its takes hold 30 stars or more on average, and only if eight wrong skies made from one take all fail: no "
+	"stars, twice the stars, every star at one brightness, every star in the left, right, upper or lower half, and every star at twice its "
+	"size. The others are listed apart. A bright point at the same pixel in every take, such as a neon pixel, is no star and stays under the "
+	"pixel rule.",
+	"Every one of these scenes is among the scenes too, with this same verdict.",
+]
 
 
 RULE = ("A scene matches when r-object differs from the Roblox client no more than the client differs from itself. Each "
@@ -1319,16 +2044,22 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"most {FIT_FAILING * 100:g} % of them worse than {FIT_K:g} times the client's own fit plus {FIT_A:g}/255, the "
 	f"median at most {FIT_MEDIAN:g} times, and r-object's fine detail there must lie within {DETAIL_LOW:g} times the takes' "
 	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
-	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
+	"content, or content that differs between sessions) differs when r-object misses where they agree, and otherwise isn't measured. In a "
+	"textured scene with measured spreads, the textured parts are left out of all that and judged by figures instead: how much of "
+	"their pattern the images on Roblox's Materials page explain at one placement, how strongly each image shows, the detail at three "
+	"sizes and the mean colour of the part and of every 32 px tile, each held to a set number of the client's own spreads over its pictures of the scene. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
 	"a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose "
 	"textures' load the recorder could not verify, is listed apart when its takes disagree by "
 	f"more than {round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail, or it has one take. It may match only when the lower "
-	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise a match "
-	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match "
-	"either, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
+	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise the scene "
+	"isn't measured, texture load unverified. Nor is a scene that draws a MaterialVariant, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
 	"2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as "
-	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are.")
+	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are. "
+	"The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the "
+	"scene matches only when r-object's stars pass the night column's tests as well.")
+STARTS_RULE = (" The client also starts many materials' textures at one of 64 x 64 places on every part it makes, at random. r-object draws a part's texture where one of "
+	"the scene's takes shows it, if one of those places explains the take clearly better than all others; each such scene says how many of its parts.")
 
 
 def client_check(path, results):
@@ -1366,6 +2097,9 @@ def cmd_check(a):
 	bad = [f["src"] for r in board["cases"] for f in r.get("frames", []) if not FRAME_SRC.fullmatch(f["src"])]
 	if bad:
 		raise SystemExit(f"board: {len(bad)} frame paths the parity page refuses: {bad[:5]}")
+	apart = night_disagreements(board)
+	if apart:
+		raise SystemExit(f"board: {len(apart)} night scenes have another verdict in the night column than among the scenes: {apart[:5]}")
 	stale = [r for r in board["cases"] if r["status"] == "stale"]
 	wrong = [f"{r['group']}/{r['name']}" for r in stale if r.get("frames") or not r.get("reason")]
 	if wrong:
@@ -1387,11 +2121,15 @@ def main():
 	for name in ("list", "render", "score", "check"):
 		s = sub.add_parser(name)
 		s.add_argument("--groups", type=lambda v: set(v.split(",")), default=None)
-		s.add_argument("--limit", type=int, default=0)
-		s.add_argument("--per-group", type=int, default=0, help="only every k-th case of each group, this many")
 		s.add_argument("--run", default="main")
+		if name in ("render", "score"):
+			s.add_argument("--per-group", type=int, default=0, help="only every k-th case of each group, this many")
+			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
+			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source, optional directory}, keys: [...]}: those scenes' frames from that recording")
+			s.add_argument("--texture-starts", action="store_true", help="draw each scene's textures where one of its takes shows them (take-<n>.start.json beside it, starts.py)")
 		if name == "render":
 			s.add_argument("--r-object", required=True)
+			s.add_argument("--limit", type=int, default=0, help="only the first so many cases")
 			s.add_argument("--parallel", type=int, default=2)
 		if name == "score":
 			s.add_argument("--frames", action="store_true")
@@ -1400,15 +2138,16 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
-			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
 			s.add_argument("--unchecked-notes", help="a JSON {scene key: {status, passedOlderTest, note}}: what a scene that now waits for checked textures scored on its older takes")
-			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
-			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
-			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
+			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: a miss there isn't measured")
+			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them is measured")
+			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: held to the untextured floor, and a miss isn't measured")
+			s.add_argument("--texture-spreads", help="a JSON from textures.py: how far the client's own pictures of each scene whose textures move lie apart, and the limits")
+			s.add_argument("--texture-images", help="with --texture-spreads: a JSON {asset id: file} of the material images Roblox's Materials page lists")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
+			s.add_argument("--chance", help="chance.py judge's file: the verdicts of the scenes whose particles are random, in place of the pixels' (README.md \"Random scenes\")")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
-			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
-			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category; one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
+			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category (score writes the night column itself); one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)
 

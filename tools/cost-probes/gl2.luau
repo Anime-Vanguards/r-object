@@ -13,4 +13,5 @@ local ok, err = pcall(function()
 	end
 end)
 R.EditQualityLevel = _G.ProbeQuality
+_G.ProbeQuality = nil
 table.insert(P.out, "quality restored " .. tostring(R.EditQualityLevel) .. (ok and "" or (" ERROR " .. tostring(err))))

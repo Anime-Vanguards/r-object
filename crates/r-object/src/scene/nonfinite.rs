@@ -3,14 +3,15 @@
 //! r-interface is handed finite values alone ([`sanitize_gui`]).
 
 use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, NumberSequence, NumberSequenceKeypoint, Ref, UDim, UDim2, Variant, Vector2};
-use rbx_dom_weak::{Instance, Ustr, WeakDom, ustr};
+use rbx_dom_weak::{Instance, WeakDom, ustr};
 use serde_json::Value;
 
 use super::props;
 
 /// A number as a playback writes it: JSON's own, or `"nan"`, `"inf"` and `"-inf"` for what JSON
 /// has no number for.
-pub(crate) fn number(value: &Value) -> Option<f64> {
+#[doc(hidden)]
+pub fn number(value: &Value) -> Option<f64> {
 	match value {
 		Value::Number(number) => number.as_f64(),
 		Value::String(text) => word(text),
@@ -18,7 +19,8 @@ pub(crate) fn number(value: &Value) -> Option<f64> {
 	}
 }
 
-pub(crate) fn word(text: &str) -> Option<f64> {
+#[doc(hidden)]
+pub fn word(text: &str) -> Option<f64> {
 	match text {
 		"nan" => Some(f64::NAN),
 		"inf" => Some(f64::INFINITY),
@@ -28,7 +30,8 @@ pub(crate) fn word(text: &str) -> Option<f64> {
 }
 
 /// [`number`]'s inverse (`json!` makes a NaN or an infinity `null`).
-pub(crate) fn json(number: f64) -> Value {
+#[doc(hidden)]
+pub fn json(number: f64) -> Value {
 	if number.is_finite() {
 		serde_json::json!(number)
 	} else if number.is_nan() {
@@ -52,7 +55,8 @@ fn spelled(value: &Value) -> bool {
 
 /// An infinite field of view as Roblox's setter clamps it (to 1..120). A NaN stays one: a written
 /// NaN is ignored, so what reads it holds the value before.
-pub(crate) fn field_of_view(fov: f32) -> f32 {
+#[doc(hidden)]
+pub fn field_of_view(fov: f32) -> f32 {
 	match fov {
 		f32::INFINITY => 120.0,
 		f32::NEG_INFINITY => 1.0,
@@ -61,11 +65,54 @@ pub(crate) fn field_of_view(fov: f32) -> f32 {
 }
 
 /// Roblox limits the property on an instance. Renderer camera keys keep their finite values.
-pub(crate) fn instance_field_of_view(fov: f32) -> f32 {
+#[doc(hidden)]
+pub fn instance_field_of_view(fov: f32) -> f32 {
 	fov.clamp(1.0, 120.0)
 }
 
-pub(super) fn is_field_of_view(property: &str) -> bool {
+/// The most a ViewportFrame's CameraFieldOfView holds: a camera's 120 degrees.
+const WIDEST: f32 = 120.0 * std::f32::consts::PI / 180.0;
+
+/// What a playback writes of a field of view (`property`, [`is_field_of_view`]): a Camera's as the client limits it, a ViewportFrame's
+/// CameraFieldOfView in radians ([`viewport_radians`]) down to 0.
+#[doc(hidden)]
+pub fn written_field_of_view(property: &str, fov: f32) -> f32 {
+	if in_radians(property) { fov.clamp(0.0, WIDEST) } else { instance_field_of_view(fov) }
+}
+
+/// A ViewportFrame's CameraFieldOfView in radians, as Roblox keeps it, in files too (Studio saves 0.6981317 for a camera of 40 degrees). The
+/// recordings of an r-engine that doesn't yet write radians (0.37.0 and older) hold degrees: a camera has at most 120 degrees, 2.0944
+/// radians, so a larger value is from one of those. Their views of 1 to 2.0944 degrees can't be told apart and are read as radians.
+#[doc(hidden)]
+pub fn viewport_radians(value: f32) -> f32 {
+	if value.abs() > 2.0944 { value.to_radians() } else { value }
+}
+
+/// [`viewport_radians`] of a playback's value or of what it adds; the words and the rest stay.
+#[doc(hidden)]
+pub fn viewport_value(value: &Value) -> Value {
+	match value {
+		Value::Number(number) => json(viewport_radians(number.as_f64().unwrap_or_default() as f32) as f64),
+		Value::Object(map) if map.contains_key("add") => Value::Object(map.iter().map(|(name, value)| (name.clone(), viewport_value(value))).collect()),
+		other => other.clone(),
+	}
+}
+
+/// The view a ViewportFrame keeps in its CameraFieldOfView, in degrees; `None` for what is none (a NaN, 0 and less): the recordings of
+/// r-engine 0.37.0 and older hold 0 for a frame that never had a CurrentCamera.
+#[doc(hidden)]
+pub fn viewport_field_of_view(value: f32) -> Option<f32> {
+	(value > 0.0).then(|| instance_field_of_view(viewport_radians(value).to_degrees()))
+}
+
+/// The field of view that is in radians ([`viewport_radians`]).
+#[doc(hidden)]
+pub fn in_radians(property: &str) -> bool {
+	property == "CameraFieldOfView"
+}
+
+#[doc(hidden)]
+pub fn is_field_of_view(property: &str) -> bool {
 	matches!(property, "FieldOfView" | "CameraFieldOfView")
 }
 
@@ -73,7 +120,10 @@ pub(super) fn is_field_of_view(property: &str) -> bool {
 /// left as it was. Only GUI objects and their modifiers draw a NaN or an infinity here; a field of
 /// view is clamped as Roblox clamps it (a NaN left as it was); elsewhere (the 3D scene) the property keeps the value it
 /// had. Text that reads "nan" stays text.
-pub(crate) fn taken(instance: Option<&Instance>, property: &str, value: &Value) -> Option<Value> {
+#[doc(hidden)]
+pub fn taken(instance: Option<&Instance>, property: &str, value: &Value) -> Option<Value> {
+	let radians = in_radians(property).then(|| viewport_value(value));
+	let value = radians.as_ref().unwrap_or(value);
 	if !(spelled(value) || value.is_number() && is_field_of_view(property)) {
 		return Some(value.clone());
 	}
@@ -86,14 +136,15 @@ pub(crate) fn taken(instance: Option<&Instance>, property: &str, value: &Value) 
 		_ => {}
 	}
 	if is_field_of_view(property) {
-		return number(value).filter(|fov| !fov.is_nan()).map(|fov| json(instance_field_of_view(fov as f32) as f64));
+		return number(value).filter(|fov| !fov.is_nan()).map(|fov| json(written_field_of_view(property, fov as f32) as f64));
 	}
 	let class = instance.class.as_str();
 	(props::class_is_a(class, "GuiObject") || props::class_is_a(class, "UIBase")).then(|| value.clone())
 }
 
 /// Whether a value holds a NaN or an infinity.
-pub(crate) fn holds(value: &Variant) -> bool {
+#[doc(hidden)]
+pub fn holds(value: &Variant) -> bool {
 	let udim = |value: &UDim| !value.scale.is_finite();
 	match value {
 		Variant::Float32(value) => !value.is_finite(),
@@ -110,12 +161,14 @@ pub(crate) fn holds(value: &Variant) -> bool {
 
 /// Whether a property of a GUI instance holds one that changes what is drawn: a UISizeConstraint's
 /// MaxSize is infinite as it is made.
-pub(crate) fn matters(class: &str, property: &str, value: &Variant) -> bool {
+#[doc(hidden)]
+pub fn matters(class: &str, property: &str, value: &Variant) -> bool {
 	holds(value) && !(class == "UISizeConstraint" && property == "MaxSize" && matches!(value, Variant::Vector2(size) if !size.x.is_nan() && !size.y.is_nan() && size.x > 0.0 && size.y > 0.0))
 }
 
 /// -inf as 0, NaN and +inf as 1: how a background, image, group or scroll bar transparency draws.
-fn clamped_unit(value: f32) -> f32 {
+#[doc(hidden)]
+pub fn clamped_unit(value: f32) -> f32 {
 	match value {
 		value if value.is_finite() => value,
 		f32::NEG_INFINITY => 0.0,
@@ -179,33 +232,25 @@ fn udim_of(instance: &Instance, property: &str) -> UDim {
 
 /// Rewrites a GUI's own copy (`root` and everything under it) so that finite values draw what a
 /// Roblox client draws with the NaNs and infinities it holds. Whether it held any.
-pub(crate) fn sanitize_gui(dom: &mut WeakDom, root: Ref) -> bool {
-	let mut found: Vec<(Ref, Ustr)> = Vec::new();
+#[doc(hidden)]
+pub fn sanitize_gui(dom: &mut WeakDom, root: Ref) -> bool {
+	let mut found: Vec<Ref> = Vec::new();
 	let mut stack = vec![root];
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = dom.get_by_ref(referent) else {
 			continue;
 		};
 		let class = instance.class.as_str();
-		for (&name, value) in &instance.properties {
-			if matters(class, name.as_str(), value) {
-				found.push((referent, name));
-			}
+		if instance.properties.iter().any(|(name, value)| matters(class, name.as_str(), value)) {
+			found.push(referent);
 		}
 		stack.extend_from_slice(instance.children());
 	}
 	if found.is_empty() {
 		return false;
 	}
-	// a stable order, and one visit per instance
-	found.sort_by(|a, b| a.0.to_string().cmp(&b.0.to_string()).then_with(|| a.1.as_str().cmp(b.1.as_str())));
 	let mut edits = Edits::default();
-	let mut previous = Ref::none();
-	for &(referent, _) in &found {
-		if referent == previous {
-			continue;
-		}
-		previous = referent;
+	for referent in found {
 		sanitize_instance(dom, referent, &mut edits);
 	}
 	for (referent, property, value) in edits.set {
@@ -345,12 +390,17 @@ fn zeroed(instance: &Instance, referent: Ref, edits: &mut Edits) {
 }
 
 /// A colour channel that is not finite draws as 0.
+#[doc(hidden)]
+pub fn channel(value: f32) -> f32 {
+	if value.is_finite() { value } else { 0.0 }
+}
+
+/// The channels of an object's colours ([`channel`]).
 fn channels_zeroed(instance: &Instance, referent: Ref, edits: &mut Edits) {
 	for (name, value) in &instance.properties {
 		if let Variant::Color3(color) = value
 			&& holds(value)
 		{
-			let channel = |value: f32| if value.is_finite() { value } else { 0.0 };
 			edits.set(referent, name.as_str(), Color3::new(channel(color.r), channel(color.g), channel(color.b)));
 		}
 	}
@@ -417,8 +467,7 @@ fn sanitize_object(dom: &WeakDom, referent: Ref, instance: &Instance, parent: Re
 				edits.set(referent, "Rotation", Variant::Float32(0.0));
 			}
 			("BackgroundTransparency" | "ImageTransparency" | "GroupTransparency" | "ScrollBarImageTransparency", &Variant::Float32(value)) => {
-				let name = ["BackgroundTransparency", "ImageTransparency", "GroupTransparency", "ScrollBarImageTransparency"].into_iter().find(|known| *known == name.as_str()).unwrap_or("BackgroundTransparency");
-				edits.set(referent, name, Variant::Float32(clamped_unit(value)));
+				edits.set(referent, name.as_str(), Variant::Float32(clamped_unit(value)));
 			}
 			// text with any of the three is not drawn
 			("TextTransparency", _) => edits.set(referent, "TextTransparency", Variant::Float32(1.0)),
@@ -429,5 +478,19 @@ fn sanitize_object(dom: &WeakDom, referent: Ref, instance: &Instance, parent: Re
 			("CanvasSize", _) if class == "ScrollingFrame" => edits.set(referent, "CanvasSize", nothing),
 			_ => {}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	/// 120 degrees, a camera's most, is the largest value read as radians.
+	#[test]
+	fn a_viewport_field_of_view_above_120_degrees_in_radians_is_degrees() {
+		use super::viewport_field_of_view as degrees;
+
+		let near = |value: Option<f32>, expected: f32| value.is_some_and(|value| (value - expected).abs() < 1e-3);
+		assert!(near(degrees(120.0f32.to_radians()), 120.0) && near(degrees(2.0944), 120.0), "{:?}", degrees(2.0944));
+		assert!(near(degrees(2.0945), 2.0945) && near(degrees(70.0), 70.0) && near(degrees(130.0), 120.0), "{:?}", degrees(2.0945));
+		assert_eq!([0.0, -1.0, f32::NAN].map(degrees), [None; 3]);
 	}
 }

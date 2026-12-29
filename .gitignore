@@ -25,3 +25,6 @@ __pycache__/
 # The draft rbx-dom branch tools/archive-xcheck builds against (its README.md), and its lock file
 /tools/archive-xcheck/rbx-dom/
 /tools/archive-xcheck/Cargo.lock
+
+# Made anew where it is built (tests/host/Cargo.toml)
+/tests/host/Cargo.lock

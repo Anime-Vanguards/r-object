@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use rbx_dom_weak::types::{ContentType, Ref, Variant, VariantType};
@@ -19,6 +19,9 @@ pub struct Document {
 	/// The instances whose subtrees are drawn: a model's top-level instances, a place's Workspace
 	/// children (without Terrain and the Camera), or the `select`ed instance.
 	pub roots: Vec<Ref>,
+	/// Where each root not at the file's root stood when read or selected (a place's Workspace children and
+	/// adornments, a selection), for [`Document::holds_root`].
+	homes: Arc<HashMap<Ref, Ref>>,
 	/// A place's StarterGui LayerCollectors, which a client copies into its player's PlayerGui once its
 	/// character spawns and draws as its ScreenGuis ([`Document::starter_guis`]); none for a model, a
 	/// `select`ed instance, or a place whose Players do not load characters.
@@ -30,14 +33,25 @@ pub struct Document {
 	/// The name of the Folder holding another file's world drawn around this one's (`--map`,
 	/// [`Document::add_setting`]): framing leaves out what is under it.
 	pub setting: Option<String>,
+	/// The setting's root and whether it is a model carrying its variants outside a service.
+	setting_variants: Option<(Ref, bool)>,
 	/// The seeds ([`super::Part::seed`]) of the parts a playback has moved or resized, as loaded; they
 	/// stay when it puts them back.
 	seeds: HashMap<Ref, u64>,
+	/// When the playback last gave each Highlight its parent or its Adornee by the moment drawn, of those it does
+	/// ([`super::extract::undrawn`]); empty without one.
+	#[doc(hidden)]
+	pub attached: HashMap<Ref, f32>,
 	/// Drawn as a running game draws it, a recording of play (the playback's `play`): see
 	/// [`super::Scene::play`].
 	pub play: bool,
-	/// Its world was made by a script r-object ran, not read from the file ([`super::Scene::scripted`]).
-	pub scripted: bool,
+	/// Its characters' body parts hold in their Color what a BodyColors wrote, as Studio's do: a file's, once read ([`file_body_colors`]),
+	/// and a recording's whose format says so ([`Document::format`]). Else a character's BodyColors colours every limb as it is drawn: in an
+	/// older recording, a ViewportFrame's snapshot, a scene made in code and a file whose playback touches a BodyColors
+	/// ([`Document::limbs_as_read`]).
+	pub limbs_written: bool,
+	/// The limbs [`file_body_colors`] wrote, each with the Color it held; None in a document without a BodyColors, or never written so.
+	limbs_former: Option<Vec<(Ref, Option<Variant>)>>,
 	/// The folder its content's relative local paths are read from ([`Document::read_relative_to`]);
 	/// `None`: the process's working directory.
 	pub relative_to: Option<PathBuf>,
@@ -52,7 +66,8 @@ pub struct Document {
 /// A place's Lighting and what is in it, and its Terrain's Clouds, copied out of the place to give to
 /// the models a playback changes them for ([`Document::give_lighting`]).
 pub struct LightingCopy {
-	dom: WeakDom,
+	#[doc(hidden)]
+	pub dom: WeakDom,
 	lighting: Ref,
 	clouds: Option<Ref>,
 }
@@ -98,7 +113,41 @@ pub fn read_file(path: &Path) -> Result<Document> {
 	read_bytes(&bytes).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// A model, place or archive as Studio opens it.
 pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
+	read_bytes_as(bytes, false)
+}
+
+/// A place that only lends its look to another scene ([`super::extract::environment`], [`super::extract::materials`],
+/// [`LightingCopy`]): as [`read_bytes`], without the instances those don't read, which are nearly all of a map's. A model is read
+/// whole, and so is a place with [`whole_files`].
+pub fn read_settings(bytes: &[u8]) -> Result<Document> {
+	read(bytes, false, !whole_files())
+}
+
+/// `R_OBJECT_WHOLE_FILES=1`: files of which only a part is needed are built whole in memory, as they once were (a place that lends
+/// its look, an image whose size is asked for).
+#[doc(hidden)]
+pub fn whole_files() -> bool {
+	static WHOLE: OnceLock<bool> = OnceLock::new();
+	*WHOLE.get_or_init(|| std::env::var_os("R_OBJECT_WHOLE_FILES").is_some_and(|value| value == "1"))
+}
+
+/// [`read_settings`] of a file.
+pub fn read_settings_file(path: &Path) -> Result<Document> {
+	let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+	read_settings(&bytes).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// As [`read_bytes`]; with `recorded`, a recording's scene ([`super::Playback::play`], a live frame), whose properties are the running
+/// game's own: a SpecialMesh keeps the MeshType a script gave it after its TextureId ([`file_mesh_types`]), and no BodyColors writes its
+/// body parts ([`file_body_colors`]).
+pub fn read_bytes_as(bytes: &[u8], recorded: bool) -> Result<Document> {
+	read(bytes, recorded, false)
+}
+
+/// [`read_bytes_as`], or with `settings` [`read_settings`].
+fn read(bytes: &[u8], recorded: bool, settings: bool) -> Result<Document> {
 	// within the machine's free memory (crate::budget); a caller holding a reservation for the whole load adds none
 	let _budget = crate::budget::reserve(bytes.len() as u64);
 	// a Roblox archive (`.rbx`) is read as the place or model it holds, with the values it keeps in
@@ -114,14 +163,30 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 	let reading = reading();
 	let mut dom = match scene.format {
 		r_object_archive::SceneFormat::Binary => {
-			rbx_binary::Deserializer::new().reflection_database(&reading.database).deserialize(bytes).map_err(|error| anyhow::anyhow!("binary model: {error}"))?
+			// (before the reader, which reserves memory for what the headers claim: a reservation that fails can't be caught)
+			match r_object_archive::binary_condition(bytes) {
+				r_object_archive::BinaryCondition::Whole => {}
+				r_object_archive::BinaryCondition::CutShort => bail!("binary model: the file is cut short"),
+				r_object_archive::BinaryCondition::Damaged => bail!("binary model: the file is damaged"),
+				r_object_archive::BinaryCondition::UnsupportedVersion(version) => bail!("binary model: file version {version} is not supported"),
+			}
+			let settings = if settings { r_object_archive::place_settings(bytes, &r_object_archive::Limits::default()) } else { None };
+			let bytes = settings.as_deref().unwrap_or(bytes);
+			// (the reader panics on damage it doesn't check for, e.g. a parent that no chunk holds)
+			let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rbx_binary::Deserializer::new().reflection_database(&reading.database).deserialize(bytes)));
+			read.map_err(|_| anyhow::anyhow!("binary model: the file is damaged"))?.map_err(|error| anyhow::anyhow!("binary model: {error}"))?
 		}
 		r_object_archive::SceneFormat::Xml => {
 			rbx_xml::from_reader(bytes, rbx_xml::DecodeOptions::new().reflection_database(&reading.database)).map_err(|error| anyhow::anyhow!("XML model: {error}"))?
 		}
 	};
 	fold_content_ids(&mut dom, reading);
+	if !recorded {
+		file_mesh_types(&mut dom);
+	}
+	let limbs_former = if recorded { None } else { file_body_colors(&mut dom) };
 	let mut document = Document::new(dom);
+	(document.limbs_written, document.limbs_former) = (!recorded, limbs_former);
 	document.notes = notes;
 	if document.is_place
 		&& let Some(referent) = document.lighting
@@ -133,12 +198,21 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 	Ok(document)
 }
 
+/// The newest format of a recording this r-object knows ([`super::Playback::playback_version`]).
+#[doc(hidden)]
+pub const PLAYBACK_VERSION: u32 = 2;
+
 /// What an archive's reader reports, as a document's notes: content kept as opaque objects reads as
-/// empty (nothing documents the objects' layout), and whatever else it could not check.
-fn archive_notes(report: &r_object_archive::Report) -> Vec<String> {
+/// empty (nothing documents the objects' layout), and whatever else it could not check. Of each kind the first [`ARCHIVE_NOTES`], then a
+/// count of the rest.
+#[doc(hidden)]
+pub fn archive_notes(report: &r_object_archive::Report) -> Vec<String> {
+	const ARCHIVE_NOTES: usize = 100;
+	let rest = |count: usize, what: &str| count.checked_sub(ARCHIVE_NOTES).filter(|&rest| rest > 0).map(|rest| format!("Roblox archive: {rest} more {what}"));
 	let mut notes: Vec<String> = report
 		.embedded_content
 		.iter()
+		.take(ARCHIVE_NOTES)
 		.map(|content| {
 			format!(
 				"{}.{}: {} value{} kept in the archive as content objects ({} bytes) that have no documented layout; read as empty",
@@ -150,7 +224,9 @@ fn archive_notes(report: &r_object_archive::Report) -> Vec<String> {
 			)
 		})
 		.collect();
-	notes.extend(report.warnings.iter().map(|warning| format!("Roblox archive: {warning}")));
+	notes.extend(rest(report.embedded_content.len(), "properties with values kept as content objects; read as empty"));
+	notes.extend(report.warnings.iter().take(ARCHIVE_NOTES).map(|warning| format!("Roblox archive: {warning}")));
+	notes.extend(rest(report.warnings.len(), "warning(s)"));
 	notes
 }
 
@@ -164,6 +240,10 @@ struct Reading {
 	color3uint8_props: HashMap<&'static str, Vec<Ustr>>,
 	/// Per class, `(serialized_alias, canonical_name)` pairs from `PropertySerialization::SerializesAs`.
 	serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>>,
+	/// Per class, the properties under old names that a playback writes under the new ones ([`replaced`])
+	replaced: HashMap<&'static str, Vec<Replaced>>,
+	/// The same by their names, whatever the class ([`replaced_name`])
+	replaced_names: HashMap<&'static str, Replaced>,
 }
 
 fn reading() -> &'static Reading {
@@ -190,15 +270,10 @@ fn reading() -> &'static Reading {
 			}
 		}
 		// each class with its superclasses' (a Texture's Decal.Texture, a Tool's BackpackItem.TextureId)
-		// documented properties newer than the database: an XML file's would be dropped
-		for (class_name, name) in [("Lighting", "AmbientOcclusionIntensity"), ("Atmosphere", "StartDistance")] {
-			if let Some(class) = database.classes.get_mut(class_name) {
-				class.properties.entry(name).or_insert_with(|| PropertyDescriptor::new(name, DataType::Value(VariantType::Float32)));
-			}
-		}
 		let mut content_ids: HashMap<&'static str, Vec<(Ustr, PropertyMigration<'static>)>> = HashMap::new();
 		let mut color3uint8_props: HashMap<&'static str, Vec<Ustr>> = HashMap::new();
 		let mut serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>> = HashMap::new();
+		let mut replaced: HashMap<&'static str, Vec<Replaced>> = HashMap::new();
 		for (&class_name, class) in &shipped.classes {
 			let ancestry: Vec<&str> = shipped.superclasses_iter(class).map(|class| class.name).collect();
 			let migrations: Vec<_> = own.iter().filter(|(owner, ..)| ancestry.contains(owner)).map(|(_, name, migration)| (rbx_dom_weak::ustr(name), migration.clone())).collect();
@@ -209,6 +284,9 @@ fn reading() -> &'static Reading {
 			let mut aliases: Vec<(Ustr, Ustr)> = Vec::new();
 			for super_class in shipped.superclasses_iter(class) {
 				for (&name, property) in &super_class.properties {
+					if let Some(moved) = Replaced::of(name, property) {
+						replaced.entry(class_name).or_default().push(moved);
+					}
 					if let PropertyKind::Canonical { serialization: PropertySerialization::SerializesAs(alias) } = &property.kind {
 						let canon_ustr = rbx_dom_weak::ustr(name);
 						let alias_ustr = rbx_dom_weak::ustr(alias);
@@ -228,7 +306,8 @@ fn reading() -> &'static Reading {
 				serializes_as.insert(class_name, aliases);
 			}
 		}
-		Reading { database, content_ids, color3uint8_props, serializes_as }
+		let replaced_names = replaced.values().flatten().map(|replaced| (replaced.name, replaced.clone())).collect();
+		Reading { database, content_ids, color3uint8_props, serializes_as, replaced, replaced_names }
 	})
 }
 
@@ -249,11 +328,42 @@ fn fold_content_ids(dom: &mut WeakDom, reading: &Reading) {
 	}
 }
 
-/// Normalizes one newly inserted typed-delta instance to match `rbx_binary::to_writer` + [`read_bytes`]
+/// Makes each SpecialMesh with a texture a FileMesh, whatever MeshType its file keeps for it; a MeshId alone leaves the file's MeshType.
+/// Measured in Studio 0.751 on Sphere and Head meshes with a MeshId, a TextureId, both and neither, in an opened .rbxl and an opened
+/// .rbxlx and through SerializationService. It fits reading the properties in the order of their names, the MeshType between the two,
+/// where a new TextureId (or MeshId) turns its mesh into a FileMesh. So one with a MeshId in a file that holds no MeshType for it (Studio's
+/// own always do) is a FileMesh too (studio-automation parity-inbox-158 "none-mesh", in a running game; opened in Studio, by that order).
+fn file_mesh_types(dom: &mut WeakDom) {
+	let [mesh_type, mesh, texture] = ["MeshType", "MeshContent", "TextureContent"].map(rbx_dom_weak::ustr);
+	let filed = |instance: &rbx_dom_weak::Instance| {
+		let holds = |name: &Ustr| instance.properties.get(name).is_some_and(holds_content);
+		instance.class == "SpecialMesh" && (holds(&texture) || (holds(&mesh) && !instance.properties.contains_key(&mesh_type)))
+	};
+	let filed: Vec<Ref> = dom.descendants().filter(|instance| filed(instance)).map(|instance| instance.referent()).collect();
+	for referent in filed {
+		if let Some(mesh) = dom.get_by_ref_mut(referent) {
+			mesh.properties.insert(mesh_type, Variant::Enum(rbx_dom_weak::types::Enum::from_u32(super::extract::mesh_type::FILE_MESH)));
+		}
+	}
+}
+
+/// Writes the Colors of the body parts each BodyColors colours as Studio reads the file ([`super::character::write_limbs_as_read`]), and
+/// gives those they held; None in a file without a BodyColors.
+fn file_body_colors(dom: &mut WeakDom) -> Option<Vec<(Ref, Option<Variant>)>> {
+	let models: std::collections::HashSet<Ref> = dom.descendants().filter(|instance| instance.class == "BodyColors").map(|instance| instance.parent()).collect();
+	let mut former = Vec::new();
+	for &model in &models {
+		super::character::write_limbs_as_read(dom, model, &mut former);
+	}
+	(!models.is_empty()).then_some(former)
+}
+
+/// Normalizes one newly inserted typed-delta instance to match `rbx_binary::to_writer` + [`read_bytes_as`] a recording
 /// bit-for-bit without `.rbxm` serialization: renames serialized aliases to canonical names, folds legacy
 /// `ContentId` properties into `Content`, quantizes `Color3uint8`-backed properties (`BasePart.Color`) to
 /// `Color3uint8`, and snaps axis-aligned `CFrame` orientations via `Matrix3::to_basic_rotation_id`.
-pub(crate) fn normalize_typed_instance(instance: &mut rbx_dom_weak::Instance) {
+#[doc(hidden)]
+pub fn normalize_typed_instance(instance: &mut rbx_dom_weak::Instance) {
 	let reading = reading();
 	if let Some(aliases) = reading.serializes_as.get(instance.class.as_str()) {
 		for &(alias, canonical) in aliases {
@@ -271,23 +381,13 @@ pub(crate) fn normalize_typed_instance(instance: &mut rbx_dom_weak::Instance) {
 			}
 		}
 	}
-	for value in instance.properties.values_mut() {
-		match value {
-			Variant::CFrame(cf) => {
-				if let Some(id) = cf.orientation.to_basic_rotation_id()
-					&& let Ok(snapped) = rbx_dom_weak::types::Matrix3::from_basic_rotation_id(id)
-				{
-					cf.orientation = snapped;
-				}
-			}
-			Variant::OptionalCFrame(Some(cf)) => {
-				if let Some(id) = cf.orientation.to_basic_rotation_id()
-					&& let Ok(snapped) = rbx_dom_weak::types::Matrix3::from_basic_rotation_id(id)
-				{
-					cf.orientation = snapped;
-				}
-			}
-			_ => {}
+	let frames: Vec<Ustr> = instance.properties.iter().filter(|(_, value)| matches!(value, Variant::CFrame(_) | Variant::OptionalCFrame(Some(_)))).map(|(name, _)| *name).collect();
+	for name in &frames {
+		if let Some(Variant::CFrame(cf) | Variant::OptionalCFrame(Some(cf))) = instance.properties.get_mut(name)
+			&& let Some(id) = cf.orientation.to_basic_rotation_id()
+			&& let Ok(snapped) = rbx_dom_weak::types::Matrix3::from_basic_rotation_id(id)
+		{
+			cf.orientation = snapped;
 		}
 	}
 }
@@ -324,16 +424,88 @@ pub struct ContentNames {
 	pub legacy: &'static str,
 }
 
-/// The names of the content value `name` (either of them) is on `class` or a superclass (a Texture's
-/// Decal.Texture), for every content ID the reflection database migrates to a Content property; None
-/// for any other property. In Roblox they are one value: setting `Image` sets `ImageContent`, and
-/// files read here hold the Content name alone ([`fold_content_ids`]), which r-object draws from
-/// (`props::content`).
+/// Either name of a content value on `class` or a superclass (a Texture's Decal.Texture). Files
+/// read here hold the Content name alone for IDs migrated by reflection ([`fold_content_ids`]).
+/// CharacterMesh also has three integer IDs, which can still be present under their own names.
 pub fn content_names(class: &str, name: &str) -> Option<ContentNames> {
+	if class == "CharacterMesh" {
+		return super::character::asset_names(name);
+	}
 	reading().content_ids.get(class)?.iter().find_map(|(legacy, migration)| {
 		let content = *migration.new_property_names().first()?;
 		(legacy.as_str() == name || content == name).then_some(ContentNames { content, legacy: legacy.as_str() })
 	})
+}
+
+/// A property under an old name that files read here hold under other names: UICorner.CornerRadius (its four corners' radii), a
+/// text's Font (FontFace), ScreenGui.IgnoreGuiInset (ScreenInsets) and a part's BrickColor (Color). The content IDs are apart
+/// ([`content_names`]).
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct Replaced {
+	name: &'static str,
+	/// The type it had
+	pub old: VariantType,
+	migration: PropertyMigration<'static>,
+}
+
+impl Replaced {
+	fn of(name: &'static str, property: &PropertyDescriptor<'static>) -> Option<Self> {
+		let PropertyKind::Canonical { serialization: PropertySerialization::Migrate(migration) } = &property.kind else {
+			return None;
+		};
+		let old = match &property.data_type {
+			DataType::Enum(_) => VariantType::Enum,
+			DataType::Value(old @ (VariantType::Bool | VariantType::UDim | VariantType::BrickColor)) => *old,
+			_ => return None,
+		};
+		Some(Self { name, old, migration: migration.clone() })
+	}
+
+	pub fn new_names(&'static self) -> &'static [&'static str] {
+		self.migration.new_property_names()
+	}
+
+	/// The value the new names take for the old one's; None for one that is none of its values. The database's migration
+	/// doesn't know the newest fonts, which are here by their names and Font.fromEnum's families
+	/// (create.roblox.com/docs/reference/engine/enums/Font, .../datatypes/Font#fromEnum).
+	pub fn moved(&self, value: &Variant) -> Option<Variant> {
+		use rbx_dom_weak::types::{Font, FontStyle, FontWeight};
+		if let Ok(moved) = self.migration.perform(value) {
+			return Some(moved);
+		}
+		let Variant::Enum(font) = value else { return None };
+		let (family, weight) = match font.to_u32() {
+			46 => ("BuilderSans", FontWeight::Regular),
+			47 => ("BuilderSans", FontWeight::Medium),
+			48 => ("BuilderSans", FontWeight::Bold),
+			49 => ("BuilderSans", FontWeight::ExtraBold),
+			50 => ("Arimo", FontWeight::Regular),
+			51 => ("Arimo", FontWeight::Bold),
+			_ => return None,
+		};
+		Some(Font::new(&format!("rbxasset://fonts/families/{family}.json"), weight, FontStyle::Normal).into())
+	}
+}
+
+/// The property of `class` (or a superclass) called `name` when that is an old name ([`Replaced`]).
+#[doc(hidden)]
+pub fn replaced(class: &str, name: &str) -> Option<&'static Replaced> {
+	reading().replaced.get(class)?.iter().find(|replaced| replaced.name == name)
+}
+
+/// [`replaced`] where the class isn't known: an old name is of one type in every class that has it.
+#[doc(hidden)]
+pub fn replaced_name(name: &str) -> Option<&'static Replaced> {
+	reading().replaced_names.get(name)
+}
+
+/// The value of `property` that `instance` holds under an old name alone ([`Replaced`]), as one made in memory can.
+#[doc(hidden)]
+pub fn held_under_old_name(instance: &rbx_dom_weak::Instance, property: &str) -> Option<Variant> {
+	let replaced = reading().replaced.get(instance.class.as_str())?;
+	let held = |name: &str| instance.properties.get(&rbx_dom_weak::ustr(name));
+	replaced.iter().filter(|replaced| replaced.new_names().contains(&property) && held(property).is_none()).find_map(|replaced| replaced.moved(held(replaced.name)?))
 }
 
 /// A Content or content ID naming a relative local path, as `file://` and that path in `folder`;
@@ -408,8 +580,50 @@ fn holds_content(value: &Variant) -> bool {
 	}
 }
 
+/// Copies the document it holds, with the same referents. vendor/rbx_dom_weak, which r-object's own builds use, can clone one and
+/// shares its instances. A program that depends on r-object gets the published crate, as Cargo takes no `[patch]` from a dependency,
+/// and there a [`WeakDom`] has no `Clone`: `copied` is then [`Rebuilds`]' (a method of the type goes before one of a trait, and
+/// this one is there only for what can be cloned). tests/host is such a program.
+#[doc(hidden)]
+pub struct Copier<'a, D>(pub &'a D);
+
+impl<D: Clone> Copier<'_, D> {
+	pub fn copied(&self) -> D {
+		self.0.clone()
+	}
+}
+
+/// Copies a document one instance after the other ([`Copier`]).
+#[doc(hidden)]
+pub trait Rebuilds {
+	fn copied(&self) -> WeakDom;
+}
+
+impl Rebuilds for Copier<'_, WeakDom> {
+	fn copied(&self) -> WeakDom {
+		let builder = |instance: &rbx_dom_weak::Instance| {
+			InstanceBuilder::new(instance.class)
+				.with_referent(instance.referent())
+				.with_name(instance.name.clone())
+				.with_properties(instance.properties.iter().map(|(name, value)| (*name, value.clone())))
+		};
+		let root = self.0.root();
+		let mut dom = WeakDom::new(builder(root));
+		// parents before their children, children in their order
+		let mut queue: std::collections::VecDeque<Ref> = root.children().iter().copied().collect();
+		while let Some(referent) = queue.pop_front() {
+			if let Some(instance) = self.0.get_by_ref(referent) {
+				dom.insert(instance.parent(), builder(instance));
+				queue.extend(instance.children().iter().copied());
+			}
+		}
+		dom
+	}
+}
+
 impl Document {
-	pub fn new(dom: WeakDom) -> Self {
+	pub fn new(mut dom: WeakDom) -> Self {
+		super::environment::set_clocks(&mut dom);
 		let root = dom.root();
 		let mut workspace = None;
 		let mut lighting = None;
@@ -457,6 +671,7 @@ impl Document {
 			None => root.children().to_vec(),
 		};
 		let mut roots: Vec<Ref> = roots;
+		let mut homes: HashMap<Ref, Ref> = workspace.map(|workspace| roots.iter().map(|&root| (root, workspace)).collect()).unwrap_or_default();
 		if is_place {
 			let services = dom.root().children().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|service| ADORNING_SERVICES.contains(&service.class.as_str())));
 			let mut stack: Vec<Ref> = services.collect();
@@ -464,12 +679,13 @@ impl Document {
 				let adorns = instance.class == "Highlight" || super::adornments::is_drawn_class(instance.class.as_str()) && drawn_from_gui(&dom, instance);
 				if adorns && super::props::reference(instance, "Adornee").is_some() {
 					roots.push(instance.referent());
+					homes.insert(instance.referent(), instance.parent());
 				} else {
 					stack.extend(instance.children().iter().rev().copied());
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), attached: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -488,13 +704,18 @@ impl Document {
 		let mut changed = 0;
 		let referents: Vec<Ref> = self.dom.descendants().map(|instance| instance.referent()).collect();
 		for referent in referents {
-			let Some(instance) = self.dom.get_by_ref_mut(referent) else {
+			let Some(instance) = self.dom.get_by_ref(referent) else {
 				continue;
 			};
-			for value in instance.properties.values_mut() {
-				if let Some(resolved) = local_variant(value, &folder) {
-					*value = resolved;
-					changed += 1;
+			// (only what changes is written: the rest stays shared with the document's copies and its other instances)
+			let local: Vec<(Ustr, Variant)> = instance.properties.iter().filter_map(|(name, value)| Some((*name, local_variant(value, &folder)?))).collect();
+			if local.is_empty() {
+				continue;
+			}
+			changed += local.len();
+			if let Some(instance) = self.dom.get_by_ref_mut(referent) {
+				for (name, resolved) in local {
+					instance.properties.insert(name, resolved);
 				}
 			}
 		}
@@ -504,7 +725,8 @@ impl Document {
 
 	/// `value` with a relative local path read from [`Document::relative_to`] (a playback's set of a
 	/// Content or content ID); other values as they are.
-	pub(crate) fn local_content(&self, value: Variant) -> Variant {
+	#[doc(hidden)]
+	pub fn local_content(&self, value: Variant) -> Variant {
 		match &self.relative_to {
 			Some(folder) => local_variant(&value, folder).unwrap_or(value),
 			None => value,
@@ -522,9 +744,17 @@ impl Document {
 		let taken = |name: &str| self.dom.root().children().iter().any(|&child| self.dom.get_by_ref(child).is_some_and(|instance| instance.name == name));
 		let name = if taken("Map") { "Map (setting)" } else { "Map" }.to_string();
 		let holder = self.dom.insert(root, InstanceBuilder::new("Folder").with_name(name.clone()));
+		let mut copies: HashMap<Ref, Ref> = HashMap::new();
 		for &child in &map.roots {
 			let copy = map.dom.clone_into_external(child, &mut self.dom);
 			self.dom.transfer_within(copy, holder);
+			if map.limbs_former.is_some() {
+				copies.extend(map.dom.descendants_of(child).map(|instance| instance.referent()).zip(self.dom.descendants_of(copy).map(|instance| instance.referent())));
+			}
+		}
+		// (after the loop: once over the map's limbs, however many instances it has at its top)
+		if let Some(former) = &map.limbs_former {
+			self.limbs_former.get_or_insert_default().extend(former.iter().filter_map(|(part, color)| Some((*copies.get(part)?, color.clone()))));
 		}
 		if let Some([x, y, z, yaw]) = origin {
 			let shift = glam::Affine3A::from_rotation_y(-yaw.to_radians()) * glam::Affine3A::from_translation(glam::Vec3::new(-x, -y, -z));
@@ -541,7 +771,29 @@ impl Document {
 		}
 		self.roots.push(holder);
 		self.setting = Some(name.clone());
+		self.setting_variants = Some((holder, map.allows_exported_variants()));
 		name
+	}
+
+	/// Studio exports a model with its variants beside it. A place or a recording with a MaterialService
+	/// takes variants only from that service, which the scene reads separately.
+	fn allows_exported_variants(&self) -> bool {
+		!self.is_place && self.material_service.is_none()
+	}
+
+	/// A model drawn as a setting can bring its own variants without making a place's loose ones work.
+	#[doc(hidden)]
+	pub fn exported_variant(&self, instance: &rbx_dom_weak::Instance) -> bool {
+		if let Some((folder, exported)) = self.setting_variants {
+			let mut parent = instance.parent();
+			while let Some(holder) = self.dom.get_by_ref(parent) {
+				if parent == folder {
+					return exported;
+				}
+				parent = holder.parent();
+			}
+		}
+		self.allows_exported_variants()
 	}
 
 	/// The seed ([`super::Part::seed`]) of a part a playback has moved or resized, from its position and
@@ -552,7 +804,8 @@ impl Document {
 
 	/// Keeps a part's seed from its CFrame and Size as they are, before a playback first changes
 	/// either: a lerp's rounding, let alone a motion, then leaves its random draws as they were.
-	pub(crate) fn keep_seed(&mut self, referent: Ref) {
+	#[doc(hidden)]
+	pub fn keep_seed(&mut self, referent: Ref) {
 		if self.seeds.contains_key(&referent) {
 			return;
 		}
@@ -564,31 +817,53 @@ impl Document {
 
 	/// Swaps the loaded-seed map with `other` (used by [`super::playback::FileOverlay`] when
 	/// toggling a single live [`Document`] between file and applied states).
-	pub(crate) fn swap_seeds(&mut self, other: &mut HashMap<Ref, u64>) {
+	#[doc(hidden)]
+	pub fn swap_seeds(&mut self, other: &mut HashMap<Ref, u64>) {
 		std::mem::swap(&mut self.seeds, other);
 	}
 
 	/// A copy of the document with the same referents, so a scene extracted from this one names the
 	/// copy's instances too (a clip's threads each change a copy of the document its scene came
-	/// from; a file read again gets new referents).
+	/// from; a file read again gets new referents). The two share every instance neither has changed
+	/// where r-object is built with vendor/rbx_dom_weak ([`Copier`]).
 	pub fn copy(&self) -> Document {
-		let builder = |instance: &rbx_dom_weak::Instance| {
-			InstanceBuilder::new(instance.class)
-				.with_referent(instance.referent())
-				.with_name(instance.name.clone())
-				.with_properties(instance.properties.iter().map(|(name, value)| (*name, value.clone())))
-		};
-		let root = self.dom.root();
-		let mut dom = WeakDom::new(builder(root));
-		// parents before their children, children in their order
-		let mut queue: std::collections::VecDeque<Ref> = root.children().iter().copied().collect();
-		while let Some(referent) = queue.pop_front() {
-			if let Some(instance) = self.dom.get_by_ref(referent) {
-				dom.insert(instance.parent(), builder(instance));
-				queue.extend(instance.children().iter().copied());
-			}
+		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), attached: self.attached.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+	}
+
+	/// Whether a file it was read from holds a BodyColors.
+	#[doc(hidden)]
+	pub fn has_body_colors(&self) -> bool {
+		self.limbs_former.is_some()
+	}
+
+	/// Puts back the Colors a file's body parts held before its BodyColors wrote them ([`file_body_colors`]), and has the BodyColors colour
+	/// every limb as it is drawn.
+	pub fn limbs_as_read(&mut self) {
+		self.limbs_written = false;
+		let color = rbx_dom_weak::ustr("Color");
+		for (part, former) in self.limbs_former.iter_mut().flat_map(std::mem::take) {
+			let Some(part) = self.dom.get_by_ref_mut(part) else { continue };
+			match former {
+				Some(former) => part.properties.insert(color, former),
+				None => part.properties.remove(&color),
+			};
 		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+	}
+
+	/// Draws a recording by its format's number (r-engine's docs/cli.md "The playback's format number"). None, version 1: its body parts
+	/// may not hold what their BodyColors wrote, so they draw in the BodyColors' colours. 2: each draws in its own Color. A number this
+	/// r-object does not know is drawn as the newest it does, and a warning says so.
+	pub fn format(&mut self, version: Option<u32>) {
+		const NEWER: &str = "the recording is in format ";
+		if version.is_some_and(|version| version >= 2) {
+			self.limbs_written = true;
+		} else {
+			self.limbs_as_read();
+		}
+		self.notes.retain(|note| !note.starts_with(NEWER));
+		if let Some(version) = version.filter(|&version| version > PLAYBACK_VERSION) {
+			self.notes.push(format!("{NEWER}{version} and this r-object knows formats up to {PLAYBACK_VERSION}, so the picture can be wrong: update r-object"));
+		}
 	}
 
 	/// Gives the document a Lighting for a playback to change, in place of its own: a copy of
@@ -656,7 +931,7 @@ impl Document {
 		}
 		let root = self.dom.root_ref();
 		for (top, path) in tops.into_iter().zip(parents) {
-			let parent = if path.trim().is_empty() {
+			let parent = if trim_path(path).is_empty() {
 				root
 			} else {
 				super::playback::resolve(self, path)?.first().copied().with_context(|| format!("no instance {path:?} to put a fragment under"))?
@@ -705,11 +980,54 @@ impl Document {
 		}
 	}
 
+	/// Whether root `referent` is walked from the roots where it stands now. A playback can take a root out of
+	/// the world (a place's Workspace child parented away, any root parented to nil), park it under a GUI, which
+	/// draws nothing in the world (a game hides its map in a ViewportFrame), or move it under another root, whose
+	/// walk then meets it.
+	#[doc(hidden)]
+	pub fn holds_root(&self, referent: Ref) -> bool {
+		self.root_stands(referent, |referent| self.dom.get_by_ref(referent).map_or_else(Ref::none, |instance| instance.parent()))
+	}
+
+	/// [`Document::holds_root`], with each instance's parent from `parent_of` (a moment of a playback).
+	#[doc(hidden)]
+	pub fn root_stands(&self, referent: Ref, parent_of: impl Fn(Ref) -> Ref) -> bool {
+		let home = self.homes.get(&referent).copied().unwrap_or_else(|| self.dom.root_ref());
+		let mut current = parent_of(referent);
+		if current == home {
+			return true;
+		}
+		let workspace_child = self.is_place && self.dom.get_by_ref(home).is_some_and(|home| home.class == "Workspace");
+		for _ in 0..4096 {
+			// (nil: out of the world)
+			let Some(holder) = self.dom.get_by_ref(current) else {
+				return false;
+			};
+			if current == home {
+				return true;
+			}
+			if current == self.dom.root_ref() {
+				return !workspace_child;
+			}
+			if self.roots.contains(&current) || super::extract::walk_stops(self, current, holder.class.as_str()) {
+				return false;
+			}
+			current = parent_of(current);
+		}
+		false
+	}
+
+	/// The roots walked now ([`Document::holds_root`]).
+	#[doc(hidden)]
+	pub fn held_roots(&self) -> Vec<Ref> {
+		self.roots.iter().copied().filter(|&root| self.holds_root(root)).collect()
+	}
+
 	/// Restricts drawing to one instance, found by a dotted path of names from the file's root
 	/// (`Workspace.Map.House`, or `House.Door` in a model). A segment holding dots can be quoted:
 	/// `Folder["Item.Name"]`.
 	pub fn select(&mut self, path: &str) -> Result<()> {
-		let segments = split_path(path)?;
+		let segments = steps_in(&self.dom, path)?;
 		let mut current = self.dom.root_ref();
 		for segment in &segments {
 			let instance = self.dom.get_by_ref(current).context("broken DOM")?;
@@ -723,6 +1041,8 @@ impl Document {
 			}
 		}
 		self.roots = vec![current];
+		let parent = self.dom.get_by_ref(current).map_or_else(Ref::none, |instance| instance.parent());
+		self.homes = Arc::new(HashMap::from([(current, parent)]));
 		self.starter_guis.clear();
 		Ok(())
 	}
@@ -757,8 +1077,8 @@ impl Document {
 	/// The dotted path of an instance from the file's root (services included for places).
 	pub fn path_of(&self, referent: Ref) -> String {
 		let mut path = String::new();
-		for name in self.names_to(referent) {
-			push_segment(&mut path, name);
+		for instance in self.instances_to(referent) {
+			push_segment(&mut path, &instance.name);
 		}
 		path
 	}
@@ -768,33 +1088,45 @@ impl Document {
 	/// reading the path back.
 	pub fn lineage(&self, referent: Ref) -> Vec<String> {
 		let mut path = String::new();
-		self.names_to(referent).into_iter().map(|name| push_segment(&mut path, name).clone()).collect()
+		self.instances_to(referent).into_iter().map(|instance| push_segment(&mut path, &instance.name).clone()).collect()
 	}
 
-	/// The names from the file's topmost instance down to `referent`.
-	fn names_to(&self, referent: Ref) -> Vec<&str> {
-		let mut names = Vec::new();
+	/// The instances from the file's topmost instance down to `referent`.
+	#[doc(hidden)]
+	pub fn instances_to(&self, referent: Ref) -> Vec<&rbx_dom_weak::Instance> {
+		let mut instances = Vec::new();
 		let mut current = referent;
 		while let Some(instance) = self.dom.get_by_ref(current) {
 			if current == self.dom.root_ref() {
 				break;
 			}
-			names.push(instance.name.as_str());
+			instances.push(instance);
 			current = instance.parent();
 		}
-		names.reverse();
-		names
+		instances.reverse();
+		instances
 	}
 }
 
-/// A name as one step of a dotted path, as [`split_path`] reads it back: quoted (`["a.b"]`, or with
-/// single quotes when it holds a double one) when a dot or bracket would split it, edge spaces would
+/// A name as one step of a dotted path, as [`path_steps`] reads it back: quoted (`["a.b"]`, or with
+/// single quotes when it holds a double one, or as `[=[a.b]=]` when either quote would end it early) when a dot or bracket would split it, edge spaces would
 /// be trimmed, or it is empty, as r-engine writes a playback's paths (r-engine's record::segment). One game's assets
 /// hold such names: `Exp4 [5]`.
 pub fn path_segment(name: &str) -> String {
 	if name.is_empty() || name.contains(['.', '[', ']']) || name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace) {
-		let quote = if name.contains('"') { '\'' } else { '"' };
-		format!("[{quote}{name}{quote}]")
+		if !name.contains('"') {
+			format!("[\"{name}\"]")
+		} else if !name.contains("']") {
+			format!("['{name}']")
+		} else if !name.contains("\"]") {
+			format!("[\"{name}\"]")
+		} else {
+			let mut level = "=".to_string();
+			while format!("{name}]").contains(&format!("]{level}]")) {
+				level.push('=');
+			}
+			format!("[{level}[{name}]{level}]")
+		}
 	} else {
 		name.to_string()
 	}
@@ -810,15 +1142,31 @@ pub fn push_segment<'a>(path: &'a mut String, name: &str) -> &'a String {
 	path
 }
 
-pub(crate) fn split_path(path: &str) -> Result<Vec<String>> {
+/// A path without the spaces around it. Other white space there is of a name: r-engine writes a name ending in a tab, a
+/// line break or a no-break space as it is.
+#[doc(hidden)]
+pub fn trim_path(path: &str) -> &str {
+	path.trim_matches(' ')
+}
+
+/// The names of a path's steps ([`path_segment`]). A quoted one ends where its quote and a `]` follow, so that it can
+/// hold quotes itself.
+#[doc(hidden)]
+pub fn path_steps(path: &str) -> Result<Vec<String>> {
 	let mut segments = Vec::new();
-	let mut rest = path.trim();
+	let mut rest = trim_path(path);
 	while !rest.is_empty() {
 		if let Some(after) = rest.strip_prefix('[') {
-			let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'').context("expected a quoted name after [")?;
-			let end = after[1..].find(quote).context("unterminated quoted name")? + 1;
-			segments.push(after[1..end].to_string());
-			rest = after[end + 1..].strip_prefix(']').context("expected ] after a quoted name")?;
+			let level = after.len() - after.trim_start_matches('=').len();
+			let (start, end) = match after[level..].chars().next() {
+				Some('[') if level > 0 => (level + 1, format!("]{}]", &after[..level])),
+				Some(quote @ ('"' | '\'')) if level == 0 => (1, format!("{quote}]")),
+				_ => bail!("expected a quoted name after ["),
+			};
+			let name = &after[start..];
+			let length = name.find(&end).with_context(|| format!("unterminated quoted name: expected {end}"))?;
+			segments.push(name[..length].to_string());
+			rest = &name[length + end.len()..];
 		} else {
 			let end = rest.find(['.', '[']).unwrap_or(rest.len());
 			if end > 0 {
@@ -828,451 +1176,33 @@ pub(crate) fn split_path(path: &str) -> Result<Vec<String>> {
 		}
 		rest = rest.strip_prefix('.').unwrap_or(rest);
 	}
+	Ok(segments)
+}
+
+/// [`path_steps`] of a path typed as Roblox code writes one: a leading `game` is the DataModel, no step.
+#[doc(hidden)]
+pub fn split_path(path: &str) -> Result<Vec<String>> {
+	let mut segments = path_steps(path)?;
 	if segments.first().is_some_and(|first| first == "game") {
 		segments.remove(0);
 	}
 	Ok(segments)
 }
 
-#[cfg(test)]
-mod tests {
-	use super::split_path;
-
-	/// A file whose ParticleEmitters mix the two generations of their texture: a writer that knows only
-	/// the old Texture (Lune 0.10.2's) saving a script-made emitter beside ones Studio saved with
-	/// TextureContent. The binary format holds a property for every instance of a class, so each emitter
-	/// gets the other generation's empty default; every emitter keeps its own texture, and one saved
-	/// without any stays without.
-	#[test]
-	fn mixed_content_generations_keep_each_instances_texture() {
-		use rbx_dom_weak::types::{Content, ContentId};
-		use rbx_dom_weak::{InstanceBuilder, WeakDom};
-		use rbx_reflection::{PropertyKind, PropertySerialization};
-
-		let mut writer = rbx_reflection_database::get_bundled().clone();
-		let emitter = writer.classes.get_mut("ParticleEmitter").unwrap();
-		emitter.properties.get_mut("Texture").unwrap().kind = PropertyKind::Canonical { serialization: PropertySerialization::Serializes };
-		emitter.default_properties.remove("Texture");
-		emitter.default_properties.remove("TextureContent");
-		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-		let root = dom.root_ref();
-		let model = dom.insert(root, InstanceBuilder::new("Model").with_name("Effect"));
-		let part = dom.insert(model, InstanceBuilder::new("Part").with_name("Rock"));
-		dom.insert(part, InstanceBuilder::new("ParticleEmitter").with_name("Scripted").with_property("Texture", ContentId::from("rbxassetid://1")));
-		dom.insert(part, InstanceBuilder::new("ParticleEmitter").with_name("Saved").with_property("TextureContent", Content::from_uri("rbxassetid://2")));
-		dom.insert(part, InstanceBuilder::new("ParticleEmitter").with_name("Bare").with_property("TextureContent", Content::none()));
-		let mut bytes = Vec::new();
-		rbx_binary::Serializer::new().reflection_database(&writer).serialize(&mut bytes, &dom, &[model]).unwrap();
-
-		let document = super::read_bytes(&bytes).unwrap();
-		let scene = crate::scene::extract::extract(&document);
-		let texture = |name: &str| scene.particles.iter().find(|emitter| emitter.path.ends_with(name)).unwrap().texture.clone();
-		assert_eq!(texture("Scripted").as_deref(), Some("rbxassetid://1"));
-		assert_eq!(texture("Saved").as_deref(), Some("rbxassetid://2"));
-		assert_eq!(texture("Bare"), None);
-		// the old property folds into the new one, as the readers' own migration leaves a file
-		assert!(document.dom.descendants().all(|instance| !instance.properties.contains_key(&rbx_dom_weak::ustr("Texture"))));
-	}
-
-	/// A content ID's old name and its Content property name one value, either way round, on the class
-	/// that has it and the classes inheriting it; other properties are none.
-	#[test]
-	fn content_ids_and_their_content_properties() {
-		use super::{ContentNames, content_names};
-		let names = |content, legacy| Some(ContentNames { content, legacy });
-		for class in ["ImageLabel", "ImageButton", "ImageHandleAdornment"] {
-			assert_eq!(content_names(class, "Image"), names("ImageContent", "Image"), "{class}");
-			assert_eq!(content_names(class, "ImageContent"), names("ImageContent", "Image"), "{class}");
-		}
-		assert_eq!(content_names("ImageButton", "HoverImage"), names("HoverImageContent", "HoverImage"));
-		assert_eq!(content_names("ImageButton", "PressedImage"), names("PressedImageContent", "PressedImage"));
-		for class in ["Decal", "Texture", "ParticleEmitter", "Beam", "Trail"] {
-			assert_eq!(content_names(class, "Texture"), names("TextureContent", "Texture"), "{class}");
-			assert_eq!(content_names(class, "TextureContent"), names("TextureContent", "Texture"), "{class}");
-		}
-		assert_eq!(content_names("MeshPart", "TextureID"), names("TextureContent", "TextureID"));
-		assert_eq!(content_names("MeshPart", "MeshId"), names("MeshContent", "MeshId"));
-		assert_eq!(content_names("MeshPart", "MeshContent"), names("MeshContent", "MeshId"));
-		assert_eq!(content_names("SpecialMesh", "TextureId"), names("TextureContent", "TextureId"));
-		assert_eq!(content_names("SpecialMesh", "MeshId"), names("MeshContent", "MeshId"));
-		assert_eq!(content_names("ShirtGraphic", "Graphic"), names("TextureContent", "Graphic"));
-		assert_eq!(content_names("Sky", "SkyboxBk"), names("SkyboxBackContent", "SkyboxBk"));
-		assert_eq!(content_names("SurfaceAppearance", "ColorMap"), names("ColorMapContent", "ColorMap"));
-		assert_eq!(content_names("UnionOperation", "AssetId"), names("Content", "AssetId"));
-		// a class's own content IDs only, and only content IDs
-		assert_eq!(content_names("Part", "Texture"), None);
-		assert_eq!(content_names("MeshPart", "Texture"), None);
-		assert_eq!(content_names("ParticleEmitter", "Rate"), None);
-		assert_eq!(content_names("NotAClass", "Image"), None);
-	}
-
-	/// `--map`: another file's world drawn around the model, moved so its origin point lands on the
-	/// model's origin, in a Folder named apart from a root `Map` the model has (a recording's mounted
-	/// map); what an orbit frames, and the lint's emitters, are the model's alone.
-	#[test]
-	fn a_map_is_drawn_around_the_model_and_never_framed() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use glam::{Affine3A, Vec3};
-
-		let mut map = ModelBuilder::new("Bridge");
-		map.part(&PartSpec { name: "Deck".into(), cframe: Affine3A::from_translation(Vec3::new(100.0, 20.0, 50.0)), size: Vec3::new(60.0, 2.0, 20.0), ..Default::default() });
-		let tower = map.part(&PartSpec { name: "Tower".into(), cframe: Affine3A::from_translation(Vec3::new(130.0, 40.0, 50.0)), size: Vec3::new(4.0, 40.0, 4.0), ..Default::default() });
-		map.child(tower, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_name("Smoke"));
-		let map = map.into_document();
-
-		let mut model = ModelBuilder::new("Map");
-		model.part(&PartSpec { name: "Unit".into(), size: Vec3::new(2.0, 5.0, 1.0), ..Default::default() });
-		let mut document = model.into_document();
-		let name = document.add_setting(&map, Some([100.0, 21.0, 50.0, 90.0]));
-		assert_eq!(name, "Map (setting)", "the model's own root is named Map");
-
-		let scene = crate::scene::extract::extract(&document);
-		assert_eq!(scene.parts.len(), 3);
-		let deck = scene.parts.iter().find(|part| part.path.ends_with("Deck")).unwrap();
-		assert!(Vec3::from(deck.cframe.translation).abs_diff_eq(Vec3::new(0.0, -1.0, 0.0), 1e-3), "the deck's middle lands under the origin: {:?}", deck.cframe.translation);
-		// turned 90 degrees about the origin point: the tower, 30 studs along +X, is 30 studs along +Z
-		let tower = scene.parts.iter().find(|part| part.path.ends_with("Tower")).unwrap();
-		assert!(Vec3::from(tower.cframe.translation).abs_diff_eq(Vec3::new(0.0, 19.0, 30.0), 1e-3), "{:?}", tower.cframe.translation);
-
-		let subject = scene.framing_subject().expect("a scene with a map has a subject");
-		assert_eq!(subject.parts.iter().map(|part| part.path.as_str()).collect::<Vec<_>>(), ["Map.Unit"]);
-		assert!(subject.particles.is_empty(), "the map's emitters are not the model's");
-		let (min, max) = subject.bounds().unwrap();
-		assert!(min.abs_diff_eq(Vec3::new(-1.0, -2.5, -0.5), 1e-3) && max.abs_diff_eq(Vec3::new(1.0, 2.5, 0.5), 1e-3));
-		assert!(crate::scene::extract::extract(&map).framing_subject().is_none(), "no map, no subject");
-	}
-
-	#[test]
-	fn paths() {
-		assert_eq!(split_path("Workspace.Map.House").unwrap(), ["Workspace", "Map", "House"]);
-		assert_eq!(split_path("game.Workspace[\"A.B\"].C").unwrap(), ["Workspace", "A.B", "C"]);
-		assert_eq!(split_path("['x.y']").unwrap(), ["x.y"]);
-	}
-
-	#[test]
-	fn a_model_is_given_the_light_it_is_drawn_in() {
-		use crate::scene::Environment;
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		let mut model = ModelBuilder::new("M");
-		model.part(&PartSpec::default());
-		let mut document = model.into_document();
-		document.give_lighting(None);
-		let lit = crate::scene::extract::environment(&document).unwrap();
-		let default = Environment::default();
-		assert_eq!((lit.ambient, lit.outdoor_ambient, lit.brightness, lit.clock_time, lit.exposure_compensation), (default.ambient, default.outdoor_ambient, default.brightness, default.clock_time, default.exposure_compensation));
-		assert_eq!((lit.technology, lit.global_shadows, lit.fog_end, lit.environment_specular_scale), (default.technology, default.global_shadows, default.fog_end, default.environment_specular_scale));
-		assert!(lit.sky.is_none() && lit.atmosphere.is_none() && lit.effects.is_empty());
-		assert!(!document.roots.contains(&document.lighting.unwrap()), "not drawn");
-		// a copy keeps every referent, name, parent and property
-		let copy = document.copy();
-		assert_eq!((copy.lighting, &copy.roots), (document.lighting, &document.roots));
-		for instance in document.dom.descendants() {
-			let other = copy.dom.get_by_ref(instance.referent()).unwrap();
-			assert_eq!((&other.name, other.parent(), other.children(), other.properties.len()), (&instance.name, instance.parent(), instance.children(), instance.properties.len()));
+/// [`split_path`] for a path in `dom`: a leading `game` is the DataModel unless an instance at the root is called that
+/// and holds the next step, as the paths of a recording name it.
+#[doc(hidden)]
+pub fn steps_in(dom: &WeakDom, path: &str) -> Result<Vec<String>> {
+	let mut steps = path_steps(path)?;
+	if steps.first().is_some_and(|first| first == "game") {
+		let named = |parent: Ref, name: &str| -> Vec<Ref> {
+			let children = dom.get_by_ref(parent).map_or(&[][..], |parent| parent.children());
+			children.iter().copied().filter(|&child| name == "*" || dom.get_by_ref(child).is_some_and(|child| child.name == name)).collect()
+		};
+		if !named(dom.root_ref(), "game").into_iter().any(|own| steps.get(1).is_none_or(|next| !named(own, next).is_empty())) {
+			steps.remove(0);
 		}
 	}
-	/// A place and a model as Roblox archives: read as what they hold, the values the archive keeps in
-	/// objects of their own back in their properties.
-	#[test]
-	fn an_archive_reads_as_the_place_or_model_it_holds() {
-		use rbx_dom_weak::{InstanceBuilder, WeakDom};
-
-		let source = "-- long enough to be kept apart\n".repeat(8);
-		let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_children([
-			InstanceBuilder::new("Workspace").with_children([InstanceBuilder::new("Part").with_name("Rock")]),
-			InstanceBuilder::new("ServerScriptService").with_children([InstanceBuilder::new("Script").with_name("Main").with_property("Source", source.as_str())]),
-		]));
-		let mut place = Vec::new();
-		rbx_binary::to_writer(&mut place, &dom, dom.root().children()).unwrap();
-		let source_of = |document: &super::Document| {
-			let script = document.dom.descendants().find(|instance| instance.name == "Main").unwrap();
-			match script.properties.get(&rbx_dom_weak::ustr("Source")) {
-				Some(rbx_dom_weak::types::Variant::String(text)) => Some(text.clone()),
-				_ => None,
-			}
-		};
-
-		// the place alone, wrapped, and wrapped with its source moved out
-		for bytes in [place.clone(), r_object_archive::Builder::place(place.clone()).build().unwrap(), r_object_archive::Builder::place(place.clone()).externalize(16).build().unwrap()] {
-			let document = super::read_bytes(&bytes).unwrap();
-			assert!(document.is_place);
-			assert_eq!(document.roots.len(), 1, "the Workspace's part");
-			assert_eq!(source_of(&document).as_deref(), Some(source.as_str()));
-			assert!(document.notes.is_empty(), "{:?}", document.notes);
-		}
-		// the scene as the archive stores it has no source for a reader that does not know archives:
-		// what reading the archive first prevents
-		let archived = r_object_archive::Builder::place(place.clone()).externalize(16).build().unwrap();
-		let stored = r_object_archive::Archive::open(&archived).unwrap().root().unwrap().bytes.to_vec();
-		let misread = rbx_binary::from_reader(stored.as_slice()).unwrap();
-		assert!(!misread.descendants().find(|instance| instance.name == "Main").unwrap().properties.contains_key(&rbx_dom_weak::ustr("Source")));
-
-		let model = WeakDom::new(InstanceBuilder::new("DataModel").with_children([InstanceBuilder::new("Model").with_name("Rig").with_children([InstanceBuilder::new("Part").with_name("Torso")])]));
-		let mut bytes = Vec::new();
-		rbx_binary::to_writer(&mut bytes, &model, model.root().children()).unwrap();
-		let document = super::read_bytes(&r_object_archive::Builder::model(bytes).build().unwrap()).unwrap();
-		assert!(!document.is_place);
-		assert_eq!(document.roots.len(), 1);
-
-		// a ZIP that is no archive, and an archive cut short, say what they are
-		let zip = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-		let error = super::read_bytes(zip).err().unwrap().to_string();
-		assert!(error.starts_with("Roblox archive: "), "{error}");
-		let error = super::read_bytes(&archived[..archived.len() / 2]).err().unwrap().to_string();
-		assert!(error.starts_with("Roblox archive: "), "{error}");
-		let error = super::read_bytes(b"version 4.00\n").err().unwrap().to_string();
-		assert!(error.starts_with("not a Roblox model, place or archive"), "{error}");
-	}
-
-	/// A place file's Lighting is drawn in the LightingStyle and PrioritizeLightingQuality that Studio and a client have of it:
-	/// what its Technology becomes when it lacks the engine's migration marker, whatever it saves of the two, and the file's
-	/// with the marker, which the places Studio saves have. A model file's Lighting (a recording's scene states the one its
-	/// client had) keeps its values, marker or not.
-	#[test]
-	fn a_place_without_the_migration_marker_is_lit_by_its_technology() {
-		use rbx_dom_weak::types::{Attributes, Enum, Variant};
-		use rbx_dom_weak::{InstanceBuilder, WeakDom};
-
-		let read = |place: bool, technology: Option<u32>, (soft, prioritize): (u32, bool), marker: Option<bool>| -> (u32, bool) {
-			let mut lighting = InstanceBuilder::new("Lighting").with_property("LightingStyle", Variant::Enum(Enum::from_u32(soft))).with_property("PrioritizeLightingQuality", prioritize);
-			if let Some(technology) = technology {
-				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
-			}
-			if let Some(marker) = marker {
-				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", marker));
-			}
-			let mut root = InstanceBuilder::new("DataModel").with_child(lighting);
-			if place {
-				root = root.with_child(InstanceBuilder::new("Workspace"));
-			}
-			let dom = WeakDom::new(root);
-			let mut bytes = Vec::new();
-			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
-			let document = super::read_bytes(&bytes).unwrap();
-			assert_eq!(document.is_place, place);
-			let environment = crate::scene::extract::environment(&document).unwrap();
-			(environment.lighting_style, environment.prioritize_lighting_quality)
-		};
-		const REALISTIC: u32 = 0;
-		const SOFT: u32 = crate::scene::environment::LIGHTING_STYLE_SOFT;
-		for saved in [(SOFT, true), (REALISTIC, false)] {
-			for (technology, drawn) in [
-				(None, (SOFT, false)),
-				(Some(0), (SOFT, false)),
-				(Some(1), (SOFT, false)),
-				(Some(2), (SOFT, false)),
-				(Some(3), (SOFT, true)),
-				(Some(4), (REALISTIC, true)),
-				(Some(5), (SOFT, false)),
-			] {
-				assert_eq!(read(true, technology, saved, None), drawn, "Technology {technology:?}, saved {saved:?}");
-				assert_eq!(read(true, technology, saved, Some(false)), drawn, "Technology {technology:?}, saved {saved:?}, the marker false");
-				assert_eq!(read(true, technology, saved, Some(true)), saved, "Technology {technology:?}, the marker");
-				assert_eq!(read(false, technology, saved, None), saved, "Technology {technology:?}, a model file");
-			}
-		}
-	}
-
-	/// A Compatibility place opened without the migration marker gets what Studio does to its Lighting
-	/// (environment::migrate_compatibility): a saved ColorGradingEffect enabled and made Retro, else a "ColorGrading" (Retro) added;
-	/// a "Bloom" (Intensity 0, Size 24, Threshold 0.95) added unless an enabled BloomEffect is saved; a ColorCorrectionEffect
-	/// counting for neither; Brightness 1 at exposure 0 (unsaved too) 1.98125. Not with the marker, not for another Technology,
-	/// not in a model file.
-	#[test]
-	fn a_compatibility_place_gets_studios_color_grading_and_bloom() {
-		use crate::scene::environment::PostEffect;
-		use rbx_dom_weak::types::{Attributes, Enum, Variant};
-		use rbx_dom_weak::{InstanceBuilder, WeakDom};
-
-		let read_with = |place: bool, technology: Option<u32>, marker: bool, saved: Vec<InstanceBuilder>| {
-			let mut lighting = InstanceBuilder::new("Lighting").with_property("LightingStyle", Variant::Enum(Enum::from_u32(0))).with_property("PrioritizeLightingQuality", true);
-			if let Some(technology) = technology {
-				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
-			}
-			if marker {
-				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", true));
-			}
-			for child in saved {
-				lighting = lighting.with_child(child);
-			}
-			let mut root = InstanceBuilder::new("DataModel").with_child(lighting);
-			if place {
-				root = root.with_child(InstanceBuilder::new("Workspace"));
-			}
-			let dom = WeakDom::new(root);
-			let mut bytes = Vec::new();
-			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
-			let document = super::read_bytes(&bytes).unwrap();
-			let lighting = document.dom.get_by_ref(document.lighting.unwrap()).unwrap();
-			let mut children: Vec<String> = lighting.children().iter().map(|&child| document.dom.get_by_ref(child).unwrap().name.clone()).collect();
-			children.sort();
-			let environment = crate::scene::extract::environment(&document).unwrap();
-			(children, environment.effects, environment.brightness)
-		};
-		// a Compatibility place whose Lighting saves `lighting`'s properties beside Technology 2: its Brightness as drawn
-		let read_with_lighting = |lighting: InstanceBuilder| -> (f32, f32) {
-			let lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(2)));
-			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(lighting).with_child(InstanceBuilder::new("Workspace")));
-			let mut bytes = Vec::new();
-			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
-			let environment = crate::scene::extract::environment(&super::read_bytes(&bytes).unwrap()).unwrap();
-			(environment.brightness, environment.exposure_compensation)
-		};
-		let disabled_bloom = || InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Enabled", false).with_property("Intensity", 0.4f32);
-		let read = |place: bool, technology: Option<u32>, marker: bool, saved_bloom: bool| {
-			let (children, effects, _) = read_with(place, technology, marker, if saved_bloom { vec![disabled_bloom()] } else { Vec::new() });
-			(children, effects)
-		};
-		let added = vec![PostEffect::ColorGrading { tonemapper: 1 }, PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 }];
-		let (children, effects) = read(true, Some(2), false, false);
-		assert_eq!(children, ["Bloom", "ColorGrading"]);
-		assert_eq!(effects, added);
-		// a Lighting that saves no Technology, migrated as Compatibility
-		assert_eq!(read(true, None, false, false), (vec!["Bloom".to_string(), "ColorGrading".to_string()], added.clone()));
-		// a saved BloomEffect kept, disabled (so not drawn), and the pair added beside it
-		let (children, effects) = read(true, Some(2), false, true);
-		assert_eq!(children, ["Bloom", "ColorGrading", "SavedBloom"]);
-		assert_eq!(effects, added);
-		assert_eq!(read(true, Some(2), true, false).0, Vec::<String>::new(), "with the marker");
-		assert_eq!(read(false, Some(2), false, false).0, Vec::<String>::new(), "a model file");
-		for technology in [0, 1, 3, 4, 5] {
-			assert_eq!(read(true, Some(technology), false, false).0, Vec::<String>::new(), "Technology {technology}");
-		}
-		// a saved enabled BloomEffect and ColorGradingEffect: both kept, no pair, the ColorGradingEffect's preset 0 read as Retro
-		let saved = vec![
-			InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32),
-			InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("TonemapperPreset", Enum::from_u32(0)),
-		];
-		let (children, effects, _) = read_with(true, Some(2), false, saved);
-		assert_eq!(children, ["SavedBloom", "SavedGrading"]);
-		assert_eq!(effects, vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]);
-		// each of Studio's single-effect places: what is kept, made Retro and added
-		let grading = |enabled: bool| InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("Enabled", enabled).with_property("TonemapperPreset", Enum::from_u32(0));
-		let enabled_bloom = || InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32);
-		let correction = || InstanceBuilder::new("ColorCorrectionEffect").with_name("SavedCorrection").with_property("Brightness", 0.1f32);
-		let bloom_added = PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 };
-		for (label, saved, children, effects) in [
-			("an enabled ColorGrading", vec![grading(true)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
-			("a disabled ColorGrading", vec![grading(false)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
-			("an enabled Bloom", vec![enabled_bloom()], vec!["ColorGrading", "SavedBloom"], vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]),
-		] {
-			let (got, drawn, _) = read_with(true, Some(2), false, saved);
-			assert_eq!(got, children, "{label}");
-			assert_eq!(drawn, effects, "{label}");
-		}
-		let (got, _, _) = read_with(true, Some(2), false, vec![correction()]);
-		assert_eq!(got, ["Bloom", "ColorGrading", "SavedCorrection"], "a ColorCorrection counts for neither");
-		// Brightness: unsaved (1 in such a file) and 1 saved become 1.98125; another Technology's and the marker's keep theirs
-		assert!((read_with(true, Some(2), false, Vec::new()).2 - 1.98125).abs() < 1e-5);
-		assert!((read_with(true, None, false, Vec::new()).2 - 1.98125).abs() < 1e-5);
-		// the published conversion at every point of Studio's grid, at every exposure, and the exposure made 0
-		let at = |brightness: f32, exposure: f32| {
-			let lighting = InstanceBuilder::new("Lighting").with_property("Brightness", brightness).with_property("ExposureCompensation", exposure);
-			read_with_lighting(lighting)
-		};
-		for (saved, read) in [(0.5, 0.560_574_3), (1.0, 1.981_249_2), (2.0, 3.133_386_4), (2.5, 3.135_266), (3.0, 3.135_266)] {
-			assert!((crate::scene::environment::compatibility_brightness(saved) - read).abs() < 1e-6, "{saved}");
-			for exposure in [-1.0, 0.0, 0.5] {
-				assert!((at(saved, exposure).0 - read).abs() < 1e-6, "{saved} at {exposure}");
-				assert_eq!(at(saved, exposure).1, 0.0, "{saved} at {exposure}");
-			}
-		}
-		// (a place with the marker, and a Voxel place, saving no Brightness read the class's default unconverted)
-		let unsaved = match crate::scene::props::default(rbx_dom_weak::ustr("Lighting"), rbx_dom_weak::ustr("Brightness")) {
-			Some(Variant::Float32(value)) => *value,
-			other => panic!("Lighting's Brightness default: {other:?}"),
-		};
-		assert_eq!(read_with(true, Some(2), true, Vec::new()).2, unsaved);
-		assert_eq!(read_with(true, Some(1), false, Vec::new()).2, unsaved);
-	}
-
-	/// The attributes Studio leaves on a Lighting it migrates (environment::migrate_lighting_style, migrate_compatibility): the
-	/// marker and the file's Technology on every place (Legacy recorded as 1, none saved as 2), and on a Compatibility place the
-	/// Brightness and ExposureCompensation it had and RBX_LightingCompatibilityMigrated. A Voxel place gets no backups; a place
-	/// with the marker keeps its attributes as saved.
-	#[test]
-	fn a_migrated_lighting_gets_studios_attributes() {
-		use rbx_dom_weak::types::{Attributes, Enum, Variant};
-		use rbx_dom_weak::{InstanceBuilder, WeakDom};
-
-		let attributes = |technology: Option<u32>, saved: &[(&str, f32)], marker: bool| -> Vec<(String, String)> {
-			let mut lighting = InstanceBuilder::new("Lighting");
-			if let Some(technology) = technology {
-				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
-			}
-			for &(name, value) in saved {
-				lighting = lighting.with_property(name, value);
-			}
-			if marker {
-				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", true));
-			}
-			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(lighting).with_child(InstanceBuilder::new("Workspace")));
-			let mut bytes = Vec::new();
-			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
-			let document = super::read_bytes(&bytes).unwrap();
-			let lighting = document.dom.get_by_ref(document.lighting.unwrap()).unwrap();
-			let mut out: Vec<(String, String)> = match lighting.properties.get(&rbx_dom_weak::ustr("Attributes")) {
-				Some(Variant::Attributes(attributes)) => attributes.iter().map(|(name, value)| (name.clone(), format!("{value:?}"))).collect(),
-				_ => Vec::new(),
-			};
-			out.sort();
-			out
-		};
-		let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
-			let mut out: Vec<(String, String)> = items.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-			out.sort();
-			out
-		};
-		let compatibility = |brightness: &str, exposure: &str, original: &str| {
-			pairs(&[
-				("RBX_BackupBrightness", brightness),
-				("RBX_BackupExposureCompensation", exposure),
-				("RBX_LightingCompatibilityMigrated", "Bool(true)"),
-				("RBX_LightingTechnologyUnifiedMigration", "Bool(true)"),
-				("RBX_OriginalTechnologyOnFileLoad", original),
-			])
-		};
-		assert_eq!(attributes(Some(2), &[], false), compatibility("Float64(1.0)", "Float64(0.0)", "Float64(2.0)"));
-		assert_eq!(attributes(None, &[], false), compatibility("Float64(1.0)", "Float64(0.0)", "Float64(2.0)"));
-		assert_eq!(attributes(Some(2), &[("Brightness", 2.5), ("ExposureCompensation", 0.5)], false), compatibility("Float64(2.5)", "Float64(0.5)", "Float64(2.0)"));
-		let plain = |original: &str| pairs(&[("RBX_LightingTechnologyUnifiedMigration", "Bool(true)"), ("RBX_OriginalTechnologyOnFileLoad", original)]);
-		assert_eq!(attributes(Some(1), &[("Brightness", 3.0), ("ExposureCompensation", 0.5)], false), plain("Float64(1.0)"));
-		assert_eq!(attributes(Some(0), &[], false), plain("Float64(1.0)"), "Legacy recorded as Voxel");
-		assert_eq!(attributes(Some(3), &[], false), plain("Float64(3.0)"));
-		assert_eq!(attributes(Some(4), &[], false), plain("Float64(4.0)"));
-		assert_eq!(attributes(Some(5), &[], false), plain("Float64(5.0)"));
-		assert_eq!(attributes(Some(2), &[], true), pairs(&[("RBX_LightingTechnologyUnifiedMigration", "Bool(true)")]), "the marker");
-	}
-
-	/// What an archive's reader could not give back is a note on the document and the first of its
-	/// scene's warnings.
-	#[test]
-	fn what_an_archive_keeps_apart_is_noted() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-
-		let report = r_object_archive::Report {
-			embedded_content: vec![
-				r_object_archive::EmbeddedContent { class: "MeshPart".into(), property: "MeshContent".into(), values: 2, bytes: 4096 },
-				r_object_archive::EmbeddedContent { class: "Decal".into(), property: "TextureContent".into(), values: 1, bytes: 12 },
-			],
-			warnings: vec!["objects/00ff is in no content record".into()],
-			..Default::default()
-		};
-		let notes = super::archive_notes(&report);
-		assert_eq!(
-			notes,
-			[
-				"MeshPart.MeshContent: 2 values kept in the archive as content objects (4096 bytes) that have no documented layout; read as empty",
-				"Decal.TextureContent: 1 value kept in the archive as content objects (12 bytes) that have no documented layout; read as empty",
-				"Roblox archive: objects/00ff is in no content record",
-			]
-		);
-		let mut model = ModelBuilder::new("M");
-		model.part(&PartSpec::default());
-		let mut document = model.into_document();
-		document.notes = notes.clone();
-		assert_eq!(document.copy().notes, notes);
-		let scene = crate::scene::extract::extract(&document);
-		assert_eq!(scene.warnings[..3], notes[..]);
-	}
+	Ok(steps)
 }
+

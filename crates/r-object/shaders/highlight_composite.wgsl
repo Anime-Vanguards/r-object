@@ -12,13 +12,6 @@
 // the u32s of one Highlight's fill or band (highlights::REGION)
 const REGION: u32 = 261u;
 
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-	let x = f32((index & 1u) << 2u) - 1.0;
-	let y = f32((index & 2u) << 1u) - 1.0;
-	return vec4<f32>(x, y, 0.0, 1.0);
-}
-
 // the Highlight owning pixel (x, y): its mask texel's id
 fn owner(x: i32, y: i32, size: vec2<i32>) -> u32 {
 	if x < 0 || y < 0 || x >= size.x || y >= size.y {
@@ -43,7 +36,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 	let size = vec2<i32>(textureDimensions(image));
 	let base = textureLoad(image, xy, 0);
 	let own = owner(xy.x, xy.y, size);
-	var neighbours = array<u32, 4>(owner(xy.x - 1, xy.y, size), owner(xy.x + 1, xy.y, size), owner(xy.x, xy.y - 1, size), owner(xy.x, xy.y + 1, size));
+	var neighbours = array<u32, 4>(owner(xy.x - 1, xy.y, size), owner(xy.x + 1, xy.y, size), owner(xy.x, xy.y + 1, size), owner(xy.x, xy.y - 1, size));
 	// the outline: the mask's edge pixels and the ones just outside them
 	var outline = 0u;
 	if own != 0u && (neighbours[0] != own || neighbours[1] != own || neighbours[2] != own || neighbours[3] != own) {

@@ -94,7 +94,8 @@ fn open(_: &std::path::Path) -> Option<Api> {
 }
 
 /// Starts a capture when this view is one asked for; the returned guard ends it.
-pub(crate) fn view() -> Option<Capture> {
+#[doc(hidden)]
+pub fn view() -> Option<Capture> {
 	let api = API.get()?.as_ref()?;
 	let index = VIEWS.fetch_add(1, Ordering::Relaxed) + 1;
 	if index < api.views.0 || index > api.views.1 {
@@ -108,18 +109,46 @@ pub(crate) fn view() -> Option<Capture> {
 	Some(Capture { api })
 }
 
-pub(crate) struct Capture {
+#[doc(hidden)]
+pub struct Capture {
 	api: &'static Api,
 }
 
 impl Capture {
 	/// Ends the capture once the view is submitted.
-	pub fn end(self) {
+	pub fn end(self) {}
+}
+
+/// (a view that fails before its submission too: its capture would hold every view after it)
+impl Drop for Capture {
+	fn drop(&mut self) {
 		// SAFETY: as in `view`
 		let ok = unsafe {
 			let end: StartEnd = std::mem::transmute(*self.api.table.add(END_FRAME_CAPTURE));
 			end(std::ptr::null_mut(), std::ptr::null_mut())
 		};
 		eprintln!("r-object: RenderDoc capture {}", if ok == 1 { "written" } else { "failed" });
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A capture ends once, whether its view was submitted or failed before that.
+	#[test]
+	fn a_capture_ends_with_its_view_whether_it_was_submitted_or_not() {
+		static ENDED: AtomicU32 = AtomicU32::new(0);
+		unsafe extern "C" fn end(_: *mut c_void, _: *mut c_void) -> u32 {
+			ENDED.fetch_add(1, Ordering::Relaxed);
+			1
+		}
+		let mut table = [std::ptr::null::<c_void>(); END_FRAME_CAPTURE + 1];
+		table[END_FRAME_CAPTURE] = end as *const c_void;
+		let api: &'static Api = Box::leak(Box::new(Api { table: Box::leak(Box::new(table)).as_ptr(), views: (1, 1) }));
+		drop(Capture { api });
+		assert_eq!(ENDED.load(Ordering::Relaxed), 1);
+		Capture { api }.end();
+		assert_eq!(ENDED.load(Ordering::Relaxed), 2);
 	}
 }

@@ -55,7 +55,6 @@ return function(Context)
 	local WHITE, GRAY = Color3.new(1, 1, 1), Color3.new(0.5, 0.5, 0.5)
 	local RED, GREEN = Color3.new(1, 0, 0), Color3.new(0, 1, 0)
 	local Views = {}
-	local Groups = {}
 	-- `Context.Only` (a group's name or a list of them) builds those groups alone
 	local function Want(Name)
 		local Only = Context and Context.Only
@@ -75,7 +74,6 @@ return function(Context)
 		local Model = Instance.new("Model")
 		Model.Name = Name
 		Model.Parent = Root
-		Groups[Name] = Model
 		return Model
 	end
 	local function View(Group, Tag, Eye, Target, Fov, Arm, Extra)
@@ -375,7 +373,7 @@ return function(Context)
 		do
 			local O = Spot(0)
 			Block(G, "x-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				local At = O + Vector3.new(Side * 4, 0, 0)
 				local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }
 				local A0, A1 = Pair(G, `x{Side}-a`, At, Vector3.new(-2.5, -2.5, 0), Vector3.new(2.5, 2.5, 0))
@@ -389,7 +387,7 @@ return function(Context)
 		do
 			local O = Spot(1)
 			Block(G, "p-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				local At = O + Vector3.new(Side * 5, 0, 0)
 				local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }
 				local A0, A1 = Pair(G, `p{Side}-a`, At, Vector3.new(-3, -0.4, 0), Vector3.new(1.5, -0.4, 0))
@@ -404,7 +402,7 @@ return function(Context)
 			local O = Spot(2)
 			Block(G, "s-backdrop", CFrame.new(O + Vector3.new(0, 0, 40)), Vector3.new(200, 120, 1), Color3.new(0, 0, 0))
 			local Emit = {}
-			for Side, First in { -1, 1 } do
+			for _, Side in { -1, 1 } do
 				for Row, Sizes in { { 2, 2 }, { 2, 1.6 } } do
 					local At = O + Vector3.new(Side * 4, Row == 1 and 2 or -2, 0)
 					local Colors = if Side < 0 then { RED, GREEN } else { GREEN, RED }
@@ -505,14 +503,11 @@ return function(Context)
 	if Want("cull") then
 		local G = Group("cull")
 		local Index = 0
-		local function Case(Tag, Build, Extra)
+		local function Case(Tag, Build)
 			local O = Vector3.new(4000 + Index * 100, 0, 0)
 			Index += 1
 			Block(G, `{Tag}-backdrop`, CFrame.new(O + Vector3.new(0, 0, 120)), Vector3.new(400, 300, 1), Color3.new(0, 0, 0))
 			local More = Build(O) or {}
-			for Key, Value in Extra or {} do
-				More[Key] = Value
-			end
 			View("cull", `{Tag}-head`, O, O + Vector3.new(0, 0, 10), 50, "flat", More)
 			View("cull", `{Tag}-yaw`, O + Vector3.new(-6, 0, 0), O + Vector3.new(0, 0, 30), 50, "flat", More)
 		end

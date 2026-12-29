@@ -3,22 +3,28 @@
 //! Actions emit particles, enable and disable emitters, trails, beams and lights, change TimeScale
 //! and set properties at given times; tweens interpolate properties; motion moves parts, models and
 //! attachments along keyframed CFrames. The state at `time` is applied to the model before its scene
-//! is extracted ([`Playback::apply_state`]); then trails get the points their attachments left and
-//! emitters the particles they emitted, when and where ([`Playback::apply_history`]).
+//! is extracted ([`Resolved::apply_state`]); then trails get the points their attachments left and
+//! emitters the particles they emitted, when and where ([`Resolved::apply_history`]).
 
-use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::types::{Ref, Variant, VariantType};
 use serde::{Deserialize, Serialize};
 
 use super::nonfinite;
 use super::load::Document;
-use super::trails::TrailPoint;
-use super::{Scene, props};
+use super::trails::{Laid, Lay, Laying, TrailPoint, oldest_within};
+use super::{Scene, props, turns};
+use crate::render::particles::in_scene::{LONGEST_LIFE, expired};
+use flown::{Flown, Run};
+
+#[doc(hidden)]
+pub use r_object_scene::scene::playback::in_scene;
+pub(crate) use in_scene::skewed;
+pub use in_scene::{Action, Birth, Births, Change, Emit, Motion, MotionKey, Tween, TweenKey, resolve};
 
 /// Studio's rendered frames come at 60 a second: trails take a point and the world updates once a
 /// frame (the capture Studio's RenderStepped, 58-60 a second in edit mode).
@@ -34,29 +40,62 @@ const EMISSION_STEP: f32 = 1.0 / 60.0;
 /// after a moment drawn a frame may come and still be drawn ([`drawn_through`]).
 const FRAME_SLACK: f32 = 1e-4;
 
-/// How far a Rate emitter's count must pass a whole particle before it emits one. A Roblox client
-/// emits a particle once its count is past a whole one, not on reaching it: on the sim's exact
-/// 60-frames-a-second clock Rate 60 emits from the second frame after it is switched on and Rate 30
-/// every second frame from the third, Rate 15 waits from the eighth to the ninth (fixtures/
-/// playback-timing.luau "rate", Rates 1-60 switched on and parented in, two sessions alike).
+/// One unit in the last decimal place of a recorded event or key time.
+const KEY_SLACK: f32 = 1e-5;
+/// A playback without recorded frames lists its frames up to the end of the minute after the moment drawn, no further for a
+/// later event: a clip resolves it again once a minute then.
+const MINUTE: f32 = 60.0;
+/// The latest moment drawn without recorded frames and the longest prewarm, in seconds (ten days): the frames before a moment
+/// are all listed.
+const LONGEST: f32 = 864_000.0;
+
+/// How far a Rate emitter's count must pass a whole particle before it emits one. A client's frames are
+/// never exactly 1/60 s apart, and of 134 particles due on a frame 75 came in it and 59 in the next
+/// (recording live-1 of 2026-12-24: Rates 1 to 60 switched on and read off by the height each particle had
+/// risen to), so no recording tells which side a count exactly on a whole particle falls. r-object takes the
+/// next frame.
 const RATE_WHOLE: f64 = 1e-9;
+
+/// The most particles one step's births are listed for, and the most a [`RateScan`] holds: twice what an emitter draws from.
+const RATE_HELD: usize = 8192;
+
+/// How many whole particles a Rate emitter's `count` emits, and the count left: what taking 1 off for as long as it is past a whole one
+/// ([`RATE_WHOLE`]) gives, to the bit. A count past 2^53, up to which f64 has every whole number, is taken as 2^53.
+fn whole_particles(count: f64) -> (u64, f64) {
+	if count.is_nan() || count <= 1.0 + RATE_WHOLE {
+		return (0, count);
+	}
+	let count = count.min((1u64 << 53) as f64);
+	let whole = count.floor() - 1.0;
+	let left = count - whole;
+	if left > 1.0 + RATE_WHOLE { (whole as u64 + 1, left - 1.0) } else { (whole as u64, left) }
+}
 
 /// A frame's step of particle time `step` (its wall step `wall`) as Rate emission counts it: the part
 /// that counts in that frame (at most 1/60 s of wall time's worth) and the rest, which counts with the
-/// next frame (particle-rate-start). Steps within 0.1 ms of 1/60 s are a 60-frames-a-second grid's and
+/// next frame (particle-rate-start), 4/60 s of a frame in all: what is longer is lost to Rate (client 0.751, frames held
+/// to a length: Rate 40 gave 39 a second at 33 and 40 ms a frame, and 2.6 to 2.7 a frame at 100, 150 and 250 ms), while
+/// the particles age by all of it. Steps within 0.1 ms of 1/60 s are a 60-frames-a-second grid's and
 /// count exactly 1/60 s: the f32 times of a long playback are a few microseconds apart from their frames,
 /// which would decide a whole particle reached exactly (Rate 60, 30, 20...) one way or the other.
 fn emission_step(step: f32, wall: f32) -> (f64, f64) {
 	const STEP: f64 = 1.0 / 60.0;
 	let snap = |value: f64| if (value - STEP).abs() < 1e-4 { STEP } else { value };
 	let (step, wall) = (snap(f64::from(step)), snap(f64::from(wall)));
-	let counted = step * (STEP / wall.max(1e-6)).min(1.0);
-	(counted, step - counted)
+	let share = |steps: f64| step * (steps * STEP / wall.max(1e-6)).min(1.0);
+	let counted = share(1.0);
+	(counted, share(4.0) - counted)
 }
 
 /// The least of the effects' level of detail (crate::render::distance_lod) a trail's MinLength is divided by:
 /// from 955 studs on Studio's trails spaced their points ten times MinLength (trail-lod).
 const TRAIL_LOD_FLOOR: f32 = 0.1;
+
+/// How many of a trail's points have to be past its Lifetime before Roblox lets go of them, all at once (client 0.751: 64 trails of
+/// Lifetime 0.28 swung round the view at 60 frames a second kept 17 to 26 points in the box they leave the view by, for 17 drawn;
+/// notes/cost.md "Effects").
+#[doc(hidden)]
+pub const TRAIL_HELD: usize = 10;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +115,7 @@ pub struct Playback {
 	/// When the world updates, seconds after the start (Studio's rendered frames, as a capture
 	/// recorded them): trails take a point at each, and every event happens at the first of them at
 	/// or after its time. Default: every 1/60 s from 0.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_frames")]
 	pub frames: Option<Vec<f32>>,
 	/// Emitters and trails enabled in the file have been running this many seconds at time 0
 	/// (default 0: they start at 0, as an effect cloned into the world does).
@@ -86,16 +125,20 @@ pub struct Playback {
 	/// ([`super::Scene::play`]).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub play: bool,
-	/// The recording is of a script r-object ran (a `.luau` input): the world is what the script made, not a file's
-	/// ([`super::Scene::scripted`]).
-	#[serde(skip)]
-	pub scripted: bool,
+	/// The format a recording was made in (r-engine's `playbackVersion`; its docs/cli.md says what each number means): None is
+	/// version 1. From 2 on a character's body parts hold in their Color what its BodyColors wrote ([`super::load::Document::format`]).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub playback_version: Option<u32>,
 	/// The camera the playback was watched through (a recording's camera track: `r-object video
 	/// --camera-track` gives it), each key from its moment until the next: Studio updates only the
-	/// emitters it could draw, so one out of that camera's view neither emits nor ages ([`ViewerKey`]).
+	/// emitters it could draw, so one out of that camera's view gives no particles, and those it has go on ageing ([`ViewerKey`]).
 	/// Empty: every emitter runs all along.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub viewer: Vec<ViewerKey>,
+	/// What the game had `ContentProvider:PreloadAsync` load while it stood in the world, by path, with all under it: a client then holds its
+	/// pictures whole and not as large as they are seen (a desktop timeline's `loading`; nothing else reads it).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub preloaded: Vec<String>,
 	/// Where the picture is drawn from when there is no `viewer` (a still's camera): trails space their
 	/// points by their distance from it ([`Resolved::apply_history`]). None: as from up close.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +152,66 @@ pub struct Playback {
 	/// In the job, not the environment, so it reaches whichever service runs it.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub salt: String,
+	/// What a client's graphics level leaves of the streams in the viewer's view (none: all of them). An estimate's, for its own
+	/// preset: no recording says it.
+	#[serde(skip)]
+	#[doc(hidden)]
+	pub streams: Option<StreamShare>,
+}
+
+/// How a client's graphics level thins its particles: it makes room for so many of what the emitters in the view would hold together by
+/// their Rate and Lifetime, and cuts the births of every stream by a share that falls with its distance (notes/cost.md "Effects"). An
+/// Emit gives all it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
+pub struct StreamShare {
+	/// The particles it makes room for.
+	pub room: f64,
+}
+
+impl StreamShare {
+	/// What a stream so many studs from the camera counts for, against one at it: 0.85 at 100 studs and nothing from 410.
+	fn weight(distance: f32) -> f64 {
+		let distance = f64::from(distance);
+		if distance <= 100.0 { 1.0 - 0.0015 * distance } else { (0.85 * (410.0 - distance) / 310.0).max(0.0) }
+	}
+
+	/// The share a stream at the camera keeps of its births among `streams`, each what it would hold and its distance in studs:
+	/// infinite where there is room for them all. What the near ones can't use of theirs goes to the others, and one at the camera
+	/// keeps a tenth however many there are.
+	pub fn at_camera(self, streams: &[(f64, f32)]) -> f64 {
+		if streams.iter().map(|stream| stream.0).sum::<f64>() <= self.room {
+			return f64::INFINITY;
+		}
+		let mut share = 0.0;
+		loop {
+			let (mut whole, mut weighed) = (0.0, 0.0);
+			for &(stock, distance) in streams {
+				let weight = Self::weight(distance);
+				if share * weight >= 1.0 {
+					whole += stock;
+				} else {
+					weighed += stock * weight;
+				}
+			}
+			let next = (self.room - whole) / weighed;
+			// (no more of them are whole, or only those that count for nothing are not)
+			if !next.is_finite() || next <= share {
+				return share.max(0.1);
+			}
+			share = next;
+		}
+	}
+
+	/// The share a stream so far from the camera keeps where one at it keeps `at_camera`: a fiftieth at least.
+	pub fn at(at_camera: f64, distance: f32) -> f64 {
+		if at_camera.is_finite() { (at_camera * Self::weight(distance)).clamp(0.02, 1.0) } else { 1.0 }
+	}
+
+	/// Crowding leaves at least two births a second, or the whole stream if it asks for fewer.
+	pub fn for_rate(share: f64, rate: f64) -> f64 {
+		if share >= 1.0 || rate <= 2.0 { 1.0 } else { share.max(2.0 / rate) }
+	}
 }
 
 /// One key of the camera a playback was watched through: from `at` the camera stands at this Roblox
@@ -117,12 +220,18 @@ pub struct Playback {
 ///
 /// Studio does not update an emitter it does not draw (particle-offscreen: Rate columns and a burst
 /// started while the camera looked the other way for 3 s show, once it is back, a column grown from
-/// the emitter since then and the burst still a heap at the emitter, at 0.1, 0.5 and 1.5 s; one watched
-/// for 1.5 s, unseen for 1 s and frozen as the camera came back holds its 1.5 s column, no gap at its
-/// foot; an emitter 2 studs past the view's edge sending its particles across it runs). What counts is
-/// how far its particles can reach ([`reach`]; particle-offscreen-reach: emitters 1, 5 and 10 studs past
-/// the edge whose particles fly 15 studs in their life run, one 20 studs past does not, and one 20
-/// studs past whose particles fly 30 does). A cutscene
+/// the emitter since then and the burst still a heap at the emitter, at 0.1, 0.5 and 1.5 s). As it comes
+/// back into view one step takes it through all the time it was out: what it had goes on by that much, by the
+/// TimeScale it has then, and Rate has nothing to give for it (client 0.751: a burst with a Lifetime of 3 s seen for
+/// half a second lived on for 2.4, 2.3, 2.2, 1.7 and 0 s after 0.1, 0.25, 0.5, 1 and 2 s of looking away, in
+/// place and with its part gone from it alike, and a stream of a second's Lifetime came back with what was
+/// left of it; particle-offscreen's column watched for 1.5 s, unseen for 1 s and given TimeScale 0 as the camera came back
+/// held its 1.5 s, no gap at its foot). An emitter 2 studs past the view's edge sending its particles across it runs. What counts is
+/// the box it is culled by ([`super::particles::Way`]; client 0.751, three seconds beside the view: one 10
+/// studs past the edge whose particles fly 40 along it gives nothing, one 70 past whose particles Drag stops
+/// at 48 runs, for its box reaches 166; particle-offscreen-reach: emitters 1, 5 and 10 studs past the edge
+/// whose particles fly 15 studs in their life run, one 20 studs past does not, and one 20 studs past whose
+/// particles fly 30 does). One behind a wall runs. A cutscene
 /// that builds its scene away from the camera and runs its emitters while it loads (one ran six seconds
 /// so in Studio) shows them starting as its camera arrives.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -134,19 +243,13 @@ pub struct ViewerKey {
 	pub aspect: f32,
 }
 
-/// Precomputed camera frustum parameters for [`ViewerKey::sees`], preserving exact `f32` arithmetic
-/// while hoisting `tan()` and `sqrt()` out of per-emitter loops.
+/// Precomputed camera frustum parameters for [`ViewerKey::sees`], hoisting `tan()` and `sqrt()` out of
+/// per-emitter loops.
 #[derive(Clone, Copy, Debug)]
 struct PreparedViewer {
 	eye: Vec3,
-	right: Vec3,
-	up: Vec3,
-	back: Vec3,
-	half_width: f32,
-	half_height: f32,
-	norm_x: f32,
-	norm_y: f32,
-	lipschitz: f32,
+	/// The normals of the view's four sides and its near plane, into it, of length 1.
+	planes: [Vec3; 5],
 }
 
 impl PreparedViewer {
@@ -158,256 +261,34 @@ impl PreparedViewer {
 		let back = Vec3::new(c[5], c[8], c[11]);
 		let half_height = (key.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan();
 		let half_width = half_height * key.aspect.max(1e-3);
-		let norm_x = (1.0 + half_width * half_width).sqrt();
-		let norm_y = (1.0 + half_height * half_height).sqrt();
-		let r_len = right.length();
-		let u_len = up.length();
-		let b_len = back.length();
-		let lipschitz = b_len.max((half_width * b_len + r_len) / norm_x).max((half_height * b_len + u_len) / norm_y).max(1e-6);
-		Self { eye, right, up, back, half_width, half_height, norm_x, norm_y, lipschitz }
+		let (across, down) = (back * -half_width, back * -half_height);
+		Self { eye, planes: [across - right, across + right, down - up, down + up, -back].map(Vec3::normalize_or_zero) }
 	}
 
+	/// How far a box (its least and greatest corner) reaches past the side of the view it reaches least past, in studs: above 0 some
+	/// of it is in the view (its four sides and its near plane). So far, at least, it has to move or grow for that to change.
 	#[inline]
-	fn sees(&self, center: Vec3, radius: f32) -> bool {
-		let offset = center - self.eye;
-		let (x, y, depth) = (offset.dot(self.right), offset.dot(self.up), -offset.dot(self.back));
-		if depth < -radius {
-			return false;
+	fn depth_in(&self, (low, high): (Vec3, Vec3)) -> f32 {
+		if !(low.is_finite() && high.is_finite()) {
+			return f32::INFINITY;
 		}
-		(self.half_width * depth - x.abs()) / self.norm_x > -radius && (self.half_height * depth - y.abs()) / self.norm_y > -radius
+		let (offset, half) = ((low + high) * 0.5 - self.eye, (high - low) * 0.5);
+		self.planes.iter().map(|plane| plane.dot(offset) + plane.abs().dot(half)).fold(f32::INFINITY, f32::min)
 	}
 
-	/// Returns `(sees, margin_studs)` where `sees` is bit-identical to [`ViewerKey::sees`] and
-	/// `margin_studs` is a conservative lower bound on `||center' - center||` required to flip `sees`.
 	#[inline]
-	fn sees_with_margin(&self, center: Vec3, radius: f32) -> (bool, f32) {
-		let offset = center - self.eye;
-		let (x, y, depth) = (offset.dot(self.right), offset.dot(self.up), -offset.dot(self.back));
-		let sx = (self.half_width * depth - x.abs()) / self.norm_x;
-		let sy = (self.half_height * depth - y.abs()) / self.norm_y;
-		let inside0 = depth >= -radius;
-		let inside1 = sx > -radius;
-		let inside2 = sy > -radius;
-		let seen = inside0 && inside1 && inside2;
-		let d0 = (depth + radius).abs();
-		let d1 = (sx + radius).abs();
-		let d2 = (sy + radius).abs();
-		let dist = if seen {
-			d0.min(d1).min(d2)
-		} else {
-			let mut worst = 0.0f32;
-			if !inside0 {
-				worst = worst.max(d0);
-			}
-			if !inside1 {
-				worst = worst.max(d1);
-			}
-			if !inside2 {
-				worst = worst.max(d2);
-			}
-			worst
-		};
-		let margin = if dist.is_finite() && self.lipschitz.is_finite() { dist / self.lipschitz } else { 0.0 };
-		(seen, margin)
+	fn sees(&self, bounds: (Vec3, Vec3)) -> bool {
+		self.depth_in(bounds) > 0.0
 	}
 }
 
 impl ViewerKey {
-	/// Whether a ball reaches into this camera's view (its four sides and its near plane).
-	fn sees(&self, center: Vec3, radius: f32) -> bool {
-		PreparedViewer::of(self).sees(center, radius)
+	/// Whether some of a box is in this camera's view.
+	#[doc(hidden)]
+	pub fn sees(&self, bounds: (Vec3, Vec3)) -> bool {
+		PreparedViewer::of(self).sees(bounds)
 	}
 }
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Action {
-	/// Seconds after the start.
-	#[serde(default)]
-	pub at: f32,
-	/// A dotted instance path from the file's root (as `select`; every instance of that path; `*` any
-	/// child). Emit, enabled, timeScale and clear apply to it and to the ParticleEmitters, Trails,
-	/// Beams, lights, Highlights and post effects under it; `set` and `parent` to it alone.
-	pub target: String,
-	/// ParticleEmitter:Emit(n), or a mode reading each emitter's EmitCount, EmitDelay and EmitDuration
-	/// attributes ([`ByAttributes`]): "attributes" (EmitCount after EmitDelay, enabled from the call
-	/// for EmitDuration), "immediate" (the same without the delay), "cutscene" (cutscene timing) or
-	/// "delayed" (the calibration runs').
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub emit: Option<Emit>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub enabled: Option<bool>,
-	/// With `enabled`: a switch that wins, as the command line's `--enable` / `--disable` are. From
-	/// `at` on, what it reaches stays switched so whatever else the playback does (other switches,
-	/// sets and tweens of Enabled), wherever the playback parents it, and what the playback parents
-	/// under it is reached too; switched off, it emits nothing more. A later forced switch takes over.
-	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub force: bool,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub time_scale: Option<f32>,
-	/// ParticleEmitter:Clear(), Trail:Clear().
-	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub clear: bool,
-	/// Beam:SetTextureOffset(offset): where a beam's texture cycle stands from this time on, in cycles; its TextureSpeed goes
-	/// on from there. "Increasing the offset will act in the inverse direction to the TextureSpeed property", and it does
-	/// nothing to a beam without a texture.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub texture_offset: Option<f32>,
-	/// Emit, enabled, timeScale and clear apply only to instances of this class (or one inheriting it)
-	/// under the target (e.g. "Trail": a projectile's trails, not its emitters); `set` and `parent`
-	/// then apply to every such instance at or under it.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub class: Option<String>,
-	/// Properties of the target from this time on (numbers, booleans, [x, y, z] vectors and colours,
-	/// 12-number CFrames, strings and content URIs, sequences and ranges, an instance reference as the
-	/// dotted path of the instance it names or null for none), or relative to its value then (`{"add":
-	/// 4}`, numbers and vectors), or as in the file (`{"initial": true}`).
-	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub set: BTreeMap<String, serde_json::Value>,
-	/// The target's parent from this time on: a dotted path (`Lighting`, where a post effect an effect
-	/// carries takes effect, as code parents it there), or "" for none (out of the world, as `Parent =
-	/// nil`).
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub parent: Option<String>,
-	/// With an `emit` count: the world CFrame (12 numbers) of the emitter's part or attachment at the
-	/// call, as recordings write it. Read and checked, not drawn from: a Roblox client spawns an Emit's
-	/// particles at its next particle step, from where the emitter is then, so the bursts of a script
-	/// that moves an attachment between Emit calls in one frame all leave from its last place, and an
-	/// Emit called after a frame's render from where the next frame's step finds it (notes/render.md
-	/// "Playback"). A burst leaves from where the playback has the part or attachment at its frame.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cframe: Option<Vec<f32>>,
-	/// With `cframe`, an emitter on a part: the part's Size at the call. Not drawn from either: a part
-	/// emitter spawns over the part's Size at the burst's frame.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub part_size: Option<[f32; 3]>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum Emit {
-	Count(u32),
-	/// "attributes", "immediate", "cutscene" or "delayed" ([`ByAttributes`])
-	Mode(String),
-}
-
-/// A property of one target over time (numbers, vectors, colours, CFrames), one of two ways:
-/// - `keys`: between keyframes, each segment eased like TweenService (`easing` / `direction` of the
-///   key it ends at; Linear when absent), the first key's value before it and the last's after it:
-///   the property at every moment.
-/// - `to`: as `TweenService:Create(target, TweenInfo.new(duration, easing, direction, repeatCount,
-///   reverses, delay), {[property] = to}):Play()` at `at`: from the value the property has when it
-///   starts to `to` (TweenInfo's defaults: 1 s, Quad, Out), back again each time with `reverses`; a
-///   later tween of the property takes over from where this one is, and a set while it runs is lost.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Tween {
-	pub target: String,
-	pub property: String,
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub keys: Vec<TweenKey>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub to: Option<serde_json::Value>,
-	/// When `Play` is called (seconds after the start); the tween starts `delay` later.
-	#[serde(default)]
-	pub at: f32,
-	#[serde(default = "one_second")]
-	pub duration: f32,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub easing: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub direction: Option<String>,
-	/// Times played again after the first (-1: for ever).
-	#[serde(default)]
-	pub repeat_count: i32,
-	#[serde(default)]
-	pub reverses: bool,
-	#[serde(default)]
-	pub delay: f32,
-	/// The tween applies to every instance of this class (or one inheriting it) at or under the
-	/// target instead: "Light" fades every light of an effect, as effect scripts often do.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub class: Option<String>,
-}
-
-fn one_second() -> f32 {
-	1.0
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TweenKey {
-	pub at: f32,
-	pub value: serde_json::Value,
-	/// `Enum.EasingStyle` name (Linear when absent) and `Enum.EasingDirection` name (Out).
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub easing: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub direction: Option<String>,
-}
-
-/// A target's world CFrame over time (a part's CFrame, a model's pivot, an attachment's world
-/// CFrame): everything under it moves with it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Motion {
-	pub target: String,
-	pub keys: Vec<MotionKey>,
-	/// The keys are in the target's own frame at rest (its pose is its rest CFrame times the key):
-	/// [0, 0, -20] is 20 studs ahead of where it stands.
-	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub relative: bool,
-	/// Only the instances at the path holding this CollectionService tag move: a path names every
-	/// same-named sibling (a map's "Models.Part" is one CameraFollow mist host and 49 floors).
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub tagged: Option<String>,
-	/// From this moment physics moves it (a recording's free fall): its LockedToPart particles stay
-	/// where it left them (a capture Studio's playtest client: four locked particles, their emitters on or off,
-	/// TimeScale 1 or 0.125, stayed put while their parts fell 27 studs in a playtest; a CFrame write
-	/// carries them).
-	#[serde(default, rename = "physicsFrom", skip_serializing_if = "Option::is_none")]
-	pub physics_from: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct MotionKey {
-	pub at: f32,
-	/// `CFrame.new(x, y, z, R00, R01, R02, R10, R11, R12, R20, R21, R22)` components; a position alone
-	/// ([x, y, z]) keeps the target's rotation at rest.
-	pub cframe: Vec<f32>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub easing: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub direction: Option<String>,
-}
-
-/// One particle emission of an emitter's playback: when it was born on the emitter's clocks (its age at the moment
-/// drawn is the time on them since: [`ParticleEmitter::age`](super::particles::ParticleEmitter::age)), where the
-/// emitter was then, its velocity (VelocityInheritance) and the particle's random stream.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Birth {
-	/// The emitter's particle time it was born at
-	pub born: f32,
-	/// The emitter's spawning clock then (its death test reads its age by that clock:
-	/// [`ParticleEmitter::lived`](super::particles::ParticleEmitter::lived))
-	pub spawned: f32,
-	pub cframe: Affine3A,
-	pub velocity: Vec3,
-	pub stream: u64,
-	/// Its place among the emitter's spawns, from 0: Emit's and Rate's alike in time order, a frame's
-	/// bursts before its Rate spawns (a Random flipbook's frames follow it: render::particles::flipbook).
-	pub index: u64,
-	/// The emitting part's size then (its shape's volume; a tweened Size changes it).
-	pub size: Vec3,
-	/// A LockedToPart particle's frame now when not the emitter's: where the emitter was as physics
-	/// took its part over ([`Motion::physics_from`]), or where it was born after that.
-	pub follow: Option<Affine3A>,
-}
-
-/// An emitter's [`Birth`]s at the moment drawn ([`super::particles::ParticleEmitter::births`]): shared, so a live scene's
-/// emitter goes on from the frame before's ([`live_emitters`]) without copying them.
-pub type Births = std::sync::Arc<std::collections::VecDeque<Birth>>;
 
 /// TweenService's easing (`Enum.EasingStyle`, `Enum.EasingDirection`) of a 0..1 fraction.
 pub fn ease(alpha: f32, style: Option<&str>, direction: Option<&str>) -> f32 {
@@ -469,36 +350,11 @@ fn bounce_out(t: f32) -> f32 {
 	}
 }
 
-/// Every instance at a dotted path from the file's root (siblings may share a name; `*` is every
-/// child: `Lighting.*`, all that is in Lighting); the empty path is everything drawn (the document's
-/// roots).
-pub fn resolve(document: &Document, path: &str) -> Result<Vec<Ref>> {
-	if path.trim().is_empty() {
-		return Ok(document.roots.clone());
-	}
-	let segments = super::load::split_path(path)?;
-	let mut current = vec![document.dom.root_ref()];
-	for segment in &segments {
-		let mut next = Vec::new();
-		for referent in &current {
-			let Some(instance) = document.dom.get_by_ref(*referent) else {
-				continue;
-			};
-			next.extend(instance.children().iter().copied().filter(|&child| segment == "*" || document.dom.get_by_ref(child).is_some_and(|child| &child.name == segment)));
-		}
-		// a name that is not there is a mistake; every child of what has none is nothing
-		if next.is_empty() && segment != "*" {
-			bail!("playback: no instance {path:?} ({segment:?} not found)");
-		}
-		current = next;
-	}
-	Ok(current)
-}
-
 /// [`resolve`] for many paths of one document: each parent's children by name indexed at its first
 /// lookup, each path found once (a cutscene's 17,000 actions name parts in a folder of 3,000: a scan
 /// of the folder per action took a second a document).
-struct Paths<'d> {
+#[doc(hidden)]
+pub struct Paths<'d> {
 	document: &'d Document,
 	cache: std::cell::RefCell<PathCache>,
 }
@@ -512,7 +368,8 @@ struct PathCache {
 }
 
 impl<'d> Paths<'d> {
-	fn new(document: &'d Document) -> Self {
+	#[doc(hidden)]
+	pub fn new(document: &'d Document) -> Self {
 		Self::with(document, PathCache::default())
 	}
 
@@ -530,10 +387,10 @@ impl<'d> Paths<'d> {
 			return Ok(found.clone());
 		}
 		let document = self.document;
-		if path.trim().is_empty() {
+		if super::load::trim_path(path).is_empty() {
 			return Ok(document.roots.clone());
 		}
-		let segments = super::load::split_path(path)?;
+		let segments = super::load::steps_in(&document.dom, path)?;
 		let mut current = vec![document.dom.root_ref()];
 		for segment in &segments {
 			let mut next = Vec::new();
@@ -571,12 +428,66 @@ impl<'d> Paths<'d> {
 
 	/// An action's new parent: the first instance at `path`, or none for "" and "nil".
 	fn parent(&self, path: &str) -> Result<Ref> {
-		let path = path.trim();
+		let path = super::load::trim_path(path);
 		if path.is_empty() || path == "nil" {
 			return Ok(Ref::none());
 		}
 		self.get(path)?.first().copied().with_context(|| format!("playback: no parent {path:?}"))
 	}
+}
+
+/// Read the seed before parent actions can change an emitter's path or its place
+/// among same-named children. A live recording can gain either the emitter or
+/// the action after it starts.
+fn keep_emitter_seeds(file: &Document, parents: &std::collections::HashMap<Ref, usize>, effects: impl Iterator<Item = Ref>, seeds: &mut std::collections::HashMap<Ref, u64>) {
+	if parents.is_empty() {
+		return;
+	}
+	for id in effects {
+		let Some(instance) = file.dom.get_by_ref(id).filter(|instance| instance.class == "ParticleEmitter") else { continue };
+		if seeds.contains_key(&id) {
+			continue;
+		}
+		let Some(parent) = file.dom.get_by_ref(instance.parent()) else { continue };
+		let together = std::iter::successors(Some(parent), |ancestor| file.dom.get_by_ref(ancestor.parent()))
+			.any(|ancestor| parents.contains_key(&ancestor.referent()));
+		if !together && !parents.contains_key(&id) {
+			continue;
+		}
+		if parent.children().len() == 1 || (!together && parents.len() == 1) {
+			seeds.insert(id, super::particles::seed(file, id));
+			continue;
+		}
+		// Count in file order once for a whole group, even when separate actions move its members.
+		let mut copies = std::collections::HashMap::new();
+		for &child in parent.children() {
+			let Some(sibling) = file.dom.get_by_ref(child).filter(|sibling| sibling.class == "ParticleEmitter") else { continue };
+			let copy = copies.entry(sibling.name.as_str()).or_insert(0);
+			if together || parents.contains_key(&child) {
+				seeds.entry(child).or_insert_with(|| super::particles::seed_for_copy(file, child, *copy));
+			}
+			*copy += 1;
+		}
+	}
+}
+
+/// Whether an instance is in the world at a moment of a playback, each instance's parent then from `parent_of`.
+fn stands_in_world(document: &Document, referent: Ref, parent_of: impl Fn(Ref) -> Ref) -> bool {
+	let mut current = referent;
+	for _ in 0..4096 {
+		if document.roots.contains(&current) && document.root_stands(current, &parent_of) {
+			return true;
+		}
+		current = parent_of(current);
+		// (nil, or a GUI above: nothing in the world)
+		let Some(holder) = document.dom.get_by_ref(current) else {
+			return false;
+		};
+		if super::extract::walk_stops(document, current, holder.class.as_str()) {
+			return false;
+		}
+	}
+	false
 }
 
 /// When each of `instances` is in the world while the playback parents things elsewhere (`parents`, each
@@ -593,24 +504,12 @@ fn world_spans(document: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], start: f
 	times.dedup();
 	// the parent at `time`: the last one the playback gave at or before it, else the file's
 	let parent_at = |referent: Ref, time: f32| -> Ref {
-		match moved.get(&referent).and_then(|events| events.iter().rev().find(|&&(at, _)| at <= time + 1e-6)) {
+		match moved.get(&referent).and_then(|events| events[..events.partition_point(|(at, _)| *at <= time + 1e-6)].last()) {
 			Some(&(_, parent)) => parent,
 			None => document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
 		}
 	};
-	let in_world = |referent: Ref, time: f32| -> bool {
-		let mut current = referent;
-		for _ in 0..4096 {
-			if document.roots.contains(&current) {
-				return true;
-			}
-			current = parent_at(current, time);
-			if current.is_none() {
-				return false;
-			}
-		}
-		false
-	};
+	let in_world = |referent: Ref, time: f32| stands_in_world(document, referent, |referent| parent_at(referent, time));
 	let mut out = Vec::new();
 	for referent in instances {
 		// only what has the playback's parenting in its line
@@ -648,7 +547,8 @@ fn world_runs(class: &str) -> bool {
 	matches!(class, "ParticleEmitter" | "Trail" | "Beam" | "Fire" | "Smoke" | "Sparkles" | "Explosion")
 }
 
-fn descendants(document: &Document, referent: Ref) -> Vec<Ref> {
+#[doc(hidden)]
+pub fn descendants(document: &Document, referent: Ref) -> Vec<Ref> {
 	let mut list = Vec::new();
 	let mut stack = vec![referent];
 	while let Some(current) = stack.pop() {
@@ -660,7 +560,8 @@ fn descendants(document: &Document, referent: Ref) -> Vec<Ref> {
 	list
 }
 
-fn affine(components: &[f32], rest: Affine3A) -> Result<Affine3A> {
+#[doc(hidden)]
+pub fn affine(components: &[f32], rest: Affine3A) -> Result<Affine3A> {
 	match components.len() {
 		3 => Ok(Affine3A::from_mat3_translation(rest.matrix3.into(), Vec3::new(components[0], components[1], components[2]))),
 		12 => Ok(cframe_transform(components.try_into()?)),
@@ -680,28 +581,25 @@ pub fn transform_cframe(transform: &Affine3A) -> [f32; 12] {
 	[p.x, p.y, p.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z]
 }
 
-/// A rotation without scale (an odd CFrame may carry some), for slerping.
-fn rotation(transform: &Affine3A) -> Quat {
-	let m = transform.matrix3;
-	let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
-	let y = Vec3::from(m.y_axis);
-	let z = x.cross(y).normalize_or(Vec3::Z);
-	Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z))
-}
-
-/// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped. What a motion draws
-/// between two keys, and a camera track ([`crate::video::track_camera`]) the same way, so a camera that
-/// rides a moving part stays where it is on the part.
+/// `alpha` of the way from `a` to `b`: the position lerped, the rotation slerped, the way round `CFrame:Lerp`
+/// goes ([`turns`]). What a motion draws between two keys, and a camera track
+/// ([`crate::video::track_camera`]) the same way, so a camera that
+/// rides a moving part stays where it is on the part. One rotation at both keys stays to its last bit, which
+/// a quaternion would round: it turns the image of a flat particle going straight up (render::particles
+/// `perpendicular_up`).
 pub fn between(a: &Affine3A, b: &Affine3A, alpha: f32) -> Affine3A {
 	let position = Vec3::from(a.translation).lerp(Vec3::from(b.translation), alpha);
-	Affine3A::from_rotation_translation(rotation(a).slerp(rotation(b), alpha), position)
+	if a.matrix3 == b.matrix3 {
+		return Affine3A { matrix3: a.matrix3, translation: position.into() };
+	}
+	Affine3A::from_rotation_translation(turns::lerp(turns::rotation(a), turns::rotation(b), alpha), position)
 }
 
 /// The last world update before `time`: the playback's frames, else the 1/60 s grid ([`frame_times`]);
 /// `time` itself when there is none. A recorded key at `time` held its value up to this update.
 pub fn update_before(frames: Option<&[f32]>, time: f32) -> f32 {
 	match frames {
-		Some(frames) => match frames.partition_point(|&frame| frame < time - 1e-5) {
+		Some(frames) => match frames.partition_point(|&frame| frame < time - KEY_SLACK) {
 			0 => time,
 			index => frames[index - 1],
 		},
@@ -710,69 +608,85 @@ pub fn update_before(frames: Option<&[f32]>, time: f32) -> f32 {
 	}
 }
 
+#[doc(hidden)]
+pub type Key<T> = (f32, T, Option<String>, Option<String>);
+
+enum KeySample<'a, T> {
+	Key(&'a T),
+	Between(&'a T, &'a T, f32),
+}
+
+/// A recording rounds times to five decimals. As in [`quantize`], a frame within one such unit
+/// of a key is that key, on either side. Use its value directly: even a tiny blend from a distant
+/// position can put a burst out of view. Leave the frame clock and the rest of each curve alone.
+fn sample_keys<'a, T>(keys: &'a [Key<T>], t: f32, cursor: Option<&mut usize>) -> Option<KeySample<'a, T>> {
+	let last = keys.last()?;
+	if t > last.0 {
+		return Some(KeySample::Key(&last.1));
+	}
+	let index = if let Some(cursor) = cursor {
+		while *cursor < keys.len() && keys[*cursor].0 < t {
+			*cursor += 1;
+		}
+		*cursor
+	} else if keys.len() >= 2 && keys[keys.len() - 2].0 < t {
+		keys.len() - 1
+	} else {
+		keys.partition_point(|key| key.0 < t)
+	};
+	if index == 0 {
+		return Some(KeySample::Key(&keys[0].1));
+	}
+	let (t0, a, ..) = &keys[index - 1];
+	let Some((t1, b, easing, direction)) = keys.get(index) else {
+		return Some(KeySample::Key(&last.1));
+	};
+	if t - t0 <= KEY_SLACK && t - t0 < t1 - t {
+		return Some(KeySample::Key(a));
+	}
+	if t1 - t <= KEY_SLACK {
+		return Some(KeySample::Key(b));
+	}
+	Some(KeySample::Between(a, b, ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref())))
+}
+
 /// A target's resolved motion: its keys as world transforms and its pose at rest.
 #[derive(Clone, Debug, PartialEq)]
-struct Track {
-	referent: Ref,
-	rest: Affine3A,
-	keys: Vec<(f32, Affine3A, Option<String>, Option<String>)>,
+#[doc(hidden)]
+pub struct Track {
+	#[doc(hidden)]
+	pub referent: Ref,
+	#[doc(hidden)]
+	pub rest: Affine3A,
+	/// (a clip's threads, each with a playback resolved against its own document, hold the same list: [`Resolved::share_keys`])
+	#[doc(hidden)]
+	pub keys: std::sync::Arc<Vec<Key<Affine3A>>>,
 	/// [`Motion::physics_from`]
-	physics_from: Option<f32>,
+	#[doc(hidden)]
+	pub physics_from: Option<f32>,
 }
 
 impl Track {
-	/// The target's world CFrame at `t`: its first key before the first, its last after the last,
-	/// position lerped and rotation slerped between, eased by the later key; between equal keys
-	/// exactly that key.
-	fn pose(&self, t: f32) -> Affine3A {
-		let Some(first) = self.keys.first() else {
-			return self.rest;
-		};
-		if t <= first.0 {
-			return first.1;
-		}
-		let len = self.keys.len();
-		if t > self.keys[len - 1].0 {
-			return self.keys[len - 1].1;
-		}
-		let index = if len >= 2 && self.keys[len - 2].0 < t {
-			len - 1
-		} else {
-			self.keys.partition_point(|key| key.0 < t)
-		};
-		let ((t0, a, ..), (t1, b, easing, direction)) = (&self.keys[index - 1], &self.keys[index]);
-		// a key held (a recording leaves out the frames a part stood still in) stays put: a lerp of
-		// a key with itself lands a last bit off it at some moments, and the rotation rebuilt from
-		// its quaternion a little off the key's own (rock unions held still for a second shaded a
-		// few hundred pixels 1-6 levels differently from frame to frame, an edge pixel 171)
-		if a == b {
-			return *a;
-		}
-		let alpha = if t1 - t0 > 1e-6 { ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref()) } else { 1.0 };
-		between(a, b, alpha)
+	#[doc(hidden)]
+	pub fn pose(&self, t: f32) -> Affine3A {
+		self.sample(t, None)
 	}
 
 	/// Like [`Track::pose`], advancing a monotonic key cursor in O(1) amortized across sorted `t`.
-	fn pose_cursor(&self, t: f32, cursor: &mut usize) -> Affine3A {
-		let Some(first) = self.keys.first() else {
-			return self.rest;
-		};
-		if t <= first.0 {
-			return first.1;
+	#[doc(hidden)]
+	pub fn pose_cursor(&self, t: f32, cursor: &mut usize) -> Affine3A {
+		self.sample(t, Some(cursor))
+	}
+
+	fn sample(&self, t: f32, cursor: Option<&mut usize>) -> Affine3A {
+		match sample_keys(&self.keys, t, cursor) {
+			None => self.rest,
+			Some(KeySample::Key(pose)) => *pose,
+			// A held pose stays exact: even a lerp with itself or rebuilding the rotation from
+			// its quaternion can shift a still part enough to change its shading.
+			Some(KeySample::Between(a, b, _)) if a == b => *a,
+			Some(KeySample::Between(a, b, alpha)) => between(a, b, alpha),
 		}
-		while *cursor < self.keys.len() && self.keys[*cursor].0 < t {
-			*cursor += 1;
-		}
-		let index = *cursor;
-		if index >= self.keys.len() {
-			return self.keys[self.keys.len() - 1].1;
-		}
-		let ((t0, a, ..), (t1, b, easing, direction)) = (&self.keys[index - 1], &self.keys[index]);
-		if a == b {
-			return *a;
-		}
-		let alpha = if t1 - t0 > 1e-6 { ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref()) } else { 1.0 };
-		between(a, b, alpha)
 	}
 
 	/// What the motion does to everything under the target at `t` (its pose over its rest).
@@ -795,7 +709,7 @@ pub fn rest_cframe(document: &Document, referent: Ref) -> Option<Affine3A> {
 		if let Some(pivot) = props::cframe(instance, "WorldPivotData") {
 			return Some(pivot);
 		}
-		if let Some(primary) = props::reference(instance, "PrimaryPart").and_then(|part| document.dom.get_by_ref(part)).and_then(|part| props::cframe(part, "CFrame")) {
+		if let Some((_, primary)) = props::reference(instance, "PrimaryPart").and_then(|id| super::beams::primary_part(document, id)) {
 			return Some(primary);
 		}
 		let centers: Vec<Vec3> = descendants(document, referent)
@@ -813,9 +727,48 @@ pub fn rest_cframe(document: &Document, referent: Ref) -> Option<Affine3A> {
 	None
 }
 
+/// The most frames a recording lists, over four hours of them at 60 a second: every trail and emitter goes through them all.
+#[doc(hidden)]
+pub const MOST_FRAMES: usize = 1_000_000;
+
+/// A recording's frames as they are read, up to [`MOST_FRAMES`].
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Frames(pub Vec<f32>);
+
+impl<'de> Deserialize<'de> for Frames {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+		struct Read;
+		impl<'de> serde::de::Visitor<'de> for Read {
+			type Value = Frames;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+				write!(formatter, "at most {MOST_FRAMES} frame times")
+			}
+
+			fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut times: A) -> std::result::Result<Frames, A::Error> {
+				let mut frames = Vec::new();
+				while let Some(time) = times.next_element()? {
+					if frames.len() == MOST_FRAMES {
+						return Err(serde::de::Error::custom(format!("a recording lists at most {MOST_FRAMES} frames")));
+					}
+					frames.push(time);
+				}
+				Ok(Frames(frames))
+			}
+		}
+		deserializer.deserialize_seq(Read)
+	}
+}
+
+fn some_frames<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<f32>>, D::Error> {
+	Ok(Option::<Frames>::deserialize(deserializer)?.map(|frames| frames.0))
+}
+
 /// The world updates of a playback up to `end`: its frame times (finite and sorted in ascending
 /// time order), or every 1/60 s from 0, and every 1/60 s of the prewarm before 0.
-fn frame_times(frames: Option<&[f32]>, end: f32, prewarm: f32) -> Vec<f32> {
+#[doc(hidden)]
+pub fn frame_times(frames: Option<&[f32]>, end: f32, prewarm: f32) -> Vec<f32> {
 	let mut times: Vec<f32> = (1..=(prewarm.max(0.0) * FRAME_RATE).ceil() as usize).rev().map(|index| -(index as f32) / FRAME_RATE).collect();
 	match frames {
 		Some(frames) => {
@@ -828,10 +781,18 @@ fn frame_times(frames: Option<&[f32]>, end: f32, prewarm: f32) -> Vec<f32> {
 	times
 }
 
+/// The last time a moment at `time` lists frames up to: an event after the moment drawn waits for a frame too, so the
+/// frames go on to `events_latest`, but without `recorded` ones not past the next minute's end.
+fn grid_end(events_latest: Option<f32>, recorded: bool, time: f32) -> f32 {
+	let ahead = if recorded { f32::INFINITY } else { ((time / MINUTE).floor() + 2.0) * MINUTE };
+	events_latest.map_or(time, |latest| time.max(latest.min(ahead)))
+}
+
 /// The time an event happens: the first frame at or after it (events between frames wait for the
 /// next one, as a script's do). `frames` is sorted in ascending time order.
-fn quantize(frames: &[f32], time: f32) -> f32 {
-	let target = time - 1e-5;
+#[doc(hidden)]
+pub fn quantize(frames: &[f32], time: f32) -> f32 {
+	let target = time - KEY_SLACK;
 	if let Some(&last) = frames.last() {
 		if last < target {
 			return time;
@@ -859,8 +820,9 @@ fn drawn_through(grid: &[f32], recorded: bool, time: f32) -> (usize, f32) {
 /// When a TimeScale set at `time` starts to count: the frame before the one it is set in, whose
 /// step it already governs (particle-emission emit-times, timescale-change: frozen particles are a
 /// frame younger than the frame they were frozen in).
-fn quantize_step(frames: &[f32], time: f32) -> f32 {
-	let index = frames.partition_point(|&frame| frame < time - 1e-5);
+#[doc(hidden)]
+pub fn quantize_step(frames: &[f32], time: f32) -> f32 {
+	let index = frames.partition_point(|&frame| frame < time - KEY_SLACK);
 	if index < frames.len() { frames[index.saturating_sub(1)] } else { time }
 }
 
@@ -877,9 +839,11 @@ fn recorded_device(folder: &std::path::Path) -> Option<String> {
 /// offsets round to whole pixels, as Roblox stores them). A property keeps its type, as in Roblox,
 /// where `Size = "big"` is an error: a value its type cannot take is one here too, never stored (r-object's
 /// readers would draw the property's default, and rbx_binary refuses a GUI holding it: guis::content).
-pub(super) fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
+#[doc(hidden)]
+pub fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
 	use rbx_dom_weak::types::{BrickColor, Color3, Color3uint8, ColorSequence, ColorSequenceKeypoint, Content, ContentId, EnumItem, Font, FontStyle, FontWeight, NumberRange, NumberSequence, NumberSequenceKeypoint, Rect, UDim, UDim2, Vector2, Vector3};
-	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array().map(|array| array.iter().filter_map(nonfinite::number).map(|item| item as f32).collect()) };
+	// (none for a list holding anything else: the numbers after it are not one place further up)
+	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array()?.iter().map(|item| nonfinite::number(item).map(|item| item as f32)).collect() };
 	// "nan", "inf" and "-inf" are numbers where the property is one
 	let spelled = match (value, existing) {
 		(serde_json::Value::String(text), Some(Variant::Float32(_))) => nonfinite::word(text).map(|number| Variant::Float32(number as f32)),
@@ -1037,11 +1001,11 @@ fn takes(existing: &Variant) -> String {
 
 /// A keyframe tween's value at `time`: its first key's before it, its last key's after it, eased
 /// between; keys relative to the property's value in the file (`initial`) taken from it.
-#[cfg(test)]
-fn tween_at(tween: &Tween, time: f32, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+#[doc(hidden)]
+pub fn tween_at(tween: &Tween, time: f32, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
 	keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-	let value = |key: &TweenKey| resolved_value(&key.value, initial, initial).unwrap_or_else(|| key.value.clone());
+	let value = |key: &TweenKey| resolved_value(&key.value, None, initial, initial).unwrap_or_else(|| key.value.clone());
 	let first = keys.first()?;
 	if time <= first.at {
 		return Some(value(first));
@@ -1059,7 +1023,8 @@ fn tween_at(tween: &Tween, time: f32, initial: Option<&serde_json::Value>) -> Op
 /// A property value between two keys (numbers, vectors, colours, sequences key by key; a CFrame's
 /// position lerped and its rotation slerped, as CFrame:Lerp), `alpha` of the way; anything else
 /// changes at the end.
-fn lerp_value(a: &serde_json::Value, b: &serde_json::Value, alpha: f32) -> serde_json::Value {
+#[doc(hidden)]
+pub fn lerp_value(a: &serde_json::Value, b: &serde_json::Value, alpha: f32) -> serde_json::Value {
 	let cframe = |value: &serde_json::Value| -> Option<Affine3A> {
 		let numbers: Vec<f32> = value.as_array().filter(|array| array.len() == 12)?.iter().map(|item| item.as_f64().map(|item| item as f32)).collect::<Option<_>>()?;
 		affine(&numbers, Affine3A::IDENTITY).ok()
@@ -1074,7 +1039,7 @@ fn lerp_value(a: &serde_json::Value, b: &serde_json::Value, alpha: f32) -> serde
 		(serde_json::Value::Array(_), serde_json::Value::Array(_)) if cframe(a).is_some_and(|from| !skewed(&from)) && cframe(b).is_some_and(|to| !skewed(&to)) => {
 			let (from, to) = (cframe(a).unwrap_or_default(), cframe(b).unwrap_or_default());
 			let position = Vec3::from(from.translation).lerp(Vec3::from(to.translation), alpha);
-			cframe_json(Affine3A::from_rotation_translation(rotation(&from).slerp(rotation(&to), alpha), position))
+			cframe_json(Affine3A::from_rotation_translation(turns::lerp(turns::rotation(&from), turns::rotation(&to), alpha), position))
 		}
 		(serde_json::Value::Array(a), serde_json::Value::Array(b)) if a.len() == b.len() => {
 			serde_json::Value::Array(a.iter().zip(b).map(|(a, b)| lerp_value(a, b, alpha)).collect())
@@ -1083,30 +1048,50 @@ fn lerp_value(a: &serde_json::Value, b: &serde_json::Value, alpha: f32) -> serde
 	}
 }
 
-/// Whether a CFrame's axes are off unit length or square (a window camera's skewed CFrame).
-pub(crate) fn skewed(cframe: &Affine3A) -> bool {
-	let m = cframe.matrix3;
-	let (x, y, z) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), Vec3::from(m.z_axis));
-	[x, y, z].iter().any(|axis| (axis.length() - 1.0).abs() > 0.01) || x.dot(y).abs() > 0.01 || y.dot(z).abs() > 0.01 || z.dot(x).abs() > 0.01
-}
-
 /// A CFrame as a playback value: `CFrame.new(x, y, z, R00, R01, R02, R10, R11, R12, R20, R21, R22)`'s numbers.
-fn cframe_json(cframe: Affine3A) -> serde_json::Value {
+#[doc(hidden)]
+pub fn cframe_json(cframe: Affine3A) -> serde_json::Value {
 	let (m, t) = (cframe.matrix3, cframe.translation);
 	serde_json::json!([t.x, t.y, t.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z])
 }
 
-/// A property's value as the file holds it (or its class's default), as a playback value: what a
-/// tween starts from when nothing changed the property before, and `{"initial": true}`. A content
+/// A property's value as the file holds it (or its class's default; Lighting's as it is drawn without it), as a playback
+/// value: what a tween starts from when nothing changed the property before, and `{"initial": true}`. A content
 /// value is the URI drawn from either of its names ("" for none).
-pub(super) fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
+#[doc(hidden)]
+pub fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
 	use serde_json::json;
 	if let Some(names) = super::load::content_names(instance.class.as_str(), property) {
-		return Some(json!(props::content(instance, &[names.content, names.legacy]).unwrap_or_default()));
+		let uri = if instance.class == "CharacterMesh" {
+			super::character::character_mesh_asset(instance, names)
+		} else {
+			props::content(instance, &[names.content, names.legacy])
+		};
+		return Some(json!(uri.unwrap_or_default()));
 	}
+	if property == "Color" && props::is_a(instance, "BasePart") && !instance.properties.contains_key(&rbx_dom_weak::ustr(property)) {
+		// (the BrickColor, where the file holds only that)
+		return Some(json!(props::part_color(instance).to_array()));
+	}
+	// (one made in memory can hold it under its old name alone)
+	let moved = super::load::held_under_old_name(instance, property);
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
-	let value = props::get(instance, property)?;
+	let unheld = super::environment::Environment::unheld(instance, property);
+	let value = match unheld.as_ref().or(moved.as_ref()) {
+		Some(value) => value,
+		// (files don't keep it, so the database has no default of it either)
+		None if property == "LocalTransparencyModifier" => props::get(instance, property).unwrap_or(&Variant::Float32(0.0)),
+		None => props::get(instance, property)?,
+	};
+	if nonfinite::is_field_of_view(property) {
+		let field_of_view = |fov: f32| nonfinite::written_field_of_view(property, if nonfinite::in_radians(property) { nonfinite::viewport_radians(fov) } else { fov });
+		match value {
+			Variant::Float32(fov) => return Some(number(field_of_view(*fov))),
+			Variant::Float64(fov) => return Some(number(field_of_view(*fov as f32))),
+			_ => {}
+		}
+	}
 	if nonfinite::holds(value) {
 		match value {
 			Variant::Float32(value) => return Some(number(*value)),
@@ -1141,14 +1126,19 @@ pub(super) fn authored(instance: &Instance, property: &str) -> Option<serde_json
 		Variant::String(text) => json!(text),
 		Variant::ContentId(id) => json!(id.as_str()),
 		Variant::Content(content) => json!(content.as_uri().unwrap_or_default()),
+		Variant::Font(font) => font_json(font),
+		Variant::EnumItem(item) => json!(item.value),
+		Variant::BrickColor(color) => json!(*color as u16),
 		_ => return None,
 	})
 }
 
 /// A playback value as the property then takes it: `{"add": x}` added to `current` (a number, or a
 /// vector or colour component by component; a number adds to every component), `{"initial": true}`
-/// its value in the file, anything else as it is. None when there is nothing to add to.
-fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+/// its value in the file, anything else as it is. With `facet` the value is that of a CFrame ([`Facet`]): the CFrame it has,
+/// that part of it written so. None when there is nothing to add to.
+#[doc(hidden)]
+pub fn resolved_value(value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
 	fn added(base: &serde_json::Value, add: &serde_json::Value) -> serde_json::Value {
 		match (base, add) {
 			(serde_json::Value::Number(a), serde_json::Value::Number(b)) => serde_json::json!(a.as_f64().unwrap_or_default() + b.as_f64().unwrap_or_default()),
@@ -1157,6 +1147,18 @@ fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>
 			_ => base.clone(),
 		}
 	}
+	if let Some(facet) = facet {
+		let cframe = current.or(initial)?;
+		if value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) {
+			// (the file's own numbers: angles and back would round them)
+			let (mut cframe, held) = (cframe.clone(), initial?.as_array()?);
+			let range = if facet == Facet::Place { 0..3 } else { 3..12 };
+			cframe.as_array_mut()?.get_mut(range.clone())?.clone_from_slice(held.get(range)?);
+			return Some(cframe);
+		}
+		let numbers = resolved_value(value, None, facet.read(cframe).as_ref(), initial.and_then(|initial| facet.read(initial)).as_ref())?;
+		return facet.write(cframe, &numbers);
+	}
 	match value {
 		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => initial.cloned(),
 		serde_json::Value::Object(map) if map.contains_key("add") => Some(added(current.or(initial)?, &map["add"])),
@@ -1164,24 +1166,294 @@ fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>
 	}
 }
 
+/// What a property of a part or an attachment is of its CFrame: no property of its own (no file holds it), so a playback's
+/// writes of it are the CFrame's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Facet {
+	/// Position: its place
+	Place,
+	/// Orientation: its rotation about Y, X, then Z, in degrees (`CFrame.fromEulerAnglesYXZ`)
+	Orientation,
+	/// Rotation: the same about X, Y, then Z (`CFrame.fromEulerAnglesXYZ`)
+	Rotation,
+}
+
+impl Facet {
+	fn named(property: &str) -> Option<Self> {
+		match property {
+			"Position" => Some(Self::Place),
+			"Orientation" => Some(Self::Orientation),
+			"Rotation" => Some(Self::Rotation),
+			_ => None,
+		}
+	}
+
+	fn of(document: &Document, referent: Ref, property: &str) -> Option<Self> {
+		let facet = Self::named(property)?;
+		document.dom.get_by_ref(referent).filter(|instance| props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment")).map(|_| facet)
+	}
+
+	/// What such a property takes.
+	fn check(value: &serde_json::Value) -> Result<()> {
+		let vector = |value: &serde_json::Value| value.as_array().is_some_and(|numbers| numbers.len() == 3 && numbers.iter().all(|number| number.is_number()));
+		let relative = value.get("initial").and_then(|flag| flag.as_bool()) == Some(true) || value.get("add").is_some_and(|add| add.is_number() || vector(add));
+		if !relative && !vector(value) {
+			bail!("{} is not a Vector3 ([x, y, z])", shown(value));
+		}
+		Ok(())
+	}
+
+	/// What it reads from a CFrame's numbers: angles as Studio 0.751 reads them back (an Orientation of 350 is -10, one of
+	/// (100, 0, 0) is (80, 180, 180), and at 90 up or down the last angle is 0).
+	#[doc(hidden)]
+	pub fn read(self, cframe: &serde_json::Value) -> Option<serde_json::Value> {
+		let numbers = cframe.as_array()?;
+		if self == Self::Place {
+			return numbers.get(..3).map(|place| serde_json::json!(place));
+		}
+		let turn: Vec<f64> = numbers.get(3..12)?.iter().map(serde_json::Value::as_f64).collect::<Option<_>>()?;
+		use std::f64::consts::FRAC_PI_2;
+		let r = |row: usize, column: usize| turn[row * 3 + column];
+		// Straight up or down the last angle is 0 and the first holds the whole turn: Studio 0.751 takes it so from a sine 7
+		// steps of a 32-bit float below 1, not from 8. A rotation that isn't quite square can stand on end with a smaller one:
+		// what is left of the level axis is rounding then, and Studio reads angles from it that turn the part when written back.
+		// Those keep the turn here. (r-engine's recordings gave the same seven steps, `orientation` in its src/world/frame.rs.
+		// `LEVEL` is chosen, not measured: well above that rounding, and a square rotation with so little left is within
+		// `UPRIGHT` anyway.)
+		const UPRIGHT: f64 = 1.0 - 7.5 / (1u32 << 24) as f64;
+		const LEVEL: f64 = 1e-4;
+		let on_end = |up: f64, a: f64, b: f64| up.abs() >= UPRIGHT || a.hypot(b) < LEVEL;
+		let angles = if self == Self::Orientation {
+			let up = -r(1, 2);
+			if on_end(up, r(0, 2), r(2, 2)) {
+				[FRAC_PI_2.copysign(up), (-r(2, 0)).atan2(r(0, 0)), 0.0]
+			} else {
+				[up.clamp(-1.0, 1.0).asin(), r(0, 2).atan2(r(2, 2)), r(1, 0).atan2(r(1, 1))]
+			}
+		} else {
+			let up = r(0, 2);
+			if on_end(up, r(1, 2), r(2, 2)) {
+				[r(2, 1).atan2(r(1, 1)), FRAC_PI_2.copysign(up), 0.0]
+			} else {
+				[(-r(1, 2)).atan2(r(2, 2)), up.clamp(-1.0, 1.0).asin(), (-r(0, 1)).atan2(r(0, 0))]
+			}
+		};
+		// (half a turn is 180, whichever side the rounding falls)
+		Some(serde_json::json!(angles.map(f64::to_degrees).map(|angle| if angle < -180.0 + 1e-4 { 180.0 } else { angle })))
+	}
+
+	/// The CFrame with it written so, the rest as it was.
+	#[doc(hidden)]
+	pub fn write(self, cframe: &serde_json::Value, value: &serde_json::Value) -> Option<serde_json::Value> {
+		let mut cframe = cframe.clone();
+		let (numbers, value) = (cframe.as_array_mut()?, value.as_array()?.get(..3)?);
+		if self == Self::Place {
+			numbers.get_mut(..3)?.clone_from_slice(value);
+			return Some(cframe);
+		}
+		let [(sx, cx), (sy, cy), (sz, cz)] = [0, 1, 2].map(|axis| value[axis].as_f64().unwrap_or_default().to_radians().sin_cos());
+		let turn = if self == Self::Orientation {
+			[cy * cz + sy * sx * sz, sy * sx * cz - cy * sz, sy * cx, cx * sz, cx * cz, -sx, cy * sx * sz - sy * cz, sy * sz + cy * sx * cz, cy * cx]
+		} else {
+			[cy * cz, -cy * sz, sy, cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy, sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy]
+		};
+		numbers.get_mut(3..12)?.clone_from_slice(&turn.map(|number| serde_json::json!(number)));
+		Some(cframe)
+	}
+}
+
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
-fn tweened(tween: &Tween, from: &serde_json::Value, elapsed: f32, initial: Option<&serde_json::Value>) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(to, Some(from), initial)).unwrap_or_else(|| from.clone());
+fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
+	let to = tween.to.as_ref().and_then(|to| channel.given(&channel.entered(to), None, Some(from), channel.file_value(channel.facet(tween)).as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
-		return if tween.reverses { from.clone() } else { to };
+		return channel.written(if tween.reverses { from.clone() } else { to });
 	}
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
 	let progress = if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration };
-	lerp_value(from, &to, ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out"))))
+	let eased = |progress: f32| ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out")));
+	let alpha = eased(progress);
+	// a boolean is true but where the tween stands at false: one to true is from its first step on, one to false until its
+	// position rounds to the end, the last 3 % of a Quint's way (TweenService on Enabled, Visible and Anchored, Studio 0.751:
+	// also past the end with Back, back again, and through the delay of a repeat)
+	let on = |from: bool, to: bool| {
+		let alpha = if tween.reverses && (elapsed - duration).abs() < FRAME_SLACK { eased(turn(duration)) } else { alpha };
+		if from { to || alpha != 1.0 } else { to && alpha != 0.0 }
+	};
+	if let (Some(from), Some(to)) = (from.as_bool(), to.as_bool()) {
+		return serde_json::Value::Bool(on(from, to));
+	}
+	// (an IgnoreGuiInset is one too: off where the ScreenInsets are CoreUISafeInsets)
+	if channel.property == "ScreenInsets" {
+		let ignores = |insets: &serde_json::Value| insets.as_f64() != Some(2.0);
+		let (from_on, to_on) = (ignores(from), ignores(&to));
+		if from_on != to_on {
+			return if on(from_on, to_on) == to_on { to } else { from.clone() };
+		}
+	}
+	channel.interpolate(from, &to, alpha)
+}
+
+/// How far a reversing tween of `duration` is in the frame on its turn: TweenService adds its steps of a 60th of a second up in
+/// 32 bits, so that one of 0.25 s stands at the end there and one of 0.5 s has just passed it (Studio 0.751).
+fn turn(duration: f32) -> f32 {
+	let elapsed = (0..(duration * 60.0).round() as u32).fold(0.0f32, |sum, _| sum + 1.0 / 60.0);
+	if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration }
 }
 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
 fn tween_cycle(tween: &Tween) -> f32 {
 	tween.duration.max(0.0) * if tween.reverses { 2.0 } else { 1.0 }
+}
+
+/// Where a class now keeps a property the engine replaced ([`super::load::Replaced`]), as the readers move a file's value there:
+/// the names it is written under, with the value they take. An instance made in memory can still hold the old property, which is
+/// then written too. None for any other property. A value that is none of the old property's changes nothing, and `unread` says so.
+/// A TrussPart's Style keeps its name here ([`StateEvents::channel`] knows both), but a value that is none of its is left out too.
+fn moved_property(document: &Document, referent: Ref, name: &str, value: &serde_json::Value, unread: &mut unread::Unread) -> Option<Vec<(&'static str, serde_json::Value)>> {
+	let instance = document.dom.get_by_ref(referent)?;
+	let mut left_out = || unread.add(&format!("{}.{name}", document.path_of(referent)), &shown(value));
+	if instance.class == "TrussPart" && matches!(name, "Style" | "style") {
+		let taken = is_style(value);
+		if !taken {
+			left_out();
+		}
+		return Some(taken.then(|| (interned(name), value.clone())).into_iter().collect());
+	}
+	let replaced = super::load::replaced(instance.class.as_str(), name)?;
+	let Some(moved) = moved_value(replaced, value) else {
+		left_out();
+		return Some(Vec::new());
+	};
+	let own = instance.properties.contains_key(&rbx_dom_weak::ustr(name)).then(|| (interned(name), value.clone()));
+	Some(replaced.new_names().iter().map(|&new| (new, moved.clone())).chain(own).collect())
+}
+
+/// Whether a TrussPart's Style takes `value`.
+fn is_style(value: &serde_json::Value) -> bool {
+	is_initial(value) || value.get("add").map_or_else(|| variant(value, Some(&rbx_dom_weak::types::Enum::from_u32(0).into())).is_ok(), |add| add.is_number())
+}
+
+/// What the new names of a property take for a playback's `value` of the old one; None for one that is none of its values. An
+/// IgnoreGuiInset of true stays one: what it does depends on the ScreenInsets it meets ([`Channel::given`]).
+fn moved_value(replaced: &super::load::Replaced, value: &serde_json::Value) -> Option<serde_json::Value> {
+	use rbx_dom_weak::types::{BrickColor, Enum};
+	let existing: Variant = match replaced.old {
+		VariantType::Bool => false.into(),
+		VariantType::BrickColor => BrickColor::MediumStoneGrey.into(),
+		_ => Enum::from_u32(0).into(),
+	};
+	// (a UDim stays one: something to add to it and a NaN in it are what they are for the new names)
+	let pair = |value: &serde_json::Value, number: fn(&serde_json::Value) -> bool| value.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(number));
+	let udim = || value.get("add").map_or_else(|| pair(value, |value| nonfinite::number(value).is_some()), |add| add.is_number() || pair(add, serde_json::Value::is_number));
+	if is_initial(value) || (replaced.old == VariantType::UDim && udim()) {
+		return Some(value.clone());
+	}
+	let old = if replaced.old == VariantType::UDim { None } else { variant(value, Some(&existing)).ok() };
+	Some(match replaced.moved(&old?)? {
+		Variant::Enum(_) if value.as_bool() == Some(true) => value.clone(),
+		Variant::Enum(item) => serde_json::json!(item.to_u32()),
+		Variant::Font(font) => font_json(&font),
+		Variant::Color3uint8(color) => serde_json::json!([color.r, color.g, color.b].map(|channel| channel as f32 / 255.0)),
+		_ => return None,
+	})
+}
+
+/// Whether a set of `name` to `value` changes nothing wherever it goes, being none of its values ([`moved_property`]).
+#[doc(hidden)]
+pub fn changes_nothing(name: &str, value: &serde_json::Value) -> bool {
+	match name {
+		"Style" | "style" => !is_style(value),
+		_ => super::load::replaced_name(name).is_some_and(|replaced| moved_value(replaced, value).is_none()),
+	}
+}
+
+/// What an action sets on one instance, under the names it keeps the properties by ([`moved_property`]); a name set itself
+/// wins over the one it replaced.
+fn moved_sets<'s>(document: &Document, referent: Ref, set: &'s std::collections::BTreeMap<String, serde_json::Value>, unread: &mut unread::Unread) -> std::borrow::Cow<'s, std::collections::BTreeMap<String, serde_json::Value>> {
+	let mut sets = std::borrow::Cow::Borrowed(set);
+	for (name, value) in set {
+		let Some(moved) = moved_property(document, referent, name, value, unread) else {
+			continue;
+		};
+		let sets = sets.to_mut();
+		sets.remove(name);
+		for (new, value) in moved {
+			if !set.contains_key(new) || new == name {
+				sets.insert(new.to_string(), value);
+			}
+		}
+	}
+	sets
+}
+
+/// A tween under the names `referent` keeps its property by ([`moved_property`]); just itself for any other property. One to a
+/// value that is none of the property's is left out, as a key with one is, and any of a part's BrickColor: TweenService refuses
+/// it (Studio 0.751), where keys are r-object's own.
+fn moved_tweens(document: &Document, referent: Ref, tween: &std::sync::Arc<Tween>, unread: &mut unread::Unread) -> Vec<std::sync::Arc<Tween>> {
+	let replaced = document.dom.get_by_ref(referent).and_then(|instance| super::load::replaced(instance.class.as_str(), &tween.property));
+	if tween.keys.is_empty() && replaced.is_some_and(|replaced| replaced.old == VariantType::BrickColor) {
+		unread.add_tween(&format!("{}.{}", document.path_of(referent), tween.property), "Color");
+		return Vec::new();
+	}
+	let mut moved = |value: &serde_json::Value| moved_property(document, referent, &tween.property, value, unread);
+	// (which names it has doesn't depend on the value)
+	let Some(names) = moved(&serde_json::json!({"initial": true})) else {
+		return vec![tween.clone()];
+	};
+	let to = tween.to.as_ref().map(|to| moved(to).unwrap_or_default());
+	let keys: Vec<_> = tween.keys.iter().map(|key| (key, moved(&key.value).unwrap_or_default())).collect();
+	let named = |values: &[(&str, serde_json::Value)], name: &str| values.iter().find(|(new, _)| *new == name).map(|(_, value)| value.clone());
+	names
+		.iter()
+		.map(|(name, _)| Tween {
+			property: name.to_string(),
+			to: to.as_ref().and_then(|to| named(to, name)),
+			keys: keys.iter().filter_map(|(key, values)| Some(TweenKey { value: named(values, name)?, ..TweenKey::clone(key) })).collect(),
+			..Tween::clone(tween)
+		})
+		.filter(|tween| tween.to.is_some() || !tween.keys.is_empty())
+		.map(std::sync::Arc::new)
+		.collect()
+}
+
+/// A FontFace as a playback writes one.
+fn font_json(font: &rbx_dom_weak::types::Font) -> serde_json::Value {
+	serde_json::json!({"family": font.family, "weight": font.weight.as_u16(), "style": font.style.as_u8()})
+}
+
+/// Whether `property` is the time of a Lighting: ClockTime, or its other name.
+fn is_time(document: &Document, referent: Ref, property: &str) -> bool {
+	matches!(property, "ClockTime" | "TimeOfDay") && document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Lighting")
+}
+
+/// A value written to a Lighting's `property` ([`is_time`]) as its ClockTime takes it: ClockTime takes a number, TimeOfDay text
+/// or a number read as text, either of them something to add and `{"initial": true}`.
+fn time_value(property: &str, value: &serde_json::Value) -> Result<serde_json::Value> {
+	// (an infinity becomes 0 in Studio as any number outside the day does: `Channel::written`)
+	let number = |value: &serde_json::Value| nonfinite::number(value).map(|number| serde_json::json!(if number.is_finite() { number } else { 1e30 }));
+	// a NaN is 20:45:52 there (Studio 0.751)
+	const NAN_TIME: f64 = 20.0 + 45.0 / 60.0 + 52.0 / 3600.0;
+	let text = property == "TimeOfDay";
+	let taken = match value {
+		serde_json::Value::Object(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => Some(value.clone()),
+		serde_json::Value::Object(map) => map.get("add").and_then(number).map(|add| serde_json::json!({"add": add})),
+		serde_json::Value::String(_) | serde_json::Value::Number(_) if text => {
+			let written = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+			let Some(hours) = super::environment::time_of_day(&written) else {
+				bail!("{} is not a time (\"18:00:00\")", shown(value));
+			};
+			Some(serde_json::json!(hours))
+		}
+		_ if text => None,
+		value if nonfinite::number(value).is_some_and(f64::is_nan) => Some(serde_json::json!(NAN_TIME)),
+		value => number(value),
+	};
+	taken.with_context(|| format!("{} is not {}", shown(value), takes(&if text && value.get("add").is_none() { Variant::String(String::new()) } else { Variant::Float32(0.0) })))
 }
 
 /// A TweenService tween as a Roblox client steps it, once a frame after the frame's scripts and before
@@ -1193,10 +1465,14 @@ fn tween_cycle(tween: &Tween) -> f32 {
 /// leftover dropped, and the playing steps start from that frame; an iteration ends at the first frame
 /// its steps reach its length (twice that reversing, the turn's time carried), writing its end, and a
 /// repeat starts again from the next frame, after the delay again when it has one, from the same start
-/// value. A set is lost in a frame the tween writes (fixtures: notes/render.md "Playback").
+/// value. A set is lost in a frame the tween writes (fixtures: notes/render.md "Playback"). Tweens of a CFrame and of its
+/// facets ([`Facet`]) run together, only one of the same property ending the other: each frame the last played steps first
+/// and the first played last, each writing what it is of, so that the first played shows where two write the same
+/// (Studio 0.751; a delay or a repeat keeps a tween's place in that order).
 struct Running {
 	tween: std::sync::Arc<Tween>,
-	/// The value it goes from, taken at its first playing step.
+	facet: Option<Facet>,
+	/// The value it goes from (its facet's), taken at its first playing step.
 	from: Option<serde_json::Value>,
 	/// Where the steps of the current phase are counted from: the frame before the one the tween was
 	/// played in, the frame its delay ended in, or the frame its last iteration ended in.
@@ -1209,28 +1485,46 @@ struct Running {
 
 /// One property of one instance over a playback: what sets and tweens it, in time order, or a
 /// keyframe tween holding it at every moment.
-struct Channel {
-	referent: Ref,
-	/// A content value's Content name (`ImageContent` for `Image` too: one value, which r-object draws).
-	property: &'static str,
-	/// That value's content ID name, set alike where the instance holds it (a model built in code).
-	alias: Option<&'static str>,
+#[doc(hidden)]
+pub struct Channel {
+	#[doc(hidden)]
+	pub referent: Ref,
+	/// One timeline under the public name, including writes under the file or legacy name.
+	#[doc(hidden)]
+	pub property: &'static str,
+	/// The other name, set alike where the instance holds it.
+	#[doc(hidden)]
+	pub alias: Option<&'static str>,
+	/// CharacterMesh's legacy name takes an int64 instead of a URI.
+	#[doc(hidden)]
+	pub integer_id: bool,
+	/// A BrickColor (Team.TeamColor): a colour's number. There are none between two, and none a sum away.
+	#[doc(hidden)]
+	pub brick_color: bool,
 	/// The value in the file (or the class's default).
-	initial: Option<serde_json::Value>,
-	events: Vec<(f32, Event)>,
-	keyframes: Option<std::sync::Arc<Tween>>,
-	/// Pre-sorted and pre-resolved keyframe entries (populated in [`Channel::finalize`]).
-	sorted_keyframes: Vec<(f32, serde_json::Value, Option<String>, Option<String>)>,
+	#[doc(hidden)]
+	pub initial: Option<serde_json::Value>,
+	#[doc(hidden)]
+	pub events: Vec<(f32, Event)>,
+	#[doc(hidden)]
+	pub keyframes: Vec<std::sync::Arc<Tween>>,
+	/// Pre-sorted and pre-resolved keyframe entries (populated in [`Channel::finalize`]), one list per tween.
+	#[doc(hidden)]
+	pub sorted_keyframes: Vec<(Option<Facet>, Vec<Key<serde_json::Value>>)>,
 	/// Precomputed state immediately after each event in `events` (populated in [`Channel::finalize`]),
 	/// so [`Channel::at`] runs in O(log E) with bit-for-bit identical results.
-	states: Vec<(f32, ChannelState)>,
+	#[doc(hidden)]
+	pub states: Vec<(f32, ChannelState)>,
 	/// How many of `events` (sorted) `states` follow: a live scene's later events go on from there ([`live`])
-	done: usize,
+	#[doc(hidden)]
+	pub done: usize,
 	/// Some of those is a tween's play
-	tweens: bool,
+	#[doc(hidden)]
+	pub tweens: bool,
 }
 
-enum ChannelState {
+#[doc(hidden)]
+pub enum ChannelState {
 	Value {
 		json: Option<serde_json::Value>,
 		/// Lazily converted primary property Variant (base document state is invariant across frames)
@@ -1238,8 +1532,18 @@ enum ChannelState {
 		/// Lazily converted alias property Variant (`Some(None)` when instance lacks the alias property)
 		alias: std::sync::OnceLock<Option<Variant>>,
 	},
-	/// A TweenService tween's iteration: its value `t - start` into it from `from` ([`tweened`]).
-	Tween { start: f32, from: serde_json::Value, tween: std::sync::Arc<Tween> },
+	/// TweenService tweens' iterations over `base` (None: one of them writes it all), in the order they write.
+	Tween { base: Option<serde_json::Value>, steps: Vec<Step> },
+}
+
+/// A tween's iteration: its value `t - start` into it from `from` ([`tweened`]).
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct Step {
+	start: f32,
+	from: serde_json::Value,
+	tween: std::sync::Arc<Tween>,
+	facet: Option<Facet>,
 }
 
 impl ChannelState {
@@ -1248,39 +1552,223 @@ impl ChannelState {
 	}
 }
 
-enum Event {
-	/// The value from this time on (an action's `set` or `enabled`).
-	Set(serde_json::Value),
+#[doc(hidden)]
+pub enum Event {
+	/// The value from this time on (an action's `set` or `enabled`), and what it is of a CFrame.
+	Set(serde_json::Value, Option<Facet>),
 	/// A TweenService tween starts.
 	Tween(std::sync::Arc<Tween>),
 }
 
+/// Keep integer JSON exact even above f64's last consecutive integer. Recordings can also
+/// spell an ID as a floating-point number.
+fn character_mesh_id(value: &serde_json::Value) -> Option<i64> {
+	value.as_i64().or_else(|| {
+		let number = value.as_f64()?;
+		let range = i64::MIN as f64..-(i64::MIN as f64);
+		(value.is_f64() && range.contains(&number)).then_some(number as i64)
+	})
+}
+
 impl Channel {
-	fn finalize(&mut self, grid: &[f32]) {
+	/// What an action or a tween writes ([`resolved_value`]) where the property is at `current`. A true on ScreenInsets is an
+	/// IgnoreGuiInset's: DeviceSafeInsets where they are CoreUISafeInsets, else what they are
+	/// (create.roblox.com/docs/reference/engine/classes/ScreenGui#IgnoreGuiInset). Nothing for something to add to a BrickColor.
+	fn given(&self, value: &serde_json::Value, facet: Option<Facet>, current: Option<&serde_json::Value>, initial: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+		if self.brick_color && value.get("add").is_some() {
+			return None;
+		}
+		if self.property == "ScreenInsets" && value.as_bool() == Some(true) {
+			return match current.or(initial).cloned() {
+				Some(insets) if insets.as_f64() != Some(2.0) => Some(insets),
+				_ => Some(serde_json::json!(1)),
+			};
+		}
+		resolved_value(value, facet, current, initial)
+	}
+
+	/// Limit each written sample, leaving the tween's target alone. Later changes start from what was written.
+	fn written(&self, value: serde_json::Value) -> serde_json::Value {
+		if nonfinite::is_field_of_view(self.property)
+			&& let Some(fov) = nonfinite::number(&value)
+		{
+			return nonfinite::json(nonfinite::written_field_of_view(self.property, fov as f32) as f64);
+		}
+		// (Lighting's alone has the name.) A time outside the day becomes 0 in Studio (0.751), on a tween's way too
+		if self.property == "ClockTime" && value.as_f64().is_some_and(|hours| !(0.0..24.0).contains(&(hours as f32))) {
+			return serde_json::json!(0);
+		}
+		value
+	}
+
+	/// What a tween of this channel writes of a CFrame: it keeps the name the playback gave it.
+	fn facet(&self, tween: &Tween) -> Option<Facet> {
+		if self.property == "CFrame" { Facet::named(&tween.property) } else { None }
+	}
+
+	/// The value in the file, or a facet's of it.
+	fn file_value(&self, facet: Option<Facet>) -> Option<serde_json::Value> {
+		let initial = self.initial.as_ref()?;
+		facet.map_or_else(|| Some(initial.clone()), |facet| facet.read(initial))
+	}
+
+	/// A tween's or a key's value as the channel keeps it: a ViewportFrame's field of view in radians (an action's comes so from
+	/// [`nonfinite::taken`]).
+	fn entered<'a>(&self, value: &'a serde_json::Value) -> std::borrow::Cow<'a, serde_json::Value> {
+		if nonfinite::in_radians(self.property) { std::borrow::Cow::Owned(nonfinite::viewport_value(value)) } else { std::borrow::Cow::Borrowed(value) }
+	}
+
+	/// Check the spelling used by the recording before the two names share one timeline.
+	fn check_asset(&self, name: &str, value: &serde_json::Value) -> Result<()> {
+		if self.integer_id && !value.is_object() {
+			if self.alias == Some(name) && (character_mesh_id(value).is_none() || value.as_f64().is_some_and(|number| number.fract() != 0.0)) {
+				bail!("playback: CharacterMesh.{name} takes an integer asset ID, got {}", shown(value));
+			}
+			if name == self.property && !value.is_string() {
+				bail!("playback: CharacterMesh.{name} takes a content URI, got {}", shown(value));
+			}
+		}
+		Ok(())
+	}
+
+	/// A tween's `to` and keys as a set of the property would take them, before it plays: on its way a value of another form
+	/// would leave the property as it was, without a word. A property r-object doesn't know, and a NaN or an infinity a set
+	/// passes over, go by.
+	fn check_tween(&self, document: &Document, tween: &Tween) -> Result<()> {
+		tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)).try_for_each(|value| self.check_value(document, &tween.property, value))
+	}
+
+	/// A value of `property` (the name the playback gave it), an `add` among them, as a set of the property would take it.
+	fn check_value(&self, document: &Document, property: &str, value: &serde_json::Value) -> Result<()> {
+		/// Whether `added` in [`resolved_value`] has a number for every one of the base's.
+		fn adds(base: &serde_json::Value, add: &serde_json::Value) -> bool {
+			match (base, add) {
+				(serde_json::Value::Number(_), add) => add.is_number(),
+				(serde_json::Value::Array(base), serde_json::Value::Array(add)) => base.len() == add.len() && base.iter().zip(add).all(|(base, add)| adds(base, add)),
+				(serde_json::Value::Array(base), add) => add.is_number() && base.iter().all(|base| adds(base, add)),
+				_ => false,
+			}
+		}
+		let instance = document.dom.get_by_ref(self.referent);
+		let named = |name: &str| instance.and_then(|instance| props::get(instance, name));
+		let Some(existing) = named(property).or_else(|| self.alias.and_then(|_| named(self.property))) else {
+			return Ok(());
+		};
+		// (an IgnoreGuiInset's: [`Channel::given`])
+		if self.property == "ScreenInsets" && value.as_bool() == Some(true) {
+			return Ok(());
+		}
+		let value = match value.as_object() {
+			Some(map) if map.get("initial").and_then(|flag| flag.as_bool()) == Some(true) => return Ok(()),
+			Some(map) if map.contains_key("add") => {
+				if self.initial.as_ref().is_some_and(|initial| adds(initial, &map["add"])) {
+					return Ok(());
+				}
+				&map["add"]
+			}
+			_ => value,
+		};
+		if nonfinite::taken(instance, property, value).is_none() {
+			return Ok(());
+		}
+		self.primary_variant(value, Some(existing)).with_context(|| format!("playback: {}.{property}", document.path_of(self.referent)))?;
+		Ok(())
+	}
+
+	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
+		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys. The numbers between two
+		// BrickColors are other ones or none, and those between two ScreenInsets other insets.
+		if self.integer_id || self.brick_color || self.property == "ScreenInsets" {
+			return if alpha < 1.0 { from.clone() } else { to.clone() };
+		}
+		let value = lerp_value(from, to, alpha);
+		if nonfinite::in_radians(self.property) {
+			// a frame without a view (0, and less, which is written as 0) gets one, or loses it, at once
+			let none = |value: &serde_json::Value| nonfinite::number(value).is_some_and(|fov| fov <= 0.0);
+			if none(from) || none(to) {
+				return self.written(if alpha < 1.0 { from.clone() } else { to.clone() });
+			}
+			// (between two views an easing that goes below 0 on its way keeps one: a camera's least)
+			if let Some(fov) = nonfinite::number(&value).filter(|fov| !fov.is_nan()) {
+				return self.written(nonfinite::json(fov.max(1f64.to_radians())));
+			}
+		}
+		self.written(value)
+	}
+
+	fn primary_variant(&self, value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
+		use rbx_dom_weak::types::Content;
+		if !self.integer_id {
+			return variant(value, existing);
+		}
+		if let Some(id) = character_mesh_id(value) {
+			let content = if id > 0 { Content::from_uri(format!("rbxassetid://{id}")) } else { Content::none() };
+			return Ok(Variant::Content(content));
+		}
+		variant(value, Some(&Variant::Content(Content::none())))
+	}
+
+	fn alias_variant(&self, value: &serde_json::Value, old: &Variant) -> Result<Variant> {
+		if !self.integer_id {
+			return variant(value, Some(old));
+		}
+		if let Some(id) = character_mesh_id(value) {
+			return Ok(Variant::Int64(id));
+		}
+		// A URI without a numeric ID (including a clear) must not leave the old asset as a fallback.
+		let uri = value.as_str().context("expected an asset ID or content URI")?;
+		let id = match r_object_assets::ContentId::parse(uri) {
+			Ok(r_object_assets::ContentId::Asset { id, .. }) => i64::try_from(id).unwrap_or_default(),
+			_ => 0,
+		};
+		Ok(Variant::Int64(id))
+	}
+
+	#[doc(hidden)]
+	pub fn finalize(&mut self, grid: &[f32]) {
 		let initial = self.initial.as_ref();
-		if let Some(tween) = &self.keyframes {
-			let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
-			keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-			self.sorted_keyframes = keys
-				.into_iter()
-				.map(|key| {
-					let value = resolved_value(&key.value, initial, initial).unwrap_or_else(|| key.value.clone());
-					(key.at, value, key.easing.clone(), key.direction.clone())
+		if !self.keyframes.is_empty() {
+			self.sorted_keyframes = self
+				.keyframes
+				.iter()
+				.map(|tween| {
+					let mut keys: Vec<&TweenKey> = tween.keys.iter().collect();
+					keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+					let facet = self.facet(tween);
+					let held = self.file_value(facet);
+					let keys = keys
+						.into_iter()
+						.map(|key| {
+							let entered = self.entered(&key.value);
+							let given = self.given(&entered, None, held.as_ref(), held.as_ref());
+							let value = given.or_else(|| held.clone().filter(|_| self.brick_color)).unwrap_or_else(|| entered.into_owned());
+							(key.at, value, key.easing.clone(), key.direction.clone())
+						})
+						// (a ViewportFrame ignores a NaN here as in a set)
+						.filter(|(_, value, ..)| !nonfinite::in_radians(self.property) || nonfinite::number(value).is_none_or(|fov| !fov.is_nan()))
+						.collect();
+					(facet, keys)
 				})
 				.collect();
-			return;
+			// (keys of the whole property leave its sets and other tweens nothing; those of a facet, what they don't write)
+			if self.sorted_keyframes.iter().any(|(facet, _)| facet.is_none()) {
+				return;
+			}
 		}
 		// sets and plays in time order, an action's before a tween's at one time; the tweens stepped frame
 		// by frame on the playback's grid as a Roblox client steps them ([`Running`])
 		self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		let events = &self.events;
 		let current = |value: &Option<serde_json::Value>| value.clone().or_else(|| self.initial.clone());
-		let previous_frame = |t: f32| match grid.partition_point(|&frame| frame < t - 1e-5) {
+		// (a BrickColor is at a tween's goal at once)
+		let start = |value: &Option<serde_json::Value>| current(value).filter(|_| !self.brick_color);
+		let previous_frame = |t: f32| match grid.partition_point(|&frame| frame < t - KEY_SLACK) {
 			0 => t - EMISSION_STEP,
 			index => grid[index - 1],
 		};
 		let mut value: Option<serde_json::Value> = None;
-		let mut running: Option<Running> = None;
+		// (in the order they were played)
+		let mut running: Vec<Running> = Vec::new();
 		let mut states: Vec<(f32, ChannelState)> = Vec::with_capacity(events.len());
 		let mut next = 0usize;
 		let mut last: Option<f32> = None;
@@ -1288,7 +1776,7 @@ impl Channel {
 			// the next frame: the next event's, or the next one of the grid while a tween runs
 			let after = |t: f32| last.is_none_or(|last| t > last + 1e-6);
 			let event_time = events.get(next).map(|(time, _)| *time);
-			let time = if running.is_some() {
+			let time = if !running.is_empty() {
 				let index = grid.partition_point(|&frame| last.is_some_and(|last| frame <= last + 1e-6));
 				match (grid.get(index).copied(), event_time) {
 					(Some(frame), Some(event)) if event < frame - 1e-6 && after(event) => event,
@@ -1308,78 +1796,83 @@ impl Channel {
 				next += 1;
 			}
 			let here = &events[first..next];
-			// a tween played in the frame takes the property from the one before before either steps: that
-			// one writes no more (its value stays the last it wrote), and the frame's sets reach the new one
-			if here.iter().any(|(_, event)| matches!(event, Event::Tween(_))) {
-				running = None;
-			}
-			// a set is lost in a frame the running tween writes (its step comes after the frame's scripts)
-			let writes = running.as_ref().is_some_and(|run| !run.delaying);
+			// the frame's sets, and its plays: a tween takes the property from the one of the same name before, before either
+			// steps (that one writes no more, its value stays the last it wrote)
+			let mut set_here = false;
 			for (_, event) in here {
 				match event {
-					Event::Set(set) => {
-						if !writes {
-							value = resolved_value(set, current(&value).as_ref(), initial).or(value);
-							// Clamp after resolving a relative set so the next set starts at the limit.
-							if set.is_object() && nonfinite::is_field_of_view(self.property)
-								&& let Some(fov) = value.as_ref().and_then(nonfinite::number)
-							{
-								value = Some(nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64));
-							}
-						}
+					Event::Set(set, facet) => {
+						// (lost where a tween writes the same: its step comes after the frame's scripts)
+						value = self.given(set, *facet, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
+						set_here = true;
 					}
-					Event::Tween(tween) => running = Some(Running { tween: tween.clone(), from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 }),
+					Event::Tween(tween) => {
+						let facet = self.facet(tween);
+						running.retain(|run| run.facet != facet);
+						running.push(Running { tween: tween.clone(), facet, from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 });
+					}
 				}
 			}
-			// the frame's tween step
-			let mut piece = None;
-			if let Some(run) = running.as_mut() {
-				let tween = run.tween.clone();
+			// the frame's tween steps, the first played writing last
+			let base = value.clone();
+			let mut steps: Vec<Step> = Vec::new();
+			let mut ended = false;
+			for index in (0..running.len()).rev() {
+				let run = &mut running[index];
+				let (tween, facet) = (run.tween.clone(), run.facet);
 				if run.delaying {
 					// the delay ends in the frame its steps reach it, which writes nothing
 					if time - run.origin >= tween.delay - FRAME_SLACK {
 						run.delaying = false;
 						run.origin = time;
-						if run.from.is_none() {
-							run.from = current(&value);
-						}
+					}
+					continue;
+				}
+				let now = current(&value);
+				if run.from.is_none() {
+					run.from = start(&value).and_then(|now| facet.map_or_else(|| Some(now.clone()), |facet| facet.read(&now)));
+				}
+				let write = |wrote: serde_json::Value| match facet {
+					Some(facet) => now.as_ref().and_then(|now| facet.write(now, &wrote)),
+					None => Some(wrote),
+				};
+				let Some(from) = run.from.clone() else {
+					// nothing to go from (a value r-object cannot read): the end at once
+					value = tween.to.as_ref().and_then(|to| self.given(&self.entered(to), facet, None, initial)).map(|v| self.written(v)).or(value);
+					running.remove(index);
+					ended = true;
+					continue;
+				};
+				let elapsed = time - run.origin;
+				let cycle = tween_cycle(&tween);
+				if cycle <= 0.0 || elapsed >= cycle - FRAME_SLACK {
+					// the iteration ends: its end value, then the next one from the next frame
+					value = write(tweened(self, &tween, &from, cycle));
+					ended = true;
+					run.done += 1;
+					if tween.repeat_count < 0 || run.done <= tween.repeat_count {
+						run.origin = time;
+						run.delaying = tween.delay > 0.0;
+					} else {
+						running.remove(index);
 					}
 				} else {
-					if run.from.is_none() {
-						run.from = current(&value);
-					}
-					match run.from.clone() {
-						// nothing to go from (a value r-object cannot read): the end at once
-						None => {
-							value = tween.to.as_ref().and_then(|to| resolved_value(to, None, initial));
-							running = None;
-						}
-						Some(from) => {
-							let elapsed = time - run.origin;
-							let cycle = tween_cycle(&tween);
-							if cycle <= 0.0 || elapsed >= cycle - FRAME_SLACK {
-								// the iteration ends: its end value, then the next one from the next frame
-								value = Some(tweened(&tween, &from, cycle, initial));
-								run.done += 1;
-								if tween.repeat_count < 0 || run.done <= tween.repeat_count {
-									run.origin = time;
-									run.delaying = tween.delay > 0.0;
-								} else {
-									running = None;
-								}
-							} else {
-								value = Some(tweened(&tween, &from, elapsed, initial));
-								piece = Some(ChannelState::Tween { start: run.origin, from, tween });
-							}
-						}
-					}
+					value = write(tweened(self, &tween, &from, elapsed));
+					steps.push(Step { start: run.origin, from, tween, facet });
 				}
 			}
-			let state = piece.unwrap_or_else(|| ChannelState::value(value.clone()));
+			// (an end is the frame's alone where another goes on: that one shows from the next)
+			let state = if ended || steps.is_empty() {
+				ChannelState::value(value.clone())
+			} else {
+				ChannelState::Tween { base: base.filter(|_| steps.iter().all(|step| step.facet.is_some())), steps }
+			};
 			// the same piece goes on: one state per change
 			let same = match (states.last().map(|(_, state)| state), &state) {
 				(Some(ChannelState::Value { json: a, .. }), ChannelState::Value { json: b, .. }) => a == b,
-				(Some(ChannelState::Tween { start: a, tween: ta, .. }), ChannelState::Tween { start: b, tween: tb, .. }) => a.to_bits() == b.to_bits() && std::sync::Arc::ptr_eq(ta, tb),
+				(Some(ChannelState::Tween { steps: a, .. }), ChannelState::Tween { base, steps: b }) => {
+					(base.is_none() || !set_here) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.start.to_bits() == b.start.to_bits() && std::sync::Arc::ptr_eq(&a.tween, &b.tween))
+				}
 				_ => false,
 			};
 			if !same {
@@ -1391,55 +1884,130 @@ impl Channel {
 		self.tweens = self.events.iter().any(|(_, event)| matches!(event, Event::Tween(_)));
 	}
 
-	/// The property at `t`; None while nothing has changed it.
-	fn at(&self, t: f32) -> Option<serde_json::Value> {
-		if self.keyframes.is_some() {
-			let first = self.sorted_keyframes.first()?;
-			if t <= first.0 {
-				return Some(first.1.clone());
-			}
-			let index = self.sorted_keyframes.partition_point(|key| key.0 < t);
-			if index >= self.sorted_keyframes.len() {
-				return Some(self.sorted_keyframes[self.sorted_keyframes.len() - 1].1.clone());
-			}
-			let (t0, v0, _, _) = &self.sorted_keyframes[index - 1];
-			let (t1, v1, easing, direction) = &self.sorted_keyframes[index];
-			let span = t1 - t0;
-			let alpha = if span > 1e-6 { ease((t - t0) / span, easing.as_deref(), direction.as_deref()) } else { 1.0 };
-			return Some(lerp_value(v0, v1, alpha));
+	/// Whether this is an Enabled or a TimeScale with more than plain values set: a tween, or a set that reads the value
+	/// before it (`add`) or the file's (`initial`).
+	fn works_out_switch(&self) -> bool {
+		matches!(self.property, "Enabled" | "TimeScale") && (!self.keyframes.is_empty() || self.events.iter().any(|(_, event)| !matches!(event, Event::Set(value, _) if plain_switch(value))))
+	}
+
+	/// An effect's switches or TimeScales as this channel ([`Channel::works_out_switch`]) has them at each frame: each
+	/// change, and each value set.
+	fn switch_events(&self, class: &str, grid: &[f32], timeline: &mut Timeline) {
+		let (enabled, scale) = (self.property == "Enabled" && switchable(class), self.property == "TimeScale" && timed(class));
+		if !enabled && !scale {
+			return;
 		}
+		let mut before = None;
+		let mut next = 0;
+		for &frame in grid {
+			let first = next;
+			next += self.events[first..].partition_point(|(at, _)| *at <= frame + 1e-6);
+			let Some(value) = self.at(frame).or_else(|| (next > 0).then(|| self.initial.clone()).flatten()) else { continue };
+			if next == first && before.as_ref() == Some(&value) {
+				continue;
+			}
+			if enabled {
+				timeline.enabled.extend(value.as_bool().map(|on| (frame, on)));
+			} else if let Some(scale) = value.as_f64() {
+				let scale = props::time_scale_of(scale as f32);
+				timeline.time_scale.push((quantize_step(grid, frame), scale));
+				timeline.spawn_scale.push((frame, scale));
+			}
+			before = Some(value);
+		}
+	}
+
+	/// Whether the property has another value at `to` than at `from`.
+	fn differs(&self, from: f32, to: f32) -> bool {
+		if self.keyframes.is_empty() {
+			let index = |t: f32| self.states.partition_point(|(time, _)| *time <= t + 1e-6);
+			let last = index(to);
+			// (the same set all along)
+			if index(from) == last && (last == 0 || matches!(self.states[last - 1].1, ChannelState::Value { .. })) {
+				return false;
+			}
+		}
+		let value = |t: f32| self.at(t).or_else(|| self.initial.clone());
+		value(from) != value(to)
+	}
+
+	/// The property at `t`; None while nothing has changed it.
+	#[doc(hidden)]
+	pub fn at(&self, t: f32) -> Option<serde_json::Value> {
+		if !self.keyframes.is_empty() {
+			// (a key back to a value the file doesn't hold is still `{"initial": true}`: until the next one nothing has changed)
+			let unheld = |value: &serde_json::Value| value.get("initial").is_some();
+			let mut held = self.event_value(t);
+			for (facet, keys) in &self.sorted_keyframes {
+				let value = match sample_keys(keys, t, None) {
+					None => continue,
+					Some(KeySample::Key(value)) if unheld(value) => continue,
+					Some(KeySample::Between(a, b, _)) if unheld(a) || unheld(b) => continue,
+					Some(KeySample::Key(value)) => self.written(value.clone()),
+					Some(KeySample::Between(a, b, alpha)) => self.interpolate(a, b, alpha),
+				};
+				held = match facet {
+					Some(facet) => held.as_ref().or(self.initial.as_ref()).and_then(|cframe| facet.write(cframe, &value)).or(held),
+					None => Some(value),
+				};
+			}
+			return held;
+		}
+		self.event_value(t)
+	}
+
+	/// The two ends of a range, or one number twice, at `t`; `now` where it holds neither.
+	fn range_at(&self, t: f32, now: (f32, f32)) -> (f32, f32) {
+		let value = if t.is_finite() { self.at(t) } else { None };
+		let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
+		match value.as_ref().or(self.initial.as_ref()) {
+			Some(serde_json::Value::Array(ends)) if ends.len() == 2 => number(&ends[0]).zip(number(&ends[1])).unwrap_or(now),
+			Some(value) => number(value).map_or(now, |value| (value, value)),
+			None => now,
+		}
+	}
+
+	/// What the sets and the tweens without keys leave of it at `t`; None before the first, and under keys of the whole property.
+	fn event_value(&self, t: f32) -> Option<serde_json::Value> {
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
 			return None;
 		}
 		match &self.states[index - 1].1 {
 			ChannelState::Value { json, .. } => json.clone(),
-			ChannelState::Tween { start, from, tween } => Some(tweened(tween, from, t - start, self.initial.as_ref())),
+			ChannelState::Tween { base, steps } => steps.iter().fold(base.clone(), |value, step| {
+				let wrote = tweened(self, &step.tween, &step.from, t - step.start);
+				match step.facet {
+					Some(facet) => value.as_ref().or(self.initial.as_ref()).and_then(|cframe| facet.write(cframe, &wrote)),
+					None => Some(wrote),
+				}
+			}),
 		}
 	}
 
-	/// Reads a 3-number vector property at `t` without cloning `serde_json::Value` on the common
+	/// Reads the part's size (the file's before its first write) at `t` without cloning `serde_json::Value` on the common
 	/// non-tweened path.
-	fn at_vec3(&self, t: f32) -> Option<Vec3> {
+	fn part_size_at(&self, t: f32) -> Option<Vec3> {
 		let to_vec3 = |value: &serde_json::Value| -> Option<Vec3> {
 			let values = value.as_array().filter(|values| values.len() == 3)?;
 			Some(Vec3::new(values[0].as_f64().unwrap_or_default() as f32, values[1].as_f64().unwrap_or_default() as f32, values[2].as_f64().unwrap_or_default() as f32))
 		};
-		if self.keyframes.is_none() {
+		if self.keyframes.is_empty() {
 			let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 			if index == 0 {
-				return None;
+				return self.initial.as_ref().and_then(to_vec3);
 			}
 			if let ChannelState::Value { json, .. } = &self.states[index - 1].1 {
-				return json.as_ref().and_then(to_vec3);
+				return json.as_ref().or(self.initial.as_ref()).and_then(to_vec3);
 			}
 		}
 		self.at(t).as_ref().and_then(to_vec3)
 	}
 
 	/// Reads a scalar property at `t` without cloning `serde_json::Value` on the common non-tweened path.
-	fn at_f32(&self, t: f32) -> Option<f32> {
-		if self.keyframes.is_none() {
+	#[doc(hidden)]
+	pub fn at_f32(&self, t: f32) -> Option<f32> {
+		if self.keyframes.is_empty() {
 			let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 			if index == 0 {
 				return None;
@@ -1468,21 +2036,6 @@ fn environment_class(class: &str) -> bool {
 	matches!(class, "Sky" | "Atmosphere" | "BloomEffect" | "BlurEffect" | "ColorCorrectionEffect" | "ColorGradingEffect" | "DepthOfFieldEffect" | "SunRaysEffect")
 }
 
-/// An instance's dotted path from the file's root, for messages.
-fn path_of(document: &Document, referent: Ref) -> String {
-	let mut names = Vec::new();
-	let mut current = referent;
-	while let Some(instance) = document.dom.get_by_ref(current) {
-		if current == document.dom.root_ref() {
-			break;
-		}
-		names.push(instance.name.clone());
-		current = instance.parent();
-	}
-	names.reverse();
-	names.join(".")
-}
-
 /// The classes `enabled` turns on and off: effects, lights, Highlights, and post effects (with a Sky
 /// and an Atmosphere, which a playback keeps out of the Lighting while their Enabled is false).
 fn switchable(class: &str) -> bool {
@@ -1498,22 +2051,25 @@ fn switches(action: &Action, instance: &Instance, referent: Ref, targets: &[Ref]
 	switchable(class) && action.class.as_deref().is_none_or(|named| props::is_a(instance, named)) && (!environment_class(class) || action.class.is_some() || targets.contains(&referent))
 }
 
+/// `{"initial": true}`: the file's value.
+fn is_initial(value: &serde_json::Value) -> bool {
+	value.get("initial").and_then(|flag| flag.as_bool()) == Some(true)
+}
+
+/// An Enabled or a TimeScale [`effect_events`] reads as it is, not `{"initial": true}` or an `add`.
+fn plain_switch(value: &serde_json::Value) -> bool {
+	value.is_boolean() || value.is_number()
+}
+
+/// Whether `action` sets an Enabled or a TimeScale by the value before it or the file's, which only a resolution works out
+/// ([`Channel::works_out_switch`]).
+fn sets_a_worked_switch(action: &Action) -> bool {
+	["Enabled", "TimeScale"].iter().any(|name| action.set.get(*name).is_some_and(|value| !plain_switch(value)))
+}
+
 /// The classes with a TimeScale (`timeScale` sets it).
 fn timed(class: &str) -> bool {
 	matches!(class, "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion")
-}
-
-fn attribute_number(instance: &Instance, name: &str) -> Option<f32> {
-	match instance.properties.get(&rbx_dom_weak::ustr("Attributes")) {
-		Some(Variant::Attributes(attributes)) => match attributes.get(name)? {
-			Variant::Float64(value) => Some(*value as f32),
-			Variant::Float32(value) => Some(*value),
-			Variant::Int32(value) => Some(*value as f32),
-			Variant::Int64(value) => Some(*value as f32),
-			_ => None,
-		},
-		_ => None,
-	}
 }
 
 /// How an `"emit"` mode plays a ParticleEmitter by its EmitCount, EmitDelay and EmitDuration
@@ -1549,9 +2105,9 @@ impl ByAttributes {
 	/// An emitter's events for an emit called at `at` (each at the first frame at or after its
 	/// time, as a script's waits end).
 	fn schedule(self, instance: &Instance, grid: &[f32], at: f32, timeline: &mut Timeline) {
-		let delay = attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0);
-		let duration = attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0);
-		let count = |default: f32| attribute_number(instance, "EmitCount").unwrap_or(default).max(0.0).round() as u32;
+		let delay = props::attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0);
+		let duration = props::attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0);
+		let count = |default: f32| props::attribute_number(instance, "EmitCount").unwrap_or(default).max(0.0).round() as u32;
 		match self {
 			// Enabled = true, then Enabled = false Duration later, both from the call
 			Self::Attributes | Self::Immediate => {
@@ -1580,13 +2136,17 @@ impl ByAttributes {
 /// One burst of an emitter's playback: when and how many. It leaves from where the emitter's part or
 /// attachment is at that time, the frame's particle step ([`Action::cframe`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Burst {
-	at: f32,
-	count: u32,
+#[doc(hidden)]
+pub struct Burst {
+	#[doc(hidden)]
+	pub at: f32,
+	#[doc(hidden)]
+	pub count: u32,
 }
 
 impl Burst {
-	fn at(at: f32, count: u32) -> Self {
+	#[doc(hidden)]
+	pub fn at(at: f32, count: u32) -> Self {
 		Self { at, count }
 	}
 }
@@ -1594,18 +2154,21 @@ impl Burst {
 /// Precomputed piecewise-linear integral of a sorted `(time, scale)` step function from `start`.
 /// Produces bit-for-bit identical `f32` results to [`Timeline::integral`] in O(log N) time.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct ScaleCurve {
+#[doc(hidden)]
+pub struct ScaleCurve {
 	valid: bool,
 	/// True when every active scale is non-negative (so the integral is non-decreasing in time).
 	monotonic: bool,
 	start: f32,
 	initial_scale: f32,
 	/// Active knots strictly after `start`: `(time, scale_after, cumulative_integral_at_time)`.
-	knots: Vec<(f32, f32, f32)>,
+	#[doc(hidden)]
+	pub knots: Vec<(f32, f32, f32)>,
 }
 
 impl ScaleCurve {
-	fn from_scales(scales: &[(f32, f32)], start: f32) -> Self {
+	#[doc(hidden)]
+	pub fn from_scales(scales: &[(f32, f32)], start: f32) -> Self {
 		let mut initial_scale = scales.first().map(|(_, scale)| *scale).unwrap_or(1.0);
 		let mut monotonic = initial_scale >= 0.0;
 		let mut knots = Vec::new();
@@ -1648,7 +2211,29 @@ impl ScaleCurve {
 		}
 	}
 
-	fn at(&self, t: f32) -> f32 {
+	/// The curve up to `cut`, the changes before it, of which only those stay that the moments `read` and what comes from
+	/// `cut` on go by: there [`ScaleCurve::at`] gives what it gave, and so does the curve taken on through the later changes
+	/// ([`ScaleCurve::extend`]), bit for bit.
+	fn folded(&self, cut: f32, read: &[f32]) -> Self {
+		let before = |t: f32| self.knots.partition_point(|&(time, ..)| time < t);
+		let mut stay: Vec<usize> = read.iter().map(|&t| before(t.min(cut))).chain([before(cut)]).filter_map(|count| count.checked_sub(1)).collect();
+		stay.sort_unstable();
+		stay.dedup();
+		Self { knots: stay.into_iter().map(|index| self.knots[index]).collect(), ..*self }
+	}
+
+	/// The curve as it was before `end`: without what changed from then on.
+	fn before(&self, end: f32) -> Self {
+		Self { knots: self.knots[..self.knots.partition_point(|&(time, ..)| time < end)].to_vec(), ..*self }
+	}
+
+	/// Its last change: when, and the scale from then on.
+	fn last(&self) -> (f32, f32) {
+		self.knots.last().map_or((self.start, self.initial_scale), |&(time, scale, _)| (time, scale))
+	}
+
+	#[doc(hidden)]
+	pub fn at(&self, t: f32) -> f32 {
 		if let Some(&(previous, scale, total)) = self.knots.last()
 			&& previous < t
 		{
@@ -1666,24 +2251,92 @@ impl ScaleCurve {
 
 /// What happens to one emitter or trail over the playback.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Timeline {
+#[doc(hidden)]
+pub struct Timeline {
 	/// (time, enabled)
-	enabled: Vec<(f32, bool)>,
+	#[doc(hidden)]
+	pub enabled: Vec<(f32, bool)>,
 	/// (time, TimeScale) for ageing: from the step of the frame it is set in
-	time_scale: Vec<(f32, f32)>,
+	#[doc(hidden)]
+	pub time_scale: Vec<(f32, f32)>,
 	/// (time, TimeScale) for spawning and dying: from the step after the frame it is set in
-	spawn_scale: Vec<(f32, f32)>,
-	emits: Vec<Burst>,
-	clears: Vec<f32>,
+	#[doc(hidden)]
+	pub spawn_scale: Vec<(f32, f32)>,
+	#[doc(hidden)]
+	pub emits: Vec<Burst>,
+	#[doc(hidden)]
+	pub clears: Vec<f32>,
 	/// (time, offset) of each Beam:SetTextureOffset
-	offsets: Vec<(f32, f32)>,
-	time_curve: ScaleCurve,
-	spawn_curve: ScaleCurve,
+	#[doc(hidden)]
+	pub offsets: Vec<(f32, f32)>,
+	/// (from, 1 or 0) of each turn of the viewer's camera to the emitter and away from it ([`Timeline::watched`]); empty: in
+	/// view all along
+	#[doc(hidden)]
+	pub seen: Vec<(f32, f32)>,
+	#[doc(hidden)]
+	pub time_curve: ScaleCurve,
+	#[doc(hidden)]
+	pub spawn_curve: ScaleCurve,
+	/// What its clocks go on from, where a live scene let go of what set them before ([`Timeline::fold`])
+	#[doc(hidden)]
+	pub folded: Option<std::sync::Arc<Folded>>,
+}
+
+/// An emitter's clocks as they stood before a frame of a live scene, `cut` ([`Timeline::fold`]).
+#[doc(hidden)]
+#[derive(Debug, PartialEq)]
+pub struct Folded {
+	cut: f32,
+	time: ScaleCurve,
+	spawn: ScaleCurve,
+	/// The Emits that waited for the viewer to come back ([`Timeline::watched`]), by when they were told: when they were given, and
+	/// whether a Clear had taken them
+	given: Vec<(f32, f32, bool)>,
 }
 
 impl Timeline {
+	/// Lets go of what switched it and set its TimeScale before `cut`, but the last of each. Its clocks stay what they are
+	/// from there on and at the moments `read`, those particles still out were emitted at; Rate goes on from a scan taken
+	/// through `cut` ([`Resolved::rate_prefixes`]). What it goes on from is given back.
+	#[doc(hidden)]
+	pub fn fold(&mut self, cut: f32, read: &[f32]) -> std::sync::Arc<Folded> {
+		self.fold_given(cut, read, Vec::new())
+	}
+
+	/// [`Timeline::fold`] for a timeline [`Timeline::watched`] from `base`: its turns in and out of the view before `cut` go too, but the last
+	/// of them, and what came of the Emits told before that stays.
+	#[doc(hidden)]
+	pub fn fold_watched(&mut self, base: &Timeline, cut: f32, read: &[f32]) -> std::sync::Arc<Folded> {
+		self.seen.drain(..self.seen.partition_point(|&(from, _)| from < cut).saturating_sub(1));
+		// (out of the view there, its clocks since it left are worked out again when it is back)
+		let left = self.seen.first().filter(|&&(_, seen)| seen <= 0.0).map(|&(left, _)| left);
+		let came = self.emits.iter().map(|burst| burst.at).filter(|at| at.is_finite());
+		let read: Vec<f32> = read.iter().copied().chain(came).chain(left).collect();
+		let waited = base.emits.iter().zip(&self.emits).filter(|(told, given)| given.at.is_finite() && (told.at != given.at || told.count != given.count));
+		let given = waited.map(|(told, given)| (told.at, given.at, given.count == 0)).collect();
+		self.fold_given(cut, &read, given)
+	}
+
+	fn fold_given(&mut self, cut: f32, read: &[f32], given: Vec<(f32, f32, bool)>) -> std::sync::Arc<Folded> {
+		let folded = std::sync::Arc::new(Folded { cut, time: self.time_curve.folded(cut, read), spawn: self.spawn_curve.folded(cut, read), given });
+		for (scales, curve, first) in [(&mut self.time_scale, &mut self.time_curve, &folded.time), (&mut self.spawn_scale, &mut self.spawn_curve, &folded.spawn)] {
+			scales.splice(..scales.partition_point(|&(time, _)| time < cut), [first.last()]).for_each(drop);
+			curve.knots.splice(..curve.knots.partition_point(|&(time, ..)| time < cut), first.knots.iter().copied()).for_each(drop);
+		}
+		self.enabled.drain(..self.enabled.partition_point(|&(time, _)| time < cut).saturating_sub(1));
+		self.folded = Some(folded.clone());
+		folded
+	}
+
+	/// The most switches or TimeScales it holds before `cut`.
+	fn clock_events_before(&self, cut: f32) -> usize {
+		let scales = [&self.time_scale, &self.spawn_scale].map(|scales| scales.partition_point(|&(time, _)| time < cut));
+		scales.into_iter().fold(self.enabled.partition_point(|&(time, _)| time < cut), usize::max)
+	}
+
 	/// The lengths of its lists of events: enabled, time_scale, spawn_scale, emits, clears, offsets.
-	fn lens(&self) -> [usize; 6] {
+	#[doc(hidden)]
+	pub fn lens(&self) -> [usize; 6] {
 		[self.enabled.len(), self.time_scale.len(), self.spawn_scale.len(), self.emits.len(), self.clears.len(), self.offsets.len()]
 	}
 
@@ -1694,48 +2347,133 @@ impl Timeline {
 		self.emits.sort_by(|a, b| a.at.total_cmp(&b.at));
 		self.clears.sort_by(f32::total_cmp);
 		self.offsets.sort_by(|a, b| a.0.total_cmp(&b.0));
-		self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
-		self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
+		self.with_curves(start)
+	}
+
+	#[doc(hidden)]
+	pub fn with_curves(mut self, start: f32) -> Self {
+		let Some(folded) = &self.folded else {
+			self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
+			self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
+			return self;
+		};
+		(self.time_curve, self.spawn_curve) = (folded.time.clone(), folded.spawn.clone());
+		for (scales, curve) in [(&self.time_scale, &mut self.time_curve), (&self.spawn_scale, &mut self.spawn_curve)] {
+			curve.extend(&scales[scales.partition_point(|&(time, _)| time < folded.cut)..]);
+		}
 		self
 	}
 
-	fn with_curves(mut self, start: f32) -> Self {
-		self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
-		self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
-		self
+	/// Takes its curves (from `start`) on through the TimeScales from `lens` on, put behind those before them: what
+	/// [`Timeline::with_curves`] makes of them all. False, and nothing done, where the curves aren't those before.
+	#[doc(hidden)]
+	pub fn extend_curves(&mut self, lens: [usize; 6], start: f32) -> bool {
+		let after = |scales: &[(f32, f32)]| scales.first().is_none_or(|&(time, _)| time > start);
+		if !self.time_curve.valid_for(start) || !self.spawn_curve.valid_for(start) || lens[1] == 0 || lens[2] == 0 || !after(&self.time_scale[lens[1]..]) || !after(&self.spawn_scale[lens[2]..]) {
+			return false;
+		}
+		self.time_curve.extend(&self.time_scale[lens[1]..]);
+		self.spawn_curve.extend(&self.spawn_scale[lens[2]..]);
+		true
 	}
 
-	/// Whether [`Timeline::extend_masked`] can take this timeline, `base` [`masked`] by a view (its curves from
-	/// `start`), on through the view's new turns: each after `start`, the turn before and every time the two
-	/// timelines hold.
-	fn masked_extends(&self, base: &Timeline, turns: &[(f32, f32)], start: f32) -> bool {
+	/// `base` as an emitter goes through it that a camera has in view by turns (`view`: from when on, 1 in view, 0
+	/// out of it; [`ViewerKey`]), its clocks from `start`. Out of the view Rate gives nothing ([`Timeline::runs`]), an Emit waits for the
+	/// frame the emitter comes back in, of `grid` (one it never does come back in, or that a Clear takes first, gives nothing), and its
+	/// clocks go on by the TimeScale it comes back with. All that goes on from `folded` where what came before was let go of
+	/// ([`Timeline::fold_watched`]).
+	#[doc(hidden)]
+	pub fn watched(base: &Timeline, view: &[(f32, f32)], grid: &[f32], folded: Option<&std::sync::Arc<Folded>>, start: f32) -> Self {
+		let cut = folded.map_or(f32::NEG_INFINITY, |folded| folded.cut);
+		let view = &view[view.partition_point(|&(from, _)| from < cut).saturating_sub(1)..];
+		let known = folded.map_or(&[][..], |folded| &folded.given);
+		let emits = base.emits.iter().map(|&burst| {
+			let frame = grid.partition_point(|&frame| frame < burst.at - 1e-6);
+			let Some(turn) = view.partition_point(|&(from, _)| index_before(grid, frame) >= from).checked_sub(1) else {
+				// (told before the turns that are left)
+				let given = known.get(known.partition_point(|&(told, ..)| told < burst.at)).filter(|&&(told, ..)| told == burst.at);
+				return given.map_or(burst, |&(_, at, lost)| Burst { at, count: if lost { 0 } else { burst.count } });
+			};
+			if view[turn].1 > 0.0 {
+				return burst;
+			}
+			let back = view[turn..].iter().find(|&&(_, seen)| seen > 0.0).and_then(|&(from, _)| grid.get(grid.partition_point(|&frame| frame <= from)).copied());
+			let at = back.unwrap_or(f32::INFINITY);
+			// (a Clear told before it in its own frame doesn't take it)
+			let lost = back.is_some() && base.clears.iter().any(|&clear| clear > burst.at && clear <= at);
+			Burst { at, count: if lost { 0 } else { burst.count } }
+		});
+		let emits = emits.collect();
+		// one that was out of the view at the cut and is back goes by the TimeScale it came back with since it left, before the cut
+		let left = view.first().filter(|&&(left, seen)| seen <= 0.0 && left < cut && view.len() > 1).map(|&(left, _)| left);
+		let folded = match (folded, left) {
+			(Some(folded), Some(left)) if left > start => Some(std::sync::Arc::new(Folded { cut: left, time: folded.time.before(left), spawn: folded.spawn.before(left), given: Vec::new() })),
+			(_, Some(_)) => None,
+			(folded, None) => folded.cloned(),
+		};
+		let clocks = |scales: &[(f32, f32)], curve: fn(&Folded) -> &ScaleCurve| {
+			let mut scales = waited(scales, view);
+			if let Some(folded) = &folded {
+				scales.splice(..scales.partition_point(|&(time, _)| time < folded.cut), [curve(folded).last()]).for_each(drop);
+			}
+			scales
+		};
+		Self {
+			enabled: base.enabled.clone(),
+			time_scale: clocks(&base.time_scale, |folded| &folded.time),
+			spawn_scale: clocks(&base.spawn_scale, |folded| &folded.spawn),
+			emits,
+			clears: base.clears.clone(),
+			offsets: base.offsets.clone(),
+			seen: view.to_vec(),
+			time_curve: ScaleCurve::default(),
+			spawn_curve: ScaleCurve::default(),
+			folded,
+		}
+		.with_curves(start)
+	}
+
+	/// Whether the step from `t` on gives particles: not out of the viewer's view.
+	#[doc(hidden)]
+	pub fn runs(&self, t: f32) -> bool {
+		self.seen.is_empty() || step_value(&self.seen, t) > 0.0
+	}
+
+	/// Whether the view's new turns only add to this timeline, `base` [`Timeline::watched`] by a view before them (its curves from
+	/// `start`): no Emit waits for the emitter to come back, and its TimeScale stays what it was as it left.
+	#[doc(hidden)]
+	pub fn watch_extends(&self, base: &Timeline, turns: &[(f32, f32)], start: f32) -> bool {
 		let Some(&(first, _)) = turns.first() else {
 			return false;
 		};
-		let before = |list: &[(f32, f32)]| list.last().is_none_or(|&(time, _)| time < first);
+		let left = self.seen.last().filter(|&&(_, seen)| seen <= 0.0).map_or(first, |&(from, _)| from);
 		first > start
-			&& !self.time_scale.is_empty()
-			&& !self.spawn_scale.is_empty()
-			&& [&self.time_scale, &self.spawn_scale, &base.time_scale, &base.spawn_scale].into_iter().all(|list| before(list.as_slice()))
+			&& self.seen.last().is_none_or(|&(from, _)| from < first)
 			&& turns.windows(2).all(|pair| pair[0].0 < pair[1].0)
+			&& base.emits.last().is_none_or(|burst| burst.at <= left)
+			&& [&base.time_scale, &base.spawn_scale].into_iter().all(|list| list.last().is_none_or(|&(time, _)| time <= left))
 			&& self.time_curve.valid_for(start)
 			&& self.spawn_curve.valid_for(start)
 	}
 
-	/// This timeline, `base` [`masked`] by a view, taken on through the view's new turns `(from, seen)`
-	/// ([`Timeline::masked_extends`]): what masking `base` by the whole view gives, bit for bit (each turn's scale its
-	/// own `seen` times `base`'s, the curves summed on in the same order: [`ScaleCurve::extend`]), without going over
-	/// the session again.
-	fn extend_masked(&mut self, base: &Timeline, turns: &[(f32, f32)]) {
-		let time_scale: Vec<(f32, f32)> = turns.iter().map(|&(from, seen)| (from, step_value(&base.time_scale, from) * seen)).collect();
-		let spawn_scale: Vec<(f32, f32)> = turns.iter().map(|&(from, seen)| (from, step_value(&base.spawn_scale, from) * seen)).collect();
-		self.time_curve.extend(&time_scale);
-		self.spawn_curve.extend(&spawn_scale);
-		self.time_scale.extend(time_scale);
-		self.spawn_scale.extend(spawn_scale);
+	/// A corrected mount can change visibility for an interval already stepped. A
+	/// turn at the last stepped frame affects only the next interval.
+	#[doc(hidden)]
+	pub fn same_clocks_before(&self, other: &Self, end: f32) -> bool {
+		if std::ptr::eq(self, other) {
+			return true;
+		}
+		// (one let go of what came before some frame, and so what the other holds from then is the same)
+		let from = [self, other].into_iter().filter_map(|timeline| timeline.folded.as_ref()).map(|folded| folded.cut).fold(f32::NEG_INFINITY, f32::max);
+		let since = |scales: &[(f32, f32)]| scales.partition_point(|&(at, _)| at < from)..scales.partition_point(|&(at, _)| at < end.max(from));
+		let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a[since(a)] == b[since(b)];
+		// (back in the view, its clocks may go another way from before that frame on: [`Timeline::watched`])
+		let clocks = |timeline: &Self| [timeline.time_curve.at(end), timeline.spawn_curve.at(end)].map(f32::to_bits);
+		same(&self.time_scale, &other.time_scale) && same(&self.spawn_scale, &other.spawn_scale) && same(&self.seen, &other.seen) && clocks(self) == clocks(other)
 	}
 
-	fn enabled_at(&self, t: f32) -> bool {
+	#[doc(hidden)]
+	pub fn enabled_at(&self, t: f32) -> bool {
 		if let Some(&(last_t, on)) = self.enabled.last()
 			&& last_t <= t + 1e-6
 		{
@@ -1817,10 +2555,10 @@ impl Timeline {
 	}
 
 	/// An Explosion goes off each time it enters the world, as when it is first parented there, and once
-	/// for what went off with it in a frame (a Roblox client, 0.747 on its exact frame clock: Explosions
-	/// parented out 6 frames after going off were gone in the next capture, and back in 14 and 54 frames
-	/// later went off again, as one first parented in then did; `fixtures/playback-timing.luau`
-	/// "parentout3"). Out of the world it is gone ([`Timeline::in_world`]).
+	/// for what went off with it in a frame. Recording live-1 of 2026-12-24 (studio-automation, Studio 0.751 at its
+	/// normal pace, eight Explosions a picture): taken out 6 or 40 frames after going off they show nothing while
+	/// they are out, and put back 10, 14 or 54 frames later all eight look 4, 12 and 24 frames on as new ones do.
+	/// Out of the world it is gone ([`Timeline::in_world`]).
 	fn goes_off_entering(mut self, spans: &[(f32, bool)]) -> Self {
 		for pair in spans.windows(2) {
 			if !pair[0].1 && pair[1].1 && !self.emits.iter().any(|burst| (burst.at - pair[1].0).abs() < 1e-5) {
@@ -1840,6 +2578,14 @@ impl Timeline {
 		(index > 0).then(|| self.clears[index - 1])
 	}
 
+	/// What the step of a frame that switches an emitter off goes by besides the particles it had: the last Clear, and whether an
+	/// Emit of that frame waits for it.
+	fn calls_at(&self, frame: f32) -> (f32, bool) {
+		let end = self.emits.partition_point(|burst| burst.at <= frame + 1e-6);
+		let waits = self.emits[..end].iter().rev().take_while(|burst| burst.at > frame - 1e-6).any(|burst| burst.count > 0);
+		(self.last_clear(frame).unwrap_or(f32::NEG_INFINITY), waits)
+	}
+
 	fn cleared_between(&self, previous: f32, frame: f32) -> bool {
 		let Some(&last) = self.clears.last() else {
 			return false;
@@ -1853,7 +2599,8 @@ impl Timeline {
 
 	/// Particle time at `t`: the integral of TimeScale from the start (TimeScale slows ageing and
 	/// emission alike: notes/render.md "Particles").
-	fn particle_time(&self, start: f32, t: f32) -> f32 {
+	#[doc(hidden)]
+	pub fn particle_time(&self, start: f32, t: f32) -> f32 {
 		if self.time_curve.valid_for(start) {
 			self.time_curve.at(t)
 		} else {
@@ -1863,7 +2610,8 @@ impl Timeline {
 
 	/// The spawning clock at `t`: as particle time, but a TimeScale set in a frame counts from the
 	/// frame's next step.
-	fn spawn_time(&self, start: f32, t: f32) -> f32 {
+	#[doc(hidden)]
+	pub fn spawn_time(&self, start: f32, t: f32) -> f32 {
 		if self.spawn_curve.valid_for(start) {
 			self.spawn_curve.at(t)
 		} else {
@@ -1871,7 +2619,8 @@ impl Timeline {
 		}
 	}
 
-	fn integral(scales: &[(f32, f32)], start: f32, t: f32) -> f32 {
+	#[doc(hidden)]
+	pub fn integral(scales: &[(f32, f32)], start: f32, t: f32) -> f32 {
 		let mut total = 0.0;
 		let mut previous = start;
 		let mut scale = scales.first().map(|(_, scale)| *scale).unwrap_or(1.0);
@@ -1891,30 +2640,29 @@ impl Timeline {
 	}
 }
 
-/// Emitter-constant terms of [`reach`], hoisted outside per-frame loops while preserving exact
-/// floating-point evaluation order (`size.length() * 0.5 + a + b + c`).
-fn reach_terms(emitter: &super::particles::ParticleEmitter) -> (f32, f32, f32) {
-	let life = emitter.lifetime.0.max(emitter.lifetime.1).max(0.0);
-	let speed = emitter.speed.0.abs().max(emitter.speed.1.abs());
-	// the wind carries a particle at most its own speed for its life (WindAffectsDrag: render::particles::motion)
-	let flight = if emitter.drag > 0.0 { (speed / (emitter.drag * std::f32::consts::LN_2)).min(speed * life) + emitter.wind.length() * life } else { speed * life };
-	let pull = 0.5 * emitter.acceleration.length() * life * life;
-	let largest = emitter.size_keys.iter().map(|&(_, value, envelope)| value + envelope.abs()).fold(0.0f32, f32::max);
-	let stretch = 1.0 + emitter.squash.iter().map(|&(_, value, envelope)| value.abs() + envelope.abs()).fold(0.0f32, f32::max);
-	(largest * stretch * std::f32::consts::SQRT_2, flight, pull)
+/// The TimeScales an emitter's clocks go by that is in view by turns (`view`, as [`Timeline::watched`] takes it): each stretch out of
+/// it goes by the one the emitter has as it comes back.
+fn waited(scales: &[(f32, f32)], view: &[(f32, f32)]) -> Vec<(f32, f32)> {
+	let mut waited = scales.to_vec();
+	for pair in view.windows(2) {
+		let ((left, seen), (back, _)) = (pair[0], pair[1]);
+		let changed = |&(time, _): &(f32, f32)| time > left && time <= back;
+		if seen > 0.0 || !scales.iter().any(changed) {
+			continue;
+		}
+		let then = step_value(scales, back);
+		waited.retain(|event| !changed(event));
+		waited.insert(waited.partition_point(|&(time, _)| time <= left), (left, then));
+	}
+	waited
 }
 
-/// Two step functions of time multiplied (each as [`Timeline::integral`] reads one: a value from its
-/// time on, the first one before it too).
-fn masked(scales: &[(f32, f32)], view: &[(f32, f32)]) -> Vec<(f32, f32)> {
-	let mut times: Vec<f32> = scales.iter().chain(view).map(|&(time, _)| time).collect();
-	times.sort_by(f32::total_cmp);
-	times.dedup();
-	times.into_iter().map(|t| (t, step_value(scales, t) * step_value(view, t))).collect()
+/// The time of the frame before `frame` of `grid`, from which on the viewer's turn of that frame counts.
+fn index_before(grid: &[f32], frame: usize) -> f32 {
+	frame.checked_sub(1).map_or(f32::NEG_INFINITY, |before| grid[before.min(grid.len() - 1)])
 }
 
-/// A step function's value at `t` as [`masked`] reads one: from its time on, the first one before it too (1 where
-/// there is none).
+/// A step function's value at `t`: from its time on, the first one before it too (1 where there is none).
 fn step_value(list: &[(f32, f32)], t: f32) -> f32 {
 	match list.partition_point(|(time, _)| *time <= t) {
 		0 => list.first().map_or(1.0, |&(_, value)| value),
@@ -1935,6 +2683,8 @@ pub struct Undo {
 	/// single-move batches preserves original child order on the first pass.
 	reparented: Vec<(Ref, Ref)>,
 	reparented_seen: std::collections::HashSet<Ref>,
+	/// [`Document::attached`] before it.
+	attached: std::collections::HashMap<Ref, f32>,
 }
 
 /// One change [`Undo`] puts back.
@@ -1942,14 +2692,6 @@ enum Was {
 	/// A property and what it held (None: unset).
 	Property(Ref, rbx_dom_weak::Ustr, Option<Variant>),
 	/// An instance's parent before this reparent.
-	Parent(Ref, Ref),
-}
-
-/// One change a moment's state made to the file's ([`Undo::changes`]).
-pub enum Change {
-	/// A property of an instance
-	Property(Ref, rbx_dom_weak::Ustr),
-	/// An instance's parent, and the parent it had
 	Parent(Ref, Ref),
 }
 
@@ -1964,6 +2706,7 @@ impl Undo {
 
 	/// Puts every change back as it was.
 	pub fn restore(self, document: &mut Document) {
+		document.attached = self.attached;
 		for was in self.changes.into_iter().rev() {
 			if let Was::Property(referent, name, old) = was
 				&& let Some(instance) = document.dom.get_by_ref_mut(referent)
@@ -1983,9 +2726,6 @@ impl Undo {
 		let mut original_parent: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState> =
 			self.reparented.iter().copied().collect();
 		for (parent, order) in &self.parent_orders {
-			if !parent.is_some() {
-				continue;
-			}
 			for &child in order {
 				if original_parent.get(&child) == Some(parent) {
 					document.dom.transfer_within(child, *parent);
@@ -1999,9 +2739,6 @@ impl Undo {
 			}
 		}
 		for (parent, order) in self.parent_orders {
-			if !parent.is_some() {
-				continue;
-			}
 			let prefix = match document.dom.get_by_ref(parent) {
 				Some(instance) => {
 					let current = instance.children();
@@ -2037,7 +2774,8 @@ impl Undo {
 	}
 
 	/// Parents `referent` to `parent` (none: out of the world), keeping where it was.
-	fn reparent(&mut self, document: &mut Document, referent: Ref, parent: Ref) {
+	#[doc(hidden)]
+	pub fn reparent(&mut self, document: &mut Document, referent: Ref, parent: Ref) {
 		let Some(old) = document.dom.get_by_ref(referent).map(|instance| instance.parent()) else {
 			return;
 		};
@@ -2057,9 +2795,12 @@ impl Undo {
 	}
 }
 
-mod live;
+#[doc(hidden)]
+pub mod live;
 mod live_emitters;
-pub(crate) use live::{Changes, FileOverlay, LiveState};
+mod unread;
+mod flown;
+pub(crate) use live::Changes;
 
 /// A property's name for as long as the process runs: a resolution keys its channels by it without
 /// borrowing the playback ([`Resolved`] outlives the playback's growth in a live scene).
@@ -2068,7 +2809,7 @@ fn interned(name: &str) -> &'static str {
 }
 
 /// A motion key as its track holds it: its moment, the target's world CFrame then, its easing.
-fn track_key(motion: &Motion, rest: Affine3A, key: &MotionKey) -> Result<(f32, Affine3A, Option<String>, Option<String>)> {
+fn track_key(motion: &Motion, rest: Affine3A, key: &MotionKey) -> Result<Key<Affine3A>> {
 	let pose = if motion.relative { rest * affine(&key.cframe, Affine3A::IDENTITY)? } else { affine(&key.cframe, rest)? };
 	Ok((key.at, pose, key.easing.clone(), key.direction.clone()))
 }
@@ -2098,10 +2839,49 @@ fn file_timeline(instance: &Instance, prewarm: f32) -> Option<Timeline> {
 	Some(timeline)
 }
 
-/// The keys of instances' Visible-like tracks out of the world, by instance (their timeline and its keys' moments and values)
+/// The effects a playback takes out of the world and back, by instance: their timeline before that, and when each is in the world
 type OutOfWorld = std::collections::HashMap<Ref, (Timeline, Vec<(f32, bool)>)>;
 /// A reference property's keys: the instance, the property and each key's moment and referent
 type RefKeys = (Ref, &'static str, Vec<(f32, Ref)>);
+
+/// The most particles that are made of an emitter's bursts still out, the first of them first. A Roblox client makes about as many:
+/// all of an `Emit(24000)`, some 60,000 of an `Emit(100000)`, counted once the others' lifetimes had passed (studio-automation
+/// inbox-emit, 2026-12-27). It draws none while more than 16,000 are out ([`crate::render::particles`]).
+const MOST_OF_BURSTS: u64 = 1 << 16;
+
+/// How many particles are made of a burst of `count` alone, each giving `emit_count` of them (a legacy effect's; else one). What
+/// comes after the burst still counts all of it.
+#[doc(hidden)]
+pub fn made_of_burst(count: u32, emit_count: Option<u32>) -> u64 {
+	(u64::from(count) * u64::from(emit_count.unwrap_or(1))).min(MOST_OF_BURSTS)
+}
+
+/// The particles made of an emitter's bursts so far that may still be out at the next one, by the longest life there is.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct BurstsOut {
+	/// Each burst's particle time and how many were made of it
+	made: std::collections::VecDeque<(f32, u64)>,
+	out: u64,
+}
+
+impl BurstsOut {
+	/// How many particles are made of the next burst, at particle time `born`: as many as there is room for.
+	fn make(&mut self, born: f32, count: u32, emit_count: Option<u32>) -> u64 {
+		while let Some(&(before, made)) = self.made.front()
+			&& born - before > LONGEST_LIFE
+		{
+			self.made.pop_front();
+			self.out -= made;
+		}
+		let made = made_of_burst(count, emit_count).min(MOST_OF_BURSTS - self.out);
+		if made > 0 {
+			self.made.push_back((born, made));
+			self.out += made;
+		}
+		made
+	}
+}
 
 /// Where an action's effect events go: each effect's timeline, or, for an effect the playback takes out of the world
 /// and back, the timeline before that (`raw`, a live scene's: [`Resolved::out_of_world`]); each one given events is
@@ -2110,9 +2890,15 @@ struct TimelineSink<'m> {
 	timelines: &'m mut std::collections::HashMap<Ref, Timeline>,
 	raw: Option<&'m mut OutOfWorld>,
 	touched: Option<&'m mut std::collections::HashMap<Ref, [usize; 6]>>,
+	/// The effects' Enabled and TimeScale that [`Channel::switch_events`] gives, not the actions one by one
+	worked: Option<&'m std::collections::HashSet<(Ref, &'static str)>>,
 }
 
 impl TimelineSink<'_> {
+	fn takes(&self, referent: Ref, property: &'static str) -> bool {
+		self.worked.is_none_or(|worked| !worked.contains(&(referent, property)))
+	}
+
 	fn get(&mut self, referent: Ref) -> Option<&mut Timeline> {
 		let raw = self.raw.as_deref().is_some_and(|raw| raw.contains_key(&referent));
 		let timeline = if raw { self.raw.as_deref_mut().and_then(|map| map.get_mut(&referent)).map(|(timeline, _)| timeline) } else { self.timelines.get_mut(&referent) }?;
@@ -2142,6 +2928,19 @@ fn set_on(action: &Action, document: &Document, targets: Vec<Ref>, reach: Option
 	}
 }
 
+/// The frame a recording's clear at `time` belongs to when it notes that something left the world: r-engine writes that clear
+/// 0.00001 s after the frame's time rounded to five decimals, so up to one and a half of them after the frame, and an f32 holds
+/// both only to its own step there (0.00003 s after four minutes).
+fn left_in(grid: &[f32], time: f32) -> Option<f32> {
+	let frame = *grid[..grid.partition_point(|&frame| frame <= time)].last()?;
+	(time - frame <= 1.5e-5 + (time.next_up() - time)).then_some(frame)
+}
+
+/// The frame a clear at `time` empties its effects at.
+fn cleared_at(grid: &[f32], time: f32) -> f32 {
+	left_in(grid, time).unwrap_or_else(|| quantize(grid, time))
+}
+
 /// What an action does to the effects at or under its target: their switches, TimeScales, bursts and clears (to those
 /// of `reach` only when it is given: [`reached`]).
 fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: &[f32], sink: &mut TimelineSink<'_>, reach: Option<&[Ref]>) -> Result<()> {
@@ -2150,7 +2949,6 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 		Some(Emit::Mode(mode)) => Some(ByAttributes::parse(mode)?),
 		_ => None,
 	};
-	// where a count's burst leaves from, when the action says
 	// an emit's `cframe` and `partSize` (where a recording saw the emitter at the call) are checked but
 	// not used: a Roblox client spawns an Emit's particles at its next particle step, from where the
 	// emitter is then ([`Action::cframe`])
@@ -2162,14 +2960,14 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 	// a script's `effect.Enabled = false` or `effect.TimeScale = 0`: the target's own (or, with a class, every such effect's
 	// at or under it), as [`StateEvents::add`] sets them
 	let set_enabled = action.set.get("Enabled").and_then(|value| value.as_bool());
-	let set_scale = action.set.get("TimeScale").and_then(|value| value.as_f64()).map(|scale| (scale as f32).clamp(0.0, 1.0));
+	let set_scale = action.set.get("TimeScale").and_then(|value| value.as_f64()).map(|scale| props::time_scale_of(scale as f32));
 	if set_enabled.is_some() || set_scale.is_some() {
 		for referent in set_on(action, document, paths.get(&action.target)?, reach) {
 			let Some(instance) = document.dom.get_by_ref(referent) else {
 				continue;
 			};
 			let class = instance.class.as_str();
-			let (enabled, scale) = (set_enabled.filter(|_| switchable(class)), set_scale.filter(|_| timed(class)));
+			let (enabled, scale) = (set_enabled.filter(|_| switchable(class) && sink.takes(referent, "Enabled")), set_scale.filter(|_| timed(class) && sink.takes(referent, "TimeScale")));
 			if enabled.is_none() && scale.is_none() {
 				continue;
 			}
@@ -2196,7 +2994,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				continue;
 			}
 			let class = instance.class.as_str();
-			let does_enabled = action.enabled.is_some() && switchable(class);
+			let does_enabled = action.enabled.is_some() && switchable(class) && sink.takes(referent, "Enabled");
 			let does_scale = action.time_scale.is_some() && timed(class);
 			let does_emit = (class == "Explosion" && action.emit.is_some())
 				|| (class == "ParticleEmitter" && (matches!(action.emit, Some(Emit::Count(_))) || by_attributes.is_some()));
@@ -2216,7 +3014,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			if let Some(scale) = action.time_scale
 				&& does_scale
 			{
-				let scale = scale.clamp(0.0, 1.0);
+				let scale = props::time_scale_of(scale);
 				timeline.time_scale.push((quantize_step(grid, action.at), scale));
 				timeline.spawn_scale.push((at, scale));
 			}
@@ -2232,6 +3030,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				}
 			}
 			if action.clear {
+				let at = cleared_at(grid, action.at);
 				// what the frame's earlier actions emitted is among the "existing particles that have been emitted" and goes with
 				// the rest; what this action or a later one of the frame emits stays (the burst itself is kept, so later ones are unchanged)
 				for burst in timeline.emits[..emitted_before].iter_mut().filter(|burst| (burst.at - at).abs() < 1e-6) {
@@ -2252,18 +3051,23 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 /// Every property set or switched and every instance parented elsewhere or given another reference, their events in
 /// the actions' order (sorted by time after: [`Channel::finalize`]).
 #[derive(Default)]
-struct StateEvents {
-	channels: Vec<Channel>,
+#[doc(hidden)]
+pub struct StateEvents {
+	#[doc(hidden)]
+	pub channels: Vec<Channel>,
 	known: std::collections::HashMap<(Ref, &'static str), usize>,
 	parents: Vec<(Ref, Vec<(f32, Ref)>)>,
 	parent_by_ref: std::collections::HashMap<Ref, usize>,
 	refs: Vec<RefKeys>,
 	ref_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// A warning for each value left out ([`moved_property`])
+	unread: unread::Unread,
 }
 
 /// What [`StateEvents::add`] gave events (a live scene's take: [`live`]), each once or more.
 #[derive(Default)]
-struct StateTouched {
+#[doc(hidden)]
+pub struct StateTouched {
 	channels: Vec<usize>,
 	parents: Vec<usize>,
 	refs: Vec<usize>,
@@ -2272,23 +3076,53 @@ struct StateTouched {
 impl StateEvents {
 	/// The channel of a property of an instance, made when there is none.
 	fn channel(&mut self, document: &Document, referent: Ref, property: &str) -> usize {
-		// a content ID and the Content property that replaced it are one value in Roblox (`Image`
-		// sets ImageContent): one channel under the Content name, which files hold and r-object draws
-		let names = document.dom.get_by_ref(referent).and_then(|instance| super::load::content_names(instance.class.as_str(), property));
-		let property: &'static str = match names {
-			Some(names) => names.content,
-			None => interned(property),
+		let instance = document.dom.get_by_ref(referent);
+		let time = is_time(document, referent, property);
+		let names = instance.and_then(|instance| match property {
+			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
+			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
+			// (files keep it as "style")
+			"Style" | "style" if instance.class == "TrussPart" => Some(("Style", "style")),
+			_ => super::load::content_names(instance.class.as_str(), property).map(|names| (names.content, names.legacy)),
+		});
+		let (property, alias) = match names {
+			Some((name, other)) => (name, Some(other)),
+			// one time under two names, and ClockTime is the one drawn where a Lighting has both
+			None if time => ("ClockTime", None),
+			None => (interned(property), None),
 		};
 		let channels = &mut self.channels;
 		*self.known.entry((referent, property)).or_insert_with(|| {
-			let initial = document.dom.get_by_ref(referent).and_then(|instance| authored(instance, property));
-			channels.push(Channel { referent, property, alias: names.map(|names| names.legacy), initial, events: Vec::new(), keyframes: None, sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false });
+			// Restore what the file draws even when only the serialized property has a value.
+			let initial = instance.and_then(|instance| match alias {
+				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
+				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
+				Some("style") => Some(serde_json::json!(super::extract::truss_style(instance))),
+				None if property == "Health" && instance.class == "Humanoid" => Some(nonfinite::json(super::chrome::drawn_health(document, instance) as f64)),
+				_ => authored(instance, property),
+			});
+			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");
+			channels.push(Channel {
+				referent,
+				property,
+				alias,
+				integer_id,
+				brick_color: matches!(instance.and_then(|instance| props::get(instance, property)), Some(Variant::BrickColor(_))),
+				initial,
+				events: Vec::new(),
+				keyframes: Vec::new(),
+				sorted_keyframes: Vec::new(),
+				states: Vec::new(),
+				done: 0,
+				tweens: false,
+			});
 			channels.len() - 1
 		})
 	}
 
 	/// An action's sets, switches, new parents and references (to those of `reach` only when it is given: [`reached`]).
-	fn add(&mut self, action: &Action, document: &Document, paths: &Paths<'_>, grid: &[f32], reach: Option<&[Ref]>, mut touched: Option<&mut StateTouched>) -> Result<()> {
+	#[doc(hidden)]
+	pub fn add(&mut self, action: &Action, document: &Document, paths: &Paths<'_>, grid: &[f32], reach: Option<&[Ref]>, mut touched: Option<&mut StateTouched>) -> Result<()> {
 		let at = quantize(grid, action.at);
 		let mut targets = paths.get(&action.target)?;
 		let own = if action.set.is_empty() && action.parent.is_none() {
@@ -2297,15 +3131,15 @@ impl StateEvents {
 			set_on(action, document, if action.enabled.is_none() { std::mem::take(&mut targets) } else { targets.clone() }, reach)
 		};
 		for &referent in &own {
-			for (name, value) in &action.set {
+			for (name, value) in moved_sets(document, referent, &action.set, &mut self.unread).iter() {
 				// an instance reference names an instance by its path (null: none), as a beam is given
 				// its attachments after it appeared
 				if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_reference(instance, name)) {
 					let named = match value {
 						serde_json::Value::Null => Ref::none(),
-						serde_json::Value::String(path) if path.trim().is_empty() || path.trim() == "nil" => Ref::none(),
-						serde_json::Value::String(path) => paths.get(path)?.first().copied().with_context(|| format!("playback: {}.{name}: no instance {path:?}", path_of(document, referent)))?,
-						other => bail!("playback: {}.{name} is an instance reference: the path of the instance it names, or null for none, not {}", path_of(document, referent), shown(other)),
+						serde_json::Value::String(path) if matches!(super::load::trim_path(path), "" | "nil") => Ref::none(),
+						serde_json::Value::String(path) => paths.get(path)?.first().copied().with_context(|| format!("playback: {}.{name}: no instance {path:?}", document.path_of(referent)))?,
+						other => bail!("playback: {}.{name} is an instance reference: the path of the instance it names, or null for none, not {}", document.path_of(referent), shown(other)),
 					};
 					let name = interned(name);
 					let refs = &mut self.refs;
@@ -2319,11 +3153,22 @@ impl StateEvents {
 					}
 					continue;
 				}
-				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, value) else {
+				let time = if is_time(document, referent, name) { Some(time_value(name, value).with_context(|| format!("playback: {}.{name}", document.path_of(referent)))?) } else { None };
+				let Some(value) = nonfinite::taken(document.dom.get_by_ref(referent), name, time.as_ref().unwrap_or(value)) else {
 					continue;
 				};
+				let facet = Facet::of(document, referent, name);
+				if facet.is_some() {
+					Facet::check(&value).with_context(|| format!("playback: {}.{name}", document.path_of(referent)))?;
+				}
+				let name = if facet.is_some() { "CFrame" } else { name.as_str() };
 				let index = self.channel(document, referent, name);
-				self.channels[index].events.push((at, Event::Set(value)));
+				self.channels[index].check_asset(name, &value)?;
+				// (what doesn't add would leave the property as it was, without a word; any other wrong value is refused as it is set)
+				if facet.is_none() && value.get("add").is_some() {
+					self.channels[index].check_value(document, name, &value)?;
+				}
+				self.channels[index].events.push((at, Event::Set(value, facet)));
 				if let Some(touched) = touched.as_deref_mut() {
 					touched.channels.push(index);
 				}
@@ -2333,7 +3178,7 @@ impl StateEvents {
 			let parent = paths.parent(path)?;
 			for &referent in &own {
 				if parent.is_some() && descendants(document, referent).contains(&parent) {
-					bail!("playback: {} cannot go under {path:?}, which is in it", path_of(document, referent));
+					bail!("playback: {} cannot go under {path:?}, which is in it", document.path_of(referent));
 				}
 				let parents = &mut self.parents;
 				let idx = *self.parent_by_ref.entry(referent).or_insert_with(|| {
@@ -2351,7 +3196,7 @@ impl StateEvents {
 				for &referent in reached(document, target, reach).iter() {
 					if document.dom.get_by_ref(referent).is_some_and(|instance| switches(action, instance, referent, &targets)) {
 						let index = self.channel(document, referent, "Enabled");
-						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled))));
+						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), None)));
 						if let Some(touched) = touched.as_deref_mut() {
 							touched.channels.push(index);
 						}
@@ -2370,37 +3215,34 @@ struct Settings {
 	viewer: Vec<ViewerKey>,
 	trail_eye: Option<[f32; 3]>,
 	device: Option<String>,
+	streams: Option<StreamShare>,
 	frames: Option<Vec<f32>>,
-	/// A recording of play ([`Playback::play`])
-	play: bool,
 	/// Whether it has an action or a tween (events the grid times)
 	events: bool,
+	/// How many tweens it has
+	tweens: usize,
 	/// The latest of its actions' and tweens' moments, ten seconds on ([`Playback::latest`]); None without any
 	events_latest: Option<f32>,
 }
 
 impl Settings {
 	fn of(playback: &Playback) -> Self {
-		let ats = playback.actions.iter().map(|action| action.at).chain(playback.tweens.iter().map(|tween| tween.at));
-		let events_latest = ats.map(|at| at + 10.0).reduce(f32::max);
 		Self {
 			prewarm: playback.prewarm,
 			viewer: playback.viewer.clone(),
 			trail_eye: playback.trail_eye,
 			device: playback.device.clone(),
+			streams: playback.streams,
 			frames: playback.frames.clone(),
-			play: playback.play,
 			events: !playback.actions.is_empty() || !playback.tweens.is_empty(),
-			events_latest,
+			tweens: playback.tweens.len(),
+			events_latest: playback.events_latest(),
 		}
 	}
 
 	/// [`Playback::latest`]
 	fn latest(&self, time: f32) -> f32 {
-		match self.events_latest {
-			Some(latest) => time.max(latest),
-			None => time,
-		}
+		grid_end(self.events_latest, self.frames.is_some(), time)
 	}
 }
 
@@ -2427,7 +3269,7 @@ pub struct Resolved<'a> {
 	time: f32,
 	/// Every frame up to `latest`: the times events wait for
 	grid: Vec<f32>,
-	/// The last time `grid` covers: ten seconds past the last event, or the moment drawn after that
+	/// The last time `grid` covers ([`grid_end`])
 	latest: f32,
 	tracks: Vec<Track>,
 	/// The tracks each of the playback's motions made, in its order (a live scene adds keys to them: [`live`])
@@ -2442,7 +3284,10 @@ pub struct Resolved<'a> {
 	/// [`Undo::restore`]), so later moments need not walk the document again, and `moving` as that walk
 	/// left it (what a moment's history then reads, as when each moment walked)
 	movers: std::sync::OnceLock<Movers>,
-	timelines: std::collections::HashMap<Ref, Timeline>,
+	#[doc(hidden)]
+	pub timelines: std::collections::HashMap<Ref, Timeline>,
+	/// Original seeds for emitters affected by parent actions.
+	emitter_seeds: std::collections::HashMap<Ref, u64>,
 	/// The effects the playback takes out of the world and back: their timelines before that, and when each is in the
 	/// world ([`Timeline::in_world`])
 	out_of_world: OutOfWorld,
@@ -2451,6 +3296,10 @@ pub struct Resolved<'a> {
 	channels: Vec<Channel>,
 	/// Index in `channels` by `(referent, property)` for O(1) lookup.
 	channel_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// Those of a Rate, by their emitter: most emitters have none.
+	rate_channels: std::collections::HashMap<Ref, usize>,
+	/// The same of an Acceleration, Drag and LockedToPart.
+	force_channels: std::collections::HashMap<Ref, [Option<usize>; 3]>,
 	/// Every instance parented elsewhere: (time, parent; none out of the world), in time order.
 	parents: Vec<(Ref, Vec<(f32, Ref)>)>,
 	/// Index in `parents` by moved referent for O(1) lookup.
@@ -2458,69 +3307,118 @@ pub struct Resolved<'a> {
 	/// Every instance reference set (a beam given its attachments after it appeared): (instance,
 	/// property, (time, the instance it names; none for null) in time order).
 	refs: Vec<RefKeys>,
+	ref_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// Only implicit model pivots need their possible part contributors.
+	birth_boxes: parking_lot::Mutex<std::collections::HashMap<Ref, std::sync::Arc<BirthBox>>>,
+	birth_children: std::sync::OnceLock<std::collections::HashMap<Ref, Vec<Ref>>>,
 	/// Where the file has each of `parents`' instances, and what it has each of `refs`' references name.
 	homes: Vec<Ref>,
 	named: Vec<Ref>,
 	/// The forced switches of every instance they reach ([`Action::force`]): (time, on), in time order.
 	forced: std::collections::HashMap<Ref, Vec<(f32, bool)>>,
 	/// Each Rate emitter's monotonic accumulator and live-birth ring through the last grid frame
-	/// drawn ([`Resolved::apply_history_timed`]), keyed by `(referent, seed)` so multi-system
-	/// legacy effects never collide.
-	scans: parking_lot::Mutex<std::collections::HashMap<(Ref, u64, u64), RateScan>>,
+	/// drawn ([`Resolved::apply_history_timed`]), by its instance and which of its systems it is
+	/// ([`system_key`]).
+	scans: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), RateScan>>,
+	/// What a stream at the viewer's camera keeps of its births in the step to each frame so far ([`StreamShare::at_camera`]), and
+	/// where that camera is at the frame before (empty: every stream keeps all of its own).
+	shares: parking_lot::RwLock<Vec<(f64, Vec3)>>,
 	/// Each Trail's incremental grid scan up to the last frame drawn, so later moments append new
 	/// grid points instead of replaying from `t = 0`.
-	trails: parking_lot::Mutex<std::collections::HashMap<Ref, TrailScan>>,
+	#[doc(hidden)]
+	pub trails: parking_lot::Mutex<std::collections::HashMap<Ref, TrailScan>>,
 	/// Each Beam's incremental grid scroll offset up to the last frame drawn.
 	beams: parking_lot::Mutex<std::collections::HashMap<Ref, BeamScan>>,
+	/// Scroll through the frames a live recording has forgotten. A correction replays only the retained suffix.
+	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
+	/// The same for a changed Rate: its emitter's scan as it stood at the last frame forgotten.
+	rate_prefixes: std::collections::HashMap<(Ref, u64), RateScan>,
 	/// Each emitter's viewer-masked timeline (with precomputed [`ScaleCurve`]s) over the grid
 	/// ([`Resolved::watched_timeline`]), worked out once per grid.
-	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64, u64), std::sync::Arc<Timeline>>>,
+	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), std::sync::Arc<Timeline>>>,
 	/// What Roblox's own GUI is read from over the recording, with the local player and the stats it was read
 	/// for ([`Resolved::chrome_track`]).
-	chrome: parking_lot::Mutex<Option<(ChromePlaces, std::sync::Arc<super::chrome::Track>)>>,
+	chrome: parking_lot::Mutex<Option<ChromeTrack>>,
 	/// What a live scene keeps from frame to frame beside ([`live`])
 	live: Option<Box<live::Extra>>,
 	/// The history's fast forms ([`history_fast`]), a live scene's only ([`Self::for_live`]); off, it works out every
 	/// moment as before them
 	fast: bool,
-	#[cfg(test)]
-	trail_full_scans: std::sync::atomic::AtomicUsize,
-	#[cfg(test)]
-	trail_frames_scanned: std::sync::atomic::AtomicUsize,
+	#[doc(hidden)]
+	pub trail_full_scans: std::sync::atomic::AtomicUsize,
+	#[doc(hidden)]
+	pub trail_frames_scanned: std::sync::atomic::AtomicUsize,
+	#[doc(hidden)]
+	pub trail_points_visited: std::sync::atomic::AtomicUsize,
 	/// (made from the playback; it reads nothing of it after: [`Settings`])
 	_playback: std::marker::PhantomData<&'a Playback>,
+	/// What it says of values it left out ([`StateEvents`])
+	unread: unread::Unread,
 }
 
 /// The local player and its stats.
 type ChromePlaces = (Option<Ref>, Vec<Ref>);
 
+/// What Roblox's own GUI is read from: whom it was read for, how far the frames went where the recording lists none
+/// ([`Resolved::unlisted_end`]), and what was read.
+type ChromeTrack = (ChromePlaces, Option<f32>, std::sync::Arc<super::chrome::Track>);
+
+struct BirthBox {
+	fixed: Vec<super::beams::TreePart>,
+	/// The box of the `fixed` ones.
+	still: Option<super::beams::PartsBox>,
+	/// Parts with a varying pose, size or ancestor, whether to check membership, and their place in the model's tree.
+	parts: Vec<(Ref, bool, usize)>,
+}
+
+#[derive(Default)]
 struct Movers {
 	list: Vec<Mover>,
 	at_rest: std::collections::HashMap<Ref, Option<usize>>,
 	/// Exact time-invariant `tracks[index].rest.inverse() * part_rest` for moving parts carried by
 	/// an ancestor track (`tracks[index].referent != part`), captured once on the rest document.
 	part_in_track: std::collections::HashMap<Ref, (usize, Affine3A)>,
+	/// A carried pivot cannot be recovered from today's pose after a large translation.
+	model_rest: std::collections::HashMap<Ref, Affine3A>,
 }
 
-/// An instance a track moves ([`Resolved::apply_state`]): a part (its CFrame), a model (its pivot) or a
-/// moving attachment (placed under its parent), with its nearest moving target.
+impl Movers {
+	fn add(&mut self, r: &Resolved<'_>, file: &Document, instance: &Instance) {
+		let referent = instance.referent();
+		if props::is_a(instance, "BasePart") {
+			if let Some(index) = r.track_of(file, referent) {
+				self.list.push(Mover::Part(referent, index));
+				if r.tracks[index].referent != referent && let Some(rest) = props::cframe(instance, "CFrame") {
+					self.part_in_track.insert(referent, (index, r.tracks[index].rest.inverse() * rest));
+				}
+			}
+		} else if props::is_a(instance, "Model") && let Some(index) = r.track_of(file, referent) {
+			self.list.push(Mover::Model(referent, index));
+			if r.tracks[index].referent != referent && let Some(rest) = props::cframe(instance, "WorldPivotData") {
+				self.model_rest.insert(referent, rest);
+			}
+		}
+	}
+}
+
+/// Parts and model pivots move before local property overrides. World-keyed attachments follow afterwards.
 #[derive(Clone, Copy)]
 enum Mover {
 	Part(Ref, usize),
 	Model(Ref, usize),
-	Attachment(Ref, usize),
 }
 
 /// Whether a live scene's history takes its fast forms ([`Resolved::for_live`]); `R_OBJECT_LIVE_HISTORY_FAST=0` puts back the
 /// forms before them exactly. A scene drawn once (`r-object render`, `r-object video`) never takes them. On, a live scene works out
 /// each emitter's history from the frame before where it is worked out the same way each frame
 /// ([`live_emitters::LiveEmitters`]), and each trail's and beam's from theirs; what it hands the draw is what the forms
-/// before hand it, bit for bit. So an emitter on a moving part is worked out again each frame as before: its particles
-/// start at the track's pose at their frame times the pose's inverse at the moment drawn times the emitter's frame
+/// before hand it, bit for bit. An emitter on a moving part goes on too, its births' places worked out again each frame: its
+/// particles start at the track's pose at their frame times the pose's inverse at the moment drawn times the emitter's frame
 /// drawn, which differs by a last bit from moment to moment. (Its exact place on the track, as a trail's attachment's
 /// is, held from frame to frame but drew a few pixels a level apart in `r-object video`.) Its births keep the particles it
 /// draws none of, as before: they take room under the 4,096 a Rate's births fill.
-pub(crate) fn history_fast() -> bool {
+#[doc(hidden)]
+pub fn history_fast() -> bool {
 	static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*FAST.get_or_init(|| !std::env::var("R_OBJECT_LIVE_HISTORY_FAST").is_ok_and(|value| value.trim() == "0"))
 }
@@ -2533,13 +3431,6 @@ fn beam_scroll_kept() -> bool {
 	*ON.get_or_init(|| !std::env::var("R_OBJECT_BEAM_SCROLL_KEPT").is_ok_and(|value| value.trim() == "0"))
 }
 
-/// Whether a recording of play's beams scroll from its first frame after moment 0 (unless `R_OBJECT_BEAM_SCROLL_FIRST_DRAWN=0`:
-/// from moment 0, as before). [`Resolved::drawn_frame`]
-fn beam_scroll_first_drawn() -> bool {
-	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	*ON.get_or_init(|| !std::env::var("R_OBJECT_BEAM_SCROLL_FIRST_DRAWN").is_ok_and(|value| value.trim() == "0"))
-}
-
 /// One birth recorded by [`RateScan`] so forward steps materialize still-living particles without
 /// re-scanning already-processed grid frames.
 #[derive(Clone, Copy)]
@@ -2550,12 +3441,61 @@ struct RateBirth {
 	stream: u64,
 }
 
+/// An emitter's Rate over time ([`Resolved::rates`]): what changes it, where anything does, and what it is now.
+#[derive(Clone, Copy)]
+struct Rates<'a> {
+	channel: Option<&'a Channel>,
+	/// Until something changes it
+	file: f32,
+}
+
+impl<'a> Rates<'a> {
+	/// Of a ParticleEmitter whose Rate nothing changes.
+	fn of_file(emitter: &Instance) -> Self {
+		Self { channel: None, file: Self::drawn(props::f32(emitter, "Rate", 20.0)) }
+	}
+
+	fn of(channel: &'a Channel) -> Self {
+		// (as extraction reads it: one that is not a finite number is written as a word)
+		let file = channel.initial.as_ref().and_then(nonfinite::number).map_or(20.0, |rate| rate as f32);
+		Self { channel: Some(channel), file: Self::drawn(file) }
+	}
+
+	// (a clamp would leave NaN, which extraction reads as the most there can be)
+	#[allow(clippy::manual_clamp)]
+	fn drawn(rate: f32) -> f32 {
+		rate.min(super::particles::MAX_RATE).max(0.0)
+	}
+
+	/// Whether it emits at some moment: one whose Rate changed may have, whatever it is now.
+	fn any(&self) -> bool {
+		self.channel.is_some() || self.file > 0.0
+	}
+
+	fn at(&self, t: f32) -> f32 {
+		self.channel.and_then(|channel| channel.at_f32(t)).map_or(self.file, Self::drawn)
+	}
+
+	/// Whether it is the `other`'s at each of `frames`.
+	fn same(&self, other: &Self, frames: &[f32]) -> bool {
+		let (Some(&first), Some(&last)) = (frames.first(), frames.last()) else { return true };
+		let same = |t: f32| self.at(t).to_bits() == other.at(t).to_bits();
+		let channels = [self.channel, other.channel];
+		if channels.iter().flatten().any(|channel| channel.tweens || !channel.keyframes.is_empty()) {
+			return frames.iter().copied().all(same);
+		}
+		same(first) && channels.iter().flatten().flat_map(|channel| &channel.states).map(|(at, _)| *at).filter(|at| *at > first && *at <= last + 1e-6).all(same)
+	}
+}
+
 /// An emitter's Rate accumulator after frame `index - 1` of the grid, made at the moment `time` for
-/// this `rate` and longest lifetime. With non-negative `TimeScale`, births already expired at `time`
+/// this `rate` (the file's) and longest lifetime. With non-negative `TimeScale`, births already expired at `time`
 /// stay expired at every later moment, so forward steps drop expired entries from `live` and advance
 /// only across newly-reached grid frames `index..frames.len()`.
 #[derive(Clone)]
 struct RateScan {
+	/// The previous view while a scan travels between resolutions or has no live slot.
+	mask: Option<std::sync::Arc<Timeline>>,
 	/// The Rate spawns before each burst (in the timeline's emits' order) the scan has passed.
 	burst_rates: Vec<u64>,
 	time: f32,
@@ -2568,25 +3508,63 @@ struct RateScan {
 	previous: Option<f32>,
 	stream: u64,
 	live: std::collections::VecDeque<RateBirth>,
+	/// The latest birth, an Emit's or Rate's, dead or cleared since too: its frame and its moment by the particle and the spawning clock.
+	newest: Option<(f32, f32, f32)>,
+	/// Where the last frame switched the emitter off, the calls its step went by: one that comes later for that frame can change them.
+	stopped: Option<(f32, bool)>,
+	/// What its clocks were at the last frame, bit for bit ([`RateScan::on_clocks`]).
+	clocks: Option<[u32; 2]>,
 	capped: bool,
 }
 
 impl RateScan {
 	/// A scan from the grid's first frame.
 	fn new(time: f32, rate: f32, longest: f32) -> Self {
-		Self { burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false, previous: None, stream: 0, live: std::collections::VecDeque::new(), capped: false }
+		Self {
+			mask: None,
+			burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false,
+			previous: None, stream: 0, live: std::collections::VecDeque::new(), newest: None, stopped: None, clocks: None, capped: false,
+		}
+	}
+
+	/// Goes on from this one on `timeline`, whose clocks can have been worked out anew since.
+	fn taken_up(mut self, timeline: &Timeline, start: f32) -> Self {
+		for birth in &mut self.live {
+			(birth.pt, birth.cur_s) = (timeline.particle_time(start, birth.frame), timeline.spawn_time(start, birth.frame));
+		}
+		if let Some((at, born, spawned)) = &mut self.newest {
+			(*born, *spawned) = (timeline.particle_time(start, *at), timeline.spawn_time(start, *at));
+		}
+		self
+	}
+
+	/// Whether its last frame has the moments on `timeline` it had: a TimeScale that comes late for that frame moves them, and those
+	/// of the particles emitted in it.
+	fn on_clocks(&self, timeline: &Timeline, start: f32) -> bool {
+		self.clocks_at(timeline, start) == self.clocks
+	}
+
+	fn clocks_at(&self, timeline: &Timeline, start: f32) -> Option<[u32; 2]> {
+		self.previous.map(|at| [timeline.particle_time(start, at), timeline.spawn_time(start, at)].map(f32::to_bits))
+	}
+
+	/// Whether a Rate set at `at` changes a step it took: each counts with the Rate of the frame before.
+	fn counted(&self, at: f32) -> bool {
+		self.previous.is_some_and(|previous| at < previous - 1e-6)
 	}
 
 	/// Steps Rate's accumulator through `frames` from `index` on (the playback's frames through the moment drawn; module
 	/// docs of [`Resolved::emitter_history`]'s Rate). The births already dead at `now` leave the live ring first; a
-	/// `monotonic` clock's births go into it, the others to `direct` (frame, particle time, spawn time, stream). The
-	/// substeps taken.
+	/// `monotonic` clock's births go into it, the first [`RATE_HELD`] of the others to `direct` (frame, particle time, spawn time,
+	/// stream). Of the births due in the step to a frame it makes the `share` of that frame's index ([`Resolved::shares`]). The substeps taken.
 	#[allow(clippy::too_many_arguments)]
-	fn step(&mut self, frames: &[f32], timeline: &Timeline, start: f32, now: f32, cleared: f32, longest: f32, rate: f64, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) -> u64 {
+	fn step(&mut self, frames: &[f32], share: impl Fn(usize) -> f64, timeline: &Timeline, start: f32, now: f32, cleared: f32, longest: f32, rates: Rates<'_>, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) -> u64 {
 		while self.live.front().is_some_and(|birth| birth.frame < cleared || (now - birth.pt).max(0.0) > longest) {
 			self.live.pop_front();
 		}
 		self.capped = false;
+		let mut direct_room = RATE_HELD;
+		let constant = rates.channel.is_none().then_some(f64::from(rates.file));
 		let mut previous_spawn = self.previous.map(|prev| timeline.spawn_time(start, prev));
 		let mut substeps = 0u64;
 		let frame_count = frames.len();
@@ -2594,9 +3572,22 @@ impl RateScan {
 		while index < frame_count {
 			let frame = frames[index];
 			while self.burst_rates.len() < timeline.emits.len() && timeline.emits[self.burst_rates.len()].at <= frame + 1e-6 {
+				let burst = &timeline.emits[self.burst_rates.len()];
+				if burst.count > 0 {
+					self.newest = Some((burst.at, timeline.particle_time(start, burst.at), timeline.spawn_time(start, burst.at)));
+				}
 				self.burst_rates.push(self.stream);
 			}
 			let enabled = timeline.enabled_at(frame);
+			// The frame an emitter is switched off in still counts its Rate, but only while it holds a particle: a client 0.751 steps
+			// no emitter that is off and empty. So one switched off and cleared in one frame, in either order, shows none, and one that
+			// also emits after its Clear shows that frame's Rate too (render::recorded_stray_particles_tests). Of a Lifetime
+			// that is a range or changes, the longest counts.
+			self.stopped = (self.on && !enabled).then(|| timeline.calls_at(frame));
+			let steps = self.stopped.is_none_or(|(cleared, _)| {
+				let (now, spawn_now) = (timeline.particle_time(start, frame), timeline.spawn_time(start, frame));
+				self.newest.is_some_and(|(at, born, spawned)| at >= cleared && !expired((now - born).max(0.0), (spawn_now - spawned).max(0.0), longest.min(LONGEST_LIFE)))
+			});
 			// Contiguous disabled span: neither `on` nor `enabled` produces births or mutates
 			// accumulator state; jump straight to the next enable event while keeping the exact
 			// `previous` frame needed for its `deferred` head start.
@@ -2621,29 +3612,41 @@ impl RateScan {
 			}
 			substeps += 1;
 			let mut frame_spawn = None;
-			if self.on && let Some(prev) = self.previous {
+			if self.on && steps && let Some(prev) = self.previous {
 				let prev_s = previous_spawn.unwrap_or_else(|| timeline.spawn_time(start, prev));
 				let cur_s = timeline.spawn_time(start, frame);
 				frame_spawn = Some(cur_s);
-				let (counted, rest) = emission_step(cur_s - prev_s, frame - prev);
-				self.accumulated += rate * (self.deferred + counted);
+				let (counted, rest) = emission_step(if timeline.runs(prev) { cur_s - prev_s } else { 0.0 }, frame - prev);
+				let rate = match constant {
+					Some(rate) => rate,
+					None => f64::from(rates.at(prev)),
+				};
+				self.accumulated += rate * StreamShare::for_rate(share(index), rate) * (self.deferred + counted);
 				self.deferred = rest;
-				if self.accumulated > 1.0 + RATE_WHOLE {
+				let (emitted, left) = whole_particles(self.accumulated);
+				if emitted > 0 {
+					self.accumulated = left;
+					let before = self.stream;
+					// (far below u64's end, for the bursts' particles counted on top)
+					self.stream = (before + emitted).min(1 << 62);
 					let pt = timeline.particle_time(start, frame);
 					let age = (now - pt).max(0.0);
-					while self.accumulated > 1.0 + RATE_WHOLE {
-						self.accumulated -= 1.0;
-						self.stream += 1;
-						if frame >= cleared && age <= longest {
-							if monotonic && !self.capped {
-								if self.live.len() < 8192 {
-									self.live.push_back(RateBirth { frame, pt, cur_s, stream: self.stream });
-								} else {
-									self.capped = true;
-								}
-							} else if !monotonic {
-								direct(frame, pt, cur_s, self.stream);
+					self.newest = Some((frame, pt, cur_s));
+					if frame >= cleared && age <= longest {
+						// they share all but their number, so only those there is room for are listed
+						let room = if monotonic { RATE_HELD.saturating_sub(self.live.len()) } else { direct_room };
+						let listed = (self.stream - before).min(room as u64);
+						for stream in before + 1..=before + listed {
+							if monotonic {
+								self.live.push_back(RateBirth { frame, pt, cur_s, stream });
+							} else {
+								direct(frame, pt, cur_s, stream);
 							}
+						}
+						if monotonic {
+							self.capped |= self.stream - before > listed;
+						} else {
+							direct_room -= listed as usize;
 						}
 					}
 				}
@@ -2656,7 +3659,7 @@ impl RateScan {
 						let prev_s = previous_spawn.unwrap_or_else(|| timeline.spawn_time(start, prev));
 						let cur_s = frame_spawn.unwrap_or_else(|| timeline.spawn_time(start, frame));
 						frame_spawn = Some(cur_s);
-						emission_step(cur_s - prev_s, frame - prev).1
+						emission_step(if timeline.runs(prev) { cur_s - prev_s } else { 0.0 }, frame - prev).1
 					}
 					None => 0.0,
 				};
@@ -2667,7 +3670,20 @@ impl RateScan {
 			index += 1;
 		}
 		self.index = frame_count;
+		self.clocks = self.clocks_at(timeline, start);
 		substeps
+	}
+}
+
+/// The properties that move an emitter's particles on their way ([`flown::Forces`]).
+const FORCES: [&str; 3] = ["Acceleration", "Drag", "LockedToPart"];
+
+/// Notes those of the `channels` from `first` on that move an emitter's particles ([`Resolved::force_channels`]).
+fn note_forces(noted: &mut std::collections::HashMap<Ref, [Option<usize>; 3]>, channels: &[Channel], first: usize) {
+	for (index, channel) in channels.iter().enumerate().skip(first) {
+		if let Some(force) = FORCES.iter().position(|name| *name == channel.property) {
+			noted.entry(channel.referent).or_default()[force] = Some(index);
+		}
 	}
 }
 
@@ -2678,9 +3694,201 @@ struct EmitterPlace {
 	parent_now: Affine3A,
 	track: Option<usize>,
 	anchor: TrailAnchor,
+	/// Its parent or a local CFrame can differ between births.
+	historical: bool,
+	/// A legacy system's own frame on its mount
+	offset: Option<Affine3A>,
 	/// It stays where it is whatever moves (`parent_now` is its own frame): a legacy system with no mount, an emitter
 	/// outside a part or an attachment
 	fixed: bool,
+}
+
+impl EmitterPlace {
+	/// Where `referent`, the emitter that emits from there, is over time.
+	fn frames<'a>(&'a self, document: &'a Document, referent: Ref) -> EmitterFrames<'a> {
+		EmitterFrames { anchor: &self.anchor, source: self.historical.then_some((document, referent)), mount: self.offset.map(|offset| (self.parent, offset)) }
+	}
+}
+
+/// When an effect is drawn, whatever moves it: in the world, and where its class needs one in a part or an attachment. Its emitters are out of
+/// the view while it isn't.
+struct Held<'a> {
+	spans: &'a [(f32, bool)],
+	/// Where it needs a part or an attachment and the playback parents it
+	parented: Option<(&'a Document, Ref)>,
+}
+
+impl Held<'_> {
+	fn at(&self, r: &Resolved<'_>, t: f32) -> bool {
+		self.spans[..self.spans.partition_point(|&(at, _)| at <= t + 1e-6)].last().is_none_or(|&(_, inside)| inside)
+			&& self.parented.is_none_or(|(document, referent)| {
+				document.dom.get_by_ref(r.birth_parent(document, referent, t)).is_some_and(|parent| props::is_a(parent, "BasePart") || props::is_a(parent, "Attachment"))
+			})
+	}
+}
+
+/// What the box is made of that an emitter is culled by, as it was set in each frame. A client goes by that: in recording view-1 of 2026-12-27
+/// (studio-automation, two takes) emitters behind the camera whose Size, Speed or Acceleration bring their box into the view after 3 seconds
+/// show what they emitted from then on, not what the 3 seconds would have given them, and one whose Size had it in the view for the 3 seconds
+/// and doesn't any more keeps those particles.
+struct Ways<'a> {
+	document: &'a Document,
+	emitter: &'a super::particles::ParticleEmitter,
+	/// What changes any of it ([`Resolved::sent_by`])
+	sent_by: Vec<&'a Channel>,
+	/// What [`Ways::at`] gives from this moment on, all that `emitter` holds
+	from: f32,
+	now: (super::particles::Way, f32, Vec3),
+	/// Which state each of `sent_by` was in where it was last read, and what [`Ways::at`] gave there
+	read: Option<(Vec<usize>, (super::particles::Way, f32, Vec3))>,
+}
+
+impl Ways<'_> {
+	/// Its way in the frame `t`, how fast a legacy system rises, and the box that one's particles leave from.
+	fn at(&mut self, t: f32) -> (super::particles::Way, f32, Vec3) {
+		if self.sent_by.is_empty() || t + 1e-6 >= self.from {
+			return self.now;
+		}
+		let states: Vec<usize> = self.sent_by.iter().map(|channel| channel.states.partition_point(|(at, _)| *at <= t + 1e-6)).collect();
+		let steady = self.sent_by.iter().all(|channel| !channel.tweens && channel.keyframes.is_empty());
+		if steady && let Some((read, given)) = &self.read && *read == states {
+			return *given;
+		}
+		let given = self.read_at(t);
+		self.read = Some((states, given));
+		given
+	}
+
+	fn read_at(&self, t: f32) -> (super::particles::Way, f32, Vec3) {
+		let Some(instance) = self.emitter.referent.and_then(|referent| self.document.dom.get_by_ref(referent)) else { return self.now };
+		let mut then = rbx_dom_weak::InstanceBuilder::new(instance.class);
+		for name in sent_by_names(instance) {
+			let held = props::get(instance, name);
+			let value = match self.sent_by.iter().find(|channel| channel.property == *name) {
+				Some(channel) => {
+					let kind = held.cloned().or_else(|| sent_kind(name, instance));
+					channel.at(t).or_else(|| channel.initial.clone()).and_then(|value| channel.primary_variant(&value, kind.as_ref()).ok())
+				}
+				None => held.cloned(),
+			};
+			if let Some(value) = value {
+				then = then.with_property(*name, value);
+			}
+		}
+		let then = rbx_dom_weak::WeakDom::new(then);
+		match &self.emitter.reference {
+			None => (super::particles::Sends::of(then.root()).way(), 0.0, self.emitter.size),
+			Some(reference) => {
+				let sent = reference.sent(then.root());
+				(super::particles::Sends { speed: sent.speed, largest: sent.largest, ..self.emitter.sends() }.way(), sent.rise, sent.spawn)
+			}
+		}
+	}
+
+	/// Its way in the frame `t` where its place is `cframe`, and the size of its part or of the box a legacy system's particles leave from.
+	fn placed(&mut self, r: &Resolved<'_>, mount: EmitterFrames<'_>, size_channel: Option<&Channel>, t: f32, cframe: &Affine3A) -> (super::particles::Way, Vec3) {
+		let (way, rise, size) = self.at(t);
+		if self.emitter.mount.is_none() {
+			return (way, mount.size_at(r, self.emitter, size_channel, t));
+		}
+		// (a system that sends its particles outwards lies on its side: scene::legacy)
+		let up = if self.emitter.shape == 2 { cframe.matrix3.x_axis } else { cframe.matrix3.y_axis };
+		(way.accelerated(Vec3::from(up).normalize_or(Vec3::Y) * rise), size)
+	}
+
+	/// The box there.
+	fn bounds(&mut self, r: &Resolved<'_>, mount: EmitterFrames<'_>, size_channel: Option<&Channel>, t: f32, cframe: &Affine3A) -> (Vec3, Vec3) {
+		let (way, size) = self.placed(r, mount, size_channel, t, cframe);
+		way.bounds(cframe, size)
+	}
+}
+
+/// The properties of an effect that [`Ways`] goes by.
+fn sent_by_names(instance: &Instance) -> &'static [&'static str] {
+	match instance.class.as_str() {
+		"ParticleEmitter" => &super::particles::SENT_BY,
+		"Fire" | "Smoke" => &super::legacy::SENT_BY,
+		_ => &[],
+	}
+}
+
+/// A value of the type one of them has, for an instance that doesn't hold it.
+fn sent_kind(name: &str, instance: &Instance) -> Option<Variant> {
+	use rbx_dom_weak::types::{Enum, NumberRange, NumberSequence, Vector2, Vector3};
+	Some(match name {
+		"Speed" | "Lifetime" => NumberRange::new(5.0, 5.0).into(),
+		"Size" if instance.class == "ParticleEmitter" => NumberSequence { keypoints: Vec::new() }.into(),
+		"Size" | "Heat" | "RiseVelocity" | "Drag" => Variant::Float32(0.0),
+		"SpreadAngle" => Vector2::new(0.0, 0.0).into(),
+		"Acceleration" => Vector3::new(0.0, 0.0, 0.0).into(),
+		"EmissionDirection" => Enum::from_u32(1).into(),
+		"LockedToPart" => Variant::Bool(false),
+		_ => return None,
+	})
+}
+
+/// Births and the viewer must sample the same mount, including its rounding.
+#[derive(Clone, Copy)]
+struct EmitterFrames<'a> {
+	anchor: &'a TrailAnchor,
+	source: Option<(&'a Document, Ref)>,
+	/// What a legacy system follows (its instance's parent, or a ForceField's torso), and its own frame on it
+	/// ([`EmitterPlace::offset`])
+	mount: Option<(Ref, Affine3A)>,
+}
+
+impl EmitterFrames<'_> {
+	/// The bounds at the particle step belong to the same parent as its frame.
+	fn size_at(self, r: &Resolved<'_>, emitter: &super::particles::ParticleEmitter, size_channel: Option<&Channel>, time: f32) -> Vec3 {
+		if let Some((document, id)) = self.source && self.mount.is_none() && r.parent_by_ref.contains_key(&id) {
+			let parent = r.birth_parent(document, id, time);
+			let Some(part) = document.dom.get_by_ref(parent).filter(|instance| props::is_a(instance, "BasePart")) else {
+				return Vec3::ZERO;
+			};
+			return r.channel(parent, "Size").and_then(|channel| channel.part_size_at(time))
+				.unwrap_or_else(|| props::vec3(part, "Size", Vec3::new(4.0, 1.0, 2.0)));
+		}
+		size_channel.and_then(|channel| channel.part_size_at(time)).unwrap_or(emitter.size)
+	}
+
+	/// A property override on a tracked attachment can expose the track of a
+	/// supporting part. An unrelated track's first key must not restart this scan.
+	fn changed_from(self, r: &Resolved<'_>, live: &live::Extra) -> f32 {
+		let mut from = match *self.anchor {
+			TrailAnchor::Dynamic { track, .. } | TrailAnchor::Tracked { track, .. } => live.track_from.get(&track).copied().unwrap_or(f32::INFINITY),
+			TrailAnchor::Static { .. } => f32::INFINITY,
+		};
+		let Some((document, emitter)) = self.source else { return from };
+		from = from.min(live.written_from);
+		if live.track_from.is_empty() {
+			return from;
+		}
+		if r.parent_by_ref.contains_key(&emitter) {
+			return from.min(live.motion_from);
+		}
+		for at in r.birth_chain(document, r.birth_mount(document, emitter, self.mount.map(|(mount, _)| mount), r.time), r.time) {
+			if r.changing_mount(at) || document.dom.get_by_ref(at).is_some_and(|instance| {
+				props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot") && r.birth_primary(document, at, r.time).is_none()
+					&& (r.channel(at, "WorldPivotData").is_some() || props::cframe(instance, "WorldPivotData").is_none())
+			}) {
+				return from.min(live.motion_from);
+			}
+			let track = r.birth_track(at);
+			if let Some(changed) = track.and_then(|track| live.track_from.get(&track)) {
+				from = from.min(*changed);
+			}
+		}
+		from
+	}
+
+	fn sample(self, r: &Resolved<'_>, time: f32) -> Affine3A {
+		if let Some((document, emitter)) = self.source
+			&& let Some(frame) = r.birth_frame(document, r.birth_mount(document, emitter, self.mount.map(|(mount, _)| mount), time), time)
+		{
+			return self.mount.map_or(frame, |(_, offset)| frame * offset);
+		}
+		self.anchor.sample(&r.tracks, time)
+	}
 }
 
 /// How one endpoint of a Trail is anchored over time so [`TrailScan`] keys on exact, time-invariant
@@ -2724,39 +3932,104 @@ impl TrailAnchor {
 	}
 }
 
+/// Where one end of a Trail is over time.
+#[derive(Clone, Copy)]
+enum TrailEnd {
+	Anchored(TrailAnchor),
+	/// What carries its attachment is set or tweened, or changes its parent ([`Resolved::birth_frame`])
+	Written,
+}
+
+impl TrailScan {
+	fn written(&self) -> bool {
+		matches!((self.end0, self.end1), (TrailEnd::Written, _) | (_, TrailEnd::Written))
+	}
+
+	/// Not where a live scene's take wrote a place at a frame it was scanned through already (from `placed_from` on): its
+	/// points there stand elsewhere now.
+	fn goes_on(&self, placed_from: f32) -> bool {
+		!self.written() || placed_from > self.previous + 1e-6
+	}
+
+	/// Whether a change that came late, for the frame at `at`, is one of a texture it laid.
+	fn revised(&self, at: Option<&f32>) -> bool {
+		self.lay.is_some() && at.is_some_and(|&at| at <= self.time + 1e-6)
+	}
+}
+
+impl TrailEnd {
+	fn same(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Anchored(a), Self::Anchored(b)) => a.bits_eq(b),
+			(Self::Written, Self::Written) => true,
+			_ => false,
+		}
+	}
+}
+
 /// A trail's grid-frame ribbon history through `self.frames[..index]`, before appending any
 /// between-frame head or trimming expired / over-length tail points. Reused only when every
-/// [`TrailAnchor`] bit matches identically so `MinLength` decisions never drift with frame order,
+/// [`TrailEnd`] bit matches identically so `MinLength` decisions never drift with frame order,
 /// density, or thread scheduling while hitting the cache on every moving-part frame.
 ///
-/// Of the points that expired it keeps the last one the moment drawn dropped, and the length of the
-/// ribbon behind it (`dropped`): the points before that one are older than Lifetime at every later
-/// moment too, and all they gave was that length, summed in their order. Every point a clip's trail
-/// ever made stayed here before, copied twice a frame and walked again for its length: a frame's work
-/// grew with the clip's length, not with the ribbon's. A Lifetime longer than one the history was cut
-/// for (`cut_for`) would want those points back: the history is then made again from the first frame.
+/// Of the points that expired it keeps those Roblox still does ([`TRAIL_HELD`]), from the last one the
+/// moment drawn dropped if that is before them, and the length of the ribbon behind the first of these
+/// (`dropped`): the points before it are older than Lifetime at every later moment too, and all they gave
+/// was that length, summed in their order. A Lifetime longer than one the history was cut for (`cut_for`)
+/// would want those points back: the history is then made again from the first frame.
 #[derive(Clone)]
-struct TrailScan {
+#[doc(hidden)]
+pub struct TrailScan {
 	time: f32,
 	index: usize,
 	attachment0: Ref,
 	attachment1: Ref,
-	anchor0: TrailAnchor,
-	anchor1: TrailAnchor,
+	end0: TrailEnd,
+	end1: TrailEnd,
 	min_length: f32,
 	previous: f32,
 	fresh: bool,
-	points: Vec<TrailPoint>,
+	#[doc(hidden)]
+	pub points: Vec<TrailPoint>,
 	/// The newest point while it still follows the attachments (MinLength over 0).
 	pending: Option<TrailPoint>,
 	/// The length of the ribbon behind `points[0]`: that of the expired points no longer kept
-	dropped: f32,
+	#[doc(hidden)]
+	pub dropped: f32,
 	/// The shortest Lifetime points were let go for (infinite: none were)
-	cut_for: f32,
+	#[doc(hidden)]
+	pub cut_for: f32,
+	/// The time of the oldest point Roblox still keeps
+	#[doc(hidden)]
+	pub held_from: f32,
+	/// The texture on `points` and `pending` where the playback changes what it lies by ([`Resolved::laying`]): `points` lost what
+	/// each frame cut then, whichever moments were drawn
+	lay: Option<Lay>,
+	/// How many of `points` the last frame found, and the one that followed the attachments then: what it cut ([`Lay::from`])
+	found: (usize, Option<TrailPoint>),
+	/// What the texture lay by at the moment drawn
+	by: Laying,
+	/// How many channels the playback had: with none more it still changes nothing of a trail it changed nothing of
+	channels: usize,
 }
 
+/// What a Trail's texture lies by, and what lets go of its points for good ([`Resolved::laying`]).
+const LAID_BY: [&str; 4] = ["TextureMode", "TextureLength", "Lifetime", "MaxLength"];
+
+/// Whether changing a property changes where a Trail's texture lies.
+fn lays(name: &str) -> bool {
+	LAID_BY.contains(&name) || matches!(name, "Enabled" | "MinLength" | "Attachment0" | "Attachment1")
+}
+
+/// What a Beam's look is set by, but for its switch and its attachments ([`Resolved::beam_changes`]).
+const BEAM_PROPERTIES: [&str; 16] = [
+	"Brightness", "Color", "CurveSize0", "CurveSize1", "FaceCamera", "LightEmission", "LightInfluence", "Segments", "TextureContent", "TextureLength", "TextureMode",
+	"TextureSpeed", "Transparency", "Width0", "Width1", "ZOffset",
+];
+
 /// A beam's accumulated `TextureSpeed` scroll through `self.frames[..index]` (excluding the
-/// fractional trailing step to `self.time`).
+/// fractional trailing step to `self.time`); while it is off (`previous` none), the offset that waits for it to be
+/// switched on.
 #[derive(Clone, Copy)]
 struct BeamScan {
 	time: f32,
@@ -2764,6 +4037,13 @@ struct BeamScan {
 	speed: f32,
 	offset: f64,
 	previous: Option<f32>,
+}
+
+impl BeamScan {
+	/// Whether an offset waits for the beam to be switched on.
+	fn waits(&self) -> bool {
+		self.previous.is_none() && self.offset != 0.0
+	}
 }
 
 fn affine_bits_eq(a: &Affine3A, b: &Affine3A) -> bool {
@@ -2774,7 +4054,7 @@ fn affine_bits_eq(a: &Affine3A, b: &Affine3A) -> bool {
 }
 
 /// One continuous emitter still enabled past the playback's last event (never disabled or moved
-/// out of the world). Its particle count climbs for `lifetime` seconds after `enabled_since`,
+/// out of the world). Its particle count climbs for its longest particle lifetime after it was enabled,
 /// reaching steady state at `steady_state_at`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoopingEmitter {
@@ -2782,10 +4062,6 @@ pub struct LoopingEmitter {
 	pub class: String,
 	/// Enabled in the file before any playback action (starts empty at `t=0` unless `prewarm > 0`).
 	pub file_enabled: bool,
-	/// Start of the uninterrupted still-open enabled window (`-prewarm` when enabled from the file).
-	pub enabled_since: f32,
-	/// Effective maximum particle lifetime in seconds (`max_lifetime / TimeScale`, clamped to 20 s).
-	pub lifetime: f32,
 	/// Earliest non-negative time in seconds when steady state is reached.
 	pub steady_state_at: f32,
 }
@@ -2795,8 +4071,6 @@ pub struct LoopingEmitter {
 pub struct NaturalEnd {
 	/// Resolved end time in seconds (clamped to `[0.1, 120.0]`, fallback `2.0`).
 	pub seconds: f32,
-	/// Latest finite playback event (action + lifetime tail, tween, or motion keyframe), `0.0` if none.
-	pub finite_end: f32,
 	/// Short provenance tag: `"actions"`, `"tweens"`, `"infinite-tween"`, `"motion"`,
 	/// `"looping-emitters"`, `"looping-emitters-and-playback"`, or `"fallback-empty"`.
 	pub source: &'static str,
@@ -2813,12 +4087,54 @@ pub struct NaturalEnd {
 }
 
 impl Playback {
+	/// Supply the updates in a window that gives every frame drawn, unless the playback already gives them.
+	/// Before the window the usual grid still runs. Prewarm is added by `frame_times` at resolution.
+	#[doc(hidden)]
+	pub fn supply_frames(&mut self, times: &[f64]) {
+		let Some(&first) = times.first() else { return };
+		if self.frames.is_some() {
+			return;
+		}
+		let first = first as f32;
+		let mut frames = frame_times(None, first, 0.0);
+		frames.truncate(frames.partition_point(|&frame| frame < first - FRAME_SLACK));
+		frames.extend(times.iter().map(|&time| time as f32));
+		frames.dedup();
+		self.frames = Some(frames);
+	}
+
 	/// Reads a playback JSON file from disk.
 	pub fn load_file(path: &std::path::Path) -> Result<Self> {
 		let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 		let mut playback: Self = serde_json::from_slice(&bytes).with_context(|| format!("--playback {}", path.display()))?;
 		playback.device = path.parent().and_then(recorded_device);
 		Ok(playback)
+	}
+
+	/// Has `document`, read whole (with its map), drawn with this playback: as a recording of play in its format or not, with its random
+	/// streams, and a file's limbs by their BodyColors where it touches one ([`Document::limbs_as_read`]).
+	pub fn played_on(&self, document: &mut Document) {
+		document.play = self.play;
+		document.salt = self.salt.clone();
+		if self.play {
+			document.format(self.playback_version);
+		} else if self.touches_body_colors(document) {
+			document.limbs_as_read();
+		}
+	}
+
+	/// Whether it sets or tweens a BodyColors' colour, or parents a BodyColors.
+	fn touches_body_colors(&self, document: &Document) -> bool {
+		let colour = |property: &str| super::character::BODY_COLORS.iter().any(|&(name, brick)| property == name || property == brick);
+		if !document.has_body_colors() {
+			return false;
+		}
+		if self.actions.iter().any(|action| action.set.keys().any(|name| colour(name))) || self.tweens.iter().any(|tween| colour(&tween.property)) {
+			return true;
+		}
+		let paths = Paths::new(document);
+		let is_body_colors = |&referent: &Ref| document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "BodyColors");
+		self.actions.iter().filter(|action| action.parent.is_some()).any(|action| paths.get(&action.target).is_ok_and(|targets| set_on(action, document, targets, None).iter().any(is_body_colors)))
 	}
 
 	/// Applies CLI overrides (`--emit`, `--enable`, `--disable`, `--set`, `--tween`, `--parent`,
@@ -2836,6 +4152,9 @@ impl Playback {
 		if overlay.play {
 			self.play = true;
 		}
+		if overlay.playback_version.is_some() {
+			self.playback_version = overlay.playback_version;
+		}
 		if !overlay.viewer.is_empty() {
 			self.viewer = overlay.viewer;
 		}
@@ -2844,6 +4163,9 @@ impl Playback {
 		}
 		if overlay.prewarm != 0.0 {
 			self.prewarm = overlay.prewarm;
+		}
+		if !overlay.preloaded.is_empty() {
+			self.preloaded = overlay.preloaded;
 		}
 	}
 
@@ -2869,14 +4191,26 @@ impl Playback {
 		Ok(Some(resolved))
 	}
 
+	/// A file's document as a job draws it: `select` alone where one is given, read as a recording's where `playback` is one, and in
+	/// the state the playback has at its moment. Without a playback it is as the file holds it.
+	pub fn document_at(bytes: &[u8], select: Option<&str>, playback: Option<&Playback>) -> Result<Document> {
+		let mut document = super::load::read_bytes_as(bytes, playback.is_some_and(|playback| playback.play))?;
+		if let Some(select) = select {
+			document.select(select)?;
+		}
+		if let Some(playback) = playback {
+			playback.played_on(&mut document);
+			playback.resolve(&document)?.apply_state(&mut document)?;
+		}
+		Ok(document)
+	}
+
 	/// No motion, tweens, property sets, switching or parenting at any moment: only emits (and
 	/// Clear, TimeScale), which the extracted scene's history carries ([`Resolved::apply_history`]).
 	pub fn changes_nothing(&self) -> bool {
 		self.motion.is_empty() && self.tweens.is_empty() && self.actions.iter().all(|action| action.set.is_empty() && action.enabled.is_none() && action.parent.is_none())
 	}
 
-	/// Whether it names the Lighting or the Terrain's Clouds (a target or a new parent under either): a
-	/// model file is then given them for it to change ([`super::load::Document::give_lighting`]).
 	/// Whether one path names Lighting, a child of Lighting, or Workspace.Terrain.Clouds.
 	pub(crate) fn path_touches_lighting(path: &str) -> bool {
 		let clouds = |segments: &[String]| segments.len() >= super::load::CLOUDS_PATH.len() && segments.iter().zip(super::load::CLOUDS_PATH).all(|(segment, name)| segment == name);
@@ -2886,98 +4220,110 @@ impl Playback {
 	}
 
 	/// Whether one action touches Lighting or Workspace.Terrain.Clouds.
-	pub(crate) fn action_touches_lighting(action: &Action) -> bool {
+	#[doc(hidden)]
+	pub fn action_touches_lighting(action: &Action) -> bool {
 		Self::path_touches_lighting(&action.target) || action.parent.as_deref().is_some_and(Self::path_touches_lighting)
 	}
 
+	/// Whether it names the Lighting or the Terrain's Clouds (a target or a new parent under either): a
+	/// model file is then given them for it to change ([`super::load::Document::give_lighting`]).
 	pub fn touches_lighting(&self) -> bool {
 		self.actions.iter().any(Self::action_touches_lighting) || self.tweens.iter().any(|tween| Self::path_touches_lighting(&tween.target))
 	}
 
-	/// Resolves targets and events against `document` (before [`Playback::apply_state`]).
+	/// Resolves targets and events against `document` (before [`Resolved::apply_state`]).
 	pub fn resolve<'a>(&'a self, document: &Document) -> Result<Resolved<'a>> {
 		self.resolve_at(document, self.time)
 	}
 
-	/// The last time a moment at `time` waits for frames up to: events up to some time after the
-	/// moment drawn wait for frames too.
+	/// The latest of its actions' and tweens' moments, ten seconds on; None without any.
+	fn events_latest(&self) -> Option<f32> {
+		self.actions.iter().map(|action| action.at).chain(self.tweens.iter().map(|tween| tween.at)).map(|at| at + 10.0).reduce(f32::max)
+	}
+
+	/// [`grid_end`]
 	fn latest(&self, time: f32) -> f32 {
-		self.actions.iter().map(|action| action.at).chain(self.tweens.iter().map(|tween| tween.at)).map(|at| at + 10.0).fold(time, f32::max)
+		grid_end(self.events_latest(), self.frames.is_some(), time)
 	}
 
 	/// Natural end of the playback in seconds (for `r-object cost --duration auto`): the latest action
 	/// (plus the maximum particle/trail lifetime tail, clamped to 10 s), tween finish (one cycle for
 	/// infinite repeats), motion keyframe, or looping emitter steady-state window (`steady_state_at + 1 s`),
 	/// falling back to 2 s and capped at 120 s.
-	pub fn natural_end(&self, document: &Document) -> f32 {
-		self.natural_end_info(document).seconds
-	}
-
+	///
 	/// Detailed natural-end and looping-emitter analysis of this playback against `document`.
 	pub fn natural_end_info(&self, document: &Document) -> NaturalEnd {
 		let mut action_end = 0.0f32;
 		let mut tween_end = 0.0f32;
 		let mut motion_end = 0.0f32;
 		let mut has_infinite_tween = false;
+		// how long what an effect has out lives on
+		let life_of = |instance: &rbx_dom_weak::Instance| {
+			let life = match instance.class.as_str() {
+				"ParticleEmitter" => match props::get(instance, "Lifetime") {
+					Some(Variant::NumberRange(range)) => range.min.max(range.max),
+					_ => 10.0,
+				},
+				"Trail" => props::f32(instance, "Lifetime", 2.0),
+				"Fire" => 1.5,
+				"Smoke" => super::legacy::SMOKE_LIFE,
+				"Sparkles" => 1.5,
+				"Explosion" => 1.0,
+				_ => return None,
+			};
+			Some(if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 })
+		};
+		// the longest of those a changed `property` leaves out, where it is one that starts or stops them
+		let left_by = |target: &str, class: Option<&str>, property: &str| {
+			if !matches!(property, "Rate" | "Enabled") {
+				return 0.0;
+			}
+			let targets = resolve(document, target).map_or_else(|_| Vec::new(), |targets| of_class(document, targets, class));
+			let instances = targets.into_iter().filter_map(|referent| document.dom.get_by_ref(referent));
+			instances.filter(|instance| property == "Enabled" || instance.class == "ParticleEmitter").filter_map(life_of).fold(0.0, f32::max)
+		};
 
 		for action in &self.actions {
 			let at = if action.at.is_finite() { action.at.max(0.0) } else { 0.0 };
 			action_end = action_end.max(at);
-			if action.emit.is_some() || action.enabled.is_some() {
-				if let Ok(targets) = resolve(document, &action.target) {
-					for target in targets {
-						for referent in descendants(document, target) {
-							let Some(instance) = document.dom.get_by_ref(referent) else {
-								continue;
-							};
-							if action.class.as_deref().is_some_and(|class| !props::is_a(instance, class)) {
-								continue;
-							}
-							let life = match instance.class.as_str() {
-								"ParticleEmitter" => match props::get(instance, "Lifetime") {
-									Some(Variant::NumberRange(range)) => range.min.max(range.max),
-									_ => 10.0,
-								},
-								"Trail" => props::f32(instance, "Lifetime", 2.0),
-								"Fire" => 1.5,
-								"Smoke" => 4.0,
-								"Sparkles" => 1.5,
-								"Explosion" => 1.0,
-								_ => continue,
-							};
-							let life = if life.is_finite() { life.clamp(0.0, 10.0) } else { 0.0 };
-							let (delay, dur) = match &action.emit {
-								Some(Emit::Mode(_)) => (
-									attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0),
-									attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0),
-								),
-								_ => (0.0, 0.0),
-							};
-							action_end = action_end.max(at + delay + dur + life);
+			for property in action.set.keys() {
+				action_end = action_end.max(at + left_by(&action.target, action.class.as_deref(), property));
+			}
+			if (action.emit.is_some() || action.enabled.is_some())
+				&& let Ok(targets) = resolve(document, &action.target)
+			{
+				for target in targets {
+					for referent in descendants(document, target) {
+						let Some(instance) = document.dom.get_by_ref(referent) else {
+							continue;
+						};
+						if action.class.as_deref().is_some_and(|class| !props::is_a(instance, class)) {
+							continue;
 						}
+						let Some(life) = life_of(instance) else { continue };
+						let (delay, dur) = match &action.emit {
+							Some(Emit::Mode(_)) => (
+								props::attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0),
+								props::attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0),
+							),
+							_ => (0.0, 0.0),
+						};
+						action_end = action_end.max(at + delay + dur + life);
 					}
 				}
 			}
 		}
 		for tween in &self.tweens {
+			let left = left_by(&tween.target, tween.class.as_deref(), &tween.property);
 			if !tween.keys.is_empty() {
 				for key in &tween.keys {
 					if key.at.is_finite() {
-						tween_end = tween_end.max(key.at.max(0.0));
+						tween_end = tween_end.max(key.at.max(0.0) + left);
 					}
 				}
 			} else if tween.to.is_some() {
-				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
-				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
-				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
-				let cycle = dur * if tween.reverses { 2.0 } else { 1.0 };
-				let repeats = if tween.repeat_count < 0 {
-					has_infinite_tween = true;
-					1.0
-				} else {
-					tween.repeat_count as f32 + 1.0
-				};
-				tween_end = tween_end.max(at + delay + cycle * repeats);
+				has_infinite_tween |= tween.repeat_count < 0;
+				tween_end = tween_end.max(tween.span().1 + left);
 			}
 		}
 		for motion in &self.motion {
@@ -3063,7 +4409,6 @@ impl Playback {
 
 		NaturalEnd {
 			seconds,
-			finite_end: if finite_end.is_finite() { finite_end.max(0.0) } else { 0.0 },
 			source,
 			detail,
 			fallback,
@@ -3116,14 +4461,14 @@ impl Playback {
 					_ => 10.0,
 				},
 				"Fire" => 1.5,
-				"Smoke" => 4.0,
+				"Smoke" => super::legacy::SMOKE_LIFE,
 				"Sparkles" => 1.5,
 				_ => 0.0,
 			};
 			states.insert(
 				referent,
 				State {
-					path: path_of(document, referent),
+					path: document.path_of(referent),
 					class: class.to_string(),
 					initial_in_world,
 					initial_enabled,
@@ -3139,6 +4484,8 @@ impl Playback {
 		if states.is_empty() {
 			return Vec::new();
 		}
+		let paths = Paths::new(document);
+		let mut parents: Vec<(Ref, Vec<(f32, Ref)>)> = Vec::new();
 
 		for action in &self.actions {
 			let at = if action.at.is_finite() { action.at.max(0.0) } else { 0.0 };
@@ -3168,13 +4515,13 @@ impl Playback {
 						}
 					}
 					if let Some(ts) = action.time_scale {
-						state.time_scale_events.push((at, ts.clamp(0.0, 1.0)));
+						state.time_scale_events.push((at, props::time_scale_of(ts)));
 					}
 					if instance.class == "ParticleEmitter"
 						&& let Some(mode) = by_attributes
 					{
-						let delay = attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0);
-						let dur = attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0);
+						let delay = props::attribute_number(instance, "EmitDelay").unwrap_or(0.0).max(0.0);
+						let dur = props::attribute_number(instance, "EmitDuration").unwrap_or(0.0).max(0.0);
 						match mode {
 							ByAttributes::Attributes | ByAttributes::Immediate => {
 								state.enabled.push((at, true));
@@ -3198,59 +4545,66 @@ impl Playback {
 						let Some(state) = states.get_mut(&referent) else {
 							continue;
 						};
-						if let Some(v) = action.set.get("Enabled").and_then(|v| v.as_bool()) {
-							state.enabled.push((at, v));
+						// (`{"initial": true}`: the file's value, the first event of a Rate and a TimeScale)
+						let number = |name: &str, file: f32| action.set.get(name).and_then(|v| if is_initial(v) { Some(file) } else { v.as_f64().map(|v| v as f32) });
+						if let Some(on) = action.set.get("Enabled").and_then(|v| if is_initial(v) { Some(state.initial_enabled) } else { v.as_bool() }) {
+							state.enabled.push((at, on));
 						}
 						if state.class == "ParticleEmitter"
-							&& let Some(v) = action.set.get("Rate").and_then(|v| v.as_f64())
+							&& let Some(rate) = number("Rate", state.rate_events[0].1)
 						{
-							state.rate_events.push((at, (v as f32).max(0.0)));
+							state.rate_events.push((at, rate.max(0.0)));
 						}
-						if let Some(v) = action.set.get("TimeScale").and_then(|v| v.as_f64()) {
-							state.time_scale_events.push((at, (v as f32).clamp(0.0, 1.0)));
+						if let Some(scale) = number("TimeScale", state.time_scale_events[0].1) {
+							state.time_scale_events.push((at, props::time_scale_of(scale)));
 						}
 					}
 				}
 				if let Some(path) = &action.parent {
-					let trimmed = path.trim();
-					let into_world = if trimmed.is_empty() || trimmed == "nil" {
-						false
-					} else if let Ok(parents) = resolve(document, trimmed) {
-						parents.first().is_some_and(|p| world_set.contains(p) || document.roots.contains(p))
-					} else {
-						false
-					};
+					let parent = paths.parent(path).unwrap_or_else(|_| Ref::none());
 					for &moved in &own {
-						for descendant in descendants(document, moved) {
-							if let Some(state) = states.get_mut(&descendant) {
-								state.in_world.push((at, into_world));
-							}
+						match parents.iter_mut().find(|(referent, _)| *referent == moved) {
+							Some((_, events)) => events.push((at, parent)),
+							None => parents.push((moved, vec![(at, parent)])),
 						}
 					}
 				}
 			}
 		}
 
-		// Finite tweens on Rate / TimeScale can turn a looping emitter off.
+		// (where each stands goes by all that is parented by then: what is put into a model taken out before is out too)
+		for (_, events) in &mut parents {
+			events.sort_by(|a, b| a.0.total_cmp(&b.0));
+		}
+		// (from before the first of them, for the change one at the start makes)
+		let effects: Vec<Ref> = states.keys().copied().collect();
+		for (referent, spans) in world_spans(document, &parents, -prewarm - 1.0, effects.into_iter()) {
+			if let Some(state) = states.get_mut(&referent) {
+				state.in_world = spans;
+			}
+		}
+
+		// Finite tweens on Rate / TimeScale / Enabled can turn a looping emitter off.
 		for tween in &self.tweens {
 			if tween.repeat_count < 0 || tween.reverses {
 				continue;
 			}
 			let prop = tween.property.as_str();
-			if prop != "Rate" && prop != "TimeScale" {
+			if !matches!(prop, "Rate" | "TimeScale" | "Enabled") {
 				continue;
 			}
 			let Ok(targets) = resolve(document, &tween.target) else {
 				continue;
 			};
-			let final_val = if let Some(last) = tween.keys.last() {
-				last.value.as_f64().map(|v| (last.at, v as f32))
-			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64()) {
-				let at = if tween.at.is_finite() { tween.at.max(0.0) } else { 0.0 };
-				let delay = if tween.delay.is_finite() { tween.delay.max(0.0) } else { 0.0 };
-				let dur = if tween.duration.is_finite() { tween.duration.max(0.0) } else { 0.0 };
-				// each iteration after its delay ([`Running`])
-				Some((at + (delay + dur) * (tween.repeat_count as f32 + 1.0), to as f32))
+			// (one to true is on from its first step)
+			let mut on_from = None;
+			// (a file may list its keys in any order)
+			let final_val = if let Some(last) = tween.keys.iter().max_by(|a, b| a.at.total_cmp(&b.at)) {
+				last.value.as_f64().or(last.value.as_bool().map(f64::from)).map(|v| (last.at, v as f32))
+			} else if let Some(to) = tween.to.as_ref().and_then(|v| v.as_f64().or(v.as_bool().map(f64::from))) {
+				let (starts, ends) = tween.span();
+				on_from = (to == 1.0).then_some(starts);
+				Some((ends, to as f32))
 			} else {
 				None
 			};
@@ -3262,7 +4616,10 @@ impl Playback {
 					if prop == "Rate" && state.class == "ParticleEmitter" {
 						state.rate_events.push((end_at, end_val.max(0.0)));
 					} else if prop == "TimeScale" {
-						state.time_scale_events.push((end_at, end_val.clamp(0.0, 1.0)));
+						state.time_scale_events.push((end_at, props::time_scale_of(end_val)));
+					} else if prop == "Enabled" {
+						state.enabled.extend(on_from.map(|from| (from, true)));
+						state.enabled.push((end_at, end_val != 0.0));
 					}
 				}
 			}
@@ -3308,7 +4665,9 @@ impl Playback {
 			if final_ts <= 0.0 {
 				continue;
 			}
-			let enabled_since = enabled_since_raw.max(in_world_since);
+			// (as many of its particles are out as will be only a life after its Rate last changed)
+			let rate_since = state.rate_events.iter().rev().take_while(|(_, rate)| *rate == final_rate).last().map_or(enabled_since_raw, |(at, _)| *at);
+			let enabled_since = enabled_since_raw.max(in_world_since).max(rate_since);
 			let lifetime = if state.raw_life.is_finite() {
 				(state.raw_life.max(0.0) / final_ts).clamp(0.0, 20.0)
 			} else {
@@ -3319,8 +4678,6 @@ impl Playback {
 				path: state.path,
 				class: state.class,
 				file_enabled: state.initial_in_world && state.initial_enabled,
-				enabled_since,
-				lifetime,
 				steady_state_at,
 			});
 		}
@@ -3335,14 +4692,29 @@ impl Playback {
 
 	/// [`Playback::resolve_at`], holding nothing of the playback: a live scene keeps it while its recording grows
 	/// ([`live`]).
-	pub(crate) fn resolve_owned(&self, document: &Document, time: f32) -> Result<Resolved<'static>> {
+	#[doc(hidden)]
+	pub fn resolve_owned(&self, document: &Document, time: f32) -> Result<Resolved<'static>> {
 		self.resolve_with(document, time, &Paths::new(document))
 	}
 
 	/// [`Playback::resolve_owned`] finding the targets with `paths`.
 	fn resolve_with(&self, document: &Document, time: f32, paths: &Paths<'_>) -> Result<Resolved<'static>> {
+		if time.is_nan() {
+			bail!("playback: the time to draw is not a number");
+		}
+		let past = || anyhow::anyhow!("playback: a time of {time} s is past the ten days a playback can run (times count from the playback's start)");
+		if self.frames.is_none() && time > LONGEST {
+			return Err(past());
+		}
+		if self.prewarm > LONGEST {
+			bail!("playback: a prewarm of {} s is past the ten days a playback can run", self.prewarm);
+		}
 		let latest = self.latest(time);
 		let grid = frame_times(self.frames.as_deref(), latest, self.prewarm);
+		// (a recording with no frame up to the moment lists none for it either)
+		if grid.is_empty() && time > LONGEST {
+			return Err(past());
+		}
 		let mut tracks = Vec::new();
 		let mut motion_tracks = Vec::with_capacity(self.motion.len());
 		for motion in &self.motion {
@@ -3354,14 +4726,74 @@ impl Playback {
 					}
 				}
 				let rest = rest_cframe(document, referent).with_context(|| format!("playback: {} has no CFrame to move", motion.target))?;
-				let mut keys = Vec::new();
+				let mut keys = Vec::with_capacity(motion.keys.len());
 				for key in &motion.keys {
 					keys.push(track_key(motion, rest, key)?);
 				}
 				keys.sort_by(|a, b| a.0.total_cmp(&b.0));
-				tracks.push(Track { referent, rest, keys, physics_from: motion.physics_from });
+				tracks.push(Track { referent, rest, keys: keys.into(), physics_from: motion.physics_from });
 			}
 			motion_tracks.push(first..tracks.len());
+		}
+		// every property set, switched or tweened, and every instance parented elsewhere, their events
+		// in time order (an action's before a tween's at the same time)
+		let mut state = StateEvents::default();
+		for (index, action) in self.actions.iter().enumerate() {
+			state.unread.reading(Some(index));
+			state.add(action, document, paths, &grid, None, None)?;
+		}
+		state.unread.reading(None);
+		let tweens: Vec<std::sync::Arc<Tween>> = self.tweens.iter().cloned().map(std::sync::Arc::new).collect();
+		for tween in &tweens {
+			if tween.keys.is_empty() && tween.to.is_none() {
+				bail!("playback: tween {}.{} has neither keys nor to", tween.target, tween.property);
+			}
+			// a Lighting's time as the values its channel holds
+			let mut tween = tween.clone();
+			if matches!(tween.property.as_str(), "ClockTime" | "TimeOfDay")
+				&& let Some(referent) = of_class(document, paths.get(&tween.target)?, tween.class.as_deref()).into_iter().find(|&referent| is_time(document, referent, &tween.property))
+			{
+				let Tween { property, to, keys, .. } = std::sync::Arc::make_mut(&mut tween);
+				for value in to.iter_mut().chain(keys.iter_mut().map(|key| &mut key.value)) {
+					*value = time_value(property, value).with_context(|| format!("playback: {}.{property}", document.path_of(referent)))?;
+				}
+			}
+			let tween = &tween;
+			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
+			let start = quantize(&grid, tween.at);
+			let mut written = Vec::new();
+			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
+				written.extend(moved_tweens(document, referent, tween, &mut state.unread).into_iter().map(|tween| (referent, tween)));
+			}
+			for (referent, tween) in &written {
+				let referent = *referent;
+				let facet = Facet::of(document, referent, &tween.property);
+				if facet.is_some() {
+					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+						Facet::check(value).with_context(|| format!("playback: {}.{}", document.path_of(referent), tween.property))?;
+					}
+				}
+				let index = state.channel(document, referent, if facet.is_some() { "CFrame" } else { &tween.property });
+				if state.channels[index].integer_id {
+					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+						state.channels[index].check_asset(&tween.property, value)?;
+					}
+				}
+				state.channels[index].check_tween(document, tween)?;
+				if tween.keys.is_empty() {
+					state.channels[index].events.push((start, Event::Tween(tween.clone())));
+				} else {
+					let channel = &mut state.channels[index];
+					let same = channel.keyframes.iter().position(|other| channel.facet(other) == facet);
+					same.map(|same| channel.keyframes.remove(same));
+					channel.keyframes.push(tween.clone());
+				}
+			}
+		}
+		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key, mut unread } = state;
+		unread.settle();
+		for channel in &mut channels {
+			channel.finalize(&grid);
 		}
 		// every emitter, trail and legacy effect's events, from the file's state and the actions
 		let mut timelines: std::collections::HashMap<Ref, Timeline> = std::collections::HashMap::new();
@@ -3371,9 +4803,16 @@ impl Playback {
 			}
 		}
 		{
-			let mut sink = TimelineSink { timelines: &mut timelines, raw: None, touched: None };
+			// switches and TimeScales whose values their channel works out: tweens, and sets back to the file's value or of an `add`
+			let worked: std::collections::HashSet<(Ref, &'static str)> = channels.iter().filter(|channel| channel.works_out_switch()).map(|channel| (channel.referent, channel.property)).collect();
+			let mut sink = TimelineSink { timelines: &mut timelines, raw: None, touched: None, worked: Some(&worked) };
 			for action in &self.actions {
 				effect_events(action, document, paths, &grid, &mut sink, None)?;
+			}
+			for channel in channels.iter().filter(|channel| worked.contains(&(channel.referent, channel.property))) {
+				if let (Some(instance), Some(timeline)) = (document.dom.get_by_ref(channel.referent), timelines.get_mut(&channel.referent)) {
+					channel.switch_events(instance.class.as_str(), &grid, timeline);
+				}
 			}
 		}
 		// an Explosion nothing emits goes off when the effect is placed in the world, at 0
@@ -3394,32 +4833,9 @@ impl Playback {
 		}
 		let start = -self.prewarm;
 		let mut timelines: std::collections::HashMap<Ref, Timeline> = timelines.into_iter().map(|(referent, timeline)| (referent, timeline.sorted(start))).collect();
-		// every property set, switched or tweened, and every instance parented elsewhere, their events
-		// in time order (an action's before a tween's at the same time)
-		let mut state = StateEvents::default();
-		for action in &self.actions {
-			state.add(action, document, paths, &grid, None, None)?;
-		}
-		let tweens: Vec<std::sync::Arc<Tween>> = self.tweens.iter().cloned().map(std::sync::Arc::new).collect();
-		for tween in &tweens {
-			if tween.keys.is_empty() && tween.to.is_none() {
-				bail!("playback: tween {}.{} has neither keys nor to", tween.target, tween.property);
-			}
-			// played in the frame at or after `at` (its delay is counted from there: [`Running`])
-			let start = quantize(&grid, tween.at);
-			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
-				let index = state.channel(document, referent, &tween.property);
-				if tween.keys.is_empty() {
-					state.channels[index].events.push((start, Event::Tween(tween.clone())));
-				} else {
-					state.channels[index].keyframes = Some(tween.clone());
-				}
-			}
-		}
-		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key: _ } = state;
-		for channel in &mut channels {
-			channel.finalize(&grid);
-		}
+		let rate_channels = channels.iter().enumerate().filter(|(_, channel)| channel.property == "Rate").map(|(index, channel)| (channel.referent, index)).collect();
+		let mut force_channels = Default::default();
+		note_forces(&mut force_channels, &channels, 0);
 		for (_, events) in &mut parents {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}
@@ -3428,15 +4844,16 @@ impl Playback {
 		let mut out_of_world = std::collections::HashMap::new();
 		for (referent, spans) in world_spans(document, &parents, start, timelines.keys().copied().filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| world_runs(instance.class.as_str())))) {
 			if let Some(timeline) = timelines.get_mut(&referent) {
-				out_of_world.insert(referent, (timeline.clone(), spans.clone()));
-				let moved = std::mem::take(timeline).in_world(&spans);
 				let explosion = document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Explosion");
-				*timeline = if explosion { moved.goes_off_entering(&spans) } else { moved }.sorted(start);
+				let moved = out_of_world_timeline(timeline, &spans, explosion, start);
+				out_of_world.insert(referent, (std::mem::replace(timeline, moved), spans));
 			}
 		}
 		for (_, _, events) in &mut refs {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}
+		let mut emitter_seeds = std::collections::HashMap::new();
+		keep_emitter_seeds(document, &parent_by_ref, timelines.keys().copied(), &mut emitter_seeds);
 		let homes = parents.iter().map(|(referent, _)| document.dom.get_by_ref(*referent).map_or(Ref::none(), |instance| instance.parent())).collect();
 		let named = refs.iter().map(|(referent, property, _)| document.dom.get_by_ref(*referent).and_then(|instance| props::reference(instance, property)).unwrap_or(Ref::none())).collect();
 		let mut track_by_ref = std::collections::HashMap::with_capacity(tracks.len());
@@ -3457,28 +4874,37 @@ impl Playback {
 			moving_base: Default::default(),
 			movers: Default::default(),
 			out_of_world,
+			emitter_seeds,
 			timelines,
 			frames,
 			channels,
 			channel_by_key: known,
+			rate_channels,
+			force_channels,
 			parents,
 			parent_by_ref,
 			refs,
+			ref_by_key,
+			birth_boxes: Default::default(),
+			birth_children: Default::default(),
 			homes,
 			named,
 			forced,
 			scans: Default::default(),
+			shares: Default::default(),
 			trails: Default::default(),
 			beams: Default::default(),
+			beam_prefixes: Default::default(),
+			rate_prefixes: Default::default(),
 			views: Default::default(),
 			chrome: Default::default(),
 			live: None,
 			fast: false,
-			#[cfg(test)]
 			trail_full_scans: Default::default(),
-			#[cfg(test)]
 			trail_frames_scanned: Default::default(),
+			trail_points_visited: Default::default(),
 			_playback: std::marker::PhantomData,
+			unread,
 		})
 	}
 
@@ -3535,44 +4961,103 @@ impl Playback {
 }
 
 /// What a moment's history keeps for a later moment of a playback that only grows at its end (a recording drawn as it is
-/// made: [`super::live`]): the emitters' Rate scans and the trails' and beams' scans through the frames drawn. A later
+/// made: [`super::live`]): the emitters' Rate scans, the trails' scans and the beams' forgotten prefixes. A later
 /// moment resolved anew takes them up ([`Resolved::resume`]) where its frames begin with the ones they covered, as
 /// [`Resolved::at`] keeps them for a moment of the same resolution.
-pub(crate) struct Scans {
+#[doc(hidden)]
+pub struct Scans {
 	grid: Vec<f32>,
-	scans: std::collections::HashMap<(Ref, u64, u64), RateScan>,
+	scans: std::collections::HashMap<(Ref, u64), RateScan>,
+	/// What stays of each live emitter's births ([`live_emitters::Drawn`])
+	births: std::collections::HashMap<(Ref, u64), live_emitters::Drawn>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
-	beams: std::collections::HashMap<Ref, BeamScan>,
+	/// How many of the playback's actions and tweens they were made with
+	actions: usize,
+	tweens: usize,
+	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
+	rate_prefixes: std::collections::HashMap<(Ref, u64), RateScan>,
+	/// The changed Rates the scans went by
+	rates: std::collections::HashMap<Ref, Channel>,
 }
 
 impl Resolved<'_> {
-	/// What this moment's history keeps for a later one ([`Scans`]).
-	pub(crate) fn into_scans(self) -> Scans {
+	/// What this moment's history keeps for a later one ([`Scans`]), of a playback with so many `actions`.
+	#[doc(hidden)]
+	pub fn into_scans(self, actions: usize) -> Scans {
 		let mut scans = self.scans.into_inner();
-		let mut beams = self.beams.into_inner();
 		let mut trails = self.trails.into_inner();
+		let mut births = Default::default();
 		if let Some(live) = self.live {
-			live.emitters.into_inner().into_scans(&mut scans, &mut beams, &mut trails);
+			births = live.births.into_inner();
+			live.emitters.into_inner().into_scans(&mut scans, &mut births, &mut trails);
 		}
-		Scans { grid: self.frames, scans, trails, beams }
+		let tweens = self.playback.tweens;
+		let rates = self.channels.into_iter().filter(|channel| channel.property == "Rate").map(|channel| (channel.referent, channel)).collect();
+		Scans { tweens, grid: self.frames, scans, births, trails, actions, beam_prefixes: self.beam_prefixes, rate_prefixes: self.rate_prefixes, rates }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
 	/// (a live scene's Anew and Check modes): it takes the history's fast forms where `fast` ([`history_fast`] but in tests).
-	pub(crate) fn for_live(&mut self, fast: bool) {
+	#[doc(hidden)]
+	pub fn for_live(&mut self, fast: bool) {
 		self.fast = fast;
 	}
 
 	/// Takes up what an earlier moment's history kept, when this one's frames begin with the frames it covered (as
-	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows); none of it otherwise.
-	pub(crate) fn resume(&mut self, kept: Scans) {
-		let prefix = kept.grid.len() <= self.frames.len() && kept.grid.iter().zip(&self.frames).all(|(a, b)| a.to_bits() == b.to_bits());
-		if !prefix {
+	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows).
+	#[doc(hidden)]
+	pub fn resume(&mut self, kept: Scans, playback: &Playback) {
+		// Matching frame times alone cannot validate a beam's speed, switches or offsets. Only the
+		// forgotten prefix is immutable, even when a failed grow already appended more frames.
+		let common = kept.grid.iter().zip(&self.frames).take_while(|(a, b)| a.to_bits() == b.to_bits()).count();
+		self.beam_prefixes = kept.beam_prefixes;
+		self.beam_prefixes.retain(|_, scan| scan.index <= common);
+		self.rate_prefixes = kept.rate_prefixes;
+		self.rate_prefixes.retain(|_, scan| scan.index <= common);
+		if common < kept.grid.len() {
+			// (what the oldest particles were emitted with holds: the sets from then are forgotten. So do their flights, but where
+			// they were folded up to a set that is still to come, back before it)
+			let time = self.time;
+			let flown = |flown: Flown| if flown.cut.is_none_or(|cut| cut.set <= time + 1e-6) { flown } else { Flown::default() };
+			if let Some(live) = self.live.as_mut() {
+				*live.births.get_mut() = kept.births.into_iter().map(|(key, drawn)| (key, live_emitters::Drawn { births: Births::default(), flown: flown(drawn.flown), ..drawn })).collect();
+			}
 			return;
 		}
-		*self.scans.get_mut() = kept.scans;
+		let mut scans = kept.scans;
+		// a Rate that came late for a frame whose step is counted (what is forgotten stays as it was)
+		scans.retain(|(referent, system), scan| {
+			let Some(channel) = self.rate_channels.get(referent).map(|&index| &self.channels[index]) else { return true };
+			let old = kept.rates.get(referent).map_or(Rates { channel: None, file: scan.rate }, Rates::of);
+			let from = self.rate_prefixes.get(&(*referent, *system)).map_or(0, |prefix| prefix.index.saturating_sub(1));
+			let to = self.frames.partition_point(|&frame| scan.counted(frame));
+			Rates::of(channel).same(&old, &self.frames[from.min(to)..to])
+		});
+		*self.scans.get_mut() = scans;
 		*self.trails.get_mut() = kept.trails;
-		*self.beams.get_mut() = kept.beams;
+		if let Some(live) = self.live.as_mut() {
+			*live.births.get_mut() = kept.births;
+		}
+		// (a place written since, late for a frame scanned already: such a trail is scanned again from the first frame, so
+		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left)
+		let (actions, tweens) = (&playback.actions[kept.actions.min(playback.actions.len())..], &playback.tweens[kept.tweens.min(playback.tweens.len())..]);
+		let since = |acts: fn(&Action) -> bool, changes: fn(&str) -> bool| {
+			let sets = actions.iter().filter(|action| acts(action))
+				// (an action that clears as well does so in the frame before the rest of it, or in the same)
+				.map(|action| if action.clear { cleared_at(&self.grid, action.at) } else { quantize(&self.grid, action.at) });
+			let tweens = tweens.iter().filter(|tween| changes(&tween.property))
+				// (keys give the value before the first of them too)
+				.map(|tween| if tween.keys.is_empty() { quantize(&self.grid, tween.at) } else { f32::NEG_INFINITY });
+			sets.chain(tweens).fold(f32::INFINITY, f32::min)
+		};
+		let placed_from = since(live::places, live::changes_place);
+		// (nor where a changed trail's texture lies, unless its past is gone: then the change counts from the next frame on)
+		let laid_from = since(|action| action.enabled.is_some() || action.clear || action.parent.is_some() || action.set.keys().any(|name| lays(name)), lays);
+		let forgot = self.forgot();
+		self.trails.get_mut().retain(|_, scan| {
+			scan.channels = usize::MAX;
+			scan.goes_on(placed_from) && (scan.lay.is_none() || forgot || laid_from > scan.previous + 1e-6)
+		});
 	}
 }
 
@@ -3607,9 +5092,20 @@ impl Resolved<'_> {
 		}
 	}
 
+	/// Whether [`Resolved::at`] moves to every moment up to `last`, so nothing resolves the playback again.
+	#[doc(hidden)]
+	pub fn holds_to(&self, last: f32) -> bool {
+		// (the frames' end never falls as the moment moves on: the same at both ends is the same between them)
+		last <= LONGEST && (!self.playback.events || [f32::NEG_INFINITY, last].iter().all(|&time| self.playback.latest(time).to_bits() == self.latest.to_bits()))
+	}
+
 	/// Moves to the moment `time` of the same document, as resolving it there gives, when its frames
 	/// are those this one waits for (false: resolve again).
 	pub fn at(&mut self, time: f32) -> bool {
+		// (resolving says why it refuses such a moment)
+		if time.is_nan() || (time > LONGEST && (self.playback.frames.is_none() || self.grid.is_empty())) {
+			return false;
+		}
 		let latest = self.playback.latest(time);
 		if latest.to_bits() != self.latest.to_bits() {
 			// with no action or tween nothing is timed by the grid: resolving again gives this but for
@@ -3626,8 +5122,11 @@ impl Resolved<'_> {
 				self.scans.get_mut().clear();
 			}
 			if !extends_prefix {
+				self.shares.get_mut().clear();
 				self.trails.get_mut().clear();
 				self.beams.get_mut().clear();
+				self.beam_prefixes.clear();
+				self.rate_prefixes.clear();
 			}
 		}
 		let (end, moment) = drawn_through(&self.grid, self.playback.frames.is_some(), time);
@@ -3637,6 +5136,46 @@ impl Resolved<'_> {
 		// what moves each instance follows the parents of the moment drawn
 		self.moving.get_mut().clear();
 		true
+	}
+
+	/// The instances whose sets, switches and tweens leave a property another value at the moment drawn than at `from`.
+	pub fn changed_since(&self, from: f32) -> std::collections::HashSet<Ref> {
+		// (a recorded frame's own time may be the rounded one: what it set was there at `from`)
+		let from = self.moment(from);
+		self.channels.iter().filter(|channel| channel.differs(from, self.time)).map(|channel| channel.referent).collect()
+	}
+
+	/// A tracked attachment can itself frame another track, even through Folders. The file's
+	/// traversal order stops being useful once a parent action moves one under another.
+	fn ordered_attachments(&self, document: &Document) -> Vec<(Ref, usize)> {
+		let mut attachments: Vec<_> = self.track_by_ref.iter().filter_map(|(&referent, &track)| {
+			let instance = document.dom.get_by_ref(referent)?;
+			props::is_a(instance, "Attachment").then_some((referent, track))
+		}).collect();
+		attachments.sort_by_cached_key(|&(referent, track)| {
+			let mut depth = 0usize;
+			let mut current = referent;
+			while let Some(instance) = document.dom.get_by_ref(current) {
+				if props::is_a(instance, "BasePart") || props::is_a(instance, "Model") {
+					break;
+				}
+				depth += 1;
+				current = instance.parent();
+			}
+			(depth, track)
+		});
+		attachments
+	}
+
+	/// Read the same posed parent as extraction, after parts, pivots, references and parents
+	/// have settled. A local property set or tween still wins over world motion.
+	fn attachment_local(&self, document: &Document, referent: Ref, track: usize) -> Option<Variant> {
+		if self.changed_value(referent, "CFrame", self.time).is_some() {
+			return None;
+		}
+		let parent = document.dom.get_by_ref(referent)?.parent();
+		let frame = super::beams::parent_frame(document, parent).unwrap_or(Affine3A::IDENTITY);
+		Some(crate::scene::build::cframe(frame.inverse() * self.tracks[track].pose(self.time)).into())
 	}
 
 	/// The nearest moving target at or above an instance.
@@ -3660,90 +5199,76 @@ impl Resolved<'_> {
 
 	/// An emitter's viewer-masked timeline over the grid ([`Playback::viewer`]), none without a
 	/// viewer: from each frame of the grid's previous one on, 1 where the viewer's camera at that
-	/// frame could draw the emitter's particles (a ball about where it emits as far as they reach),
-	/// else 0, masked into `time_scale` and `spawn_scale` with precomputed [`ScaleCurve`]s. Worked
-	/// out once per grid.
-	fn watched_timeline(&self, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, anchor: &TrailAnchor, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
+	/// frame has some of the box the emitter is culled by in view ([`super::particles::Way::bounds`]),
+	/// made of what it was set to in that frame ([`Ways`]), else 0, also where it isn't drawn then ([`Held`]; [`Timeline::watched`]).
+	/// Worked out once per grid.
+	fn watched_timeline(&self, document: &Document, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, mount: EmitterFrames<'_>, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
 		let viewer = &self.playback.viewer;
 		if viewer.is_empty() {
 			return None;
 		}
 		if let Some(live) = &self.live {
-			return Some(self.watched_live(live, referent, base, emitter, anchor, size_channel));
+			return Some(self.watched_live(live, document, referent, base, emitter, mount, size_channel));
 		}
-		// a legacy effect's systems that share a random stream (Sparkles' stars and their white cores) share
-		// its seed, so the key tells them apart by path
-		let view_key = (referent, emitter.seed, path_key(&emitter.path));
+		let view_key = (referent, system_key(emitter));
 		if let Some(cached) = self.views.lock().get(&view_key) {
 			return Some(cached.clone());
 		}
-		let (reach_a, reach_b, reach_c) = reach_terms(emitter);
+		let sent_by = self.sent_by(document, referent);
+		// (what is worked out here holds for every moment of the grid, whichever is drawn)
+		let mut ways = self.ways(document, emitter, &sent_by, emitter.way(), f32::INFINITY);
+		let held = self.held(document, referent);
 		let mut view: Vec<(f32, f32)> = Vec::new();
 		let mut viewer_idx = 0usize;
-		let static_emitter = matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
-		let static_center = match anchor {
-			TrailAnchor::Static { cframe } => Vec3::from(cframe.translation),
-			_ => Vec3::ZERO,
+		let static_bounds = match mount.anchor {
+			TrailAnchor::Static { cframe } if mount.source.is_none() && size_channel.is_none() && sent_by.is_empty() => Some(ways.bounds(self, mount, None, 0.0, cframe)),
+			_ => None,
 		};
-		// a Cylinder past ShapePartial 1 or below 0 starts particles past its part's ends (0 for the rest)
-		let static_radius = emitter.size.length() * 0.5 + emitter.spawn_spill(emitter.size) + reach_a + reach_b + reach_c;
 		let mut last_viewer_idx = usize::MAX;
 		let mut last_seen = 0.0f32;
 		for (index, &frame) in self.grid.iter().enumerate() {
 			while viewer_idx + 1 < viewer.len() && viewer[viewer_idx + 1].at <= frame + 1e-4 {
 				viewer_idx += 1;
 			}
-			let seen = if static_emitter {
+			let seen = if !held.at(self, frame) {
+				0.0
+			} else if let Some(bounds) = static_bounds {
 				if viewer_idx != last_viewer_idx {
 					last_viewer_idx = viewer_idx;
-					last_seen = if viewer[viewer_idx].sees(static_center, static_radius) { 1.0 } else { 0.0 };
+					last_seen = if viewer[viewer_idx].sees(bounds) { 1.0 } else { 0.0 };
 				}
 				last_seen
 			} else {
-				let center = match anchor {
-					TrailAnchor::Static { .. } => static_center,
-					moving => Vec3::from(moving.sample(&self.tracks, frame).translation),
-				};
-				let size = size_channel.and_then(|channel| channel.at_vec3(frame)).unwrap_or(emitter.size);
-				let radius = size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c;
-				if viewer[viewer_idx].sees(center, radius) { 1.0 } else { 0.0 }
+				let bounds = ways.bounds(self, mount, size_channel, frame, &mount.sample(self, frame));
+				if viewer[viewer_idx].sees(bounds) { 1.0 } else { 0.0 }
 			};
 			let from = if index == 0 { f32::NEG_INFINITY } else { self.grid[index - 1] };
 			if view.last().is_none_or(|&(_, last)| last != seen) {
 				view.push((from, seen));
 			}
 		}
-		let masked_timeline = std::sync::Arc::new(
-			Timeline {
-				enabled: base.enabled.clone(),
-				time_scale: masked(&base.time_scale, &view),
-				spawn_scale: masked(&base.spawn_scale, &view),
-				emits: base.emits.clone(),
-				clears: base.clears.clone(),
-				offsets: base.offsets.clone(),
-				time_curve: ScaleCurve::default(),
-				spawn_curve: ScaleCurve::default(),
-			}
-			.with_curves(-self.playback.prewarm),
-		);
-		self.views.lock().insert(view_key, masked_timeline.clone());
-		Some(masked_timeline)
+		let watched = std::sync::Arc::new(Timeline::watched(base, &view, &self.grid, None, -self.playback.prewarm));
+		self.views.lock().insert(view_key, watched.clone());
+		Some(watched)
 	}
 
-	/// An instance's world CFrame at `t`, from `now`, its world CFrame at the moment drawn: moved as its
-	/// nearest moving target moves between then and `t`.
-	pub fn world_at(&self, document: &Document, referent: Ref, now: Affine3A, t: f32) -> Affine3A {
-		self.moved(self.track_of(document, referent), now, t)
+	/// The channels an emitter's view goes by ([`Ways`]), by index.
+	fn sent_by(&self, document: &Document, referent: Ref) -> Vec<usize> {
+		let names = document.dom.get_by_ref(referent).map_or(&[][..], sent_by_names);
+		names.iter().filter_map(|name| self.channel_by_key.get(&(referent, *name)).copied()).collect()
 	}
 
-	/// [`Resolved::world_at`] of an instance whose nearest moving target is `track`.
-	fn moved(&self, track: Option<usize>, now: Affine3A, t: f32) -> Affine3A {
-		match track {
-			Some(index) => {
-				let track = &self.tracks[index];
-				track.pose(t) * track.pose(self.time).inverse() * now
-			}
-			None => now,
+	/// What it goes by in each frame: `emitter` holds what it is set to from the moment `from` on, and its way is `now`.
+	fn ways<'a>(&'a self, document: &'a Document, emitter: &'a super::particles::ParticleEmitter, sent_by: &[usize], now: super::particles::Way, from: f32) -> Ways<'a> {
+		let rise = emitter.reference.and_then(|reference| Some(reference.sent(document.dom.get_by_ref(emitter.referent?)?).rise)).unwrap_or(0.0);
+		Ways { document, emitter, sent_by: sent_by.iter().map(|&index| &self.channels[index]).collect(), from, now: (now, rise, emitter.size), read: None }
+	}
+
+	fn held<'a>(&'a self, document: &'a Document, referent: Ref) -> Held<'a> {
+		let needs = document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles"));
+		Held {
+			spans: self.out_of_world.get(&referent).map_or(&[], |(_, spans)| spans),
+			parented: (needs && self.parent_by_ref.contains_key(&referent)).then_some((document, referent)),
 		}
 	}
 
@@ -3751,6 +5276,9 @@ impl Resolved<'_> {
 	/// attachment's (relative to its parent), the actions' `set`s and Enabled, and the tweens. What it
 	/// changed comes back to undo.
 	pub fn apply_state(&self, document: &mut Document) -> Result<Undo> {
+		if self.parents.len() > 1 {
+			self.check_parents(document, self.parents.iter().map(|&(child, _)| child))?;
+		}
 		let mut undo = Undo::default();
 		let time = self.time;
 		// motion: parts follow their nearest moving target, moving attachments are placed, and models'
@@ -3762,28 +5290,12 @@ impl Resolved<'_> {
 			let mut first = false;
 			let Movers { list: movers, at_rest, .. } = self.movers.get_or_init(|| {
 				first = true;
-				let mut list = Vec::new();
-				let mut part_in_track = std::collections::HashMap::new();
+				let mut movers = Movers::default();
 				for instance in document.dom.descendants() {
-					let referent = instance.referent();
-					if props::is_a(instance, "BasePart") {
-						if let Some(index) = self.track_of(document, referent) {
-							list.push(Mover::Part(referent, index));
-							if self.tracks[index].referent != referent
-								&& let Some(rest) = props::cframe(instance, "CFrame")
-							{
-								part_in_track.insert(referent, (index, self.tracks[index].rest.inverse() * rest));
-							}
-						}
-					} else if props::is_a(instance, "Model") {
-						list.extend(self.track_of(document, referent).map(|index| Mover::Model(referent, index)));
-					} else if props::is_a(instance, "Attachment")
-						&& let Some(&index) = self.track_by_ref.get(&referent)
-					{
-						list.push(Mover::Attachment(referent, index));
-					}
+					movers.add(self, document, instance);
 				}
-				Movers { list, at_rest: self.moving.read().clone(), part_in_track }
+				movers.at_rest = self.moving.read().clone();
+				movers
 			});
 			// (a moment moved to with `at` starts from what the walk left, as the walk itself did)
 			if !first {
@@ -3809,27 +5321,6 @@ impl Resolved<'_> {
 							pivots.push((referent, if track.referent == referent { track.pose(time) } else { track.delta(time) * rest }));
 						}
 					}
-					Mover::Attachment(referent, index) => {
-						// placed relative to the parent it has by then (the playback may move it out of its
-						// model in this moment: the parents are set below), in the frame its world CFrame is
-						// read from there (beams::parent_frame: a part's CFrame, a model's pivot, the world's
-						// above a Folder), so it stands where its track puts it
-						let parent = self
-							.parent_by_ref
-							.get(&referent)
-							.and_then(|&pidx| {
-								let events = &self.parents[pidx].1;
-								let pos = events.partition_point(|(at, _)| *at <= time + 1e-6);
-								(pos > 0).then(|| events[pos - 1].1)
-							})
-							.unwrap_or_else(|| document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none));
-						let parent_now = match (super::beams::parent_frame(document, parent), self.track_of(document, parent)) {
-							(Some(rest), Some(moving)) => self.tracks[moving].delta(time) * rest,
-							(Some(rest), None) => rest,
-							_ => Affine3A::IDENTITY,
-						};
-						moves.push((referent, parent_now.inverse() * self.tracks[index].pose(time)));
-					}
 				}
 			}
 		}
@@ -3841,7 +5332,7 @@ impl Resolved<'_> {
 		}
 		// every property as its sets, switches and tweens leave it by then
 		for channel in &self.channels {
-			if channel.keyframes.is_none() {
+			if channel.keyframes.is_empty() {
 				let index = channel.states.partition_point(|(at, _)| *at <= time + 1e-6);
 				if index == 0 {
 					continue;
@@ -3854,7 +5345,7 @@ impl Resolved<'_> {
 						Some(cached) => cached.clone(),
 						None => {
 							let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-							let converted = variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+							let converted = channel.primary_variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", document.path_of(channel.referent), channel.property))?;
 							// (a relative local path set is read where the document's are)
 							let converted = document.local_content(converted);
 							let _ = primary.set(converted.clone());
@@ -3868,7 +5359,7 @@ impl Resolved<'_> {
 							None => {
 								let computed = match document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias_name)).cloned()) {
 									Some(old) => {
-										let converted = variant(value, Some(&old)).with_context(|| format!("playback: {}.{alias_name}", path_of(document, channel.referent)))?;
+										let converted = channel.alias_variant(value, &old).with_context(|| format!("playback: {}.{alias_name}", document.path_of(channel.referent)))?;
 										Some(document.local_content(converted))
 									}
 									None => None,
@@ -3888,15 +5379,15 @@ impl Resolved<'_> {
 				continue;
 			};
 			let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-			let converted = variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+			let converted = channel.primary_variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", document.path_of(channel.referent), channel.property))?;
 			// (a relative local path set is read where the document's are)
 			let converted = document.local_content(converted);
 			undo.set(document, channel.referent, channel.property, converted);
-			// the content ID's own name too where the instance holds it, which would draw otherwise
+			// the other name too where the instance holds it, which would draw otherwise
 			if let Some(alias) = channel.alias
 				&& let Some(old) = document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias)).cloned())
 			{
-				let converted = variant(&value, Some(&old)).with_context(|| format!("playback: {}.{alias}", path_of(document, channel.referent)))?;
+				let converted = channel.alias_variant(&value, &old).with_context(|| format!("playback: {}.{alias}", document.path_of(channel.referent)))?;
 				let converted = document.local_content(converted);
 				undo.set(document, channel.referent, alias, converted);
 			}
@@ -3927,6 +5418,11 @@ impl Resolved<'_> {
 				undo.set(document, *referent, property, Variant::Ref(events[pos - 1].1));
 			}
 		}
+		for (referent, track) in self.ordered_attachments(document) {
+			if let Some(local) = self.attachment_local(document, referent, track) {
+				undo.set(document, referent, "CFrame", local);
+			}
+		}
 		// forced switches over whatever switched, set or tweened Enabled
 		for (referent, switches) in &self.forced {
 			let pos = switches.partition_point(|(at, _)| *at <= time + 1e-6);
@@ -3934,7 +5430,25 @@ impl Resolved<'_> {
 				undo.set(document, *referent, "Enabled", Variant::Bool(switches[pos - 1].1));
 			}
 		}
+		let attached = self.attached(document);
+		undo.attached = std::mem::replace(&mut document.attached, attached);
 		Ok(undo)
+	}
+
+	/// Has its moving parts' keys be those of `first`, the keys of another playback resolved from the same recording against a
+	/// copy of the same document (taken from this one when there are none): each of a clip's seven threads held 6.6 MB of equal
+	/// keys. A track whose keys differ keeps its own.
+	#[doc(hidden)]
+	pub fn share_keys(&mut self, first: &mut Vec<std::sync::Arc<Vec<Key<Affine3A>>>>) {
+		if first.is_empty() {
+			first.extend(self.tracks.iter().map(|track| track.keys.clone()));
+			return;
+		}
+		for (track, keys) in self.tracks.iter_mut().zip(first) {
+			if track.keys == *keys {
+				track.keys = keys.clone();
+			}
+		}
 	}
 
 	/// Every instance whose state it changes at some moment: the moving targets (what hangs under
@@ -3979,26 +5493,23 @@ impl Resolved<'_> {
 
 	/// What a property is at the playback's frames: each value it changes to, with the frame's time, oldest first. A
 	/// keyframe tween's are its own values at its keys' frames (their times are rounded to 10 microseconds in a recording)
-	/// and between them where each frame stands.
+	/// and between them where each frame stands. They end with the frames listed, the last of which every moment from then
+	/// on shows ([`Resolved::frame_time`]); without any, a moment shows itself, and 60ths of a second stand for the frames
+	/// as far as [`Resolved::unlisted_end`].
 	pub(super) fn steps(&self, referent: Ref, property: &str) -> Vec<(f32, serde_json::Value)> {
 		let Some(channel) = self.channel(referent, property) else {
 			return Vec::new();
 		};
-		let keyed = &channel.sorted_keyframes;
-		if channel.keyframes.is_none() && !channel.states.iter().any(|(_, state)| matches!(state, ChannelState::Tween { .. })) {
+		if channel.keyframes.is_empty() && !channel.states.iter().any(|(_, state)| matches!(state, ChannelState::Tween { .. })) {
 			return self.change_times(referent, property);
 		}
-		let last = self.grid.last().copied().unwrap_or(0.0);
-		let end = keyed.last().map_or(last, |key| key.0);
-		let further = (1..).map(|index| last + index as f32 / FRAME_RATE).take_while(|&frame| frame <= end + 1.0 / FRAME_RATE);
+		let unlisted = self.unlisted_end().into_iter().flat_map(|drawn| {
+			let end = channel.sorted_keyframes.iter().filter_map(|(_, keys)| keys.last()).map(|key| key.0).reduce(f32::max).unwrap_or(0.0);
+			(1..).map(|index| index as f32 / FRAME_RATE).take_while(move |&frame| frame <= end + 1.0 / FRAME_RATE && frame <= drawn)
+		});
 		let mut steps: Vec<(f32, serde_json::Value)> = Vec::new();
-		for frame in self.grid.iter().copied().filter(|&frame| frame >= 0.0).chain(further) {
-			let at = keyed.partition_point(|key| key.0 < frame - 2e-5);
-			let value = match keyed.get(at).filter(|key| key.0 <= frame + 2e-5) {
-				Some(key) => Some(key.1.clone()),
-				None => channel.at(frame),
-			};
-			if let Some(value) = value
+		for frame in self.grid.iter().copied().filter(|&frame| frame >= 0.0).chain(unlisted) {
+			if let Some(value) = channel.at(frame)
 				&& steps.last().is_none_or(|(_, before)| *before != value)
 			{
 				steps.push((frame, value));
@@ -4007,15 +5518,22 @@ impl Resolved<'_> {
 		steps
 	}
 
-	/// The playback's frames, to ten seconds past its last event.
-	pub(super) fn frames_to_come(&self) -> &[f32] {
+	/// How far the 60ths of a second go that stand for the frames of a recording that lists none up to the moment drawn: to
+	/// the end of the minute after it. `None` when it lists any.
+	fn unlisted_end(&self) -> Option<f32> {
+		self.grid.is_empty().then(|| ((self.time / MINUTE).floor() + 2.0) * MINUTE)
+	}
+
+	/// The playback's frames, as far as it lists them ([`grid_end`]).
+	#[doc(hidden)]
+	pub fn frames_to_come(&self) -> &[f32] {
 		&self.grid
 	}
 
 	/// What the file has a reference of an instance's name, and what the playback sets it to (time, instance: none for
 	/// null), oldest first; `None` when it never sets it.
 	pub(super) fn reference_steps(&self, referent: Ref, property: &str) -> Option<(Ref, &[(f32, Ref)])> {
-		let index = self.refs.iter().position(|(of, name, _)| *of == referent && *name == property)?;
+		let &index = self.ref_by_key.get(&(referent, property))?;
 		Some((self.named[index], &self.refs[index].2))
 	}
 
@@ -4025,14 +5543,15 @@ impl Resolved<'_> {
 		self.parents.iter().zip(&self.homes).map(|((referent, changes), home)| (*referent, *home, changes.as_slice()))
 	}
 
-	/// What Roblox's own GUI is read from over the recording, made once for a local player and its stats.
+	/// What Roblox's own GUI is read from over the recording, made once for a local player and its stats (and for as far as
+	/// [`Resolved::unlisted_end`] goes).
 	pub(super) fn chrome_track(&self, places: ChromePlaces, make: impl FnOnce() -> super::chrome::Track) -> std::sync::Arc<super::chrome::Track> {
 		let mut kept = self.chrome.lock();
 		match kept.as_ref() {
-			Some((of, track)) if *of == places => track.clone(),
+			Some((of, end, track)) if *of == places && *end == self.unlisted_end() => track.clone(),
 			_ => {
 				let track = std::sync::Arc::new(make());
-				*kept = Some((places, track.clone()));
+				*kept = Some((places, self.unlisted_end(), track.clone()));
 				track
 			}
 		}
@@ -4071,18 +5590,26 @@ impl Resolved<'_> {
 		let _ = self.apply_history_timed(document, scene);
 	}
 
-	/// The share of its opacity a ForceField shows at `time` when it was shown after the playback's start
-	/// (parented into the world, or set Visible, whichever came last), `None` for anything else: a Roblox
-	/// client fades a ForceField in as a whole, its shield, rings and stars alike, one first parented in,
-	/// one parented out and back and one set Visible again alike (0.747 on its exact frame clock,
-	/// `fixtures/playback-timing.luau` "parentout3": its light 0.006 / 0.067 / 0.218 / 0.484 / 0.753 /
-	/// 0.964 / 1.0 of its twin's 12 / 25 / 40 / 60 / 80 / 100 / 150 frames after, two sessions within
-	/// 0.006). Its systems' opacity times smoothstep((t + 0.055) / 1.895) gives that light through r-object's
-	/// blending and bloom (a shield's light grows as about the 1.4th power of its opacity) within 0.025 at
-	/// 18 moments, 0.013 rms.
-	fn forcefield_onset(&self, document: &Document, referent: Ref, time: f32) -> Option<f32> {
-		const FROM: f32 = -0.055;
-		const SPAN: f32 = 1.895;
+	/// Says which values of the playback's it left out ([`moved_property`]).
+	#[doc(hidden)]
+	pub fn warn_of_unread(&self, scene: &mut Scene) {
+		scene.warnings.extend_from_slice(self.unread.lines());
+	}
+
+	/// The shares of its opacity a ForceField shows at `time` when it was shown after the playback's start (parented
+	/// into the world, or set Visible, whichever came last), `None` for anything else: its shield's, and its rings' and
+	/// stars'. Recordings live-1 and live2-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace): 26
+	/// pictures of one 7 to 136 frames after it was shown, beside one there all along, every picture's age from its own
+	/// frames. A new one, one taken out and put back and one set Visible again come in alike. The shield's root of light,
+	/// which its opacity adds to, is smoothstep((t + 0.08) / 1.88) of the other's within 0.015 root mean square. The
+	/// rings come in on their own, with next to nothing for 0.4 s and all of it by 0.95 s: their root of light
+	/// is smoothstep((t - 0.39) / 0.56) of the other's within 0.03. The stars rise out of the rings from then on, and
+	/// r-object lets them in with the rings.
+	fn forcefield_onset(&self, document: &Document, referent: Ref, time: f32) -> Option<(f32, f32)> {
+		let smoothstep = |x: f32| {
+			let x = x.clamp(0.0, 1.0);
+			x * x * (3.0 - 2.0 * x)
+		};
 		if document.dom.get_by_ref(referent).is_none_or(|instance| instance.class != "ForceField") {
 			return None;
 		}
@@ -4107,8 +5634,8 @@ impl Resolved<'_> {
 		if since <= start {
 			return None;
 		}
-		let x = ((time - since - FROM) / SPAN).clamp(0.0, 1.0);
-		Some(x * x * (3.0 - 2.0 * x))
+		let age = time - since;
+		Some((smoothstep((age + 0.08) / 1.88), smoothstep((age - 0.39) / 0.56)))
 	}
 
 	/// Where an emitter's particles start over time: the pose at `t` of the track that moves it times the pose's inverse at
@@ -4164,6 +5691,259 @@ impl Resolved<'_> {
 		TrailAnchor::Dynamic { track: index, inv: self.tracks[index].pose(time).inverse(), cframe }
 	}
 
+	/// When each Highlight that the playback parents or names an Adornee for had the last of either by the moment drawn
+	/// ([`Document::attached`]). One set to what it is already changes nothing.
+	fn attached(&self, document: &Document) -> std::collections::HashMap<Ref, f32> {
+		let mut attached = std::collections::HashMap::new();
+		let mut changed = |highlight: Ref, file: Ref, changes: &[(f32, Ref)]| {
+			if document.dom.get_by_ref(highlight).is_none_or(|instance| instance.class != "Highlight") {
+				return;
+			}
+			let mut held = file;
+			for &(at, to) in changes.iter().take_while(|(at, _)| *at <= self.time + 1e-6) {
+				if to != held {
+					let last = attached.entry(highlight).or_insert(at);
+					*last = at.max(*last);
+					held = to;
+				}
+			}
+		};
+		for ((highlight, changes), &home) in self.parents.iter().zip(&self.homes) {
+			changed(*highlight, home, changes);
+		}
+		for ((highlight, _, changes), &named) in self.refs.iter().zip(&self.named).filter(|((_, name, _), _)| *name == "Adornee") {
+			changed(*highlight, named, changes);
+		}
+		attached
+	}
+
+	/// The applied document holds today's parents. Before a first move use the file's parent,
+	/// including when the emitter itself moved between attachments.
+	fn birth_parent(&self, document: &Document, referent: Ref, time: f32) -> Ref {
+		if let Some(&index) = self.parent_by_ref.get(&referent) {
+			let changes = &self.parents[index].1;
+			let end = changes.partition_point(|(at, _)| *at <= time + 1e-6);
+			return changes[..end].last().map_or(self.homes[index], |&(_, parent)| parent);
+		}
+		document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent())
+	}
+
+	/// Two individually legal parent writes can close a loop. Check the final
+	/// links together before applying them, without walking unrelated subtrees.
+	fn check_parents(&self, document: &Document, children: impl Iterator<Item = Ref>) -> Result<()> {
+		// Once a walk reaches a root, a later walk can stop as soon as it joins it.
+		let mut visited = std::collections::HashMap::new();
+		for (walk, mut current) in children.enumerate() {
+			while current.is_some() {
+				if let Some(previous) = visited.insert(current, walk) {
+					if previous == walk {
+						bail!("playback: cyclic parent assignment at {}", self.time);
+					}
+					break;
+				}
+				current = self.birth_parent(document, current, self.time);
+			}
+		}
+		Ok(())
+	}
+
+	/// What the emitter `referent` is on at `time`: its parent then, or the torso a ForceField is about (its `mount`,
+	/// which isn't its parent).
+	fn birth_mount(&self, document: &Document, referent: Ref, mount: Option<Ref>, time: f32) -> Ref {
+		match mount {
+			Some(torso) if document.dom.get_by_ref(referent).is_some_and(|instance| instance.parent() != torso) => torso,
+			_ => self.birth_parent(document, referent, time),
+		}
+	}
+
+	fn changing_mount(&self, at: Ref) -> bool {
+		self.parent_by_ref.contains_key(&at) || self.ref_by_key.contains_key(&(at, "PrimaryPart"))
+	}
+
+	/// Use the file's mover assignment. The drawn parent may have changed.
+	fn birth_track(&self, at: Ref) -> Option<usize> {
+		self.track_by_ref.get(&at).copied()
+			.or_else(|| self.moving_base.get(&at).copied().flatten())
+			.or_else(|| self.movers.get()?.at_rest.get(&at).copied().flatten())
+	}
+
+	fn birth_primary(&self, document: &Document, model: Ref, time: f32) -> Option<Ref> {
+		let primary = match self.reference_steps(model, "PrimaryPart") {
+			Some((initial, changes)) => {
+				let end = changes.partition_point(|(at, _)| *at <= time + 1e-6);
+				changes[..end].last().map_or(initial, |&(_, part)| part)
+			}
+			None => props::reference(document.dom.get_by_ref(model)?, "PrimaryPart")?,
+		};
+		super::beams::primary_part(document, primary).map(|_| primary)
+	}
+
+	/// A property value takes precedence over Motion. Before the first set, use
+	/// the file value, never a later override in the posed document.
+	fn birth_pose(&self, document: &Document, at: Ref, property: &str, time: f32) -> Option<Affine3A> {
+		let instance = document.dom.get_by_ref(at)?;
+		let channel = self.channel(at, property);
+		let frame = |value| match value {
+			Variant::CFrame(frame) | Variant::OptionalCFrame(Some(frame)) => Some(props::to_affine(&frame)),
+			_ => None,
+		};
+		if let Some(channel) = channel
+			&& let Some(value) = live::channel_value(document, channel, time, props::get(instance, property)).ok()?
+		{
+			return frame(value);
+		}
+		if property == "CFrame" {
+			if let Some(&index) = self.track_by_ref.get(&at) {
+				return Some(self.tracks[index].pose(time));
+			}
+			if let Some(&(index, local)) = self.movers.get().and_then(|movers| movers.part_in_track.get(&at)) {
+				return Some(self.tracks[index].pose(time) * local);
+			}
+		}
+		let initial = match channel {
+			Some(channel) => frame(channel.primary_variant(channel.initial.as_ref()?, None).ok()?)?,
+			None => props::cframe(instance, property)?,
+		};
+		if property == "WorldPivotData" && let Some(index) = self.birth_track(at) {
+			let track = &self.tracks[index];
+			return Some(if track.referent == at {
+				track.pose(time)
+			} else {
+				track.delta(time) * *self.movers.get()?.model_rest.get(&at)?
+			});
+		}
+		Some(initial)
+	}
+
+	/// Visit the union of possible children once per implicit pivot. Include
+	/// moved-out parts too. The union can contain cycles even in a valid clip.
+	fn birth_box(&self, document: &Document, model: Ref) -> BirthBox {
+		let children = self.birth_children.get_or_init(|| {
+			let mut children = std::collections::HashMap::<Ref, Vec<Ref>>::new();
+			for ((child, changes), &home) in self.parents.iter().zip(&self.homes) {
+				for parent in std::iter::once(home).chain(changes.iter().map(|&(_, parent)| parent)) {
+					children.entry(parent).or_default().push(*child);
+				}
+			}
+			children
+		});
+		let mut bounds = BirthBox { fixed: Vec::new(), still: None, parts: Vec::new() };
+		let mut seen = std::collections::HashSet::new();
+		let mut stack = vec![(model, false)];
+		while let Some((at, moved)) = stack.pop() {
+			if !seen.insert(at) {
+				continue;
+			}
+			let Some(instance) = document.dom.get_by_ref(at) else { continue };
+			let moved = moved || (at != model && self.parent_by_ref.contains_key(&at));
+			// (popped in the tree's order, parts that were moved in after its own children)
+			let own = stack.len();
+			stack.extend(instance.children().iter().map(|&child| (child, moved)));
+			if let Some(extra) = children.get(&at) {
+				stack.extend(extra.iter().map(|&child| (child, true)));
+			}
+			stack[own..].reverse();
+			if !props::is_a(instance, "BasePart") {
+				continue;
+			}
+			let order = seen.len();
+			if moved || self.birth_track(at).is_some() || self.channel(at, "CFrame").is_some() || self.channel(at, "Size").is_some() {
+				bounds.parts.push((at, moved, order));
+			} else if let Some(frame) = props::cframe(instance, "CFrame") {
+				bounds.fixed.push(super::beams::TreePart { order, frame, size: props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) });
+			}
+		}
+		bounds.still = super::beams::PartsBox::of(&bounds.fixed);
+		bounds
+	}
+
+	fn birth_bounds(&self, document: &Document, model: Ref) -> std::sync::Arc<BirthBox> {
+		self.birth_boxes.lock().entry(model).or_insert_with(|| std::sync::Arc::new(self.birth_box(document, model))).clone()
+	}
+
+	fn birth_box_pivot(&self, document: &Document, model: Ref, time: f32) -> Affine3A {
+		let cached = self.birth_bounds(document, model);
+		let mut varying = Vec::with_capacity(cached.parts.len());
+		for &(part, moved, order) in &cached.parts {
+			if moved {
+				let parents = std::iter::successors(Some(part), |&at| {
+					let parent = self.birth_parent(document, at, time);
+					parent.is_some().then_some(parent)
+				});
+				if !parents.take(4096).any(|at| at == model) {
+					continue;
+				}
+			}
+			let Some(frame) = self.birth_pose(document, part, "CFrame", time) else { continue };
+			let default = Vec3::new(4.0, 1.0, 2.0);
+			let size = match self.channel(part, "Size") {
+				Some(channel) => channel.part_size_at(time).unwrap_or(default),
+				None => document.dom.get_by_ref(part).map_or(default, |instance| props::vec3(instance, "Size", default)),
+			};
+			varying.push(super::beams::TreePart { order, frame, size });
+		}
+		let bounds = cached.still.map(|still| still.with(&cached.fixed, &varying)).or_else(|| super::beams::PartsBox::of(&varying));
+		bounds.map_or(Affine3A::IDENTITY, |bounds| bounds.pivot())
+	}
+
+	/// Follow the spatial ancestry of what an emitter is on at `time` ([`Resolved::birth_mount`]), or of a trail's
+	/// attachment, through non-spatial containers as beams::parent_frame does. Bound the walk even for a cyclic parent
+	/// assignment at a frame the caller skipped.
+	fn birth_chain<'a>(&'a self, document: &'a Document, mount: Ref, time: f32) -> impl Iterator<Item = Ref> + 'a {
+		std::iter::successors(Some(mount), move |&current| {
+			let instance = document.dom.get_by_ref(current)?;
+			if props::is_a(instance, "BasePart") || props::is_a(instance, "WorldRoot") {
+				return None;
+			}
+			if props::is_a(instance, "Model") {
+				return self.birth_primary(document, current, time);
+			}
+			let next = self.birth_parent(document, current, time);
+			next.is_some().then_some(next)
+		}).take(4096)
+	}
+
+	/// A property channel overrides Motion only once it has a value. A part's CFrame is
+	/// absolute, an attachment's is local, and an attachment's Motion is already in world space.
+	fn birth_frame(&self, document: &Document, mount: Ref, time: f32) -> Option<Affine3A> {
+		// Match beams::parent_frame: settle each parent's world pose before applying its
+		// child. Combining a small tip with a large local offset first can erase the tip.
+		let mut inner = [None, None];
+		let mut above = Vec::new();
+		let mut chain = self.birth_chain(document, mount, time).peekable();
+		let base = loop {
+			let current = chain.next()?;
+			let instance = document.dom.get_by_ref(current)?;
+			if instance.class == "Terrain" || props::is_a(instance, "WorldRoot") {
+				break Affine3A::IDENTITY;
+			}
+			let local = if props::is_a(instance, "Model") {
+				let Some(&primary) = chain.peek() else {
+					break self.birth_pose(document, current, "WorldPivotData", time)
+						.unwrap_or_else(|| self.birth_box_pivot(document, current, time));
+				};
+				self.birth_pose(document, primary, "PivotOffset", time).unwrap_or(Affine3A::IDENTITY)
+			} else if props::is_a(instance, "Attachment") || props::is_a(instance, "BasePart") {
+				let frame = self.birth_pose(document, current, "CFrame", time).unwrap_or(Affine3A::IDENTITY);
+				if props::is_a(instance, "BasePart") || (self.track_by_ref.contains_key(&current) && self.changed_value(current, "CFrame", time).is_none()) {
+					break frame;
+				}
+				frame
+			} else {
+				if self.birth_parent(document, current, time).is_none() {
+					break Affine3A::IDENTITY;
+				}
+				continue;
+			};
+			if let Some(slot) = inner.iter_mut().find(|slot| slot.is_none()) {
+				*slot = Some(local);
+			} else {
+				above.push(local);
+			}
+		};
+		Some(above.into_iter().rev().chain(inner.into_iter().rev().flatten()).fold(base, |world, local| world * local))
+	}
+
 	/// Where an emitter emits from at the moment drawn ([`EmitterPlace`]); None where its part has no frame.
 	fn emitter_place(&self, document: &Document, emitter: &super::particles::ParticleEmitter, referent: Ref) -> Option<EmitterPlace> {
 		// a legacy effect's system follows its mount (an Explosion's stays where it went off)
@@ -4172,17 +5952,104 @@ impl Resolved<'_> {
 		// (vfx-model-emitter)
 		let orphan = emitter.mount.is_none() && document.dom.get_by_ref(parent).is_none_or(|instance| !props::is_a(instance, "BasePart") && !props::is_a(instance, "Attachment"));
 		let fixed = emitter.mount.is_some_and(|mount| mount.is_none()) || orphan;
-		let parent_now = if fixed {
-			emitter.cframe
+		let (parent_now, offset) = if fixed {
+			(emitter.cframe, None)
 		} else {
 			let frame = rest_cframe(document, parent)?;
 			// a legacy effect's system keeps its own frame on the mount (its offset along the effect's up
 			// axis, the turn a system emitting outwards takes): scene::legacy made it from the same rest
-			if emitter.mount.is_some() { emitter.cframe } else { frame }
+			if emitter.mount.is_some() { (emitter.cframe, Some(frame.inverse() * emitter.cframe)) } else { (frame, None) }
 		};
 		let track = if fixed { None } else { self.track_of(document, parent) };
-		let anchor = self.emitter_anchor(track, parent_now, self.time);
-		Some(EmitterPlace { parent, parent_now, track, anchor, fixed })
+		let mut historical = !fixed
+			&& (self.parent_by_ref.contains_key(&referent)
+				|| self.birth_chain(document, parent, self.time).any(|at| {
+					self.channel(at, "CFrame").is_some() || self.changing_mount(at)
+						|| self.channel(at, "WorldPivotData").is_some()
+						|| document.dom.get_by_ref(at).is_some_and(|instance| {
+							// A moving folder carries parts below it, but supplies no
+							// frame to an attachment between it and a part above it.
+							if instance.class == "Folder" && self.track_by_ref.contains_key(&at) {
+								return true;
+							}
+							props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot")
+								&& match self.birth_primary(document, at, self.time) {
+									Some(part) => self.birth_track(part).is_some() || track.is_some() || self.channel(part, "PivotOffset").is_some(),
+									None => self.movers.get().is_some_and(|movers| movers.model_rest.contains_key(&at))
+										|| (props::cframe(instance, "WorldPivotData").is_none()
+											&& (!self.parents.is_empty() || !self.tracks.is_empty() || !self.channels.is_empty())),
+								}
+						})
+				}));
+		// Inverting today's pose loses small birth coordinates when a moving part parks
+		// far away. Use the track directly, or its one fixed attachment offset. Longer
+		// chains need birth_frame to compose their offsets in parent order.
+		let target = track.filter(|_| !historical && emitter.mount.is_none()).map(|index| self.tracks[index].referent);
+		let anchor = match target {
+			Some(id) if parent == id || (emitter.attachment && document.dom.get_by_ref(parent)?.parent() == id) => {
+				self.trail_anchor(document, parent, parent_now, track, self.time)
+			}
+			_ => {
+				if emitter.attachment && let Some(instance) = target.and_then(|id| document.dom.get_by_ref(id)) {
+					historical = props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment");
+				}
+				self.emitter_anchor(track, parent_now, self.time)
+			}
+		};
+		Some(EmitterPlace { parent, parent_now, track, anchor, historical, offset, fixed })
+	}
+
+	/// Which channel has the size of the part an emitter emits over, where the playback changes it (a legacy effect has its own size).
+	fn emitter_sizes(&self, emitter: &super::particles::ParticleEmitter, parent: Ref) -> Option<usize> {
+		if emitter.mount.is_none() { self.channel_by_key.get(&(parent, "Size")).copied() } else { None }
+	}
+
+	/// Works out the [`Self::shares`] of the frames since the last moment: in the step to a frame the streams that run in it take part,
+	/// those switched on and in the viewer's view at the frame before.
+	fn share_streams(&self, document: &Document, emitters: &[super::particles::ParticleEmitter], streams: StreamShare) {
+		let mut shares = self.shares.write();
+		let first = shares.len();
+		if first >= self.frames.len() {
+			return;
+		}
+		// (no step leads to the first frame of all)
+		if first == 0 {
+			shares.push((f64::INFINITY, Vec3::ZERO));
+		}
+		let before = &self.frames[first.saturating_sub(1)..self.frames.len() - 1];
+		// what each stream would hold and where it is, and which run at each of those frames
+		let mut streaming: Vec<(f64, Ref, EmitterPlace)> = Vec::new();
+		let mut running: Vec<Vec<usize>> = vec![Vec::new(); before.len()];
+		let empty_timeline = Timeline::default();
+		for emitter in emitters {
+			let stock = emitter.stream_stock();
+			let Some(referent) = emitter.referent.filter(|_| stock > 0.0) else { continue };
+			let Some(place) = self.emitter_place(document, emitter, referent) else { continue };
+			let base = self.timelines.get(&referent).unwrap_or(&empty_timeline);
+			let sizes = self.emitter_sizes(emitter, place.parent).map(|index| &self.channels[index]);
+			let watched = self.watched_timeline(document, referent, base, emitter, place.frames(document, referent), sizes);
+			let timeline = watched.as_deref().unwrap_or(base);
+			for (running, &frame) in running.iter_mut().zip(before) {
+				if timeline.enabled_at(frame) && timeline.runs(frame) {
+					running.push(streaming.len());
+				}
+			}
+			streaming.push((stock, referent, place));
+		}
+		let viewer = &self.playback.viewer;
+		shares.extend(running.iter().zip(before).map(|(running, &frame)| {
+			let held = || running.iter().map(|&index| &streaming[index]);
+			if held().map(|stream| stream.0).sum::<f64>() <= streams.room {
+				return (f64::INFINITY, Vec3::ZERO);
+			}
+			let key = viewer.partition_point(|key| key.at <= frame + 1e-4).saturating_sub(1);
+			let eye = viewer.get(key).map(|key| Vec3::from_slice(&key.cframe[..3]));
+			// (without a viewer none is farther than another)
+			let held: Vec<(f64, f32)> = held().map(|(stock, referent, place)| {
+				(*stock, eye.map_or(0.0, |eye| eye.distance(place.frames(document, *referent).sample(self, frame).translation.into())))
+			}).collect();
+			(streams.at_camera(&held), eye.unwrap_or_default())
+		}));
 	}
 
 	/// One emitter's particles at the moment drawn ([`Resolved::apply_history_timed`]), and the substeps its Rate's
@@ -4196,39 +6063,48 @@ impl Resolved<'_> {
 		};
 		// (only legacy effects' systems have a mount)
 		if emitter.mount.is_some()
-			&& let Some(shown) = self.forcefield_onset(document, referent, time)
+			&& let Some((shield, rings)) = self.forcefield_onset(document, referent, time)
 		{
+			let shown = if super::legacy::is_shield_disc(&emitter.path) { shield } else { rings };
 			for key in &mut emitter.transparency {
 				key.1 = 1.0 - shown * (1.0 - key.1);
 				key.2 *= shown;
 			}
 		}
 		let base_timeline = self.timelines.get(&referent).unwrap_or(&empty_timeline);
-		let Some(EmitterPlace { parent, parent_now, track, anchor, fixed }) = self.emitter_place(document, emitter, referent) else {
+		let Some(EmitterPlace { parent, parent_now, track, anchor, historical, offset, fixed }) = self.emitter_place(document, emitter, referent) else {
 			return 0;
 		};
-		let frame_at = |t: f32| anchor.sample(&self.tracks, t);
+		let mount = EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)), mount: offset.map(|offset| (parent, offset)) };
+		let frame_at = |t: f32| mount.sample(self, t);
 		// LockedToPart particles stay behind once physics moves the part (Motion::physics_from)
 		let physics = track.and_then(|index| self.tracks[index].physics_from).filter(|&from| emitter.locked_to_part && time > from);
 		let follow_of = |born: f32| physics.map(|from| frame_at(born.max(from)));
 		// a part emitter spawns over the part's size at the time (an attack run: a burst at 0 from
 		// parts tweened from 0.001 to 20 studs leaves from their centre); a legacy effect's own size
-		let size_index = if emitter.mount.is_none() { self.channel_by_key.get(&(parent, "Size")).copied() } else { None };
+		let size_index = self.emitter_sizes(emitter, parent);
 		let size_channel = size_index.map(|index| &self.channels[index]);
-		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
+		let size_at = |t: f32| -> Vec3 { mount.size_at(self, emitter, size_channel, t) };
 		let pushed = |t: f32| self.pushed(track, t);
 		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
-		// out of the viewer's view the emitter's clock stands still: it neither emits nor ages
+		// out of the viewer's view it emits nothing, and what it has goes on ageing
+		// In a live slot the view owns the previous mask. Elsewhere the scan carries it.
+		let had_view = kept.as_ref().is_some_and(|slot| slot.view.is_some());
 		let watched_tl = match kept.as_deref_mut() {
 			Some(kept) if !self.playback.viewer.is_empty() => {
 				let live = self.live.as_deref().expect("a kept emitter is a live scene's");
 				let version = live.version(referent);
-				let key = live::view_key(self, emitter, &anchor, size_channel);
+				let key = live::view_key(mount);
 				// (one that left the scene and came back goes on from the scan it left: [`live_emitters::LiveEmitters::align`])
-				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, emitter.seed, path_key(&emitter.path))).unwrap_or_else(live::ViewScan::new));
-				Some(view.advance(self, live, || base_timeline, emitter, &anchor, size_channel, Some(key), version))
+				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, system_key(emitter))).unwrap_or_else(live::ViewScan::new));
+				let (timeline, revised) = view.advance(self, live, document, || base_timeline, emitter, mount, size_channel, Some(key), version);
+				if revised {
+					kept.rate = None;
+					self.scans.lock().remove(&(referent, system_key(emitter)));
+				}
+				Some(timeline.clone())
 			}
-			_ => self.watched_timeline(referent, base_timeline, emitter, &anchor, size_channel),
+			_ => self.watched_timeline(document, referent, base_timeline, emitter, mount, size_channel),
 		};
 		let timeline = watched_tl.as_deref().unwrap_or(base_timeline);
 		let start = -self.playback.prewarm;
@@ -4236,12 +6112,26 @@ impl Resolved<'_> {
 		let spawn_now = timeline.spawn_time(start, time);
 		let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
 		let longest = self.longest_born(emitter, referent);
-		let mut births = Vec::new();
+		// a burst that has not come yet, or that a Clear took
+		let out = |at: f32| at > time + 1e-6 || at < cleared;
+		let mut bursts_out = BurstsOut::default();
+		let made: Vec<u64> = timeline.emits.iter().map(|burst| if out(burst.at) { 0 } else { bursts_out.make(timeline.particle_time(start, burst.at), burst.count, emitter.emit_count) }).collect();
+		// (a burst as old as any particle gets has none out: it only takes its room under the cap on births)
+		let over = |burst: &Burst| now - timeline.particle_time(start, burst.at) > LONGEST_LIFE;
+		let gone: usize = timeline.emits.iter().zip(&made).filter(|(burst, _)| over(burst)).map(|(_, made)| *made as usize).sum();
+		let in_bursts = made.iter().sum::<u64>() as usize - gone;
+		let mut births = Vec::with_capacity(in_bursts);
 		// (each birth's frame, and for Dynamic anchors its cached track poses [t, t+1/120, t-1/120], for a kept emitter)
 		let mut birth_frames: Vec<f32> = Vec::new();
 		let mut birth_poses: Vec<[Affine3A; 3]> = Vec::new();
 		let keeping = kept.is_some();
-		let keeping_dynamic = keeping && matches!(anchor, TrailAnchor::Dynamic { .. });
+		let keeping_dynamic = keeping && !historical && matches!(anchor, TrailAnchor::Dynamic { .. });
+		if keeping {
+			birth_frames.reserve_exact(in_bursts);
+		}
+		if keeping_dynamic {
+			birth_poses.reserve_exact(in_bursts);
+		}
 		let sample_birth = |at: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
 			if keeping_dynamic && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 				let p0 = self.tracks[track].pose(at);
@@ -4254,18 +6144,32 @@ impl Resolved<'_> {
 				(frame_at(at), velocity_at(at), None)
 			}
 		};
+		// one made longer ago than the longest life, and still out where the emitter's clock stood still, stays where a live
+		// scene drew it: the sets that placed it then may be forgotten ([`Resolved::live_particles`])
+		let takes = self.takes_velocity(emitter, referent);
+		let told = takes && self.tells_velocity(document, Self::lender(document, parent).0);
+		let drawn = kept.as_deref_mut().map(|kept| std::mem::take(&mut kept.drawn)).unwrap_or_default();
+		let settled: std::collections::HashMap<u64, &Birth> =
+			drawn.iter().filter(|birth| (historical || told) && birth.at < time - LONGEST_LIFE).map(|birth| (birth.stream, birth)).collect();
+		let settle = |mut birth: Birth| {
+			if let Some(was) = settled.get(&birth.stream).filter(|was| was.at == birth.at) {
+				(birth.cframe, birth.velocity, birth.spin, birth.size) = (was.cframe, was.velocity, was.spin, was.size);
+			}
+			birth
+		};
 		// each particle's place among the emitter's spawns: the burst particles before a burst, and (once
 		// Rate's scan has passed it) the Rate spawns before it
 		let per_burst = emitter.emit_count.unwrap_or(1) as u64;
 		let mut bursts_before = Vec::with_capacity(timeline.emits.len() + 1);
-		bursts_before.push(0u64);
-		for emitted in &timeline.emits {
+		let (ordinal, particles) = self.live.as_ref().and_then(|live| live.prior.get(&referent)).copied().unwrap_or_default();
+		bursts_before.push(particles * per_burst);
+		for emitted in &base_timeline.emits {
 			bursts_before.push(bursts_before[bursts_before.len() - 1] + emitted.count as u64 * per_burst);
 		}
-		let mut burst_births: Vec<(usize, usize)> = Vec::new();
+		let mut burst_births: Vec<(usize, usize)> = Vec::with_capacity(in_bursts);
 		for (burst, emitted) in timeline.emits.iter().enumerate() {
-			let (at, count) = (emitted.at, emitted.count);
-			if at > time + 1e-6 || at < cleared {
+			let at = emitted.at;
+			if made[burst] == 0 || over(emitted) {
 				continue;
 			}
 			let pt = timeline.particle_time(start, at);
@@ -4275,9 +6179,9 @@ impl Resolved<'_> {
 			// ([`Action::cframe`])
 			let (cframe, velocity, poses) = sample_birth(at);
 			let size = size_at(at);
-			for index in 0..count * emitter.emit_count.unwrap_or(1) {
+			for index in 0..made[burst] {
 				burst_births.push((births.len(), burst));
-				births.push(Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
+				births.push(settle(Birth { at, born: pt, spawned, cframe, velocity, spin: Vec3::ZERO, stream: Birth::BURST_STREAM + ((ordinal + burst as u64) << 20) + index, index: bursts_before[burst] + index, size, follow: follow_of(at) }));
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {
@@ -4293,8 +6197,9 @@ impl Resolved<'_> {
 		// particle-moving stream: the particles sit where the emitter was at frames). Each frame's
 		// step spawns with the state of the frame before: an emitter enabled in a frame adds Rate times
 		// each later step's particle time and emits a particle at that frame for every whole one, the
-		// frame it is disabled in still counts, and a TimeScale set in a frame spawns at the old one
-		// for that step (particle-rate-edges: Rate 4 enabled at 0.37 s emits in the frame of its
+		// frame it is disabled in still counts while it holds a particle or an Emit waits
+		// (recorded_stray_particles_tests), and a TimeScale set in a frame spawns at the old one for
+		// that step (particle-rate-edges: Rate 4 enabled at 0.37 s emits in the frame of its
 		// disabling at 1.62 s; frozen emitters still spawn in the freezing frame). A step counts up to
 		// 1/60 s in its own frame and the rest with the next frame (particle-rate-start: Rates 2-18
 		// from the first frame and from 0.3 s, 22 ms frames: Studio's particles a frame younger where a
@@ -4304,41 +6209,70 @@ impl Resolved<'_> {
 		// s in three captures; their particles' ages fit a head start of the enabling frame's excess
 		// over 1/60 s, 0 / 5.1 / 7.0 ms there, 102 of 112 against 90 without it). The first frame's
 		// own step is not recorded, so emitters enabled in it (from the file, or by an action at 0)
-		// start without one: Studio's there fit head starts of 8, 0 and 21 ms in the three captures
-		if emitter.rate > 0.0 {
+		// start without one: Studio's there fit head starts of 8, 0 and 21 ms in the three captures.
+		// The Rate a step counts is the frame before's too (flight rows 1 and 2, two takes: Rate 400 set to 0 in
+		// frame 15 leaves the births of frames 4 to 15, as Enabled = false there does; 0 set to 400 emits from
+		// frame 16 on), and what has built up stays through a change, a Rate of 0, a Clear and an Emit
+		let rates = self.rates(emitter, referent);
+		if rates.any() {
 			// births already dead at the moment drawn take no room under the cap: counted from 0, Rate
 			// 400 filled it with particles long gone by 10.2 s and the emitter stopped (map
 			// clips from 10 s: a map's Specks thinned to none, 4,718 particles to 1,464)
 			let monotonic = timeline.time_curve.valid_for(start) && timeline.time_curve.monotonic;
-			let scan_key = || (referent, emitter.seed, path_key(&emitter.path));
+			let scan_key = (referent, system_key(emitter));
 			// Advance strictly forward from the previous moment's live-birth ring when valid,
 			// so already-scanned grid frames are never replayed.
 			let resume = if monotonic {
 				let scan = match kept.as_deref_mut() {
 					// (or the one a resolution made anew took up: [`Resolved::resume`])
-					Some(kept) => kept.rate.take().or_else(|| self.scans.lock().remove(&scan_key())),
-					None => self.scans.lock().remove(&scan_key()),
+					Some(kept) => kept.rate.take().or_else(|| self.scans.lock().remove(&scan_key)),
+					None => self.scans.lock().remove(&scan_key),
 				};
 				scan.filter(|scan| {
 					!scan.capped
+						&& (had_view || scan.mask.is_some()) == watched_tl.is_some()
+						&& scan.mask.as_ref().is_none_or(|old| old.same_clocks_before(timeline, scan.time))
+						&& scan.on_clocks(timeline, start)
 						&& scan.time <= time
-						&& scan.rate.to_bits() == emitter.rate.to_bits()
+						&& scan.rate.to_bits() == rates.file.to_bits()
 						&& scan.longest.to_bits() == longest.to_bits()
 						&& scan.index <= self.frames.len()
+						// A switch on the last frame affects the next step. A newly
+						// arrived burst must precede Rate births on its own frame.
+						&& scan.previous.is_none_or(|frame| timeline.enabled_at(frame) == scan.on && scan.stopped.is_none_or(|calls| calls == timeline.calls_at(frame)))
+						&& scan.live.back().is_none_or(|last| {
+							timeline.emits.get(scan.burst_rates.len()).is_none_or(|burst| burst.at > last.frame + 1e-6)
+						})
 				})
 			} else {
 				None
 			};
-			let mut scan = resume.unwrap_or_else(|| RateScan::new(time, emitter.rate, longest));
+			// what is forgotten of a changed Rate, or of switches and TimeScales, is in the scan kept from then
+			let prefix = self.rate_prefixes.get(&scan_key).filter(|prefix| monotonic && prefix.index <= self.frames.len());
+			let mut scan = match (resume.filter(|scan| prefix.is_none_or(|prefix| scan.index >= prefix.index)), prefix) {
+				(Some(scan), _) => scan,
+				(None, Some(prefix)) => prefix.clone().taken_up(timeline, start),
+				(None, None) => RateScan::new(time, rates.file, longest),
+			};
 			// the bursts at or before a frame come before its Rate spawns
 			let through = |frame: f32| bursts_before[timeline.emits.partition_point(|emitted| emitted.at <= frame + 1e-6)];
-			let substeps = scan.step(&self.frames, timeline, start, now, cleared, longest, f64::from(emitter.rate), monotonic, |frame, pt, cur_s, stream| {
-				if births.len() < 4096 {
+			let shares = self.shares.read();
+			let viewed = !self.playback.viewer.is_empty();
+			let share = |index: usize| match shares.get(index) {
+				Some(&(at_camera, eye)) if at_camera.is_finite() && emitter.mount.is_none() => {
+					StreamShare::at(at_camera, if viewed { eye.distance(frame_at(self.frames[index - 1]).translation.into()) } else { 0.0 })
+				}
+				_ => 1.0,
+			};
+			let substeps = scan.step(&self.frames, share, timeline, start, now, cleared, longest, rates, monotonic, |frame, pt, cur_s, stream| {
+				if gone + births.len() < 4096 {
 					births.push(Birth {
+						at: frame,
 						born: pt,
 						spawned: cur_s,
 						cframe: frame_at(frame),
 						velocity: velocity_at(frame),
+						spin: Vec3::ZERO,
 						stream,
 						index: stream - 1 + through(frame),
 						size: size_at(frame),
@@ -4349,20 +6283,22 @@ impl Resolved<'_> {
 			let capped = scan.capped;
 			if monotonic {
 				for birth in &scan.live {
-					if births.len() >= 4096 {
+					if gone + births.len() >= 4096 {
 						break;
 					}
 					let (cframe, velocity, poses) = sample_birth(birth.frame);
-					births.push(Birth {
+					births.push(settle(Birth {
+						at: birth.frame,
 						born: birth.pt,
 						spawned: birth.cur_s,
 						cframe,
 						velocity,
+						spin: Vec3::ZERO,
 						stream: birth.stream,
 						index: birth.stream - 1 + through(birth.frame),
 						size: size_at(birth.frame),
 						follow: follow_of(birth.frame),
-					});
+					}));
 					if keeping {
 						birth_frames.push(birth.frame);
 						if let Some(p) = poses {
@@ -4376,25 +6312,28 @@ impl Resolved<'_> {
 				births[at_birth].index += scan.burst_rates.get(burst).copied().unwrap_or(scan.stream);
 			}
 			if monotonic {
-				(scan.time, scan.rate, scan.longest) = (time, emitter.rate, longest);
+				(scan.time, scan.rate, scan.longest) = (time, rates.file, longest);
+				scan.mask = if kept.is_none() { watched_tl.clone() } else { None };
 				match kept.as_deref_mut() {
 					Some(kept) => kept.rate = Some(scan),
 					None => {
-						self.scans.lock().insert(scan_key(), scan);
+						self.scans.lock().insert(scan_key, scan);
 					}
 				}
 			}
 			substeps_taken = substeps;
 			scanned = Some((monotonic, capped));
 		}
+		let told = takes && self.tell_velocities(document, referent, parent, &mut births, |birth| settled.get(&birth.stream).is_some_and(|was| was.at == birth.at)) || told;
 		emitter.cframe = parent_now;
 		emitter.clocks = (now, spawn_now);
-		if let Some(kept) = kept {
+		if let Some(kept) = kept.as_deref_mut() {
 			// (it goes on from here next frame whenever Rate's scan goes on and the clock never runs back,
 			// including Dynamic moving emitters which refresh living births with exact `(pose * inv) * cframe` arithmetic)
 			let incremental = self.fast
 				&& emitter.mount.is_none()
 				&& physics.is_none()
+				&& !told
 				&& scanned.is_none_or(|(monotonic, capped)| monotonic && !capped)
 				&& timeline.time_curve.valid_for(start)
 				&& timeline.time_curve.monotonic;
@@ -4404,13 +6343,17 @@ impl Resolved<'_> {
 				fixed,
 				track,
 				anchor,
+				historical,
 				chain: live_emitters::place_chain(document, parent, track.map(|index| self.tracks[index].referent)),
 				size_index,
 				version: self.live.as_deref().map_or(0, |live| live.version(referent)),
 				cleared,
 				longest,
+				told,
 				incremental,
 				bursts: burst_count,
+				gone,
+				bursts_out,
 				burst_next: timeline.emits.partition_point(|emitted| emitted.at <= time + 1e-6),
 				frames: birth_frames.into(),
 				poses: birth_poses.into(),
@@ -4418,11 +6361,67 @@ impl Resolved<'_> {
 				stream: kept.rate.as_ref().map_or(0, |scan| scan.stream),
 			});
 		}
-		emitter.births = Some(std::sync::Arc::new(births.into()));
+		let births: std::collections::VecDeque<Birth> = births.into();
+		emitter.flights = self.flights(document, emitter, &births, mount, track, timeline, emitter.clocks, kept.map(|kept| &mut kept.flown));
+		emitter.births = Some(std::sync::Arc::new(births));
 		substeps_taken
 	}
 
-	/// Where a trail's two attachments are over time ([`Resolved::trail_anchor`]).
+	/// Whether any of the emitter's particles may take over a velocity (VelocityInheritance).
+	fn takes_velocity(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> bool {
+		emitter.mount.is_none() && (!emitter.locked_to_part || self.channel(referent, "LockedToPart").is_some()) && (emitter.velocity_inheritance != 0.0 || self.channel(referent, "VelocityInheritance").is_some())
+	}
+
+	/// Whether the recording or the file says how fast `part` goes: its Velocity (at its own centre) and RotVelocity. A part the physics
+	/// moves that has none but the file's goes by its motion, as before recordings held them.
+	fn tells_velocity(&self, document: &Document, part: Ref) -> bool {
+		["Velocity", "RotVelocity"].into_iter().any(|name| {
+			self.channel(part, name).is_some()
+				|| self.track_of(document, part).is_none_or(|track| self.tracks[track].physics_from.is_none())
+					&& document.dom.get_by_ref(part).is_some_and(|part| props::is_a(part, "BasePart") && props::vec3(part, name, Vec3::ZERO) != Vec3::ZERO)
+		})
+	}
+
+	/// The part whose velocity the particles of an emitter in `holder` take over, and whether the emitter lies in the part itself, not in an
+	/// Attachment of it.
+	fn lender(document: &Document, mut holder: Ref) -> (Ref, bool) {
+		let mut itself = true;
+		while let Some(attachment) = document.dom.get_by_ref(holder).filter(|held| props::is_a(held, "Attachment")) {
+			(holder, itself) = (attachment.parent(), false);
+		}
+		(holder, itself)
+	}
+
+	/// How fast the part an emitter in `holder` lies in went at `time` and how it turned, as [`Resolved::tells_velocity`] has it. In an
+	/// Attachment only the part's centre counts, wherever the Attachment is: no turning (Roblox 0.751, pictures of two takes).
+	fn told_velocity(&self, document: &Document, holder: Ref, time: f32) -> Option<(Vec3, Vec3)> {
+		let (part, itself) = Self::lender(document, holder);
+		if !self.tells_velocity(document, part) {
+			return None;
+		}
+		let of = |name: &str| {
+			let told = self.channel(part, name).and_then(|channel| channel.part_size_at(time));
+			told.or_else(|| Some(props::vec3(document.dom.get_by_ref(part)?, name, Vec3::ZERO))).filter(|told| told.is_finite()).unwrap_or(Vec3::ZERO)
+		};
+		Some((of("Velocity"), if itself { of("RotVelocity") } else { Vec3::ZERO }))
+	}
+
+	/// Gives each birth the velocity its part is said to have had then, whatever moved the part: a Roblox client's particle takes over the
+	/// velocity set on an anchored part too, and one of a part moved by its CFrame only what was set (Roblox 0.751, pictures of two takes). Those `settled`
+	/// keep the one they were drawn with: the sets from then may be forgotten. Whether any was given one.
+	fn tell_velocities(&self, document: &Document, referent: Ref, parent: Ref, births: &mut [Birth], settled: impl Fn(&Birth) -> bool) -> bool {
+		let moved = self.parent_by_ref.contains_key(&referent);
+		let mut any = false;
+		for birth in births.iter_mut().filter(|birth| !settled(birth)) {
+			let parent = if moved { self.birth_parent(document, referent, birth.at) } else { parent };
+			if let Some((velocity, spin)) = self.told_velocity(document, parent, birth.at) {
+				(birth.velocity, birth.spin) = (velocity, spin);
+				any = true;
+			}
+		}
+		any
+	}
+
 	/// Whether the physics moves what `track` carries at `t`: a part moved by its CFrame has no velocity of its own.
 	fn pushed(&self, track: Option<usize>, t: f32) -> bool {
 		track.and_then(|index| self.tracks[index].physics_from).is_some_and(|from| t >= from)
@@ -4431,101 +6430,352 @@ impl Resolved<'_> {
 	/// When an attachment of `trail` last became another one, at or before `time`: the trail starts anew there.
 	fn reattached(&self, trail: Ref, time: f32) -> f32 {
 		["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(trail, name)).fold(f32::NEG_INFINITY, |last, (first, events)| {
-			let mut held = first;
-			events.iter().take_while(|(at, _)| *at <= time + 1e-6).fold(last, |last, &(at, named)| if std::mem::replace(&mut held, named) == named { last } else { last.max(at) })
+			let end = events.partition_point(|(at, _)| *at <= time + 1e-6);
+			// Skip repeated writes of the same attachment.
+			for index in (0..end).rev() {
+				let (at, named) = events[index];
+				let previous = if index == 0 { first } else { events[index - 1].1 };
+				if named != previous {
+					return last.max(at);
+				}
+			}
+			last
 		})
+	}
+
+	/// What `emitter`'s Rate was and is: a change counts from its frame on and leaves the particles out as they are.
+	fn rates(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> Rates<'_> {
+		let channel = if emitter.mount.is_none() { self.rate_channels.get(&referent) } else { None };
+		channel.map_or(Rates { channel: None, file: emitter.rate }, |&index| Rates::of(&self.channels[index]))
 	}
 
 	/// The longest life a particle still out may have: a changed Lifetime leaves those emitted before as they are.
 	fn longest_born(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> f32 {
-		if emitter.mount.is_none() && self.channel(referent, "Lifetime").is_some() { crate::render::particles::LONGEST_LIFE } else { emitter.lifetime.0.max(emitter.lifetime.1) }
+		if emitter.mount.is_none() && self.channel(referent, "Lifetime").is_some() { LONGEST_LIFE } else { emitter.lifetime.0.max(emitter.lifetime.1) }
 	}
 
-	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation or RotSpeed changed while any still out
-	/// was: these go for "newly emitted particles" only.
-	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
+	/// The moments any of `channels` may have changed by now, in order, from the one on that `oldest` was in: each set's own, and
+	/// each frame of a tween.
+	fn moments<'a>(&self, channels: impl Iterator<Item = &'a Channel>, oldest: f32) -> Vec<f32> {
+		let oldest_frame = self.frames.partition_point(|frame| *frame <= oldest + 1e-6).max(1) - 1;
+		let mut moments = vec![f32::NEG_INFINITY];
+		for channel in channels {
+			let first = channel.states.partition_point(|(at, _)| *at <= oldest + 1e-6).max(1) - 1;
+			for (index, (at, state)) in channel.states.iter().enumerate().skip(first).take_while(|(_, (at, _))| *at <= self.time + 1e-6) {
+				moments.push(*at);
+				if matches!(state, ChannelState::Tween { .. }) {
+					let until = channel.states.get(index + 1).map_or(self.time, |next| next.0.min(self.time));
+					let stepped = self.frames.partition_point(|frame| frame <= at).max(oldest_frame);
+					let end = self.frames.partition_point(|frame| *frame <= until);
+					moments.extend_from_slice(&self.frames[stepped.min(end)..end]);
+				}
+			}
+			if !channel.keyframes.is_empty() {
+				// (nothing changes from the first frame past the last key on, but what the oldest was emitted with counts)
+				let last_key = channel.sorted_keyframes.iter().filter_map(|(_, keys)| keys.last()).map(|key| key.0).fold(f32::NEG_INFINITY, f32::max);
+				let end = self.frames.len().min(self.frames.partition_point(|frame| *frame < last_key).max(oldest_frame) + 1);
+				moments.extend_from_slice(&self.frames[oldest_frame.min(end)..end]);
+			}
+		}
+		moments.sort_by(f32::total_cmp);
+		moments.dedup();
+		moments
+	}
+
+	/// The Acceleration, Drag and LockedToPart that moved the particles of `emitter` since `oldest` or, where given, since the `cut`,
+	/// each from the frame before the one it was set in: a frame's step goes by the values its scripts leave. None where nothing
+	/// changes them.
+	fn forces(&self, emitter: &super::particles::ParticleEmitter, timeline: &Timeline, oldest: f32, cut: Option<Run>) -> Option<Vec<Run>> {
+		let referent = emitter.referent.filter(|_| emitter.mount.is_none())?;
+		let [pull, drag, locked] = self.force_channels.get(&referent)?.map(|index| index.map(|index| &self.channels[index]));
+		// (what the file holds may be a word: [`nonfinite::number`])
+		let number = |value: &serde_json::Value| nonfinite::number(value).map(|value| value as f32);
+		// (one whose sets from then are forgotten: what it was at the cut)
+		let was: flown::Forces = cut.map(|cut| cut.forces).unwrap_or_default();
+		fn held<T>(value: Option<Option<T>>, now: T, was: T) -> T {
+			value.map_or(now, |value| value.unwrap_or(was))
+		}
+		let at = |t: f32| -> flown::Forces {
+			let value = |channel: Option<&Channel>| channel.map(|channel| channel.at(t).or_else(|| channel.initial.clone().filter(|_| cut.is_none())));
+			let axes = |value: serde_json::Value| value.as_array().filter(|axes| axes.len() == 3).map(|axes| Vec3::from_array([0, 1, 2].map(|axis| number(&axes[axis]).unwrap_or_default()))).unwrap_or_default();
+			(
+				held(value(pull).map(|value| value.map(axes)), emitter.acceleration, was.0),
+				held(value(drag).map(|value| value.map(|value| number(&value).unwrap_or_default())), emitter.drag, was.1),
+				held(value(locked).map(|value| value.map(|value| value.as_bool().unwrap_or_default())), emitter.locked_to_part, was.2),
+			)
+		};
+		let clock = |from: f32| timeline.particle_time(-self.playback.prewarm, from);
+		let first = cut.map_or_else(|| {
+			let forces = at(oldest);
+			Run { from: f32::NEG_INFINITY, set: oldest, time: f32::NEG_INFINITY, forces, locked_before: forces.2 }
+		}, |cut| Run { time: clock(cut.from), ..cut });
+		let mut runs = vec![first];
+		for t in self.moments([pull, drag, locked].into_iter().flatten(), first.set).into_iter().filter(|t| *t > first.set + 1e-6) {
+			let forces = at(t);
+			let last = runs[runs.len() - 1];
+			if last.forces != forces {
+				let before = self.frames.partition_point(|frame| *frame < t - 1e-6);
+				let from = before.checked_sub(1).map_or(f32::NEG_INFINITY, |index| self.frames[index]);
+				// (`from` never goes down: of several set in one frame, all have the step before it)
+				let locked_before = if last.from < from { last.forces.2 } else { last.locked_before };
+				runs.push(Run { from, set: t, time: clock(from), forces, locked_before });
+			}
+		}
+		Some(runs)
+	}
+
+	/// How the particles of `emitter` have come along that were out as its Acceleration, Drag or LockedToPart changed: from there on
+	/// each goes on by the new values from the place and velocity it had (flight rows 3 to 6, Studio 0.751.0.7511605, two takes:
+	/// the 44 particles of each lie 0.08 and 0.04 studs from this at the median, 0.33 at most). Particles go along with their part,
+	/// its turns too, in the steps they are LockedToPart in, frozen or not, and Acceleration is along the emitter's axes in those.
+	/// `births`: its particles, at `now` and `spawn_now` on `timeline`'s clocks; `mount`: where it was; `kept`: a live scene's, from
+	/// the last frame drawn and then for the next.
+	#[allow(clippy::too_many_arguments)]
+	fn flights(&self, document: &Document, emitter: &super::particles::ParticleEmitter, births: &std::collections::VecDeque<Birth>, mount: EmitterFrames<'_>, track: Option<usize>, timeline: &Timeline, (now, spawn_now): (f32, f32), mut kept: Option<&mut Flown>) -> Option<super::particles::Flights> {
+		let Flown { places: settled, mut folded, cut, .. } = kept.as_deref_mut().map(std::mem::take).unwrap_or_default();
+		let referent = emitter.referent.filter(|referent| self.force_channels.contains_key(referent))?;
+		// one entry a frame, of those that can still be out (one whose Lifetime is no number lasts as long as any)
+		let lifetime = self.channel(referent, "Lifetime");
+		let born = flown::born_in(births, |birth| {
+			let (low, high) = lifetime.map_or(emitter.lifetime, |channel| channel.range_at(birth.at, emitter.lifetime));
+			let longest = if low.is_nan() || high.is_nan() { LONGEST_LIFE } else { low.max(high).min(LONGEST_LIFE) };
+			!expired(now - birth.born, spawn_now - birth.spawned, longest)
+		});
+		let oldest = born.last()?.0;
+		let mut runs = self.forces(emitter, timeline, oldest, cut)?;
+		let wind = document.dom.get_by_ref(referent).map_or(Vec3::ZERO, |instance| super::particles::wind_on(document, instance));
+		// once physics moves the part they are on at a piece's end its particles stay behind ([`Motion::physics_from`])
+		let physics = |at: f32| {
+			let track = match mount.source {
+				Some((document, emitter)) => self.birth_chain(document, emitter, at).find_map(|above| self.birth_track(above)),
+				None => track,
+			};
+			track.and_then(|index| self.tracks[index].physics_from).unwrap_or(f32::INFINITY)
+		};
+		// (longer ago than the longest life it stays as drawn, as the births do: [`Resolved::emitter_history`])
+		let behind = self.time - LONGEST_LIFE;
+		let mut places = flown::Places::new();
+		let mut place = |at: f32| {
+			let was = || settled.get(&at.to_bits()).filter(|_| mount.source.is_some() && at < behind || cut.is_some_and(|cut| at <= cut.from)).copied();
+			*places.entry(at.to_bits()).or_insert_with(|| was().unwrap_or_else(|| (mount.sample(self, at), physics(at))))
+		};
+		if kept.is_some() {
+			folded.retain(|&at, _| born.binary_search_by(|birth| f32::from_bits(at).total_cmp(&birth.0)).is_ok());
+			// (one that wasn't among its births as the cut went by: by what is left of its sets)
+			let start = runs[0];
+			let mut lost = born[born.partition_point(|birth| birth.0 >= start.from - 1e-6)..].to_vec();
+			lost.retain(|birth| !folded.contains_key(&birth.0.to_bits()));
+			if let Some(first) = lost.last() {
+				let mut early = self.forces(emitter, timeline, first.0, None)?;
+				early.truncate(early.partition_point(|run| run.from < start.from));
+				let (flights, _) = flown::legs(&early, (start.from, start.time), &lost, false, wind, &mut place);
+				folded.extend(flights.into_iter().map(|(at, flight)| (at.to_bits(), flight)));
+			}
+			// what was set longer ago than the longest life
+			let count = runs.partition_point(|run| run.set <= behind).max(1) - 1;
+			if count > 0 {
+				Flown::fold(&mut folded, &mut runs, count, &born, wind, &mut place);
+			}
+		}
+		let (first, last) = (runs[0].from, runs[runs.len() - 1].from);
+		let flying = born.partition_point(|birth| birth.0 > last + 1e-6)..born.partition_point(|birth| birth.0 >= first - 1e-6);
+		let (mut flights, after) = flown::legs(&runs, (self.time, now), &born[flying], !folded.is_empty(), wind, &mut place);
+		flights.extend(born.iter().filter_map(|birth| Some((birth.0, folded.get(&birth.0.to_bits())?.then(&after)))));
+		if let Some(kept) = kept {
+			// (an emitter that is back soon goes on from its cut too, as long as anything is folded up to it: [`Flown::park`])
+			let going = oldest < behind || !folded.is_empty();
+			*kept = Flown { places, folded, cut: going.then_some(runs[0]), runs, wind };
+		}
+		if flights.is_empty() {
+			return None;
+		}
+		flights.reverse();
+		Some(flights.into())
+	}
+
+	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation, RotSpeed or what [`Launch`] holds changed while
+	/// any still out was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still at
+	/// TimeScale 0, where what it was set to before a particle and after it would share one moment.
+	///
+	/// Read once for each frame that particles still out were emitted in, however often it was set in between. `kept`: what they had when they
+	/// were drawn last, which one emitted longer ago than the longest life keeps, the sets from then being forgotten
+	/// ([`Resolved::live_particles`]).
+	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter, kept: Option<&mut live_emitters::Born>) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
 		let referent = emitter.referent?;
 		// a Smoke's puffs keep the Size they were emitted at; of the other legacy effects nothing is kept
 		let smoke = emitter.mount.is_some() && document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Smoke");
 		if emitter.mount.is_some() && !smoke {
 			return None;
 		}
-		let names = if smoke { ["", "", "", "", "Size"] } else { ["Lifetime", "Speed", "Rotation", "RotSpeed", ""] };
-		let channels = names.map(|name| if name.is_empty() { None } else { self.channel(referent, name) });
-		if channels.iter().all(Option::is_none) {
+		let size = if smoke { self.channel(referent, "Size") } else { None };
+		let channels = live_emitters::BORN_WITH.map(|name| if smoke { None } else { self.channel(referent, name) });
+		if size.is_none() && channels.iter().all(Option::is_none) {
 			return None;
 		}
-		let start = -self.playback.prewarm;
-		let empty = Timeline::default();
-		let timeline = self.timelines.get(&referent).unwrap_or(&empty);
-		let since = timeline.particle_time(start, self.time) - crate::render::particles::LONGEST_LIFE;
-		// the moments any of them may have changed: a set's own, and each frame of a tween
-		let mut moments = vec![f32::NEG_INFINITY];
-		for channel in channels.iter().flatten() {
-			for (index, (at, state)) in channel.states.iter().enumerate().filter(|(_, (at, _))| *at <= self.time + 1e-6) {
-				moments.push(*at);
-				if matches!(state, ChannelState::Tween { .. }) {
-					let until = channel.states.get(index + 1).map_or(self.time, |next| next.0.min(self.time));
-					moments.extend(self.frames.iter().copied().filter(|frame| frame > at && *frame <= until));
-				}
-			}
-			if channel.keyframes.is_some() {
-				moments.extend(self.frames.iter().copied());
+		// (as long as any particle lives)
+		let mut frames: Vec<f32> = Vec::new();
+		for birth in emitter.births.as_ref()?.iter().filter(|birth| emitter.age(birth) <= LONGEST_LIFE) {
+			if frames.last() != Some(&birth.at) {
+				frames.push(birth.at);
 			}
 		}
-		moments.sort_by(f32::total_cmp);
-		moments.dedup();
-		let range = |index: usize, t: f32, now: (f32, f32)| -> (f32, f32) {
-			let Some(channel) = channels[index] else { return now };
-			let value = if t.is_finite() { channel.at(t) } else { None };
-			let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
-			match value.as_ref().or(channel.initial.as_ref()) {
-				Some(serde_json::Value::Array(ends)) if ends.len() == 2 => number(&ends[0]).zip(number(&ends[1])).unwrap_or(now),
-				Some(value) => number(value).map_or(now, |value| (value, value)),
-				None => now,
-			}
+		if frames.is_empty() {
+			return None;
+		}
+		frames.sort_by(f32::total_cmp);
+		frames.dedup();
+		// the last moment by `t` that any of them may have changed at: a set's own, or a frame of a tween
+		let changed = |t: f32| {
+			let frame_by = |until: f32| self.frames[..self.frames.partition_point(|frame| *frame <= until)].last().copied().unwrap_or(f32::NEG_INFINITY);
+			channels.iter().flatten().chain(&size).fold(f32::NEG_INFINITY, |last, channel| {
+				let count = channel.states.partition_point(|(at, _)| *at <= t + 1e-6);
+				let set = channel.states[..count].last().map_or(f32::NEG_INFINITY, |(at, state)| match state {
+					ChannelState::Tween { .. } => {
+						let until = channel.states.get(count).map_or(self.time, |next| next.0.min(self.time));
+						at.max(frame_by(until.min(t + 1e-6)))
+					}
+					ChannelState::Value { .. } => *at,
+				});
+				last.max(set).max(if channel.keyframes.is_empty() { f32::NEG_INFINITY } else { frame_by(t + 1e-6) })
+			})
 		};
-		let smoke_start = |t: f32| super::legacy::smoke_start(range(4, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
-		let now = smoke_start(self.time);
+		let pair = |channel: Option<&Channel>, t: f32, now: (f32, f32)| channel.map_or(now, |channel| channel.range_at(t, now));
+		let range = |index: usize, t: f32, now: (f32, f32)| pair(channels[index], t, now);
+		let number = |index: usize, t: f32, now: f32| range(index, t, (now, now)).0;
+		let item = |index: usize, t: f32, now: u32| number(index, t, now as f32).max(0.0) as u32;
+		let launch = |t: f32| super::particles::Launch {
+			spread_angle: glam::Vec2::from(range(4, t, emitter.spread_angle.into())),
+			emission_direction: item(5, t, emitter.emission_direction),
+			shape: item(6, t, emitter.shape),
+			shape_in_out: item(7, t, emitter.shape_in_out),
+			shape_style: item(8, t, emitter.shape_style),
+			shape_partial: number(9, t, emitter.shape_partial),
+			velocity_inheritance: number(10, t, emitter.velocity_inheritance),
+		};
+		// (half the side a puff starts at is its Size)
+		let smoke_start = |t: f32| pair(size, t, (1.0, 1.0)).0.clamp(0.1, 100.0);
+		// (`size_add` is the whole of a puff's start here; what the present one is taken off it below)
+		let read = |t: f32| super::particles::BornWith {
+			lifetime: range(0, t, emitter.lifetime),
+			speed: range(1, t, emitter.speed),
+			rotation: range(2, t, emitter.rotation),
+			rot_speed: range(3, t, emitter.rot_speed),
+			size_add: if smoke { smoke_start(t) } else { 0.0 },
+			launch: launch(t),
+		};
+		let drawn = kept.as_deref().and_then(|kept| kept.as_ref());
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
-		for t in moments {
-			let from = if t.is_finite() { timeline.particle_time(start, t) } else { t };
-			let size_add = if smoke { smoke_start(t) - now } else { 0.0 };
-			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add };
-			if from <= since {
-				changes.clear();
+		let mut last_read = None;
+		// what each birth was emitted with, the oldest first, and what the emitter is set to now
+		for at in frames.into_iter().chain([self.time]) {
+			let was = drawn.filter(|(through, _)| at < self.time - LONGEST_LIFE && at <= *through)
+				.and_then(|(_, changes)| changes[..changes.partition_point(|(from, _)| *from <= at + 1e-6)].last().copied());
+			let (from, with) = if let Some(was) = was {
+				last_read = None;
+				was
+			} else {
+				let from = changed(at);
+				if last_read == Some(from) {
+					continue;
+				}
+				last_read = Some(from);
+				(from, read(from))
+			};
+			match changes.last() {
+				Some((_, last)) if *last == with => {}
+				// (a set that came late for a frame before a birth that keeps what it had)
+				Some((last, _)) if from <= *last => changes.push((at, with)),
+				_ => changes.push((from, with)),
 			}
-			if changes.last().is_none_or(|(_, last)| *last != with) {
-				changes.push((from, with));
+		}
+		if let Some(kept) = kept {
+			*kept = Some((self.time, changes.clone()));
+		}
+		if smoke {
+			let now = smoke_start(self.time);
+			for (_, with) in &mut changes {
+				with.size_add -= now;
 			}
 		}
 		(changes.len() > 1).then(|| changes.into())
 	}
 
-	fn trail_anchors(&self, document: &Document, trail: &super::trails::Trail) -> (TrailAnchor, TrailAnchor) {
-		let track0 = self.track_of(document, trail.attachment0);
-		let track1 = self.track_of(document, trail.attachment1);
-		(self.trail_anchor(document, trail.attachment0, trail.cframe0, track0, self.time), self.trail_anchor(document, trail.attachment1, trail.cframe1, track1, self.time))
+	/// Where a trail's two attachments are over time.
+	fn trail_ends(&self, document: &Document, trail: &super::trails::Trail) -> (TrailEnd, TrailEnd) {
+		let end = |attachment: Ref, cframe: Affine3A| {
+			if self.end_written(document, attachment) {
+				return TrailEnd::Written;
+			}
+			TrailEnd::Anchored(self.trail_anchor(document, attachment, cframe, self.track_of(document, attachment), self.time))
+		};
+		(end(trail.attachment0, trail.cframe0), end(trail.attachment1, trail.cframe1))
 	}
 
-	/// A trail's points at the moment drawn ([`Resolved::apply_history_timed`]), its attachments anchored so: its scan
+	/// Whether a set, a tween or a new parent moves a trail's attachment: its past places are then those of its chain at
+	/// each frame, not of a track.
+	fn end_written(&self, document: &Document, attachment: Ref) -> bool {
+		if self.channels.is_empty() && self.parents.is_empty() && self.refs.is_empty() {
+			return false;
+		}
+		self.birth_chain(document, attachment, self.time).any(|at| {
+			let Some(instance) = document.dom.get_by_ref(at) else { return false };
+			if self.channel(at, "CFrame").is_some() {
+				return true;
+			}
+			// (a part's place is its own, whatever its parent)
+			if props::is_a(instance, "BasePart") {
+				return false;
+			}
+			// (one made without a parent and given its only one has been nowhere else)
+			let moves = self.parent_by_ref.get(&at).is_some_and(|&index| self.homes[index].is_some() || self.parents[index].1.len() > 1);
+			if moves || self.ref_by_key.contains_key(&(at, "PrimaryPart")) || self.channel(at, "WorldPivotData").is_some() {
+				return true;
+			}
+			props::is_a(instance, "Model")
+				&& !props::is_a(instance, "WorldRoot")
+				&& match self.birth_primary(document, at, self.time) {
+					Some(part) => self.channel(part, "PivotOffset").is_some(),
+					None => {
+						props::cframe(instance, "WorldPivotData").is_none()
+							&& self.birth_bounds(document, at).parts.iter().any(|&(part, moved, _)| moved || self.channel(part, "CFrame").is_some() || self.channel(part, "Size").is_some())
+					}
+				}
+		})
+	}
+
+	/// What a trail's texture lies by at a frame, and whether any of it changed by then; none where the playback changes nothing of it.
+	fn laying(&self, trail: Ref, now: Laying) -> Option<impl Fn(f32) -> (Laying, bool)> {
+		let channels = LAID_BY.map(|name| self.channel(trail, name));
+		channels.iter().any(Option::is_some).then_some(move |frame: f32| {
+			let set = channels.map(|channel| channel?.at_f32(frame));
+			let before = |channel: &Channel| channel.initial.as_ref().map(|value| value.as_f64().map_or(f32::NAN, |value| value as f32));
+			(now.with(std::array::from_fn(|index| set[index].or_else(|| before(channels[index]?)))), set.iter().any(Option::is_some))
+		})
+	}
+
+	/// A live scene let go of keys or states of the recording ([`crate::scene::live::Live::forget_before`]).
+	#[doc(hidden)]
+	pub fn forgot(&self) -> bool {
+		self.live.as_ref().is_some_and(|live| live.forgot)
+	}
+
+	/// A trail's points at the moment drawn ([`Resolved::apply_history_timed`]), its attachments moving so: its scan
 	/// (`kept`, where it holds) taken on through the frames not scanned yet, and what the next moment goes on from.
-	fn trail_history(&self, trail: &mut super::trails::Trail, anchor0: TrailAnchor, anchor1: TrailAnchor, kept: Option<TrailScan>, next_frame: Option<f32>) -> TrailScan {
+	fn trail_history(&self, document: &Document, trail: &mut super::trails::Trail, end0: TrailEnd, end1: TrailEnd, kept: Option<TrailScan>, next_frame: Option<f32>) -> TrailScan {
 		let time = self.time;
 		let empty_timeline = Timeline::default();
 		let timeline = self.timelines.get(&trail.referent).unwrap_or(&empty_timeline);
-		let sample = |t: f32| -> TrailPoint {
-			let cframe0 = anchor0.sample(&self.tracks, t);
-			let cframe1 = anchor1.sample(&self.tracks, t);
-			TrailPoint {
-				time: t,
-				position0: Vec3::from(cframe0.translation),
-				position1: Vec3::from(cframe1.translation),
-				starts_strip: false,
-			}
+		let (attachment0, attachment1, now0, now1) = (trail.attachment0, trail.attachment1, trail.cframe0, trail.cframe1);
+		// (none while its attachment has no parent: out of the world it is nowhere)
+		let place = |end: TrailEnd, attachment: Ref, t: f32| match end {
+			TrailEnd::Anchored(anchor) => Some(anchor.sample(&self.tracks, t)),
+			TrailEnd::Written => self.birth_frame(document, attachment, t),
 		};
+		let between = |t: f32, place0: Affine3A, place1: Affine3A| TrailPoint { time: t, position0: Vec3::from(place0.translation), position1: Vec3::from(place1.translation), starts_strip: false };
+		let sample = |t: f32| Some(between(t, place(end0, attachment0, t)?, place(end1, attachment1, t)?));
+		// (a trail is drawn only while it has both)
+		let head_at = |t: f32| between(t, place(end0, attachment0, t).unwrap_or(now0), place(end1, attachment1, t).unwrap_or(now1));
 		let middle = |point: &TrailPoint| (point.position0 + point.position1) * 0.5;
-		let moved = |from: &TrailPoint, to: &TrailPoint| from.position0.distance(to.position0).max(from.position1.distance(to.position1));
 		// MinLength as it stood at each frame: "changing this property will only affect new segments that are drawn; any old
 		// segments that have already been drawn will maintain their current length"
 		// (create.roblox.com/docs/reference/engine/classes/Trail#MinLength)
@@ -4558,38 +6808,61 @@ impl Resolved<'_> {
 			eye.map_or(min_length, |eye| min_length / crate::render::distance_lod(eye.distance(middle(point))).max(TRAIL_LOD_FLOOR))
 		};
 		let lifetime = trail.lifetime.max(0.0);
-		let (mut points, mut previous, mut fresh, mut pending, first, mut dropped_before, mut cut_for) = match kept {
+		// Even when both ends match the last draw, one may have changed and changed back between draws.
+		let from = self.reattached(trail.referent, time);
+		let today = Laying::of(trail);
+		let plain = kept.as_ref().is_some_and(|scan| scan.lay.is_none() && scan.channels == self.channels.len());
+		let laying = if plain { None } else { self.laying(trail.referent, today) };
+		let (mut points, mut previous, mut fresh, mut pending, first, mut dropped_before, mut cut_for, mut held_from, mut found, mut lay) = match kept {
 			Some(scan)
 				if scan.time <= time
+					&& from <= scan.time + 1e-6
 					&& scan.index <= self.frames.len()
 					&& scan.attachment0 == trail.attachment0
 					&& scan.attachment1 == trail.attachment1
 					&& (min_channel.is_some() || scan.min_length.to_bits() == trail.min_length.to_bits())
-					&& scan.anchor0.bits_eq(&anchor0)
-					&& scan.anchor1.bits_eq(&anchor1)
-					// (the points it let go of are expired under this Lifetime too)
-					&& lifetime <= scan.cut_for =>
+					&& scan.end0.same(&end0)
+					&& scan.end1.same(&end1)
+					// (the points it let go of are expired under this Lifetime too; the first change wants what each frame before it
+					// cut, which can't be told once a live scene let go of its past)
+					&& if laying.is_some() { scan.lay.is_some() || self.forgot() } else { scan.lay.is_none() && lifetime <= scan.cut_for } =>
 			{
-				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for)
+				let (count, following) = scan.found;
+				// (`found` counts points of a scan without a `lay`: from the first change on its points go without it)
+				let begin = || Lay::from(scan.by, &scan.points[..count.min(scan.points.len())].iter().copied().chain(following).collect::<Vec<_>>(), scan.previous);
+				let lay = laying.is_some().then(|| scan.lay.unwrap_or_else(begin));
+				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for, scan.held_from, scan.found, lay)
 			}
-			_ => {
-				let from = self.reattached(trail.referent, time);
-				(Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY)
-			}
+			_ => (Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY, f32::NEG_INFINITY, (0, None), laying.is_some().then(Lay::default)),
 		};
-		#[cfg(test)]
-		if first == 0 {
+		if first == 0 && crate::testing::on() {
 			self.trail_full_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		}
+		// what a frame changes of the texture, and the TextureLength it lays new points by
+		let lie = |lay: &mut Option<Lay>, points: &mut Vec<TrailPoint>, following: Option<TrailPoint>, dropped: &mut f32, frame: f32| -> f32 {
+			let (Some(lay), Some(laying)) = (lay, &laying) else { return 0.0 };
+			let (now, changed) = laying(frame);
+			lay.frame(points, following, dropped, frame, now, changed);
+			now.texture_length
+		};
+		let step = |lay: &mut Option<Lay>, points: &[TrailPoint], newest: Option<&TrailPoint>, texture_length: f32| {
+			if let Some(lay) = lay {
+				lay.laid.step(points, newest, texture_length);
+			}
+		};
 		let mut idx = first;
 		while idx < self.frames.len() {
-			#[cfg(test)]
-			self.trail_frames_scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+			if crate::testing::on() {
+				self.trail_frames_scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+			}
 			let frame = self.frames[idx];
+			found = (points.len(), pending);
+			let texture_length = lie(&mut lay, &mut points, pending, &mut dropped_before, frame);
 			// Clear() drops what the trail left so far
 			if timeline.cleared_between(previous, frame) {
 				points.clear();
-				pending = None;
+				lay.iter_mut().for_each(Lay::clear);
+				(pending, found) = (None, (0, None));
 				(dropped_before, cut_for) = (0.0, f32::INFINITY);
 			}
 			previous = frame;
@@ -4599,6 +6872,7 @@ impl Resolved<'_> {
 				if let Some(point) = pending.take() {
 					points.push(point);
 				}
+				step(&mut lay, &points, None, texture_length);
 				// Fast-skip contiguous disabled spans while keeping Clear() state exact.
 				let next_idx = match timeline.next_enabled_after(frame) {
 					Some(next_on) => idx + 1 + self.frames[idx + 1..].partition_point(|&f| f < next_on - 1e-6),
@@ -4606,17 +6880,29 @@ impl Resolved<'_> {
 				};
 				if next_idx > idx + 1 {
 					let last_skipped = self.frames[next_idx - 1];
+					for &frame in self.frames[idx + 1..next_idx].iter().filter(|_| laying.is_some()) {
+						let texture_length = lie(&mut lay, &mut points, None, &mut dropped_before, frame);
+						step(&mut lay, &points, None, texture_length);
+					}
 					if timeline.cleared_between(previous, last_skipped) {
 						points.clear();
+						lay.iter_mut().for_each(Lay::clear);
 						(dropped_before, cut_for) = (0.0, f32::INFINITY);
 					}
+					found = (points.len(), None);
 					previous = last_skipped;
 				}
 				idx = next_idx;
 				continue;
 			}
 			idx += 1;
-			let mut point = sample(frame);
+			// with an attachment out of the world it takes no point, and starts a new strip once both are back
+			let Some(mut point) = sample(frame) else {
+				fresh = true;
+				points.extend(pending.take());
+				step(&mut lay, &points, None, texture_length);
+				continue;
+			};
 			if min_at(frame) > 0.0 {
 				// the point following the attachments moves with them, or a new one starts there
 				let point = match pending.take() {
@@ -4624,7 +6910,8 @@ impl Resolved<'_> {
 					None => TrailPoint { starts_strip: fresh, ..point },
 				};
 				fresh = false;
-				if point.starts_strip || points.last().is_none_or(|last| moved(last, &point) >= spacing(&point, frame)) {
+				step(&mut lay, &points, Some(&point), texture_length);
+				if point.starts_strip || points.last().is_none_or(|last| last.way(&point) >= spacing(&point, frame)) {
 					points.push(point);
 				} else {
 					pending = Some(point);
@@ -4636,16 +6923,39 @@ impl Resolved<'_> {
 			// a new point once either attachment moved from the last one
 			if !fresh
 				&& let Some(last) = points.last()
-				&& moved(last, &point) < 1e-4
+				&& last.way(&point) < 1e-4
 			{
+				step(&mut lay, &points, None, texture_length);
 				continue;
 			}
 			point.starts_strip = fresh;
 			fresh = false;
+			step(&mut lay, &points, Some(&point), texture_length);
 			points.push(point);
+		}
+		if let Some(lay) = &mut lay {
+			lay.settle(&mut points, &mut dropped_before);
+			let visited = std::mem::take(&mut lay.visited);
+			if crate::testing::on() {
+				self.trail_points_visited.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+			}
 		}
 		// (the history kept for the next frame: these, less what this moment drops below)
 		let scanned = points.len();
+		// Roblox lets go of the expired points once there are TRAIL_HELD of them (those a `lay` cut are gone from here already)
+		let (mut held, mut gone) = (points.partition_point(|point| point.time < held_from), 0);
+		for &frame in &self.frames[first..] {
+			while gone < scanned && frame - points[gone].time > lifetime {
+				gone += 1;
+			}
+			if gone >= held + TRAIL_HELD {
+				held = gone;
+				held_from = points.get(gone).map_or(frame - lifetime, |point| point.time);
+			}
+		}
+		points.extend(pending);
+		let mut laid_now = lay.as_ref().map_or_else(Laid::default, |lay| lay.at(&points, dropped_before, today));
+		points.truncate(scanned);
 		// the head follows the attachments while enabled, unless the very next grid frame disables or
 		// clears the trail (a pooled part parked offscreen on its disable frame must not pull the head
 		// partway to the park position at moments just before that frame)
@@ -4653,9 +6963,10 @@ impl Resolved<'_> {
 		if let Some(mut following) = pending {
 			// the point following the attachments is the head, as old as when it was made
 			if timeline.enabled_at(time) && !stopping {
-				let now = sample(time);
+				let now = head_at(time);
 				following.position0 = now.position0;
 				following.position1 = now.position1;
+				laid_now.step(&points, Some(&following), today.texture_length);
 			}
 			points.push(following);
 		} else if timeline.enabled_at(time)
@@ -4663,27 +6974,27 @@ impl Resolved<'_> {
 			&& let Some(last) = points.last()
 			&& last.time < time - 1e-6
 		{
-			let head = sample(time);
-			if moved(last, &head) > 1e-4 {
+			let head = head_at(time);
+			if last.way(&head) > 1e-4 {
+				laid_now.step(&points, Some(&head), today.texture_length);
 				points.push(head);
 			}
 		}
 		// points older than Lifetime are gone
 		let mut dropped = dropped_before;
 		let mut drop_count = 0usize;
-		// the last of the history's points dropped here, and the ribbon's length behind it: the history
-		// starts there from now on (TrailScan). Its own length to the point after it is not kept: that
-		// point may be the head, which moves
+		// the last of the history's points dropped here that Roblox needs no more, or the first it still keeps,
+		// and the ribbon's length behind it: the history starts there from now on (TrailScan). Its own length to
+		// the point after it is not kept: that point may be the head, which moves
 		let mut kept_from = (0usize, dropped_before);
 		while points.len() - drop_count > 1 && time - points[drop_count].time > lifetime {
-			if drop_count < scanned {
+			if drop_count < scanned && laying.is_none() && points[drop_count].time <= held_from {
 				kept_from = (drop_count, dropped);
 			}
 			let gone = &points[drop_count];
 			let next = &points[drop_count + 1];
-			if !next.starts_strip {
-				dropped += middle(gone).distance(middle(next));
-			}
+			// (each piece has a texture of its own)
+			dropped = if next.starts_strip { 0.0 } else { dropped + gone.way(next) };
 			drop_count += 1;
 		}
 		if kept_from.0 > 0 {
@@ -4694,8 +7005,8 @@ impl Resolved<'_> {
 			index: self.frames.len(),
 			attachment0: trail.attachment0,
 			attachment1: trail.attachment1,
-			anchor0,
-			anchor1,
+			end0,
+			end1,
 			min_length: trail.min_length,
 			previous,
 			fresh,
@@ -4703,83 +7014,111 @@ impl Resolved<'_> {
 			pending,
 			dropped: kept_from.1,
 			cut_for,
+			held_from,
+			found: (found.0.saturating_sub(kept_from.0), found.1),
+			lay,
+			by: today,
+			channels: self.channels.len(),
 		};
+		trail.expired = points[..drop_count].iter().filter(|point| point.time >= held_from).fold(None, |around, point| {
+			let (low, high) = around.unwrap_or((Vec3::INFINITY, Vec3::NEG_INFINITY));
+			Some((low.min(point.position0).min(point.position1), high.max(point.position0).max(point.position1)))
+		});
 		if drop_count > 0 {
 			points.drain(..drop_count);
+			laid_now.drop_oldest(drop_count);
 			points[0].starts_strip = true;
 		}
 		if points.len() == 1 && time - points[0].time > lifetime {
 			points.clear();
+			laid_now = Laid::default();
 		}
-		// MaxLength keeps the newest points within that many studs of the head, whole points
-		// (trail-shape maxlength: 3 studs of 0.267-stud steps leave 11 of them, 2.935 studs)
-		if trail.max_length > 0.0 {
-			let mut length = 0.0;
-			for index in (1..points.len()).rev() {
-				if points[index].starts_strip {
-					continue;
-				}
-				let step = middle(&points[index]).distance(middle(&points[index - 1]));
-				if length + step > trail.max_length + 1e-4 {
-					dropped += points[..index].windows(2).filter(|pair| !pair[1].starts_strip).map(|pair| middle(&pair[0]).distance(middle(&pair[1]))).sum::<f32>() + step;
-					points.drain(..index);
-					points[0].starts_strip = true;
-					break;
-				}
-				length += step;
-			}
+		let oldest = oldest_within(&points, trail.max_length);
+		if oldest > 0 {
+			// (only its own piece's)
+			let piece = points[1..=oldest].iter().rposition(|point| point.starts_strip).map(|index| index + 1);
+			dropped = if piece.is_some() { 0.0 } else { dropped } + points[piece.unwrap_or(0)..=oldest].windows(2).map(|pair| pair[0].way(&pair[1])).sum::<f32>();
+			points.drain(..oldest);
+			laid_now.drop_oldest(oldest);
+			points[0].starts_strip = true;
 		}
 		trail.points = points;
 		trail.time = time;
 		trail.dropped_length = dropped;
+		trail.laid = laid_now;
 		scan
-	}
-
-	/// Whether a beam's scroll counts `frame` as a frame drawn: a recording of play's moment 0 is its script's build,
-	/// which a client never draws (it first draws the world a RenderStepped later), and a beam scrolls from the first
-	/// frame drawn (a Roblox client 0.747, the scene board's beams a case's script holds after k RenderSteppeds: the
-	/// texture moved by the speed times (k - 2) / 60 s at k = 10, 30 and 45, within 0.004 s, where r-object's moved by (k - 1)
-	/// / 60 s). `R_OBJECT_BEAM_SCROLL_FIRST_DRAWN=0`: from moment 0.
-	fn drawn_frame(&self, frame: f32) -> bool {
-		!(self.playback.play && frame <= 0.0 && beam_scroll_first_drawn())
 	}
 
 	/// A beam's TextureSpeed scroll at the moment drawn ([`Resolved::apply_history_timed`]): its scan (`kept`, where it
 	/// holds) taken on through the frames not scanned yet, and the texture's offset now. Before the playback first changes
 	/// the speed, the beam scrolls at the file's (the channel's initial value): a beam held at TextureSpeed 0 keeps the
 	/// scroll it built up, as a Roblox client's does (the scene board's animated-textures beams, held and slowed to
-	/// 0.0001 alike). Before, that speed was the one drawn, 0, and every held beam drew unscrolled.
+	/// 0.0001 alike). The scroll starts at moment 0, in a recording of play too: a speed a script sets after k
+	/// RenderSteppeds finds the texture moved by (k - 1) / 60 s (a Roblox client 0.751, the same beams: k = 10, 30
+	/// and 45, speeds 0.5 to 3.3 either way, each TextureMode). A client 0.747's recordings had it a frame less, and
+	/// recordings of play started a frame later for it.
 	fn beam_scroll(&self, beam: &super::beams::Beam, kept: Option<BeamScan>) -> (BeamScan, f32) {
-		let time = self.time;
+		self.scan_beam(beam.referent, beam.texture_speed, beam.texture.is_some(), kept, &self.frames, self.time)
+	}
+
+	/// Also used before trimming a live recording, including beams with no drawable endpoints.
+	fn scan_beam(&self, referent: Ref, speed: f32, textured: bool, kept: Option<BeamScan>, frames: &[f32], time: f32) -> (BeamScan, f32) {
 		let empty_timeline = Timeline::default();
-		let timeline = self.timelines.get(&beam.referent).unwrap_or(&empty_timeline);
-		let speed_channel = self.channel(beam.referent, "TextureSpeed");
-		let speed = beam.texture_speed;
+		let timeline = self.timelines.get(&referent).unwrap_or(&empty_timeline);
+		let speed_channel = self.channel(referent, "TextureSpeed");
 		let initial = speed_channel.filter(|_| beam_scroll_kept()).and_then(|channel| channel.initial.as_ref()).and_then(|value| value.as_f64()).map(|value| value as f32);
 		let speed_at = |t: f32| -> f32 { speed_channel.and_then(|channel| channel.at_f32(t)).or(initial).unwrap_or(speed) };
-		let (mut offset, mut previous, first) = match kept {
-			Some(scan) if scan.time <= time && scan.index <= self.frames.len() && scan.speed.to_bits() == speed.to_bits() => (scan.offset, scan.previous, scan.index),
-			_ => (0.0f64, None, 0usize),
+		// With the file speed known, a later change does not affect the steps already taken.
+		// A parked scan can be older than the prefix that now stands in for discarded channel states.
+		let valid = |scan: &BeamScan| scan.time <= time && scan.index <= frames.len() && (initial.is_some() || scan.speed.to_bits() == speed.to_bits());
+		let prefix = self.beam_prefixes.get(&referent).copied().filter(valid);
+		let scan = kept.filter(valid).filter(|scan| prefix.is_none_or(|old| scan.index >= old.index)).or(prefix);
+		let (mut offset, mut previous, mut first) = scan.map_or((0.0f64, None, 0usize), |scan| (scan.offset, scan.previous, scan.index));
+		// whether it was on in the frame before (the scan's last one, whose switches may be forgotten)
+		let on_before = |index: usize| match scan {
+			Some(scan) if scan.index == index => scan.previous.is_some(),
+			_ => index > 0 && timeline.enabled_at(frames[index - 1]),
 		};
-		// SetTextureOffset puts the cycle where it says, the image moved against a positive TextureSpeed's way; a beam without
-		// a texture keeps its own
-		let offsets: &[(f32, f32)] = if beam.texture.is_some() { &timeline.offsets } else { &[] };
-		let mut scanned = if first == 0 { f32::NEG_INFINITY } else { self.frames[first - 1] };
-		for &frame in &self.frames[first..] {
-			let put = offsets.iter().rev().find(|(at, _)| *at <= frame + 1e-6).filter(|(at, _)| *at > scanned + 1e-6);
-			scanned = frame;
-			if !self.drawn_frame(frame) {
-				// (set while the world was built: the cycle the first frame drawn starts from)
+		// nothing before the frame the scroll last starts again in counts, an offset set there neither: while it is off
+		// nothing scrolls, and in the frame it is switched on in the scroll starts anyway, from an offset that waits
+		let mut until = frames.len();
+		while let Some(restart) = self.beam_restart(referent, &timeline.clears, &frames[..until], first) {
+			if on_before(restart) && timeline.enabled_at(frames[restart]) {
+				(offset, previous, first) = (0.0, None, restart);
+				break;
+			}
+			until = restart;
+		}
+		// SetTextureOffset does nothing without a texture at the call's frame. Both texture names share one channel.
+		let textured_at = |frame| {
+			let Some(channel) = self.channel(referent, "TextureContent") else {
+				return textured;
+			};
+			let value = channel.at(frame);
+			value.as_ref().or(channel.initial.as_ref()).and_then(|value| value.as_str()).is_some_and(|uri| !uri.trim().is_empty())
+		};
+		let mut next = if first == 0 { 0 } else { timeline.offsets.partition_point(|(at, _)| *at <= frames[first - 1] + 1e-6) };
+		for (index, &frame) in frames.iter().enumerate().skip(first) {
+			let from = next;
+			while next < timeline.offsets.len() && timeline.offsets[next].0 <= frame + 1e-6 {
+				next += 1;
+			}
+			let put = timeline.offsets[from..next].last();
+			if !timeline.enabled_at(frame) {
+				// Its scroll ends. An offset set while it is off, or out of the world, waits for the frame it is on in, but a
+				// frame in the world that changes anything else of it, its switch too, takes the offset with it.
+				if previous.take().is_some() {
+					offset = 0.0;
+				}
 				if let Some(&(_, put)) = put {
 					offset = -(put as f64);
 				}
+				if offset != 0.0 && self.beam_changes(referent, index.checked_sub(1).map_or(frame, |before| frames[before]), frame) {
+					offset = 0.0;
+				}
 				continue;
 			}
-			if !timeline.enabled_at(frame) {
-				offset = 0.0;
-				previous = None;
-				continue;
-			}
+			let put = put.filter(|_| textured_at(frame));
 			if let Some(prev) = previous
 				&& frame > prev
 			{
@@ -4790,7 +7129,7 @@ impl Resolved<'_> {
 			}
 			previous = Some(frame);
 		}
-		let scan = BeamScan { time, index: self.frames.len(), speed, offset, previous };
+		let scan = BeamScan { time, index: frames.len(), speed, offset, previous };
 		// Fractional trailing step from the last grid frame to `time` (not cached in BeamScan).
 		let mut final_offset = offset;
 		if !timeline.enabled_at(time) {
@@ -4803,10 +7142,78 @@ impl Resolved<'_> {
 		(scan, final_offset.rem_euclid(1.0) as f32)
 	}
 
+	/// Whether a beam in the world at `frame` changes after the frame before it, at `from`: its switch, a property, which
+	/// attachments it has, what holds it, or it is back in the world or cleared. Set to what it is already nothing
+	/// changes, and neither does a beam whose attachments move.
+	fn beam_changes(&self, referent: Ref, from: f32, frame: f32) -> bool {
+		// (the steps after `from` by `frame`, each against the one before it; the first of all against `file`)
+		fn turns<T: Copy + PartialEq>(steps: &[(f32, T)], file: Option<T>, from: f32, frame: f32) -> bool {
+			let through = |t: f32| steps.partition_point(|&(at, _)| at <= t + 1e-6);
+			(through(from)..through(frame)).any(|index| index.checked_sub(1).map(|before| steps[before].1).or(file).is_some_and(|before| before != steps[index].1))
+		}
+		let (own, spans) = match self.out_of_world.get(&referent) {
+			Some((raw, spans)) => (Some(raw), spans.as_slice()),
+			None => (self.timelines.get(&referent), &[][..]),
+		};
+		let inside = |t: f32| spans[..spans.partition_point(|&(at, _)| at <= t + 1e-6)].last().is_none_or(|&(_, inside)| inside);
+		// (1 and 1.0 are one number)
+		let number = |value: &Option<serde_json::Value>| value.as_ref().and_then(|value| value.as_f64());
+		let same = |a: &Option<serde_json::Value>, b: &Option<serde_json::Value>| a == b || number(a).is_some_and(|a| number(b) == Some(a));
+		if !inside(frame) {
+			return false;
+		}
+		!inside(from)
+			|| own.is_some_and(|own| turns(&own.enabled, None, from, frame) || own.clears.iter().any(|&at| at > from + 1e-6 && at <= frame + 1e-6))
+			|| ["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(referent, name)).any(|(file, steps)| turns(steps, Some(file), from, frame))
+			|| self.parent_by_ref.get(&referent).is_some_and(|&index| turns(&self.parents[index].1, Some(self.homes[index]), from, frame))
+			|| BEAM_PROPERTIES.into_iter().filter_map(|name| self.channel(referent, name)).any(|channel| {
+				let at = |t: f32| channel.at(t).or_else(|| channel.initial.clone());
+				let through = |t: f32| channel.states.partition_point(|&(at, _)| at <= t + 1e-6);
+				let mut before = at(from);
+				channel.states[through(from)..through(frame)].iter().any(|(_, state)| match state {
+					ChannelState::Value { json, .. } => {
+						let now = json.clone().or_else(|| channel.initial.clone());
+						let turned = !same(&before, &now);
+						before = now;
+						turned
+					}
+					_ => true,
+				}) || ((channel.tweens || !channel.keyframes.is_empty()) && !same(&at(from), &at(frame)))
+			})
+	}
+
+	/// The last frame, from the `first` on, in which a beam's scroll starts again at 0: its Attachment0 or Attachment1 is
+	/// another than in the frame before (exchanged for one at the same place too, or the two swapped), or a clear falls in
+	/// it (the beam or what holds it parented out of the world and back between two frames). A beam is not drawn while an
+	/// attachment is none, and starts again where it has it back. Only which attachments they are counts: set to none and
+	/// back within a frame, moved to another part, or out of the world for a while they leave the scroll going (a Roblox
+	/// client 0.751, r-object#152).
+	fn beam_restart(&self, referent: Ref, clears: &[f32], frames: &[f32], first: usize) -> Option<usize> {
+		let &last = frames.last()?;
+		let frame_of = |at: f32| Some(frames.partition_point(|&frame| frame + 1e-6 < at)).filter(|&index| index >= first.max(1));
+		let mut restart = clears[..clears.partition_point(|&at| at <= last + 1e-6)].last().and_then(|&at| frame_of(at));
+		for (file, steps) in ["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(referent, name)) {
+			let given = |frame: f32| steps.partition_point(|&(at, _)| at <= frame + 1e-6);
+			let end = |count: usize| count.checked_sub(1).map_or(file, |index| steps[index].1);
+			let mut count = given(last);
+			// back from the last step to the last frame that changed the attachment
+			while let Some(index) = count.checked_sub(1).and_then(|step| frame_of(steps[step].0)) {
+				let before = given(frames[index - 1]);
+				if end(before) != end(count) {
+					restart = restart.max(Some(index));
+					break;
+				}
+				count = before;
+			}
+		}
+		restart
+	}
+
 	/// [`Resolved::apply_history`], returning particle stepping time and evaluated emission substeps
 	/// for per-frame reporting.
 	pub fn apply_history_timed(&self, document: &Document, scene: &mut Scene) -> HistoryStats {
-		let history_start = std::time::Instant::now();
+		let history_start = web_time::Instant::now();
+		self.warn_of_unread(scene);
 		let time = self.time;
 		// the moment drawn
 		scene.time = time;
@@ -4816,25 +7223,39 @@ impl Resolved<'_> {
 			light.placed = true;
 		}
 		let next_frame = self.grid.get(self.grid.partition_point(|&frame| frame <= time + 1e-6)).copied();
+		if let Some(live) = self.live.as_deref() {
+			self.trails.lock().retain(|_, scan| scan.goes_on(live.placed_from));
+		}
 		match self.live.as_deref() {
 			// a live scene's trails go on from the frame before ([`live_emitters`])
 			Some(live) if self.fast => self.live_trails(live, document, &mut scene.trails, next_frame),
 			_ => {
 				for trail in &mut scene.trails {
-					let (anchor0, anchor1) = self.trail_anchors(document, trail);
+					let (end0, end1) = self.trail_ends(document, trail);
 					let kept = self.trails.lock().get(&trail.referent).cloned();
-					let scan = self.trail_history(trail, anchor0, anchor1, kept, next_frame);
+					let scan = self.trail_history(document, trail, end0, end1, kept, next_frame);
 					self.trails.lock().insert(trail.referent, scan);
 				}
 			}
 		}
+		// Both history paths key their caches by seed. Set it before live slots are aligned.
+		if !self.emitter_seeds.is_empty() {
+			for emitter in &mut scene.particles {
+				if let Some(&seed) = emitter.referent.and_then(|id| self.emitter_seeds.get(&id)) {
+					emitter.seed = seed;
+				}
+			}
+		}
+		if let Some(streams) = self.playback.streams.filter(|_| self.live.is_none()) {
+			self.share_streams(document, &scene.particles, streams);
+		}
 		// each emitter's particles on every core: what one emits depends on no other
-		let particle_start = std::time::Instant::now();
+		let particle_start = web_time::Instant::now();
 		let before_ms = (particle_start - history_start).as_secs_f64() * 1000.0;
 		let particle_substeps = std::sync::atomic::AtomicU64::new(0);
 		let play = |emitter: &mut super::particles::ParticleEmitter| {
 			let substeps = self.emitter_history(document, emitter, None);
-			emitter.born_with = self.born_with(document, emitter);
+			emitter.born_with = self.born_with(document, emitter, None);
 			if substeps > 0 {
 				particle_substeps.fetch_add(substeps, std::sync::atomic::Ordering::Relaxed);
 			}
@@ -4856,10 +7277,10 @@ impl Resolved<'_> {
 			}
 		}
 		let particle_ms = particle_start.elapsed().as_secs_f64() * 1000.0;
-		let after_start = std::time::Instant::now();
+		let after_start = web_time::Instant::now();
 		// beams: TextureSpeed scrolls the texture frame by frame, each frame by its step times the speed
-		// set in that frame, from the frame the beam is enabled in; a disabled beam starts again at 0
-		// (beam-scroll: within 0.003 of a repeat in every mode, late, toggle and tween)
+		// set in that frame, from the frame the beam is enabled in; a disabled beam starts again at 0, as one
+		// given another attachment does (beam-scroll: within 0.003 of a repeat in every mode, late, toggle and tween)
 		match self.live.as_deref() {
 			// a live scene's beams go on from the frame before ([`live_emitters`])
 			Some(live) if self.fast => self.live_beams(live, &mut scene.beams),
@@ -4922,23 +7343,6 @@ pub mod spec {
 		}
 	}
 
-	/// An instance path from its segments, quoting those that hold a dot.
-	fn join_path(segments: &[String]) -> String {
-		let mut path = String::new();
-		for segment in segments {
-			if segment.contains(['.', '[', ']']) {
-				let quote = if segment.contains('"') { '\'' } else { '"' };
-				path.push_str(&format!("[{quote}{segment}{quote}]"));
-			} else {
-				if !path.is_empty() {
-					path.push('.');
-				}
-				path.push_str(segment);
-			}
-		}
-		path
-	}
-
 	/// `<path>.<Property>[+|-]=<value>`: the instance path, the property and the value (with `+=` or
 	/// `-=`, added to the property's value then).
 	fn assignment(text: &str) -> Result<(String, String, serde_json::Value)> {
@@ -4951,8 +7355,9 @@ pub mod spec {
 				None => (left, None),
 			},
 		};
-		let mut segments = crate::scene::load::split_path(left)?;
-		if segments.len() < 2 {
+		let mut segments = crate::scene::load::path_steps(left)?;
+		// (`game.<Property>` names no instance)
+		if segments.len() < 2 || segments.len() == 2 && left.trim_start().starts_with("game.") {
 			bail!("{text:?}: name the instance and the property, <path>.<Property>");
 		}
 		let property = segments.pop().unwrap_or_default();
@@ -4960,7 +7365,11 @@ pub mod spec {
 			Some(sign) => serde_json::json!({ "add": scaled(&value(right), sign) }),
 			None => value(right),
 		};
-		Ok((join_path(&segments), property, value))
+		let mut target = String::new();
+		for segment in &segments {
+			crate::scene::load::push_segment(&mut target, segment);
+		}
+		Ok((target, property, value))
 	}
 
 	fn scaled(value: &serde_json::Value, by: f64) -> serde_json::Value {
@@ -5024,75 +7433,10 @@ pub mod spec {
 	pub fn parent(text: &str) -> Result<Action> {
 		let (rest, seconds) = at(text)?;
 		let (target, parent) = rest.split_once('=').with_context(|| format!("{text:?}: <path>=<new parent path>[@<seconds>]"))?;
-		Ok(Action { at: seconds, target: target.trim().to_string(), parent: Some(parent.trim().to_string()), ..Default::default() })
+		Ok(Action { at: seconds, target: crate::scene::load::trim_path(target).to_string(), parent: Some(crate::scene::load::trim_path(parent).to_string()), ..Default::default() })
 	}
 }
 
-#[cfg(test)]
-mod moments {
-	use super::*;
-
-	/// A clip's frames drawn from one resolution moved from moment to moment ([`Resolved::at`]) are
-	/// the scenes resolving each moment gave: motion, emits, switches, sets, tweens and parenting,
-	/// past the last event's ten seconds too.
-	#[test]
-	fn moving_a_resolution_matches_resolving_again() {
-		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
-		use rbx_dom_weak::InstanceBuilder;
-		let mut model = ModelBuilder::new("Sim");
-		let streak = model.part(&PartSpec { name: "Streak".into(), transparency: 1.0, ..PartSpec::default() });
-		let a0 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A0"));
-		let a1 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(4.0, 0.0, 0.0)))));
-		model.child(streak, InstanceBuilder::new("Beam").with_name("Ray").with_property("Enabled", false).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)));
-		model.child(a0, InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 20.0f32));
-		let blade = model.part(&PartSpec { name: "Blade".into(), transparency: 0.5, ..PartSpec::default() });
-		model.child(blade, InstanceBuilder::new("ParticleEmitter").with_name("Glint").with_property("Rate", 20.0f32));
-		model.child(blade, InstanceBuilder::new("Trail").with_name("Wake"));
-		let mut document = model.into_document();
-		let moved = |x: f32| cframe_json(Affine3A::from_translation(Vec3::new(x, 1.0, 0.0))).as_array().unwrap().iter().map(|value| value.as_f64().unwrap() as f32).collect::<Vec<f32>>();
-		let playback = Playback {
-			actions: vec![
-				spec::parent("Sim.Streak=nil@0").unwrap(),
-				spec::parent("Sim.Streak=Sim@0.5").unwrap(),
-				Action { at: 0.5, target: "Sim.Streak.Ray".into(), enabled: Some(true), ..Default::default() },
-				Action { at: 0.6, target: "Sim.Streak.A0.Sparks".into(), enabled: Some(true), ..Default::default() },
-				Action { at: 0.8, target: "Sim.Streak.A0.Sparks".into(), emit: Some(Emit::Count(12)), ..Default::default() },
-				spec::set("Sim.Blade.Transparency=0.2@1").unwrap(),
-				spec::parent("Sim.Blade=Sim.Streak@1.2").unwrap(),
-				Action { at: 1.5, target: "Sim.Streak.A0.Sparks".into(), enabled: Some(false), ..Default::default() },
-			],
-			tweens: vec![spec::tween("Sim.Streak.Ray.Width0=3@0.5+1").unwrap()],
-			motion: vec![Motion { target: "Sim.Streak".into(), keys: vec![MotionKey { at: 0.0, cframe: moved(0.0), easing: None, direction: None }, MotionKey { at: 2.0, cframe: moved(6.0), easing: None, direction: None }], relative: false, tagged: None, physics_from: None }],
-			..Default::default()
-		};
-		let draw = |resolved: &Resolved, document: &mut Document| {
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			undo.restore(document);
-			// in name order: a HashMap's own differs from map to map
-			let lineage: std::collections::BTreeMap<_, _> = std::mem::take(&mut scene.lineage).into_iter().collect();
-			format!("{scene:?} {lineage:?}")
-		};
-		let mut kept = playback.resolve_at(&document, 0.0).unwrap();
-		let (mut moves, mut fresh_resolves) = (0, 0);
-		for step in 0..=150 {
-			let time = step as f32 / 12.0;
-			let fresh = playback.resolve_at(&document, time).unwrap();
-			let expected = draw(&fresh, &mut document);
-			if kept.at(time) {
-				moves += 1;
-				assert_eq!(draw(&kept, &mut document), expected, "at {time}");
-			} else {
-				fresh_resolves += 1;
-				kept = fresh;
-			}
-		}
-		// up to 11.5 s (the last event at 1.5 s and ten seconds) one resolution serves; after, each
-		// moment its own
-		assert!(moves > 130 && fresh_resolves > 0, "{moves} moves, {fresh_resolves} resolutions");
-	}
-}
 
 #[cfg(test)]
 mod skewed_cframes {
@@ -5114,2496 +7458,28 @@ mod skewed_cframes {
 	}
 }
 
-/// An emitter's path as a cache key (FNV-1a): a legacy effect's systems sharing one seed differ by it.
-fn path_key(path: &str) -> u64 {
-	path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3))
+/// Which of its instance's emitters this is, for what its history keeps from moment to moment: a legacy effect draws
+/// several, told apart by the system's name at the end of their path (FNV-1a), and a ParticleEmitter is the only one. The
+/// rest of the path changes where the playback parents the instance elsewhere, while its history goes on.
+fn system_key(emitter: &super::particles::ParticleEmitter) -> u64 {
+	if emitter.mount.is_none() { 0 } else { system_named(system_name(emitter)) }
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn easing_matches_tweenservice() {
-		assert_eq!(ease(0.5, None, None), 0.5);
-		assert!((ease(0.5, Some("Quad"), Some("In")) - 0.25).abs() < 1e-6);
-		assert!((ease(0.5, Some("Quad"), Some("Out")) - 0.75).abs() < 1e-6);
-		assert!((ease(0.25, Some("Cubic"), Some("InOut")) - 0.0625).abs() < 1e-6);
-		assert!((ease(1.0, Some("Elastic"), Some("Out")) - 1.0).abs() < 1e-6);
-	}
-
-	/// TweenService:GetValue measured in Studio 0.750 (edit mode).
-	#[test]
-	fn easing_matches_studio_getvalue() {
-		const AT: [f32; 21] = [0.025, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.975];
-		let elastic: [(&str, [f32; 21]); 3] = [
-			("In", [0.000567, 0.001178, 0.001740, 0.000217, -0.003160, -0.005104, -0.001222, 0.008401, 0.014860, 0.005158, -0.022097, -0.042973, -0.019314, 0.057404, 0.123461, 0.067650, -0.146946, -0.352464, -0.226995, 0.369462, 0.733679]),
-			("Out", [0.266321, 0.630538, 1.226995, 1.352463, 1.146946, 0.932351, 0.876539, 0.942596, 1.019314, 1.042973, 1.022097, 0.994842, 0.985140, 0.991599, 1.001222, 1.005104, 1.00316, 0.999783, 0.998260, 0.998822, 0.999433]),
-			("InOut", [0.000589, 0.000870, -0.001580, -0.000611, 0.007430, -0.011049, -0.009657, 0.061731, -0.073473, -0.113498, 0.500000, 1.113498, 1.073473, 0.938269, 1.009657, 1.011049, 0.992570, 1.000611, 1.00158, 0.999130, 0.999411]),
-		];
-		for (direction, values) in elastic {
-			for (t, expected) in AT.into_iter().zip(values) {
-				let got = ease(t, Some("Elastic"), Some(direction));
-				assert!((got - expected).abs() < 1e-5, "Elastic {direction} at {t}: {got}, Studio {expected}");
-			}
-		}
-		// (style, [In, Out, InOut] at 0.3 and 0.7)
-		let others: [(&str, [[f32; 2]; 3]); 8] = [
-			("Back", [[-0.0802, 0.092868], [0.907132, 1.0802], [-0.014514, 1.014514]]),
-			("Bounce", [[0.069375, 0.319375], [0.680625, 0.930625], [0.045, 0.955]]),
-			("Sine", [[0.108993, 0.546009], [0.453991, 0.891007], [0.206107, 0.793893]]),
-			("Quad", [[0.09, 0.49], [0.51, 0.91], [0.18, 0.82]]),
-			("Quart", [[0.0081, 0.2401], [0.7599, 0.9919], [0.0648, 0.9352]]),
-			("Quint", [[0.00243, 0.16807], [0.83193, 0.99757], [0.03888, 0.96112]]),
-			("Exponential", [[0.0078125, 0.125], [0.875, 0.9921875], [0.03125, 0.96875]]),
-			("Circular", [[0.046061, 0.285857], [0.714143, 0.953939], [0.1, 0.9]]),
-		];
-		for (style, rows) in others {
-			for (direction, values) in ["In", "Out", "InOut"].into_iter().zip(rows) {
-				for (t, expected) in [0.3, 0.7].into_iter().zip(values) {
-					let got = ease(t, Some(style), Some(direction));
-					assert!((got - expected).abs() < 1e-5, "{style} {direction} at {t}: {got}, Studio {expected}");
-				}
-			}
-		}
-	}
-
-	#[test]
-	fn particle_time_follows_timescale() {
-		let timeline = Timeline { time_scale: vec![(0.0, 1.0), (1.0, 0.5), (2.0, 0.0)], ..Default::default() };
-		assert!((timeline.particle_time(0.0, 0.5) - 0.5).abs() < 1e-6);
-		assert!((timeline.particle_time(0.0, 1.5) - 1.25).abs() < 1e-6);
-		assert!((timeline.particle_time(0.0, 5.0) - 1.5).abs() < 1e-6);
-	}
-
-	#[test]
-	fn sequences_and_ranges_play_back() {
-		use rbx_dom_weak::types::{ColorSequence, NumberRange, NumberSequence};
-		let existing: Variant = NumberSequence { keypoints: vec![] }.into();
-		let Variant::NumberSequence(sequence) = variant(&serde_json::json!([[0, 1, 0], [1, 2, 0.5]]), Some(&existing)).unwrap() else {
-			panic!("not a NumberSequence");
-		};
-		assert_eq!(sequence.keypoints.len(), 2);
-		assert_eq!(sequence.keypoints[1].envelope, 0.5);
-		let existing: Variant = ColorSequence { keypoints: vec![] }.into();
-		let Variant::ColorSequence(colors) = variant(&serde_json::json!([[0, 1, 0, 0], [1, 0, 0, 1]]), Some(&existing)).unwrap() else {
-			panic!("not a ColorSequence");
-		};
-		assert_eq!(colors.keypoints[1].color.b, 1.0);
-		let existing: Variant = NumberRange::new(0.0, 0.0).into();
-		assert_eq!(variant(&serde_json::json!([2, 3]), Some(&existing)).unwrap(), NumberRange::new(2.0, 3.0).into());
-		// sequences of one shape tween key by key
-		assert_eq!(lerp_value(&serde_json::json!([[0, 1, 0]]), &serde_json::json!([[0, 3, 0]]), 0.5), serde_json::json!([[0.0, 2.0, 0.0]]));
-	}
-
-	#[test]
-	fn gui_values_play_back() {
-		use rbx_dom_weak::types::{Rect, UDim, UDim2, Vector2};
-		let existing: Variant = UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 0)).into();
-		assert_eq!(variant(&serde_json::json!([0.5, 10, 1, -4.6]), Some(&existing)).unwrap(), UDim2::new(UDim::new(0.5, 10), UDim::new(1.0, -5)).into());
-		let existing: Variant = UDim::new(0.0, 0).into();
-		assert_eq!(variant(&serde_json::json!([1, 0]), Some(&existing)).unwrap(), UDim::new(1.0, 0).into());
-		let existing: Variant = Rect::new(Vector2::new(0.0, 0.0), Vector2::new(0.0, 0.0)).into();
-		assert_eq!(variant(&serde_json::json!([1, 2, 3, 4]), Some(&existing)).unwrap(), Rect::new(Vector2::new(1.0, 2.0), Vector2::new(3.0, 4.0)).into());
-		// a UDim2 tweens component by component from its value in the file
-		let dom = rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("ImageLabel").with_property("Size", UDim2::new(UDim::new(0.2, 4), UDim::new(0.2, 4))));
-		assert_eq!(authored(dom.root(), "Size"), Some(serde_json::json!([0.2f32, 4, 0.2f32, 4])));
-		assert_eq!(lerp_value(&serde_json::json!([0.0, 0, 0.0, 0]), &serde_json::json!([1.0, 10, 1.0, 10]), 0.5), serde_json::json!([0.5, 5.0, 0.5, 5.0]));
-	}
-
-	/// A recording says the device its client ran on in its summary.json (a client profile's `device.kind`); the playback is
-	/// read with it, for the pieces of Roblox's own GUI a touch screen or a gamepad shows.
-	#[test]
-	fn a_recordings_device_is_read_from_its_summary() {
-		use super::super::chrome::Device;
-		let folder = std::env::temp_dir().join(format!("r-object-device-{}", std::process::id()));
-		std::fs::create_dir_all(&folder).unwrap();
-		std::fs::write(folder.join("playback.json"), br#"{"play": true, "actions": []}"#).unwrap();
-		for (summary, device) in [
-			(None, Device::Desktop),
-			(Some(r#"{"clientProfile": {"profile": {"device": {"kind": "touch"}}}}"#), Device::Touch),
-			(Some(r#"{"clientProfile": {"profile": {"device": {"kind": "gamepad"}}}}"#), Device::Gamepad),
-			(Some(r#"{"frames": 3}"#), Device::Desktop),
-			(Some("not json"), Device::Desktop),
-		] {
-			match summary {
-				Some(text) => std::fs::write(folder.join("summary.json"), text).unwrap(),
-				None => {
-					let _ = std::fs::remove_file(folder.join("summary.json"));
-				}
-			}
-			let playback = Playback::load_file(&folder.join("playback.json")).unwrap();
-			assert_eq!(playback.resolve_at(&crate::scene::build::ModelBuilder::new("Scene").into_document(), 0.0).unwrap().device(), device, "{summary:?}");
-		}
-		let _ = std::fs::remove_dir_all(&folder);
-	}
-
-	#[test]
-	fn a_property_keeps_its_type() {
-		use rbx_dom_weak::types::{CFrame, EnumItem, UDim, UDim2, Vector3};
-		// text, a number, three numbers or a bool is no UDim2: an error naming the forms it takes, where
-		// the text was stored before and the SurfaceGui holding it could not be written for r-interface
-		let size: Variant = UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 0)).into();
-		let error = |value: serde_json::Value, existing: &Variant| variant(&value, Some(existing)).err().map(|error| error.to_string()).unwrap_or_default();
-		assert_eq!(error(serde_json::json!("[0.3,0,0.3"), &size), "\"[0.3,0,0.3\" is not a UDim2 ([xScale, xOffset, yScale, yOffset])");
-		assert_eq!(error(serde_json::json!(0.3), &size), "0.3 is not a UDim2 ([xScale, xOffset, yScale, yOffset])");
-		assert_eq!(error(serde_json::json!([0.3, 0, 0.3]), &size), "[0.3,0,0.3] is not a UDim2 ([xScale, xOffset, yScale, yOffset])");
-		assert_eq!(error(serde_json::json!(true), &Variant::Float32(0.0)), "true is not a number");
-		// a team's colour, as a client's recording writes it (its Color3) or a BrickColor's number
-		use rbx_dom_weak::types::BrickColor;
-		let brick = Variant::BrickColor(BrickColor::MediumStoneGrey);
-		let converted = |value: serde_json::Value| match variant(&value, Some(&brick)).unwrap() {
-			Variant::BrickColor(color) => color,
-			other => panic!("{other:?}"),
-		};
-		assert_eq!(converted(serde_json::json!([0.76863, 0.15686, 0.1098])), BrickColor::BrightRed);
-		assert_eq!(converted(serde_json::json!([0.05098, 0.41176, 0.67451])), BrickColor::BrightBlue);
-		assert_eq!(converted(serde_json::json!(23)), BrickColor::BrightBlue);
-		assert!(error(serde_json::json!(99999), &brick).contains("not a BrickColor number"), "{}", error(serde_json::json!(99999), &brick));
-		assert_eq!(error(serde_json::json!("Neon"), &rbx_dom_weak::types::Enum::from_u32(256).into()), "\"Neon\" is not an enum (its item's number)");
-		assert_eq!(error(serde_json::json!(1), &Vector3::new(0.0, 0.0, 0.0).into()), "1 is not a Vector3 ([x, y, z])");
-		assert_eq!(error(serde_json::json!([1, 2, 3, 4]), &Vector3::new(0.0, 0.0, 0.0).into()), "[1,2,3,4] is not a Vector3 ([x, y, z])");
-		assert_eq!(error(serde_json::json!([1]), &Variant::String(String::new())), "[1] is not text");
-		// what each type takes still converts: a number given to text is its digits, as Luau writes
-		// it; an enum item keeps its enum; a model's pivot is an optional CFrame
-		assert_eq!(variant(&serde_json::json!(5.0), Some(&Variant::String(String::new()))).unwrap(), Variant::String("5".into()));
-		assert_eq!(variant(&serde_json::json!(0.25), Some(&Variant::String(String::new()))).unwrap(), Variant::String("0.25".into()));
-		let item: Variant = EnumItem { ty: "Material".into(), value: 256 }.into();
-		assert_eq!(variant(&serde_json::json!(288), Some(&item)).unwrap(), EnumItem { ty: "Material".into(), value: 288 }.into());
-		let pivot = variant(&cframe_json(Affine3A::from_translation(Vec3::new(1.0, 2.0, 3.0))), Some(&Variant::OptionalCFrame(None))).unwrap();
-		assert!(matches!(&pivot, Variant::OptionalCFrame(Some(CFrame { position, .. })) if *position == Vector3::new(1.0, 2.0, 3.0)), "{pivot:?}");
-		// with nothing to go by (a property no class gives), as before
-		assert_eq!(variant(&serde_json::json!("big"), None).unwrap(), Variant::String("big".into()));
-	}
-
-	#[test]
-	fn a_font_face_set_is_a_font() {
-		use rbx_dom_weak::types::{Font, FontStyle, FontWeight};
-		// as r-engine records a FontFace change: the family, the Enum.FontWeight and Enum.FontStyle values
-		let existing: Variant = Font::new("rbxasset://fonts/families/SourceSansPro.json", FontWeight::Regular, FontStyle::Normal).into();
-		let set = serde_json::json!({"family": "rbxasset://fonts/families/PressStart2P.json", "weight": 700, "style": 1});
-		let expected = Font { family: "rbxasset://fonts/families/PressStart2P.json".into(), weight: FontWeight::Bold, style: FontStyle::Italic, cached_face_id: None };
-		assert_eq!(variant(&set, Some(&existing)).unwrap(), Variant::Font(expected));
-		// a weight or style Roblox has not, or no family, names the form a Font takes
-		let error = |value: serde_json::Value| variant(&value, Some(&existing)).err().map(|error| error.to_string()).unwrap_or_default();
-		let form = "is not a Font ({\"family\": URI, \"weight\": 100 to 900, \"style\": 0 or 1})";
-		assert!(error(serde_json::json!({"family": "a.json", "weight": 450, "style": 0})).ends_with(form));
-		assert!(error(serde_json::json!({"family": "a.json", "weight": 400, "style": 2})).ends_with(form));
-		assert!(error(serde_json::json!({"weight": 400, "style": 0})).ends_with(form));
-	}
-
-	/// An effect as effect bundles carry one: a part with a PointLight and an emitter, and a
-	/// ColorCorrection its code parents into Lighting; given r-object's default Lighting.
-	fn effect() -> Document {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		let mut model = ModelBuilder::new("Hit");
-		let core = model.part(&PartSpec { name: "Core".into(), ..PartSpec::default() });
-		model.child(core, InstanceBuilder::new("PointLight").with_property("Brightness", 6.0f32));
-		let attachment = model.child(core, InstanceBuilder::new("Attachment"));
-		model.child(attachment, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Rate", 20.0f32));
-		let root = model.model;
-		model.child(root, InstanceBuilder::new("ColorCorrectionEffect").with_name("Impact").with_property("Contrast", 1.0f32));
-		let mut document = model.into_document();
-		document.give_lighting(None);
-		document
-	}
-
-	fn number(document: &Document, path: &str, property: &str) -> f32 {
-		let referent = resolve(document, path).unwrap()[0];
-		props::f32(document.dom.get_by_ref(referent).unwrap(), property, f32::NAN)
-	}
-
-	/// `playback`'s state at `time` applied to `document`.
-	fn state_at(playback: &Playback, document: &mut Document, time: f32) -> Undo {
-		let playback = Playback { time, ..playback.clone() };
-		playback.resolve(document).unwrap().apply_state(document).unwrap()
-	}
-
-	#[test]
-	fn playback_limits_instance_field_of_view() {
-		use crate::scene::build::ModelBuilder;
-		use rbx_dom_weak::InstanceBuilder;
-		for (class, property) in [("Camera", "FieldOfView"), ("ViewportFrame", "CameraFieldOfView")] {
-			let mut model = ModelBuilder::new("Scene");
-			model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 40.0f32));
-			let mut document = model.into_document();
-			let values = serde_json::json!([130, {"add": -1}, 0.5, 70, "nan", "inf", "-inf"]);
-			let actions = values.as_array().unwrap().iter().enumerate().map(|(i, value)| Action {
-				at: i as f32,
-				target: "Scene.View".into(),
-				set: [(property.into(), value.clone())].into(),
-				..Default::default()
-			}).collect();
-			let playback = Playback { actions, ..Default::default() };
-			for (i, expected) in [120.0, 119.0, 1.0, 70.0, 70.0, 120.0, 1.0].into_iter().enumerate() {
-				let time = i as f32;
-				let undo = state_at(&playback, &mut document, time);
-				assert_eq!(number(&document, "Scene.View", property), expected);
-				undo.restore(&mut document);
-			}
-		}
-	}
-
-	#[test]
-	fn tweens_go_from_where_the_property_is() {
-		let mut document = effect();
-		// an attack's flash: exposure += 4 at 0.2 s, tweened back to what it was over 0.5 s (Quad, Out)
-		let playback = Playback {
-			actions: vec![spec::set("Lighting.ExposureCompensation+=4@0.2").unwrap()],
-			tweens: vec![spec::tween("Lighting.ExposureCompensation=initial@0.2+0.5").unwrap()],
-			..Default::default()
-		};
-		// (a tween takes its first step, 1/60 s, in the frame it is played in: 0.2 s draws it a step in)
-		for (time, expected) in [(0.1, 0.0), (0.2, 4.0 * (1.0 - ease(1.0 / 30.0, Some("Quad"), Some("Out")))), (0.45, 4.0 * (1.0 - ease((0.45 - 11.0 / 60.0) / 0.5, Some("Quad"), Some("Out")))), (1.0, 0.0)] {
-			let undo = state_at(&playback, &mut document, time);
-			let value = number(&document, "Lighting", "ExposureCompensation");
-			assert!((value - expected).abs() < 1e-4, "at {time} s: {value}, not {expected}");
-			undo.restore(&mut document);
-		}
-		assert_eq!(number(&document, "Lighting", "ExposureCompensation"), 0.0, "put back");
-		// a later tween takes over from what the one before drew in the frame before; a set while one runs is
-		// lost
-		let playback = Playback {
-			actions: vec![spec::set("Lighting.Brightness=5@0.25").unwrap()],
-			tweens: vec![spec::tween("Lighting.Brightness=0@0+1:Linear").unwrap(), spec::tween("Lighting.Brightness=4@0.5+0.5:Linear").unwrap()],
-			..Default::default()
-		};
-		for (time, expected) in [(0.25, 2.0 * (1.0 - 16.0 / 60.0)), (0.5, 1.1), (0.75, 1.0 + 3.0 * (0.75 - 29.0 / 60.0) / 0.5), (2.0, 4.0)] {
-			let undo = state_at(&playback, &mut document, time);
-			assert!((number(&document, "Lighting", "Brightness") - expected).abs() < 1e-4, "at {time} s");
-			undo.restore(&mut document);
-		}
-		// there and back, twice: the second from the frame the first ended in (59/60 s)
-		let playback = Playback { tweens: vec![spec::tween("Lighting.Brightness=4@0+0.5:Linear:reverses:repeat=1").unwrap()], ..Default::default() };
-		for (time, expected) in [(0.25, 2.0 + 2.0 * (16.0 / 60.0) / 0.5), (0.5, 2.0 + 2.0 * (2.0 - (31.0 / 60.0) / 0.5)), (0.75, 2.0 + 2.0 * (2.0 - (46.0 / 60.0) / 0.5)), (1.25, 2.0 + 2.0 * (1.25 - 59.0 / 60.0) / 0.5), (2.5, 2.0)] {
-			let undo = state_at(&playback, &mut document, time);
-			assert!((number(&document, "Lighting", "Brightness") - expected).abs() < 1e-4, "at {time} s");
-			undo.restore(&mut document);
-		}
-	}
-
-	/// TweenService tweens and sets against a Roblox client (a headless client's frames, deltaTime 1/60 s,
-	/// each case its own NumberValue, five sessions alike; rendered sessions draw each frame the value after
-	/// its step, a set in Heartbeat never): what each frame drew, frames 9 to 71, plays and sets in a
-	/// render-step binding at the case's frames (`hb`: in a Heartbeat handler, after the frame's render).
-	/// The client's frame 10 is 0.5 s here.
-	#[test]
-	fn tweens_step_as_a_roblox_client_steps_them() {
-		use crate::scene::build::ModelBuilder;
-		use rbx_dom_weak::InstanceBuilder;
-		const CLIENT: [(&str, [f32; 63]); 17] = [
-			("play-rs", [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0, 1.1667, 1.3333, 1.5, 1.6667, 1.8333, 2.0, 2.1667, 2.3333, 2.5, 2.6667, 2.8333, 3.0, 3.1667, 3.3333, 3.5, 3.6667, 3.8333, 4.0, 4.1667, 4.3333, 4.5, 4.6667, 4.8333, 5.0, 5.1667, 5.3333, 5.5, 5.6667, 5.8333, 6.0, 6.1667, 6.3333, 6.5, 6.6667, 6.8333, 7.0, 7.1667, 7.3333, 7.5, 7.6667, 7.8333, 8.0, 8.1667, 8.3333, 8.5, 8.6667, 8.8333, 9.0, 9.1667, 9.3333, 9.5, 9.6667, 9.8333, 10.0, 10.0, 10.0]),
-			("play-hb", [0.0, 0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0, 1.1667, 1.3333, 1.5, 1.6667, 1.8333, 2.0, 2.1667, 2.3333, 2.5, 2.6667, 2.8333, 3.0, 3.1667, 3.3333, 3.5, 3.6667, 3.8333, 4.0, 4.1667, 4.3333, 4.5, 4.6667, 4.8333, 5.0, 5.1667, 5.3333, 5.5, 5.6667, 5.8333, 6.0, 6.1667, 6.3333, 6.5, 6.6667, 6.8333, 7.0, 7.1667, 7.3333, 7.5, 7.6667, 7.8333, 8.0, 8.1667, 8.3333, 8.5, 8.6667, 8.8333, 9.0, 9.1667, 9.3333, 9.5, 9.6667, 9.8333, 10.0, 10.0]),
-			("takeover", [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0, 1.1667, 1.3333, 1.5, 1.6667, 1.8333, 2.0, 2.1667, 2.3333, 2.5, 2.6667, 2.8333, 3.0, 3.1667, 3.3333, 3.5, 3.6667, 3.8333, 4.0, 4.1667, 4.3333, 4.5, 4.6667, 4.8333, 5.0, 4.75, 4.5, 4.25, 4.0, 3.75, 3.5, 3.25, 3.0, 2.75, 2.5, 2.25, 2.0, 1.75, 1.5, 1.25, 1.0, 0.75, 0.5, 0.25, 0.0, -0.25, -0.5, -0.75, -1.0, -1.25, -1.5, -1.75, -2.0, -2.25, -2.5, -2.75, -3.0]),
-			("set-during", [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0, 1.1667, 1.3333, 1.5, 1.6667, 1.8333, 2.0, 2.1667, 2.3333, 2.5, 2.6667, 2.8333, 3.0, 3.1667, 3.3333, 3.5, 3.6667, 3.8333, 4.0, 4.1667, 4.3333, 4.5, 4.6667, 4.8333, 5.0, 5.1667, 5.3333, 5.5, 5.6667, 5.8333, 6.0, 6.1667, 6.3333, 6.5, 6.6667, 6.8333, 7.0, 7.1667, 7.3333, 7.5, 7.6667, 7.8333, 8.0, 8.1667, 8.3333, 8.5, 8.6667, 8.8333, 9.0, 9.1667, 9.3333, 9.5, 9.6667, 9.8333, 10.0, 10.0, 10.0]),
-			("set-end", [0.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 10.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0, 51.0]),
-			("delay", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.2333, 3.4667, 3.7, 3.9333, 4.1667, 4.4, 4.6333, 4.8667, 5.1, 5.3333, 5.5667, 5.8, 6.0333, 6.2667, 6.5, 6.7333, 6.9667, 7.2, 7.4333, 7.6667, 7.9, 8.1333, 8.3667, 8.6, 8.8333, 9.0667, 9.3, 9.5333, 9.7667, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]),
-			("delay-odd", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3333, 0.6667, 1.0, 1.3333, 1.6667, 2.0, 2.3333, 2.6667, 3.0, 3.3333, 3.6667, 4.0, 4.3333, 4.6667, 5.0, 5.3333, 5.6667, 6.0, 6.3333, 6.6667, 7.0, 7.3333, 7.6667, 8.0, 8.3333, 8.6667, 9.0, 9.3333, 9.6667, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]),
-			("delay-takeover", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.3333, -0.6667, -1.0, -1.3333, -1.6667, -2.0, -2.3333, -2.6667, -3.0, -3.3333, -3.6667, -4.0, -4.3333, -4.6667, -5.0, -5.3333, -5.6667, -6.0, -6.3333, -6.6667, -7.0, -7.3333, -7.6667, -8.0, -8.3333, -8.6667, -9.0, -9.3333, -9.6667, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0]),
-			("delay-under", [0.0, -0.1667, -0.3333, -0.5, -0.6667, -0.8333, -1.0, -1.1667, -1.3333, -1.5, -1.6667, -1.8333, -2.0, -2.1667, -2.3333, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.5, -2.0833, -1.6667, -1.25, -0.8333, -0.4167, -0.0, 0.4167, 0.8333, 1.25, 1.6667, 2.0833, 2.5, 2.9167, 3.3333, 3.75, 4.1667, 4.5833, 5.0, 5.4167, 5.8333, 6.25, 6.6667, 7.0833, 7.5, 7.9167, 8.3333, 8.75, 9.1667, 9.5833, 10.0, 10.0, 10.0]),
-			("reverses", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 10.0, 9.3333, 8.6667, 8.0, 7.3333, 6.6667, 6.0, 5.3333, 4.6667, 4.0, 3.3333, 2.6667, 2.0, 1.3333, 0.6667, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 10.0, 9.3333, 8.6667, 8.0, 7.3333, 6.6667]),
-			("repeat-odd", [0.0, 0.0, 0.0, 0.6536, 1.3072, 1.9608, 2.6144, 3.268, 3.9216, 4.5752, 5.2288, 5.8824, 6.5359, 7.1895, 7.8431, 8.4967, 9.1503, 9.8039, 10.0, 10.0, 10.0, 0.6536, 1.3072, 1.9608, 2.6144, 3.268, 3.9216, 4.5752, 5.2288, 5.8824, 6.5359, 7.1895, 7.8431, 8.4967, 9.1503, 9.8039, 10.0, 10.0, 10.0, 0.6536, 1.3072, 1.9608, 2.6144, 3.268, 3.9216, 4.5752, 5.2288, 5.8824, 6.5359, 7.1895, 7.8431, 8.4967, 9.1503, 9.8039, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]),
-			("rev-odd", [0.0, 0.6536, 1.3072, 1.9608, 2.6144, 3.268, 3.9216, 4.5752, 5.2288, 5.8824, 6.5359, 7.1895, 7.8431, 8.4967, 9.1503, 9.8039, 9.5425, 8.8889, 8.2353, 7.5817, 6.9281, 6.2745, 5.6209, 4.9673, 4.3137, 3.6601, 3.0065, 2.3529, 1.6993, 1.0457, 0.3921, 0.0, 0.6536, 1.3072, 1.9608, 2.6144, 3.268, 3.9216, 4.5752, 5.2288, 5.8824, 6.5359, 7.1895, 7.8431, 8.4967, 9.1503, 9.8039, 9.5425, 8.8889, 8.2353, 7.5817, 6.9281, 6.2745, 5.6209, 4.9673, 4.3137, 3.6601, 3.0065, 2.3529, 1.6993, 1.0457, 0.3921, 0.0]),
-			("gap-set", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 10.0, 10.0, 10.0, 20.0, 20.0, 20.0, 20.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]),
-			("takeover-set", [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0, 1.1667, 1.3333, 1.5, 1.6667, 1.8333, 2.0, 2.1667, 2.3333, 2.5, 2.6667, 2.8333, 3.0, 3.1667, 3.3333, 3.5, 3.6667, 3.8333, 4.0, 4.1667, 4.3333, 4.5, 4.6667, 4.8333, 5.0, 29.3333, 28.6667, 28.0, 27.3333, 26.6667, 26.0, 25.3333, 24.6667, 24.0, 23.3333, 22.6667, 22.0, 21.3333, 20.6667, 20.0, 19.3333, 18.6667, 18.0, 17.3333, 16.6667, 16.0, 15.3333, 14.6667, 14.0, 13.3333, 12.6667, 12.0, 11.3333, 10.6667, 10.0, 9.3333, 8.6667]),
-			("end-takeover", [0.0, 0.6667, 1.3333, 2.0, 2.6667, 3.3333, 4.0, 4.6667, 5.3333, 6.0, 6.6667, 7.3333, 8.0, 8.6667, 9.3333, 9.0111, 8.6889, 8.3667, 8.0444, 7.7222, 7.4, 7.0778, 6.7556, 6.4333, 6.1111, 5.7889, 5.4667, 5.1444, 4.8222, 4.5, 4.1778, 3.8556, 3.5333, 3.2111, 2.8889, 2.5667, 2.2444, 1.9222, 1.6, 1.2778, 0.9556, 0.6333, 0.3111, -0.0111, -0.3333, -0.6556, -0.9778, -1.3, -1.6222, -1.9444, -2.2667, -2.5889, -2.9111, -3.2333, -3.5556, -3.8778, -4.2, -4.5222, -4.8444, -5.1667, -5.4889, -5.8111, -6.1333]),
-			("zero", [0.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]),
-			("play-then-set", [0.0, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 6.0, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 8.0, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 9.0, 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 10.0, 10.0, 10.0]),
-		];
-		let mut model = ModelBuilder::new("Fx");
-		let root = model.model;
-		for (name, _) in &CLIENT {
-			model.child(root, InstanceBuilder::new("NumberValue").with_name(*name).with_property("Value", 0.0f64));
-		}
-		let mut document = model.into_document();
-		let frame = |f: f32| 0.5 + (f - 10.0) / 60.0;
-		// a Heartbeat handler's event: after the frame's render, so in the next frame
-		let hb = |f: f32| frame(f) + 0.001;
-		let tween = |name: &str, at: f32, to: f32, duration: f32, delay: f32, repeat_count: i32, reverses: bool| Tween {
-			target: format!("Fx.{name}"),
-			property: "Value".into(),
-			to: Some(serde_json::json!(to)),
-			at,
-			duration,
-			easing: Some("Linear".into()),
-			direction: Some("Out".into()),
-			repeat_count,
-			reverses,
-			delay,
-			..Default::default()
-		};
-		let set = |name: &str, at: f32, value: f32| Action { at, target: format!("Fx.{name}"), set: [("Value".to_string(), serde_json::json!(value))].into_iter().collect(), ..Default::default() };
-		let tweens = vec![
-			tween("play-rs", frame(10.0), 10.0, 1.0, 0.0, 0, false),
-			tween("play-hb", hb(10.0), 10.0, 1.0, 0.0, 0, false),
-			tween("takeover", frame(10.0), 10.0, 1.0, 0.0, 0, false),
-			tween("takeover", frame(40.0), -10.0, 1.0, 0.0, 0, false),
-			tween("set-during", frame(10.0), 10.0, 1.0, 0.0, 0, false),
-			tween("set-end", frame(10.0), 10.0, 0.25, 0.0, 0, false),
-			tween("delay", frame(10.0), 10.0, 0.5, 0.25, 0, false),
-			tween("delay-odd", frame(10.0), 10.0, 0.5, 0.26, 0, false),
-			tween("delay-takeover", frame(10.0), 10.0, 0.5, 0.5, 0, false),
-			tween("delay-takeover", frame(25.0), -10.0, 0.5, 0.0, 0, false),
-			tween("delay-under", frame(10.0), -10.0, 1.0, 0.0, 0, false),
-			tween("delay-under", frame(25.0), 10.0, 0.5, 0.25, 0, false),
-			tween("reverses", frame(10.0), 10.0, 0.25, 0.1, 1, true),
-			tween("repeat-odd", frame(10.0), 10.0, 0.255, 0.03, 2, false),
-			tween("rev-odd", frame(10.0), 10.0, 0.255, 0.0, 1, true),
-			tween("gap-set", frame(10.0), 10.0, 0.25, 0.1, 1, false),
-			tween("takeover-set", frame(10.0), 10.0, 1.0, 0.0, 0, false),
-			tween("takeover-set", frame(40.0), -10.0, 1.0, 0.0, 0, false),
-			tween("end-takeover", frame(10.0), 10.0, 0.25, 0.0, 0, false),
-			tween("end-takeover", frame(24.0), -10.0, 1.0, 0.0, 0, false),
-			tween("zero", frame(10.0), 10.0, 0.0, 0.0, 0, false),
-			tween("play-then-set", frame(10.0), 10.0, 1.0, 0.0, 0, false),
-		];
-		let actions = vec![
-			// lost: the tween writes in that frame (in the binding and after the render alike)
-			set("set-during", frame(30.0), 50.0),
-			set("set-during", hb(40.0), 60.0),
-			// the tween's last frame writes its end over a set; the frame after keeps it
-			set("set-end", frame(24.0), 50.0),
-			set("set-end", frame(25.0), 51.0),
-			// a set while the delay counts is the value the tween goes from
-			set("delay", frame(15.0), 3.0),
-			// between iterations the delay writes nothing; the next iteration goes from the first start
-			set("gap-set", frame(33.0), 20.0),
-			// a set in the frame a later tween is played in reaches it
-			set("takeover-set", frame(40.0), 30.0),
-			set("play-then-set", frame(10.0), 4.0),
-		];
-		let playback = Playback { actions, tweens, ..Default::default() };
-		for step in 9..=71 {
-			let undo = state_at(&playback, &mut document, frame(step as f32));
-			for (name, values) in &CLIENT {
-				let value = number(&document, &format!("Fx.{name}"), "Value");
-				let client = values[step - 9];
-				assert!((value - client).abs() < 2e-3, "{name} at the client's frame {step}: {value}, the client drew {client}");
-			}
-			undo.restore(&mut document);
-		}
-	}
-
-	#[test]
-	fn post_effects_go_into_the_lighting_and_out() {
-		let mut document = effect();
-		let lighting = document.lighting.unwrap();
-		let children = |document: &Document| document.dom.get_by_ref(document.roots[0]).unwrap().children().to_vec();
-		let before = children(&document);
-		// an impact frame in the Lighting from 0.3 s, destroyed at 0.5 s; every light fading meanwhile
-		let playback = Playback {
-			actions: vec![spec::parent("Hit.Impact=Lighting@0.3").unwrap(), spec::parent("Hit.Impact=nil@0.5").unwrap()],
-			tweens: vec![spec::tween("Hit.Brightness=0@0+1:Linear:class=Light").unwrap()],
-			..Default::default()
-		};
-		let undo = state_at(&playback, &mut document, 0.4);
-		let impact = resolve(&document, "Lighting.Impact").unwrap()[0];
-		assert_eq!(document.dom.get_by_ref(impact).unwrap().parent(), lighting);
-		let environment = crate::scene::extract::environment(&document).unwrap();
-		assert!(environment.effects.iter().any(|effect| matches!(effect, crate::scene::environment::PostEffect::ColorCorrection { contrast, .. } if *contrast == 1.0)));
-		// (6 to 0 over 1 s from its first step, in the frame at 0)
-		assert!((number(&document, "Hit.Core.PointLight", "Brightness") - 6.0 * (1.0 - (0.4 + 1.0 / 60.0))).abs() < 1e-4);
-		undo.restore(&mut document);
-		assert_eq!(children(&document), before, "back in its place among its siblings");
-		let undo = state_at(&playback, &mut document, 0.6);
-		assert!(resolve(&document, "Hit.Impact").is_err() && resolve(&document, "Lighting.Impact").is_err(), "out of the world");
-		undo.restore(&mut document);
-		assert_eq!(children(&document), before);
-		// every child of a Lighting with none is nothing, not a mistake; a name not there is one
-		assert!(resolve(&document, "Lighting.*").unwrap().is_empty());
-		assert!(resolve(&document, "Lighting.Sky").is_err());
-		// only the Lighting and what moves into it changes: a clip reads its Lighting alone each frame
-		let resolved = playback.resolve(&document).unwrap();
-		assert!(!resolved.changes_only_lighting(&document), "the light fades too");
-		let lighting_only = Playback { actions: playback.actions.clone(), tweens: vec![spec::tween("Lighting.Ambient=1,0,0").unwrap()], ..Default::default() };
-		assert!(lighting_only.touches_lighting() && lighting_only.resolve(&document).unwrap().changes_only_lighting(&document));
-	}
-
-	/// `--disable ""` takes every effect out, not the look they play in: a post effect, Sky or Atmosphere
-	/// is switched only when its path or class is named (a cutscene's own Sky drew r-object's default one)
-	#[test]
-	fn a_broad_disable_leaves_the_lighting_alone() {
-		let mut document = effect();
-		let corrected = |playback: &Playback, document: &mut Document| {
-			let undo = state_at(playback, document, 0.4);
-			let environment = crate::scene::extract::environment(document).unwrap();
-			undo.restore(document);
-			environment.effects.iter().any(|effect| matches!(effect, crate::scene::environment::PostEffect::ColorCorrection { .. }))
-		};
-		let disabled = |target: &str, class: Option<&str>| Playback {
-			actions: vec![spec::parent("Hit.Impact=Lighting@0.3").unwrap(), Action { target: target.into(), enabled: Some(false), force: true, class: class.map(str::to_string), ..Default::default() }],
-			..Default::default()
-		};
-		assert!(corrected(&disabled("", None), &mut document), "everything disabled: the impact frame still grades the frame");
-		assert!(corrected(&disabled("Hit", None), &mut document), "its effect disabled: the same");
-		assert!(!corrected(&disabled("Hit.Impact", None), &mut document), "named, it is switched off");
-		assert!(!corrected(&disabled("Hit", Some("ColorCorrectionEffect")), &mut document), "its class named, the same");
-	}
-
-	#[test]
-	fn command_line_events() {
-		let action = spec::set("Lighting.Grade.TintColor=#ff8000@0.5").unwrap();
-		assert_eq!((action.at, action.target.as_str()), (0.5, "Lighting.Grade"));
-		assert_eq!(action.set["TintColor"], serde_json::json!([1.0, 128.0 / 255.0, 0.0]));
-		assert_eq!(spec::set("Lighting.ExposureCompensation-=2").unwrap().set["ExposureCompensation"], serde_json::json!({"add": -2.0}));
-		assert_eq!(spec::set("Effect[\"A.B\"].Enabled=false").unwrap().target, "Effect[\"A.B\"]");
-		assert!(spec::set("Brightness=2").is_err(), "an instance and its property");
-		// JSON arrays as a playback file writes them: a UDim2, a NumberSequence; bare commas as before,
-		// and what is no JSON stays text
-		assert_eq!(spec::set("Live.FloorRings.Ring1.Size=[0.3,0,0.3,0]").unwrap().set["Size"], serde_json::json!([0.3, 0, 0.3, 0]));
-		assert_eq!(spec::value("[[0, 1, 0], [1, 0, 0]]"), serde_json::json!([[0, 1, 0], [1, 0, 0]]));
-		assert_eq!(spec::value("0.3,0,0.3,0"), serde_json::json!([0.3, 0.0, 0.3, 0.0]));
-		assert_eq!(spec::value("[0.3,0,0.3"), serde_json::json!("[0.3,0,0.3"));
-		assert_eq!(spec::set("Ring.Size+=[0.1,0,0.1,0]").unwrap().set["Size"], serde_json::json!({"add": [0.1, 0.0, 0.1, 0.0]}));
-		let tween = spec::tween("Lighting.Ambient=0.2,0,0@1+0.25:Exponential:In:reverses:repeat=2:delay=0.1:class=Light").unwrap();
-		assert_eq!((tween.at, tween.duration, tween.delay, tween.repeat_count, tween.reverses), (1.0, 0.25, 0.1, 2, true));
-		assert_eq!((tween.easing.as_deref(), tween.direction.as_deref(), tween.class.as_deref()), (Some("Exponential"), Some("In"), Some("Light")));
-		assert_eq!(tween.to, Some(serde_json::json!([0.2, 0.0, 0.0])));
-		let plain = spec::tween("Lighting.Brightness=0").unwrap();
-		assert_eq!((plain.at, plain.duration, plain.easing.as_deref()), (0.0, 1.0, None));
-		assert!(spec::tween("Lighting.Brightness=0:Wobbly").is_err());
-		let parent = spec::parent("Hit.Impact=Lighting@0.3").unwrap();
-		assert_eq!((parent.target.as_str(), parent.parent.as_deref(), parent.at), ("Hit.Impact", Some("Lighting"), 0.3));
-	}
-
-	/// The command line's --disable / --enable (forced switches) win over what a recording switches,
-	/// sets and parents for everything they reach, what it parents under them included; a later
-	/// forced switch takes over
-	#[test]
-	fn forced_switches_win_over_the_playback() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		let mut model = ModelBuilder::new("Sim");
-		let streak = model.part(&PartSpec { name: "Streak".into(), transparency: 1.0, ..PartSpec::default() });
-		let a0 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A0"));
-		let a1 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(4.0, 0.0, 0.0)))));
-		model.child(streak, InstanceBuilder::new("Beam").with_name("Ray").with_property("Enabled", false).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)));
-		model.child(a0, InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 20.0f32));
-		let blade = model.part(&PartSpec { name: "Blade".into(), transparency: 1.0, ..PartSpec::default() });
-		model.child(blade, InstanceBuilder::new("ParticleEmitter").with_name("Glint").with_property("Rate", 20.0f32));
-		let mut document = model.into_document();
-		let sparks = resolve(&document, "Sim.Streak.A0.Sparks").unwrap()[0];
-		let glint = resolve(&document, "Sim.Blade.Glint").unwrap()[0];
-		let switch = |at: f32, target: &str, on: bool, force: bool| Action { at, target: target.into(), enabled: Some(on), force, ..Default::default() };
-		// as r-engine records an effect: out of the world at 0, parented in and switched on when it appears
-		let recording = Playback {
-			actions: vec![
-				spec::parent("Sim.Streak=nil@0").unwrap(),
-				spec::parent("Sim.Streak=Sim@1").unwrap(),
-				switch(1.0, "Sim.Streak.Ray", true, false),
-				switch(1.0, "Sim.Streak.A0.Sparks", true, false),
-				spec::set("Sim.Streak.Ray.Enabled=true@1.1").unwrap(),
-				Action { at: 1.2, target: "Sim.Streak.A0.Sparks".into(), emit: Some(Emit::Count(10)), ..Default::default() },
-				spec::parent("Sim.Blade=Sim.Streak@1").unwrap(),
-			],
-			..Default::default()
-		};
-		let enabled = |document: &Document, path: &str| props::bool(document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap(), "Enabled", true);
-		let at = |playback: &Playback, document: &mut Document, time: f32| -> (bool, bool, bool, usize, usize) {
-			let playback = Playback { time, ..playback.clone() };
-			let resolved = playback.resolve(document).unwrap();
-			let undo = resolved.apply_state(document).unwrap();
-			let state = (enabled(document, "Sim.Streak.Ray"), enabled(document, "Sim.Streak.A0.Sparks"), resolved.timelines[&sparks].enabled_at(time) || resolved.timelines[&glint].enabled_at(time), resolved.timelines[&sparks].emits.len(), crate::scene::extract::extract(document).beams.len());
-			undo.restore(document);
-			state
-		};
-		assert_eq!(at(&recording, &mut document, 1.5), (true, true, true, 1, 1), "the recording alone");
-
-		let mut disabled = recording.clone();
-		disabled.actions.push(switch(0.0, "Sim.Streak", false, true));
-		assert_eq!(at(&disabled, &mut document, 1.5), (false, false, false, 0, 0), "disabled from 0: nothing switches it on, sets it or emits");
-		assert!(!enabled(&{
-			let playback = Playback { time: 1.5, ..disabled.clone() };
-			playback.resolve(&document).unwrap().apply_state(&mut document).unwrap();
-			document
-		}, "Sim.Streak.Blade.Glint"), "what the recording parents under it is disabled too");
-
-		let mut document = {
-			let mut model = ModelBuilder::new("Sim");
-			let streak = model.part(&PartSpec { name: "Streak".into(), transparency: 1.0, ..PartSpec::default() });
-			let a0 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A0"));
-			let a1 = model.child(streak, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(4.0, 0.0, 0.0)))));
-			model.child(streak, InstanceBuilder::new("Beam").with_name("Ray").with_property("Enabled", false).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)));
-			model.into_document()
-		};
-		let mut bisected = Playback { actions: vec![switch(1.0, "Sim.Streak.Ray", true, false), switch(0.0, "Sim.Streak", false, true), switch(1.3, "Sim.Streak.Ray", true, true), switch(2.0, "Sim.Streak.Ray", false, false)], ..Default::default() };
-		let ray = |playback: &Playback, document: &mut Document, time: f32| {
-			let undo = state_at(playback, document, time);
-			let on = crate::scene::extract::extract(document).beams.len() == 1;
-			undo.restore(document);
-			on
-		};
-		assert!(!ray(&bisected, &mut document, 1.2), "still forced off");
-		assert!(ray(&bisected, &mut document, 1.5) && ray(&bisected, &mut document, 2.5), "forced on from 1.3, whatever the playback switches after");
-		bisected.actions.iter_mut().for_each(|action| action.force = false);
-		assert!(!ray(&bisected, &mut document, 2.5), "unforced, the last switch wins");
-	}
-
-	#[test]
-	fn a_cframe_turns_on_the_way() {
-		let quarter = cframe_json(Affine3A::from_rotation_y(std::f32::consts::FRAC_PI_2) * Affine3A::from_translation(Vec3::ZERO));
-		let halfway = lerp_value(&cframe_json(Affine3A::IDENTITY), &quarter, 0.5);
-		let numbers: Vec<f32> = halfway.as_array().unwrap().iter().map(|value| value.as_f64().unwrap() as f32).collect();
-		let turned = affine(&numbers, Affine3A::IDENTITY).unwrap();
-		// an eighth of a turn, still a rotation (lerping its numbers would shrink it)
-		assert!((Vec3::from(turned.matrix3.x_axis).length() - 1.0).abs() < 1e-4);
-		assert!((turned.matrix3.x_axis.x - std::f32::consts::FRAC_PI_4.cos()).abs() < 1e-4);
-	}
-
-	#[test]
-	fn a_held_key_stays_put() {
-		// one of the rock clip's recorded keys (its rotation as the recording rounds it), held for a
-		// second between equal keys, then a rise of a stud
-		let key = [198.40267944335938, -3.4036407470703125, 202.14102172851562, -0.9160308837890625, -0.1452178955078125, 0.373870849609375, -0.0574798583984375, 0.970062255859375, 0.2359619140625, -0.3969573974609375, 0.1946563720703125, -0.8969573974609375];
-		let key = affine(&key, Affine3A::IDENTITY).unwrap();
-		let risen = Affine3A::from_translation(Vec3::Y) * key;
-		let track = Track { referent: Ref::none(), rest: key, keys: vec![(0.0, key, None, None), (1.0, key, None, None), (1.5, risen, None, None)], physics_from: None };
-		for frame in 0..=60 {
-			assert_eq!(track.pose(frame as f32 / 60.0), key, "frame {frame}");
-		}
-		let halfway = Vec3::from(track.pose(1.25).translation) - Vec3::from(key.translation);
-		assert!((halfway - Vec3::Y * 0.5).length() < 1e-4, "rises from it: {halfway}");
-	}
-
-	#[test]
-	fn a_moving_part_keeps_its_random_draws() {
-		// Studio draws a part's material offsets once per part and load, not again as it moves; r-object
-		// draws them from the part's seed, which stays the one of where it was loaded whatever a
-		// moment's motion, resizing or rounding makes of it. CrackedLava rocks held still between equal
-		// keys changed their cracks from frame to frame: the lerp between the keys lands a bit off them
-		// at some moments, and the offsets were drawn from that position.
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use crate::scene::extract::extract;
-		let held = Vec3::new(198.40268, -3.4036407, 202.14102);
-		let mut model = ModelBuilder::new("Rocks");
-		model.part(&PartSpec { name: "Rock".into(), cframe: Affine3A::from_translation(held), material: 804, ..PartSpec::default() });
-		let mut document = model.into_document();
-		let at_rest = extract(&document).parts[0].clone();
-		assert_eq!(at_rest.seed, crate::scene::part_seed(held, at_rest.size), "a still part's from where it is");
-		// it rises 10 studs, growing, then stays between equal keys
-		let key = |at: f32, position: Vec3| MotionKey { at, cframe: position.to_array().to_vec(), easing: None, direction: None };
-		let playback = Playback {
-			motion: vec![Motion { target: "Rocks.Rock".into(), keys: vec![key(0.0, held - Vec3::Y * 10.0), key(0.5, held), key(2.0, held)], relative: false, tagged: None, physics_from: None }],
-			tweens: vec![spec::tween("Rocks.Rock.Size=4,2,2@0+0.5:Linear").unwrap()],
-			..Default::default()
-		};
-		let mut moved = 0;
-		for frame in 0..=120 {
-			let time = frame as f32 / 60.0;
-			let undo = state_at(&playback, &mut document, time);
-			let part = extract(&document).parts[0].clone();
-			assert_eq!(part.seed, at_rest.seed, "at {time} s");
-			moved += (part.cframe != at_rest.cframe || part.size != at_rest.size) as usize;
-			undo.restore(&mut document);
-		}
-		assert!(moved > 30, "it moved ({moved} frames)");
-		// and in copies of the document (a clip's threads each change one), made before or while it moves
-		let mut before = document.copy();
-		let _ = state_at(&playback, &mut before, 0.25);
-		assert_eq!(extract(&before).parts[0].seed, at_rest.seed);
-		let undo = state_at(&playback, &mut document, 0.25);
-		let during = document.copy();
-		undo.restore(&mut document);
-		assert_eq!(extract(&during).parts[0].seed, at_rest.seed);
-	}
-
-	#[test]
-	fn a_tagged_motion_moves_only_the_tagged_sibling() {
-		// a path names every same-named sibling: a map's "Models.Part" is one CameraFollow
-		// mist host and 49 floors, and a clip's follower motion moved the floors to the camera too
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		let mut model = ModelBuilder::new("Map");
-		let host = model.part(&PartSpec { name: "Part".into(), transparency: 1.0, ..PartSpec::default() });
-		let floor = model.part(&PartSpec { name: "Part".into(), cframe: Affine3A::from_translation(Vec3::new(50.0, 0.0, 0.0)), ..PartSpec::default() });
-		let mut document = model.into_document();
-		document.dom.get_by_ref_mut(host).unwrap().properties.insert(rbx_dom_weak::ustr("Tags"), Variant::Tags(rbx_dom_weak::types::Tags::from(vec!["CameraFollow".to_string()])));
-		let key = |at: f32| MotionKey { at, cframe: vec![0.0, 100.0, 0.0], easing: None, direction: None };
-		let playback = Playback { motion: vec![Motion { target: "Map.Part".into(), keys: vec![key(0.0), key(1.0)], relative: false, tagged: Some(super::super::follow::TAG.to_string()), physics_from: None }], ..Default::default() };
-		let undo = state_at(&playback, &mut document, 0.5);
-		assert_eq!(rest_cframe(&document, host).unwrap().translation.y, 100.0, "the tagged host moves");
-		assert_eq!(Vec3::from(rest_cframe(&document, floor).unwrap().translation), Vec3::new(50.0, 0.0, 0.0), "its untagged sibling stays");
-		undo.restore(&mut document);
-	}
-
-	/// What every reader of a content value draws (`props::content` over both its names).
-	fn drawn(document: &Document, path: &str, property: &str) -> Option<String> {
-		let instance = document.dom.get_by_ref(resolve(document, path).unwrap()[0]).unwrap();
-		let names = crate::scene::load::content_names(instance.class.as_str(), property).unwrap();
-		props::content(instance, &[names.content, names.legacy])
-	}
-
-	/// An effect as a file brings it: saved and read back, its images and meshes under their Content
-	/// names alone (TextureContent, ImageContent, MeshContent).
-	fn saved_effect() -> Document {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Content;
-		let uri = |id: u32| Content::from_uri(format!("rbxassetid://{id}"));
-		let mut model = ModelBuilder::new("Crater");
-		let plane = model.part(&PartSpec { name: "Plane".into(), ..PartSpec::default() });
-		model.child(plane, InstanceBuilder::new("Decal").with_name("Veins").with_property("TextureContent", uri(1)));
-		model.child(plane, InstanceBuilder::new("Texture").with_name("Cracks").with_property("TextureContent", uri(2)));
-		let a0 = model.child(plane, InstanceBuilder::new("Attachment").with_name("A0"));
-		let a1 = model.child(plane, InstanceBuilder::new("Attachment").with_name("A1"));
-		model.child(a0, InstanceBuilder::new("ParticleEmitter").with_name("Embers").with_property("TextureContent", uri(3)));
-		model.child(plane, InstanceBuilder::new("Beam").with_name("Arc").with_property("Attachment0", a0).with_property("Attachment1", a1).with_property("TextureContent", uri(4)));
-		model.child(plane, InstanceBuilder::new("Trail").with_name("Streak").with_property("Attachment0", a0).with_property("Attachment1", a1).with_property("TextureContent", uri(5)));
-		let rock = model.part(&PartSpec { class: "MeshPart", name: "Rock".into(), ..PartSpec::default() });
-		model.set(rock, "MeshContent", uri(6));
-		model.set(rock, "TextureContent", uri(7));
-		let gui = model.child(plane, InstanceBuilder::new("SurfaceGui").with_name("Sign"));
-		model.child(gui, InstanceBuilder::new("ImageLabel").with_name("Icon").with_property("ImageContent", uri(8)));
-		crate::scene::load::read_bytes(&model.to_rbxm().unwrap()).unwrap()
-	}
-
-	#[test]
-	fn a_content_id_sets_the_content_drawn() {
-		// a reused crater plane's Decal swapped to ember veins with `set {"Texture": ...}` kept its
-		// old image: the set landed on a Texture property beside the TextureContent r-object draws from
-		let mut document = saved_effect();
-		let swaps = [
-			("Crater.Plane.Veins", "Texture", 11),
-			("Crater.Plane.Cracks", "Texture", 12),
-			("Crater.Plane.A0.Embers", "Texture", 13),
-			("Crater.Plane.Arc", "Texture", 14),
-			("Crater.Plane.Streak", "Texture", 15),
-			("Crater.Rock", "MeshId", 16),
-			("Crater.Rock", "TextureID", 17),
-			("Crater.Plane.Sign.Icon", "Image", 18),
-		];
-		let before: Vec<Option<String>> = swaps.iter().map(|(path, property, _)| drawn(&document, path, property)).collect();
-		let playback = Playback {
-			actions: swaps.iter().map(|(path, property, id)| Action { at: 0.2, target: path.to_string(), set: [(property.to_string(), serde_json::json!(format!("rbxassetid://{id}")))].into(), ..Default::default() }).collect(),
-			..Default::default()
-		};
-		let undo = state_at(&playback, &mut document, 0.3);
-		for (path, property, id) in swaps {
-			assert_eq!(drawn(&document, path, property), Some(format!("rbxassetid://{id}")), "{path}.{property}");
-		}
-		// and what the scene takes from them: the emitter's, beam's and trail's textures, the GUI r-interface draws
-		let scene = crate::scene::extract::extract(&document);
-		assert_eq!(scene.particles.iter().find(|emitter| emitter.path.ends_with("Embers")).unwrap().texture.as_deref(), Some("rbxassetid://13"));
-		assert_eq!(scene.beams[0].texture.as_deref(), Some("rbxassetid://14"));
-		assert_eq!(scene.trails[0].texture.as_deref(), Some("rbxassetid://15"));
-		let gui = crate::scene::load::read_bytes(&scene.guis[0].content).unwrap();
-		assert_eq!(drawn(&gui, "Sign.Icon", "Image").as_deref(), Some("rbxassetid://18"));
-		// the old names stay out of the file's instances, and everything goes back
-		let legacy = ["Texture", "TextureID", "MeshId", "Image"].map(rbx_dom_weak::ustr);
-		assert!(document.dom.descendants().all(|instance| legacy.iter().all(|name| !instance.properties.contains_key(name))));
-		undo.restore(&mut document);
-		let after: Vec<Option<String>> = swaps.iter().map(|(path, property, _)| drawn(&document, path, property)).collect();
-		assert_eq!(after, before);
-	}
-
-	#[test]
-	fn either_name_of_a_content_value_plays_back() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::ContentId;
-		// the Content name on a file's instance; the old name and the Content name are one timeline
-		let mut document = saved_effect();
-		let set = |at: f32, property: &str, value: serde_json::Value| Action { at, target: "Crater.Plane.Sign.Icon".into(), set: [(property.to_string(), value)].into(), ..Default::default() };
-		let playback = Playback {
-			actions: vec![
-				set(0.2, "ImageContent", serde_json::json!("rbxassetid://21")),
-				set(0.4, "Image", serde_json::json!("rbxassetid://22")),
-				set(0.6, "ImageContent", serde_json::json!({"initial": true})),
-				set(0.8, "Image", serde_json::json!("")),
-			],
-			..Default::default()
-		};
-		for (time, expected) in [(0.1, Some("rbxassetid://8")), (0.3, Some("rbxassetid://21")), (0.5, Some("rbxassetid://22")), (0.7, Some("rbxassetid://8")), (0.9, None)] {
-			let undo = state_at(&playback, &mut document, time);
-			assert_eq!(drawn(&document, "Crater.Plane.Sign.Icon", "Image").as_deref(), expected, "at {time} s");
-			undo.restore(&mut document);
-		}
-		// a flipbook: keys under the old name switch the image at each key
-		let flipbook = Playback {
-			tweens: vec![Tween {
-				target: "Crater.Plane.Veins".into(),
-				property: "Texture".into(),
-				keys: (0..3).map(|frame| TweenKey { at: frame as f32 * 0.1, value: serde_json::json!(format!("rbxassetid://{}", 30 + frame)), ..Default::default() }).collect(),
-				..Default::default()
-			}],
-			..Default::default()
-		};
-		for (time, frame) in [(0.0, 30), (0.15, 31), (0.2, 32), (0.5, 32)] {
-			let undo = state_at(&flipbook, &mut document, time);
-			assert_eq!(drawn(&document, "Crater.Plane.Veins", "Texture"), Some(format!("rbxassetid://{frame}")), "at {time} s");
-			undo.restore(&mut document);
-		}
-		// a model built in code under the old name alone (Lune's way): the Content name sets it, both
-		// names hold the new value, and an empty one draws none
-		let mut model = ModelBuilder::new("Built");
-		let part = model.part(&PartSpec { name: "Plane".into(), ..PartSpec::default() });
-		model.child(part, InstanceBuilder::new("Decal").with_name("Veins").with_property("Texture", ContentId::from("rbxassetid://1")));
-		let mut built = model.into_document();
-		let playback = Playback {
-			actions: vec![
-				Action { at: 0.1, target: "Built.Plane.Veins".into(), set: [("TextureContent".to_string(), serde_json::json!("rbxassetid://2"))].into(), ..Default::default() },
-				Action { at: 0.3, target: "Built.Plane.Veins".into(), set: [("Texture".to_string(), serde_json::json!(""))].into(), ..Default::default() },
-			],
-			..Default::default()
-		};
-		assert_eq!(drawn(&built, "Built.Plane.Veins", "Texture").as_deref(), Some("rbxassetid://1"));
-		let undo = state_at(&playback, &mut built, 0.2);
-		assert_eq!(drawn(&built, "Built.Plane.Veins", "Texture").as_deref(), Some("rbxassetid://2"));
-		let decal = built.dom.get_by_ref(resolve(&built, "Built.Plane.Veins").unwrap()[0]).unwrap();
-		assert_eq!(decal.properties.get(&rbx_dom_weak::ustr("Texture")), Some(&Variant::ContentId(ContentId::from("rbxassetid://2"))));
-		undo.restore(&mut built);
-		let undo = state_at(&playback, &mut built, 0.4);
-		assert_eq!(drawn(&built, "Built.Plane.Veins", "Texture"), None);
-		undo.restore(&mut built);
-		assert_eq!(drawn(&built, "Built.Plane.Veins", "Texture").as_deref(), Some("rbxassetid://1"));
-	}
-
-	/// A relative local path, the file's or one a playback sets, is read from the folder the document
-	/// names ([`Document::read_relative_to`]: a job's caller's working directory), never the
-	/// process's (a service's state dir): `file://` and the absolute path, `%` escaped for its readers,
-	/// a `#` fragment kept. Assets and absolute paths stay as they are.
-	#[test]
-	fn relative_local_paths_are_read_from_the_documents_folder() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{Content, ContentId};
-		let folder = std::env::temp_dir().join(format!("r-object-relative-{}-100%", std::process::id()));
-		std::fs::create_dir_all(&folder).unwrap();
-		std::fs::write(folder.join("Loose.png"), b"").unwrap();
-		let absolute = folder.join("Absolute.png").display().to_string();
-		let mut model = ModelBuilder::new("Built");
-		let plane = model.part(&PartSpec { name: "Plane".into(), ..PartSpec::default() });
-		let decals = [("Path", "output/a.png"), ("Uri", "file://output/b.png"), ("Lod", "./c.mesh#lod=2"), ("Loose", "Loose.png"), ("Asset", "rbxassetid://5"), ("Absolute", absolute.as_str()), ("Unknown", "Nothing.png")];
-		for (name, uri) in decals {
-			model.child(plane, InstanceBuilder::new("Decal").with_name(name).with_property("TextureContent", Content::from_uri(uri)));
-		}
-		model.child(plane, InstanceBuilder::new("Decal").with_name("Legacy").with_property("Texture", ContentId::from("output/d.png")));
-		let mut document = model.into_document();
-		assert_eq!(document.read_relative_to(&folder), 5);
-		let file = |relative: &str| format!("file://{}", std::path::absolute(folder.join(relative)).unwrap().display().to_string().replace('%', "%25"));
-		for (name, expected) in [
-			("Path", file("output/a.png")),
-			("Uri", file("output/b.png")),
-			("Lod", format!("{}#lod=2", file("c.mesh"))),
-			("Loose", file("Loose.png")),
-			("Asset", "rbxassetid://5".into()),
-			("Absolute", absolute.clone()),
-			("Unknown", "Nothing.png".into()),
-			("Legacy", file("output/d.png")),
-		] {
-			assert_eq!(drawn(&document, &format!("Built.Plane.{name}"), "Texture"), Some(expected), "{name}");
-		}
-		// as the renderers read it back: the folder's own path, `%` and all
-		let read = drawn(&document, "Built.Plane.Path", "Texture").unwrap();
-		assert_eq!(r_object_assets::ContentId::parse(&read).unwrap(), r_object_assets::ContentId::File(std::path::absolute(folder.join("output/a.png")).unwrap()));
-		// a playback's set is read from there too
-		let playback = Playback { actions: vec![Action { at: 0.1, target: "Built.Plane.Asset".into(), set: [("TextureContent".to_string(), serde_json::json!("output/later.png"))].into(), ..Default::default() }], ..Default::default() };
-		let undo = state_at(&playback, &mut document, 0.2);
-		assert_eq!(drawn(&document, "Built.Plane.Asset", "Texture"), Some(file("output/later.png")));
-		undo.restore(&mut document);
-		assert_eq!(drawn(&document, "Built.Plane.Asset", "Texture").as_deref(), Some("rbxassetid://5"));
-		let _ = std::fs::remove_dir_all(&folder);
-	}
-
-	/// A mirror effect's floor rings as its recording brings them: a SurfaceGui on the top of a
-	/// clear plate it is adorned to, its rings hidden and 0 in size in the file, a pool of light shown
-	/// from the start; saved and read back, as a recording tool hands r-object a recording's scene.
-	fn floor_rings() -> Document {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{Content, Enum, UDim, UDim2, Vector2};
-		let square = |scale: f32| UDim2::new(UDim::new(scale, 0), UDim::new(scale, 0));
-		let image = |name: &str, visible: bool, size: f32| {
-			InstanceBuilder::new("ImageLabel")
-				.with_name(name)
-				.with_property("Visible", visible)
-				.with_property("Size", square(size))
-				.with_property("Position", square(0.5))
-				.with_property("AnchorPoint", Vector2::new(0.5, 0.5))
-				.with_property("BackgroundTransparency", 1.0f32)
-				.with_property("ImageContent", Content::from_uri("rbxassetid://123456789"))
-		};
-		let mut model = ModelBuilder::new("Live");
-		let plate = model.part(&PartSpec { name: "HeartFloor".into(), size: Vec3::new(26.0, 0.1, 26.0), transparency: 1.0, ..PartSpec::default() });
-		let root = model.model;
-		let gui = InstanceBuilder::new("SurfaceGui").with_name("FloorRings").with_property("Adornee", Variant::Ref(plate)).with_property("Face", Enum::from_u32(1)).with_property("SizingMode", Enum::from_u32(1)).with_property("PixelsPerStud", 24.0f32);
-		let gui = model.child(root, gui);
-		for (name, visible, size) in [("Ring1", false, 0.0), ("Ring2", false, 0.0), ("Pool", true, 0.75)] {
-			model.child(gui, image(name, visible, size));
-		}
-		crate::scene::load::read_bytes(&model.to_rbxm().unwrap()).unwrap()
-	}
-
-	#[test]
-	fn a_surface_guis_content_follows_the_playback() {
-		// the recording's ring: shown and turned at 0.88 s, its Size, ImageTransparency and ImageColor3
-		// keyed. A render of it at 1.2 s that came out as at 0 s (a caller's render took --time,
-		// not --at) was taken for a GUI the playback cannot animate; its content is read again at every
-		// moment, so r-interface draws a new image whenever the playback changes it
-		let mut document = floor_rings();
-		let recording: Playback = serde_json::from_value(serde_json::json!({
-			"actions": [
-				{"at": 0.88333, "target": "Live.FloorRings.Ring1", "set": {"Rotation": 345.0}},
-				{"at": 0.88333, "target": "Live.FloorRings.Ring1", "set": {"Visible": true}}
-			],
-			"tweens": [
-				{"target": "Live.FloorRings.Ring1", "property": "Size", "keys": [
-					{"at": 0.86667, "value": [0.0, 0, 0.0, 0]}, {"at": 1.16667, "value": [0.17, 0, 0.17, 0]}, {"at": 2.0, "value": [0.33767, 0, 0.33767, 0]}]},
-				{"target": "Live.FloorRings.Ring1", "property": "ImageTransparency", "keys": [
-					{"at": 0.86667, "value": 0.0}, {"at": 0.88333, "value": 0.15}, {"at": 2.0, "value": 0.56402}]},
-				{"target": "Live.FloorRings.Ring1", "property": "ImageColor3", "keys": [
-					{"at": 0.86667, "value": [1.0, 1.0, 1.0]}, {"at": 2.0, "value": [1.0, 0.67827, 0.31087]}]}
-			]
-		}))
-		.unwrap();
-		// the GUI r-interface draws at a moment (read back as a model of its own), its content hash and the
-		// scene's warnings
-		let drawn = |playback: &Playback, document: &mut Document, time: f32| -> (Document, u64, Vec<String>) {
-			let undo = state_at(playback, document, time);
-			let scene = crate::scene::extract::extract(document);
-			undo.restore(document);
-			assert_eq!(scene.guis.len(), 1, "at {time} s: {:?}", scene.warnings);
-			(crate::scene::load::read_bytes(&scene.guis[0].content).unwrap(), scene.guis[0].content_hash, scene.warnings)
-		};
-		let label = |gui: &Document, name: &str| {
-			let instance = gui.dom.get_by_ref(resolve(gui, &format!("FloorRings.{name}")).unwrap()[0]).unwrap();
-			(props::bool(instance, "Visible", true), props::udim2(instance, "Size").unwrap(), props::f32(instance, "ImageTransparency", f32::NAN), props::f32(instance, "Rotation", f32::NAN))
-		};
-		let as_authored = crate::scene::extract::extract(&document).guis[0].content_hash;
-		let (before, hash_before, _) = drawn(&recording, &mut document, 0.5);
-		assert_eq!(label(&before, "Ring1"), (false, [0.0; 4], 0.0, 0.0), "hidden before 0.88 s");
-		assert!(label(&before, "Pool").0);
-		assert_eq!(drawn(&recording, &mut document, 0.2).1, hash_before, "one image while nothing changes");
-		let (after, hash_after, warnings) = drawn(&recording, &mut document, 1.2);
-		let (visible, size, transparency, rotation) = label(&after, "Ring1");
-		assert!(visible && rotation == 345.0, "shown and turned at 1.2 s");
-		// 0.04 of the way from 0.17 to 0.33767 (4.6 studs of the 26-stud plate), from 0.15 to 0.56402
-		assert!((size[0] - 0.176707).abs() < 1e-4 && size[0] == size[2] && size[1] == 0.0 && size[3] == 0.0, "{size:?}");
-		assert!((transparency - 0.267406).abs() < 1e-4, "{transparency}");
-		assert_ne!(hash_after, hash_before, "a new image for r-interface");
-		assert!(warnings.is_empty(), "{warnings:?}");
-		assert_eq!(crate::scene::extract::extract(&document).guis[0].content_hash, as_authored, "put back");
-
-		// the command line's JSON arrays, as a playback file writes them: --set's [0.3,0,0.3,0] was text,
-		// which the UDim2 Size took, and the SurfaceGui could not be written for r-interface (not drawn)
-		let mut shown = recording.clone();
-		shown.actions.extend([spec::set("Live.FloorRings.Ring2.Visible=true@0.5").unwrap(), spec::set("Live.FloorRings.Ring2.Size=[0.3,0,0.3,0]@0.5").unwrap()]);
-		let (gui, _, warnings) = drawn(&shown, &mut document, 1.2);
-		let (visible, size, ..) = label(&gui, "Ring2");
-		assert!(visible && size == [0.3, 0.0, 0.3, 0.0], "{size:?}");
-		assert!(warnings.is_empty(), "{warnings:?}");
-		// a value no UDim2 takes is an error naming the property and the forms it takes
-		let mut wrong = recording.clone();
-		wrong.actions.push(spec::set("Live.FloorRings.Ring2.Size=big@0.5").unwrap());
-		let error = Playback { time: 1.2, ..wrong }.resolve(&document).unwrap().apply_state(&mut document).err().map(|error| format!("{error:#}"));
-		assert_eq!(error.as_deref(), Some("playback: Live.FloorRings.Ring2.Size: \"big\" is not a UDim2 ([xScale, xOffset, yScale, yOffset])"));
-	}
-
-	/// Emitters as effects carry them: EmitCount / EmitDelay / EmitDuration attributes, one
-	/// streaming from the file.
-	fn attributed_effect() -> Document {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Attributes;
-		let mut model = ModelBuilder::new("Hit");
-		let core = model.part(&PartSpec { name: "Core".into(), ..PartSpec::default() });
-		let emitter = |name: &str, enabled: bool, attributes: &[(&str, f64)]| {
-			let attributes = attributes.iter().fold(Attributes::new(), |all, (name, value)| all.with(*name, Variant::Float64(*value)));
-			InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Enabled", enabled).with_property("Rate", 30.0f32).with_property("Attributes", attributes)
-		};
-		model.child(core, emitter("Both", false, &[("EmitCount", 3.0), ("EmitDelay", 0.2), ("EmitDuration", 0.3)]));
-		model.child(core, emitter("Plain", false, &[]));
-		model.child(core, emitter("Late", false, &[("EmitDelay", 0.2)]));
-		model.child(core, emitter("Held", false, &[("EmitDuration", 0.4)]));
-		model.child(core, emitter("Stream", true, &[]));
-		model.into_document()
-	}
-
-	/// Per emitter, its bursts (time, count) and whether it is enabled at each moment asked.
-	type Timing = BTreeMap<String, (Vec<(f32, u32)>, Vec<bool>)>;
-
-	/// Each emitter's [`Timing`] at `moments` for an emit of `mode` at `at`.
-	fn emit_timing(document: &Document, mode: &str, at: f32, moments: &[f32]) -> Timing {
-		let playback = Playback { time: 1.0, actions: vec![Action { at, target: "Hit".into(), emit: Some(Emit::Mode(mode.into())), ..Default::default() }], ..Default::default() };
-		let resolved = playback.resolve(document).unwrap();
-		let mut timing = BTreeMap::new();
-		for name in ["Both", "Plain", "Late", "Held", "Stream"] {
-			let timeline = &resolved.timelines[&resolve(document, &format!("Hit.Core.{name}")).unwrap()[0]];
-			let bursts = timeline.emits.iter().map(|burst| ((burst.at * 60.0).round() / 60.0, burst.count)).collect();
-			timing.insert(name.to_string(), (bursts, moments.iter().map(|&moment| timeline.enabled_at(moment)).collect()));
-		}
-		timing
-	}
-
-	#[test]
-	fn emits_by_attributes_follow_the_games_helpers() {
-		let document = attributed_effect();
-		let moments = [0.1, 0.25, 0.35, 0.45, 0.6];
-		type Row<'a> = (&'a str, Vec<(f32, u32)>, [bool; 5]);
-		let expect = |rows: [Row; 5]| -> Timing { rows.into_iter().map(|(name, bursts, enabled)| (name.to_string(), (bursts, enabled.to_vec()))).collect() };
-		let (off, on) = (false, true);
-		// "attributes": EmitCount after EmitDelay; Enabled from the call
-		// until EmitDuration after it, 0 without one, the file's stream too
-		assert_eq!(
-			emit_timing(&document, "attributes", 0.0, &moments),
-			expect([
-				("Both", vec![(0.2, 3)], [on, on, off, off, off]),
-				("Plain", vec![(0.0, 5)], [off; 5]),
-				("Late", vec![(0.2, 5)], [off; 5]),
-				("Held", vec![(0.0, 5)], [on, on, on, off, off]),
-				("Stream", vec![(0.0, 5)], [off; 5]),
-			])
-		);
-		// "immediate": the same, its EmitDelay not waited for
-		assert_eq!(
-			emit_timing(&document, "immediate", 0.0, &moments),
-			expect([
-				("Both", vec![(0.0, 3)], [on, on, off, off, off]),
-				("Plain", vec![(0.0, 5)], [off; 5]),
-				("Late", vec![(0.0, 5)], [off; 5]),
-				("Held", vec![(0.0, 5)], [on, on, on, off, off]),
-				("Stream", vec![(0.0, 5)], [off; 5]),
-			])
-		);
-		// the cutscene library: after EmitDelay, enabled for EmitDuration or else emitted (16 without
-		// an EmitCount); what streams from the file goes on
-		assert_eq!(
-			emit_timing(&document, "cutscene", 0.0, &moments),
-			expect([
-				("Both", vec![], [off, on, on, on, off]),
-				("Plain", vec![(0.0, 16)], [off; 5]),
-				("Late", vec![(0.2, 16)], [off; 5]),
-				("Held", vec![], [on, on, on, off, off]),
-				("Stream", vec![(0.0, 16)], [on; 5]),
-			])
-		);
-		// the calibration runs' (r-object's rule before): EmitCount after EmitDelay, enabled from then
-		assert_eq!(
-			emit_timing(&document, "delayed", 0.0, &moments),
-			expect([
-				("Both", vec![(0.2, 3)], [off, on, on, on, off]),
-				("Plain", vec![(0.0, 5)], [off; 5]),
-				("Late", vec![(0.2, 5)], [off; 5]),
-				("Held", vec![(0.0, 5)], [on, on, on, off, off]),
-				("Stream", vec![(0.0, 5)], [on; 5]),
-			])
-		);
-		// an emit later in the timeline counts from its call
-		let later = emit_timing(&document, "attributes", 0.5, &[0.45, 0.55, 0.75, 0.85]);
-		assert_eq!(later["Both"], (vec![(0.7, 3)], vec![false, true, true, false]));
-		assert!(Playback { actions: vec![Action { target: "Hit".into(), emit: Some(Emit::Mode("sparkle".into())), ..Default::default() }], ..Default::default() }.resolve(&document).is_err());
-	}
-
-	#[test]
-	fn emitters_stream_through_their_window() {
-		// the particles drawn at 0.6 s: the window's Rate stream and the bursts (Lifetime 5-10 s)
-		let mut document = attributed_effect();
-		let births = |document: &mut Document, mode: &str| -> BTreeMap<String, usize> {
-			let playback = Playback { time: 0.6, actions: vec![Action { target: "Hit".into(), emit: Some(Emit::Mode(mode.into())), ..Default::default() }], ..Default::default() };
-			let resolved = playback.resolve(document).unwrap();
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			undo.restore(document);
-			scene.particles.iter().map(|emitter| (emitter.path.rsplit('.').next().unwrap().to_string(), emitter.births.as_ref().map_or(0, |births| births.len()))).collect()
-		};
-		let effect_utils = births(&mut document, "attributes");
-		// Both: 0.3 s of Rate 30 from the call (9, a frame either way) and its burst of 3; Held 0.4 s
-		// and 5; the file's stream switched off at once: its burst alone
-		assert!((11..=13).contains(&effect_utils["Both"]), "{effect_utils:?}");
-		assert!((16..=18).contains(&effect_utils["Held"]), "{effect_utils:?}");
-		assert_eq!((effect_utils["Plain"], effect_utils["Late"], effect_utils["Stream"]), (5, 5, 5));
-		let cutscene = births(&mut document, "cutscene");
-		// Both: 0.3 s of Rate 30 from its delay, no burst; the stream runs on for 0.6 s
-		assert!((8..=10).contains(&cutscene["Both"]), "{cutscene:?}");
-		assert!(cutscene["Stream"] >= 16 + 16, "{cutscene:?}");
-	}
-
-	#[test]
-	fn emitters_out_of_the_viewers_view_stand_still() {
-		// particle-offscreen: a Rate 10 stream and a burst at 0.2 s while the camera looks away, the
-		// camera on them from 1 s: at 1.5 s the stream has emitted for 0.5 s and the burst aged 0.5 s
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let mut model = ModelBuilder::new("Fx");
-		let anchor = model.part(&PartSpec { name: "Anchor".into(), size: Vec3::splat(0.2), ..PartSpec::default() });
-		let attachment = model.child(anchor, InstanceBuilder::new("Attachment").with_name("At"));
-		model.child(attachment, InstanceBuilder::new("ParticleEmitter").with_name("Stream").with_property("Rate", 10.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
-		model.child(attachment, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
-		let document = model.into_document();
-		let away = ViewerKey { at: 0.0, cframe: [0.0, 0.0, -30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 30.0, aspect: 1.5 };
-		let watching = ViewerKey { at: 1.0, cframe: [0.0, 0.0, -30.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0], fov: 30.0, aspect: 1.5 };
-		let drawn = |viewer: Vec<ViewerKey>| -> (usize, f32) {
-			let playback = Playback { time: 1.5, actions: vec![Action { at: 0.2, target: "Fx.Anchor.At.Burst".into(), emit: Some(Emit::Count(3)), ..Default::default() }], viewer, ..Default::default() };
-			let resolved = playback.resolve(&document).unwrap();
-			let mut scene = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut scene);
-			let emitter = |name: &str| scene.particles.iter().find(|emitter| emitter.path.ends_with(name)).unwrap();
-			let births = |name: &str| emitter(name).births.clone().unwrap_or_default();
-			(births("Stream").len(), births("Burst").front().map_or(-1.0, |birth| emitter("Burst").age(birth)))
-		};
-		let (stream, burst) = drawn(Vec::new());
-		assert!((14..=16).contains(&stream) && (burst - 1.3).abs() < 0.02, "unwatched: {stream} particles, the burst {burst} s old");
-		let (stream, burst) = drawn(vec![away.clone(), watching.clone()]);
-		assert!((4..=6).contains(&stream) && (burst - 0.5).abs() < 0.02, "watched from 1 s: {stream} particles, the burst {burst} s old");
-		// watched all along, nothing changes
-		let (stream, burst) = drawn(vec![ViewerKey { at: 0.0, ..watching }]);
-		assert!((14..=16).contains(&stream) && (burst - 1.3).abs() < 0.02, "watched: {stream} particles, the burst {burst} s old");
-		// a ball reaches into the view by its radius
-		assert!(!away.sees(Vec3::ZERO, 1.0) && away.sees(Vec3::ZERO, 31.0));
-	}
-
-	#[test]
-	fn a_long_running_stream_keeps_emitting() {
-		// Rate 400 (the most) and Lifetime 1 s drawn at 20 s: 400 particles alive, though 8,000 were born
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let mut model = ModelBuilder::new("Map");
-		let ground = model.part(&PartSpec { name: "Ground".into(), ..PartSpec::default() });
-		model.child(ground, InstanceBuilder::new("ParticleEmitter").with_name("Mist").with_property("Rate", 400.0f32).with_property("Lifetime", NumberRange::new(1.0, 1.0)));
-		let document = model.into_document();
-		let playback = Playback { time: 20.0, ..Default::default() };
-		let resolved = playback.resolve(&document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		let alive = crate::render::particles::simulate(&scene.particles[0]).len();
-		assert!((390..=410).contains(&alive), "{alive}");
-	}
-
-	/// A frame's bursts leave from where their emitter is at the frame's particle step, whatever `cframe`
-	/// and `partSize` a recording wrote at each call: an attachment moved to four corners in one frame,
-	/// emitting after each move, leaves all four bursts at the last corner, and a part's emitter spawns
-	/// over the part as the frame has it (a Roblox client: fixtures/playback-timing.luau "emitmove",
-	/// three corners, an attachment, a part and two LockedToPart emitters, four sessions alike).
-	#[test]
-	fn a_frames_bursts_leave_from_where_the_emitter_is_then() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let mut model = ModelBuilder::new("Fx");
-		let plate = model.part(&PartSpec { name: "Plate".into(), size: Vec3::splat(0.2), ..PartSpec::default() });
-		let corner = model.child(plate, InstanceBuilder::new("Attachment").with_name("Corner"));
-		model.child(corner, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
-		let field = model.part(&PartSpec { name: "Field".into(), size: Vec3::splat(1.0), ..PartSpec::default() });
-		model.child(field, InstanceBuilder::new("ParticleEmitter").with_name("Lift").with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
-		let mut document = model.into_document();
-		let corners = [Vec3::new(-6.0, 0.0, -4.0), Vec3::new(6.0, 0.0, -4.0), Vec3::new(6.0, 0.0, 4.0), Vec3::new(-6.0, 0.0, 4.0)];
-		let at = |position: Vec3| -> Vec<f32> { cframe_json(Affine3A::from_translation(position)).as_array().unwrap().iter().map(|n| n.as_f64().unwrap() as f32).collect() };
-		// the corner's track: still, then at the frame's last corner, then moved on at 0.3 s
-		let later = Vec3::new(0.0, 3.0, 0.0);
-		let motion = vec![Motion {
-			target: "Fx.Plate.Corner".into(),
-			keys: vec![
-				MotionKey { at: 0.0, cframe: vec![0.0, 0.0, 0.0], ..Default::default() },
-				MotionKey { at: 0.1, cframe: corners[3].to_array().to_vec(), ..Default::default() },
-				MotionKey { at: 0.3 - 1.0 / 60.0, cframe: corners[3].to_array().to_vec(), ..Default::default() },
-				MotionKey { at: 0.3, cframe: later.to_array().to_vec(), ..Default::default() },
-			],
-			..Default::default()
-		}];
-		// as a recording writes them: each burst with the place of its call
-		let burst = |time: f32, corner: Vec3| Action { at: time, target: "Fx.Plate.Corner.Burst".into(), emit: Some(Emit::Count(8)), cframe: Some(at(corner)), ..Default::default() };
-		let lift = |count: u32, position: Vec3, size: [f32; 3]| Action { at: 0.1, target: "Fx.Field.Lift".into(), emit: Some(Emit::Count(count)), cframe: Some(at(position)), part_size: Some(size), ..Default::default() };
-		let mut actions: Vec<Action> = corners.iter().map(|&corner| burst(0.1, corner)).collect();
-		// an emit at 0.3 s that the recording saw at the corner, before the move of its frame
-		actions.push(burst(0.3, corners[3]));
-		actions.extend([lift(3, Vec3::new(0.0, 0.2, 0.0), [12.0, 0.1, 8.0]), lift(5, Vec3::new(10.0, 0.2, 0.0), [4.0, 0.1, 4.0])]);
-		let playback = Playback { time: 0.5, actions, motion, ..Default::default() };
-		let resolved = playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		let of = |name: &str| scene.particles.iter().find(|emitter| emitter.path.ends_with(name)).and_then(|emitter| emitter.births.clone()).unwrap_or_default();
-		let (bursts, lifts) = (of("Burst"), of("Lift"));
-		assert_eq!(bursts.len(), 40);
-		let near = |birth: &Birth, place: Vec3| (Vec3::from(birth.cframe.translation) - place).length() < 1e-4;
-		assert_eq!(bursts.iter().filter(|birth| near(birth, corners[3])).count(), 32, "the frame's four bursts at its last corner");
-		assert_eq!(bursts.iter().filter(|birth| near(birth, later)).count(), 8, "the later burst where its frame has the attachment");
-		// a part's emitter over the part as the frame has it (unmoved, its own size)
-		assert_eq!(lifts.len(), 8);
-		assert!(lifts.iter().all(|birth| birth.size == Vec3::splat(1.0) && near(birth, Vec3::ZERO)), "{lifts:?}");
-		// a cframe goes with a count, and has twelve numbers
-		let mode = Action { emit: Some(Emit::Mode("attributes".into())), ..burst(0.1, corners[0]) };
-		assert!(Playback { actions: vec![mode], ..Default::default() }.resolve(&document).is_err());
-		let short = Action { cframe: Some(vec![1.0, 2.0, 3.0]), ..burst(0.1, corners[0]) };
-		assert!(Playback { actions: vec![short], ..Default::default() }.resolve(&document).is_err());
-	}
-
-	/// A moving Attachment stands where its track puts it whatever its parent: under a Model, whose
-	/// pivot is not the frame its attachments are read in, and moved out under a Folder in the same
-	/// moment. An attack's arm Models do both: each Attachment goes under the effect's Folder, is
-	/// tracked there and emits LockedToPart bursts, which the engine draws on the track and which were
-	/// drawn by the world's origin, written against the model's pivot and read against the Folder's frame.
-	#[test]
-	fn a_moving_attachment_stands_on_its_track_whatever_its_parent() {
-		use crate::scene::build::{ModelBuilder, cframe};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{NumberRange, Vector3};
-		let mut model = ModelBuilder::new("Fx");
-		let root = model.dom.root_ref();
-		let visuals = model.child(root, InstanceBuilder::new("Folder").with_name("Visuals"));
-		let pivot = Variant::OptionalCFrame(Some(cframe(Affine3A::from_translation(Vec3::new(0.0, 0.0, 20.0)))));
-		let arm = model.child(visuals, InstanceBuilder::new("Model").with_name("LHand").with_property("WorldPivotData", pivot));
-		model.child(arm, InstanceBuilder::new("Part").with_name("Hand").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(0.0, 50.0, 0.0)))).with_property("Size", Vector3::new(1.0, 1.0, 1.0)));
-		let attachment = model.child(arm, InstanceBuilder::new("Attachment").with_name("Attachment"));
-		let emitter = InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Rate", 0.0f32).with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("Lifetime", NumberRange::new(5.0, 5.0)).with_property("LockedToPart", true);
-		model.child(attachment, emitter);
-		let mut document = model.into_document();
-		document.roots.push(visuals);
-		let target = Vec3::new(10.0, 2.0, -3.0);
-		let at = |position: Vec3| -> Vec<f32> { cframe_json(Affine3A::from_translation(position)).as_array().unwrap().iter().map(|n| n.as_f64().unwrap() as f32).collect() };
-		let drawn = |document: &mut Document, moved_out: bool| -> (Vec3, Vec<Vec3>) {
-			let mut actions = vec![Action { at: 0.1, target: "Visuals.LHand.Attachment.Burst".into(), class: Some("ParticleEmitter".into()), emit: Some(Emit::Count(4)), cframe: Some(at(target)), ..Default::default() }];
-			if moved_out {
-				actions.insert(0, Action { at: 0.1, target: "Visuals.LHand.Attachment".into(), parent: Some("Visuals".into()), ..Default::default() });
-			}
-			let keys = vec![MotionKey { at: 0.05, cframe: at(target - Vec3::X), ..Default::default() }, MotionKey { at: 0.1, cframe: at(target), ..Default::default() }];
-			let playback = Playback { time: 0.5, actions, motion: vec![Motion { target: "Visuals.LHand.Attachment".into(), keys, ..Default::default() }], ..Default::default() };
-			let resolved = playback.resolve(document).unwrap();
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			let world = Vec3::from(super::super::beams::world_cframe(document, attachment).unwrap().translation);
-			let burst = scene.particles.iter().find(|emitter| emitter.path.ends_with("Burst")).expect("the burst's emitter is in the scene");
-			let positions = crate::render::particles::simulate(burst).iter().map(|particle| particle.position).collect();
-			undo.restore(document);
-			(world, positions)
-		};
-		for moved_out in [false, true] {
-			let (world, positions) = drawn(&mut document, moved_out);
-			assert!((world - target).length() < 1e-3, "moved out {moved_out}: the attachment at {world}, its track at {target}");
-			assert_eq!(positions.len(), 4, "moved out {moved_out}");
-			assert!(positions.iter().all(|position| (*position - target).length() < 1e-2), "moved out {moved_out}: {positions:?}");
-		}
-	}
-
-	/// An instance reference set by a playback names the instance by its path, null for none: a beam
-	/// parented without attachments and given them later (a recording of a script that does so: r-engine),
-	/// drawn from then on, until one of them is taken away.
-	#[test]
-	fn references_set_by_path_play_back() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use crate::scene::extract::extract;
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
-		let mut model = ModelBuilder::new("Fx");
-		let holder = model.part(&PartSpec { name: "Holder".into(), ..PartSpec::default() });
-		let at = |x: f32| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
-		model.child(holder, InstanceBuilder::new("Attachment").with_name("A").with_property("CFrame", at(-4.0)));
-		model.child(holder, InstanceBuilder::new("Attachment").with_name("B").with_property("CFrame", at(4.0)));
-		model.child(holder, InstanceBuilder::new("Beam").with_name("Beam"));
-		let mut document = model.into_document();
-		let set = |at: f32, property: &str, value: serde_json::Value| Action { at, target: "Fx.Holder.Beam".into(), set: [(property.to_string(), value)].into_iter().collect(), ..Default::default() };
-		let playback = Playback {
-			actions: vec![
-				set(0.1, "Attachment0", serde_json::json!("Fx.Holder.A")),
-				set(0.1, "Attachment1", serde_json::json!("Fx.Holder.B")),
-				set(0.3, "Attachment1", serde_json::Value::Null),
-			],
-			..Default::default()
-		};
-		let beams_at = |document: &mut Document, time: f32| -> Vec<(Vec3, Vec3)> {
-			let undo = state_at(&playback, document, time);
-			let beams = extract(document).beams.iter().map(|beam| (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation))).collect();
-			undo.restore(document);
-			beams
-		};
-		assert!(beams_at(&mut document, 0.05).is_empty(), "no attachments yet");
-		assert_eq!(beams_at(&mut document, 0.2), [(Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0))]);
-		assert!(beams_at(&mut document, 0.4).is_empty(), "Attachment1 taken away");
-		// put back as the file has it
-		let beam = resolve(&document, "Fx.Holder.Beam").unwrap()[0];
-		assert!(props::reference(document.dom.get_by_ref(beam).unwrap(), "Attachment0").is_none());
-		// a reference takes a path or null, and the path names an instance
-		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!(4))], ..Default::default() }.resolve(&document).is_err());
-		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!("Fx.Holder.C"))], ..Default::default() }.resolve(&document).is_err());
-	}
-
-	/// With MinLength over 0 a trail's newest point follows its attachments, keeping the time it was made, until
-	/// it is MinLength (over the effects' level of detail at its distance from the camera) from the point
-	/// before; the next frame makes a new one, checked at once (trail-minlength, trail-lod, and
-	/// `fixtures/draw-order.luau` "minlength" in a Roblox client).
-	#[test]
-	fn trail_points_follow_the_attachments_until_min_length_from_the_last() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
-		// a trail sliding a stud a frame along X, drawn at 0.5 s; each point's place less where the
-		// attachments were at its time, in frames, and the steps between points (first and head left out)
-		let read = |min_length: f32, eye: Option<[f32; 3]>| -> (Vec<f32>, Vec<f32>, TrailPoint) {
-			let mut model = ModelBuilder::new("Fx");
-			let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
-			let a0 = model.child(arm, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.5, 0.0), Matrix3::identity())));
-			let a1 = model.child(arm, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", CFrame::new(Vector3::new(0.0, -0.5, 0.0), Matrix3::identity())));
-			model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Enabled", true).with_property("Lifetime", 5.0f32).with_property("MinLength", min_length));
-			let mut document = model.into_document();
-			let motion = vec![Motion {
-				target: "Fx.Arm".into(),
-				keys: vec![MotionKey { at: 0.0, cframe: vec![0.0, 0.0, 0.0], ..Default::default() }, MotionKey { at: 1.0, cframe: vec![60.0, 0.0, 0.0], easing: Some("Linear".into()), ..Default::default() }],
-				..Default::default()
-			}];
-			let playback = Playback { time: 0.5, motion, trail_eye: eye, ..Default::default() };
-			let resolved = playback.resolve(&document).unwrap();
-			let undo = resolved.apply_state(&mut document).unwrap();
-			let mut scene = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut scene);
-			undo.restore(&mut document);
-			let points = &scene.trails[0].points;
-			let inner = &points[1..points.len() - 1];
-			let lags = inner.iter().map(|point| point.position0.x - point.time * 60.0).collect();
-			let steps = inner.windows(2).map(|pair| pair[1].position0.x - pair[0].position0.x).collect();
-			(lags, steps, points[points.len() - 1])
-		};
-		let near = |values: &[f32], expected: f32| values.iter().all(|value| (value - expected).abs() < 1e-3);
-		// none, or under a frame's motion: a point each frame, as old as its place
-		for min_length in [0.0, 0.5] {
-			let (lags, steps, _) = read(min_length, None);
-			assert!(near(&lags, 0.0) && near(&steps, 1.0), "MinLength {min_length}: lags {lags:?}, steps {steps:?}");
-		}
-		// two frames' motion (a hair under): a point every two frames, a frame older than its place; four: three older
-		let (lags, steps, _) = read(1.99, None);
-		assert!(near(&lags, 1.0) && near(&steps, 2.0), "MinLength 2: lags {lags:?}, steps {steps:?}");
-		let (lags, steps, head) = read(3.99, None);
-		assert!(near(&lags, 3.0) && near(&steps, 4.0), "MinLength 4: lags {lags:?}, steps {steps:?}");
-		// 560 studs from the camera (level of detail 0.55) MinLength 1.99 spaces them as 3.62: every four frames
-		let (lags, steps, _) = read(1.99, Some([0.0, 0.0, -560.0]));
-		assert!(near(&lags, 3.0) && near(&steps, 4.0), "MinLength 2 at 560 studs: lags {lags:?}, steps {steps:?}");
-		// the head is where the attachments are, as old as the frame after the last point was left (28 studs
-		// at 28 frames, the head 30 studs at 29 frames)
-		assert!((head.position0.x - 30.0).abs() < 1e-3 && (head.time * 60.0 - 29.0).abs() < 1e-3, "head {head:?}");
-	}
-
-	#[test]
-	fn a_trail_disabled_and_parked_on_the_next_frame_does_not_streak_to_park() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
-		let mut model = ModelBuilder::new("Fx");
-		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
-		let a0 = model.child(arm, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.5, 0.0), Matrix3::identity())));
-		let a1 = model.child(arm, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", CFrame::new(Vector3::new(0.0, -0.5, 0.0), Matrix3::identity())));
-		model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Enabled", true).with_property("Lifetime", 0.5f32));
-		let mut document = model.into_document();
-		let frames = vec![0.0, 1.0 / 60.0, 2.0 / 60.0, 3.0 / 60.0];
-		let motion = vec![Motion {
-			target: "Fx.Arm".into(),
-			keys: vec![
-				MotionKey { at: 0.0, cframe: vec![0.0, 20.0, 0.0], ..Default::default() },
-				MotionKey { at: 1.0 / 60.0, cframe: vec![2.0, 20.0, 0.0], ..Default::default() },
-				MotionKey { at: 2.0 / 60.0, cframe: vec![4.0, 20.0, 0.0], ..Default::default() },
-				MotionKey { at: 3.0 / 60.0, cframe: vec![0.0, -100000.0, 0.0], ..Default::default() },
-			],
-			..Default::default()
-		}];
-		let actions = vec![
-			Action { at: 3.0 / 60.0, target: "Fx.Arm.Ribbon".into(), enabled: Some(false), ..Default::default() },
-			Action { at: 3.0 / 60.0, target: "Fx.Arm.Ribbon".into(), clear: true, ..Default::default() },
-		];
-		// Between frame 2 (2/60) and the disable+park frame 3 (3/60), the trail head must stay near Y = 20
-		// rather than interpolating partway down toward Y = -100000.
-		let playback = Playback { time: 2.5 / 60.0, frames: Some(frames), actions, motion, ..Default::default() };
-		let resolved = playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		assert_eq!(scene.trails.len(), 1);
-		assert!(!scene.trails[0].points.is_empty());
-		for point in &scene.trails[0].points {
-			assert!(point.position0.y > 15.0 && point.position1.y > 15.0, "trail stretched toward park: {point:?}");
-		}
-	}
-
-	#[test]
-	fn births_on_grid_frame_within_tolerance_are_not_dropped() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
-		model.child(
-			part,
-			InstanceBuilder::new("ParticleEmitter")
-				.with_name("Stream")
-				.with_property("Enabled", true)
-				.with_property("Rate", 60.0f32)
-				.with_property("Lifetime", NumberRange::new(0.1, 0.1)),
-		);
-		model.child(
-			part,
-			InstanceBuilder::new("ParticleEmitter")
-				.with_name("Burst")
-				.with_property("Enabled", false)
-				.with_property("Rate", 0.0f32)
-				.with_property("Lifetime", NumberRange::new(0.1, 0.1)),
-		);
-		let mut document = model.into_document();
-		// A 4-decimal rounded clip start (e.g. 5.5833 for 335/60) lands 33 us before the 60 Hz frame,
-		// inside self.frames' 1e-4 tolerance; bursts within 1e-6 likewise admit float-rounded times.
-		// Neither may be silently dropped by age >= 0.0 after being admitted.
-		let tick = 423.0_f32 / 60.0; // 7.05
-		let playback = Playback {
-			time: tick - 3.3e-5,
-			actions: vec![Action { at: tick - 3.25e-5, target: "Fx.Part.Burst".into(), emit: Some(Emit::Count(2)), ..Default::default() }],
-			..Default::default()
-		};
-		let resolved = playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		let stream = scene.particles.iter().find(|emitter| emitter.path.ends_with(".Stream")).unwrap();
-		let stream_births = stream.births.as_ref().unwrap();
-		assert!(stream_births.iter().any(|birth| stream.age(birth) == 0.0), "Rate birth on admitted frame was dropped: {stream_births:?}");
-
-		let burst_playback = Playback {
-			time: 0.5 - 5e-7,
-			actions: vec![Action { at: 0.5, target: "Fx.Part.Burst".into(), emit: Some(Emit::Count(3)), ..Default::default() }],
-			..Default::default()
-		};
-		let resolved = burst_playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		let burst = scene.particles.iter().find(|emitter| emitter.path.ends_with(".Burst")).unwrap();
-		let burst_births = burst.births.as_ref().unwrap();
-		assert_eq!(burst_births.len(), 3, "Burst within 1e-6 tolerance was dropped: {burst_births:?}");
-		assert!(burst_births.iter().all(|birth| burst.age(birth) == 0.0));
-	}
-
-	/// A recording's frames list keeps each frame's time at 5 decimals: frame k of 60 a second at k/60 rounded, 3.3 us
-	/// after k/60 where that rounds up (k = 1, 4, 7...). A clip draws its moments at the start and every 1/60 s on
-	/// (`r-object video`), so its moment k/60 stands for recorded frame k: an emit and a property set in that frame
-	/// show there, as without the frames list, not a frame late beside the next frame's. From the start and from a
-	/// start mid-recording, resolved at each moment and moved there from the moment before (a clip's kept resolution).
-	#[test]
-	fn events_on_recorded_frames_show_on_their_own_clip_frame() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let names = ["A", "B", "C", "D"];
-		let mut model = ModelBuilder::new("Fx");
-		for name in names {
-			let part = model.part(&PartSpec { name: name.into(), ..PartSpec::default() });
-			model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Enabled", false).with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
-		}
-		let mut document = model.into_document();
-		// a frame's time as a recording writes it
-		let recorded = |frame: u32| ((f64::from(frame) / 60.0 * 1e5).round() / 1e5) as f32;
-		// whether each part's burst has emitted and its Transparency is set at the moment `resolved` stands at
-		let shown = |resolved: &Resolved<'_>, document: &mut Document| -> Vec<(bool, bool)> {
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			let out = names
-				.iter()
-				.map(|name| {
-					let burst = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".{name}.Burst"))).unwrap();
-					(burst.births.as_ref().is_some_and(|births| !births.is_empty()), number(document, &format!("Fx.{name}"), "Transparency") == 0.5)
-				})
-				.collect();
-			undo.restore(document);
-			out
-		};
-		let (speed, fps) = (1.0f32, 60.0f32);
-		// (the clip's start, and the frame of each part's events: rounded up, down, exact; two of them in frames one after
-		// the other)
-		for (start, frames) in [(0.0f32, [31u32, 32, 30, 34]), (7.2, [460, 463, 466, 461])] {
-			let first = (start * 60.0).round() as u32;
-			let mut actions = Vec::new();
-			for (name, &frame) in names.iter().zip(&frames) {
-				actions.push(Action { at: recorded(frame), target: format!("Fx.{name}.Burst"), emit: Some(Emit::Count(1)), ..Default::default() });
-				actions.push(Action { at: recorded(frame), target: format!("Fx.{name}"), set: [("Transparency".into(), serde_json::json!(0.5))].into(), ..Default::default() });
-			}
-			let with = Playback { frames: Some((0..=first + 60).map(recorded).collect()), actions, ..Default::default() };
-			let without = Playback { frames: None, ..with.clone() };
-			let mut wrong = Vec::new();
-			for (label, playback) in [("frames", &with), ("no frames", &without)] {
-				let mut kept: Option<Resolved<'_>> = None;
-				for index in 0..40u32 {
-					// a clip's moment, as `r-object video` works it out
-					let time = start + index as f32 * speed / fps;
-					let want: Vec<(bool, bool)> = frames.iter().map(|&frame| (first + index >= frame, first + index >= frame)).collect();
-					let fresh = shown(&playback.resolve_at(&document, time).unwrap(), &mut document);
-					if fresh != want {
-						wrong.push(format!("{label}, moment {time} (frame {}): {fresh:?}, not {want:?}", first + index));
-					}
-					match kept.as_mut() {
-						Some(resolved) => assert!(resolved.at(time), "{label}: moves to {time}"),
-						None => kept = Some(playback.resolve_at(&document, time).unwrap()),
-					}
-					if playback.frames.is_some() {
-						// (what the world's GUI is read at)
-						assert_eq!(kept.as_ref().unwrap().frame_time(), recorded(first + index), "the frame of moment {time}");
-					}
-					let moved = shown(kept.as_ref().unwrap(), &mut document);
-					if moved != want {
-						wrong.push(format!("{label}, moved to moment {time} (frame {}): {moved:?}, not {want:?}", first + index));
-					}
-				}
-			}
-			assert!(wrong.is_empty(), "from {start} s, (emitted, set) of parts {names:?} with events in frames {frames:?}:\n{}", wrong.join("\n"));
-		}
-	}
-
-	/// Rate emitters switched on in a frame of a 60-frames-a-second grid and frozen (TimeScale 0) 24
-	/// frames later: the ages in frames of what each draws, as a Roblox client drew them on the sim's
-	/// exact frame clock (fixtures/playback-timing.luau "rate", two sessions alike). A particle comes once
-	/// the count is past a whole one, not on reaching it (r-object emitted Rate 60 from the first frame, Rate 30
-	/// in the second, fourth...), the freezing frame still spawning. Switched on at 0.2 s and a minute
-	/// and a half in, where f32 frame times are microseconds off their grid.
-	#[test]
-	fn rate_emitters_emit_once_their_count_passes_a_whole_particle() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let client: Vec<(f32, Vec<u32>)> = vec![
-			(1.0, vec![]),
-			(2.0, vec![]),
-			(3.0, vec![2]),
-			(4.0, vec![7]),
-			(5.0, vec![10]),
-			(6.0, vec![2, 12]),
-			(7.0, vec![5, 14]),
-			(10.0, vec![4, 10, 16]),
-			(12.0, vec![2, 7, 12, 17]),
-			(13.0, vec![0, 4, 9, 13, 18]),
-			(15.0, vec![2, 6, 10, 14, 18]),
-			(16.0, vec![0, 4, 7, 11, 15, 19]),
-			(20.0, vec![1, 4, 7, 10, 13, 16, 19]),
-			(30.0, (0..=20).step_by(2).collect()),
-			(60.0, (0..=21).collect()),
-		];
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
-		for (rate, _) in &client {
-			model.child(
-				part,
-				InstanceBuilder::new("ParticleEmitter")
-					.with_name(format!("R{rate}"))
-					.with_property("Enabled", false)
-					.with_property("Rate", *rate)
-					.with_property("Lifetime", NumberRange::new(5.0, 5.0)),
-			);
-		}
-		let mut document = model.into_document();
-		for on in [12u32, 5700] {
-			let frame = |index: u32| index as f32 / 60.0;
-			let mut actions: Vec<Action> = client.iter().map(|(rate, _)| Action { at: frame(on), target: format!("Fx.Part.R{rate}"), enabled: Some(true), ..Default::default() }).collect();
-			actions.push(Action { at: frame(on + 24), target: "Fx.Part".into(), time_scale: Some(0.0), class: Some("ParticleEmitter".into()), ..Default::default() });
-			let playback = Playback { time: frame(on + 30), actions, ..Default::default() };
-			let resolved = playback.resolve(&document).unwrap();
-			let undo = resolved.apply_state(&mut document).unwrap();
-			let mut scene = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut scene);
-			undo.restore(&mut document);
-			for (rate, ages) in &client {
-				let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".R{rate}"))).unwrap();
-				let mut drawn: Vec<u32> = emitter.births.as_ref().unwrap().iter().map(|birth| (emitter.age(birth) * 60.0).round() as u32).collect();
-				drawn.sort_unstable();
-				drawn.dedup();
-				assert_eq!(&drawn, ages, "Rate {rate} switched on at frame {on}");
-			}
-		}
-	}
-
-	/// What a Roblox client runs of emitters parented out of the world and back (fixtures/playback-timing.luau
-	/// "parentout", on its exact 60-frames-a-second clock, two sessions): Rate 10 emitters switched on at a
-	/// frame and frozen 33 frames later draw these ages in frames. Parented out 9 frames in and back 12
-	/// frames later (the emitter itself or a Model above it), one keeps only what it spawned back in, as if
-	/// switched on then; three emitted while it was out leave when it is back (r-object kept emitting out of the
-	/// world and spawned the burst at the call: 5 particles each, a burst 29 frames old).
-	#[test]
-	fn emitters_out_of_the_world_run_nothing() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
-		let holder = model.child(model.model, InstanceBuilder::new("Model").with_name("Holder"));
-		let held = model.part(&PartSpec { name: "HeldPart".into(), ..PartSpec::default() });
-		model.dom.transfer_within(held, holder);
-		let emitter = |name: &str, rate: f32| InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Enabled", false).with_property("Rate", rate).with_property("Lifetime", NumberRange::new(5.0, 5.0));
-		for (name, rate) in [("Ref", 10.0), ("Back", 10.0), ("Out", 0.0)] {
-			model.child(part, emitter(name, rate));
-		}
-		model.child(held, emitter("Held", 10.0));
-		let mut document = model.into_document();
-		let on = 120u32;
-		let frame = |index: u32| (on + index) as f32 / 60.0;
-		let act = |at: u32, target: &str| Action { at: frame(at), target: target.into(), ..Default::default() };
-		let actions = vec![
-			Action { enabled: Some(true), ..act(0, "Fx.Part.Ref") },
-			Action { enabled: Some(true), ..act(0, "Fx.Part.Back") },
-			Action { enabled: Some(true), ..act(0, "Fx.Holder.HeldPart.Held") },
-			Action { parent: Some(String::new()), ..act(0, "Fx.Part.Out") },
-			Action { emit: Some(Emit::Count(3)), ..act(3, "Fx.Part.Out") },
-			Action { parent: Some("Fx.Part".into()), ..act(6, "Fx.Part.Out") },
-			Action { parent: Some(String::new()), ..act(9, "Fx.Part.Back") },
-			Action { parent: Some(String::new()), ..act(9, "Fx.Holder") },
-			Action { parent: Some("Fx.Part".into()), ..act(21, "Fx.Part.Back") },
-			Action { parent: Some("Fx".into()), ..act(21, "Fx.Holder") },
-			Action { time_scale: Some(0.0), class: Some("ParticleEmitter".into()), ..act(33, "Fx") },
-		];
-		let playback = Playback { time: frame(40), actions, ..Default::default() };
-		let resolved = playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		for (name, ages) in [("Ref", vec![1u32, 7, 13, 19, 25]), ("Back", vec![4]), ("Held", vec![4]), ("Out", vec![26, 26, 26])] {
-			let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".{name}"))).unwrap();
-			let mut drawn: Vec<u32> = emitter.births.as_ref().unwrap().iter().map(|birth| (emitter.age(birth) * 60.0).round() as u32).collect();
-			drawn.sort_unstable();
-			assert_eq!(drawn, ages, "{name}");
-		}
-	}
-
-	/// Trails, Beams and legacy effects parented out of the world and back run as emitters do (a Roblox client on its
-	/// exact 60-frames-a-second clock, fixtures/playback-timing.luau "parentout2"): parts moving along -X at 10
-	/// studs a second from frame 0 to 90, drawn at frame 100; the Trail parented out from frame 30 to 60 keeps only
-	/// what it left from 60 (its twin all of it), the Beam scrolls from 0 again at 60, and the Fire out from 20 to 50
-	/// holds only what it spawned since 50.
-	#[test]
-	fn trails_beams_and_legacy_effects_out_of_the_world_run_nothing() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Variant;
-		let mut model = ModelBuilder::new("Fx");
-		for (name, y) in [("Ref", 0.0f32), ("Out", 5.0)] {
-			let part = model.part(&PartSpec { name: format!("{name}Part"), cframe: Affine3A::from_translation(Vec3::new(0.0, y, 0.0)), ..PartSpec::default() });
-			let a0 = model.child(part, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(0.0, 0.5, 0.0)))));
-			let a1 = model.child(part, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)))));
-			model.child(part, InstanceBuilder::new("Trail").with_name(format!("{name}Trail")).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Lifetime", 10.0f32).with_property("Enabled", true));
-			model.child(part, InstanceBuilder::new("Beam").with_name(format!("{name}Beam")).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("TextureSpeed", 0.25f32).with_property("Enabled", true));
-			model.child(part, InstanceBuilder::new("Fire").with_name(format!("{name}Fire")).with_property("Enabled", true));
-		}
-		let mut document = model.into_document();
-		let frame = |index: u32| index as f32 / 60.0;
-		let act = |at: u32, target: &str, parent: &str| Action { at: frame(at), target: target.into(), parent: Some(parent.into()), ..Default::default() };
-		let motion = ["Fx.RefPart", "Fx.OutPart"]
-			.iter()
-			.zip([0.0f32, 5.0])
-			.map(|(target, y)| Motion { target: (*target).into(), keys: vec![MotionKey { at: 0.0, cframe: vec![0.0, y, 0.0], ..Default::default() }, MotionKey { at: frame(90), cframe: vec![-15.0, y, 0.0], ..Default::default() }], ..Default::default() })
-			.collect();
-		let actions = vec![
-			act(30, "Fx.OutPart.OutTrail", ""),
-			act(60, "Fx.OutPart.OutTrail", "Fx.OutPart"),
-			act(30, "Fx.OutPart.OutBeam", ""),
-			act(60, "Fx.OutPart.OutBeam", "Fx.OutPart"),
-			act(20, "Fx.OutPart.OutFire", ""),
-			act(50, "Fx.OutPart.OutFire", "Fx.OutPart"),
-		];
-		let playback = Playback { time: frame(100), actions, motion, ..Default::default() };
-		let resolved = playback.resolve(&document).unwrap();
-		let undo = resolved.apply_state(&mut document).unwrap();
-		let mut scene = crate::scene::extract::extract(&document);
-		resolved.apply_history(&document, &mut scene);
-		undo.restore(&mut document);
-		// the trails' extent along X: its twin's from 0 to -15, the one taken out from -10 (frame 60) on
-		let extent = |name: &str| {
-			let trail = scene.trails.iter().find(|trail| trail.path.ends_with(name)).unwrap();
-			trail.points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), point| (low.min(point.position0.x), high.max(point.position0.x)))
-		};
-		let (low, high) = extent("RefTrail");
-		assert!((low + 15.0).abs() < 0.1 && high.abs() < 0.1, "twin: {low}..{high}");
-		let (low, high) = extent("OutTrail");
-		assert!((low + 15.0).abs() < 0.1 && (high + 10.0).abs() < 0.2, "taken out: {low}..{high}");
-		// the beams' scroll: 0.25 · 100 / 60 and 0.25 · 40 / 60
-		let offset = |name: &str| scene.beams.iter().find(|beam| beam.path.ends_with(name)).unwrap().texture_offset;
-		assert!((offset("RefBeam") - 0.4167).abs() < 0.01 && (offset("OutBeam") - 0.1667).abs() < 0.01, "{} {}", offset("RefBeam"), offset("OutBeam"));
-		// the Fire's oldest particle: its twin's from frame 0, the one taken out's from 50
-		let oldest = |name: &str| scene.particles.iter().filter(|emitter| emitter.path.contains(name)).flat_map(|emitter| emitter.births.iter().flat_map(|births| births.iter()).map(move |birth| emitter.age(birth))).fold(0.0f32, f32::max);
-		assert!(oldest("RefFire") > frame(60), "twin: {}", oldest("RefFire"));
-		assert!(oldest("OutFire") <= frame(50) + 1e-3 && oldest("OutFire") > 0.0, "taken out: {}", oldest("OutFire"));
-	}
-
-	/// A beam held at TextureSpeed 0 keeps the scroll it built up (a Roblox client 0.747, the scene board's
-	/// animated-textures beams, a case's script setting TextureSpeed to 0 after k RenderSteppeds: the texture stays
-	/// moved by the speed times (k - 2) / 60 s at k = 10, 30 and 45, held and slowed to 0.0001 alike). Before, r-object took
-	/// the speed before the change to be the one drawn, 0, and drew every held beam unscrolled. A recording of play
-	/// starts a frame later, at its first frame drawn: its moment 0 is the script's build, which a client never draws.
-	#[test]
-	fn a_beam_keeps_its_scroll_when_its_speed_drops_to_zero() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Variant;
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Ends".into(), ..PartSpec::default() });
-		let a0 = model.child(part, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(-6.0, 0.0, 0.0)))));
-		let a1 = model.child(part, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(6.0, 0.0, 0.0)))));
-		for (name, speed) in [("Held", 1.0f32), ("Back", -1.7), ("Fast", 3.3)] {
-			model.child(part, InstanceBuilder::new("Beam").with_name(name).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("TextureSpeed", speed).with_property("Enabled", true));
-		}
-		let mut document = model.into_document();
-		let hold = |name: &str| Action { at: 30.0 / 60.0, target: format!("Fx.Ends.{name}"), set: [("TextureSpeed".to_string(), serde_json::json!(0.0))].into(), ..Default::default() };
-		for (play, steps) in [(false, 29.0f64), (true, 28.0)] {
-			let playback = Playback { time: 1.5, actions: vec![hold("Held"), hold("Back"), hold("Fast")], play, ..Default::default() };
-			let resolved = playback.resolve(&document).unwrap();
-			let undo = resolved.apply_state(&mut document).unwrap();
-			let mut scene = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut scene);
-			undo.restore(&mut document);
-			for (name, speed) in [("Held", 1.0f64), ("Back", -1.7), ("Fast", 3.3)] {
-				let beam = scene.beams.iter().find(|beam| beam.path.ends_with(name)).unwrap();
-				assert_eq!(beam.texture_speed, 0.0, "{name}: held");
-				let want = (speed * steps / 60.0).rem_euclid(1.0) as f32;
-				assert!((beam.texture_offset - want).abs() < 1e-4, "{name}, play {play}: offset {} where {want}", beam.texture_offset);
-			}
-		}
-	}
-
-	/// A trail goes on from attachments whose part is out of the world (a Roblox client: as its twin's in the
-	/// world, still growing; `fixtures/playback-timing.luau` "parentout3")
-	#[test]
-	fn trails_go_on_from_attachments_out_of_the_world() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Variant;
-		let mut model = ModelBuilder::new("Fx");
-		let holder = model.child(model.model, InstanceBuilder::new("Model").with_name("Holder"));
-		let mover = model.child(holder, InstanceBuilder::new("Part").with_name("Mover").with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)).with_property("Anchored", true));
-		let a0 = model.child(mover, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(0.0, 0.5, 0.0)))));
-		let a1 = model.child(mover, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)))));
-		let still = model.part(&PartSpec { name: "Still".into(), cframe: Affine3A::from_translation(Vec3::new(4.0, 0.0, 0.0)), ..PartSpec::default() });
-		model.child(still, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Lifetime", 10.0f32).with_property("MinLength", 0.0f32).with_property("Enabled", true));
-		let mut document = model.into_document();
-		let frame = |index: u32| index as f32 / 60.0;
-		let motion = vec![Motion { target: "Fx.Holder.Mover".into(), keys: vec![MotionKey { at: 0.0, cframe: vec![0.0, 0.0, 0.0], ..Default::default() }, MotionKey { at: frame(90), cframe: vec![-15.0, 0.0, 0.0], ..Default::default() }], ..Default::default() }];
-		let actions = vec![
-			Action { at: frame(30), target: "Fx.Holder.Mover".into(), parent: Some("".into()), ..Default::default() },
-			Action { at: frame(60), target: "Fx.Holder.Mover".into(), parent: Some("Fx.Holder".into()), ..Default::default() },
-		];
-		// out of the world (45 frames: 7.5 studs on) and back (75 frames)
-		for (at, reach) in [(45, -7.5f32), (75, -12.5)] {
-			let playback = Playback { time: frame(at), actions: actions.clone(), motion: motion.clone(), ..Default::default() };
-			let resolved = playback.resolve(&document).unwrap();
-			let undo = resolved.apply_state(&mut document).unwrap();
-			let mut scene = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut scene);
-			undo.restore(&mut document);
-			let trail = scene.trails.iter().find(|trail| trail.path.ends_with("Ribbon")).unwrap_or_else(|| panic!("frame {at}: no trail"));
-			let (low, high) = trail.points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), point| (low.min(point.position0.x), high.max(point.position0.x)));
-			assert!((low - reach).abs() < 0.1 && high.abs() < 0.1 && trail.points.windows(2).all(|pair| !pair[1].starts_strip), "frame {at}: {low}..{high}");
-		}
-	}
-
-	/// A ForceField shown after the start fades in, its opacity by smoothstep over 1.9 s, whether it was parented
-	/// in or set Visible; an Explosion goes off each time it enters the world and is gone out of it (a Roblox
-	/// client, `fixtures/playback-timing.luau` "parentout3")
-	#[test]
-	fn forcefields_fade_in_when_shown_and_explosions_go_off_entering_the_world() {
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Vector3;
-		let mut model = crate::scene::build::ModelBuilder::new("Fx");
-		for (name, x) in [("Ref", 0.0f32), ("Back", 16.0), ("Vis", 32.0)] {
-			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name(format!("{name}Rig")));
-			model.child(rig, InstanceBuilder::new("Part").with_name("Torso").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)))).with_property("Size", Vector3::new(2.0, 2.0, 1.0)).with_property("Anchored", true));
-			model.child(rig, InstanceBuilder::new("Humanoid"));
-			model.child(rig, InstanceBuilder::new("ForceField").with_name(format!("{name}Field")));
-		}
-		for name in ["Once", "Again"] {
-			model.child(model.model, InstanceBuilder::new("Explosion").with_name(name).with_property("Position", Vector3::new(0.0, -20.0, 0.0)));
-		}
-		let mut document = model.into_document();
-		let frame = |index: u32| index as f32 / 60.0;
-		let parent = |at: u32, target: &str, to: &str| Action { at: frame(at), target: target.into(), parent: Some(to.into()), ..Default::default() };
-		let visible = |at: u32, on: bool| Action { at: frame(at), target: "Fx.VisRig.VisField".into(), set: BTreeMap::from([("Visible".to_string(), serde_json::Value::Bool(on))]), ..Default::default() };
-		let actions = vec![
-			parent(20, "Fx.BackRig.BackField", ""),
-			parent(50, "Fx.BackRig.BackField", "Fx.BackRig"),
-			visible(20, false),
-			visible(50, true),
-			parent(0, "Fx.Once", ""),
-			parent(0, "Fx.Again", ""),
-			parent(120, "Fx.Once", "Fx"),
-			parent(120, "Fx.Again", "Fx"),
-			parent(126, "Fx.Again", ""),
-			parent(140, "Fx.Again", "Fx"),
-		];
-		let scene_at = |document: &mut Document, at: u32| {
-			let playback = Playback { time: frame(at), actions: actions.clone(), ..Default::default() };
-			let resolved = playback.resolve(document).unwrap();
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			undo.restore(document);
-			scene
-		};
-		// each ForceField's shown share: its systems' opacity against the one shown throughout
-		let opacity = |scene: &Scene, field: &str| -> Option<f32> {
-			let emitters: Vec<_> = scene.particles.iter().filter(|emitter| emitter.path.contains(&format!("{field}#"))).collect();
-			(!emitters.is_empty()).then(|| emitters.iter().map(|emitter| emitter.transparency.iter().map(|key| 1.0 - key.1).fold(0.0f32, f32::max)).fold(0.0f32, f32::max))
-		};
-		let smoothstep = |seconds: f32| {
-			let x = ((seconds + 0.055) / 1.895).clamp(0.0, 1.0);
-			x * x * (3.0 - 2.0 * x)
-		};
-		// hidden while out and while not Visible
-		let scene = scene_at(&mut document, 30);
-		assert!(opacity(&scene, "RefField").is_some() && opacity(&scene, "BackField").is_none() && opacity(&scene, "VisField").is_none());
-		for at in [62u32, 80, 110, 150, 200] {
-			let scene = scene_at(&mut document, at);
-			let whole = opacity(&scene, "RefField").unwrap();
-			let shown = smoothstep(frame(at - 50));
-			for field in ["BackField", "VisField"] {
-				let share = opacity(&scene, field).unwrap_or(0.0) / whole;
-				assert!((share - shown).abs() < 1e-3, "{field} {} frames after it was shown: {share}, the client's {shown}", at - 50);
-			}
-		}
-		// the explosions' particles' ages: Once from frame 120, Again from 140 (gone at 130, out)
-		let ages = |scene: &Scene, name: &str| -> Vec<f32> { scene.particles.iter().filter(|emitter| emitter.path.contains(&format!("{name}#"))).flat_map(|emitter| emitter.births.iter().flat_map(|births| births.iter()).map(move |birth| emitter.age(birth))).collect() };
-		let scene = scene_at(&mut document, 130);
-		assert!(ages(&scene, "Once").iter().any(|age| (age - frame(10)).abs() < 1e-3), "{:?}", ages(&scene, "Once"));
-		assert!(ages(&scene, "Again").is_empty(), "{:?}", ages(&scene, "Again"));
-		let scene = scene_at(&mut document, 150);
-		let again = ages(&scene, "Again");
-		assert!(!again.is_empty() && again.iter().all(|age| *age <= frame(10) + 1e-3), "{again:?}");
-	}
-
-	/// A particle is drawn while its age is under its Lifetime, an age reaching it gone; frozen, a spawning
-	/// clock exactly at the Lifetime keeps it (a Roblox client on its exact 60-frames-a-second clock,
-	/// fixtures/playback-timing.luau "alive" and "edges": running Rate 60 emitters of 3, 4.002, 6, 2.4, 4.5
-	/// and 7.5 frames' Lifetime draw ages 0-2, 0-3, 0-5, 0-2, 0-4 and 0-7; ones emitted and frozen 3 and 6
-	/// frames later draw at 2 and 5 frames old, frozen a frame later none)
-	#[test]
-	fn particles_draw_while_their_age_is_under_their_lifetime() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-		// (name, Lifetime, how many ages a client draws: 0 to this less 1)
-		let lives: [(&str, f32, u32); 6] = [("3", 0.05, 3), ("4", 0.0667, 4), ("6", 0.1, 6), ("2_4", 0.04, 3), ("4_5", 0.075, 5), ("7_5", 0.125, 8)];
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
-		for (name, life, _) in lives {
-			model.child(part, InstanceBuilder::new("ParticleEmitter").with_name(format!("Run{name}")).with_property("Rate", 60.0f32).with_property("Lifetime", NumberRange::new(life, life)));
-			model.child(part, InstanceBuilder::new("ParticleEmitter").with_name(format!("Burst{name}")).with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(life, life)));
-		}
-		let mut document = model.into_document();
-		let frame = |index: u32| index as f32 / 60.0;
-		let drawn = |document: &mut Document, playback: &Playback, name: &str| -> Vec<u32> {
-			let resolved = playback.resolve(document).unwrap();
-			let undo = resolved.apply_state(document).unwrap();
-			let mut scene = crate::scene::extract::extract(document);
-			resolved.apply_history(document, &mut scene);
-			undo.restore(document);
-			let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".{name}"))).unwrap();
-			let mut ages: Vec<u32> = crate::render::particles::simulate(emitter).iter().map(|particle| (particle.age * 60.0).round() as u32).collect();
-			ages.sort_unstable();
-			ages
-		};
-		let running = Playback { time: frame(600), ..Default::default() };
-		for (name, life, ages) in lives {
-			assert_eq!(drawn(&mut document, &running, &format!("Run{name}")), (0..ages).collect::<Vec<u32>>(), "Rate 60, Lifetime {life}");
-		}
-		// whole-frame Lifetimes frozen on their last frame and on the one after
-		for (name, _, frames) in [lives[0], lives[2]] {
-			let target = format!("Fx.Part.Burst{name}");
-			for (frozen, ages) in [(frames, vec![frames - 1]), (frames + 1, vec![])] {
-				let actions = vec![
-					Action { at: frame(120), target: target.clone(), emit: Some(Emit::Count(1)), ..Default::default() },
-					Action { at: frame(120 + frozen), target: target.clone(), time_scale: Some(0.0), ..Default::default() },
-				];
-				let playback = Playback { time: frame(120 + frozen + 10), actions, ..Default::default() };
-				assert_eq!(drawn(&mut document, &playback, &format!("Burst{name}")), ages, "{frames} frames' Lifetime frozen {frozen} frames after its emission");
-			}
-		}
-	}
-
-	#[test]
-	fn events_wait_for_the_next_frame() {
-		let frames = [0.0, 0.016, 0.033, 0.05];
-		assert_eq!(quantize(&frames, 0.02), 0.033);
-		assert_eq!(quantize(&frames, 0.016), 0.016);
-		// a TimeScale set in a frame governs that frame's step, from the frame before
-		assert_eq!(quantize_step(&frames, 0.02), 0.016);
-		assert_eq!(frame_times(None, 0.05, 0.0).len(), 4);
-		assert_eq!(frame_times(None, 0.05, 0.05)[0], -3.0 / 60.0);
-	}
-
-	#[test]
-	fn a_live_view_mask_taken_on_through_new_turns_is_the_mask_made_anew() {
-		let base = Timeline {
-			time_scale: vec![(-0.1, 0.5), (0.3, 1.0), (1.2, 0.25), (2.5, 2.0)],
-			spawn_scale: vec![(0.35, 0.75), (2.0, 1.5)],
-			..Timeline::default()
-		};
-		let bare = Timeline::default();
-		// a view's turns as a live scene scans them: the first from the start of time, then where it changed
-		let view: Vec<(f32, f32)> = std::iter::once((f32::NEG_INFINITY, 1.0)).chain((1..40).map(|turn| (2.6 + turn as f32 * 0.137, (turn % 2) as f32))).collect();
-		let masked_by = |base: &Timeline, view: &[(f32, f32)], start: f32| {
-			Timeline { time_scale: masked(&base.time_scale, view), spawn_scale: masked(&base.spawn_scale, view), ..base.clone() }.with_curves(start)
-		};
-		for base in [&base, &bare] {
-			for start in [0.0f32, -0.05, -1.5] {
-				for split in [1, 2, 7, 39] {
-					let mut timeline = masked_by(base, &view[..split], start);
-					let mut at = split;
-					// taken on a few turns at a time, as frames come
-					for step in [1, 3, 5, 40] {
-						let to = (at + step).min(view.len());
-						if at == to {
-							break;
-						}
-						assert!(timeline.masked_extends(base, &view[at..to], start));
-						timeline.extend_masked(base, &view[at..to]);
-						at = to;
-						assert_eq!(format!("{timeline:?}"), format!("{:?}", masked_by(base, &view[..at], start)), "start {start}, split {split}, at {at}");
-					}
-				}
-			}
-		}
-		// turns not after every time it holds are masked anew
-		let timeline = masked_by(&base, &view[..1], 0.0);
-		assert!(!timeline.masked_extends(&base, &[(2.0, 0.0)], 0.0));
-		assert!(!timeline.masked_extends(&base, &[(3.0, 0.0), (3.0, 1.0)], 0.0));
-		assert!(!timeline.masked_extends(&base, &[(3.0, 0.0)], -0.05));
-		assert!(!timeline.masked_extends(&base, &[], 0.0));
-	}
-
-	#[test]
-	fn fast_curve_channel_and_incremental_scans_match_fresh_resolution() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{CFrame, Matrix3, NumberRange, Vector3};
-
-		// 1) ScaleCurve::at is bit-for-bit identical to Timeline::integral across prewarm, knots, and duplicates.
-		let scales = vec![(-1.0, 0.5), (0.0, 1.0), (0.5, 0.25), (0.5, 2.0), (1.25, 0.0), (2.0, 1.5), (3.5, 0.75)];
-		for start in [0.0f32, -0.5, -1.5] {
-			let curve = ScaleCurve::from_scales(&scales, start);
-			for step in -40..=260 {
-				let t = step as f32 * 0.02;
-				assert_eq!(curve.at(t).to_bits(), Timeline::integral(&scales, start, t).to_bits(), "start={start} t={t}");
-			}
-		}
-
-		// 2) Pre-resolved keyframe and event channels match naive tween_at and fresh resolution.
-		let tween = Tween {
-			target: "Fx.Part".into(),
-			property: "Transparency".into(),
-			keys: vec![
-				TweenKey { at: 1.0, value: serde_json::json!(0.8), easing: Some("Quad".into()), direction: Some("Out".into()) },
-				TweenKey { at: 0.0, value: serde_json::json!(0.0), easing: None, direction: None },
-				TweenKey { at: 0.4, value: serde_json::json!(0.3), easing: Some("Linear".into()), direction: None },
-			],
-			..Default::default()
-		};
-		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: Some(std::sync::Arc::new(tween.clone())), sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
-		key_channel.finalize(&[]);
-		for step in -2..=24 {
-			let t = step as f32 * 0.05;
-			assert_eq!(key_channel.at(t), tween_at(&tween, t, Some(&serde_json::json!(0.0))), "keyframe channel at t={t}");
-		}
-
-		// 3) Incremental RateScan (including disabled-span skipping), TrailScan, BeamScan, and watched_timeline
-		//    stepped across sparse moments match fresh single-moment resolution on every birth, trail point, and beam offset.
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Mover".into(), size: Vec3::splat(2.0), ..PartSpec::default() });
-		let a0 = model.child(part, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.5, 0.0), Matrix3::identity())));
-		let a1 = model.child(part, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", CFrame::new(Vector3::new(0.0, -0.5, 0.0), Matrix3::identity())));
-		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Stream").with_property("Enabled", false).with_property("Rate", 30.0f32).with_property("Lifetime", NumberRange::new(0.8, 0.8)));
-		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Idle").with_property("Enabled", false).with_property("Rate", 40.0f32).with_property("Lifetime", NumberRange::new(1.0, 1.0)));
-		model.child(part, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Enabled", true).with_property("Lifetime", 0.6f32).with_property("MinLength", 0.1f32));
-		model.child(part, InstanceBuilder::new("Beam").with_name("Arc").with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1)).with_property("Enabled", true).with_property("TextureSpeed", 1.5f32));
-		let mut doc_inc = model.into_document();
-		let mut doc_fresh = doc_inc.copy();
-
-		let keys: Vec<MotionKey> = (0..=240).map(|i| {
-			let t = i as f32 / 60.0;
-			MotionKey { at: t, cframe: vec![(t * 2.0).sin() * 6.0, 2.0, (t * 1.5).cos() * 4.0], ..Default::default() }
-		}).collect();
-		let playback = Playback {
-			actions: vec![
-				Action { at: 0.5, target: "Fx.Mover.Stream".into(), enabled: Some(true), ..Default::default() },
-				Action { at: 1.5, target: "Fx.Mover.Stream".into(), enabled: Some(false), ..Default::default() },
-				Action { at: 2.8, target: "Fx.Mover.Stream".into(), enabled: Some(true), ..Default::default() },
-				Action { at: 1.0, target: "Fx.Mover.Stream".into(), time_scale: Some(0.5), ..Default::default() },
-				Action { at: 2.0, target: "Fx.Mover.Stream".into(), time_scale: Some(1.0), ..Default::default() },
-				Action { at: 1.2, target: "Fx.Mover.Arc".into(), enabled: Some(false), ..Default::default() },
-				Action { at: 2.1, target: "Fx.Mover.Arc".into(), enabled: Some(true), ..Default::default() },
-				Action { at: 2.2, target: "Fx.Mover.Arc".into(), set: [("TextureSpeed".into(), serde_json::json!(2.75))].into_iter().collect(), ..Default::default() },
-				Action { at: 1.8, target: "Fx.Mover.Ribbon".into(), clear: true, ..Default::default() },
-			],
-			motion: vec![Motion { target: "Fx.Mover".into(), keys, ..Default::default() }],
-			viewer: vec![
-				ViewerKey { at: 0.0, cframe: [0.0, 4.0, 25.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0, aspect: 16.0 / 9.0 },
-				ViewerKey { at: 1.0, cframe: [0.0, 4.0, 25.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0], fov: 60.0, aspect: 16.0 / 9.0 },
-				ViewerKey { at: 2.0, cframe: [0.0, 4.0, 25.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0, aspect: 16.0 / 9.0 },
-			],
-			..Default::default()
-		};
-
-		let mut resolved = playback.resolve_at(&doc_inc, 0.0).unwrap();
-		let mut total_substeps = 0u64;
-		for &t in &[0.0f32, 0.4, 1.0, 1.65, 2.5, 3.3, 3.95] {
-			assert!(resolved.at(t));
-			let undo_inc = resolved.apply_state(&mut doc_inc).unwrap();
-			let mut scene_inc = crate::scene::extract::extract(&doc_inc);
-			let hstats = resolved.apply_history_timed(&doc_inc, &mut scene_inc);
-			total_substeps += hstats.particle_substeps;
-			undo_inc.restore(&mut doc_inc);
-
-			let fresh = playback.resolve_at(&doc_fresh, t).unwrap();
-			let undo_fresh = fresh.apply_state(&mut doc_fresh).unwrap();
-			let mut scene_fresh = crate::scene::extract::extract(&doc_fresh);
-			fresh.apply_history(&doc_fresh, &mut scene_fresh);
-			undo_fresh.restore(&mut doc_fresh);
-
-			assert_eq!(scene_inc.particles.len(), scene_fresh.particles.len(), "t={t}");
-			for (a, b) in scene_inc.particles.iter().zip(&scene_fresh.particles) {
-				assert_eq!(a.births, b.births, "emitter {} births mismatch at t={t}", a.path);
-			}
-			assert_eq!(scene_inc.beams.len(), scene_fresh.beams.len());
-			for (a, b) in scene_inc.beams.iter().zip(&scene_fresh.beams) {
-				assert_eq!(a.texture_offset.to_bits(), b.texture_offset.to_bits(), "beam {} offset mismatch at t={t}", a.path);
-			}
-			assert_eq!(scene_inc.trails.len(), scene_fresh.trails.len());
-			for (a, b) in scene_inc.trails.iter().zip(&scene_fresh.trails) {
-				assert_eq!(a.points.len(), b.points.len(), "trail {} point count mismatch at t={t}", a.path);
-				assert_eq!(a.dropped_length.to_bits(), b.dropped_length.to_bits(), "trail dropped_length mismatch at t={t}");
-				for (pa, pb) in a.points.iter().zip(&b.points) {
-					assert_eq!(pa.time.to_bits(), pb.time.to_bits());
-					assert_eq!(pa.starts_strip, pb.starts_strip);
-					assert_eq!(pa.position0.to_array().map(f32::to_bits), pb.position0.to_array().map(f32::to_bits), "trail point0 mismatch at t={t}: {pa:?} vs {pb:?}");
-					assert_eq!(pa.position1.to_array().map(f32::to_bits), pb.position1.to_array().map(f32::to_bits), "trail point1 mismatch at t={t}: {pa:?} vs {pb:?}");
-				}
-			}
-		}
-		// Idle emitter is never enabled -> 0 substeps; Stream skips [0, 0.5) and [1.5, 2.8) -> well below 2 * 240.
-		assert!(total_substeps > 0 && total_substeps < 200, "disabled spans must be fast-skipped (got {total_substeps} substeps)");
-	}
-
-	#[test]
-	fn pretty_and_compact_playback_json_parse_identically() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-
-		let sample = serde_json::json!({
-			"time": 0.6,
-			"prewarm": 0.25,
-			"frames": [0.0, 0.0166667, 0.0333333, 0.25, 0.5, 0.75, 1.0],
-			"actions": [
-				{ "at": 0.1, "target": "Fx.Part.Emitter", "enabled": true, "timeScale": 0.75 },
-				{ "at": 0.25, "target": "Fx.Part.Emitter", "emit": 4 },
-				{ "at": 0.4, "target": "Fx.Part", "set": { "Transparency": 0.25 } }
-			],
-			"motion": [
-				{
-					"target": "Fx.Part",
-					"keys": [
-						{ "at": 0.0, "cframe": [0.0, 1.0, 0.0] },
-						{ "at": 1.0, "cframe": [4.0, 2.0, -3.0] }
-					]
-				}
-			],
-			"tweens": [
-				{
-					"at": 0.0,
-					"duration": 1.0,
-					"target": "Fx.Part",
-					"property": "Size",
-					"to": [3.0, 3.0, 3.0],
-					"easing": "Quad",
-					"direction": "Out"
-				}
-			],
-			"viewer": [
-				{ "at": 0.0, "cframe": [0.0, 4.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 60.0, "aspect": 1.777778 }
-			]
-		});
-
-		let dir = std::env::temp_dir().join(format!("r-object-playback-compact-pretty-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
-		let pretty_path = dir.join("pretty.json");
-		let compact_path = dir.join("compact.json");
-		let pretty_text = serde_json::to_string_pretty(&sample).unwrap();
-		let compact_text = serde_json::to_string(&sample).unwrap();
-		assert!(compact_text.len() < pretty_text.len(), "compact JSON must be smaller than pretty JSON");
-		std::fs::write(&pretty_path, &pretty_text).unwrap();
-		std::fs::write(&compact_path, &compact_text).unwrap();
-
-		let pretty = Playback::load_file(&pretty_path).unwrap();
-		let compact = Playback::load_file(&compact_path).unwrap();
-		assert_eq!(serde_json::to_value(&pretty).unwrap(), serde_json::to_value(&compact).unwrap());
-
-		let mut model = ModelBuilder::new("Fx");
-		let part = model.part(&PartSpec { name: "Part".into(), size: Vec3::splat(2.0), ..PartSpec::default() });
-		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Emitter").with_property("Enabled", false).with_property("Rate", 20.0f32).with_property("Lifetime", NumberRange::new(1.0, 1.0)));
-		let mut doc_pretty = model.into_document();
-		let mut doc_compact = doc_pretty.copy();
-
-		let r_pretty = pretty.resolve(&doc_pretty).unwrap();
-		let u_pretty = r_pretty.apply_state(&mut doc_pretty).unwrap();
-		let mut s_pretty = crate::scene::extract::extract(&doc_pretty);
-		r_pretty.apply_history(&doc_pretty, &mut s_pretty);
-		u_pretty.restore(&mut doc_pretty);
-
-		let r_compact = compact.resolve(&doc_compact).unwrap();
-		let u_compact = r_compact.apply_state(&mut doc_compact).unwrap();
-		let mut s_compact = crate::scene::extract::extract(&doc_compact);
-		r_compact.apply_history(&doc_compact, &mut s_compact);
-		u_compact.restore(&mut doc_compact);
-
-		assert_eq!(s_pretty, s_compact);
-		let _ = std::fs::remove_dir_all(&dir);
-	}
-
-	/// `frame_times` sorts unsorted user-provided `Playback::frames` and drops non-finite values so
-	/// downstream binary searches (`quantize`, `partition_point`) never see unsorted timestamps.
-	#[test]
-	fn frame_times_sorts_and_filters_non_finite_recorded_frames() {
-		let unsorted = vec![0.5f32, f32::NAN, 0.1, f32::INFINITY, 0.0, f32::NEG_INFINITY, 0.25, 2.0];
-		let grid = frame_times(Some(&unsorted), 1.0, 0.0);
-		assert_eq!(grid, vec![0.0, 0.1, 0.25, 0.5]);
-		assert!(grid.windows(2).all(|w| w[0] <= w[1]));
-
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::NumberRange;
-
-		let mut model = ModelBuilder::new("UnsortedFrames");
-		let part = model.part(&PartSpec { name: "Part".into(), size: Vec3::splat(2.0), ..Default::default() });
-		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("E").with_property("Enabled", false).with_property("Rate", 30.0f32).with_property("Lifetime", NumberRange::new(1.0, 1.0)));
-		let mut doc_a = model.into_document();
-		let mut doc_b = doc_a.copy();
-		let action = Action { at: 0.12, target: "UnsortedFrames.Part.E".into(), enabled: Some(true), ..Default::default() };
-		let pb_unsorted = Playback { time: 0.4, frames: Some(vec![0.5, f32::NAN, 0.25, 0.0, 0.1, f32::INFINITY]), actions: vec![action.clone()], ..Default::default() };
-		let pb_sorted = Playback { time: 0.4, frames: Some(vec![0.0, 0.1, 0.25, 0.5]), actions: vec![action], ..Default::default() };
-
-		let ra = pb_unsorted.resolve(&doc_a).unwrap();
-		let ua = ra.apply_state(&mut doc_a).unwrap();
-		let mut sa = crate::scene::extract::extract(&doc_a);
-		ra.apply_history(&doc_a, &mut sa);
-		ua.restore(&mut doc_a);
-
-		let rb = pb_sorted.resolve(&doc_b).unwrap();
-		let ub = rb.apply_state(&mut doc_b).unwrap();
-		let mut sb = crate::scene::extract::extract(&doc_b);
-		rb.apply_history(&doc_b, &mut sb);
-		ub.restore(&mut doc_b);
-
-		assert_eq!(sa, sb);
-	}
-
-	/// Moving trails near `MinLength` must render byte-identical PNGs whether the target moment is
-	/// stepped densely (60 fps), sparsely (4 fps), alone, or inside a full `video::run_with` clip.
-	#[test]
-	fn moving_trail_renders_identical_png_bytes_dense_sparse_alone_and_in_clip() {
-		use crate::render::camera::CameraSpec;
-		use crate::render::{Background, Renderer, ViewRequest};
-		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Variant;
-
-		let dir = std::env::temp_dir().join(format!("r-object-trail-exact-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
-
-		let mut model = ModelBuilder::new("TrailExact");
-		let mover = model.part(&PartSpec { name: "Mover".into(), size: Vec3::splat(0.5), ..Default::default() });
-		let a0 = model.child(mover, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", Variant::CFrame(cframe(Affine3A::from_translation(Vec3::new(0.0, -1.0, 0.0))))));
-		let a1 = model.child(mover, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", Variant::CFrame(cframe(Affine3A::from_translation(Vec3::new(0.0, 1.0, 0.0))))));
-		// MinLength = 0.5 with a speed of 30 studs/s -> ~0.5000 studs per 60 Hz frame, maximizing
-		// sensitivity to any ULP drift from reusing an earlier moment's `pose(T1)^-1 * cframe0(T1)`.
-		model.child(
-			mover,
-			InstanceBuilder::new("Trail")
-				.with_name("Ribbon")
-				.with_property("Attachment0", Variant::Ref(a0))
-				.with_property("Attachment1", Variant::Ref(a1))
-				.with_property("Enabled", true)
-				.with_property("Lifetime", 0.6f32)
-				.with_property("MinLength", 0.5f32),
-		);
-		let rbxm = dir.join("trail.rbxm");
-		std::fs::write(&rbxm, model.to_rbxm().unwrap()).unwrap();
-		let doc_base = model.into_document();
-
-		// Motion with translation + rotation across 60 Hz steps hovering right at MinLength = 0.5.
-		let mut keys = Vec::new();
-		for step in 0..=60 {
-			let t = step as f32 / 60.0;
-			let angle = t * 2.3;
-			let rot = glam::Quat::from_euler(glam::EulerRot::YXZ, angle, angle * 0.4, angle * 0.2);
-			let cf = Affine3A::from_rotation_translation(rot, Vec3::new(-10.0 + 30.0 * t, (t * 4.0).sin() * 0.5, (t * 3.0).cos() * 0.5));
-			let m = cf.matrix3;
-			let tr = cf.translation;
-			keys.push(MotionKey {
-				at: t,
-				cframe: vec![tr.x, tr.y, tr.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z],
-				easing: None,
-				direction: None,
-			});
-		}
-		let playback = Playback {
-			motion: vec![Motion { target: "TrailExact.Mover".into(), keys, ..Default::default() }],
-			..Default::default()
-		};
-
-		let target_t = 0.75f32;
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
-		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let view = ViewRequest {
-			width: 96,
-			height: 64,
-			msaa: 1,
-			bloom: false,
-			background: Background::Color([0.05, 0.05, 0.08]),
-			camera: CameraSpec::LookAt { eye: [4.0, 2.0, 18.0], target: [4.0, 0.0, 0.0], fov: 50.0 },
-			..Default::default()
-		};
-
-		let encode_scene_png = |scene: &Scene, name: &str| -> Vec<u8> {
-			let (images, _) = renderer.render(scene, std::slice::from_ref(&view)).unwrap();
-			let file = dir.join(format!("{name}.png"));
-			crate::output::write_png(&file, images[0].width, images[0].height, &images[0].rgba, true).unwrap();
-			std::fs::read(&file).unwrap()
-		};
-
-		// 1. Alone (fresh resolve at t = 0.75)
-		let mut doc_alone = doc_base.copy();
-		let r_alone = playback.resolve_at(&doc_alone, target_t).unwrap();
-		let u_alone = r_alone.apply_state(&mut doc_alone).unwrap();
-		let mut s_alone = crate::scene::extract::extract(&doc_alone);
-		r_alone.apply_history(&doc_alone, &mut s_alone);
-		u_alone.restore(&mut doc_alone);
-		assert!(s_alone.trails[0].points.len() >= 5, "trail should have multiple active points");
-		let png_alone = encode_scene_png(&s_alone, "alone");
-
-		// 2. Dense 60 fps sequential stepping via `at()` — must hit the TrailScan cache on every
-		//    subsequent frame (1 full scan from 0 on frame 0, O(N) total grid frames scanned, not O(N^2)).
-		let mut doc_dense = doc_base.copy();
-		let mut r_dense = playback.resolve_at(&doc_dense, 0.0).unwrap();
-		let mut s_dense = Scene::default();
-		for frame in 0..=45 {
-			let t = frame as f32 / 60.0;
-			assert!(r_dense.at(t));
-			let u = r_dense.apply_state(&mut doc_dense).unwrap();
-			let mut s = crate::scene::extract::extract(&doc_dense);
-			r_dense.apply_history(&doc_dense, &mut s);
-			u.restore(&mut doc_dense);
-			if frame == 45 {
-				s_dense = s;
-			}
-		}
-		let full_scans = r_dense.trail_full_scans.load(std::sync::atomic::Ordering::Relaxed);
-		let frames_scanned = r_dense.trail_frames_scanned.load(std::sync::atomic::Ordering::Relaxed);
-		assert_eq!(full_scans, 1, "moving trail at 60 fps must hit TrailScan cache on every frame after frame 0 (saw {full_scans} full rescans)");
-		assert_eq!(frames_scanned, 46, "moving trail over 46 60-Hz frames must scan each grid frame once (O(N), not O(N^2)); scanned {frames_scanned}");
-		assert_eq!(s_dense.trails[0].points.len(), s_alone.trails[0].points.len());
-		let png_dense = encode_scene_png(&s_dense, "dense");
-
-		// 3. Sparse 4 fps sequential stepping via `at()`
-		let mut doc_sparse = doc_base.copy();
-		let mut r_sparse = playback.resolve_at(&doc_sparse, 0.0).unwrap();
-		let mut s_sparse = Scene::default();
-		for &t in &[0.0f32, 0.25, 0.5, target_t] {
-			assert!(r_sparse.at(t));
-			let u = r_sparse.apply_state(&mut doc_sparse).unwrap();
-			let mut s = crate::scene::extract::extract(&doc_sparse);
-			r_sparse.apply_history(&doc_sparse, &mut s);
-			u.restore(&mut doc_sparse);
-			s_sparse = s;
-		}
-		let png_sparse = encode_scene_png(&s_sparse, "sparse");
-
-		// 4. Full `video::run_with` clip at 20 fps (frame 15 is t = 0.75)
-		let scenes = crate::job::SceneCache::default();
-		let clip_out = dir.join("clip");
-		let clip_job = crate::video::VideoJob {
-			input: rbxm.display().to_string(),
-			select: None,
-			out: Some(clip_out.clone()),
-			view: view.clone(),
-			name: "front".into(),
-			playback: Some(playback.clone()),
-			playback_file: None,
-			playback_overlay: None,
-			start: 0.0,
-			duration: 0.8,
-			fps: 20.0,
-			speed: 1.0,
-			times: None,
-			orbit: 0.0,
-			format: crate::video::VideoFormat::Png,
-			sheet: 0,
-			materials_from: None,
-			lighting_from: None,
-			map: None,
-			frame: None,
-			focus: None,
-			ffmpeg: None,
-			camera_track: None,
-			keep_default_camera: false,
-			sheet_first: false,
-			copies: Vec::new(),
-			relative_to: None,
-			nvenc: None,
-		};
-		crate::video::run_with(&renderer, &scenes, &clip_job, None, None).unwrap();
-		let png_clip = std::fs::read(clip_out.join("frames").join("0015.png")).unwrap();
-
-		assert_eq!(png_dense, png_alone, "dense 60 fps trail PNG must match alone byte-for-byte");
-		assert_eq!(png_sparse, png_alone, "sparse 4 fps trail PNG must match alone byte-for-byte");
-		assert_eq!(png_clip, png_alone, "full video clip trail PNG must match alone byte-for-byte");
-
-		let _ = std::fs::remove_dir_all(&dir);
-	}
-
-	/// A trail's kept history lets go of the points that expired, and its frames stay the ones a moment
-	/// resolved alone has: the same points and the same dropped length, bit for bit, with MinLength and
-	/// without, while Lifetime shrinks, and once it grows past the one the history was cut for (the
-	/// history is then made again from the first frame).
-	#[test]
-	fn a_trail_s_history_keeps_no_expired_points() {
-		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Variant;
-
-		for min_length in [0.0f32, 0.1] {
-			let mut model = ModelBuilder::new("TrailHistory");
-			let mover = model.part(&PartSpec { name: "Mover".into(), size: Vec3::splat(0.5), ..Default::default() });
-			let attachment = |model: &mut ModelBuilder, name: &str, y: f32| model.child(mover, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", Variant::CFrame(cframe(Affine3A::from_translation(Vec3::new(0.0, y, 0.0))))));
-			let (a0, a1) = (attachment(&mut model, "A0", -1.0), attachment(&mut model, "A1", 1.0));
-			let trail = model.child(
-				mover,
-				InstanceBuilder::new("Trail")
-					.with_name("Ribbon")
-					.with_property("Attachment0", Variant::Ref(a0))
-					.with_property("Attachment1", Variant::Ref(a1))
-					.with_property("Enabled", true)
-					.with_property("Lifetime", 0.2f32)
-					.with_property("MinLength", min_length),
-			);
-			let doc_base = model.into_document();
-			// two seconds along a wavy line, 20 studs a second: a point a frame
-			let keys = (0..=120)
-				.map(|step| {
-					let t = step as f32 / 60.0;
-					MotionKey { at: t, cframe: vec![-20.0 + 20.0 * t, (t * 4.0).sin(), (t * 3.0).cos(), 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], easing: None, direction: None }
-				})
-				.collect();
-			let playback = Playback { motion: vec![Motion { target: "TrailHistory.Mover".into(), keys, ..Default::default() }], ..Default::default() };
-			let with_lifetime = |document: &mut Document, lifetime: f32| {
-				document.dom.get_by_ref_mut(trail).unwrap().properties.insert(rbx_dom_weak::ustr("Lifetime"), Variant::Float32(lifetime));
-			};
-			// the trail at a moment resolved alone
-			let alone = |time: f32, lifetime: f32| {
-				let mut document = doc_base.copy();
-				with_lifetime(&mut document, lifetime);
-				let resolved = playback.resolve_at(&document, time).unwrap();
-				let undo = resolved.apply_state(&mut document).unwrap();
-				let mut scene = crate::scene::extract::extract(&document);
-				resolved.apply_history(&document, &mut scene);
-				undo.restore(&mut document);
-				scene.trails.remove(0)
-			};
-			let mut document = doc_base.copy();
-			let mut resolved = playback.resolve_at(&document, 0.0).unwrap();
-			let (mut most_kept, mut most_live, mut made) = (0, 0, 0);
-			for frame in 0..=120 {
-				let time = frame as f32 / 60.0;
-				// Lifetime shrinks, then grows past what the history was cut for
-				let lifetime = match frame {
-					0..=59 => 0.2,
-					60..=89 => 0.1,
-					_ => 0.5,
-				};
-				with_lifetime(&mut document, lifetime);
-				assert!(resolved.at(time));
-				let undo = resolved.apply_state(&mut document).unwrap();
-				let mut scene = crate::scene::extract::extract(&document);
-				resolved.apply_history(&document, &mut scene);
-				undo.restore(&mut document);
-				let (stepped, alone) = (&scene.trails[0], alone(time, lifetime));
-				assert_eq!(stepped.points, alone.points, "the trail's points at {time} (Lifetime {lifetime}, MinLength {min_length})");
-				assert_eq!(stepped.dropped_length.to_bits(), alone.dropped_length.to_bits(), "the trail's dropped length at {time}: {} and {} alone", stepped.dropped_length, alone.dropped_length);
-				let kept = resolved.trails.lock().get(&trail).map_or(0, |scan| scan.points.len());
-				assert!(kept <= stepped.points.len() + 1, "{kept} points kept at {time} for a trail of {}", stepped.points.len());
-				(most_kept, most_live) = (most_kept.max(kept), most_live.max(stepped.points.len()));
-				made = made.max(frame + 1);
-			}
-			assert!(most_live >= 20 && most_kept <= most_live + 1 && most_kept < made / 2, "MinLength {min_length}: {most_kept} points kept at most, {most_live} drawn at most, {made} frames");
-			assert!(resolved.trails.lock().get(&trail).is_some_and(|scan| scan.dropped > 0.0 && scan.cut_for == 0.5), "the history was cut for the Lifetime it ended with");
-			assert_eq!(resolved.trail_full_scans.load(std::sync::atomic::Ordering::Relaxed), 2, "the history is made once, and once more when Lifetime grew past the one it was cut for");
-		}
-	}
-
-	/// Legacy `Fire` expands into two `ParticleEmitter` systems (flame + secondary wisps) sharing one
-	/// `Ref` with distinct seeds and reach radii. Near the viewer frustum edge, per-system viewer
-	/// masking keyed by `(referent, emitter.seed)` must produce identical births regardless of
-	/// emitter evaluation order or parallel execution.
-	#[test]
-	fn legacy_fire_viewer_mask_is_deterministic_near_frustum_edge() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rayon::prelude::*;
-
-		let mut model = ModelBuilder::new("LegacyEdge");
-		let part = model.part(&PartSpec { name: "Torch".into(), size: Vec3::splat(1.0), ..Default::default() });
-		model.child(
-			part,
-			InstanceBuilder::new("Fire")
-				.with_name("Flame")
-				.with_property("Enabled", true)
-				.with_property("Size", 10.0f32)
-				.with_property("Heat", 20.0f32),
-		);
-		let doc = model.into_document();
-		let base_scene = crate::scene::extract::extract(&doc);
-		assert!(base_scene.particles.len() >= 2, "Fire must expand into flame + secondary systems");
-		let reaches: Vec<(u64, f32)> = base_scene
-			.particles
-			.iter()
-			.map(|e| {
-				let (a, b, c) = reach_terms(e);
-				(e.seed, e.size.length() * 0.5 + a + b + c)
-			})
-			.collect();
-		let r_min = reaches.iter().map(|&(_, r)| r).fold(f32::INFINITY, f32::min);
-		let r_max = reaches.iter().map(|&(_, r)| r).fold(0.0f32, f32::max);
-		assert!(r_max > r_min + 0.5, "Fire sub-systems must have distinct reach radii: {reaches:?}");
-		// Position viewer strictly outside the smaller-reach system's frustum boundary and strictly
-		// inside the larger-reach system's frustum boundary, accounting for the side plane's normal
-		// factor `sqrt(1 + half_width^2)` used by `ViewerKey::sees`.
-		let mid_r = (r_min + r_max) * 0.5;
-		let z = 10.0f32;
-		let aspect = 16.0 / 9.0;
-		let half_width = (35.0f32.to_radians()).tan() * aspect;
-		let cam_x = half_width * z + mid_r * (1.0 + half_width * half_width).sqrt();
-		let viewer_key = ViewerKey {
-			at: 0.0,
-			cframe: [cam_x, 0.0, z, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-			fov: 70.0,
-			aspect,
-		};
-		assert!(!viewer_key.sees(Vec3::ZERO, r_min), "smaller-reach Fire system (r={r_min}) must be outside frustum");
-		assert!(viewer_key.sees(Vec3::ZERO, r_max), "larger-reach Fire system (r={r_max}) must overlap frustum");
-		let playback = Playback {
-			time: 0.8,
-			viewer: vec![viewer_key],
-			..Default::default()
-		};
-
-		// Forward order vs reversed emitter order on separate fresh resolutions must yield the
-		// exact same births per emitter seed, AND the two systems' masks must actually differ
-		// (the smaller-reach system is culled to 0 births while the larger-reach system emits).
-		let eval = |reverse: bool| -> Vec<(u64, Option<super::Births>)> {
-			let resolved = playback.resolve(&doc).unwrap();
-			let mut scene = crate::scene::extract::extract(&doc);
-			if reverse {
-				scene.particles.reverse();
-			}
-			resolved.apply_history(&doc, &mut scene);
-			let mut out: Vec<(u64, Option<super::Births>)> = scene.particles.into_iter().map(|e| (e.seed, e.births)).collect();
-			out.sort_by_key(|(seed, _)| *seed);
-			out
-		};
-		let forward = eval(false);
-		let reversed = eval(true);
-		assert_eq!(forward, reversed, "legacy Fire viewer mask must not depend on which sub-system evaluates first");
-		let counts: Vec<usize> = forward.iter().map(|(_, b)| b.as_ref().map_or(0, |births| births.len())).collect();
-		assert!(counts.contains(&0) && counts.iter().any(|&n| n > 0), "Fire sub-systems must have different frustum masks (one culled, one emitting), got birth counts {counts:?}");
-
-		// Parallel evaluation on a shared Resolved across many runs must also match bit-for-bit.
-		let resolved = playback.resolve(&doc).unwrap();
-		let parallel: Vec<Vec<(u64, Option<super::Births>)>> = (0..16)
-			.into_par_iter()
-			.map(|i| {
-				let mut scene = base_scene.clone();
-				if i % 2 == 1 {
-					scene.particles.reverse();
-				}
-				resolved.apply_history(&doc, &mut scene);
-				let mut out: Vec<(u64, Option<super::Births>)> = scene.particles.into_iter().map(|e| (e.seed, e.births)).collect();
-				out.sort_by_key(|(seed, _)| *seed);
-				out
-			})
-			.collect();
-		for run in &parallel {
-			assert_eq!(run, &forward, "parallel legacy Fire viewer mask must match serial deterministically");
-		}
-	}
-
-	/// A legacy effect's systems keep their own frame on the mount in a playback: Sparkles' stars leave
-	/// across the effect's up axis (their system is turned for it), as they do without one, not along
-	/// the part's X axis' circle (up and down).
-	#[test]
-	fn a_legacy_systems_frame_keeps_its_turn_in_a_playback() {
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-
-		let mut model = ModelBuilder::new("LegacyFrame");
-		let part = model.part(&PartSpec { name: "Holder".into(), size: Vec3::splat(0.2), ..Default::default() });
-		model.child(part, InstanceBuilder::new("Sparkles").with_name("Sparkles").with_property("Enabled", true));
-		let doc = model.into_document();
-		let playback = Playback { time: 1.0, ..Default::default() };
-		let resolved = playback.resolve(&doc).unwrap();
-		let mut scene = crate::scene::extract::extract(&doc);
-		resolved.apply_history(&doc, &mut scene);
-		let stars = scene.particles.iter().find(|emitter| emitter.path.ends_with("#stars")).expect("Sparkles' stars");
-		let particles: Vec<_> = crate::render::particles::simulate(stars).into_iter().filter(|particle| particle.age > 0.15 && particle.age < 0.4).collect();
-		assert!(particles.len() > 4, "{} young stars", particles.len());
-		let spread = |axis: fn(Vec3) -> f32| {
-			let values: Vec<f32> = particles.iter().map(|particle| axis(particle.position)).collect();
-			let mean = values.iter().sum::<f32>() / values.len() as f32;
-			(values.iter().map(|value| (value - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt()
-		};
-		let (across, up) = (spread(|p| p.x).max(spread(|p| p.z)), spread(|p| p.y));
-		assert!(across > 2.0 * up, "stars spread {across} across the up axis and {up} along it");
-	}
-
-	/// Bulk reverse-order detaching and forward-order restoration in `Undo::reparent` / `Undo::restore`
-	/// must preserve exact original parents and sibling order across mixed detaches and reparents.
-	#[test]
-	fn undo_reparent_restores_exact_child_order() {
-		use crate::scene::build::ModelBuilder;
-		use rbx_dom_weak::InstanceBuilder;
-
-		let model = ModelBuilder::new("UndoOrder");
-		let mut doc = model.into_document();
-		let root = doc.dom.root_ref();
-		let parent_a = doc.dom.insert(root, InstanceBuilder::new("Folder").with_name("A"));
-		let parent_b = doc.dom.insert(root, InstanceBuilder::new("Folder").with_name("B"));
-		let children_a: Vec<Ref> = (0..16).map(|i| doc.dom.insert(parent_a, InstanceBuilder::new("Part").with_name(format!("A{i}")))).collect();
-		let children_b: Vec<Ref> = (0..6).map(|i| doc.dom.insert(parent_b, InstanceBuilder::new("Part").with_name(format!("B{i}")))).collect();
-		let initial_root_children = doc.dom.root().children().to_vec();
-
-		let mut undo = Undo::default();
-		// Detach every even child of A in reverse order, move odd children to B, and detach some of B.
-		for &child in children_a.iter().rev() {
-			let name = doc.dom.get_by_ref(child).unwrap().name.clone();
-			let index: usize = name[1..].parse().unwrap();
-			if index % 2 == 0 {
-				undo.reparent(&mut doc, child, Ref::none());
-			}
-		}
-		for (i, &child) in children_a.iter().enumerate() {
-			if i % 2 == 1 {
-				undo.reparent(&mut doc, child, parent_b);
-			}
-		}
-		for child in [children_b[4], children_b[1], children_b[0]] {
-			undo.reparent(&mut doc, child, Ref::none());
-		}
-		// Move an already-moved child a second time to verify first-seen parent order is preserved.
-		undo.reparent(&mut doc, children_a[3], parent_a);
-		undo.reparent(&mut doc, children_a[3], Ref::none());
-
-		undo.restore(&mut doc);
-
-		assert_eq!(doc.dom.get_by_ref(parent_a).unwrap().children(), children_a.as_slice(), "parent A children order must match exactly");
-		assert_eq!(doc.dom.get_by_ref(parent_b).unwrap().children(), children_b.as_slice(), "parent B children order must match exactly");
-		assert_eq!(doc.dom.root().children(), initial_root_children.as_slice(), "root must have no leftover staging folder");
-	}
+fn system_name(emitter: &super::particles::ParticleEmitter) -> &str {
+	emitter.path.rsplit('#').next().unwrap_or_default()
 }
+
+fn system_named(name: &str) -> u64 {
+	name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The timeline of an effect the playback takes out of the world and back (`spans`: [`world_spans`]), from `raw`, the one
+/// it would have in the world throughout.
+fn out_of_world_timeline(raw: &Timeline, spans: &[(f32, bool)], explosion: bool, start: f32) -> Timeline {
+	let moved = raw.clone().in_world(spans);
+	if explosion { moved.goes_off_entering(spans) } else { moved }.sorted(start)
+}
+
 
 #[cfg(test)]
 mod nonfinite_tests {
@@ -7789,5 +7665,135 @@ mod nonfinite_tests {
 		let keys: Vec<crate::video::CameraKey> = serde_json::from_str(&text).unwrap();
 		let (keys, _) = crate::video::normalize_camera_track(keys, true);
 		assert_eq!(keys.iter().map(|key| key.fov).collect::<Vec<_>>(), [70.0, 120.0, 1.0, 55.0, 70.0]);
+	}
+}
+
+#[cfg(test)]
+mod rate_tests {
+	use super::*;
+
+	/// The rule as it reads: 1 comes off the count, and a particle leaves, for as long as it is past a whole one.
+	fn one_by_one(mut count: f64) -> (u64, f64) {
+		let mut emitted = 0;
+		while count > 1.0 + RATE_WHOLE {
+			count -= 1.0;
+			emitted += 1;
+		}
+		(emitted, count)
+	}
+
+	/// [`RateScan::step`] of an emitter that is on all along, each particle taken off the count and listed by itself.
+	#[allow(clippy::too_many_arguments)]
+	fn step_one_by_one(scan: &mut RateScan, frames: &[f32], timeline: &Timeline, now: f32, longest: f32, rate: f64, monotonic: bool, mut direct: impl FnMut(f32, f32, f32, u64)) {
+		while scan.live.front().is_some_and(|birth| (now - birth.pt).max(0.0) > longest) {
+			scan.live.pop_front();
+		}
+		scan.capped = false;
+		for &frame in &frames[scan.index..] {
+			let cur_s = timeline.spawn_time(0.0, frame);
+			if let Some(previous) = scan.previous {
+				let (counted, rest) = emission_step(cur_s - timeline.spawn_time(0.0, previous), frame - previous);
+				scan.accumulated += rate * (scan.deferred + counted);
+				scan.deferred = rest;
+				let pt = timeline.particle_time(0.0, frame);
+				while scan.accumulated > 1.0 + RATE_WHOLE {
+					scan.accumulated -= 1.0;
+					scan.stream += 1;
+					if (now - pt).max(0.0) <= longest {
+						if monotonic && !scan.capped {
+							if scan.live.len() < RATE_HELD {
+								scan.live.push_back(RateBirth { frame, pt, cur_s, stream: scan.stream });
+							} else {
+								scan.capped = true;
+							}
+						} else if !monotonic {
+							direct(frame, pt, cur_s, scan.stream);
+						}
+					}
+				}
+			}
+			scan.previous = Some(frame);
+		}
+		scan.index = frames.len();
+	}
+
+	/// Everything a scan holds, by its bits, its births last.
+	type Held = (u64, u64, Option<u32>, u64, bool, Vec<(u32, u32, u32, u64)>);
+	fn held(scan: &RateScan) -> Held {
+		let births = scan.live.iter().map(|birth| (birth.frame.to_bits(), birth.pt.to_bits(), birth.cur_s.to_bits(), birth.stream)).collect();
+		(scan.accumulated.to_bits(), scan.deferred.to_bits(), scan.previous.map(f32::to_bits), scan.stream, scan.capped, births)
+	}
+
+	#[test]
+	fn whole_particles_leave_a_count_as_one_by_one() {
+		let mut counts = vec![0.0, -3.5, 1.0, 1.0 + RATE_WHOLE, 2.0, 2.0 + RATE_WHOLE, f64::MIN_POSITIVE];
+		for whole in [1.0f64, 2.0, 3.0, 7.0, 64.0, 1000.0, 65_536.0, 1_000_000.0] {
+			for past in [0.0, 1e-12, 0.9e-9, 1e-9, 1.1e-9, 1e-7, 0.25, 1.0 / 3.0, 0.5, 0.999_999_999, 0.999_999_999_5] {
+				counts.extend([whole + past, (whole + past).next_up(), (whole + past).next_down()]);
+			}
+		}
+		counts.extend((1..4000).map(|at| at as f64 * 0.137 * (at % 13) as f64));
+		for count in counts {
+			let (emitted, left) = whole_particles(count);
+			let (expected, kept) = one_by_one(count);
+			assert_eq!((emitted, left.to_bits()), (expected, kept.to_bits()), "{count}");
+		}
+	}
+
+	/// Far past what can be taken off one by one: the count is still split exactly, up to 2^53, and is 2^53 from there on.
+	#[test]
+	fn a_huge_count_leaves_a_whole_particle_or_less() {
+		let most = (1u64 << 53) as f64;
+		for count in [4.0e11 + 0.25, 1e15 + 0.5, most - 1.0] {
+			let (emitted, left) = whole_particles(count);
+			assert!(left > 0.0 && left <= 1.0 + RATE_WHOLE, "{count} leaves {left}");
+			assert_eq!(emitted as f64 + left, count);
+		}
+		for count in [most, most * 2.0, 1e30, f64::MAX, f64::INFINITY] {
+			assert_eq!(whole_particles(count), ((1 << 53) - 1, 1.0), "{count}");
+		}
+		assert_eq!(whole_particles(f64::NAN).0, 0);
+	}
+
+	#[test]
+	fn crowding_leaves_two_births_a_second_in_a_small_stream() {
+		let frames: Vec<_> = (0..=216).map(|i| i as f32 / 60.0).collect();
+		let timeline = Timeline { enabled: vec![(0.0, true)], ..Default::default() };
+		// 3.6 seconds beside fifty 80/s streams at 40 studs at level 1 (notes/cost.md, Effects).
+		for (rate, expected) in [(0.0, 0), (0.5, 1), (1.0, 3), (1.75, 6), (2.0, 7), (4.0, 7), (8.0, 7), (12.0, 8), (24.0, 17)] {
+			let mut scan = RateScan::new(0.0, rate, 0.06);
+			scan.step(&frames, |_| 0.2, &timeline, 0.0, 3.6, f32::NEG_INFINITY, 0.06, Rates { channel: None, file: rate }, true, |_, _, _, _| unreachable!());
+			assert_eq!(scan.stream, expected, "rate {rate}");
+		}
+	}
+
+	#[test]
+	fn a_rate_scan_steps_as_one_by_one() {
+		let slowed = Timeline { enabled: vec![(0.0, true)], time_scale: vec![(0.0, 1.0), (0.4, 0.3)], spawn_scale: vec![(0.0, 1.0), (0.4, 0.3)], ..Default::default() };
+		let steady = Timeline { enabled: vec![(0.0, true)], ..Default::default() };
+		for (timeline, gap) in [&steady, &slowed].into_iter().flat_map(|timeline| [0.004f32, 1.0 / 60.0, 0.022, 0.5, 7.0, 300.0].map(|gap| (timeline, gap))) {
+			let mut frames = vec![0.0f32];
+			for step in [1.0 / 60.0, gap, 1.0 / 60.0, 1.0 / 60.0, gap, gap, 1.0 / 60.0, 1.0 / 60.0] {
+				frames.push(frames[frames.len() - 1] + step);
+			}
+			for rate in [0.3f32, 1.0, 7.0, 30.0, 59.9, 60.0, 400.0, 5000.0] {
+				for (longest, monotonic) in [(0.05f32, true), (10.0, true), (1000.0, true), (0.05, false), (1000.0, false)] {
+					let at = format!("gap {gap}, Rate {rate}, Lifetime {longest}, monotonic {monotonic}");
+					let (mut scan, mut plain) = (RateScan::new(0.0, rate, longest), RateScan::new(0.0, rate, longest));
+					for through in [2, 4, 7, frames.len()] {
+						let now = timeline.particle_time(0.0, frames[through - 1]);
+						let (mut direct, mut expected) = (Vec::new(), Vec::new());
+						scan.step(&frames[..through], |_| 1.0, timeline, 0.0, now, f32::NEG_INFINITY, longest, Rates { channel: None, file: rate }, monotonic, |frame, pt, cur_s, stream| direct.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream)));
+						step_one_by_one(&mut plain, &frames[..through], timeline, now, longest, f64::from(rate), monotonic, |frame, pt, cur_s, stream| {
+							if expected.len() < RATE_HELD {
+								expected.push((frame.to_bits(), pt.to_bits(), cur_s.to_bits(), stream));
+							}
+						});
+						assert!(held(&scan) == held(&plain), "{at}, through frame {through}");
+						assert!(direct == expected, "{at}, through frame {through}");
+					}
+				}
+			}
+		}
 	}
 }

@@ -22,7 +22,8 @@ pub fn get<'a>(instance: &'a Instance, name: &str) -> Option<&'a Variant> {
 /// A class's default for a property, remembered per thread: the database's walk up the superclasses
 /// took 0.6 us a lookup, a part's extraction a few (a 5,000-part map's MeshParts lack
 /// MaterialVariantSerialized, its Parts a dozen properties).
-pub(crate) fn default(class: rbx_dom_weak::Ustr, name: rbx_dom_weak::Ustr) -> Option<&'static Variant> {
+#[doc(hidden)]
+pub fn default(class: rbx_dom_weak::Ustr, name: rbx_dom_weak::Ustr) -> Option<&'static Variant> {
 	thread_local! {
 		static DEFAULTS: std::cell::RefCell<std::collections::HashMap<(rbx_dom_weak::Ustr, rbx_dom_weak::Ustr), Option<&'static Variant>>> = Default::default();
 	}
@@ -80,7 +81,13 @@ pub fn fade_keys(keys: &mut [(f32, f32, f32)], modifier: f32) {
 
 /// An effect's TimeScale: from 0, frozen, to 1, its normal speed.
 pub fn time_scale(instance: &Instance) -> f32 {
-	f32(instance, "TimeScale", 1.0).clamp(0.0, 1.0)
+	time_scale_of(f32(instance, "TimeScale", 1.0))
+}
+
+/// The TimeScale an effect runs at where `value` is set: held to 0 to 1. One that is not a number is 0: a Roblox client draws none
+/// of such an emitter's Rate particles, from the file or set by a script (studio-automation inbox-emit, 2026-12-27, two takes).
+pub fn time_scale_of(value: f32) -> f32 {
+	if value.is_nan() { 0.0 } else { value.clamp(0.0, 1.0) }
 }
 
 pub fn i32(instance: &Instance, name: &str, fallback: i32) -> i32 {
@@ -103,6 +110,20 @@ pub fn bool(instance: &Instance, name: &str, fallback: bool) -> bool {
 /// Whether an instance carries this attribute as the boolean `true` (not a number or a string).
 pub fn attribute_flag(instance: &Instance, name: &str) -> bool {
 	matches!(instance.properties.get(&rbx_dom_weak::ustr("Attributes")), Some(Variant::Attributes(attributes)) if matches!(attributes.get(name), Some(Variant::Bool(true))))
+}
+
+/// A number attribute of an instance.
+pub fn attribute_number(instance: &Instance, name: &str) -> Option<f32> {
+	match instance.properties.get(&rbx_dom_weak::ustr("Attributes")) {
+		Some(Variant::Attributes(attributes)) => match attributes.get(name)? {
+			Variant::Float64(value) => Some(*value as f32),
+			Variant::Float32(value) => Some(*value),
+			Variant::Int32(value) => Some(*value as f32),
+			Variant::Int64(value) => Some(*value as f32),
+			_ => None,
+		},
+		_ => None,
+	}
 }
 
 pub fn vec3(instance: &Instance, name: &str, fallback: Vec3) -> Vec3 {
@@ -154,6 +175,29 @@ pub fn reference(instance: &Instance, name: &str) -> Option<rbx_dom_weak::types:
 	}
 }
 
+/// A model made in code may hold only the BrickColor. Prefer an explicit colour to its nearest
+/// BrickColor, and either to the class default.
+pub(super) fn color_or_brick(instance: &Instance, name: &str, brick: &str) -> Vec3 {
+	let holds = |key: &str| instance.properties.contains_key(&rbx_dom_weak::ustr(key));
+	let fallback = Vec3::splat(163.0 / 255.0);
+	if !holds(name) && holds(brick) {
+		// An untyped playback value must not hide the class's default colour.
+		return color(instance, brick, color(instance, name, fallback));
+	}
+	color(instance, name, fallback)
+}
+
+/// A channel of a colour or an opacity as Roblox stores it in a byte: whole 255ths, cut down
+/// (a hair over, so that an exact 255th computed in floats keeps itself).
+pub fn cut_to_255ths(value: f32) -> f32 {
+	(value * 255.0 + 1e-3).floor() / 255.0
+}
+
+#[doc(hidden)]
+pub fn part_color(instance: &Instance) -> Vec3 {
+	color_or_brick(instance, "Color", "BrickColor")
+}
+
 /// A colour property as sRGB components in 0..1 (Color3 or Color3uint8, BrickColor as a fallback).
 pub fn color(instance: &Instance, name: &str, fallback: Vec3) -> Vec3 {
 	match get(instance, name) {
@@ -187,6 +231,9 @@ pub fn string(instance: &Instance, name: &str) -> Option<String> {
 /// holds, the class's defaults only when it holds none of them: an emitter saved with the old Texture
 /// alone draws that image, not TextureContent's default sparkles (particle-orient-texture), and one
 /// saved with them empty draws none.
+///
+/// An asset id comes as it is written, white space and all: a Roblox client loads nothing for some spellings
+/// ([`r_object_assets::ContentId::parse`]). Other content comes without the white space around it.
 pub fn content(instance: &Instance, names: &[&str]) -> Option<String> {
 	let uri = |value: &Variant| -> Option<String> {
 		let uri = match value {
@@ -195,8 +242,11 @@ pub fn content(instance: &Instance, names: &[&str]) -> Option<String> {
 			Variant::String(value) => value.clone(),
 			_ => return None,
 		};
-		let uri = uri.trim();
-		(!uri.is_empty()).then(|| uri.to_string())
+		let trimmed = uri.trim();
+		if trimmed.get(..13).is_some_and(|scheme| scheme.eq_ignore_ascii_case("rbxassetid://")) {
+			return Some(uri);
+		}
+		(!trimmed.is_empty()).then(|| trimmed.to_string())
 	};
 	let own: Vec<&Variant> = names.iter().filter_map(|name| instance.properties.get(&rbx_dom_weak::ustr(name))).collect();
 	if !own.is_empty() {
@@ -290,6 +340,36 @@ mod tests {
 	use rbx_dom_weak::types::{Content, ContentId};
 
 	use super::{content, transparency};
+
+	/// Playback without a stored BrickColor can supply an untyped number or triple. Neither
+	/// should turn the default head colour grey.
+	#[test]
+	fn clothing_untyped_palette_values_keep_the_body_default() {
+		use rbx_dom_weak::types::{Variant, Vector3};
+		let plain = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("BodyColors"));
+		let expected = super::color(plain.root(), "HeadColor3", glam::Vec3::ZERO);
+		for value in [Variant::Float32(23.0), Variant::Vector3(Vector3::new(0.0, 0.0, 1.0))] {
+			let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("BodyColors").with_property("HeadColor", value));
+			assert_eq!(super::color_or_brick(dom.root(), "HeadColor3", "HeadColor"), expected);
+		}
+	}
+
+	/// An asset id leaves the scene as the file writes it, so one a client loads nothing for never comes to read as an asset:
+	/// not for the white space cut off it, and not for a lenient reading (that is a command's input's alone).
+	#[test]
+	fn an_asset_id_comes_as_the_file_writes_it() {
+		let read = |uri: &str| {
+			let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri(uri)));
+			content(dom.root(), &["TextureContent", "Texture"])
+		};
+		for uri in [" rbxassetid://1", "\nrbxassetid://1&version=2", "rbxassetid://1\t", "RBXASSETID://1", "rbxassetid://1/", "rbxassetid://1?version=2"] {
+			assert_eq!(read(uri).as_deref(), Some(uri));
+			assert!(r_object_assets::ContentId::parse(uri).is_err(), "{uri:?}");
+		}
+		// what isn't an asset id has no such reading: the white space around it goes, as ever
+		assert_eq!(read(" rbxasset://textures/face.png ").as_deref(), Some("rbxasset://textures/face.png"));
+		assert_eq!(read("  "), None);
+	}
 
 	/// A file's own texture properties before the class's defaults (particle-orient-texture)
 	#[test]

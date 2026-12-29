@@ -46,8 +46,8 @@ r-object renders Roblox 3D objects (`.rbxm` / `.rbxmx` models, places, asset ids
 ```sh
 cargo build --release                                   # target/release/r-object
 cargo test --release --workspace -- --test-threads=1    # all tests; GPU tests fall back to a software adapter
-cargo test --release -p r-object --lib -- <filter>           # one area of r-object's tests
-cargo test --profile iter -p r-object --lib -- <filter>      # the same while iterating: r-object's crates at opt-level 1, release semantics
+cargo test --release --lib -- <filter>           # one area of r-object's tests (its library is several crates: `-p r-object` alone has almost none of them)
+cargo test --profile iter --lib -- <filter>      # the same while iterating: r-object's crates at opt-level 1, release semantics
 cargo clippy --release --workspace --all-targets        # existing warnings are tolerated, add none
 cargo run -p r-object --release --example tools              # list the scan and probe tools
 target/release/r-object render fixtures/shapes.rbxmx --views iso --out out/check   # a quick render
@@ -57,10 +57,12 @@ Tests that need a Studio install or the network skip themselves without them. Pa
 
 ## Layout
 
-- `crates/r-object`: the `r-object` binary and library. `scene/` reads files into a scene (extraction, playback, GUIs, collision), `render/` draws it with wgpu (shaders in `crates/r-object/shaders`), `cost/` estimates Roblox's draw calls and occlusion, `service/` is the render service and its client, `studio/` the Studio parity harness and the calibration experiments (`studio/calibrate.rs`, `experiment()` lists them), `video.rs` and `mp4.rs` the video output.
+- `crates/r-object`: the `r-object` binary and library. The library is cut into crates by layer (`crates/r-object-base` at the bottom, then `-scene`, `-draw`, `-render` and the rest; `-tests-*` hold tests that need several of them), so that an edit compiles its own crate and those above it. Every source file stays in `crates/r-object/src` under its old path, `src/crate_<name>.rs` is a crate's root, and `crate::a::b` means what it did before; `split.json` tells the tools. `scene/` reads files into a scene (extraction, playback, GUIs, collision), `render/` draws it with wgpu (shaders in `crates/r-object/shaders`), `cost/` estimates Roblox's draw calls and occlusion, `service/` is the render service and its client, `studio/` the Studio parity harness and the calibration experiments (`studio/calibrate.rs`, `experiment()` lists them), `video.rs` and `mp4.rs` the video output.
 - `crates/r-object/examples/tools`: one example binary holding the scan, dump and probe tools.
 - `crates/r-object-mesh`, `crates/r-object-image`, `crates/r-object-assets`: mesh decoding, texture decoding, and content resolution with downloads, caches and the cookie.
 - `crates/r-object-archive`: Roblox archives (`.rbx`) read into the standalone place or model they hold, and written ([docs/archives.md](docs/archives.md)).
+- `crates/r-object-web`: the renderer in a web page, WebAssembly drawing with the browser's WebGPU ([docs/web.md](docs/web.md)). A workspace of its own with its own lock file, so the root's cargo commands don't build it. What it is built from may not start a thread or read std's clock on the way to a page's frame: use `crate::par::apart` and `web_time` (`node tools/ci/web-calls.mjs` checks).
+- `crates/r-object-deps`: no code, only every outside library with the features the whole build turns on. Built beside a small crate (`cargo test -p r-object-mesh -p r-object-deps`), it has cargo take the libraries that are there already. After a change to a dependency, `node tools/ci/deps-crate.mjs` writes its manifest again (tools/ci/test.mjs fails until then).
 - `tools/`: Python measurement and analysis scripts, Luau probes for the capture Studio, a Windows sampling profiler; `tools/resources/`: resource budgets (disk writes, disk space, memory and page faults of renders through the service).
 - `vendor/x264`: the optional in-process H.264 encoder's entry points and build script (GPL-2.0-or-later when linked).
 - `docs/`: the rules and formats behind the code; `fixtures/`: small hand-made test inputs.

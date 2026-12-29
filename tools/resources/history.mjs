@@ -4,8 +4,8 @@
 //   node tools/resources/history.mjs <history.jsonl | run.json | folder>... [--workload <id,...>] [--metric <key,...>]
 //   node tools/resources/history.mjs --github <owner/repo> [--branch main] [--limit 30] [--workload ...] [--metric ...]
 //
-// The files are what measure.mjs writes: --history appends a JSON line per run, --out a run file. A folder is searched
-// for both. --github downloads the "resource-figures" artifacts CI keeps for each run on main (with the gh CLI,
+// The files are what measure.mjs writes: --history appends a JSON line per run, --out a run file. A folder is searched,
+// with the folders in it, for both. --github downloads the "resource-figures" artifacts CI keeps for each run on main (with the gh CLI,
 // signed in) and reads their history lines. --metric picks the columns (metric keys, metrics.mjs); the default is the
 // gated figures.
 
@@ -26,8 +26,9 @@ function parseArgs(argv) {
 
 // Every run in `file`: a history line has `workloads: { id: metrics }`, a run file `workloads: { id: { metrics } }`
 function readRuns(file) {
-	const stat = fs.statSync(file);
-	if (stat.isDirectory()) return fs.readdirSync(file).flatMap(name => /\.(jsonl|json)$/.test(name) ? readRuns(path.join(file, name)) : []);
+	if (fs.statSync(file).isDirectory()) {
+		return fs.readdirSync(file, { recursive: true }).filter(name => /\.(jsonl|json)$/.test(name)).flatMap(name => readRuns(path.join(file, name)));
+	}
 	const text = fs.readFileSync(file, "utf8");
 	const records = file.endsWith(".jsonl") ? text.split("\n").filter(Boolean).map(line => JSON.parse(line)) : [JSON.parse(text)];
 	return records.filter(record => record.workloads).map(record => ({
@@ -62,6 +63,8 @@ if (!runs.length) {
 	console.error("usage: node tools/resources/history.mjs <history.jsonl | run.json | folder>... | --github <owner/repo>");
 	process.exit(2);
 }
+// CI keeps a run's file and its history line together: one run, one row
+runs = [...new Map(runs.map(run => [[run.date, run.commit, run.platform, Object.keys(run.workloads)].join(), run])).values()];
 runs.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 const keys = args.metric ? args.metric.split(",") : METRICS.filter(metric => metric.gate && metric.key !== "leftRunning").map(metric => metric.key);
 const ids = args.workload ? args.workload.split(",") : [...new Set(runs.flatMap(run => Object.keys(run.workloads)))];

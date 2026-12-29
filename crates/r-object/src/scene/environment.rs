@@ -5,6 +5,7 @@
 //! (`r-object studio open`): what parity is measured against.
 
 use glam::Vec3;
+use rbx_dom_weak::types::Variant;
 use rbx_dom_weak::{Instance, WeakDom};
 
 use super::props;
@@ -63,8 +64,12 @@ pub struct ViewportLighting {
 /// A ViewportFrame's Sky child lights its world at this share of its light in Lighting's world, its diffuse
 /// light and its reflections alike, metals metallic as at EnvironmentSpecularScale 1: "lighting inside the
 /// ViewportFrame acts similarly to when Lighting.EnvironmentSpecularScale and Lighting.EnvironmentDiffuseScale are
-/// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7).
-pub const VIEWPORT_SKY: f32 = 1.0;
+/// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7). Every light there is about
+/// half of Lighting's, as an Ambient (render::environment VIEWPORT_LIGHT, 1.02 against 1.98) and Neon (VIEWPORT_NEON): under
+/// Lighting's default sky and under a white one a SmoothPlastic part reads 0.50-0.51 of the light it has in the world, a black
+/// one's and a Metal one's reflections too (Studio's edit view, studio-public-api viewport-reflections).
+/// Only the image Reflectance mirrors keeps all of the sky.
+pub const VIEWPORT_SKY: f32 = 0.5;
 
 /// The attribute the engine leaves on a place's Lighting whose Technology it has turned into a LightingStyle.
 const MIGRATED_LIGHTING: &str = "RBX_LightingTechnologyUnifiedMigration";
@@ -87,11 +92,11 @@ pub(crate) fn migrate_lighting_style(lighting: &mut Instance) -> Option<u32> {
 		Some(Variant::Enum(technology)) => technology.to_u32(),
 		_ => TECHNOLOGY_COMPATIBILITY,
 	};
-	let (style, prioritize_quality) = match lighting.properties.get(&rbx_dom_weak::ustr("Technology")) {
+	let (style, prioritize_quality) = match technology {
 		// (Future)
-		Some(Variant::Enum(technology)) if technology.to_u32() == 4 => (0, true),
+		4 => (0, true),
 		// (ShadowMap)
-		Some(Variant::Enum(technology)) if technology.to_u32() == 3 => (LIGHTING_STYLE_SOFT, true),
+		3 => (LIGHTING_STYLE_SOFT, true),
 		_ => (LIGHTING_STYLE_SOFT, false),
 	};
 	lighting.properties.insert(rbx_dom_weak::ustr("LightingStyle"), Variant::Enum(Enum::from_u32(style)));
@@ -178,7 +183,8 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 /// float32 rounding, https://devforum.roblox.com/t/compatibility-lighting-brightness-is-not-migrated-correctly-when-opening-a-place-file-in-studio/4715913/2): clamped to 0-5, from 0.5 up 3.135266 + (0.5605744 - 3.135266) / (1 + (b / 92.74922)^3.400255)^3365850,
 /// below it b x 1.44611366946, in float32 throughout (`1 + ...` rounded before the outer power, which is what makes 1 come out
 /// 1.98125: in double it would be 1.84).
-pub(crate) fn compatibility_brightness(brightness: f32) -> f32 {
+#[doc(hidden)]
+pub fn compatibility_brightness(brightness: f32) -> f32 {
 	let b = brightness.clamp(0.0, 5.0);
 	if b >= 0.5 {
 		let inner: f32 = 1.0 + (b / 92.749_22_f32).powf(3.400_255);
@@ -217,8 +223,8 @@ impl Environment {
 
 	/// What a ViewportFrame draws: one directional light (`LightColor` along `LightDirection`), a flat
 	/// `Ambient`, no sky light (EnvironmentDiffuseScale and EnvironmentSpecularScale 0, Roblox's
-	/// ViewportFrame reference) unless the frame holds a Sky, no shadows, fog, Atmosphere, clouds or
-	/// post effects; the render leaves out its local lights, ambient occlusion and bloom too.
+	/// ViewportFrame reference) unless the frame holds a Sky, the default fog whatever Lighting's
+	/// (render::environment::VIEWPORT_FOG), no shadows, Atmosphere, clouds or post effects; the render leaves out its local lights, ambient occlusion and bloom too.
 	pub fn viewport_frame(lighting: ViewportLighting) -> Self {
 		// with a Sky child its light at [`VIEWPORT_SKY`] (its diffuse light by EnvironmentDiffuseScale, its
 		// reflections in the render: render::Renderer's sky_specular_colour) and metals metallic, as at
@@ -242,9 +248,9 @@ impl Environment {
 }
 
 impl Environment {
-	/// A ViewportFrame without a Sky: it shows no sky (its target is cleared to the frame's fill) and
-	/// takes no light from one ([`Environment::viewport_frame`]), so the default sky is not needed there:
-	/// should it fail to be made, the picture is the same and nothing is missing.
+	/// A ViewportFrame without a Sky: it shows no sky (its target is cleared to the frame's fill), takes no light
+	/// from one ([`Environment::viewport_frame`]) and mirrors plain white (render::environment::VIEWPORT_WHITE), so the
+	/// default sky is not needed there.
 	pub fn default_sky_unused(&self) -> bool {
 		self.viewport.as_ref().is_some_and(|viewport| viewport.sky.is_none())
 	}
@@ -363,13 +369,32 @@ pub enum PostEffect {
 impl Environment {
 	/// Reads a Lighting instance and its children (Sky, Atmosphere, enabled post effects).
 	pub fn from_lighting(dom: &WeakDom, lighting: &Instance) -> Self {
+		let mut environment = Self::from_properties(lighting);
+		for child in lighting.children().iter().filter_map(|&child| dom.get_by_ref(child)) {
+			environment.apply_child(child);
+		}
+		environment
+	}
+
+	/// What a Lighting without the property is drawn with, as the property's value (the ClockTime a file gives as TimeOfDay
+	/// among them): None for one it holds and for one not read here.
+	#[doc(hidden)]
+	pub fn unheld(lighting: &Instance, property: &str) -> Option<rbx_dom_weak::types::Variant> {
+		if lighting.class != "Lighting" || lighting.properties.contains_key(&rbx_dom_weak::ustr(property)) {
+			return None;
+		}
+		Self::from_properties(lighting).lighting_properties().into_iter().find_map(|(name, value)| (name == property).then_some(value))
+	}
+
+	/// Lighting's own properties, without its children.
+	fn from_properties(lighting: &Instance) -> Self {
 		let fallback = Self::default();
 		// what a Lighting that doesn't hold the property has, where the documentation states it: the property database's
 		// Ambient, GlobalShadows and ShadowSoftness are others (https://create.roblox.com/docs/reference/engine/classes/Lighting)
 		let holds = |name: &str| lighting.properties.contains_key(&rbx_dom_weak::ustr(name));
 		let color = |name: &str, documented: Vec3| if holds(name) { props::color(lighting, name, documented) } else { documented };
 		let number = |name: &str, documented: f32| if holds(name) { props::f32(lighting, name, documented) } else { documented };
-		let mut environment = Self {
+		Self {
 			technology: props::enum_value(lighting, "Technology", fallback.technology),
 			lighting_style: props::enum_value(lighting, "LightingStyle", fallback.lighting_style),
 			prioritize_lighting_quality: props::bool(lighting, "PrioritizeLightingQuality", fallback.prioritize_lighting_quality),
@@ -396,14 +421,7 @@ impl Environment {
 			effects: Vec::new(),
 			clouds: None,
 			viewport: None,
-		};
-		for &child in lighting.children() {
-			let Some(child) = dom.get_by_ref(child) else {
-				continue;
-			};
-			environment.apply_child(child);
 		}
-		environment
 	}
 
 	/// The Lighting properties this environment reads from ([`Environment::from_lighting`] of a
@@ -449,7 +467,8 @@ impl Environment {
 	}
 
 	/// Applies the post effects of the current camera, which work there as in Lighting; a ColorGradingEffect works in Lighting alone.
-	pub(crate) fn apply_camera(&mut self, dom: &WeakDom, camera: &Instance) {
+	#[doc(hidden)]
+	pub fn apply_camera(&mut self, dom: &WeakDom, camera: &Instance) {
 		for child in camera.children().iter().filter_map(|&child| dom.get_by_ref(child)) {
 			if props::is_a(child, "PostEffect") && child.class != "ColorGradingEffect" {
 				self.apply_child(child);
@@ -458,7 +477,8 @@ impl Environment {
 	}
 
 	/// The Sky a ViewportFrame holds, turned as Lighting's Sky is: a frame has no SkyboxOrientation of its own.
-	pub(crate) fn viewport_sky(document: &super::load::Document, frame: &Instance) -> Option<Sky> {
+	#[doc(hidden)]
+	pub fn viewport_sky(document: &super::load::Document, frame: &Instance) -> Option<Sky> {
 		let sky = Self::from_lighting(&document.dom, frame).sky?;
 		let lighting = document.lighting.and_then(|lighting| document.dom.get_by_ref(lighting));
 		let global = lighting.and_then(|lighting| Self::from_lighting(&document.dom, lighting).sky);
@@ -523,17 +543,52 @@ impl Environment {
 	}
 }
 
+/// The hour Lighting reads after a script gave it `hours` as ClockTime: Roblox holds a whole second of the day, the one the
+/// 32-bit product with 3600 lies in (12.28 is 12:16:48, 17.3 is 17:17:59), and 0 outside the day.
+fn clock_set_to(hours: f32) -> f32 {
+	let second = if (0.0..24.0).contains(&hours) { (hours * 3600.0).floor() } else { 0.0 };
+	(f64::from(second) / 3600.0) as f32
+}
+
+/// Take a file's `ClockTime` as Lighting takes one that a script writes. A number that isn't finite stays, for the default hour to stand in
+/// for it, and what a playback writes later is taken as it is: it holds the hour Lighting read, not the one a script wrote.
+pub(super) fn set_clocks(dom: &mut WeakDom) {
+	let clock = rbx_dom_weak::ustr("ClockTime");
+	for child in dom.root().children().to_vec() {
+		let Some(lighting) = dom.get_by_ref_mut(child).filter(|child| child.class == "Lighting") else { continue };
+		match lighting.properties.get_mut(&clock) {
+			Some(Variant::Float32(hours)) if hours.is_finite() => *hours = clock_set_to(*hours),
+			_ => {}
+		}
+	}
+}
+
 /// `ClockTime` if stored, else parsed from `TimeOfDay` ("14:30:00").
 fn clock_time(lighting: &Instance) -> Option<f32> {
 	if lighting.properties.contains_key(&rbx_dom_weak::ustr("ClockTime")) {
 		return Some(props::f32(lighting, "ClockTime", 14.0));
 	}
-	let text = props::string(lighting, "TimeOfDay")?;
-	let mut parts = text.split(':').map(|part| part.trim().parse::<f32>().unwrap_or(0.0));
-	let hours = parts.next()?;
-	let minutes = parts.next().unwrap_or(0.0);
-	let seconds = parts.next().unwrap_or(0.0);
-	Some(hours + minutes / 60.0 + seconds / 3600.0)
+	Some(time_of_day(&props::string(lighting, "TimeOfDay")?).unwrap_or(0.0))
+}
+
+/// The ClockTime a `TimeOfDay` gives, as Studio (0.751) reads it: whole hours, minutes and seconds, the last ones left out or
+/// not, brought into the day ("26:00:00" is 2, "-1:00:00" 23). None for text it refuses, and for text longer than any time.
+#[doc(hidden)]
+pub fn time_of_day(text: &str) -> Option<f32> {
+	if text.len() > 64 {
+		return None;
+	}
+	let parts: Result<Vec<i32>, _> = text.split(['-', ':', ',', '.']).filter(|part| !part.is_empty()).take(3).map(str::parse).collect();
+	let parts = parts.ok().filter(|parts| !parts.is_empty())?;
+	let part = |index: usize| parts.get(index).map_or(0, |&part| i64::from(part));
+	let (mut hours, mut minutes, mut seconds) = (part(0), part(1), part(2));
+	let time = hours * 3600 + minutes * 60 + seconds;
+	let time = if text.starts_with('-') { -time } else { time };
+	if !(0..86_400).contains(&time) {
+		let time = time.rem_euclid(86_400);
+		(hours, minutes, seconds) = (time / 3600, time / 60 % 60, time % 60);
+	}
+	Some(hours as f32 + minutes as f32 / 60.0 + seconds as f32 / 3600.0)
 }
 
 fn read_sky(sky: &Instance) -> Sky {
@@ -576,8 +631,26 @@ mod tests {
 		let with_sky = Environment::viewport_frame(ViewportLighting { sky: Some(Sky::default()), ..lighting });
 		// (the docs' ui/viewport-frames: with a Sky, lighting "acts similarly to when Lighting.EnvironmentSpecularScale and
 		// Lighting.EnvironmentDiffuseScale are both set to 1")
-		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (1.0, 1.0));
+		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (0.5, 1.0));
 		assert!(with_sky.sky.is_some());
+	}
+
+	/// Of a part and a piece of each adornment and constraint class, a visible attachment's and a visible bone's, a
+	/// ViewportFrame's world keeps the part.
+	#[test]
+	fn a_viewport_frame_leaves_out_every_adornment_and_constraint() {
+		use crate::scene::adornments::DRAWN;
+		let mut model = crate::scene::build::ModelBuilder::new("Shown");
+		let holder = model.part(&crate::scene::build::PartSpec::default());
+		let visible = model.child(holder, rbx_dom_weak::InstanceBuilder::new("Attachment").with_property("Visible", true));
+		let document = model.into_document();
+		let piece = crate::scene::adornments::attachment(&document, visible, document.dom.get_by_ref(visible).unwrap()).expect("a visible attachment's sphere");
+		let classes = ["Part"].into_iter().chain(DRAWN).chain(crate::scene::constraints::DRAWN).chain(["Attachment", "Bone", "MeshPart"]);
+		let mut scene = crate::scene::Scene { parts: classes.map(|class| std::sync::Arc::new(crate::scene::Part { class: class.into(), ..piece.clone() })).collect(), ..Default::default() };
+		assert!(scene.has_more_than_parts());
+		scene.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ONE, light_direction: Vec3::ONE, sky: None });
+		assert_eq!(scene.parts.iter().map(|part| part.class.as_str()).collect::<Vec<_>>(), ["Part", "MeshPart"]);
+		assert!(!scene.has_more_than_parts());
 	}
 
 	#[test]

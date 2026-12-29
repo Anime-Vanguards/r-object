@@ -1,0 +1,34 @@
+{
+ "animated-textures/flipbook-Grid2x2-Loop": {
+  "now": "animated-textures/flipbook-Grid2x2-Loop-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-Grid2x2-PingPong": {
+  "now": "animated-textures/flipbook-Grid2x2-PingPong-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-Grid4x4-Loop": {
+  "now": "animated-textures/flipbook-Grid4x4-Loop-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-Grid4x4-OneShot": {
+  "now": "animated-textures/flipbook-Grid4x4-OneShot-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-Grid4x4-PingPong": {
+  "now": "animated-textures/flipbook-Grid4x4-PingPong-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-Grid8x8-OneShot": {
+  "now": "animated-textures/flipbook-Grid8x8-OneShot-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-grid4x4-tinted": {
+  "now": "animated-textures/flipbook-grid4x4-tinted-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ },
+ "animated-textures/flipbook-none-same-texture": {
+  "now": "animated-textures/flipbook-none-same-texture-attachment",
+  "why": "a flipbook emitted from a Part starts its particle at a random spot; the same flipbook on an Attachment"
+ }
+}

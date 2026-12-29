@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, ignoredNote, marker, measuredGroup, measuredModules, ownArtNote, markShared, notRendered, quoted, readLogs, registered, union } from './collect.mjs';
+import { DOC_TESTS, FITTED_ON, MODULES, NEEDS_SKY, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, knownToDiffer, marker, markerReason, markShared, measuredGroup, measuredModules, needsInstall, notRendered, ownArtNote, quoted, readLogs, registered, sourceTests, union } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -36,7 +36,7 @@ test('a log gives every test its result, an ignored one with its reason before t
 			'failed: panicked with the wrong message render::post::panics',
 			'',
 		].join('\n'));
-		writeFileSync(join(dir, 'run.txt'), 'test render::sky::haze ... ignored, needs a Studio install\ntest render::sky::glare ... FAILED\n');
+		writeFileSync(join(dir, 'run.txt'), 'test render::sky::haze ... ignored, needs a Studio install\ntest render::sky::glare ... FAILED\ntest render::sky::sun ... ok\n');
 		assert.deepEqual(Object.fromEntries(readLogs(dir)), {
 			'render::post::blur_12': 'ok',
 			'render::post::plain': 'ignored',
@@ -45,19 +45,34 @@ test('a log gives every test its result, an ignored one with its reason before t
 			'render::post::panics': 'failed',
 			'render::sky::haze': 'ignored',
 			'render::sky::glare': 'failed',
+			'render::sky::sun': 'ok',
 		});
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test('an ignored test is known to differ, or not measured while it waits for a Studio recording', () => {
-	assert.equal(ignoredNote('known failing: 10 pieces'), 'known to differ: known failing: 10 pieces');
-	assert.equal(ignoredNote('pending Studio recording x: y'), 'not measured: pending Studio recording x: y');
-	assert.equal(ignoredNote("undecided: Studio's own takes differ"), "not decided: Studio's own takes differ");
+test('a test says why it is not measured with a reason of the list, and any other text stops the run', () => {
+	assert.deepEqual(markerReason('Not measured (no-recording).', 'f.rs:3'), { reason: 'no-recording' });
+	assert.deepEqual(markerReason('not measured (recording-unclear): The two fogs look the same in it. Points: its top.', 'f.rs:3'), { reason: 'recording-unclear', note: 'The two fogs look the same in it.' });
+	assert.throws(() => markerReason('Not measured (waits for a rule).', 'f.rs:3'), /f\.rs:3/);
+	assert.throws(() => markerReason('Not measured: its views wait for a rule.', 'f.rs:3'), /f\.rs:3: .*must read "not measured \(<reason>\)"/);
+	assert.throws(() => markerReason('pending a better idea', 'f.rs:3'), /must read/);
+	// the texts from before the list
+	assert.deepEqual(markerReason('pending Studio recording x: y', 'f.rs:3'), { reason: 'no-recording' });
+	assert.deepEqual(markerReason("undecided: Studio's own takes differ", 'f.rs:3'), { reason: 'recordings-disagree' });
+	assert.deepEqual(markerReason('Not measured: the saved variant maps were unverified in the client recording.', 'f.rs:3'), { reason: 'textures-unconfirmed' });
+	// (a test known to differ is measured)
+	assert.equal(markerReason('known failing: 10 pieces', 'f.rs:3'), null);
 });
 
-test('a measured rule ignored as known to differ, or one no allowed source can record, is a miss in its row with its reason, counted once', () => {
+test('a test known to differ says how many of its points match, or a sentence, and never the text for whoever fixes it', () => {
+	assert.deepEqual(knownToDiffer('known failing: 2 of 6 points differ: [1, 2, 3]: [0, 0, 0], Studio [9, 9, 9]'), { match: 4, total: 6, unit: 'points' });
+	assert.deepEqual(knownToDiffer('known failing: r-object draws the clouds of every moment in one place, take one'), { note: 'The clouds stand still in r-object.' });
+	assert.deepEqual(knownToDiffer('known failing: recorded 4, r-object 9'), {});
+});
+
+test('a measured rule known to differ is a miss, one that is not measured stays in the total with its reason, and each counts once', () => {
 	const source = [
 		'//! Rules against recordings maintainers made with our own automation tool (studio-automation).',
 		'#[test]',
@@ -68,7 +83,7 @@ test('a measured rule ignored as known to differ, or one no allowed source can r
 		'#[test]',
 		'#[ignore = "known failing: recorded 2, r-object 5"]',
 		'fn differs_too() {}',
-		'/// Draws its own levels. Not measured: no allowed source makes a texture of chosen mip levels.',
+		'/// Draws its own levels. Not measured (not-recordable): Nobody can choose the smaller versions of a texture.',
 		'#[test]',
 		'fn passes_unmeasured() {}',
 	].join('\n');
@@ -79,20 +94,25 @@ test('a measured rule ignored as known to differ, or one no allowed source can r
 	rmSync(dir, { recursive: true, force: true });
 	const { automated, group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source, results);
 	assert.equal(automated, true);
-	assert.deepEqual([group.total, group.match, group.unscored], [4, 1, undefined]);
-	assert.deepEqual(group.failing.map((t) => [t.name, t.note]), [['differs', 'known to differ: known failing: recorded 4, r-object 9'], ['differs too', 'known to differ: known failing: recorded 2, r-object 5'], ['passes unmeasured', 'not measured: no allowed source makes a texture of chosen mip levels']]);
-	// (a module whose frames are not an accepted recording counts every test as a miss, not measured: never a higher share)
+	assert.deepEqual([group.total, group.match, group.notApplicable], [4, 1, undefined]);
+	assert.deepEqual(group.failing.map((t) => t.name), ['differs', 'differs too']);
+	assert.deepEqual(group.notMeasured.map((t) => [t.name, t.reason, t.note]), [['passes unmeasured', 'not-recordable', 'Nobody can choose the smaller versions of a texture.']]);
+	// (in a module whose frames are no accepted recording no test is measured, and all stay in the total: never a higher share)
 	const old = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('maintainers made with our own automation tool (studio-automation)', 'a Roblox 0.747 client'), results);
-	assert.deepEqual([old.group.total, old.group.match, old.group.failing.length, old.group.unscored, old.automated], [4, 0, 4, undefined, false]);
-	assert.ok(old.group.failing.every((t) => t.note.startsWith('not measured: ')));
+	assert.deepEqual([old.group.total, old.group.match, old.group.failing.length, old.group.notMeasured.length, old.automated], [4, 0, 0, 4, false]);
+	assert.ok(old.group.notMeasured.every((t) => t.reason === 'old-source'));
 });
 
-test('the page says how many blocks are judged by their faces, how many match and how many nothing can decide', () => {
-	assert.equal(facesNote([{ doc: 'Decides "a". Points: its top.', ok: true }]), null);
-	const doc = 'Decides "a". Judged by its faces.';
-	const note = facesNote([{ doc, ok: true }, { doc, ok: false, ignore: 'known failing: 3 darker' }, { doc, ok: false, ignore: "undecided: Studio's own takes differ" }, { doc, ok: false }, { doc: 'Decides "b".', ok: true }]);
-	assert.match(note, /^Studio places many textures differently each time.*For 4 recorded blocks/);
-	assert.match(note, /3 of the 4 can be decided that way, and 1 match\. The other 1 stay misses/);
+test('the page says how many blocks are judged by their faces, and how many of them the recordings settle', () => {
+	assert.equal(facesNote([{ doc: 'Decides "a". Points: its top.', away: false }]), null);
+	const doc = 'Decides "a". Compares the statistics of its faces (mean, contrast and texture measures).';
+	const note = facesNote([{ doc, away: false }, { doc, away: false }, { doc, away: true }, { doc, away: false }, { doc: 'Decides "b".', away: false }]);
+	assert.match(note, /^Roblox places many textures differently each time.*For 4 recorded blocks/);
+	assert.match(note, /Roblox's own recordings settle 3 of them that way/);
+	// (r-object's own tests that are judged that way say so in the words the note counts them by)
+	const own = sourceTests(readFileSync(new URL('../../crates/r-object/src/render/recorded_materials_tests.rs', import.meta.url), 'utf8')).filter((t) => t.body.includes('\tshows_faces('));
+	assert.ok(own.length > 0);
+	assert.deepEqual(own.filter((t) => !facesNote([t])).map((t) => t.fn), []);
 });
 
 test('an item with several cases is covered for a remark only by a test that writes the case\'s whole name', () => {
@@ -120,21 +140,25 @@ test('a sentence several members share is covered for the members a test names',
 	assert.ok(coversRule([], ` ${own.quote} `, own));
 });
 
-test('only sentences of the docs about something no renderer can show are left unscored, each with its reason', () => {
+test('only sentences of the docs about something no renderer can show are outside the total, each with a reason of the list', () => {
 	const areas = [{ id: 'vfx', cases: [{ name: 'Jet.Rate' }, { name: 'Jet: It costs memory.', quote: 'it costs memory' }] }];
-	const of = (c) => notRendered({ cases: [{ name: 'Jet: It costs memory.', kind: 'performance advice', reason: 'a cost', ...c }] }, areas);
+	const of = (c) => notRendered({ cases: [{ name: 'Jet: It costs memory.', reason: 'performance-advice', ...c }] }, areas);
 	assert.equal(of({}).size, 1);
 	assert.throws(() => of({ name: 'Jet.Rate' }), /no sentence/);
 	assert.throws(() => of({ name: 'Jet: Gone.' }), /no sentence/);
-	assert.throws(() => of({ kind: 'hard to measure' }), /not one of/);
-	assert.throws(() => of({ reason: '' }), /no reason/);
+	assert.throws(() => of({ reason: 'hard to measure' }), /not one of/);
+	assert.throws(() => of({ reason: undefined }), /not one of/);
+	// (a reason of another repository's page is none of this one's, and an explanation is a sentence)
+	assert.throws(() => of({ reason: 'other-tool' }), /not one of/);
+	assert.throws(() => of({ note: 'a cost' }), /is no sentence/);
+	assert.equal(of({ note: 'It is a cost.' }).get('Jet: It costs memory.').note, 'It is a cost.');
 	// a member only as input: what decides who gets input and changes nothing in a picture
-	assert.equal(of({ name: 'Jet.Rate', kind: 'input' }).size, 1);
-	assert.equal(of({ name: 'Jet.Rate', kind: 'script value' }).size, 1);
-	assert.throws(() => of({ name: 'Jet.Rate', kind: 'networking' }), /only of kind input or script value/);
+	assert.equal(of({ name: 'Jet.Rate', reason: 'input' }).size, 1);
+	assert.equal(of({ name: 'Jet.Rate', reason: 'script-value' }).size, 1);
+	assert.throws(() => of({ name: 'Jet.Rate', reason: 'networking' }), /only input or script-value/);
 	// what r-interface's drawing decides alone: a sentence, never a member
-	assert.equal(of({ kind: 'drawn by r-interface' }).size, 1);
-	assert.throws(() => of({ name: 'Jet.Rate', kind: 'drawn by r-interface' }), /only of kind input or script value/);
+	assert.equal(of({ reason: 'interface' }).size, 1);
+	assert.throws(() => of({ name: 'Jet.Rate', reason: 'interface' }), /only input or script-value/);
 	const read = (file) => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 	notRendered(read('./not-rendered.json'), read('./documented.json').areas);
 });
@@ -145,7 +169,7 @@ const probes = [
 	{ probe: '3d-light/audit-sky-*', page: 'sky', cases: ['Sky.StarCount 0'] },
 ];
 
-test('a test decides the one queued case it names, from that scene\'s recording', () => {
+test('a test decides the one case it names, from that scene\'s recording', () => {
 	assert.equal(decides('PointLight.Range: "The range in studs."', probes), null);
 	assert.equal(decides(`Decides "PointLight.Range 4". Recording: 3d-light/audit-light-sources/${RECORDING} (repeat 3).`, probes), 'PointLight.Range 4');
 	assert.equal(decides(`Decides "Sky.StarCount 0". Recording: 3d-light/audit-sky-sky-starcount-0/${RECORDING}`, probes), 'Sky.StarCount 0');
@@ -165,13 +189,12 @@ test('the recording used to choose textured mesh roughness cannot decide either 
 	}
 });
 
-test('a test of something r-object draws with its own art is counted for its sentence alone, and the page says so by group', () => {
+test('a test of something r-object draws with its own art is counted for its sentence alone, and the page says so', () => {
 	assert.ok(drawsOwnArt(['Fire.Color']) && drawsOwnArt(['Part.Size', 'SurfaceType.Studs']) && drawsOwnArt(['CharacterMesh:GetChildren()']));
 	assert.ok(!drawsOwnArt(['Part.Size', 'SurfaceType.Smooth', 'Firework.Color', 'ImageHandleAdornment.Size']));
-	assert.equal(ownArtNote([{ name: 'Parts', own: 0 }]), null);
-	const note = ownArtNote([{ name: 'Parts', own: 5 }, { name: 'Sky', own: 0 }, { name: 'Effects', own: 30 }]);
-	assert.match(note, /^35 of the matching tests \(Parts: 5; Effects: 30\) are of things r-object draws with art of its own/);
-	assert.match(note, /Roblox's own art for it is not compared there\..*it alone says whether the picture matches\.$/);
+	assert.equal(ownArtNote(0), null);
+	assert.match(ownArtNote(1035), /^In 1,035 of the matching cases r-object draws a picture of its own where Roblox has one/);
+	assert.match(ownArtNote(35), /check the documented rule, not how Roblox's own picture looks\.$/);
 });
 
 // A checkout of r-object's sources in a temporary folder with two test modules, a documented one and a measured-rule one. `docs`
@@ -207,13 +230,12 @@ function page(root, listed = { docs: [], rules: [] }) {
 	return `${JSON.stringify(data, null, '\t')}\n`;
 }
 
-test('an unmeasured recording still covers its documented case exactly once, even with a passing install record', () => {
+test('a test that is not measured still covers its documented case exactly once, even with a passing install record', () => {
 	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
 	try {
 		const path = 'crates/r-object/src/render/lamp_docs_tests.rs';
 		const source = readFileSync(join(root, path), 'utf8');
-		const reason = 'the recording lacks frame times';
-		const recording = `Recording: 3d-light/audit-light-sources/${RECORDING}. Not measured: ${reason}.`;
+		const recording = `Recording: 3d-light/audit-light-sources/${RECORDING}. Not measured (recording-incomplete): It has no frame times.`;
 		writeFileSync(join(root, 'tools/parity-page/probes.json'), JSON.stringify({ probes: [probes[0]] }));
 		writeFileSync(join(root, path), source + [
 			'static LAMP: Shot = Shot::installed("audit-light-sources");',
@@ -225,7 +247,7 @@ test('an unmeasured recording still covers its documented case exactly once, eve
 			'#[ignore = "known failing: differs by 4"]',
 			'#[test]',
 			'fn long_range() {}',
-			`/// Not measured: ${reason}.`,
+			'/// Not measured: the recording lacks measured frame times.',
 			'#[test]',
 			'fn side_view() {}',
 		].join('\n'));
@@ -235,7 +257,105 @@ test('an unmeasured recording still covers its documented case exactly once, eve
 		const lights = data.categories.find((c) => c.id === 'documented').groups[0];
 		assert.deepEqual([lights.match, lights.total], [1, 4]);
 		assert.deepEqual(lights.passing.map((c) => c.name), ['lamp face side']);
-		assert.deepEqual(lights.failing.map((c) => [c.name, c.note]), ['short range', 'long range', 'side view'].map((name) => [name, `not measured: ${reason}`]));
+		assert.deepEqual(lights.failing, []);
+		assert.deepEqual(lights.notMeasured.map((c) => [c.name, c.reason, c.note]), [['short range', 'recording-incomplete', 'It has no frame times.'], ['long range', 'recording-incomplete', 'It has no frame times.'], ['side view', 'recording-incomplete', "It doesn't say how long each frame took."]]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a scene with one point known to be off is one open case, and the test that holds the point there is none', () => {
+	const scene = (open) => [
+		'static CARPET: Shot = Shot::new("carpet");',
+		'/// Lamp.Range.',
+		'#[test]',
+		`#[ignore = "known failing: 1 of 6 points differ: 2.2 too much blue (${open} holds it there)"]`,
+		'fn carpet() { CARPET.shows(&[]); }',
+		'/// The scene above but for one point.',
+		'#[test]',
+		'fn carpet_but_one_point() { CARPET.shows_but_one(&[], OPEN, 2.3); }',
+	].join('\n');
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	try {
+		const path = join(root, 'crates/r-object/src/render/lamp_docs_tests.rs');
+		const source = readFileSync(path, 'utf8');
+		const lamps = () => collect(new Map([...lampLogs, ['render::lamp_docs_tests::carpet', 'ignored'], ['render::lamp_docs_tests::carpet_but_one_point', 'ok']]), { root, tests: [DOC_ROW], modules: [RULE_ROW] }).data.categories.find((c) => c.id === 'documented').groups[0];
+		writeFileSync(path, source + scene('carpet_but_one_point'));
+		const lights = lamps();
+		assert.deepEqual([lights.match, lights.total], [1, 2]);
+		assert.deepEqual(lights.passing.map((c) => c.name), ['lamp face side']);
+		assert.deepEqual(lights.failing.map((c) => [c.name, c.match, c.total]), [['carpet', 5, 6]]);
+		writeFileSync(path, source + scene('nothing'));
+		assert.throws(lamps, /carpet_but_one_point holds a point that is known to differ, and no test/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+	const rule = (open) => `//! Rules against our own automation tool's recordings (studio-automation).\n${scene(open)}`;
+	const results = new Map([['render::m_tests::carpet', 'ignored'], ['render::m_tests::carpet_but_one_point', 'ok']]);
+	const { group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('carpet_but_one_point'), results);
+	assert.deepEqual([group.match, group.total, group.failing.map((t) => t.name)], [0, 1, ['carpet']]);
+	assert.equal(measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('carpet_but_one_point'), results, { installRun: true }).group.total, 2);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', rule('nothing'), results), /no test ignored as/);
+});
+
+test('every test module of this checkout is one the page can count', () => {
+	const read = (file) => readFileSync(new URL(`../../crates/r-object/src/${file}`, import.meta.url), 'utf8');
+	for (const [, file] of docTests()) for (const t of sourceTests(read(file))) needsInstall(t, read(file));
+	for (const [module, name] of measuredModules()) {
+		const source = read(`render/${module}.rs`);
+		measuredGroup(module, name, `render/${module}.rs`, source, new Map(sourceTests(source).map((t) => [`render::${module}::${t.fn}`, t.ignore ? 'ignored' : 'ok'])));
+	}
+});
+
+test('a measured rule recorded through the public API counts, and one that needs an install counts as our own PC found it', () => {
+	const source = '//! Against an unmodified Studio (studio-public-api my-capture).\nstatic A: Shot = Shot::new("a");\n\n/// A rule.\n#[test]\nfn a_rule() {\n\tA.shows(&[]);\n}\n';
+	const results = new Map([['render::m_tests::a_rule', 'ok']]);
+	const { automated, group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source, results);
+	assert.deepEqual([automated, group.total, group.match], [false, 1, 1]);
+	// the public run compares nothing of a scene that needs an install, so a pass there is no match: only a record of our own PC's run is
+	const sunlit = source.replace('Shot::new(', 'Shot::installed_at(').replace('/// A rule.', `/// A rule. ${NEEDS_SKY}`);
+	const rule = (installed) => measuredGroup('m_tests', 'M', 'src/m_tests.rs', sunlit, results, { installed }).group;
+	const found = (result) => ({ groups: { 'measured-m-tests': { studio: '1', date: '2026-01-01', commit: 'c', cases: { 'a rule': { result, note: 'It differs.' } } } }, stale: [] });
+	assert.deepEqual([rule(null).total, rule(null).match, rule(null).notMeasured.map((c) => c.reason)], [1, 0, ['needs-roblox']]);
+	assert.deepEqual([rule(found('pass')).match, rule(found('pass')).passing[0].installed.date], [1, '2026-01-01']);
+	assert.deepEqual([rule(found('fail')).match, rule(found('fail')).failing.map((c) => c.note)], [0, ['It differs.']]);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', sunlit.replace(NEEDS_SKY, ''), results), /does not say/);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('(studio-public-api my-capture)', ''), results), /does not say at its top/);
+});
+
+test('the scene board has every scene that decides a documented case', () => {
+	const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+	const scenes = new Set(read('../board/board.json').cases.map((c) => `${c.group}/${c.name}`));
+	const named = read('probes.json').probes.flatMap((p) => Object.entries(p.board ?? {}));
+	assert.ok(named.length > 0);
+	assert.deepEqual(named.filter(([, scene]) => !scenes.has(scene)), []);
+});
+
+test("a documented case a scene of the board shows takes that scene's result, and is measured when the board measures it", () => {
+	const scene = (name, more) => ({ group: 'particles', name, takes: 2, size: [640, 360], status: 'matches', tiles: { crowded: 0, far: 0, count: 60 }, ...more });
+	const board = {
+		client: { source: 'studio-public-api', studio: '0.751.0' },
+		otherClients: [{ id: 'other', source: 'studio-automation' }],
+		groups: [{ id: 'sky', title: 'Sky' }, { id: 'particles', title: 'Particles' }],
+		cases: [scene('faces', { client: 'other' }), scene('ahead', { status: 'differs', tiles: { crowded: 1, far: 0, count: 60, mostPast: [9, 2] } }), scene('fire', { status: 'varies', reason: 'moving content' })],
+	};
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	const cases = { 'Lamp faces the camera': 'particles/faces', 'Lamp.Offset 2': 'particles/ahead', 'Lamp at defaults': 'particles/fire' };
+	const written = (decided) => writeFileSync(join(root, 'tools/parity-page/probes.json'), JSON.stringify({ probes: [{ probe: '3d-draw/audit-lamps', page: 'lights', cases: [...Object.keys(cases), 'Lamp:Clear()'], board: decided }] }));
+	const lights = (more = {}) => collect(lampLogs, { root, board, tests: [DOC_ROW], modules: [RULE_ROW], ...more }).data.categories.find((c) => c.id === 'documented');
+	try {
+		written(cases);
+		const { groups: [group], how } = lights();
+		assert.deepEqual(group.passing.map((c) => c.name), ['lamp face side', 'Lamp faces the camera']);
+		assert.deepEqual(group.failing.map((c) => [c.name, c.match, c.total, c.path]), [['Lamp.Offset 2', 2, 3, group.passing[1].path]]);
+		assert.deepEqual(group.notMeasured.map((c) => [c.name, c.reason]), [['Lamp at defaults', 'recordings-disagree'], ['Lamp:Clear() (Studio)', 'no-recording'], ['Lamp.Range', 'no-test']]);
+		assert.ok(how.some((line) => /^2 cases have no test of their own: a scene in the Scenes part shows/.test(line)));
+		assert.ok(how.some((line) => /^1 of the 2 cases that compare with a recording here uses a recording made with our own automation tool/.test(line)));
+		assert.deepEqual(lights({ board: null }).groups[0].notMeasured.filter((c) => c.reason === 'no-recording').length, 4);
+		written({ 'Lamp.Offset 2': 'particles/gone' });
+		assert.deepEqual(lights().groups[0].notMeasured.filter((c) => c.name === 'Lamp.Offset 2 (Studio)').map((c) => c.reason), ['no-recording']);
+		written({ 'Lamp.Offset 3': 'particles/ahead' });
+		assert.throws(() => lights(), /does not have that case/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -249,7 +369,7 @@ test('a test module named only by the marker at the top of its file counts on th
 		const lights = data.categories.find((c) => c.id === 'documented').groups[0];
 		assert.deepEqual([lights.name, lights.match, lights.total], ['Lights', 1, 2]);
 		assert.deepEqual(lights.passing.map((t) => [t.name, t.path, t.line]), [['lamp face side', 'crates/r-object/src/render/lamp_docs_tests.rs', 6]]);
-		assert.deepEqual(lights.failing.map((t) => t.name), ['Lamp.Range']);
+		assert.deepEqual([lights.failing, lights.notMeasured.map((t) => [t.name, t.reason])], [[], [['Lamp.Range', 'no-test']]]);
 		const rules = data.categories.find((c) => c.id === 'rendering').groups;
 		assert.deepEqual(rules.map((g) => [g.name, g.match, g.total]), [['Lamp rules', 1, 1]]);
 	} finally {
@@ -273,12 +393,6 @@ test('parity.json reads the same byte for byte whether the lists or the markers 
 	assert.deepEqual(docTests().slice(0, DOC_TESTS.length), DOC_TESTS);
 	assert.deepEqual(measuredModules().slice(0, MODULES.length), MODULES);
 	assert.deepEqual(union([['b', 'B']], [['a', 'A'], ['b', 'B'], ['c', 'C']], 'MODULES'), [['b', 'B'], ['a', 'A'], ['c', 'C']]);
-});
-
-test('a module both a list and its marker name is one row when they agree', () => {
-	assert.deepEqual(union([DOC_ROW], [DOC_ROW], 'DOC_TESTS'), [DOC_ROW]);
-	assert.deepEqual(union([RULE_ROW], [RULE_ROW], 'MODULES'), [RULE_ROW]);
-	assert.deepEqual(union([DOC_ROW], [DOC_ROW, ['scene::x', 'scene/x.rs', 'vfx']], 'DOC_TESTS'), [DOC_ROW, ['scene::x', 'scene/x.rs', 'vfx']]);
 });
 
 test('a module a list and its marker name differently stops the run', () => {

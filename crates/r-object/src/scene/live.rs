@@ -30,7 +30,8 @@ use rbx_dom_weak::types::Ref;
 use serde::Deserialize;
 
 use super::load::Document;
-use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey};
+use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey, changes_nothing};
+use super::typed_delta::in_player_gui;
 use super::{Part, Scene};
 use crate::render::camera::CameraSpec;
 use crate::video::CameraKey;
@@ -43,7 +44,9 @@ pub fn single_doc_enabled() -> bool {
 }
 
 /// How [`Live`] stores the latest applied frame state alongside the file document.
-enum KeptDoc {
+#[doc(hidden)]
+#[allow(clippy::large_enum_variant)]
+pub enum KeptDoc {
 	/// Full duplicate document (when `R_OBJECT_LIVE_SINGLE_DOC=0`).
 	Dual(Document),
 	/// Sparse file-vs-applied delta over `Live::document` (default).
@@ -59,7 +62,8 @@ pub struct LiveFrame<'a> {
 	pub parents: &'a [String],
 	/// Instance references to set as the file's values: (instance, property, the instance it names), each a path
 	pub refs: &'a [(String, String, String)],
-	/// The playback's new entries: `{"actions": [...], "motion": [...], "frames": [...]}`
+	/// The playback's new entries: `{"playbackVersion": 2, "actions": [...], "motion": [...], "frames": [...]}`, the recorder's format in
+	/// its first take, and in the later ones or not ([`Playback::playback_version`])
 	pub playback: &'a [u8],
 	/// The camera's new keys (camera.json's form)
 	pub camera: &'a [u8],
@@ -68,17 +72,20 @@ pub struct LiveFrame<'a> {
 /// The playback entries of one take.
 #[derive(Deserialize, Default)]
 struct Entries {
+	#[serde(default, rename = "playbackVersion")]
+	playback_version: Option<u32>,
 	#[serde(default)]
 	actions: Vec<Action>,
 	#[serde(default)]
 	motion: Vec<Motion>,
 	#[serde(default)]
-	frames: Vec<f32>,
+	frames: super::playback::Frames,
 }
 
 /// How a live scene resolves its frames (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+#[doc(hidden)]
+pub enum Mode {
 	/// The resolution kept and extended take by take
 	Kept,
 	/// Resolved anew each frame (`R_OBJECT_LIVE=anew`)
@@ -90,7 +97,8 @@ enum Mode {
 /// A recording drawn while it is made (module docs).
 pub struct Live {
 	document: Document,
-	playback: Playback,
+	#[doc(hidden)]
+	pub playback: Playback,
 	/// Each moving target's entry in the playback's motion, by its path: the takes' keys go on its keys
 	motion: HashMap<String, usize>,
 	/// O(1) mapping from stable streaming recorder IDs to live DOM referents, paths, and motion indices.
@@ -102,7 +110,8 @@ pub struct Live {
 	/// could draw ([`ViewerKey`])
 	aspect: f32,
 	/// The history's scans of the last frame resolved anew
-	scans: Option<Scans>,
+	#[doc(hidden)]
+	pub scans: Option<Scans>,
 	/// The Lighting and the Terrain's Clouds a playback that changes them is given are given
 	lit: bool,
 	/// The walk's stretches kept between frames resolved anew ([`super::extract::RootReuse`], as a clip keeps them), for
@@ -115,8 +124,9 @@ pub struct Live {
 	screen: bool,
 	/// The recording's resolution kept at its latest frame, the document at that frame's state
 	/// (or its sparse overlay over `self.document`) and its walk ([`super::extract::kept::KeptWalk`]:
-	/// the scene kept; `None` while shed for idle standby via [`Live::shed_walk`])
-	kept: Option<(LiveState, KeptDoc, Option<super::extract::kept::KeptWalk>)>,
+	/// the scene kept)
+	#[doc(hidden)]
+	pub kept: Option<(LiveState, KeptDoc, super::extract::kept::KeptWalk)>,
 	/// Whether [`Live::kept`] uses [`KeptDoc::Single`] instead of cloning `self.document`.
 	single_doc: bool,
 	/// The last scene resolved anew ([`Live::frame`])
@@ -125,13 +135,16 @@ pub struct Live {
 	grafted: Vec<Ref>,
 	file_refs: Vec<(Ref, &'static str)>,
 	/// The document changed otherwise since (given a Lighting): the kept resolution is made anew
-	anew: bool,
+	#[doc(hidden)]
+	pub anew: bool,
 	mode: Mode,
 	/// The frames drawn, and of those the ones `R_OBJECT_LIVE_CHECK` found different
 	drawn: u64,
-	differed: u64,
+	#[doc(hidden)]
+	pub differed: u64,
 	/// The frames `R_OBJECT_LIVE_CHECK` found the kept document different in
-	documents_differed: u64,
+	#[doc(hidden)]
+	pub documents_differed: u64,
 	/// The frames whose kept resolution was made anew after the first (a take it could not be extended by)
 	remade: u64,
 	/// Whether any take since the last [`Live::frame`] changed instances, references, actions, motion, lighting, or aspect
@@ -141,20 +154,22 @@ pub struct Live {
 	/// Camera bit-signature and moment of the last [`Live::frame`]
 	last_drawn_camera: Option<([u32; 12], u32, Option<u32>)>,
 	last_drawn_time: f32,
-	/// The last kept frame's ms: grow, apply, extract, history ([`Live::frame_times`]), and the history's parts: before the
-	/// particles, the particles, after them ([`super::playback::HistoryStats`])
-	times: [f64; 4],
-	history_parts: [f64; 3],
 	/// The emitters the kept frames drew, and those of them that went on from the frame before
 	/// ([`super::playback::HistoryStats::emitters_kept`])
-	emitters_drawn: u64,
-	emitters_kept: u64,
+	#[doc(hidden)]
+	pub emitters_drawn: u64,
+	#[doc(hidden)]
+	pub emitters_kept: u64,
+	/// The steps their Rates took (tests)
+	#[doc(hidden)]
+	pub emission_steps: u64,
 	/// Whether its history takes the fast forms ([`super::playback::history_fast`])
 	history_fast: bool,
 	/// Where [`Live::forget_before`] goes on from
 	forgetting: Forgetting,
-	/// The voxels typed takes brought ([`super::typed_delta::TypedDeltaFrame::terrain`]) and what draws them
-	terrain: super::terrain::LiveTerrain,
+	/// The terrain drawn from typed chunk changes or the recording's full snapshots
+	#[doc(hidden)]
+	pub terrain: super::terrain::LiveTerrain,
 }
 
 /// Where [`Live::forget_before`] goes on from: the next motion and channel it looks at, and its calls.
@@ -166,7 +181,8 @@ struct Forgetting {
 }
 
 /// The calls [`Live::forget_before`] spreads a sweep of the motion and the channels over (and forgets actions once in).
-const FORGET_SWEEP: usize = 240;
+#[doc(hidden)]
+pub const FORGET_SWEEP: usize = 240;
 
 /// What [`Live::forget_before`] forgot: motion keys (the playback's and its tracks'), channel states and actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -183,11 +199,6 @@ fn camera_bits(spec: &CameraSpec) -> Option<([u32; 12], u32, Option<u32>)> {
 		CameraSpec::CFrame { components, fov, near } => Some((components.map(f32::to_bits), fov.to_bits(), near.map(f32::to_bits))),
 		_ => None,
 	}
-}
-
-/// Whether a recording's path is in its `PlayerGui` (the scene's root of the local player's ScreenGuis).
-fn in_player_gui(path: &str) -> bool {
-	path == "PlayerGui" || path.starts_with("PlayerGui.") || path.starts_with("PlayerGui[")
 }
 
 impl Default for Live {
@@ -237,10 +248,9 @@ impl Live {
 			max_event_at: f32::NEG_INFINITY,
 			last_drawn_camera: None,
 			last_drawn_time: f32::NEG_INFINITY,
-			times: [0.0; 4],
-			history_parts: [0.0; 3],
 			emitters_drawn: 0,
 			emitters_kept: 0,
+			emission_steps: 0,
 			history_fast: super::playback::history_fast(),
 			forgetting: Forgetting::default(),
 			terrain: Default::default(),
@@ -248,22 +258,22 @@ impl Live {
 	}
 
 	/// Resolves each frame as `mode` says, whatever the environment says (tests).
-	#[cfg(test)]
-	fn with_mode(mut self, mode: Mode) -> Self {
+	#[doc(hidden)]
+	pub fn with_mode(mut self, mode: Mode) -> Self {
 		self.mode = mode;
 		self
 	}
 
 	/// Takes the history's fast forms or not, whatever `R_OBJECT_LIVE_HISTORY_FAST` says (tests).
-	#[cfg(test)]
-	fn with_history_fast(mut self, fast: bool) -> Self {
+	#[doc(hidden)]
+	pub fn with_history_fast(mut self, fast: bool) -> Self {
 		self.history_fast = fast;
 		self
 	}
 
 	/// Selects single-document overlay or dual-document mode regardless of `R_OBJECT_LIVE_SINGLE_DOC` (tests).
-	#[cfg(test)]
-	fn with_single_doc(mut self, single: bool) -> Self {
+	#[doc(hidden)]
+	pub fn with_single_doc(mut self, single: bool) -> Self {
 		self.single_doc = single;
 		self
 	}
@@ -301,10 +311,25 @@ impl Live {
 		}
 	}
 
+	/// Takes the recorder's format from the first take that gives one ([`Document::format`]) and went well, at its end; it is the whole
+	/// recording's.
+	fn format(&mut self, version: Option<u32>) {
+		if version.is_none() || self.playback.playback_version.is_some() {
+			return;
+		}
+		self.playback.playback_version = version;
+		self.document.format(version);
+		// (what was drawn before it came is read again)
+		self.grafts += 1;
+		self.anew = true;
+		self.dirty_since_draw = true;
+	}
+
 	/// Adds a take.
 	pub fn push(&mut self, frame: LiveFrame<'_>) -> Result<()> {
+		let entries: Entries = if frame.playback.is_empty() { Entries::default() } else { serde_json::from_slice(frame.playback).context("a live frame's playback")? };
 		if let Some(bytes) = frame.scene {
-			let mut fragment = super::load::read_bytes(bytes).context("a live frame's new instances")?;
+			let mut fragment = super::load::read_bytes_as(bytes, true).context("a live frame's new instances")?;
 			let mut parents = frame.parents.to_vec();
 			if !self.screen {
 				let tops: Vec<Ref> = fragment.dom.root().children().to_vec();
@@ -323,6 +348,7 @@ impl Live {
 				self.ensure_file();
 				let tops: Vec<Ref> = fragment.dom.root().children().to_vec();
 				self.document.graft(fragment, &parents)?;
+				self.terrain.graft(&self.document, &tops);
 				self.grafted.extend(tops);
 				self.grafts += 1;
 				self.dirty_since_draw = true;
@@ -343,7 +369,6 @@ impl Live {
 				self.dirty_since_draw = true;
 			}
 		}
-		let entries: Entries = if frame.playback.is_empty() { Entries::default() } else { serde_json::from_slice(frame.playback).context("a live frame's playback")? };
 		let actions_before = self.playback.actions.len();
 		for action in entries.actions.into_iter().filter(|action| screen || !in_player_gui(&action.target)) {
 			self.dirty_since_draw = true;
@@ -371,7 +396,7 @@ impl Live {
 			}
 		}
 		if let Some(frames) = self.playback.frames.as_mut() {
-			frames.extend(entries.frames);
+			frames.extend(entries.frames.0);
 		}
 		if !frame.camera.is_empty() {
 			let keys: Vec<CameraKey> = serde_json::from_slice(frame.camera).context("a live frame's camera keys")?;
@@ -391,6 +416,7 @@ impl Live {
 			self.anew = true;
 			self.dirty_since_draw = true;
 		}
+		self.format(entries.playback_version);
 		Ok(())
 	}
 
@@ -491,6 +517,7 @@ impl Live {
 			self.anew = true;
 			self.dirty_since_draw = true;
 		}
+		self.format(frame.playback_version);
 		Ok(())
 	}
 
@@ -505,7 +532,7 @@ impl Live {
 		if !self.playback.tweens.is_empty() {
 			return false;
 		}
-		let Some((state, kept_doc, Some(walk))) = self.kept.as_ref() else {
+		let Some((state, kept_doc, walk)) = self.kept.as_ref() else {
 			return false;
 		};
 		let applied = match kept_doc {
@@ -528,7 +555,7 @@ impl Live {
 		}
 		if scene.guis.iter().any(|gui| {
 			!gui.local_files.is_empty()
-				|| gui.viewports.iter().any(|viewport| matches!(&viewport.kind, super::guis::ViewportKind::Framed(framed) if !framed.over_local_files.is_empty()))
+				|| gui.viewports.iter().any(|viewport| !viewport.over_local_files().is_empty())
 		}) {
 			return false;
 		}
@@ -579,7 +606,7 @@ impl Live {
 				if !self.screen {
 					anew.guis.retain(|gui| !matches!(gui.kind, super::guis::GuiKind::Screen(_) | super::guis::GuiKind::Chrome(_)));
 				}
-				let kept = self.kept.as_ref().expect("kept above").2.as_ref().expect("walk built above");
+				let kept = &self.kept.as_ref().expect("kept above").2;
 				let (a, b) = (compared(kept.scene()), compared(&anew));
 				let same = same_at_recording_precision(&a, &b);
 				if !same {
@@ -605,40 +632,24 @@ impl Live {
 		self.dirty_since_draw = false;
 		self.last_drawn_camera = camera_bits(&self.camera());
 		self.last_drawn_time = self.time();
-		Ok(self.kept.as_ref().expect("kept above").2.as_ref().expect("walk built above").scene())
-	}
-
-	/// Drops the extracted `KeptWalk` scene while keeping `LiveState` (including particle/trail
-	/// scans) and the applied `Document`/`FileOverlay`. The next [`Live::frame`] re-extracts the
-	/// scene identically from the applied document (used to cut parked standby commit).
-	pub fn shed_walk(&mut self) {
-		if let Some((_, _, walk)) = self.kept.as_mut() {
-			*walk = None;
-			self.dirty_since_draw = true;
-		}
-	}
-
-	/// The ms the last frame's kept scene took to grow by its take, to apply it, to step the walk and to work out its
-	/// history (as `R_OBJECT_PROFILE` prints them).
-	pub fn frame_times(&self) -> [f64; 4] {
-		self.times
+		Ok(self.kept.as_ref().expect("kept above").2.scene())
 	}
 
 	/// The frames `R_OBJECT_LIVE_CHECK` found the kept scene different in (tests).
-	#[cfg(test)]
-	fn differed(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn differed(&self) -> u64 {
 		self.differed
 	}
 
 	/// The frames `R_OBJECT_LIVE_CHECK` found the kept document different in (tests).
-	#[cfg(test)]
-	fn documents_differed(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn documents_differed(&self) -> u64 {
 		self.documents_differed
 	}
 
 	/// The frames whose kept resolution was made anew after the first (tests).
-	#[cfg(test)]
-	fn remade(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn remade(&self) -> u64 {
 		self.remade
 	}
 
@@ -649,7 +660,7 @@ impl Live {
 		let time = self.time();
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
-		let started = std::time::Instant::now();
+		let started = web_time::Instant::now();
 		// (a frame drawn by the latest camera: a ViewportFrame's world in a GUI out of its view is read when it comes into view; a
 		// checked one reads everything, as the scene resolved anew does)
 		let view = match (self.mode, self.camera()) {
@@ -703,14 +714,11 @@ impl Live {
 					KeptDoc::Dual(applied) => &*applied,
 					KeptDoc::Single(_) => &self.document,
 				};
-				match walk {
-					Some(walk) => walk.update_seen(applied, &changes, view),
-					None => *walk = Some(super::extract::kept::KeptWalk::new(applied, !self.screen)),
-				}
+				walk.update_seen(applied, &changes, view);
 			}
 			None => {
 				self.ensure_file();
-				let scans = self.kept.take().map(|(state, _, _)| state.into_scans());
+				let scans = self.kept.take().map(|(state, _, _)| state.into_live_scans(&self.document));
 				self.remade += u64::from(scans.is_some());
 				let (mut state, kept_doc) = if self.single_doc {
 					let (state, overlay) = LiveState::new_in_place(&self.playback, &mut self.document, time, !self.screen, self.history_fast)?;
@@ -721,7 +729,7 @@ impl Live {
 					(state, KeptDoc::Dual(applied))
 				};
 				if let Some(scans) = scans {
-					state.resume(scans);
+					state.resume(scans, &self.document, &self.playback);
 				}
 				applied_at = started.elapsed();
 				let applied = match &kept_doc {
@@ -729,29 +737,31 @@ impl Live {
 					KeptDoc::Single(_) => &self.document,
 				};
 				let walk = super::extract::kept::KeptWalk::new(applied, !self.screen);
-				self.kept = Some((state, kept_doc, Some(walk)));
+				self.kept = Some((state, kept_doc, walk));
 				self.anew = false;
 			}
 		}
 		let extracted_at = started.elapsed();
 		let (state, kept_doc, walk) = self.kept.as_mut().expect("kept above");
-		let walk = walk.as_mut().expect("walk built above");
 		let applied = match kept_doc {
 			KeptDoc::Dual(applied) => &*applied,
 			KeptDoc::Single(_) => &self.document,
 		};
+		if let Some(warning) = self.terrain.sync_snapshot(applied, &changes, reason.is_some()) {
+			walk.warn_terrain(warning);
+		}
 		walk.set_terrain(self.terrain.parts(applied, &walk.scene().materials, time));
+		walk.before_history();
 		let history = state.resolved().apply_history_timed(applied, walk.scene_mut());
 		let history_at = started.elapsed();
 		self.emitters_drawn += walk.scene().particles.len() as u64;
 		self.emitters_kept += history.emitters_kept;
+		self.emission_steps += history.particle_substeps;
 		if let Some(compare) = compare {
 			*compare = Some(applied.copy());
 		}
-		let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
-		self.times = [ms(grown_at), ms(applied_at - grown_at), ms(extracted_at - applied_at), ms(history_at - extracted_at)];
-		self.history_parts = [history.before_ms, history.particle_ms, history.after_ms];
 		if profile {
+			let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
 			eprintln!(
 				"profile: live kept {:.2} ms: grow {:.3}, apply {:.3}, extract {:.3}, history {:.3} [before {:.3}, particles {:.3} in {} steps, {} of {} emitters kept, after {:.3}] ({} actions, {} motion tracks; {} props, {} parents, {} came; {} stepped, {} moved in{}{})",
 				ms(started.elapsed()),
@@ -785,13 +795,13 @@ impl Live {
 		let time = self.time();
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
-		let started = std::time::Instant::now();
+		let started = web_time::Instant::now();
 		let Self { document, playback, scans, reuse, grafts, documents_differed, history_fast, terrain, .. } = self;
 		let mut resolved = playback.resolve_at(document, time)?;
 		resolved.for_live(*history_fast);
 		let resolved_at = started.elapsed();
 		if let Some(kept) = scans.take() {
-			resolved.resume(kept);
+			resolved.resume(kept, playback);
 		}
 		// (made on the file's state, before the moment's: video.rs Builder::scene_checked)
 		let touched = resolved.touched();
@@ -810,13 +820,16 @@ impl Live {
 		}
 		// (checked, the whole walk: a RootReuse walks a stretch where the file has it, not where a parent action puts it)
 		let mut scene = if compare.is_some() { super::extract::extract(document) } else { super::extract::extract_reusing(document, &mut reuse.as_mut().expect("made above").2, &undo) };
-		let drawn = terrain.parts(document, &scene.materials, time);
-		scene.parts.extend_from_slice(drawn);
+		// Extraction already draws a serialized snapshot. Only typed takes bring their voxels separately.
+		if scene.terrain.is_none() {
+			let drawn = terrain.parts(document, &scene.materials, time);
+			scene.parts.extend_from_slice(drawn);
+		}
 		let extracted_at = started.elapsed();
 		resolved.apply_history(document, &mut scene);
 		let history_at = started.elapsed();
 		undo.restore(document);
-		*scans = Some(resolved.into_scans());
+		*scans = Some(resolved.into_scans(playback.actions.len()));
 		if profile {
 			let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
 			eprintln!(
@@ -855,6 +868,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
+		let cut = state.begin_sweep(&self.document, &self.playback, cut);
 		let motions = self.playback.motion.len();
 		for _ in 0..motions.div_ceil(FORGET_SWEEP) {
 			let index = self.forgetting.motion % motions;
@@ -871,16 +885,17 @@ impl Live {
 				forgot.keys += count;
 			}
 			// (its tracks by their own keys: [`super::playback::LiveState::forget_motion`])
-			forgot.track_keys += state.forget_motion(index, if cut_keys { count } else { 0 }, cut);
+			forgot.track_keys += state.forget_motion(index, if cut_keys { count } else { 0 }, cut, false);
 		}
 		let channels = state.channel_count();
 		for _ in 0..channels.div_ceil(FORGET_SWEEP) {
 			let index = self.forgetting.channel % channels;
 			self.forgetting.channel = index + 1;
-			forgot.states += state.forget_channel(index, cut);
+			forgot.states += state.forget_channel(&self.document, index, cut, false);
 		}
 		self.forgetting.calls += 1;
 		if self.forgetting.calls.is_multiple_of(FORGET_SWEEP as u64) {
+			state.fold_clocks(&self.document, cut);
 			forgot.actions = self.forget_actions_mode(cut, false);
 		}
 		forgot
@@ -900,6 +915,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
+		let cut = state.begin_sweep(&self.document, &self.playback, cut);
 		for index in 0..self.playback.motion.len() {
 			let Some(taken) = state.keys_taken(index) else { continue };
 			let keys = &mut self.playback.motion[index].keys;
@@ -913,43 +929,78 @@ impl Live {
 				keys.shrink_to_fit();
 				forgot.keys += count;
 			}
-			forgot.track_keys += state.forget_motion_mode(index, if cut_keys { count } else { 0 }, cut, true);
+			forgot.track_keys += state.forget_motion(index, if cut_keys { count } else { 0 }, cut, true);
 		}
 		for index in 0..state.channel_count() {
-			forgot.states += state.forget_channel_mode(index, cut, true);
+			forgot.states += state.forget_channel(&self.document, index, cut, true);
 		}
+		state.fold_clocks(&self.document, cut);
 		forgot.actions = self.forget_actions_mode(cut, true);
 		forgot
 	}
 
 	/// The actions before `cut` that hold the latest of nothing they set, forgotten ([`Live::forget_before`]). Returns how many.
 	fn forget_actions_mode(&mut self, cut: f32, eager: bool) -> usize {
-		let Some((state, _, _)) = self.kept.as_mut() else {
+		let Some((state, doc, _)) = self.kept.as_mut() else {
 			return 0;
 		};
 		let taken = state.actions_taken().min(self.playback.actions.len());
-		let before = self.playback.actions[..taken].partition_point(|action| action.at < cut - 1e-3);
+		let actions = &self.playback.actions[..taken];
+		let Some(last) = state.last_frame_before(cut) else { return 0 };
+		let before_cut = |action: &Action| action.at - 1e-5 <= last;
+		// After a correction the recording can be in arrival order. Match the channels' stable
+		// frame order without moving actions (the live resolution holds their original indices).
+		let order = (!actions.is_sorted_by(|a, b| a.at <= b.at)).then(|| {
+			let mut entries: Vec<_> = actions.iter().enumerate().filter(|(_, action)| before_cut(action))
+				.map(|(i, action)| (state.action_frame(action.at), i)).collect();
+			entries.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
+			entries
+		});
+		let before = order.as_ref().map_or_else(|| actions.partition_point(before_cut), Vec::len);
+		let index_at = |i: usize| order.as_ref().map_or(i, |entries| entries[i].1);
 		if before == 0 {
 			return 0;
 		}
 		// what each action sets, latest first: (what, its target, its class, the property)
 		let mut latest: std::collections::HashSet<(u8, &str, Option<&str>, &str)> = std::collections::HashSet::new();
 		let mut relative: std::collections::HashSet<(&str, Option<&str>, &str)> = std::collections::HashSet::new();
-		for action in &self.playback.actions[..before] {
+		for i in 0..before {
+			let action = &actions[index_at(i)];
 			for (property, value) in &action.set {
 				// (a value relative to the one before: `{"add": ..}`, `{"initial": true}`; its property keeps every action)
-				if value.as_object().is_some_and(|map| map.contains_key("add") || map.contains_key("initial")) {
+				if value.as_object().is_some_and(|map| map.contains_key("add") || map.contains_key("initial")) && !changes_nothing(property, value) {
 					relative.insert((action.target.as_str(), action.class.as_deref(), property.as_str()));
 				}
 			}
 		}
+		let overlay = match doc {
+			KeptDoc::Single(overlay) => Some(&*overlay),
+			KeptDoc::Dual(_) => None,
+		};
+		let needed = state.particle_history(&self.document, overlay);
 		let mut kept = vec![true; self.playback.actions.len()];
 		let mut forgotten = 0;
-		for (index, action) in self.playback.actions[..before].iter().enumerate().rev() {
+		for i in (0..before).rev() {
+			let index = index_at(i);
+			let action = &actions[index];
+			// A protected write must not shadow the last pose before the oldest birth.
+			if needed(action) {
+				continue;
+			}
 			let (target, class) = (action.target.as_str(), action.class.as_deref());
 			let mut holds = action.force;
-			for property in action.set.keys() {
-				holds |= relative.contains(&(target, class, property.as_str())) | latest.insert((0, target, class, property.as_str()));
+			for (property, value) in &action.set {
+				// (a value left out holds nothing and hides none before it)
+				if changes_nothing(property, value) {
+					continue;
+				}
+				let property = property.as_str();
+				if property == "IgnoreGuiInset" && value.as_bool() == Some(true) {
+					// (what a true gives depends on the insets before it, not on another true)
+					holds |= !latest.contains(&(0, target, class, property)) && latest.insert((4, target, class, property));
+					continue;
+				}
+				holds |= relative.contains(&(target, class, property)) | latest.insert((0, target, class, property));
 			}
 			if action.enabled.is_some() {
 				holds |= latest.insert((1, target, class, ""));
@@ -960,13 +1011,16 @@ impl Live {
 			if action.parent.is_some() {
 				holds |= latest.insert((3, target, class, ""));
 			}
-			if !holds {
+			// (what a beam's checkpoint leaves out stays: it ends before the newest frame, also where the cut is later)
+			if !holds && ((action.texture_offset.is_none() && !action.clear) || state.offset_before_cut(action.at, cut)) {
 				kept[index] = false;
 				forgotten += 1;
 			}
 		}
+		drop(needed);
 		drop(latest);
 		drop(relative);
+		drop(order);
 		// (a few, against the actions kept: once their dropping would move as much as it frees)
 		if !eager && forgotten * 2 < self.playback.actions.len() - forgotten {
 			return 0;
@@ -974,6 +1028,14 @@ impl Live {
 		if forgotten == 0 {
 			return 0;
 		}
+		let dropped = actions.iter().zip(&kept).filter_map(|(action, &keep)| (!keep).then_some(action));
+		let calls = dropped.clone().any(|action| action.emit.is_some() || action.clear).then_some(last);
+		let parents = dropped.clone().any(|action| action.parent.is_some()).then_some(last);
+		let clocks = dropped.clone().any(super::playback::live::sets_clock).then_some(last);
+		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
+			return 0;
+		}
+		state.checkpoint_rates(&self.document, cut);
 		let mut index = 0;
 		self.playback.actions.retain(|_| {
 			index += 1;
@@ -982,7 +1044,7 @@ impl Live {
 		if eager {
 			self.playback.actions.shrink_to_fit();
 		}
-		state.forgot_actions(&kept);
+		state.forgot_actions(&kept, calls, parents, clocks);
 		forgotten
 	}
 
@@ -993,7 +1055,8 @@ impl Live {
 }
 
 /// A scene as text to compare, its lineage in name order (a HashMap's own order differs from map to map).
-fn compared(scene: &Scene) -> String {
+#[doc(hidden)]
+pub fn compared(scene: &Scene) -> String {
 	use std::fmt::Write;
 	let lineage: std::collections::BTreeMap<_, _> = scene.lineage.iter().collect();
 	// (a name tag tests its occluders as a set: guis.rs NameTag)
@@ -1037,7 +1100,8 @@ fn compared(scene: &Scene) -> String {
 
 /// Whether two property values are the same: equal, or written the same (a NaN equals a NaN: a CFrame whose position is
 /// NaN is the same CFrame, which `==` says is not).
-fn same_variant(a: &rbx_dom_weak::types::Variant, b: &rbx_dom_weak::types::Variant) -> bool {
+#[doc(hidden)]
+pub fn same_variant(a: &rbx_dom_weak::types::Variant, b: &rbx_dom_weak::types::Variant) -> bool {
 	// (and at the recording's precision: a part's frame the kept document works out through its joints is the recorded one
 	// but for the recording's rounding, as in the scene: [`same_at_recording_precision`])
 	a == b || same_at_recording_precision(&format!("{a:?}"), &format!("{b:?}"))
@@ -1050,7 +1114,8 @@ const RECORDED_PRECISION: f64 = 2e-5;
 
 /// Whether two scenes as text ([`compared`]) are the same at the recording's precision: the same text, but for numbers
 /// [`RECORDED_PRECISION`] apart or less.
-fn same_at_recording_precision(a: &str, b: &str) -> bool {
+#[doc(hidden)]
+pub fn same_at_recording_precision(a: &str, b: &str) -> bool {
 	if a == b {
 		return true;
 	}
@@ -1122,1636 +1187,4 @@ fn differs(a: &Document, b: &Document) -> Option<String> {
 	None
 }
 
-#[cfg(test)]
-#[path = "live_terrain_tests.rs"]
-mod terrain_tests;
 
-#[cfg(test)]
-mod tests {
-	/// The live check compares at the recording's precision: a frame worked out from five-decimal values and the recorded
-	/// one are the same; a sixth of a stud is not (000923's NPC torso: -0.05610001 kept, -0.0561 resolved anew).
-	#[test]
-	fn the_live_check_compares_at_the_recordings_precision() {
-		use super::same_at_recording_precision;
-		let kept = "Part { cframe: Affine3A { x_axis: Vec3A(-0.05610001, -0.008889962, -0.9983858) }, size: Vec3(2.0, 2.0, 1.000002) }";
-		let anew = "Part { cframe: Affine3A { x_axis: Vec3A(-0.0561, -0.00889, -0.99839) }, size: Vec3(2.0, 2.0, 1.000002) }";
-		assert!(same_at_recording_precision(kept, anew));
-		assert!(!same_at_recording_precision(kept, &anew.replace("-0.0561,", "-0.0571,")));
-		assert!(!same_at_recording_precision(kept, &anew.replace("size", "scale")));
-		assert!(same_at_recording_precision("path: \"Part2\", 1e-6", "path: \"Part2\", 0.0"));
-		assert!(!same_at_recording_precision("path: \"Part2\"", "path: \"Part3\""));
-	}
-
-	/// A property whose value has a NaN in it is the same as itself: the check reported a CFrame with a NaN position as
-	/// different in every frame (a lobby model's ModelMeshCFrame).
-	#[test]
-	fn a_nan_property_is_the_same_as_itself() {
-		use super::same_variant;
-		use rbx_dom_weak::types::{CFrame, Matrix3, Variant, Vector3};
-		let nan = Variant::CFrame(CFrame::new(Vector3::new(f32::NAN, f32::NAN, f32::NAN), Matrix3::identity()));
-		assert!(nan != nan.clone(), "(as == has it)");
-		assert!(same_variant(&nan, &nan.clone()));
-		assert!(!same_variant(&nan, &Variant::CFrame(CFrame::new(Vector3::new(0.0, f32::NAN, 0.0), Matrix3::identity()))));
-		// and a frame worked out through joints is the recorded one at the recording's five decimals (000923's NPC torso)
-		let at = |x: f32| Variant::CFrame(CFrame::new(Vector3::new(216.93982, -126.84431, -34.42862), Matrix3::new(Vector3::new(x, 0.05101, 0.99712), Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0))));
-		assert!(same_variant(&at(-0.05610001), &at(-0.0561)));
-		assert!(!same_variant(&at(-0.0571), &at(-0.0561)));
-	}
-
-	use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
-	use rbx_dom_weak::{InstanceBuilder, WeakDom};
-
-	use super::{Live, LiveFrame};
-	use crate::scene::{Playback, Scene, load};
-
-	/// An rbxm of `roots` (built under a model's root, in order).
-	fn model(roots: Vec<InstanceBuilder>) -> Vec<u8> {
-		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-		let root = dom.root_ref();
-		let refs: Vec<_> = roots.into_iter().map(|builder| dom.insert(root, builder)).collect();
-		let mut bytes = Vec::new();
-		rbx_binary::to_writer(&mut bytes, &dom, &refs).unwrap();
-		bytes
-	}
-
-	fn mover() -> InstanceBuilder {
-		let emitter = InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 30.0f32);
-		InstanceBuilder::new("Part")
-			.with_name("Mover")
-			.with_property("Anchored", true)
-			.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity()))
-			.with_child(InstanceBuilder::new("Attachment").with_name("Tip"))
-			.with_child(emitter)
-	}
-
-	fn late() -> InstanceBuilder {
-		InstanceBuilder::new("Part").with_name("Late").with_property("Anchored", true).with_property("Transparency", 1.0f32).with_property("CFrame", CFrame::new(Vector3::new(4.0, 2.0, 0.0), Matrix3::identity()))
-	}
-
-	/// The moment of frame `n` as a recording writes it.
-	fn at(frame: u32) -> f64 {
-		((frame as f64 / 60.0) * 1e5).round() / 1e5
-	}
-
-	/// What each take of the stream adds: (new roots, actions, motion), frame by frame.
-	fn take(frame: u32) -> (Vec<InstanceBuilder>, Vec<serde_json::Value>, Vec<serde_json::Value>) {
-		let t = at(frame);
-		let mut roots = Vec::new();
-		let mut actions = Vec::new();
-		let mut motion = Vec::new();
-		if frame == 0 {
-			roots.push(mover());
-		}
-		if frame >= 1 {
-			let x = frame as f64 * 0.5;
-			motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [x, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}], "target": "Mover"}));
-		}
-		if frame == 3 {
-			actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": true, "target": "Mover.Sparks"}));
-		}
-		if frame == 5 {
-			roots.push(late());
-			actions.push(serde_json::json!({"at": t, "set": {"Transparency": 0.0}, "target": "Late"}));
-		}
-		(roots, actions, motion)
-	}
-
-	/// A scene as text without what differs between two loads of the same file (referents) or between runs (map order), and
-	/// without where a chrome was read (its `Origin`, which compares equal to any other: a live scene's holds the frames so
-	/// far, the written recording's all of them).
-	fn text(mut scene: Scene) -> String {
-		scene.lineage.clear();
-		let text = format!("{scene:?}");
-		let mut out = String::with_capacity(text.len());
-		let mut rest = text.as_str();
-		while let Some(found) = rest.find("Ref(Some(") {
-			out.push_str(&rest[..found]);
-			out.push_str("Ref(Some)");
-			let after = &rest[found + "Ref(Some(".len()..];
-			let end = after.find("))").map_or(after.len(), |end| end + 2);
-			rest = &after[end..];
-		}
-		out.push_str(rest);
-		while let Some(found) = out.find("origin: Origin(") {
-			let open = found + "origin: Origin".len();
-			let mut depth = 0;
-			let close = out[open..]
-				.char_indices()
-				.find(|&(_, c)| {
-					depth += match c {
-						'(' | '[' | '{' => 1,
-						')' | ']' | '}' => -1,
-						_ => 0,
-					};
-					depth == 0
-				})
-				.map_or(out.len(), |(at, _)| open + at + 1);
-			out.replace_range(found..close, "origin");
-		}
-		out
-	}
-
-	#[test]
-	fn a_live_scene_without_the_screen_leaves_the_player_gui_out() {
-		let mut live = Live::new().without_screen();
-		let gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Hud"));
-		let scene = model(vec![mover(), gui]);
-		let parents = [String::new(), String::new()];
-		let playback = serde_json::to_vec(&serde_json::json!({
-			"actions": [{"at": 0.0, "set": {"Enabled": false}, "target": "PlayerGui.Hud"}, {"at": 0.0, "set": {"Transparency": 0.5}, "target": "Mover"}],
-			"motion": [],
-			"frames": [0.0]
-		}))
-		.unwrap();
-		live.push(LiveFrame { scene: Some(&scene), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
-		// a ScreenGui that comes later, under the PlayerGui already handed over
-		let later = model(vec![InstanceBuilder::new("ScreenGui").with_name("Later")]);
-		live.push(LiveFrame { scene: Some(&later), parents: &["PlayerGui".to_string()], refs: &[], playback: b"{\"frames\":[0.01667]}", camera: b"[]" }).unwrap();
-		let (document, playback) = live.recording();
-		assert!(document.dom.descendants().all(|instance| instance.class != "PlayerGui" && instance.class != "ScreenGui"));
-		assert_eq!(playback.actions.len(), 1);
-		assert_eq!(playback.actions[0].target, "Mover");
-		assert!(live.scene().is_ok());
-	}
-
-	/// A rig moving in a ViewportFrame of a ScreenGui: its motion is left out with the PlayerGui it moves in, as its
-	/// actions are (a track kept would move an instance the scene does not hold).
-	#[test]
-	fn a_live_scene_without_the_screen_leaves_a_rig_moving_in_the_player_gui_out() {
-		let mut live = Live::new().without_screen();
-		let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(InstanceBuilder::new("Part").with_name("Torso").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity())));
-		let world_model = InstanceBuilder::new("WorldModel").with_name("WorldModel").with_child(rig);
-		let viewport = InstanceBuilder::new("ViewportFrame").with_name("ViewportFrame").with_child(world_model);
-		let gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Rewards").with_child(viewport));
-		let scene = model(vec![mover(), gui]);
-		let parents = [String::new(), String::new()];
-		let key = |x: f64| serde_json::json!([x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-		let playback = serde_json::to_vec(&serde_json::json!({
-			"motion": [{"keys": [{"at": 0.0, "cframe": key(0.0)}], "target": "PlayerGui.Rewards.ViewportFrame.WorldModel.Rig.Torso"}, {"keys": [{"at": 0.0, "cframe": key(1.0)}], "target": "Mover"}],
-			"frames": [0.0]
-		}))
-		.unwrap();
-		live.push(LiveFrame { scene: Some(&scene), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
-		let more = serde_json::to_vec(&serde_json::json!({"motion": [{"keys": [{"at": 0.01667, "cframe": key(2.0)}], "target": "PlayerGui.Rewards.ViewportFrame.WorldModel.Rig.Torso"}], "frames": [0.01667]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &more, camera: b"[]" }).unwrap();
-		let (_, playback) = live.recording();
-		assert_eq!(playback.motion.len(), 1);
-		assert_eq!(playback.motion[0].target, "Mover");
-		assert!(live.scene().is_ok());
-	}
-
-	#[test]
-	fn a_live_scene_is_the_written_recording_at_each_frame() {
-		const FRAMES: u32 = 40;
-		let mut live = Live::new();
-		let (mut all_actions, mut keys) = (Vec::new(), Vec::new());
-		for frame in 0..FRAMES {
-			let (roots, actions, motion) = take(frame);
-			let scene = (!roots.is_empty()).then(|| model(roots));
-			let parents: Vec<String> = scene.iter().map(|_| String::new()).collect();
-			let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "motion": motion, "frames": [at(frame)]})).unwrap();
-			all_actions.extend(actions);
-			keys.extend(motion.iter().flat_map(|entry| entry["keys"].as_array().unwrap().clone()));
-			live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
-			let drawn = live.scene().unwrap();
-			// the written recording: every instance in one file, the playback whole, resolved at this frame
-			let mut document = load::read_bytes(&model(vec![mover(), late()])).unwrap();
-			document.play = true;
-			let written = serde_json::json!({"actions": all_actions, "motion": [{"keys": keys, "target": "Mover"}], "frames": (0..FRAMES).map(at).collect::<Vec<_>>(), "play": true});
-			let playback: Playback = serde_json::from_value(written).unwrap();
-			// (the written file holds the late part from the start, hidden: a live scene before it came draws it nowhere either)
-			let time = at(frame) as f32;
-			let resolved = playback.resolve_at(&document, time).unwrap();
-			let undo = resolved.apply_state(&mut document).unwrap();
-			let mut whole = crate::scene::extract::extract(&document);
-			resolved.apply_history(&document, &mut whole);
-			undo.restore(&mut document);
-			if frame >= 5 {
-				assert_eq!(text(drawn), text(whole), "frame {frame}");
-			} else {
-				// (before it came, the written file's late part is a hidden part the live scene does not have)
-				let mut whole = whole;
-				whole.parts.retain(|part| part.transparency < 1.0);
-				let mut drawn = drawn;
-				drawn.parts.retain(|part| part.transparency < 1.0);
-				assert_eq!(text(drawn), text(whole), "frame {frame}");
-			}
-		}
-	}
-
-	/// A small random stream, the same for a seed: a rig walking and holding still, a trail and an emitter on it, effects
-	/// switched under a model that new parts keep coming into, a model parented out of the world and back and into a
-	/// folder, parts parented into a folder in another order than they first moved, beams given their attachments later
-	/// by reference, Explosions, two frames in a take at times.
-	struct Stream {
-		seed: u64,
-		frame: u32,
-		parts: u32,
-		beams: u32,
-	}
-
-	/// A take: new roots (with their parents' paths), references, playback entries, camera keys
-	type Take = (Vec<(InstanceBuilder, String)>, Vec<(String, String, String)>, serde_json::Value, serde_json::Value);
-
-	impl Stream {
-		fn next(&mut self) -> u64 {
-			self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-			self.seed >> 33
-		}
-
-		fn chance(&mut self, percent: u64) -> bool {
-			self.next() % 100 < percent
-		}
-
-		fn world() -> InstanceBuilder {
-			let body = InstanceBuilder::new("Part")
-				.with_name("Body")
-				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 3.0, 0.0), Matrix3::identity()))
-				.with_child(InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity())))
-				.with_child(InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", CFrame::new(Vector3::new(0.0, -1.0, 0.0), Matrix3::identity())))
-				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 40.0f32))
-				.with_child(InstanceBuilder::new("PointLight").with_name("Lamp").with_property("Enabled", false));
-			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body);
-			let core = InstanceBuilder::new("Part")
-				.with_name("Core")
-				.with_property("CFrame", CFrame::new(Vector3::new(6.0, 2.0, 0.0), Matrix3::identity()))
-				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Glow").with_property("Rate", 15.0f32))
-				.with_child(InstanceBuilder::new("Fire").with_name("Flame").with_property("Enabled", false));
-			let fx = InstanceBuilder::new("Model").with_name("Fx").with_child(core);
-			let pad = InstanceBuilder::new("Part").with_name("Pad").with_property("Size", Vector3::new(8.0, 1.0, 8.0)).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
-			let crates = (0..3).map(|index| InstanceBuilder::new("Part").with_name(format!("Crate{index}")).with_property("CFrame", CFrame::new(Vector3::new(-4.0 - index as f32 * 2.0, 1.0, 3.0), Matrix3::identity())));
-			InstanceBuilder::new("Folder").with_name("World").with_child(rig).with_child(fx).with_child(pad).with_children(crates).with_child(InstanceBuilder::new("Folder").with_name("Store"))
-		}
-
-		/// The next take: new roots (with their parents' paths), references, playback entries, camera keys.
-		fn take(&mut self) -> Take {
-			let mut roots = Vec::new();
-			let mut refs = Vec::new();
-			let mut actions = Vec::new();
-			let mut motion = Vec::new();
-			let mut frames = Vec::new();
-			let mut camera = Vec::new();
-			if self.frame == 0 {
-				roots.push((Self::world(), String::new()));
-			}
-			let count = if self.frame > 0 && self.chance(20) { 2 } else { 1 };
-			for _ in 0..count {
-				let frame = self.frame;
-				self.frame += 1;
-				let t = at(frame);
-				frames.push(t);
-				let x = (frame as f64 * 0.3).sin() * 4.0;
-				camera.push(serde_json::json!({"at": t, "cframe": [x, 6.0, 14.0, 1.0, 0.0, 0.0, 0.0, 0.94, 0.33, 0.0, -0.33, 0.94], "fov": 70.0}));
-				// the rig walks, or holds still (no key) for a while
-				if frame == 0 || self.chance(70) {
-					let y = 3.0 + (frame % 7) as f64 * 0.1;
-					motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [x, y, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}], "target": "World.Rig.Body"}));
-				}
-				if self.chance(30) {
-					actions.push(serde_json::json!({"at": t, "set": {"Transparency": (self.next() % 10) as f64 / 10.0}, "target": "World.Pad"}));
-				}
-				if self.chance(15) {
-					actions.push(serde_json::json!({"at": t, "enabled": self.chance(50), "target": "World.Fx"}));
-				}
-				if self.chance(15) {
-					actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": self.chance(60), "target": "World.Rig.Body.Sparks"}));
-				}
-				if self.chance(10) {
-					actions.push(serde_json::json!({"at": t, "emit": 1 + self.next() % 5, "target": "World.Rig.Body.Sparks"}));
-				}
-				if self.chance(8) {
-					actions.push(serde_json::json!({"at": t, "set": {"Enabled": self.chance(50)}, "target": "World.Rig.Body.Lamp"}));
-				}
-				if self.chance(6) {
-					let to = ["", "World", "World.Store"][(self.next() % 3) as usize];
-					actions.push(serde_json::json!({"at": t, "parent": to, "target": "World.Fx"}));
-				}
-				if self.chance(6) {
-					let index = self.next() % 3;
-					let to = ["World.Store", "World", ""][(self.next() % 3) as usize];
-					actions.push(serde_json::json!({"at": t, "parent": to, "target": format!("World.Crate{index}")}));
-				}
-				if self.chance(10) {
-					// a new part with its emitter under the switched model, after its switches
-					let name = format!("P{}", self.parts);
-					self.parts += 1;
-					let part = InstanceBuilder::new("Part")
-						.with_name(name.clone())
-						.with_property("CFrame", CFrame::new(Vector3::new(6.0, 4.0 + self.parts as f32, 0.0), Matrix3::identity()))
-						.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Puff").with_property("Rate", 8.0f32));
-					roots.push((part, "World.Fx".into()));
-					if self.chance(50) {
-						actions.push(serde_json::json!({"at": t, "set": {"Color": [0.2, 0.4, 0.9]}, "target": format!("World.Fx.{name}")}));
-					}
-				}
-				if self.chance(5) {
-					let name = format!("Boom{}", self.parts);
-					self.parts += 1;
-					roots.push((InstanceBuilder::new("Explosion").with_name(name), "World".into()));
-				}
-				if self.chance(6) {
-					// a model with an emitter that appears now: the recorder hides it from the start (out of the world at 0)
-					// and shows it at its frame, in one take
-					let name = format!("Prop{}", self.parts);
-					self.parts += 1;
-					let base = InstanceBuilder::new("Part")
-						.with_name("Base")
-						.with_property("CFrame", CFrame::new(Vector3::new(-6.0, 1.0 + self.parts as f32, -3.0), Matrix3::identity()))
-						.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 12.0f32));
-					roots.push((InstanceBuilder::new("Model").with_name(name.clone()).with_child(base), "World".into()));
-					actions.push(serde_json::json!({"at": 0.0, "parent": "", "target": format!("World.{name}")}));
-					actions.push(serde_json::json!({"at": t, "parent": "World", "target": format!("World.{name}")}));
-				}
-				if self.chance(6) {
-					let name = format!("Beam{}", self.beams);
-					self.beams += 1;
-					roots.push((InstanceBuilder::new("Beam").with_name(name.clone()).with_property("Width0", 0.5f32).with_property("Width1", 0.5f32), "World.Rig.Body".into()));
-					refs.push((format!("World.Rig.Body.{name}"), "Attachment0".into(), "World.Rig.Body.A0".into()));
-					refs.push((format!("World.Rig.Body.{name}"), "Attachment1".into(), "World.Fx.Core".into()));
-				}
-			}
-			// (the recorder hands over a take's actions record by record, not in time order)
-			if actions.len() > 1 && self.chance(50) {
-				actions.reverse();
-			}
-			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": frames});
-			(roots, refs, playback, serde_json::Value::Array(camera))
-		}
-	}
-
-	/// What a recorder hides from the start as it appears later (parented out of the world at 0 and back at its frame, in
-	/// the take it came in) extends the kept resolution, after other actions and parentings, and draws what resolving anew
-	/// draws.
-	#[test]
-	fn what_came_hidden_from_the_start_extends_the_kept_resolution() {
-		let mut live = Live::new().with_mode(super::Mode::Check);
-		let mut frame = 0;
-		for index in 0..12 {
-			let t = at(frame);
-			let mut roots = Vec::new();
-			let mut actions = vec![
-				serde_json::json!({"at": t, "set": {"Transparency": (index % 3) as f64 / 4.0}, "target": "World.Pad"}),
-				serde_json::json!({"at": t, "parent": (["World.Store", "World"][index % 2]), "target": "World.Crate1"}),
-			];
-			if index == 0 {
-				roots.push((Stream::world(), String::new()));
-			} else if index % 3 == 0 {
-				let name = format!("Prop{index}");
-				let base = InstanceBuilder::new("Part")
-					.with_name("Base")
-					.with_property("CFrame", CFrame::new(Vector3::new(-6.0, 1.0, -3.0), Matrix3::identity()))
-					.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 12.0f32));
-				roots.push((InstanceBuilder::new("Model").with_name(name.clone()).with_child(base), "World".into()));
-				actions.push(serde_json::json!({"at": 0.0, "parent": "", "target": format!("World.{name}")}));
-				actions.push(serde_json::json!({"at": t, "parent": "World", "target": format!("World.{name}")}));
-			}
-			frame += 1;
-			let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
-			let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
-			let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "frames": [t]})).unwrap();
-			live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
-			live.scene().unwrap();
-		}
-		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
-		// (an earlier action on what was there before is still made anew)
-		let t = at(frame);
-		let actions = serde_json::json!([{"at": 0.0, "parent": "", "target": "World.Crate2"}]);
-		let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "frames": [t]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &playback, camera: b"[]" }).unwrap();
-		live.scene().unwrap();
-		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 1));
-	}
-
-	#[test]
-	fn live_is_still_since_draw_tracks_camera_actions_and_effects() {
-		let mut live = Live::new().without_screen();
-		assert!(!live.is_still_since_draw(), "not still before the first draw");
-		let cam = |x: f64, at: f64| serde_json::to_vec(&serde_json::json!([{"at": at, "cframe": [x, 5.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
-		let scene_bytes = model(vec![mover()]);
-		let pb0 = serde_json::to_vec(&serde_json::json!({"frames": [0.0]})).unwrap();
-		live.push(LiveFrame { scene: Some(&scene_bytes), parents: &[String::new()], refs: &[], playback: &pb0, camera: &cam(0.0, 0.0) }).unwrap();
-		assert!(!live.is_still_since_draw());
-		live.frame().unwrap();
-		assert!(live.is_still_since_draw(), "still right after drawing a static scene");
-
-		// Advancing frame with identical camera and no world deltas stays still.
-		let pb1 = serde_json::to_vec(&serde_json::json!({"frames": [at(1)]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: &cam(0.0, at(1)) }).unwrap();
-		assert!(live.is_still_since_draw(), "identical camera key and empty delta stays still");
-
-		// PlayerGui-only actions are filtered out by `without_screen`, so the 3D world remains still.
-		let pb_gui = serde_json::to_vec(&serde_json::json!({"actions": [{"at": at(2), "set": {"Visible": false}, "target": "PlayerGui.Hud"}], "frames": [at(2)]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb_gui, camera: &cam(0.0, at(2)) }).unwrap();
-		assert!(live.is_still_since_draw(), "PlayerGui-only action does not dirty the 3D world");
-
-		// Moving the camera breaks stillness until redrawn.
-		let pb3 = serde_json::to_vec(&serde_json::json!({"frames": [at(3)]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb3, camera: &cam(1.0, at(3)) }).unwrap();
-		assert!(!live.is_still_since_draw(), "camera move breaks stillness");
-		live.frame().unwrap();
-		assert!(live.is_still_since_draw(), "still again after redrawing");
-
-		// Enabling a particle emitter via timeline action breaks stillness on subsequent frames even with empty takes.
-		let pb4 = serde_json::to_vec(&serde_json::json!({"actions": [{"at": at(4), "class": "ParticleEmitter", "enabled": true, "target": "Mover.Sparks"}], "frames": [at(4)]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb4, camera: &cam(1.0, at(4)) }).unwrap();
-		assert!(!live.is_still_since_draw());
-		live.frame().unwrap();
-		let pb5 = serde_json::to_vec(&serde_json::json!({"frames": [at(5)]})).unwrap();
-		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb5, camera: &cam(1.0, at(5)) }).unwrap();
-		assert!(!live.is_still_since_draw(), "active ParticleEmitter is never still when time advances");
-	}
-
-	#[test]
-	fn a_kept_live_scene_is_the_scene_resolved_anew_at_each_frame() {
-		for seed in [1u64, 7, 42, 1234] {
-			let mut live = Live::new().with_mode(super::Mode::Check);
-			let mut stream = Stream { seed, frame: 0, parts: 0, beams: 0 };
-			while stream.frame < 150 {
-				let (roots, refs, playback, camera) = stream.take();
-				let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
-				let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
-				let playback = serde_json::to_vec(&playback).unwrap();
-				let camera = serde_json::to_vec(&camera).unwrap();
-				live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
-				live.scene().unwrap();
-			}
-			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}");
-		}
-	}
-
-	/// A board of ViewportFrames on a part in the world, as a shop's billboard shows its units: a skinned rig whose Bones and
-	/// parts move, one in a frame the GUI hides, one that fades away whole, a camera in a frame's world, a joint that takes
-	/// another part, parts that come into a world and leave it for the place's; and a label beside them.
-	struct Board {
-		seed: u64,
-		frame: u32,
-		/// What the next takes may change besides the rigs' motion
-		events: bool,
-		added: u32,
-		out: bool,
-		/// Where the camera looks in each frame: at the board, or away from it (none: no camera keys)
-		look: Option<fn(u32) -> bool>,
-	}
-
-	impl Board {
-		fn next(&mut self) -> u64 {
-			self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-			self.seed >> 33
-		}
-
-		fn chance(&mut self, percent: u64) -> bool {
-			self.events && self.next() % 100 < percent
-		}
-
-		fn frame(name: &str, class: &str) -> InstanceBuilder {
-			let place = CFrame::new(Vector3::new(0.0, 1.0, 12.0), Matrix3::identity());
-			let body = InstanceBuilder::new("MeshPart").with_name("Body").with_property("MeshId", rbx_dom_weak::types::ContentId::from("rbxassetid://1")).with_property("HasSkinnedMesh", true).with_property("Size", Vector3::new(2.0, 3.0, 1.0)).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
-			let hip = InstanceBuilder::new("Bone").with_name("Hip").with_child(InstanceBuilder::new("Bone").with_name("Knee"));
-			let root = InstanceBuilder::new("Part").with_name("Root").with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_child(hip);
-			let spare = InstanceBuilder::new("Part").with_name("Spare").with_property("CFrame", CFrame::new(Vector3::new(3.0, 0.0, 0.0), Matrix3::identity())).with_child(InstanceBuilder::new("Bone").with_name("Wing"));
-			let joint = InstanceBuilder::new("Motor6D").with_name("Joint").with_property("Part0", root.referent()).with_property("Part1", body.referent());
-			// (an emitter on the rig: a ViewportFrame draws none)
-			let aura = InstanceBuilder::new("ParticleEmitter").with_name("Aura").with_property("Rate", 20.0f32);
-			let root = root.with_child(aura);
-			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body).with_child(root).with_child(spare).with_child(joint);
-			InstanceBuilder::new(class)
-				.with_name(name)
-				.with_property("CameraCFrame", place)
-				.with_property("CameraFieldOfView", 50.0f32)
-				.with_child(InstanceBuilder::new("WorldModel").with_name("World").with_child(rig))
-				.with_child(InstanceBuilder::new("UICorner").with_name("Corner"))
-		}
-
-		fn take(&mut self) -> Take {
-			let frame = self.frame;
-			self.frame += 1;
-			let t = at(frame);
-			let (mut roots, mut actions, mut motion) = (Vec::new(), Vec::new(), Vec::new());
-			if frame == 0 {
-				let hidden = InstanceBuilder::new("Frame").with_name("Panel").with_property("Visible", false).with_child(Self::frame("Hidden", "ViewportFrame"));
-				let label = InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "Units").with_property("ZIndex", 3i32);
-				let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_child(Self::frame("Shown", "ViewportFrame")).with_child(Self::frame("Fading", "ViewportFrame")).with_child(hidden).with_child(label);
-				let sign = InstanceBuilder::new("BillboardGui").with_name("Sign").with_child(Self::frame("Shown", "ViewportFrame"));
-				let post = InstanceBuilder::new("Part").with_name("Post").with_property("Size", Vector3::new(8.0, 6.0, 1.0)).with_child(board).with_child(sign);
-				roots.push((InstanceBuilder::new("Folder").with_name("World").with_child(post), String::new()));
-				// a menu's, on the screen (a live scene without its screen leaves it out)
-				let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(Self::frame("Shown", "ViewportFrame")).with_child(InstanceBuilder::new("TextLabel").with_name("Label"));
-				roots.push((InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(menu), String::new()));
-			}
-			// (moved, not turned: a turn's keys rounded to f32 are not quite a rotation, which a kept and a fresh document
-			// round apart)
-			let (sin, cos) = (frame as f64 * 0.07).sin_cos();
-			let turned = |x: f64| serde_json::json!([x + sin, cos, 0.25 * sin, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-			for (at_frame, x) in [("World.Post.Board.Shown", 0.0), ("World.Post.Board.Fading", 0.5), ("World.Post.Board.Panel.Hidden", 1.0), ("World.Post.Sign.Shown", 1.5), ("PlayerGui.Menu.Shown", 2.0)] {
-				for (what, x) in [("Root", x), ("Root.Hip", x + 0.1), ("Root.Hip.Knee", x + 0.2), ("Body", x + 0.3)] {
-					if !self.events || self.next() % 100 < 70 {
-						motion.push(serde_json::json!({"keys": [{"at": t, "cframe": turned(x)}], "target": format!("{at_frame}.World.Rig.{what}")}));
-					}
-				}
-			}
-			if self.chance(10) {
-				let visible = self.next().is_multiple_of(2);
-				actions.push(serde_json::json!({"at": t, "set": {"Visible": visible}, "target": "World.Post.Board.Panel"}));
-			}
-			if self.chance(12) {
-				let gone = if self.next().is_multiple_of(2) { 1.0 } else { 0.0 };
-				for part in ["Body", "Root", "Spare"] {
-					actions.push(serde_json::json!({"at": t, "set": {"Transparency": gone}, "target": format!("World.Post.Board.Fading.World.Rig.{part}")}));
-				}
-			}
-			if self.chance(10) {
-				let text = format!("Units {frame}");
-				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "World.Post.Board.Label"}));
-			}
-			if self.chance(10) {
-				let opacity = (self.next() % 3) as f64 * 0.5;
-				actions.push(serde_json::json!({"at": t, "set": {"ImageTransparency": opacity}, "target": "World.Post.Board.Shown"}));
-			}
-			if self.chance(10) {
-				actions.push(serde_json::json!({"at": t, "set": {"Enabled": !self.next().is_multiple_of(3)}, "target": "World.Post.Sign"}));
-			}
-			if self.chance(10) {
-				let text = format!("Menu {frame}");
-				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "PlayerGui.Menu.Label"}));
-			}
-			// the joint takes another part, whose Bones are others
-			if self.chance(10) {
-				let part = if self.next().is_multiple_of(2) { "Root" } else { "Spare" };
-				actions.push(serde_json::json!({"at": t, "set": {"Part0": format!("World.Post.Board.Shown.World.Rig.{part}")}, "target": "World.Post.Board.Shown.World.Rig.Joint"}));
-			}
-			// a part that comes: into a frame's world, or into the place (which changes nothing in the GUIs)
-			if self.chance(12) {
-				self.added += 1;
-				let part = InstanceBuilder::new("Part").with_name(format!("Extra{}", self.added)).with_property("CFrame", CFrame::new(Vector3::new(1.0, 2.0, 0.0), Matrix3::identity()));
-				roots.push((part, if self.next().is_multiple_of(2) { "World.Post.Board.Shown.World.Rig".to_string() } else { "World".to_string() }));
-			}
-			// the spare part leaves its rig for the place and comes back, moving all the while (not with a camera: a scene
-			// resolved anew, which that test compares with, walks a moved stretch where the file has it)
-			if self.look.is_none() && self.chance(10) {
-				self.out = !self.out;
-				actions.push(serde_json::json!({"at": t, "parent": if self.out { "World" } else { "World.Post.Sign.Shown.World.Rig" }, "target": "World.Post.Sign.Shown.World.Rig.Spare"}));
-			}
-			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": [t]});
-			// the board (the post at the origin) seen from 30 studs in front, or the camera turned round
-			let camera = match self.look {
-				Some(look) => {
-					let turn = if look(frame) { 1.0 } else { -1.0 };
-					serde_json::json!([{"at": t, "cframe": [0.0, 3.0, -30.0, -turn, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -turn], "fov": 70.0}])
-				}
-				None => serde_json::json!([]),
-			};
-			(roots, Vec::new(), playback, camera)
-		}
-
-		fn run(seed: u64, events: bool, screen: bool, frames: u32, each: impl FnMut(u32, &Scene)) {
-			Self::run_with(seed, events, screen, frames, super::Mode::Check, None, each);
-		}
-
-		#[allow(clippy::too_many_arguments)]
-		fn run_with(seed: u64, events: bool, screen: bool, frames: u32, mode: super::Mode, look: Option<fn(u32) -> bool>, mut each: impl FnMut(u32, &Scene)) {
-			let live = Live::new().with_mode(mode);
-			let mut live = if screen { live } else { live.without_screen() };
-			let mut board = Board { seed, frame: 0, events, added: 0, out: false, look };
-			while board.frame < frames {
-				let (roots, refs, playback, camera) = board.take();
-				let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
-				let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
-				let playback = serde_json::to_vec(&playback).unwrap();
-				let camera = serde_json::to_vec(&camera).unwrap();
-				live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
-				each(board.frame, &live.scene().unwrap());
-			}
-			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}, screen {screen}");
-		}
-	}
-
-	/// What a GUI's ViewportFrames show is, whatever changes in and around them, what a GUI read anew shows.
-	#[test]
-	fn a_guis_viewport_worlds_kept_are_the_worlds_read_anew() {
-		for seed in [3u64, 11, 77, 2026] {
-			for screen in [false, true] {
-				Board::run(seed, true, screen, 150, |_, _| {});
-			}
-		}
-	}
-
-	/// While only what is in its ViewportFrames moves, a GUI is not read again: its content stays the one it had.
-	#[test]
-	fn a_rig_moving_in_a_viewport_frame_leaves_its_guis_content_alone() {
-		// (the world's two; and the screen's, in a live scene that keeps its screen)
-		for (screen, guis) in [(false, 2), (true, 3)] {
-			let mut first: Vec<std::sync::Arc<Vec<u8>>> = Vec::new();
-			let mut bones = vec![std::collections::BTreeSet::new(); guis];
-			Board::run(5, false, screen, 40, |frame, scene| {
-				// (the GUIs with ViewportFrames: a scene with its screen holds Roblox's own too)
-				let shown: Vec<_> = scene.guis.iter().filter(|gui| !gui.viewports.is_empty()).collect();
-				let content: Vec<_> = shown.iter().map(|gui| gui.content.clone()).collect();
-				assert_eq!(content.len(), guis);
-				if frame == 2 {
-					first = content;
-				} else if frame > 2 {
-					assert!(content.iter().zip(&first).all(|(now, then)| std::sync::Arc::ptr_eq(now, then)), "frame {frame}, screen {screen}");
-				}
-				for (gui, places) in shown.iter().zip(&mut bones) {
-					// (a bone of the part joined to the skinned one: the joints are found)
-					let skeleton = gui.viewports[0].scene.parts.iter().find_map(|part| part.skeleton.as_ref()).expect("a skinned part");
-					places.insert(format!("{:?}", skeleton.bones.get("Hip").expect("the joined part's bone")));
-				}
-			});
-			assert!(bones.iter().all(|bones| bones.len() == 40), "and the rigs moved in every frame");
-		}
-	}
-
-	/// While the camera looks away from a board its ViewportFrames keep what they showed, however their rigs move; when it
-	/// turns back they show at once what a GUI read anew shows.
-	#[test]
-	fn a_guis_viewport_worlds_out_of_view_wait_until_it_comes_into_view() {
-		fn look(frame: u32) -> bool {
-			!(10..30).contains(&frame) && !(45..47).contains(&frame)
-		}
-		// (two loads of the file: their referents differ)
-		let compared = |scene: &Scene| {
-			let text = super::compared(scene);
-			let mut out = String::with_capacity(text.len());
-			let mut rest = text.as_str();
-			while let Some(found) = rest.find("Ref(Some(") {
-				out.push_str(&rest[..found]);
-				out.push_str("Ref(Some)");
-				let after = &rest[found + "Ref(Some(".len()..];
-				rest = &after[after.find("))").map_or(after.len(), |end| end + 2)..];
-			}
-			out.push_str(rest);
-			out
-		};
-		let mut anew = Vec::new();
-		// (as a checked live scene compares it: without the screen's GUIs, which a scene without its screen leaves out)
-		Board::run_with(9, true, false, 60, super::Mode::Anew, Some(look), |_, scene| {
-			let mut scene = scene.clone();
-			scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
-			anew.push(compared(&scene));
-		});
-		let mut held = None;
-		Board::run_with(9, true, false, 60, super::Mode::Kept, Some(look), |frame, scene| {
-			// (a GUI read whole, as a change in its own content reads it, shows its worlds as they are: what is held starts again)
-			let worlds: Vec<_> = scene.guis.iter().flat_map(|gui| gui.viewports.iter().map(move |viewport| (gui.content.clone(), viewport.scene.clone()))).collect();
-			if look(frame - 1) {
-				let (kept, fresh) = (compared(scene), &anew[frame as usize - 1]);
-				if &kept != fresh {
-					let at = kept.bytes().zip(fresh.bytes()).take_while(|(x, y)| x == y).count();
-					panic!("frame {frame}, in view, at byte {at}:\n  kept: {}\n  anew: {}", &kept[at.saturating_sub(200)..(at + 300).min(kept.len())], &fresh[at.saturating_sub(200)..(at + 300).min(fresh.len())]);
-				}
-				held = None;
-			} else if let Some(held) = &held {
-				type Held = Vec<(std::sync::Arc<Vec<u8>>, std::sync::Arc<Scene>)>;
-				let read_whole = |a: &Held, b: &Held| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0));
-				let same = |a: &Held, b: &Held| a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(&a.1, &b.1));
-				if !read_whole(&worlds, held) {
-					assert!(same(&worlds, held), "frame {frame}, out of view");
-				}
-			}
-			if !look(frame - 1) && held.as_ref().is_none_or(|held| held.len() != worlds.len() || held.iter().zip(&worlds).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0))) {
-				held = Some(worlds);
-			}
-		});
-	}
-
-	/// A long session of moving emitters ([`fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions`]): a
-	/// part's and an attachment's on a rig that walks round and turns (and holds still a while), a still one's, a burst-only
-	/// one's; bursts, Rate switched off and on, Clears, lifetimes short enough that births die all along, and a camera that
-	/// cuts away from them and back.
-	struct Session {
-		seed: u64,
-		frame: u32,
-		away: bool,
-		smoke_out: bool,
-	}
-
-	impl Session {
-		fn next(&mut self) -> u64 {
-			self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-			self.seed >> 33
-		}
-
-		fn chance(&mut self, percent: u64) -> bool {
-			self.next() % 100 < percent
-		}
-
-		fn world() -> InstanceBuilder {
-			let emitter = |name: &str, rate: f32, life: (f32, f32)| {
-				InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Rate", rate).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life.0, life.1)).with_property("Speed", rbx_dom_weak::types::NumberRange::new(2.0, 4.0))
-			};
-			let body = InstanceBuilder::new("Part")
-				.with_name("Body")
-				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 3.0, 4.0), Matrix3::identity()))
-				.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", CFrame::new(Vector3::new(0.5, 1.0, 0.0), Matrix3::identity())).with_child(emitter("Wisp", 30.0, (0.4, 0.8))))
-				.with_child(emitter("Sparks", 25.0, (0.5, 1.0)));
-			let post = InstanceBuilder::new("Part").with_name("Post").with_property("CFrame", CFrame::new(Vector3::new(5.0, 2.0, 0.0), Matrix3::identity())).with_child(emitter("Smoke", 12.0, (1.0, 2.0)));
-			let ground = InstanceBuilder::new("Part").with_name("Ground").with_property("CFrame", CFrame::new(Vector3::new(-5.0, 1.0, 0.0), Matrix3::identity())).with_child(emitter("Dust", 0.0, (0.3, 0.6)));
-			InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Model").with_name("Rig").with_child(body)).with_child(post).with_child(ground)
-		}
-
-		fn take(&mut self) -> Take {
-			let mut actions = Vec::new();
-			let mut motion = Vec::new();
-			let roots = if self.frame == 0 { vec![(Self::world(), String::new())] } else { Vec::new() };
-			let frame = self.frame;
-			self.frame += 1;
-			let t = at(frame);
-			// the camera looks at the emitters, or cuts away from them for a while
-			if self.chance(3) {
-				self.away = !self.away;
-			}
-			let x = if self.away { 400.0 } else { (frame as f64 * 0.02).sin() * 2.0 };
-			let camera = serde_json::json!([{"at": t, "cframe": [x, 6.0, 16.0, 1.0, 0.0, 0.0, 0.0, 0.94, 0.33, 0.0, -0.33, 0.94], "fov": 70.0}]);
-			// the rig walks round, turning, or holds still (no key) for a while
-			if frame == 0 || self.chance(80) {
-				let angle = frame as f64 * 0.05;
-				let (sin, cos) = angle.sin_cos();
-				motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [4.0 * sin, 3.0, 4.0 * cos, cos, 0.0, sin, 0.0, 1.0, 0.0, -sin, 0.0, cos]}], "target": "World.Rig.Body"}));
-			}
-			if self.chance(6) {
-				actions.push(serde_json::json!({"at": t, "emit": 1 + self.next() % 6, "target": "World.Rig.Body.Sparks"}));
-			}
-			if self.chance(8) {
-				actions.push(serde_json::json!({"at": t, "emit": 1 + self.next() % 6, "target": "World.Ground.Dust"}));
-			}
-			if self.chance(4) {
-				actions.push(serde_json::json!({"at": t, "enabled": self.chance(50), "target": "World.Rig.Body.Sparks"}));
-			}
-			if self.chance(4) {
-				actions.push(serde_json::json!({"at": t, "enabled": self.chance(60), "target": "World.Rig.Body.Tip.Wisp"}));
-			}
-			if self.chance(2) {
-				actions.push(serde_json::json!({"at": t, "clear": true, "target": "World.Post.Smoke"}));
-			}
-			// Smoke leaves the world and comes back: it goes on from the scans it left
-			if self.chance(3) {
-				self.smoke_out = !self.smoke_out;
-				actions.push(serde_json::json!({"at": t, "parent": if self.smoke_out { "" } else { "World.Post" }, "target": "World.Post.Smoke"}));
-			}
-			if self.chance(2) {
-				actions.push(serde_json::json!({"at": t, "clear": true, "target": "World.Rig.Body.Sparks"}));
-			}
-			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": [t]});
-			(roots, Vec::new(), playback, camera)
-		}
-	}
-
-	#[test]
-	fn fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions() {
-		for seed in [3u64, 11] {
-			// a live scene with the fast forms against one with the forms before (`R_OBJECT_LIVE_HISTORY_FAST=0`, what a live scene
-			// drew before them), each frame: the whole scene (`compared`) and its history bit for bit
-			let mut fast = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
-			let mut before = Live::new().with_mode(super::Mode::Kept).with_history_fast(false);
-			let mut session = Session { seed, frame: 0, away: false, smoke_out: false };
-			while session.frame < 500 {
-				let (roots, refs, playback, camera) = session.take();
-				let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
-				let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
-				let playback = serde_json::to_vec(&playback).unwrap();
-				let camera = serde_json::to_vec(&camera).unwrap();
-				for live in [&mut fast, &mut before] {
-					live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
-				}
-				let drawn = fast.frame().unwrap();
-				let births: usize = drawn.particles.iter().map(|emitter| emitter.births.as_ref().map_or(0, |births| births.len())).sum();
-				let drawn_before = before.frame().unwrap();
-				if history_hash(drawn) != history_hash(drawn_before) {
-					panic!("seed {seed}: frame {} ({births} births): {}", session.frame, history_difference(drawn, drawn_before));
-				}
-				let (a, b) = (without_referents(&super::compared(drawn)), without_referents(&super::compared(drawn_before)));
-				if a != b {
-					let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-					let near = |text: &str| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(200)..(at + 200).min(text.len())]).into_owned();
-					panic!("seed {seed}: frame {}: the scenes differ at byte {at}: {} / {}", session.frame, near(&a), near(&b));
-				}
-			}
-			// (the still emitters went on from the frame before, not worked out again but for the clears, switches and
-			// bursts; the two on the moving rig are worked out again each frame, as the forms before work out every one)
-			assert!(fast.emitters_kept * 10 >= fast.emitters_drawn * 3, "seed {seed}: {} of {} emitters went on", fast.emitters_kept, fast.emitters_drawn);
-			assert_eq!(before.emitters_kept, 0, "seed {seed}");
-		}
-	}
-
-	/// A live scene that forgets its history behind a window draws every frame as one that keeps it all (the whole scene and
-	/// its history bit for bit: moving emitters, bursts, switches, clears, an emitter leaving the world and coming back, a
-	/// part's Transparency set every frame and its Color now and then), and holds at most half again the window's keys,
-	/// states and actions, while the other's grow with the frames.
-	#[test]
-	fn a_live_scene_forgetting_behind_a_window_draws_every_frame_as_before() {
-		// (cut at the latest frame: every list keeps only what the frame reads, a track back to its emitters' oldest live
-		// birth)
-		const WINDOW: f32 = 0.0;
-		let window_frames = (WINDOW * 60.0) as usize;
-		for seed in [5u64, 17] {
-			let mut forgetting = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
-			let mut keeping = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
-			let mut session = Session { seed, frame: 0, away: false, smoke_out: false };
-			let mut forgot = super::Forgot::default();
-			while session.frame < 1200 {
-				let frame = session.frame;
-				let (roots, refs, mut playback, camera) = session.take();
-				let t = at(frame);
-				let actions = playback["actions"].as_array_mut().unwrap();
-				actions.push(serde_json::json!({"at": t, "set": {"Transparency": (frame % 7) as f64 * 0.1}, "target": "World.Post"}));
-				if frame.is_multiple_of(10) {
-					actions.push(serde_json::json!({"at": t, "set": {"Color": [(frame % 3) as f64 * 0.3, 0.5, 0.2]}, "target": "World.Ground"}));
-				}
-				let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
-				let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
-				let playback = serde_json::to_vec(&playback).unwrap();
-				let camera = serde_json::to_vec(&camera).unwrap();
-				for live in [&mut forgetting, &mut keeping] {
-					live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
-				}
-				let time = forgetting.time();
-				let gone = forgetting.forget_before(time - WINDOW);
-				forgot = super::Forgot { keys: forgot.keys + gone.keys, track_keys: forgot.track_keys + gone.track_keys, states: forgot.states + gone.states, actions: forgot.actions + gone.actions };
-				let drawn = forgetting.frame().unwrap();
-				let drawn_kept = keeping.frame().unwrap();
-				if history_hash(drawn) != history_hash(drawn_kept) {
-					panic!("seed {seed}: frame {frame}: {}", history_difference(drawn, drawn_kept));
-				}
-				let (a, b) = (without_referents(&super::compared(drawn)), without_referents(&super::compared(drawn_kept)));
-				if a != b {
-					let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-					let near = |text: &str| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(200)..(at + 200).min(text.len())]).into_owned();
-					panic!("seed {seed}: frame {frame}: the scenes differ at byte {at}: {} / {}", near(&a), near(&b));
-				}
-			}
-			assert!(forgot.keys > 0 && forgot.track_keys > 0 && forgot.states > 0 && forgot.actions > 0, "seed {seed}: {forgot:?}");
-			let keys = |live: &Live| live.playback.motion.iter().map(|motion| motion.keys.len()).sum::<usize>();
-			let held = |live: &Live| live.kept.as_ref().unwrap().0.held();
-			let _ = window_frames;
-			// (what the live births read back to, half again: the rig's emitters' particles live up to 2 s, longer while the
-			// camera looks away)
-			assert!(keys(&forgetting) * 3 <= keys(&keeping), "seed {seed}: {} of {} motion keys held", keys(&forgetting), keys(&keeping));
-			assert!(held(&forgetting)[0] * 3 <= held(&keeping)[0], "seed {seed}: {:?} / {:?}", held(&forgetting), held(&keeping));
-			assert!(held(&forgetting)[1] * 3 <= held(&keeping)[1], "seed {seed}: {:?} / {:?}", held(&forgetting), held(&keeping));
-			// (actions: forgotten once a sweep)
-			let actions = forgetting.playback.actions.len();
-			assert!(actions * 2 <= keeping.playback.actions.len(), "seed {seed}: {actions} actions held");
-			assert!(keys(&keeping) >= 800 && keeping.playback.actions.len() >= 1200, "seed {seed}: the other keeps every key and action");
-		}
-	}
-
-	/// Where two frames' histories first differ ([`history_hash`]), kept / anew.
-	fn history_difference(a: &Scene, b: &Scene) -> String {
-		if a.time.to_bits() != b.time.to_bits() {
-			return format!("time {} / {}", a.time, b.time);
-		}
-		for (x, y) in a.particles.iter().zip(&b.particles) {
-			let path = &x.path;
-			if x.path != y.path || x.cframe != y.cframe || x.transparency != y.transparency {
-				return format!("{path}: emitter {:?} / {:?}", (&x.path, x.cframe, &x.transparency), (&y.path, y.cframe, &y.transparency));
-			}
-			let (p, q) = (x.births.as_deref(), y.births.as_deref());
-			if p.map(|births| births.len()) != q.map(|births| births.len()) {
-				let streams = |emitter: &crate::scene::particles::ParticleEmitter| emitter.births.as_deref().map(|births| births.iter().map(|birth| (birth.stream, emitter.age(birth))).collect::<Vec<_>>());
-				return format!("{path}: births {:?} / {:?}", streams(x), streams(y));
-			}
-			for (index, (u, v)) in p.into_iter().flatten().zip(q.into_iter().flatten()).enumerate() {
-				if format!("{u:?}") != format!("{v:?}") {
-					return format!("{path}: birth {index}: {u:?} / {v:?}");
-				}
-			}
-		}
-		if a.particles.len() != b.particles.len() {
-			return format!("{} / {} emitters", a.particles.len(), b.particles.len());
-		}
-		for (x, y) in a.trails.iter().zip(&b.trails) {
-			if format!("{x:?}") != format!("{y:?}") {
-				return format!("trail {}: {:?} / {:?}", x.path, (x.time, x.dropped_length, &x.points), (y.time, y.dropped_length, &y.points));
-			}
-		}
-		for (x, y) in a.beams.iter().zip(&b.beams) {
-			if x.texture_offset.to_bits() != y.texture_offset.to_bits() {
-				return format!("beam {}: offset {} / {}", x.path, x.texture_offset, y.texture_offset);
-			}
-		}
-		"no difference found".into()
-	}
-
-	/// A scene's [`super::compared`] text with each referent put as the order it first comes in: two live scenes load a
-	/// recording each, with referents of their own.
-	fn without_referents(text: &str) -> String {
-		use std::fmt::Write;
-		const REF: &str = "Ref(Some(";
-		let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-		let mut out = String::with_capacity(text.len());
-		let mut rest = text;
-		while let Some(at) = rest.find(REF) {
-			let start = at + REF.len();
-			let len = rest[start..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - start);
-			let count = seen.len();
-			let index = *seen.entry(&rest[start..start + len]).or_insert(count);
-			out.push_str(&rest[..start]);
-			let _ = write!(out, "#{index}");
-			rest = &rest[start + len..];
-		}
-		out.push_str(rest);
-		out
-	}
-
-	/// What a frame's history wrote into a scene, bit for bit: each emitter's frame, opacities and births, each trail's
-	/// points, each beam's scroll, the moment.
-	fn history_hash(scene: &Scene) -> u64 {
-		let mut hash = 0xcbf2_9ce4_8422_2325u64;
-		let mut add = |word: u64| hash = (hash.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
-		let affine = |add: &mut dyn FnMut(u64), affine: &glam::Affine3A| affine.to_cols_array().iter().for_each(|value| add(u64::from(value.to_bits())));
-		add(u64::from(scene.time.to_bits()));
-		for emitter in &scene.particles {
-			add(emitter.path.len() as u64);
-			affine(&mut add, &emitter.cframe);
-			for key in &emitter.transparency {
-				add((u64::from(key.0.to_bits()) << 32) | u64::from(key.1.to_bits()));
-				add(u64::from(key.2.to_bits()));
-			}
-			match &emitter.births {
-				None => add(u64::MAX),
-				Some(births) => {
-					add(births.len() as u64);
-					for birth in births.iter() {
-						add((u64::from(emitter.age(birth).to_bits()) << 32) | u64::from(emitter.lived(birth).to_bits()));
-						affine(&mut add, &birth.cframe);
-						birth.velocity.to_array().iter().chain(birth.size.to_array().iter()).for_each(|value| add(u64::from(value.to_bits())));
-						add(birth.stream);
-						add(birth.index);
-						match &birth.follow {
-							Some(follow) => affine(&mut add, follow),
-							None => add(u64::MAX - 1),
-						}
-					}
-				}
-			}
-		}
-		for trail in &scene.trails {
-			add((u64::from(trail.time.to_bits()) << 32) | u64::from(trail.dropped_length.to_bits()));
-			add(trail.points.len() as u64);
-			for point in &trail.points {
-				add(u64::from(point.time.to_bits()) | (u64::from(point.starts_strip) << 32));
-				point.position0.to_array().iter().chain(point.position1.to_array().iter()).for_each(|value| add(u64::from(value.to_bits())));
-			}
-		}
-		for beam in &scene.beams {
-			add(u64::from(beam.texture_offset.to_bits()));
-		}
-		hash
-	}
-
-	/// A written recording of play (`r-interface play --session`'s `record`: scene.rbxm, playback.json and camera.json in the folder
-	/// `R_OBJECT_LIVE_REPLAY`) handed to a live scene without the screen, as r-interface's play window hands a run over: a frame's
-	/// entries a take (the written file's instances all in the first). One line a frame into `R_OBJECT_LIVE_REPLAY_OUT`: the
-	/// frame, its moment, the ms of grow, apply, extract and history, the births drawn, [`history_hash`], the emitters kept
-	/// and drawn, and the history's ms before the particles, of them and after.
-	/// `R_OBJECT_LIVE_REPLAY_FRAMES` stops after that many frames; `R_OBJECT_LIVE_REPLAY_CHECK=1` resolves each frame anew as well and
-	/// counts the frames whose scenes differ.
-	#[test]
-	#[ignore = "needs a recording: R_OBJECT_LIVE_REPLAY=<folder>"]
-	fn replay_a_written_recording() {
-		use std::io::Write;
-		let Some(folder) = std::env::var_os("R_OBJECT_LIVE_REPLAY").map(std::path::PathBuf::from) else {
-			return;
-		};
-		let limit = std::env::var("R_OBJECT_LIVE_REPLAY_FRAMES").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(usize::MAX);
-		let check = std::env::var("R_OBJECT_LIVE_REPLAY_CHECK").is_ok_and(|value| value == "1");
-		let scene = std::fs::read(folder.join("scene.rbxm")).unwrap();
-		let playback: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("playback.json")).unwrap()).unwrap();
-		let camera: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("camera.json")).unwrap()).unwrap();
-		let frames: Vec<f64> = playback["frames"].as_array().unwrap().iter().map(|frame| frame.as_f64().unwrap()).collect();
-		let frames = &frames[..frames.len().min(limit)];
-		// the take each entry comes in: the first frame at or after it
-		let take_of = |at: f64| frames.partition_point(|&frame| frame < at - 1e-6);
-		let mut actions: Vec<Vec<serde_json::Value>> = vec![Vec::new(); frames.len()];
-		for action in playback["actions"].as_array().into_iter().flatten() {
-			let take = take_of(action["at"].as_f64().unwrap_or(0.0));
-			if take < frames.len() {
-				actions[take].push(action.clone());
-			}
-		}
-		let mut motion: Vec<Vec<serde_json::Value>> = vec![Vec::new(); frames.len()];
-		for entry in playback["motion"].as_array().into_iter().flatten() {
-			let mut by_take: std::collections::BTreeMap<usize, Vec<serde_json::Value>> = std::collections::BTreeMap::new();
-			for key in entry["keys"].as_array().into_iter().flatten() {
-				by_take.entry(take_of(key["at"].as_f64().unwrap_or(0.0))).or_default().push(key.clone());
-			}
-			let physics_from = entry.get("physics_from").and_then(serde_json::Value::as_f64);
-			let mut template = entry.clone();
-			template["keys"] = serde_json::Value::Array(Vec::new());
-			for (take, keys) in by_take.into_iter().filter(|(take, _)| *take < frames.len()) {
-				let mut part = template.clone();
-				part["keys"] = serde_json::Value::Array(keys);
-				// (physics takes the part over from its moment on)
-				if physics_from.is_some_and(|from| frames[take] < from) {
-					part.as_object_mut().unwrap().remove("physics_from");
-				}
-				motion[take].push(part);
-			}
-		}
-		let mut keys: Vec<Vec<serde_json::Value>> = vec![Vec::new(); frames.len()];
-		for key in camera.as_array().into_iter().flatten() {
-			let take = take_of(key["at"].as_f64().unwrap_or(0.0));
-			if take < frames.len() {
-				keys[take].push(key.clone());
-			}
-		}
-		let tops = load::read_bytes(&scene).unwrap().dom.root().children().len();
-		let parents = vec![String::new(); tops];
-		let mut live = Live::new().without_screen();
-		if check {
-			live = live.with_mode(super::Mode::Check);
-		}
-		live.set_aspect(16.0 / 9.0);
-		let mut out = std::env::var_os("R_OBJECT_LIVE_REPLAY_OUT").map(|path| std::io::BufWriter::new(std::fs::File::create(path).unwrap()));
-		let started = std::time::Instant::now();
-		for (index, &frame) in frames.iter().enumerate() {
-			let entries = serde_json::json!({"actions": actions[index], "motion": motion[index], "frames": [frame]});
-			let entries = serde_json::to_vec(&entries).unwrap();
-			let camera = serde_json::to_vec(&keys[index]).unwrap();
-			let first = index == 0;
-			let (kept_before, drawn_before) = (live.emitters_kept, live.emitters_drawn);
-			live.push(LiveFrame { scene: first.then_some(scene.as_slice()), parents: if first { parents.as_slice() } else { &[] }, refs: &[], playback: &entries, camera: &camera }).unwrap();
-			let drawn = live.frame().unwrap();
-			let births: usize = drawn.particles.iter().map(|emitter| emitter.births.as_ref().map_or(0, |births| births.len())).sum();
-			let hash = history_hash(drawn);
-			let [grow, apply, extract, history] = live.frame_times();
-			// (and of the frame's emitters, how many went on from the frame before)
-			let (kept, emitters) = (live.emitters_kept - kept_before, live.emitters_drawn - drawn_before);
-			if let Some(out) = out.as_mut() {
-				let [before, particles, after] = live.history_parts;
-				writeln!(out, "{index}\t{frame:.5}\t{grow:.4}\t{apply:.4}\t{extract:.4}\t{history:.4}\t{births}\t{hash:016x}\t{kept}\t{emitters}\t{before:.4}\t{particles:.4}\t{after:.4}").unwrap();
-			}
-		}
-		eprintln!(
-			"replayed {} frames in {:.1} s ({} actions, {} motion tracks); {} differed, {} documents differed, {} remade",
-			frames.len(),
-			started.elapsed().as_secs_f64(),
-			live.playback.actions.len(),
-			live.playback.motion.len(),
-			live.differed,
-			live.documents_differed,
-			live.remade
-		);
-	}
-
-	/// Differential proof: identical multi-frame streams fed through `Live::push` (.rbxm + JSON)
-	/// and `Live::push_typed` (`TypedDeltaFrame`) must yield identical scenes, histories, and cameras
-	/// on every single frame (including multi-root folders, ContentId folding, inline/cross-take refs,
-	/// `Set`/`SetRef`/`Enabled`/`TimeScale`/`Emit`/`Clear`/`Parent`/`Stage`, `Lighting`, `PlayerGui`
-	/// filtering, and moving/reparented attachments).
-	#[test]
-	fn typed_delta_matches_rbxm_live_scene_every_frame() {
-		use crate::scene::typed_delta::{
-			TypedDeltaAction, TypedDeltaCameraKey, TypedDeltaFolder, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaMotion, TypedDeltaMotionKey, TypedDeltaRef, TypedDeltaTarget, TypedDeltaValue,
-		};
-		use rbx_dom_weak::types::{ContentId, Variant};
-		use rbx_dom_weak::ustr;
-
-		for screen in [false, true] {
-			let mut rbxm_live = if screen { Live::new() } else { Live::new().without_screen() };
-			let mut typed_live = if screen { Live::new() } else { Live::new().without_screen() };
-			rbxm_live.set_aspect(16.0 / 9.0);
-			typed_live.set_aspect(16.0 / 9.0);
-
-			for frame in 0u32..16 {
-				let t = at(frame);
-				let cam_cf = [frame as f64 * 0.25, 6.0, 14.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-				let mut typed = TypedDeltaFrame {
-					frame,
-					time: t,
-					frames: vec![t],
-					camera: vec![TypedDeltaCameraKey { at: t, cframe: cam_cf, fov: 70.0 }],
-					..Default::default()
-				};
-				let mut rbxm_roots: Vec<(InstanceBuilder, String)> = Vec::new();
-				let mut rbxm_refs: Vec<(String, String, String)> = Vec::new();
-				let mut rbxm_actions: Vec<serde_json::Value> = Vec::new();
-				let mut rbxm_motion: Vec<serde_json::Value> = Vec::new();
-
-				if frame == 0 {
-					let part_cf = CFrame::new(Vector3::new(0.0, 3.0, 0.0), Matrix3::identity());
-					let part2_cf = CFrame::new(Vector3::new(5.0, 3.0, 0.0), Matrix3::identity());
-					let att_cf = CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity());
-
-					// World (0) -> Body (1) -> Tip (2, Attachment), Sparks (3, ParticleEmitter with legacy ContentId Texture);
-					// World (0) -> TargetPart (4); ~Lighting -> SkyA (5) + BloomA (6) (two instances in one new folder);
-					// PlayerGui -> Hud (7) (filtered when !screen).
-					let leaf_color = rbx_dom_weak::types::Color3::new(0.23333, 0.40555, 0.21444);
-					let body = InstanceBuilder::new("Part")
-						.with_name("Body")
-						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-						.with_property("Color", leaf_color)
-						.with_property("CFrame", part_cf)
-						.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", att_cf))
-						.with_child(
-							InstanceBuilder::new("ParticleEmitter")
-								.with_name("Sparks")
-								.with_property("Enabled", false)
-								.with_property("Rate", 20.0f32)
-								.with_property("Texture", Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
-						);
-					let target_part = InstanceBuilder::new("Part")
-						.with_name("TargetPart")
-						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-						.with_property("CFrame", part2_cf);
-					let world = InstanceBuilder::new("Folder").with_name("World").with_child(body).with_child(target_part);
-					let lighting_folder = InstanceBuilder::new("Folder")
-						.with_name("~Lighting")
-						.with_child(InstanceBuilder::new("BloomEffect").with_name("BloomA").with_property("Enabled", true))
-						.with_child(InstanceBuilder::new("BlurEffect").with_name("BlurA").with_property("Enabled", false));
-					let player_gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Hud"));
-					let starter_gui = InstanceBuilder::new("StarterGui").with_name("~StarterGui").with_property("TopbarEnabled", true);
-					rbxm_roots.push((world, String::new()));
-					rbxm_roots.push((lighting_folder, String::new()));
-					rbxm_roots.push((player_gui, String::new()));
-					rbxm_roots.push((starter_gui, String::new()));
-
-					typed.instances = vec![
-						TypedDeltaInstance {
-							record_id: 0,
-							parent_record: None,
-							parent_folder: None,
-							create_folder: None,
-							class_name: "Folder".into(),
-							name: "World".into(),
-							path: "World".into(),
-							properties: Vec::new(),
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 1,
-							parent_record: Some(0),
-							parent_folder: None,
-							create_folder: None,
-							class_name: "Part".into(),
-							name: "Body".into(),
-							path: "World.Body".into(),
-							properties: vec![(ustr("Size"), Vector3::new(2.0, 2.0, 2.0).into()), (ustr("Color"), leaf_color.into()), (ustr("CFrame"), part_cf.into())],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 2,
-							parent_record: Some(1),
-							parent_folder: None,
-							create_folder: None,
-							class_name: "Attachment".into(),
-							name: "Tip".into(),
-							path: "World.Body.Tip".into(),
-							properties: vec![(ustr("CFrame"), att_cf.into())],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 3,
-							parent_record: Some(1),
-							parent_folder: None,
-							create_folder: None,
-							class_name: "ParticleEmitter".into(),
-							name: "Sparks".into(),
-							path: "World.Body.Sparks".into(),
-							properties: vec![
-								(ustr("Enabled"), false.into()),
-								(ustr("Rate"), 20.0f32.into()),
-								(ustr("Texture"), Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
-							],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 4,
-							parent_record: Some(0),
-							parent_folder: None,
-							create_folder: None,
-							class_name: "Part".into(),
-							name: "TargetPart".into(),
-							path: "World.TargetPart".into(),
-							properties: vec![(ustr("Size"), Vector3::new(2.0, 2.0, 2.0).into()), (ustr("CFrame"), part2_cf.into())],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 5,
-							parent_record: None,
-							parent_folder: Some("~Lighting"),
-							create_folder: Some(TypedDeltaFolder { class_name: "Folder", name: "~Lighting" }),
-							class_name: "BloomEffect".into(),
-							name: "BloomA".into(),
-							path: "~Lighting.BloomA".into(),
-							properties: vec![(ustr("Enabled"), true.into())],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 6,
-							parent_record: None,
-							parent_folder: Some("~Lighting"),
-							create_folder: None,
-							class_name: "BlurEffect".into(),
-							name: "BlurA".into(),
-							path: "~Lighting.BlurA".into(),
-							properties: vec![(ustr("Enabled"), false.into())],
-							inline_refs: Vec::new(),
-						},
-						TypedDeltaInstance {
-							record_id: 7,
-							parent_record: None,
-							parent_folder: Some("PlayerGui"),
-							create_folder: Some(TypedDeltaFolder { class_name: "PlayerGui", name: "PlayerGui" }),
-							class_name: "ScreenGui".into(),
-							name: "Hud".into(),
-							path: "PlayerGui.Hud".into(),
-							properties: Vec::new(),
-							inline_refs: Vec::new(),
-						},
-					];
-					typed.file_roots = vec![InstanceBuilder::new("StarterGui").with_name("~StarterGui").with_property("TopbarEnabled", true)];
-				}
-
-				// Frame 1+: move Body and its Attachment Tip; verify Mover::Attachment updates when either Body or Tip moves.
-				if (1..=10).contains(&frame) {
-					let x = frame as f64 * 0.4;
-					let body_cf = [x, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-					let start = typed.motion_keys.len() as u32;
-					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: body_cf });
-					typed.motion.push(TypedDeltaMotion { record_id: 1, physics_from: None, keys_start: start, keys_len: 1 });
-					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": body_cf}], "target": "World.Body"}));
-				}
-				if frame == 1 || frame == 4 || frame == 9 {
-					let tip_cf = [frame as f64 * 0.5, 4.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-					let start = typed.motion_keys.len() as u32;
-					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: tip_cf });
-					typed.motion.push(TypedDeltaMotion { record_id: 2, physics_from: None, keys_start: start, keys_len: 1 });
-					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": tip_cf}], "target": "World.Body.Tip"}));
-				}
-				// Frame 2: enable emitter, burst, PlayerGui action (filtered when !screen), and Lighting change.
-				if frame == 2 {
-					typed.actions.push(TypedDeltaAction::Enabled { at: t, record_id: 3, class: ustr("ParticleEmitter"), enabled: true });
-					typed.actions.push(TypedDeltaAction::Emit { at: t, record_id: 3, class: ustr("ParticleEmitter"), emit: 3, cframe: None, part_size: None });
-					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Record(7), property: ustr("Enabled"), value: TypedDeltaValue::Bool(false) });
-					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Lighting, property: ustr("Brightness"), value: TypedDeltaValue::Float(2.5) });
-					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": true, "target": "World.Body.Sparks"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "emit": 3, "target": "World.Body.Sparks"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Enabled": false}, "target": "PlayerGui.Hud"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Brightness": 2.5}, "target": "Lighting"}));
-				}
-				// Frame 5: graft a Beam with a cross-take ref and a SetRef, plus TimeScale.
-				if frame == 5 {
-					rbxm_roots.push((InstanceBuilder::new("Beam").with_name("Ray").with_property("Width0", 0.5f32).with_property("Width1", 0.5f32), "World.Body".into()));
-					rbxm_refs.push(("World.Body.Ray".into(), "Attachment0".into(), "World.Body.Tip".into()));
-					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Attachment1": "World.TargetPart"}, "target": "World.Body.Ray"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "timeScale": 0.5, "target": "World.Body.Sparks"}));
-
-					typed.instances.push(TypedDeltaInstance {
-						record_id: 8,
-						parent_record: Some(1),
-						parent_folder: None,
-						create_folder: None,
-						class_name: "Beam".into(),
-						name: "Ray".into(),
-						path: "World.Body.Ray".into(),
-						properties: vec![(ustr("Width0"), 0.5f32.into()), (ustr("Width1"), 0.5f32.into())],
-						inline_refs: Vec::new(),
-					});
-					typed.refs.push(TypedDeltaRef { source_record: 8, property: ustr("Attachment0"), target_record: 2 });
-					typed.actions.push(TypedDeltaAction::SetRef { at: t, record_id: 8, property: ustr("Attachment1"), target_record: Some(4) });
-					typed.actions.push(TypedDeltaAction::TimeScale { at: t, record_id: 3, class: ustr("ParticleEmitter"), time_scale: 0.5 });
-				}
-				// Frame 7: reparent moving Attachment Tip onto TargetPart, then move TargetPart on frame 8+!
-				if frame == 7 {
-					typed.actions.push(TypedDeltaAction::Parent { at: t, record_id: 2, parent_record: Some(4), parent_path: "World.TargetPart".into() });
-					typed.actions.push(TypedDeltaAction::Clear { at: t, record_id: 3, class: ustr("ParticleEmitter") });
-					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Clouds, property: ustr("Cover"), value: TypedDeltaValue::Float(0.4) });
-					rbxm_actions.push(serde_json::json!({"at": t, "parent": "World.TargetPart", "target": "World.Body.Tip"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "clear": true, "target": "World.Body.Sparks"}));
-					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Cover": 0.4}, "target": "Workspace.Terrain.Clouds"}));
-				}
-				if (8..=12).contains(&frame) {
-					let tcf = [5.0, 3.0 + (frame - 7) as f64 * 0.3, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-					let start = typed.motion_keys.len() as u32;
-					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: tcf });
-					typed.motion.push(TypedDeltaMotion { record_id: 4, physics_from: None, keys_start: start, keys_len: 1 });
-					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": tcf}], "target": "World.TargetPart"}));
-				}
-
-				let parents: Vec<String> = rbxm_roots.iter().map(|(_, parent)| parent.clone()).collect();
-				let scene_bytes = (!rbxm_roots.is_empty()).then(|| model(rbxm_roots.into_iter().map(|(root, _)| root).collect()));
-				let playback_bytes = serde_json::to_vec(&serde_json::json!({"actions": rbxm_actions, "motion": rbxm_motion, "frames": [t]})).unwrap();
-				let camera_bytes = serde_json::to_vec(&serde_json::json!([{"at": t, "cframe": cam_cf, "fov": 70.0}])).unwrap();
-
-				rbxm_live
-					.push(LiveFrame { scene: scene_bytes.as_deref(), parents: &parents, refs: &rbxm_refs, playback: &playback_bytes, camera: &camera_bytes })
-					.unwrap();
-				typed_live.push_typed(typed).unwrap();
-
-				let a_cam = rbxm_live.camera();
-				let b_cam = typed_live.camera();
-				assert_eq!(format!("{a_cam:?}"), format!("{b_cam:?}"), "screen={screen} frame={frame}: camera mismatch");
-
-				let a_scene = rbxm_live.frame().unwrap();
-				let b_scene = typed_live.frame().unwrap();
-				assert_eq!(history_hash(a_scene), history_hash(b_scene), "screen={screen} frame={frame}: history_hash mismatch: {}", history_difference(a_scene, b_scene));
-				let (a_txt, b_txt) = (without_referents(&super::compared(a_scene)), without_referents(&super::compared(b_scene)));
-				if a_txt != b_txt {
-					let at = a_txt.bytes().zip(b_txt.bytes()).take_while(|(x, y)| x == y).count();
-					let near = |s: &str| String::from_utf8_lossy(&s.as_bytes()[at.saturating_sub(200)..(at + 200).min(s.len())]).into_owned();
-					panic!("screen={screen} frame={frame}: scene mismatch at byte {at}:\n  rbxm:  {}\n  typed: {}", near(&a_txt), near(&b_txt));
-				}
-			}
-		}
-	}
-
-	/// A track whose last key lands on frame `k` leaves `between(..., 1.0)` for its raw last key on frame `k + 1`
-	/// even when it receives no new keys: `Mover::Attachment` (including attachments under moving parents) must
-	/// settle identically to a fresh `Resolved::apply_state`, and `fast=true` must match `fast=false` bit-for-bit
-	/// across both `BasePart` and `Attachment` movers.
-	#[test]
-	fn live_settles_part_and_attachment_tracks_when_keys_stop() {
-		let mut fast = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
-		let mut before = Live::new().with_mode(super::Mode::Kept).with_history_fast(false);
-		let mut att_check = Live::new().with_mode(super::Mode::Check).with_history_fast(true);
-		// Rounded 5-decimal rotation where `between(..., 1.0)` re-normalizes by ~1e-6 vs the raw key.
-		let rot_a = [-0.38766f32, 0.0, 0.9218, 0.0, 1.0, 0.0, -0.9218, 0.0, -0.38766];
-		let rot_b = [-0.29059f32, 0.15142, -0.94479, 0.46211, 0.88682, 0.0, 0.83786, -0.4366, -0.32767];
-		let cf = |x: f32, y: f32, z: f32, r: [f32; 9]| [x, y, z, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]];
-		let id_cf = CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity());
-
-		let cam = serde_json::to_vec(&serde_json::json!([{"at": 0.0, "cframe": [0.0, 5.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
-		let scene0 = model(vec![
-			InstanceBuilder::new("Folder").with_name("World").with_children([
-				InstanceBuilder::new("Part")
-					.with_name("Eyes")
-					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-					.with_property("CFrame", id_cf),
-				InstanceBuilder::new("Part")
-					.with_name("Core")
-					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-					.with_property("CFrame", id_cf)
-					.with_children([
-						InstanceBuilder::new("Attachment")
-							.with_name("Arc")
-							.with_property("CFrame", id_cf)
-							.with_children([
-								InstanceBuilder::new("ParticleEmitter")
-									.with_name("Spark")
-									.with_property("Rate", 20.0f32)
-									.with_property("Enabled", true)
-									.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.5, 0.8))
-									.with_property("Speed", rbx_dom_weak::types::NumberRange::new(2.0, 4.0)),
-							]),
-					]),
-			]),
-		]);
-		let pb0 = serde_json::to_vec(&serde_json::json!({
-			"frames": [0.0],
-			"motion": [
-				{"target": "World.Eyes", "keys": [{"at": 0.0, "cframe": cf(1.0, 2.0, 3.0, rot_a)}]},
-				{"target": "World.Core", "keys": [{"at": 0.0, "cframe": cf(0.0, 0.0, 0.0, rot_a)}]},
-				{"target": "World.Core.Arc", "keys": [{"at": 0.0, "cframe": cf(0.0, 1.0, 0.0, rot_b)}]},
-			]
-		}))
-		.unwrap();
-		let att_pb0 = serde_json::to_vec(&serde_json::json!({
-			"frames": [0.0],
-			"motion": [
-				{"target": "World.Core.Arc", "keys": [{"at": 0.0, "cframe": cf(0.0, 1.0, 0.0, rot_b)}]},
-			]
-		}))
-		.unwrap();
-		for live in [&mut fast, &mut before] {
-			live.push(LiveFrame { scene: Some(&scene0), parents: &[String::new()], refs: &[], playback: &pb0, camera: &cam }).unwrap();
-			let _ = live.frame().unwrap();
-		}
-		att_check.push(LiveFrame { scene: Some(&scene0), parents: &[String::new()], refs: &[], playback: &att_pb0, camera: &cam }).unwrap();
-		let _ = att_check.frame().unwrap();
-
-		for frame in 1..=8 {
-			let t = frame as f32 * 0.1;
-			let mut motion = Vec::new();
-			let mut att_motion = Vec::new();
-			if frame <= 2 {
-				motion.push(serde_json::json!({"target": "World.Eyes", "keys": [{"at": t, "cframe": cf(1.0, 2.0 - frame as f32 * 5.0, 3.0, rot_a)}]}));
-			}
-			if frame <= 4 {
-				motion.push(serde_json::json!({"target": "World.Core", "keys": [{"at": t, "cframe": cf(frame as f32 * 0.5, 0.0, 0.0, rot_a)}]}));
-			}
-			if frame <= 3 || frame == 6 {
-				let entry = serde_json::json!({"target": "World.Core.Arc", "keys": [{"at": t, "cframe": cf(frame as f32 * 0.5, 1.0 + frame as f32 * 0.25, 0.0, rot_b)}]});
-				motion.push(entry.clone());
-				att_motion.push(entry);
-			}
-			let pb = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": motion})).unwrap();
-			let att_pb = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": att_motion})).unwrap();
-			let cam_k = serde_json::to_vec(&serde_json::json!([{"at": t, "cframe": [0.0, 5.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
-			fast.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb, camera: &cam_k }).unwrap();
-			before.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb, camera: &cam_k }).unwrap();
-			att_check.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &att_pb, camera: &cam_k }).unwrap();
-			let a = fast.frame().unwrap();
-			let b = before.frame().unwrap();
-			assert_eq!(history_hash(a), history_hash(b), "frame {frame}: {}", history_difference(a, b));
-			assert_eq!(without_referents(&super::compared(a)), without_referents(&super::compared(b)), "frame {frame}: scene mismatch");
-			let _ = att_check.frame().unwrap();
-		}
-		assert_eq!(att_check.documents_differed, 0, "attachment document drifted after track stopped receiving keys");
-		assert_eq!(att_check.differed, 0, "attachment scene drifted after track stopped receiving keys");
-	}
-
-	/// Single-document overlay mode (`R_OBJECT_LIVE_SINGLE_DOC`) must produce bit-identical
-	/// documents and scenes to `Mode::Anew` across grafts, reparents, child-order updates,
-	/// property overrides, pure-motion frames, and `anew` rebuilds.
-	#[test]
-	fn single_doc_overlay_matches_anew_across_reparents_grafts_and_motion() {
-		for single in [true, false] {
-			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
-			let cf = |x: f64| serde_json::json!([x, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-			let box_a = InstanceBuilder::new("Folder")
-				.with_name("BoxA")
-				.with_children([
-					InstanceBuilder::new("Part")
-						.with_name("First")
-						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity())),
-					InstanceBuilder::new("Part")
-						.with_name("Second")
-						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-						.with_property("CFrame", CFrame::new(Vector3::new(4.0, 1.0, 0.0), Matrix3::identity())),
-				]);
-			let box_b = InstanceBuilder::new("Folder").with_name("BoxB").with_child(
-				InstanceBuilder::new("Part")
-					.with_name("MovedIn")
-					.with_property("Size", Vector3::new(1.0, 1.0, 1.0))
-					.with_property("CFrame", CFrame::new(Vector3::new(-4.0, 1.0, 0.0), Matrix3::identity())),
-			);
-			let scene0 = model(vec![box_a, box_b]);
-			let pb0 = serde_json::to_vec(&serde_json::json!({
-				"frames": [0.0],
-				"actions": [
-					{"at": 0.0, "target": "BoxA.First", "set": {"Transparency": 0.25}},
-					{"at": 0.0, "target": "BoxB.MovedIn", "parent": "BoxA"},
-					{"at": 0.0, "target": "BoxA.First", "parent": ""},
-				],
-				"motion": [
-					{"target": "BoxA.Second", "keys": [{"at": 0.0, "cframe": cf(4.0)}]}
-				]
-			}))
-			.unwrap();
-			live.push(LiveFrame { scene: Some(&scene0), parents: &[String::new(), String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
-			let _ = live.frame().unwrap();
-
-			// Pure-motion frame (zero file-state swap in single-doc mode).
-			let pb1 = serde_json::to_vec(&serde_json::json!({
-				"frames": [0.1],
-				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.1, "cframe": cf(6.0)}]}]
-			}))
-			.unwrap();
-			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
-			let _ = live.frame().unwrap();
-
-			// Graft a new child under BoxA while BoxA has both a detached file child and a moved-in child.
-			let grafted = model(vec![
-				InstanceBuilder::new("Part")
-					.with_name("Third")
-					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-					.with_property("CFrame", CFrame::new(Vector3::new(8.0, 1.0, 0.0), Matrix3::identity())),
-			]);
-			let pb2 = serde_json::to_vec(&serde_json::json!({
-				"frames": [0.2],
-				"actions": [
-					{"at": 0.2, "target": "BoxA.First", "parent": "BoxA"},
-					{"at": 0.2, "target": "BoxA.Second", "set": {"Transparency": 0.5}},
-				],
-				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.2, "cframe": cf(8.0)}]}]
-			}))
-			.unwrap();
-			live.push(LiveFrame { scene: Some(&grafted), parents: &["BoxA".to_string()], refs: &[], playback: &pb2, camera: b"[]" }).unwrap();
-			let _ = live.frame().unwrap();
-
-			// Trigger an `anew` rebuild via a Lighting action.
-			let pb3 = serde_json::to_vec(&serde_json::json!({
-				"frames": [0.3],
-				"actions": [{"at": 0.3, "target": "Lighting", "set": {"Brightness": 3.0}}]
-			}))
-			.unwrap();
-			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb3, camera: b"[]" }).unwrap();
-			let _ = live.frame().unwrap();
-
-			assert_eq!(live.documents_differed(), 0, "single={single}: document differed from anew");
-			assert_eq!(live.differed(), 0, "single={single}: scene differed from anew");
-		}
-	}
-
-	/// Stripping reflection-default properties from non-GUI visual instances (`strip_default_properties`)
-	/// must produce an identical extracted `Scene` while dropping redundant default `Variant`s.
-	#[test]
-	fn strip_default_properties_preserves_extracted_scene_identically() {
-		use rbx_dom_weak::types::{Color3, Enum};
-
-		let make_dom = || {
-			rbx_dom_weak::WeakDom::new(
-				InstanceBuilder::new("DataModel").with_child(
-					InstanceBuilder::new("Part")
-						.with_name("Block")
-						.with_property("Size", Vector3::new(4.0, 2.0, 4.0))
-						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity()))
-						.with_property("Transparency", 0.0f32)
-						.with_property("Reflectance", 0.0f32)
-						.with_property("CastShadow", true)
-						.with_property("Anchored", false)
-						.with_property("Material", Enum::from_u32(256))
-						.with_property("Color", Color3::new(0.5, 0.25, 0.75))
-						.with_child(
-							InstanceBuilder::new("PointLight")
-								.with_name("Lamp")
-								.with_property("Enabled", true)
-								.with_property("Shadows", false)
-								.with_property("Brightness", 1.0f32)
-								.with_property("Range", 8.0f32),
-						),
-				),
-			)
-		};
-		let mut kept_props = make_dom();
-		let mut stripped_dom = make_dom();
-		let mut stack = vec![stripped_dom.root_ref()];
-		let mut before_count = 0usize;
-		let mut after_count = 0usize;
-		while let Some(r) = stack.pop() {
-			if let Some(inst) = stripped_dom.get_by_ref(r) {
-				stack.extend_from_slice(inst.children());
-			}
-			if let Some(inst) = stripped_dom.get_by_ref_mut(r) {
-				super::super::load::normalize_typed_instance(inst);
-				before_count += inst.properties.len();
-				super::super::typed_delta::strip_default_properties(inst);
-				after_count += inst.properties.len();
-			}
-		}
-		let mut kept_stack = vec![kept_props.root_ref()];
-		while let Some(r) = kept_stack.pop() {
-			if let Some(inst) = kept_props.get_by_ref(r) {
-				kept_stack.extend_from_slice(inst.children());
-			}
-			if let Some(inst) = kept_props.get_by_ref_mut(r) {
-				super::super::load::normalize_typed_instance(inst);
-			}
-		}
-		assert!(after_count < before_count, "expected default properties to be stripped ({before_count} -> {after_count})");
-
-		let doc_kept = super::super::load::Document::new(kept_props);
-		let doc_stripped = super::super::load::Document::new(stripped_dom);
-		let scene_kept = super::super::extract::extract(&doc_kept);
-		let scene_stripped = super::super::extract::extract(&doc_stripped);
-		assert_eq!(without_referents(&super::compared(&scene_kept)), without_referents(&super::compared(&scene_stripped)));
-	}
-
-	/// Shedding `KeptWalk` while parked (`Live::shed_walk`) and re-calling `Live::frame` (followed by
-	/// further motion/property takes) must match an uninterrupted `Live` scene byte-for-byte.
-	#[test]
-	fn shed_walk_rebuilds_identical_scene_and_preserves_history() {
-		let scene = model(vec![
-			InstanceBuilder::new("Part")
-				.with_name("Mover")
-				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
-				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity()))
-				.with_child(
-					InstanceBuilder::new("ParticleEmitter")
-						.with_name("Sparks")
-						.with_property("Rate", 20.0f32),
-				),
-		]);
-		let cf = |x: f32| [x, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-		let pb0 = serde_json::to_vec(&serde_json::json!({
-			"frames": [0.0, 0.1, 0.2],
-			"actions": [{"at": 0.1, "target": "Mover", "set": {"Transparency": 0.25}}],
-			"motion": [{"target": "Mover", "keys": [{"at": 0.0, "cframe": cf(0.0)}, {"at": 0.2, "cframe": cf(4.0)}]}]
-		}))
-		.unwrap();
-		let pb1 = serde_json::to_vec(&serde_json::json!({
-			"frames": [0.3],
-			"actions": [{"at": 0.3, "target": "Mover", "set": {"Transparency": 0.5}}],
-			"motion": [{"target": "Mover", "keys": [{"at": 0.3, "cframe": cf(6.0)}]}]
-		}))
-		.unwrap();
-
-		let mut control = Live::new().with_mode(super::Mode::Kept);
-		control.single_doc = true;
-		control.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
-		let expected_0 = super::compared(control.frame().unwrap());
-		control.forget_before_all(0.2);
-
-		let mut shed = Live::new().with_mode(super::Mode::Kept);
-		shed.single_doc = true;
-		shed.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
-		let _ = shed.frame().unwrap();
-		shed.forget_before_all(0.2);
-		shed.shed_walk();
-		assert!(!shed.is_still_since_draw());
-		let rebuilt_0 = super::compared(shed.frame().unwrap());
-		assert_eq!(without_referents(&expected_0), without_referents(&rebuilt_0), "rebuilt frame after shed_walk must match");
-
-		control.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
-		shed.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
-		let expected_1 = super::compared(control.frame().unwrap());
-		let rebuilt_1 = super::compared(shed.frame().unwrap());
-		assert_eq!(without_referents(&expected_1), without_referents(&rebuilt_1), "subsequent frame after shed_walk must match");
-	}
-}

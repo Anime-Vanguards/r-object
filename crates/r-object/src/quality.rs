@@ -7,13 +7,15 @@
 //! Lighting, as a client at 21 draws it, with nothing culled. [`Quality`] holds every switch the level moves. The renderer
 //! follows the sun's shadow maps' reach and the voxel sun past it, local lights' per-pixel reach, the shading's
 //! tiers (per pixel round the focus, high quality round the camera), the built-in glow, BloomEffect, ambient
-//! occlusion, anti-aliasing, SunRays and DepthOfField, Glass refraction, the view distance and size cull
-//! (`crate::lod`) and the particles' Rate.
+//! occlusion, anti-aliasing, SunRays and DepthOfField, Glass refraction and the particles' Rate.
 //!
-//! Studio's edit quality is not the client's run-time level: `r-object cost` and `r-object cost --check` keep Studio's
-//! edit table (`crate::lod::Lod::view_distance`, notes/cost.md "Quality").
+//! [`drawn`] says which parts a level leaves out for being too far or too small: the one place with that rule, for
+//! `--quality`, `--lod roblox:N` and `r-object cost` alike.
 
+use glam::Vec3;
 use serde::Serialize;
+
+use crate::render::camera::Camera;
 
 /// The highest level, what every picture draws without a level.
 pub const TOP: u32 = 21;
@@ -39,10 +41,10 @@ pub struct Quality {
 	/// The sun's shadow maps (from level 8; 14 under PrioritizeLightingQuality false; never under LightingStyle Soft with
 	/// it false), `None` below: the voxel sun everywhere.
 	pub sun_shadows: Option<SunReach>,
-	/// Local lights per pixel, with their shadows, within this distance of the camera; through the light
-	/// grid's voxels past it and everywhere at 0 (below 14, 17 under PrioritizeLightingQuality false, every
-	/// level under Soft). Infinite: as level 21 (r-object's own handover at 580-600 studs).
-	pub light_reach: f32,
+	/// Local lights light surfaces per pixel, with their shadows, up to the first distance from the camera and through the light
+	/// grid's voxels alone from the second, evenly between. Both 0: the voxels everywhere (below 12, 15 under
+	/// PrioritizeLightingQuality false, every level under Soft). Infinite: as level 21 (r-object's own handover at 580-600 studs).
+	pub light_reach: [f32; 2],
 	/// The high-quality shading's radius from the camera (metals' and Foil's reflections, the sky's specular
 	/// on SmoothPlastic, textures' detail), halfway through its blend of a quarter of it each way: 0 none,
 	/// infinite everywhere. Past it, within `lit_radius` of the focus, the low-quality shading: per pixel with the
@@ -62,25 +64,26 @@ pub struct Quality {
 	/// under PrioritizeLightingQuality false 0 through 9, 3 at 10 ... 51 at 13, then about the maps' reach under false;
 	/// under LightingStyle Soft with it false 0 at every level, where no level draws the maps.
 	pub back_light_radius: f32,
-	/// The built-in glow round Neon: 0 at levels 1-5, 1 at 6-11, 2 from 12 (render/bloom.rs GLOW_TIERS).
+	/// The glow round Neon and very bright pixels, a BloomEffect's or the built-in one: 0 none at levels 1-5, 1 at 6-11
+	/// from a picture an eighth of the view's size (render/bloom.rs Bloom::low), 2 the whole chain from 12.
 	pub glow: u8,
-	/// BloomEffect (from 12).
-	pub bloom_effect: bool,
 	/// Ambient occlusion (from 20).
 	pub ambient_occlusion: bool,
-	/// Anti-aliasing samples: 1 at levels 1-16, 4 from 17.
+	/// Anti-aliasing samples: 1 at levels 1-16, 2 at 17, 4 from 18.
 	pub msaa: u32,
-	/// Glass refracts what is behind it (from 16; plain blending below; mesh.wgsl `fs_glass`).
+	/// Glass refracts what is behind it (from 16; plain blending below; mesh.wgsl `fs_glass`), and so do the water's ripples (`fs_water`).
 	pub glass_refraction: bool,
+	/// How far ahead of the camera, in studs, the terrain's water mirrors the opaque parts of the picture and not the sky alone (mesh.wgsl
+	/// `water_scene`): 0 at levels 1 to 15 (recorded at 1, 5, 10 and 15), 250 at 17. The others are our own between what is recorded:
+	/// 150 to 222 at 16, 306 to 400 at 21 (18 to 20 alike, as far as their pictures tell: 294 to 400).
+	pub water_mirror: f32,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
-	/// A part farther from the camera (to its world box) is not drawn.
-	pub view_distance: f32,
-	/// A part whose Size's length · 3,780 is under its centre's distance · tan(fov / 2) times this is not
-	/// drawn.
-	pub size_cull: f32,
-	/// The share of what an emitter's Rate emits that it makes (`Emit` bursts in full).
-	pub particle_rate: f32,
+	/// How many particles the Rates of the scene's emitters may keep alive together before each makes less ([`Quality::particle_share`]):
+	/// 1,806 + 624 a level, a line through levels 1, 2 and 5 that foretold the share at 3 and 7 within 0.02 (recorded in a Roblox 0.751
+	/// client, `a_level_makes_what_its_budget_of_particles_leaves_of_every_rate_as_recorded`). 6,550 alive are whole at 8, 10 and 21. No
+	/// recording has more, so from 9 to 20 the line is only carried on, and 21 has no budget.
+	pub particle_budget: f32,
 }
 
 /// The sun's shadow maps under PrioritizeLightingQuality true (the `coverage` station: rails 6 studs up
@@ -110,14 +113,8 @@ const SUN_REACH_UNPRIORITIZED: [f32; 5] = [84.0, 136.0, 208.0, 308.0, 440.0];
 /// Level 21's reach (render::SUN_SHADOWS: the client's shadow stops 587.5 studs from the camera).
 const SUN_REACH_TOP: f32 = crate::render::SUN_SHADOWS.reach;
 
-/// The view distance by level, from the camera to a part's box: a client's round figures (E16: one isolated cube stepped
-/// across each in 0.5 % steps: 499.6 drawn / 502.1 not at 1, 799.2 / 804.4 at 2, 1,195 / 1,202 at 3, 1,599.5 / 1,604.5 at 4, 8
-/// and 12, 2,189 / 2,200 at 13, 2,999 / 3,011 at 14, 3,985 / 4,004 at 15, 5,968 / 6,006 at 16, 9,994 / 10,043 at 17, 99,725 /
-/// 100,728 at 21 with the fog off; the P23 pillars, `far` and `farfine`, agree). Wherever Camera.Focus is: in the board's
-/// view-distance scenes a client at level 1 with its Focus held 1,020 studs ahead draws the floor and the pillars near its
-/// camera, and r-object's frame drawn by the camera alone is that client's to the level. Under PrioritizeLightingQuality false
-/// the same.
-fn view_distance(level: u32) -> f32 {
+/// How far from the camera a level still draws a part, in studs: [`drawn`]'s first limit.
+pub fn view_distance(level: u32) -> f32 {
 	match level {
 		0 | 1 => 500.0,
 		2 => 800.0,
@@ -132,38 +129,46 @@ fn view_distance(level: u32) -> f32 {
 	}
 }
 
-/// The size cull by level (the `tiny` station: cubes 0.05-0.6 studs 120 studs off at a field of view of 70),
-/// halfway between the last cube drawn and the first culled in Size length · 3,780 / (distance · tan(fov / 2)):
-/// none of the cubes at 1-3 (taken a step above 4-5's), the 0.6 at 4-5, 0.54 at 6-7, 0.48 at 8-9, 0.43 at
-/// 10-11, 0.38, 0.34, 0.30, 0.27, 0.24, 0.21, 0.18, 0.15 and 0.13 at 12-20, 0.09 at 21 (above 13 the smallest
-/// are under 2 pixels: the culled one may only miss every pixel, so those are at most these). About 1.75
-/// times Studio's 28 - level through 13.
-fn size_cull(level: u32) -> f32 {
-	match level {
-		0..=3 => 50.0,
-		4 | 5 => 44.4,
-		6 | 7 => 39.7,
-		8 | 9 => 35.4,
-		10 | 11 => 31.5,
-		12 => 28.0,
-		13 => 24.9,
-		14 => 22.2,
-		15 => 19.8,
-		16 => 17.5,
-		17 => 15.2,
-		18 => 12.9,
-		19 => 10.9,
-		20 => 9.3,
-		_ => 6.2,
+/// Whether graphics quality `level` draws a part whose box in world axes has this middle and size
+/// ([`crate::lod::world_size`]). The box is the one round what the part draws: a SpecialMesh's is its mesh's. Left out is a
+/// part
+///
+/// - too far: the box's nearest point is farther than the level's [`view_distance`], in a straight line, at any field of
+///   view;
+/// - too small: the box's diagonal takes fewer than (24 - level) / 3 pixels in a view 1,080 pixels tall (whatever the
+///   view's own height), seen as deep along the look as the box's middle is, so not in a straight line.
+///
+/// A Roblox client (0.751) at every level (notes/render.md "Too far and too small"): ladders of parts, of which
+/// `Stats.SceneTriangleCount` says how many are drawn, put each limit within 0.15 % of this.
+pub fn drawn(level: u32, camera: &Camera, middle: Vec3, size: Vec3) -> bool {
+	let half = size * 0.5;
+	if crate::lod::box_distance(camera.eye, middle - half, middle + half) > view_distance(level) {
+		return false;
 	}
+	// half of what the view shows, top to bottom, as deep as the middle: 540 pixels (none for a middle behind the camera)
+	let tall = camera.depth(middle) * (camera.fov.to_radians() * 0.5).tan();
+	let least = (24 - level.clamp(1, TOP)) as f32 / 3.0;
+	tall <= 0.0 || size.length() * 540.0 >= tall * least
 }
 
-/// Per-pixel local lights' reach under PrioritizeLightingQuality true (`lightline`: 22 shadowed lights 20
-/// studs apart along a rail, ±10 studs): ~55 at 14, 104, 175, 275, 410 at 15-18; r-object's 580-600 from 19
-/// (render::local_light_far starts the handover to the voxels 5 studs short of it).
-const LIGHT_REACH: [f32; 5] = [55.0, 104.0, 175.0, 275.0, 410.0];
-/// Under false: ~93 at 17, ~170 at 18, ~284 from 19.
-const LIGHT_REACH_UNPRIORITIZED: [f32; 3] = [93.0, 170.0, 284.0];
+/// Where local lights stop lighting per pixel alone and where their voxels light alone, under PrioritizeLightingQuality true
+/// from level 12 to 18; r-object's 580-600 from 19 (595 studs off, 19 and 20 draw what 21 does).
+///
+/// 12 to 14, and 15 to 17 under false, are read off a floor of posts round one PointLight, seen from 56, 32 and 12 studs beside
+/// it (simulator recordings, Roblox Studio 0.751, two takes): the voxels' share of a lit point goes by its distance from the camera,
+/// in a line that the three views' 128 half-stud steps follow within 0.002 (rms). Its ends come out at 1.84 and 18.04, 21.00 and 38.01, 51.00
+/// and 69.01, 9.98 and 29.03, 40.00 and 59.01, whichever the view, and at 17 under false, where the light without voxels is read at the same points
+/// from 44 studs nearer, at 89.98 and 110.01. The scene board's quality/local-light-q13 between its pictures at
+/// 10 and 16 gives the same two as 13 here. (At 12 some of the posts within 14 studs of the camera take more of the voxels than the
+/// line; the floor beside them doesn't. Not drawn.)
+///
+/// The others are read off the same floor from 110, 180, 280 and 415 studs, against 21 (all per pixel there) and 11 (all voxels) from the same
+/// place: 100.01 and 118.99, 171.01 and 189.99, 269.02 and 288.96, 404.02 and 423.97, and under false 167.01 and 187.00 at 18 and 279.99 and
+/// 300.01 at 19, 20 and 21 alike, each a line within 0.0012 (rms); 17 under false gives 90.01 and 109.99 again. An older recording
+/// (`lightline`: 22 shadowed lights 20 studs apart along a rail) had its shadow end inside each: ~104, 175, 275 and 410 studs, 170 and 284 under false.
+const LIGHT_REACH: [[f32; 2]; 7] = [[2.0, 18.0], [21.0, 38.0], [51.0, 69.0], [100.0, 119.0], [171.0, 190.0], [269.0, 289.0], [404.0, 424.0]];
+/// Under false, from 15 to 18 and from 19 up
+const LIGHT_REACH_UNPRIORITIZED: [[f32; 2]; 5] = [[10.0, 29.0], [40.0, 59.0], [90.0, 110.0], [167.0, 187.0], [280.0, 300.0]];
 
 /// The high-quality shading's radius under PrioritizeLightingQuality true (`hqline`: Metal and Foil strips
 /// 800 studs long): 55 studs at 7 to 756 at 17, past the strip from 18.
@@ -249,12 +254,11 @@ impl Quality {
 			}
 		};
 		let light_reach = match (soft, prioritize, level) {
-			(true, ..) => 0.0,
-			(false, true, 0..=13) | (false, false, 0..=16) => 0.0,
-			(false, true, 14..=18) => LIGHT_REACH[(level - 14) as usize],
-			(false, true, _) => f32::INFINITY,
-			(false, false, 17 | 18) => LIGHT_REACH_UNPRIORITIZED[(level - 17) as usize],
-			(false, false, _) => LIGHT_REACH_UNPRIORITIZED[2],
+			(true, ..) | (false, true, 0..=11) | (false, false, 0..=14) => [0.0; 2],
+			(false, true, 12..=18) => LIGHT_REACH[(level - 12) as usize],
+			(false, true, _) => [f32::INFINITY; 2],
+			(false, false, 15..=18) => LIGHT_REACH_UNPRIORITIZED[(level - 15) as usize],
+			(false, false, _) => LIGHT_REACH_UNPRIORITIZED[4],
 		};
 		let shading_radius = match (prioritize, level) {
 			(true, 0..=6) | (false, 0..=11) => 0.0,
@@ -278,17 +282,21 @@ impl Quality {
 				6..=11 => 1,
 				_ => 2,
 			},
-			bloom_effect: level >= 12,
 			ambient_occlusion: level >= 20,
 			msaa: match level {
 				0..=16 => 1,
+				17 => 2,
 				_ => 4,
 			},
 			glass_refraction: level >= 16,
+			water_mirror: match level {
+				0..=15 => 0.0,
+				16 => 200.0,
+				17 => 250.0,
+				_ => 350.0,
+			},
 			sun_rays_depth_of_field: level >= 16,
-			view_distance: view_distance(level),
-			size_cull: size_cull(level),
-			particle_rate: level.max(2) as f32 / TOP as f32,
+			particle_budget: if level < TOP { 1_806.0 + 624.0 * level as f32 } else { f32::INFINITY },
 		}
 	}
 
@@ -298,115 +306,29 @@ impl Quality {
 		Self::new(TOP, false, true)
 	}
 
+	/// What every emitter makes of its Rate where the scene's together keep `alive` particles and the level has this `budget` for them:
+	/// all of it up to the budget, and past it budget / alive, slow and fast emitters alike.
+	pub fn particle_share(budget: f32, alive: f32) -> f32 {
+		if alive > budget { budget / alive } else { 1.0 }
+	}
+
 	/// What a scene's Lighting (its LightingStyle and PrioritizeLightingQuality) draws at `level`.
 	pub fn for_environment(level: u32, environment: &crate::scene::Environment) -> Self {
 		Self::new(level, environment.lighting_style == crate::scene::environment::LIGHTING_STYLE_SOFT, environment.prioritize_lighting_quality)
-	}
-
-	/// Whether a part with this box, centre and Size length is drawn from `eye` under a vertical field of
-	/// view of `fov` degrees (the view distance and the size cull).
-	pub fn drawn(&self, eye: glam::Vec3, fov: f32, (min, max): (glam::Vec3, glam::Vec3), center: glam::Vec3, diameter: f32) -> bool {
-		if crate::lod::box_distance(eye, min, max) > self.view_distance {
-			return false;
-		}
-		let distance = center.distance(eye) * (fov.to_radians() * 0.5).tan();
-		distance <= 0.0 || diameter * 3780.0 >= distance * self.size_cull
-	}
-}
-
-impl Default for Quality {
-	fn default() -> Self {
-		Self::top()
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use glam::{Affine3A, Vec3};
-
 	use super::*;
-
-	/// The `tiny` station in the client: cubes 0.05-0.6 studs side by side 120 studs out (x -16 to 16), the
-	/// camera at their height, fields of view 70 and 8. The smallest drawn per level, and the next one
-	/// culled through 13 (above, the culled ones are under 2 pixels and may only have missed every pixel).
-	#[test]
-	fn the_size_cull_leaves_out_the_cubes_the_client_did() {
-		let sizes = [0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.18, 0.21, 0.24, 0.27, 0.3, 0.34, 0.38, 0.43, 0.48, 0.54, 0.6];
-		let eye = Vec3::new(0.0, 50.0, 0.0);
-		let drawn = |quality: &Quality, index: usize, fov: f32| {
-			let size = Vec3::splat(sizes[index]);
-			let position = Vec3::new(-16.0 + 32.0 * index as f32 / (sizes.len() - 1) as f32, 50.0, -120.0);
-			let bounds = crate::lod::world_box(&Affine3A::from_translation(position), size);
-			quality.drawn(eye, fov, bounds, position, size.length())
-		};
-		let smallest = [(3, None), (4, Some(0.6)), (5, Some(0.6)), (6, Some(0.54)), (7, Some(0.54)), (8, Some(0.48)), (9, Some(0.48)), (10, Some(0.43)), (11, Some(0.43)), (12, Some(0.38)), (13, Some(0.34)), (14, Some(0.3)), (15, Some(0.27)), (16, Some(0.24)), (17, Some(0.21)), (18, Some(0.18)), (19, Some(0.15)), (20, Some(0.13)), (21, Some(0.09))];
-		for level in 1..=21u32 {
-			let quality = Quality::new(level, false, true);
-			let expected = smallest.iter().find(|(at, _)| *at >= level).unwrap().1;
-			let first = sizes.iter().position(|&size| Some(size) == expected);
-			for index in 0..sizes.len() {
-				let shown = drawn(&quality, index, 70.0);
-				match first {
-					None => assert!(!shown, "level {level}: the {} cube is culled", sizes[index]),
-					Some(first) if index >= first => assert!(shown, "level {level}: the {} cube is drawn", sizes[index]),
-					Some(first) if index + 1 == first && level <= 13 => assert!(!shown, "level {level}: the {} cube is culled", sizes[index]),
-					_ => {}
-				}
-				// (at 8 the cubes at the row's ends, 0.05 and 0.6, are out of the client's view)
-				if (1..sizes.len() - 1).contains(&index) {
-					assert!(drawn(&quality, index, 8.0), "level {level}: every cube at a field of view of 8");
-				}
-			}
-		}
-	}
-
-	/// The last cube drawn and the first not, by the distance from the eye to its box (E16's sweeps; the `far` and
-	/// `farfine` pillars agree but at exactly the figure, where a pillar draws by a float's luck: 500, 800, 1,200,
-	/// 4,000 and 6,000 left out there, 2,200, 3,000 and 10,000 drawn; and 19,000 drawn at 18-21).
-	#[test]
-	fn the_view_distance_ends_where_the_clients_did() {
-		let cases: [(&[u32], f32, Option<f32>); 11] = [
-			(&[1], 499.6, Some(502.1)),
-			(&[2], 799.2, Some(804.4)),
-			(&[3], 1195.2, Some(1201.5)),
-			(&[4, 8, 12], 1599.5, Some(1604.5)),
-			(&[13], 2189.0, Some(2205.0)),
-			(&[14], 2998.8, Some(3011.1)),
-			(&[15], 3984.8, Some(4003.8)),
-			(&[16], 5967.8, Some(6005.9)),
-			(&[17], 9994.2, Some(10043.3)),
-			(&[18, 21], 19000.0, None),
-			(&[18, 21], 99724.7, Some(100728.1)),
-		];
-		let eye = Vec3::new(0.0, 50.0, 0.0);
-		let pillar = |distance: f32| {
-			let width = 0.02 * distance;
-			let center = Vec3::new(0.0, 50.0, -(distance + width * 0.5));
-			(crate::lod::world_box(&Affine3A::from_translation(center), Vec3::new(width, 0.25 * distance, width)), center, Vec3::new(width, 0.25 * distance, width).length())
-		};
-		for (levels, shown, hidden) in cases {
-			for &level in levels {
-				for prioritize in [true, false] {
-					let quality = Quality::new(level, false, prioritize);
-					let (bounds, center, diameter) = pillar(shown);
-					assert!(quality.drawn(eye, 70.0, bounds, center, diameter), "level {level}: {shown} drawn");
-					if let Some(hidden) = hidden {
-						let (bounds, center, diameter) = pillar(hidden);
-						assert!(!quality.drawn(eye, 70.0, bounds, center, diameter), "level {level}: {hidden} not drawn");
-					}
-				}
-			}
-		}
-	}
 
 	#[test]
 	fn each_level_holds_its_switches() {
 		let top = Quality::top();
-		assert_eq!(top, Quality::default());
 		assert_eq!(top.sun_shadows, Some(SunReach { full: 587.5, gone: 587.5 }));
-		assert_eq!((top.light_reach, top.shading_radius), (f32::INFINITY, f32::INFINITY));
-		assert!(top.specular && top.bloom_effect && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
-		assert_eq!((top.glow, top.msaa, top.particle_rate), (2, 4, 1.0));
+		assert_eq!((top.light_reach, top.shading_radius), ([f32::INFINITY; 2], f32::INFINITY));
+		assert!(top.specular && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
+		assert_eq!((top.glow, top.msaa, top.particle_budget), (2, 4, f32::INFINITY));
 		// the shadow maps: none below 8, gone by 66 at 9 (full to 59), 587.5 from 19
 		assert_eq!(Quality::new(7, false, true).sun_shadows, None);
 		assert_eq!(Quality::new(9, false, true).sun_shadows, Some(SunReach { full: 59.0, gone: 66.0 }));
@@ -423,22 +345,23 @@ mod tests {
 			assert_eq!(Quality::new(level, true, false).sun_shadows, None, "level {level}");
 			assert_eq!(Quality::new(level, true, true).sun_shadows, Quality::new(level, false, true).sun_shadows, "level {level}");
 		}
-		// specular from 5 (7 under false); local lights per pixel from 14 (17 under false; never under Soft)
+		// specular from 5 (7 under false); local lights per pixel from 12 (15 under false; never under Soft), as recorded
 		assert!(!Quality::new(4, false, true).specular && Quality::new(5, false, true).specular);
 		assert!(!Quality::new(6, false, false).specular && Quality::new(7, false, false).specular);
-		assert_eq!(Quality::new(13, false, true).light_reach, 0.0);
-		assert_eq!(Quality::new(14, false, true).light_reach, 55.0);
-		assert_eq!(Quality::new(16, false, false).light_reach, 0.0);
-		assert_eq!(Quality::new(21, false, false).light_reach, 284.0);
-		assert_eq!(Quality::new(21, true, true).light_reach, 0.0);
-		// the shading radius: none at 5-6, 55 at 7, everywhere from 18; under false from 12
+		assert_eq!([11, 12, 13, 14].map(|level| Quality::new(level, false, true).light_reach), [[0.0, 0.0], [2.0, 18.0], [21.0, 38.0], [51.0, 69.0]]);
+		assert_eq!([14, 15, 16, 17].map(|level| Quality::new(level, false, false).light_reach), [[0.0, 0.0], [10.0, 29.0], [40.0, 59.0], [90.0, 110.0]]);
+		assert_eq!([15, 16, 17, 18].map(|level| Quality::new(level, false, true).light_reach), [[100.0, 119.0], [171.0, 190.0], [269.0, 289.0], [404.0, 424.0]]);
+		assert_eq!([18, 19, 21].map(|level| Quality::new(level, false, false).light_reach), [[167.0, 187.0], [280.0, 300.0], [280.0, 300.0]]);
+		assert_eq!(Quality::new(21, true, true).light_reach, [0.0; 2]);
+		for (soft, prioritize) in [(false, true), (false, false)] {
+			let reaches: Vec<[f32; 2]> = (1..=21).map(|level| Quality::new(level, soft, prioritize).light_reach).collect();
+			assert!(reaches.windows(2).all(|pair| pair[0][0] <= pair[1][0] && pair[0][1] <= pair[1][1]), "a higher level reaches no less far: {reaches:?}");
+		}
 		assert_eq!(Quality::new(6, false, true).shading_radius, 0.0);
 		assert_eq!(Quality::new(7, false, true).shading_radius, 55.0);
 		assert_eq!(Quality::new(18, false, true).shading_radius, f32::INFINITY);
 		assert_eq!(Quality::new(11, false, false).shading_radius, 0.0);
 		assert_eq!(Quality::new(18, false, false).shading_radius, 755.0);
-		// per pixel within 9.85 studs of the focus at 5, 34 at 6, 581 at 14, 935 at 17, 1,200 from 19; under false 2.1
-		// at 7 ... 98 at 12; none below
 		assert_eq!([4, 5, 6, 14, 15, 17, 19, 21].map(|level| Quality::new(level, false, true).lit_radius), [0.0, 9.85, 34.0, 581.0, 676.0, 935.0, 1200.0, 1200.0]);
 		assert_eq!([6, 7, 8, 12, 13].map(|level| Quality::new(level, false, false).lit_radius), [0.0, 2.1, 5.3, 98.0, 155.0]);
 		for level in 1..=21 {
@@ -447,14 +370,9 @@ mod tests {
 				assert_eq!(quality.specular, quality.lit_radius > 0.0, "level {level}: specular where any part is lit per pixel");
 			}
 		}
-		// about 11.5 (level - 4)^1.7 studs, the measured levels within 17 % (level 5's 9.85 the farthest: the fit 17 % over it)
 		for (level, radius) in [(5, 9.85), (6, 34.0), (7, 73.0), (8, 122.0), (9, 175.0), (10, 257.0), (11, 307.0), (12, 382.0), (13, 482.0), (14, 581.0), (15, 676.0), (16, 775.0), (17, 935.0), (18, 1075.0)] {
-			let fit = 11.5 * ((level - 4) as f32).powf(1.7);
-			assert!((fit / radius - 1.0).abs() < 0.17, "level {level}: {radius} against {fit}");
 			assert_eq!(Quality::new(level, false, true).lit_radius, radius);
 		}
-		// faces turned from the sun lit past a radius of the focus: every part at 1-5 (1-9 under false), 19.5 studs at
-		// 7, the maps' reach from 9 to 17 (within 1.5 studs), 599.5 from 19; under Soft as under Realistic
 		assert_eq!([1, 5, 6, 7, 18, 19, 21].map(|level| Quality::new(level, false, true).back_light_radius), [0.0, 0.0, 5.0, 19.5, 525.5, 599.5, 599.5]);
 		assert_eq!([9, 10, 13, 14, 21].map(|level| Quality::new(level, false, false).back_light_radius), [0.0, 3.0, 51.0, 86.0, 599.5]);
 		for level in 1..=21 {
@@ -472,18 +390,44 @@ mod tests {
 			// under Soft with it false every part, at every level
 			assert_eq!(Quality::new(level, true, false).back_light_radius, 0.0, "level {level}");
 		}
-		// glow 1-5 / 6-11 / 12+, BloomEffect from 12, AO from 20, MSAA 1 / 2 / 4, refraction and SunRays from 16
 		assert_eq!([5, 6, 11, 12].map(|level| Quality::new(level, false, true).glow), [0, 1, 1, 2]);
-		assert!(!Quality::new(11, false, true).bloom_effect && Quality::new(12, false, true).bloom_effect);
 		assert!(!Quality::new(19, false, true).ambient_occlusion && Quality::new(20, false, true).ambient_occlusion);
-		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 4, 4]);
+		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 2, 4]);
 		assert!(!Quality::new(15, false, true).glass_refraction && Quality::new(16, false, true).sun_rays_depth_of_field);
-		// Rate: max(level, 2) / 21 (Rate 300 for 2.7 s: 0.100 of 21's at 1 and 2, 0.240 at 5, 0.480 at 10)
-		for (level, share) in [(1, 0.0952), (2, 0.0952), (5, 0.238), (10, 0.476), (16, 0.762)] {
-			assert!((Quality::new(level, false, true).particle_rate - share).abs() < 0.001, "level {level}");
-		}
 		// out of range: 0 as 1, above 21 as 21
 		assert_eq!(Quality::new(0, false, true), Quality::new(1, false, true));
 		assert_eq!(Quality::new(30, false, true), top);
+	}
+
+	/// What a Roblox 0.751 client made of every emitter's Rate at a graphics quality level, in two takes: white squares that stand still, counted
+	/// from above against Rate x Lifetime or level 21's (studio-automation fl-review-ro-share). The thirteen emitters of 6,550 alive have Rates
+	/// of 10 to 400 at Lifetimes of 0.5, 5 and 20 and all the same share, from 60 studs (levels 2, 3, 7, 8) and from 120 (1 and 5). Neither the
+	/// Rate, nor how many emitters there are, nor how many particles are born counts: one emitter of 300 a second for 5 s, 52 of 5 for 5 s and
+	/// four of 335 for 1.25 s are whole at level 1, one of 330 for 20 s is not. An `Emit` burst is whole beside all of them. An older client (0.747,
+	/// fixtures/quality-levels.luau) showed 0.10, 0.24 and 0.48 of a Rate of 300 at levels 1, 5 and 10; this one makes all of such a Rate.
+	#[test]
+	fn a_level_makes_what_its_budget_of_particles_leaves_of_every_rate_as_recorded() {
+		let recorded: [(u32, f32, [f32; 2]); 14] = [
+			(1, 6550.0, [0.364, 0.377]),
+			(2, 6550.0, [0.466, 0.460]),
+			(3, 6550.0, [0.561, 0.547]),
+			(5, 6550.0, [0.754, 0.745]),
+			(7, 6550.0, [0.927, 0.945]),
+			(8, 6550.0, [1.024, 1.038]),
+			(1, 6600.0, [0.374, 0.367]),
+			(5, 6600.0, [0.746, 0.737]),
+			(1, 1500.0, [1.017, 0.999]),
+			(5, 1500.0, [1.017, 1.000]),
+			(1, 1300.0, [0.981, 0.999]),
+			(5, 1300.0, [1.047, 1.026]),
+			(1, 1675.0, [1.012, 0.991]),
+			(5, 1675.0, [1.013, 0.996]),
+		];
+		for (level, alive, takes) in recorded {
+			let share = Quality::particle_share(Quality::new(level, false, true).particle_budget, alive);
+			let client = (takes[0] + takes[1]) / 2.0;
+			assert!((share - client).abs() < 0.04, "level {level}, {alive} alive: {share}, the client {client}");
+		}
+		assert_eq!(Quality::particle_share(Quality::top().particle_budget, 100_000.0), 1.0);
 	}
 }

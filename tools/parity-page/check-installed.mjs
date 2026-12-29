@@ -16,17 +16,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docTests, documentedCategory, readLogs, readScored, sourceTests } from './collect.mjs';
+import { docTests, documentedCategory, measuredGroup, measuredModules, readLogs, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, SCHEMA, installedGroup, installedProblems, loadInstalled, readInstalled } from './installed.mjs';
-import { SOURCES, exportedText, groupId, sourcesOf } from './installed-sources.mjs';
+import { SOURCES, exportedText, groupId, ruleGroupId, sourcesOf } from './installed-sources.mjs';
+import { reasonText } from './states.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
 const HERE = 'tools/parity-page';
 
+// The documented test modules and the measured rules', each by its path in the test names, with its file under the crate's source
+export const testModules = (root = ROOT) => [...docTests(root), ...measuredModules(root).map(([module]) => [`render::${module}`, `render/${module}.rs`])];
+
 // The test modules with a scene that needs an install: their files make one with Shot::installed
-export function modules(root = ROOT, tests = docTests(root)) {
-	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera|_at_gui_scale|_at)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
+export function modules(root = ROOT, tests = testModules(root)) {
+	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera|_at)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
 }
 
 // A run's record by group: each group's cases that need an install, as `results` (the tests' outcomes) and `scored` (the comparisons
@@ -35,18 +39,22 @@ export function records(results, scored) {
 	const read = (file) => JSON.parse(readFileSync(join(ROOT, HERE, file), 'utf8'));
 	const documented = read('documented.json');
 	const category = documentedCategory(results, documented, read('probes.json'), read('not-rendered.json'), { scored, installRun: true });
-	// (a case that did not run is in the group's `notRun` (installed.mjs withInstalled), no longer among its misses: it needs an install
-	// like the ones that ran)
-	const unrun = (g) => (g.notRun ?? []).map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reason }));
+	// (a case that did not run is in the group's `notMeasured` (installed.mjs withInstalled), no longer among its misses: it needs an
+	// install like the ones that ran)
+	const unrun = (g) => (g.notMeasured ?? []).filter((c) => c.reason === 'needs-roblox').map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reasonText('notMeasured', reason) }));
 	const needing = (g) => ({ failing: [...g.failing.filter((c) => c.needs === NEEDS), ...unrun(g)], passing: g.passing.filter((c) => c.needs === NEEDS) });
-	return Object.fromEntries(documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]).filter(([, g]) => g.failing.length + g.passing.length));
+	const rules = measuredModules(ROOT).filter(([module]) => [...results.keys()].some((test) => test.startsWith(`render::${module}::`))).map(([module, name]) => {
+		const path = `${SRC}/render/${module}.rs`;
+		return [ruleGroupId(module), needing(measuredGroup(module, name, path, readFileSync(join(ROOT, path), 'utf8'), results, { scored, installRun: true }).group)];
+	});
+	return Object.fromEntries([...documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]), ...rules].filter(([, g]) => g.failing.length + g.passing.length));
 }
 
 // Every test of the modules that need an install, as passed: what `records` names the cases from before any has run
 export function named(root = ROOT) {
 	const results = new Map();
 	const needing = modules(root);
-	for (const [module, file] of docTests(root).filter(([module]) => needing.includes(module))) {
+	for (const [module, file] of testModules(root).filter(([module]) => needing.includes(module))) {
 		for (const t of sourceTests(readFileSync(join(root, SRC, file), 'utf8'))) results.set(`${module}::${t.fn}`, t.ignore ? 'ignored' : 'ok');
 	}
 	return results;
@@ -85,7 +93,7 @@ async function main(argv) {
 	const dir = mkdtempSync(join(tmpdir(), 'r-object-installed-'));
 	try {
 		// (a failing test is a result, so cargo's exit code decides nothing: each case's own line does)
-		const test = ['test', '--release', '--locked', '--no-fail-fast', '-p', 'r-object', '--lib', '--', ...modules().map((module) => `${module}::`)];
+		const test = ['test', '--release', '--locked', '--no-fail-fast', '--lib', '--', ...modules().map((module) => `${module}::`)];
 		const env = { ...process.env, R_OBJECT_REQUIRE_INSTALL: '1', R_OBJECT_INSTALLED_RECORD: join(dir, 'scored') };
 		const cargo = process.env.R_OBJECT_CARGO;
 		const ran = cargo ? spawnSync(`${cargo} ${test.map((a) => JSON.stringify(a)).join(' ')}`, { cwd: ROOT, encoding: 'utf8', shell: true, env, maxBuffer: 1 << 28 }) : spawnSync('cargo', test, { cwd: ROOT, encoding: 'utf8', env, maxBuffer: 1 << 28 });

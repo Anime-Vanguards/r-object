@@ -7,10 +7,11 @@
 #![allow(clippy::too_many_arguments)]
 
 use glam::{Affine3A, Quat, Vec3};
-use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, Variant};
 
+use super::particles::solid;
 use super::{Experiment, Probe, Run, add_beam, dark};
 use crate::render::camera::CameraSpec;
+use crate::render::scene_scale::WHITE_RADIANCE;
 use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::environment::PostEffect;
@@ -42,11 +43,6 @@ fn tile(model: &mut ModelBuilder, probes: &mut Vec<Probe>, label: String, center
 	probes.push(Probe { label, position: (center - Vec3::Z * size.z * 0.5).into(), inputs });
 }
 
-fn solid(color: [f32; 3]) -> Variant {
-	let c = Color3::new(color[0], color[1], color[2]);
-	ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, c), ColorSequenceKeypoint::new(1.0, c)] }.into()
-}
-
 /// An unlit, opaque beam ribbon `width` x `height` studs centred on `center`, facing the camera.
 fn beam_square(model: &mut ModelBuilder, probes: &mut Vec<Probe>, label: String, center: Vec3, width: f32, height: f32, color: [f32; 3], brightness: f32, inputs: serde_json::Value) {
 	// the attachments' X axes along +Y (the beam runs up), their Y axes (the width) along -X
@@ -67,7 +63,7 @@ fn beam_square(model: &mut ModelBuilder, probes: &mut Vec<Probe>, label: String,
 
 /// Where the halo starts: three ladders of 2.4-stud squares whose radiance steps across the
 /// threshold — Neon grays (x = 25 c⁴), white-to-gray SmoothPlastic under a flat Ambient of 1
-/// (x = 1.98 c²) and white unlit beams (x = 1.935 Brightness) — at ExposureCompensation 0.5-2.5,
+/// (x = 1.98 c²) and white unlit beams (x = WHITE_RADIANCE · Brightness) — at ExposureCompensation 0.5-2.5,
 /// so every ladder crosses it several times, and at -1 and -2 (the ladders' relative brightness
 /// where the tone curve is best known). Neon and beams at equal x are compared directly.
 pub fn bloom_threshold() -> Experiment {
@@ -83,7 +79,7 @@ pub fn bloom_threshold() -> Experiment {
 		let plastic = 200 + index as u8 * 6;
 		tile(&mut model, &mut probes, format!("plastic{plastic}"), Vec3::new(x, 0.0, 0.0), size, [plastic; 3], 272, serde_json::json!({"kind": "plastic", "x": 1.98 * (plastic as f32 / 255.0).powi(2)}));
 		let brightness = 0.82 + index as f32 * 0.06;
-		beam_square(&mut model, &mut probes, format!("beam{brightness:.2}"), Vec3::new(x, -10.0, 0.0), 2.4, 2.4, [1.0; 3], brightness, serde_json::json!({"kind": "beam", "x": 1.935 * brightness}));
+		beam_square(&mut model, &mut probes, format!("beam{brightness:.2}"), Vec3::new(x, -10.0, 0.0), 2.4, 2.4, [1.0; 3], brightness, serde_json::json!({"kind": "beam", "x": WHITE_RADIANCE * brightness}));
 	}
 	let lit = Environment { ambient: Vec3::ONE, ..dark() };
 	let mut runs: Vec<Run> = [-2.0f32, -1.0, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5]
@@ -403,7 +399,7 @@ pub fn bloom_colors() -> Experiment {
 	let beams: [[f32; 3]; 6] = [[1.0, 0.28235295, 0.0], [1.0, 0.5, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]];
 	for (index, color) in beams.iter().enumerate() {
 		let center = Vec3::new(25.0 - index as f32 * 10.0, -6.0, 0.0);
-		let x: Vec<f32> = color.iter().map(|c| 1.935 * 3.0 * c * c).collect();
+		let x: Vec<f32> = color.iter().map(|c| WHITE_RADIANCE * 3.0 * c * c).collect();
 		beam_square(&mut model, &mut probes, format!("beam{}-{}-{}", color[0], color[1], color[2]), center, 2.4, 2.4, *color, 3.0, serde_json::json!({"kind": "beam", "color": color, "x": x}));
 	}
 	// lit SmoothPlastic, coloured, under a flat ambient of 1 (x = 1.98 c²; glows from EV +1)

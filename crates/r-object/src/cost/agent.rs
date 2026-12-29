@@ -56,13 +56,18 @@ pub struct Budget {
 impl Budget {
 	/// `phone` (600 draws and 800k triangles, Roblox's guidance for most devices; 10 ms of the model's
 	/// phone frame for the map, a suggestion), `desktop` (twice those), or `draws=N,triangles=N,ms=N`
-	/// (k and m suffixes: 800k), each over `phone`'s.
+	/// (k and m suffixes: 800k), each over the preset's named beside them, else over `phone`'s.
 	pub fn parse(text: &str) -> Result<Self> {
-		let mut budget = Budget { name: "phone".into(), draws: 600, triangles: 800_000, ms: 10.0 };
-		for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+		let parts = || text.split(',').map(str::trim).filter(|part| !part.is_empty());
+		// (the preset first, wherever it stands: a limit named before it holds too)
+		let mut budget = if parts().any(|part| part == "desktop") {
+			Budget { name: "desktop".into(), draws: 1200, triangles: 1_600_000, ms: 20.0 }
+		} else {
+			Budget { name: "phone".into(), draws: 600, triangles: 800_000, ms: 10.0 }
+		};
+		for part in parts() {
 			match part.split_once('=') {
-				None if part == "phone" => {}
-				None if part == "desktop" => budget = Budget { name: "desktop".into(), draws: 1200, triangles: 1_600_000, ms: 20.0 },
+				None if part == "phone" || part == "desktop" => {}
 				Some((key, value)) => {
 					let value = value.trim().to_ascii_lowercase();
 					let (number, scale) = match value.chars().last() {
@@ -150,15 +155,15 @@ pub struct Setup<'a> {
 	pub lent_materials: bool,
 }
 
-/// The preset a run counts for: the named one, else the run's size and quality.
-pub fn preset_of(options: &CostOptions, shots: &[(Camera, u32, u32)]) -> Result<Preset> {
+/// The run's device, window and pixel sampling scale.
+pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<Preset> {
 	let mut preset = match options.preset.as_deref() {
-		Some(name) => Preset::named(name).with_context(|| format!("--preset {name}: phone or desktop"))?,
-		None => {
-			let (width, height) = shots.first().map(|(_, width, height)| (*width, *height)).unwrap_or((1920, 1080));
-			Preset::custom(width, height, options.quality())
-		}
+		Some(name) => Preset::for_view(name, width, height).with_context(|| format!("--preset {name}: phone or desktop"))?,
+		None => Preset::custom(width, height, options.quality()),
 	};
+	if preset.uses_desktop_pricing() {
+		(preset.width, preset.height) = (width, height);
+	}
 	if let Some(scale) = options.pixel_scale {
 		preset.analysis_scale = scale.clamp(1, 8);
 	}
@@ -166,13 +171,10 @@ pub fn preset_of(options: &CostOptions, shots: &[(Camera, u32, u32)]) -> Result<
 }
 
 /// Costs `scene` from every view: the model's counts, the layers' pixels and the attribution.
-pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>) -> Result<Costed> {
-	cost_inner(setup, scene, document, ids, merges, setup.options.memory)
-}
-
-fn cost_inner(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>, measure_memory: bool) -> Result<Costed> {
+pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>, measure_memory: bool) -> Result<Costed> {
 	let options = setup.options;
-	let analysis = Analysis::new_with(scene, document, &setup.renderer.assets, options, merges);
+	let screen = options.preset.as_ref().map(|_| setup.preset.gui_size());
+	let analysis = Analysis::with_screen(scene, document, &setup.renderer.assets, options, merges, screen);
 	let costs: Vec<ViewCost> = setup.names.par_iter().zip(setup.shots.par_iter()).map(|(name, (camera, width, height))| analysis.view(name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
 	let owners = Owners::new(document, scene, &analysis, setup.lent_lighting);
 	let (width, height) = setup.preset.analysis_size();
@@ -206,7 +208,7 @@ fn cost_inner(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceI
 					let index = chunk_index * 8 + offset;
 					let drawn: Vec<usize> = costs[index].drawn.iter().map(|(item, _, _)| *item as usize).collect();
 					let camera = &setup.shots[index].0;
-					let counted = image.layers.as_ref().map(|layers| pixels::view(scene, &analysis, &drawn, camera, layers, &setup.quality, shadows));
+					let counted = image.layers.as_ref().map(|layers| pixels::view(scene, &analysis, &drawn, camera, layers, &setup.quality, shadows, true));
 					(index, counted, Some((image.width, image.height, image.rgba)))
 				})
 				.collect();
@@ -251,7 +253,7 @@ fn cost_inner(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceI
 		.zip(pixels.par_iter())
 		.map(|((cost, (camera, _, _)), counted)| attribute::view(scene, &analysis, &owners, ids, cost, camera, counted.as_ref(), &setup.preset, &setup.quality))
 		.collect();
-	let memory = measure_memory.then(|| memory::measure(scene, &analysis.meshes, &setup.renderer.assets));
+	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, &setup.renderer.assets, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 	Ok(Costed { analysis, owners, costs, pixels, works, frames, shown, memory })
 }
 
@@ -287,12 +289,12 @@ fn merge_indices(scene: &Scene, merges: &[(String, Vec<Ref>)]) -> HashMap<usize,
 	out
 }
 
-/// Everything the loop writes for a run, and the lines it prints.
+/// Everything the loop writes for a run, the lines it prints, and how many views are over the budget.
 #[allow(clippy::too_many_arguments)]
-pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dyn Fn() -> Result<Document>>, out: &Path, input: &str) -> Result<(Costed, Vec<String>)> {
+pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dyn Fn() -> Result<Document>>, out: &Path, input: &str) -> Result<(Costed, Vec<String>, usize)> {
 	let options = setup.options;
 	let ids = InstanceIds::new(document);
-	let costed = cost(setup, scene, document, &ids, &HashMap::new())?;
+	let costed = cost(setup, scene, document, &ids, &HashMap::new(), options.memory)?;
 	let budget = options.budget.as_deref().map(Budget::parse).transpose()?;
 	let views: Vec<ViewLine> = costed
 		.costs
@@ -307,7 +309,7 @@ pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dy
 		})
 		.collect();
 	let tree = attribute::tree(&ids, &costed.works);
-	let profile = prices::Profile::for_preset(&setup.preset);
+	let profile = prices::Profile::for_preset(&setup.preset).counted(options.pixels);
 	let found = findings::find(&findings::Inputs {
 		scene,
 		document,
@@ -350,25 +352,22 @@ pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dy
 	}
 	crate::output::write_json_atomic(&out.join("analysis.json"), &analysis_json, true)?;
 	crate::output::write_json_atomic(&out.join("tree.json"), &json!({ "schema": TREE_SCHEMA, "views": costed.works.iter().map(|work| work.name.clone()).collect::<Vec<_>>(), "nodes": tree }), false)?;
-	let mut lines = summary_lines(input, setup, &views, &mean, worst_view, costed.memory.as_ref(), &tree, &found, budget.as_ref());
+	let mut lines = summary_lines(input, setup, &views, &mean, worst_view, costed.memory.as_ref(), &tree, &top_nodes, &found, budget.as_ref());
 	if options.heat {
 		write_heat(&costed, out)?;
 		lines.push(format!("heat images: <view>.heat-cost.png, .heat-overdraw.png, .heat-lights.png, .heat-density.png in {}", out.display()));
 	}
 	for id in &options.explain {
-		let explained = explain(&ids, &costed, scene, id)?;
+		let explained = explain(&ids, &costed, id)?;
 		crate::output::write_json_atomic(&out.join(format!("explain-{}.json", file_name(id))), &explained.0, true)?;
 		lines.extend(explained.1);
 	}
 	crate::output::write_atomic(&out.join("analysis.txt"), (lines.join("\n") + "\n").as_bytes())?;
 	if let Some(file) = &options.edits {
-		let reload = reload.context("--edits needs the scene's file or asset id to read it again (not a playback)")?;
+		let reload = reload.context("--edits needs the scene's file or asset id to read it again, and its own scene (not a playback, a map, a collision view, noBillboards or textureStarts)")?;
 		lines.extend(whatif(setup, scene, &ids, &costed, file, reload, out, input)?);
 	}
-	if budget.is_some() && options.fail_over_budget && !over.is_empty() {
-		lines.push(format!("over budget: {} of {} views", over.len(), views.len()));
-	}
-	Ok((costed, lines))
+	Ok((costed, lines, over.len()))
 }
 
 pub(crate) fn file_name(id: &str) -> String {
@@ -380,7 +379,7 @@ fn ms(value: f64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, worst: Option<&ViewWork>, memory: Option<&MemoryReport>, tree: &[Node], found: &[Finding], budget: Option<&Budget>) -> Vec<String> {
+fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, worst: Option<&ViewWork>, memory: Option<&MemoryReport>, tree: &[Node], top_nodes: &[&Node], found: &[Finding], budget: Option<&Budget>) -> Vec<String> {
 	let mut lines = Vec::new();
 	let quality_label = match setup.quality.client_level {
 		Some(bar) => format!("quality {} (client bar {bar}, {:.0} studs)", setup.quality.level, setup.quality.view_distance),
@@ -406,8 +405,9 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		}
 	} else {
 		lines.push(format!(
-			"per view, mean: {} desktop CPU frame (GPU uncalibrated: {:.2} gpuUnits, gpuMs: null); {:.0} draws, {:.0}k triangles, {:.2} viewports blended, {:.0} parts",
+			"per view, mean: {} desktop CPU frame (GPU beside it: {}, {:.2} gpuUnits); {:.0} draws, {:.0}k triangles, {:.2} viewports blended, {:.0} parts",
 			ms(mean.ms),
+			mean.gpu_ms.map_or("gpuMs: null, no pixels counted".to_string(), ms),
 			mean.gpu_units,
 			mean.draws,
 			mean.triangles / 1000.0,
@@ -417,10 +417,11 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		if let Some(worst) = worst {
 			lines.push(format!("worst view: {} {} ({:.2} gpuUnits, {:.0} draws, {:.0}k triangles)", worst.name, ms(worst.total.ms), worst.total.gpu_units, worst.total.draws, worst.total.triangles / 1000.0));
 		}
-		lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224, not players' desktops); desktop GPU ms is uncalibrated (gpuMs = null); findings rank by combined CPU + gpuUnits share".into());
+		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms; findings rank by combined CPU + gpuUnits share".into());
 	}
 	if let Some(memory) = memory {
 		lines.push(memory::summary_line(memory, !desktop));
+		lines.extend(memory::client_line(memory).filter(|_| desktop));
 		for warning in memory::missing_texture_warnings(memory) {
 			lines.push(format!("warning: {warning}"));
 		}
@@ -441,8 +442,7 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		lines.push(line(node, &"  ".repeat(depth)));
 	}
 	lines.push("costliest single instances:".into());
-	let parents: std::collections::HashSet<&str> = tree.iter().filter_map(|node| node.parent.as_deref()).collect();
-	for node in tree.iter().filter(|node| !parents.contains(node.id.as_str()) && node.id != attribute::SHARED).take(6) {
+	for &node in top_nodes.iter().take(6) {
 		lines.push(line(node, ""));
 	}
 	lines.push(format!("top findings ({} in analysis.json, each with its edit):", found.len()));
@@ -503,7 +503,7 @@ fn breakdown<'a>(tree: &'a [Node]) -> Vec<(&'a Node, usize)> {
 }
 
 /// One instance's cost, view by view, and the costliest instances under it.
-fn explain(ids: &InstanceIds, costed: &Costed, scene: &Scene, id: &str) -> Result<(Value, Vec<String>)> {
+fn explain(ids: &InstanceIds, costed: &Costed, id: &str) -> Result<(Value, Vec<String>)> {
 	let root = ids.require(id)?;
 	let under = |referent: Ref| {
 		let mut current = referent;
@@ -558,7 +558,6 @@ fn explain(ids: &InstanceIds, costed: &Costed, scene: &Scene, id: &str) -> Resul
 	for (leaf, work) in ranked.iter().take(10) {
 		lines.push(format!("    {}  {:.2} draws {:.0} tris {:.0} px {:.0} blended  {leaf}", ms(work.ms), work.draws, work.triangles, work.pixels, work.blended));
 	}
-	let _ = scene;
 	let value = json!({
 		"schema": "r-object-cost-explain/1",
 		"id": id,
@@ -693,7 +692,7 @@ fn whatif(setup: &Setup, scene: &Scene, ids: &InstanceIds, baseline: &Costed, fi
 			edited.materials = scene.materials.clone();
 		}
 		let merges = merge_indices(&edited, &applied.merges);
-		let after = cost_inner(setup, &edited, &document, &trial_ids, &merges, false)?;
+		let after = cost(setup, &edited, &document, &trial_ids, &merges, false)?;
 		let after_images = if options.look { Some(setup.renderer.render_gated(&edited, &look_requests, setup.gpu)?.0) } else { None };
 		let folder = out.join("look").join(&folder_name);
 		let mut views = Vec::new();
@@ -886,6 +885,19 @@ mod tests {
 	}
 
 	#[test]
+	fn the_desktop_prices_the_requested_window_at_the_requested_sampling_scale() {
+		let desktop = CostOptions { preset: Some("desktop".into()), ..Default::default() };
+		let wide = preset_of(&desktop, (1280, 720)).unwrap();
+		assert_eq!((wide.width, wide.height, wide.quality), (1280, 720, 21));
+		assert_eq!(wide.analysis_size(), (640, 360));
+		let portrait = preset_of(&CostOptions { pixel_scale: Some(1), ..desktop }, (540, 960)).unwrap();
+		assert_eq!(portrait.analysis_size(), (540, 960));
+		let phone = preset_of(&CostOptions { preset: Some("phone".into()), ..Default::default() }, (1280, 720)).unwrap();
+		assert_eq!((phone.width, phone.height, phone.quality), (2532, 1170, 2));
+		assert_eq!(phone.analysis_size(), (844, 390));
+	}
+
+	#[test]
 	fn the_loop_finds_the_unseen_part_and_a_trial_measures_hiding_the_sheet() {
 		let state = std::env::temp_dir().join(format!("r-object-loop-test-{}", std::process::id()));
 		let gpu = crate::render::test_gpu();
@@ -897,11 +909,11 @@ mod tests {
 		let shots = vec![(spec.place(None, 320, 180), 320, 180)];
 		let edits = EditsFile::read(r#"{"trials": [{"name": "fog off", "edits": [{"op": "hide", "targets": ["Map.Fog"]}]}]}"#).unwrap();
 		let options = CostOptions { attribute: true, pixels: true, edits: Some(edits), ..Default::default() };
-		let setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: Preset::custom(320, 180, 21), quality: Quality::of(21, false), gpu: None, lent_lighting: false, lent_materials: false };
+		let setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: Preset::custom(320, 180, 21), quality: Quality::of_scale(21, None, false), gpu: None, lent_lighting: false, lent_materials: false };
 		let out = state.join("out");
 		std::fs::create_dir_all(&out).unwrap();
 		let reload = || Ok(map());
-		let (costed, lines) = run(&setup, &scene, &document, Some(&reload), &out, "map").unwrap();
+		let (costed, lines, _) = run(&setup, &scene, &document, Some(&reload), &out, "map").unwrap();
 		let analysis: Value = serde_json::from_slice(&std::fs::read(out.join("analysis.json")).unwrap()).unwrap();
 		assert_eq!(analysis["schema"], SCHEMA);
 		let findings = analysis["findings"].as_array().unwrap();
@@ -934,7 +946,7 @@ mod tests {
 	}
 
 	#[test]
-	fn desktop_preset_prices_cpu_as_desktop_and_refuses_gpu_ms() {
+	fn desktop_preset_prices_cpu_as_desktop_and_gpu_by_its_card() {
 		let state = std::env::temp_dir().join(format!("r-object-desktop-pricing-test-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&state);
 		let gpu = crate::render::test_gpu();
@@ -967,12 +979,12 @@ mod tests {
 		let phone_preset = Preset::named("phone").unwrap();
 		let custom_preset = Preset::custom(320, 180, 21);
 		let desk_preset = Preset::named("desktop").unwrap();
-		let phone_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: phone_preset, quality: Quality::of(2, true), gpu: None, lent_lighting: false, lent_materials: false };
-		let custom_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: custom_preset, quality: Quality::of(21, false), gpu: None, lent_lighting: false, lent_materials: false };
-		let desk_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: desk_preset, quality: Quality::of(21, false), gpu: None, lent_lighting: false, lent_materials: false };
+		let phone_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: phone_preset, quality: Quality::of_scale(2, None, true), gpu: None, lent_lighting: false, lent_materials: false };
+		let custom_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: custom_preset, quality: Quality::of_scale(21, None, false), gpu: None, lent_lighting: false, lent_materials: false };
+		let desk_setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: desk_preset, quality: Quality::of_scale(21, None, false), gpu: None, lent_lighting: false, lent_materials: false };
 		run(&phone_setup, &scene, &document, None, &phone_out, "map").unwrap();
 		run(&custom_setup, &scene, &document, None, &custom_out, "map").unwrap();
-		let (_, desk_lines) = run(&desk_setup, &scene, &document, None, &desk_out, "map").unwrap();
+		let (_, desk_lines, _) = run(&desk_setup, &scene, &document, None, &desk_out, "map").unwrap();
 
 		let phone_json: Value = serde_json::from_slice(&std::fs::read(phone_out.join("analysis.json")).unwrap()).unwrap();
 		let custom_json: Value = serde_json::from_slice(&std::fs::read(custom_out.join("analysis.json")).unwrap()).unwrap();
@@ -1001,22 +1013,23 @@ mod tests {
 		assert!(custom_txt.contains("phone frame"), "no-preset analysis.txt must keep phone frame wording:\n{custom_txt}");
 		assert_eq!(custom_json["findings"][0]["kind"], "seeThrough", "GPU-heavy Fog must rank #1 on no-preset phone frame");
 
-		// Desktop preset (--preset desktop): estimated CPU, refused gpuMs as null, GPU findings not buried behind CPU
+		// Desktop preset (--preset desktop): fitted CPU, a named card's gpuMs beside ms, GPU findings not buried behind CPU
 		assert_eq!(desk_json["fidelity"]["pricing"], "desktop");
-		assert_eq!(desk_json["fidelity"]["cpuCalibrated"], false);
-		assert_eq!(desk_json["fidelity"]["cpuBasis"], "estimated");
-		assert_eq!(desk_json["fidelity"]["gpuCalibrated"], false);
+		assert_eq!(desk_json["fidelity"]["cpuCalibrated"], true);
+		assert_eq!(desk_json["fidelity"]["cpuBasis"], "fitted");
+		assert_eq!(desk_json["fidelity"]["gpuCalibrated"], true);
+		assert_eq!(desk_json["fidelity"]["gpuBasis"], "fitted");
 		assert_eq!(desk_json["fidelity"]["status"], "partial");
-		assert!(desk_json["fidelity"]["gpuRefusal"]["settleWith"].is_string());
-		assert!(desk_json["unmodeled"].as_array().unwrap().iter().any(|u| u["kind"] == "desktopGpuMs"));
-		assert!(desk_json["mean"]["gpuMs"].is_null(), "desktop gpuMs must be null, not 0: {}", desk_json["mean"]);
-		assert!(desk_json["views"][0]["work"]["gpuMs"].is_null());
-		assert!(desk_json["prices"].as_array().unwrap().iter().find(|p| p["key"] == "gpuUnit").unwrap()["value"].is_null());
+		assert!(desk_json["fidelity"]["gpuFit"]["card"].is_string() && desk_json["fidelity"]["gpuRefusal"].is_null());
+		assert!(desk_json["unmodeled"].as_array().unwrap().iter().any(|u| u["kind"] == "desktopGpuToFrame"));
+		let least = prices::DESKTOP_CARD.frame_ms;
+		assert!(desk_json["mean"]["gpuMs"].as_f64().unwrap() > least, "desktop gpuMs holds the card's frame and more: {}", desk_json["mean"]);
+		assert!(desk_json["views"][0]["work"]["gpuMs"].as_f64().unwrap() > least);
 		assert!(desk_json["prices"].as_array().unwrap().iter().find(|p| p["key"] == "gpuToFrame").unwrap()["value"].is_null());
 		assert!(desk_json["mean"]["gpuUnits"].as_f64().unwrap() > 0.0);
 		assert!((desk_json["mean"]["ms"].as_f64().unwrap() - desk_json["mean"]["cpuMs"].as_f64().unwrap()).abs() <= 1e-4);
 		assert!(!desk_txt.to_ascii_lowercase().contains("phone"), "desktop analysis.txt mentioned phone:\n{desk_txt}");
-		assert!(desk_txt.contains("gpuMs: null") && !desk_txt.contains("GPU 0.00 ms"), "desktop analysis.txt must refuse GPU ms as null:\n{desk_txt}");
+		assert!(desk_txt.contains("GPU beside it") && desk_txt.contains("one fast desktop card"), "desktop analysis.txt must name the card its GPU ms is of:\n{desk_txt}");
 		let desk_findings = desk_json["findings"].as_array().unwrap();
 		let fog_rank = desk_findings.iter().find(|f| f["kind"] == "seeThrough").unwrap()["rank"].as_u64().unwrap();
 		let light_finding = desk_findings.iter().find(|f| f["kind"] == "lightRange").expect("desktop Q21 lightRange finding");
@@ -1025,6 +1038,36 @@ mod tests {
 		assert!(light_finding["saving"]["meanGpuUnits"].as_f64().unwrap() > 0.0, "{light_finding}");
 		assert_eq!(light_finding["saving"]["worstView"], "front", "{light_finding}");
 		assert!(desk_lines.iter().any(|l| l.contains("gpuUnits/view") && l.contains("[lightRange]")), "{desk_lines:?}");
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// ForceField parts draw twice each and share a draw only where nothing parts them: no merge is said to draw them once.
+	#[test]
+	fn forcefields_are_not_to_be_merged() {
+		let state = std::env::temp_dir().join(format!("r-object-merge-forcefields-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = crate::render::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let options = CostOptions { attribute: true, pixels: true, ..Default::default() };
+		let shots = vec![(CameraSpec::LookAt { eye: [0.0, 2.0, 30.0], target: [0.0; 3], fov: 60.0 }.place(None, 320, 180), 320, 180)];
+		let setup = Setup { renderer: &renderer, options: &options, names: vec!["front".into()], shots: &shots, preset: Preset::named("desktop").unwrap(), quality: Quality::of_scale(21, None, false), gpu: None, lent_lighting: false, lent_materials: false };
+		let findings = |material: u32| -> Vec<Value> {
+			let mut model = ModelBuilder::new("Map");
+			for shape in 0..3u32 {
+				let part = model.part(&PartSpec { name: format!("Shape{shape}"), cframe: Affine3A::from_translation(Vec3::new(shape as f32 * 5.0 - 5.0, 0.0, 0.0)), size: Vec3::splat(3.0), material, ..Default::default() });
+				model.set(part, "Shape", rbx_dom_weak::types::Enum::from_u32(shape));
+			}
+			let document = model.into_document();
+			let scene = crate::scene::extract::extract(&document);
+			let out = state.join(material.to_string());
+			std::fs::create_dir_all(&out).unwrap();
+			run(&setup, &scene, &document, None, &out, "map").unwrap();
+			let analysis: Value = serde_json::from_slice(&std::fs::read(out.join("analysis.json")).unwrap()).unwrap();
+			analysis["findings"].as_array().unwrap().clone()
+		};
+		let of = |findings: &[Value], kind: &str| findings.iter().find(|finding| finding["kind"] == kind).cloned();
+		let (plastic, forcefield) = (findings(272), findings(1584));
+		assert!(of(&plastic, "merge").is_some(), "three shapes of one appearance under one model: {plastic:?}");
+		assert!(of(&forcefield, "merge").is_none(), "{forcefield:?}");
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
@@ -1117,6 +1160,10 @@ mod tests {
 		let custom = Budget::parse("draws=400,triangles=500k,ms=6.5").unwrap();
 		assert_eq!((custom.draws, custom.triangles, custom.ms), (400, 500_000, 6.5));
 		assert_eq!(custom.check(450, 100, 1.0), ["draws 450 > 400"]);
+		for text in ["draws=400,desktop", "desktop,draws=400"] {
+			let both = Budget::parse(text).unwrap();
+			assert_eq!((both.name.as_str(), both.draws, both.triangles, both.ms), ("custom", 400, 1_600_000, 20.0), "{text}");
+		}
 		assert!(Budget::parse("frames=3").is_err());
 	}
 
@@ -1155,13 +1202,15 @@ mod tests {
 		assert!(!plain.lines.iter().any(|l| l.contains("texture not loaded")), "plain run without --memory must not warn on missing textures: {:?}", plain.lines);
 		assert!(!plain.agent.iter().any(|l| l.contains("texture not loaded")));
 
-		// With --memory: missing texture id is printed on stdout (lines + agent) and in analysis.txt.
+		// With --memory: missing texture id is printed on stdout once (`lines` and `agent` both go there) and in analysis.txt.
 		let out_mem = state.join("mem");
 		std::fs::create_dir_all(&out_mem).unwrap();
 		let mem = crate::cost::run(&renderer, &scene, &document, &CostOptions { attribute: true, pixels: false, no_images: true, memory: true, ..Default::default() }, &views, &shots, &out_mem, None, None, "map", (false, false)).unwrap();
 		assert!(mem.warnings.iter().any(|w| w.contains("texture not loaded") && w.contains("rbxassetid://99999991")), "{:?}", mem.warnings);
-		assert!(mem.lines.iter().any(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")), "{:?}", mem.lines);
-		assert!(mem.agent.iter().any(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")), "{:?}", mem.agent);
+		let named = |lines: &[String]| lines.iter().filter(|l| l.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991")).count();
+		assert_eq!((named(&mem.lines), named(&mem.agent)), (0, 1), "{:?}\n{:?}", mem.lines, mem.agent);
+		let without = crate::cost::run(&renderer, &scene, &document, &CostOptions { pixels: false, no_images: true, memory: true, ..Default::default() }, &views, &shots, &out_mem, None, None, "map", (false, false)).unwrap();
+		assert_eq!((named(&without.lines), without.agent.len()), (1, 0), "{:?}", without.lines);
 		let txt = std::fs::read_to_string(out_mem.join("analysis.txt")).unwrap();
 		assert!(txt.contains("warning: texture not loaded (bytes uncounted): rbxassetid://99999991"), "{txt}");
 		let _ = std::fs::remove_dir_all(&state);

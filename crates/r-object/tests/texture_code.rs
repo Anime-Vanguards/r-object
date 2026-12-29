@@ -8,20 +8,13 @@ use std::path::Path;
 
 /// What the hashed files may use from outside them, none of which can change a kept file's bytes.
 const OUTSIDE: &[&str] = &[
+	// which asset a key stands for (texels::raw_key asks it whether a key gets RAW_PREFIX): the key is in the file's name
+	"downloads::key_source",
+	// whether a file is an EditableImage's or a copy of one: the kept file's name says which (texture_files::local_name)
+	"scene::is_editable_image_uri",
+	"scene::is_image_copy_uri",
 	// types
-	"MaterialKey",
 	"Renderer",
-	"ClipStandIns",
-	// what to download ahead of a render, and which textures a material has (downloads.rs): names, not texels
-	"materials::SHADING_FORCEFIELD",
-	"materials::built_in_textures",
-	"materials::params",
-	"materials::public_maps",
-	"scene::Geometry",
-	"scene::Scene",
-	"scene::particles",
-	"self.load_texture_in",
-	"self.texture_pack",
 	// the row alignment and extent of the file's layout: wgpu's constants
 	"wgpu::COPY_BYTES_PER_ROW_ALIGNMENT",
 	"wgpu::Extent3d",
@@ -29,10 +22,12 @@ const OUTSIDE: &[&str] = &[
 	"anyhow",
 	// the sources' bytes: an asset's downloads never change
 	"r_object_assets",
-	"self.assets.config",
 	"self.assets.fetch",
 	// in the file's name
 	"self.gpu.supports_bc",
+	// whether Roblox refuses a material's normal map: no file is kept of what is made beside a refused one (texels::Made::lasting)
+	"refused_for_good",
+	"self.assets.local_only",
 ];
 
 /// `source` without its tests, comments and string literals.
@@ -112,7 +107,9 @@ fn left_out(sources: &[(String, String)]) -> BTreeSet<String> {
 	let modules: BTreeSet<&str> = sources.iter().filter_map(|(file, _)| file.strip_prefix("src/")?.strip_suffix(".rs")?.rsplit('/').next()).collect();
 	let crates: BTreeSet<String> = env!("R_OBJECT_TEXTURE_CRATES").split(';').chain(["r-object-image"]).map(|name| name.replace('-', "_")).collect();
 	let dependencies = dependencies();
-	let sources: Vec<Vec<String>> = sources.iter().map(|(_, source)| tokens(&code(source))).collect();
+	// a part of a hashed file (texels/in_render.rs) begins with the rest of that file, which is hashed too
+	let part = |file: &str| file.rsplit('/').next().is_some_and(|name| name.starts_with("in_"));
+	let sources: Vec<Vec<String>> = sources.iter().map(|(file, source)| tokens(&if part(file) { code(source).replacen("use super::*;", "", 1) } else { code(source) })).collect();
 	let defined: BTreeSet<&str> = sources.iter().flat_map(|tokens| tokens.windows(2).filter(|pair| pair[0] == "fn").map(|pair| pair[1].as_str())).collect();
 	let mut out = BTreeSet::new();
 	let mut found = |what: String| {

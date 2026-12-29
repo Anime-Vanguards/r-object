@@ -121,6 +121,26 @@ function rememberServices(state, pids) {
 	}
 }
 
+/**
+ * Runs `body`, then `cleanup` whether it failed or not. When both fail, `body`'s error is the one thrown, since the other mostly
+ * follows from it, and the cleanup's is told in its message.
+ */
+export async function withCleanup(body, cleanup) {
+	let failure;
+	try {
+		await body();
+	} catch (error) {
+		failure = error;
+	}
+	try {
+		await cleanup();
+	} catch (error) {
+		if (!failure) throw error;
+		failure.message += `\n(and the cleanup after it failed: ${error.message})`;
+	}
+	if (failure) throw failure;
+}
+
 /** Whether a process with this PID exists. */
 function isRunning(pid) {
 	try {
@@ -136,17 +156,17 @@ function isRunning(pid) {
 /**
  * Asks the services to stop, then waits until their processes are gone. `service stop` only sends a
  * request, and a service deletes its record before it exits, so the PIDs are noted while records exist
- * and kept in `pids`.
+ * and kept in `pids`. `timeout` counts this process's own looks, 50 ms each: a busy PC that holds the
+ * services up holds this process up too.
  */
 export async function stopServices(state, run, { pids = new Set(), timeout = 30_000 } = {}) {
 	rememberServices(state, pids);
 	run(["service", "stop"]);
-	const deadline = Date.now() + timeout;
-	while (true) {
+	for (let waited = 0; ; waited += 50) {
 		rememberServices(state, pids);
 		const running = [...pids].filter(isRunning);
 		if (running.length === 0) return;
-		assert.ok(Date.now() < deadline, `service processes did not exit: ${running.join(", ")}`);
+		assert.ok(waited < timeout, `service processes did not exit: ${running.join(", ")}`);
 		await setTimeout(50);
 	}
 }
@@ -235,7 +255,7 @@ async function smoke(options) {
 	const extraction = path.dirname(path.resolve(options.binary));
 	const checkOutside = watchFolders([workspace, extraction]);
 
-	try {
+	await withCleanup(() => {
 		assert.equal(run(["--version"]).trim(), `r-object ${options.version}`);
 		assert.ok(run(["service", "status"]).includes(state), "service status does not name the standalone state dir");
 
@@ -245,9 +265,7 @@ async function smoke(options) {
 		}
 		assert.ok(fs.existsSync(path.join(state, "services")), "service did not use standalone state");
 		assert.ok(run(["clean", "--dry-run"]).includes(path.join(state, "out")), "clean does not name the standalone out folder");
-	} finally {
-		await stopServices(state, run, { pids });
-	}
+	}, () => stopServices(state, run, { pids }));
 
 	assert.deepEqual(snapshot(root, { ignored }), before, "files outside the allowed folders were modified");
 	checkOutside();

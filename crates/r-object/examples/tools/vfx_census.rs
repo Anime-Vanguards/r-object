@@ -117,7 +117,7 @@ fn particle(census: &mut Census, instance: &Instance, parent_class: &str) {
 		census.count(format!("emitter: shape {}", props::enum_name("ParticleEmitterShape", shape).unwrap_or("?")));
 		if shape != 0 {
 			let partial = props::f32(instance, "ShapePartial", 1.0);
-			let bucket = if partial < 0.0 { "<0" } else if partial == 0.0 { "0" } else if partial < 1.0 { "0-1" } else if partial == 1.0 { "1" } else { ">1" };
+			let bucket = if partial < 0.0 { "<0" } else if partial == 0.0 { "0" } else if partial <= 0.5 { "0-0.5" } else if partial < 1.0 { "0.5-1" } else if partial == 1.0 { "1" } else { ">1" };
 			census.count(format!("emitter: shape {} ShapePartial {bucket}", props::enum_name("ParticleEmitterShape", shape).unwrap_or("?")));
 		}
 		if props::enum_value(instance, "ShapeStyle", 0) == 1 {
@@ -230,8 +230,6 @@ fn particle(census: &mut Census, instance: &Instance, parent_class: &str) {
 			census.count(format!("emitter: Squash reaching {}", bucket(reach, &[2.0, 3.0, 5.0, 10.0])));
 		}
 	}
-	// a black emitter (Color or Brightness 0) beside a lit one at the same place (an effect's SpeedLines,
-	// an effect's dash): which one Studio draws on top
 	if props::f32(instance, "Brightness", 1.0) <= 0.0 {
 		census.count("emitter: Brightness 0");
 	}
@@ -321,10 +319,10 @@ fn vertical(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instanc
 		if props::bool(instance, "Enabled", true) || props::f32(instance, "Rate", 20.0) > 0.0 {
 			census.count("emitter: VelocityPerpendicular straight up or down, a Rate");
 		}
-		// within render::particles' VERTICAL of the world's up and along the emitter's look vector:
-		// Studio draws none of them (vfx-perpendicular-frames, vfx-tilt)
+		// along the emitter's look vector and off the vertical by nothing, or by less than a normal
+		// number's square (render::particles `perpendicular_up`): Studio draws none of them
 		let look = -(rotation * glam::Vec3::Z).normalize_or_zero();
-		if direction.cross(glam::Vec3::Y).length() < 2.5e-7 && direction.dot(look) > 0.999 {
+		if !(direction.x * direction.x).is_normal() && !(direction.z * direction.z).is_normal() && direction.dot(look) > 0.999 {
 			census.count("emitter: VelocityPerpendicular straight up or down along its look vector (not drawn)");
 		}
 	} else if tilt < 1.0 {
@@ -332,25 +330,23 @@ fn vertical(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instanc
 	}
 }
 
-/// An attachment's world position (its part's CFrame times its own, through attachments inside
+/// An attachment's world CFrame (its part's CFrame times its own, through attachments inside
 /// attachments), None outside a part.
-fn attachment_position(dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) -> Option<glam::Vec3> {
+fn attachment_cframe(dom: &rbx_dom_weak::WeakDom, referent: rbx_dom_weak::types::Ref) -> Option<glam::Affine3A> {
 	let attachment = dom.get_by_ref(referent).filter(|instance| props::class_is_a(instance.class.as_str(), "Attachment"))?;
 	let local = props::cframe(attachment, "CFrame").unwrap_or(glam::Affine3A::IDENTITY);
 	let parent = dom.get_by_ref(attachment.parent())?;
-	let world = if props::class_is_a(parent.class.as_str(), "BasePart") {
-		props::cframe(parent, "CFrame")? * local
-	} else if props::class_is_a(parent.class.as_str(), "Attachment") {
-		glam::Affine3A::from_translation(attachment_position(dom, attachment.parent())?) * local
+	if props::class_is_a(parent.class.as_str(), "BasePart") {
+		Some(props::cframe(parent, "CFrame")? * local)
 	} else {
-		return None;
-	};
-	Some(glam::Vec3::from(world.translation))
+		Some(attachment_cframe(dom, attachment.parent())? * local)
+	}
 }
 
 fn beam(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instance) {
 	census.count("beam: total");
-	let ends = (props::reference(instance, "Attachment0").and_then(|end| attachment_position(dom, end)), props::reference(instance, "Attachment1").and_then(|end| attachment_position(dom, end)));
+	let end = |name: &str| props::reference(instance, name).and_then(|end| attachment_cframe(dom, end)).map(|cframe| cframe.translation);
+	let ends = (end("Attachment0"), end("Attachment1"));
 	if let (Some(a), Some(b)) = ends {
 		let apart = a.distance(b);
 		let curved = props::f32(instance, "CurveSize0", 0.0) != 0.0 || props::f32(instance, "CurveSize1", 0.0) != 0.0;
@@ -431,7 +427,7 @@ fn visit(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instance) 
 		census.count(if before > 0 { "emitter: a same-named copy under its parent" } else { "emitter: first of its name under its parent" });
 	}
 	// a Cylinder's or Sphere's round on a part far from round (its particles leave along the stretched
-	// radius), and a Cylinder's ShapePartial
+	// radius)
 	if class == "ParticleEmitter"
 		&& let Some(parent) = dom.get_by_ref(instance.parent())
 		&& props::is_a(parent, "BasePart")
@@ -457,11 +453,6 @@ fn visit(census: &mut Census, dom: &rbx_dom_weak::WeakDom, instance: &Instance) 
 			let name = if shape == 1 { "Sphere" } else { "Cylinder" };
 			let bucket = if aspect < 1.2 { "< 1.2" } else if aspect < 2.0 { "1.2-2" } else if aspect < 5.0 { "2-5" } else { ">= 5" };
 			census.count(format!("emitter: {name} round's aspect {bucket}"));
-		}
-		if shape == 2 {
-			let partial = props::f32(instance, "ShapePartial", 1.0);
-			let bucket = if partial < 0.0 { "< 0" } else if partial == 0.0 { "0" } else if partial <= 0.5 { "0-0.5" } else if partial < 1.0 { "0.5-1" } else if partial == 1.0 { "1" } else { "> 1" };
-			census.count(format!("emitter: Cylinder ShapePartial {bucket}"));
 		}
 	}
 	match class {
@@ -583,7 +574,8 @@ fn effects(files: &[String]) {
 				let Some(instance) = dom.get_by_ref(child) else {
 					continue;
 				};
-				let path = if prefix.is_empty() { instance.name.to_string() } else { format!("{prefix}.{}", instance.name) };
+				let mut path = prefix.clone();
+				r_object::scene::load::push_segment(&mut path, &instance.name);
 				if props::class_is_a(instance.class.as_str(), "BasePart") || instance.class == "Model" {
 					roots.push((child, path));
 				} else if matches!(instance.class.as_str(), "Folder" | "Configuration") {

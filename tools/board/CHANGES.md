@@ -2,6 +2,424 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-28: the board is drawn with today's r-object, and 114 fewer scenes go without a score
+
+1,716 of 4,120 scenes match, 911 of 3,995 before. 2,295 differ (2,869 before) and 109 aren't measured (215 before). The pictures are r-object's as of d5514cdf;
+the last ones were of 25 December (f441afcc). Where the change comes from:
+
+- **r-object draws better:** 752 scenes that differed match now, on the same recordings and rules. The largest groups are ambient, tricks, sun, neon, coplanar and colour. 23 matches are
+  lost, all by a few levels (listed below). The name tags are
+  drawn anew too, with today's r-interface: 15 of 61 match, 1 before.
+- **Random scenes:** of the 85 judged by many pictures, 9 more match and 1 is lost (effects/fuzz-15).
+- **New recordings:** 98 scenes that had none with proven textures have two takes now: 40 MaterialVariants, 46 scenes that mix Plastic with other textures or images
+  (recorded in Studio), the 8 scenes of `quality/materials-*` and 4 others. 24 match, 74 differ.
+- **New scenes:** 132 of SurfaceAppearances get their first score with this entry, and CorrodedMetal under Soft lighting. 28 match, 105 differ.
+- **A wider rule for textures that lie elsewhere in every session:** a scene is fitted window by window when any part of it wears such a texture, also one that its script builds, such as a mesh or a
+  plate on a body. Glass counts too: its faint smudges move as well. Before, only a scene's own parts of a listed material counted, so 8 of these scenes had no score. 21 scenes
+  are judged this way now: 16 match and 5 differ. A dressed R15 body is left out, since its clothes would let a wrong body pass.
+- **Eight flipbooks leave the board:** emitted from a Part, a particle starts at a random spot, so no two recordings agree. The same eight on an Attachment were on the board
+  already. `retired.json` names each scene that left, the one that asks its question now, and why.
+
+**Ten scenes that differed have no score now.** Everything that can be compared matches, and what is left can't decide them: six night views hold too few stars, composite/greenhouse-inside is a day
+scene whose bright grass was taken for stars, and avatars/fuzz-04, materials-legacy/Plastic-green-floor and sky/clouds-0.6-0.7-clock-17.8 change from session to session. They are asked again in the next entry.
+
+**Lost matches (24):**
+
+- The contact shade was fitted anew (edges/bar-black-on-white-45deg, fence-d10, decal-alpha-edge-d30, zoo-1280x720), and settles over a client's 24 frames in a change that isn't on main yet.
+- What counts as white in the light (lights/fuzz-16, many-16, surface-face-Front, coplanar/coplanar-d400 and coplanar-d400-swapped, banding/beam-gradient-color), and the glow (lights/point-brightness-5).
+- How the sky's light mixes with the closed grid and is shown (quality/shadows-q5, materials/fuzz-14, materials/Metal-floor-grazing, lighting-style/shiny-Future-Realistic-quality).
+- 2022 Metal's colour map (color/Metal-transparency-0.01).
+- Chance of r-object's one night sky, whose count of faint stars is just outside (composite/campfire-night, banding/big-ball-point-night, sky/sky-object-0).
+- No cause found yet: edges/silhouette-ball-sky, materials/Slate-night-pointlight, materials/Ice-night-pointlight, materials-legacy/row3-night-lamp, effects/fuzz-15.
+
+## 2026-12-28: 64 scenes of deeper relief under a SurfaceAppearance, all still differing
+
+The board grows by 64 scenes with its next score, from 4,063 to 4,127, and all 64 differ. The scenes it had keep their keys, takes and results.
+
+- **What they are:** Metal's level square under the sun alone as in the entry below, with the normal map Roblox's materials page lists for Leather over the
+  roughness of Metal, Foil, Leather and Salt (three squares each), and Slate's over Metal's and Foil's (two each), turned by 0, 90, 180 and 270 degrees. Over
+  Leather's and Salt's roughness the sun's Brightness is 10, so that their weaker shine shows; elsewhere it is 2.
+- **How they were recorded:** two sessions with 35 plates at the same places, in opposite orders. The sessions are the same in every pixel over Metal's and Foil's
+  roughness, and 1 level apart on up to 8 % of a frame's pixels over Leather's and 19 % over Salt's.
+- **What fails:** a client widens the shine for the relief its smaller levels lose. Without that r-object is 19.3 levels off a pixel on average, past the limit on
+  92 % of the pixels. With the widening these sessions chose (`texels::appearance_relief_roughness`) it is 2.0 levels off, past the limit on 48 %: the fine
+  grain of the shine, as on Metal's own maps, and 1 to 2 levels of brightness. Both read with the levels worked out beforehand, not with a build.
+
+## 2026-12-27: 60 more scenes of SurfaceAppearances, 40 of them with uploaded maps
+
+The board grows by 60 scenes with its next score, from 4,003 to 4,063. Of the 60, 20 match and 40 differ; before
+SurfaceAppearances' relief was drawn a little flatter (`SURFACE_APPEARANCE_RELIEF`) it was 8 and 52. The scenes it had keep their results; the eight
+of the entry below get new keys, since the builder they share now takes uploaded maps too, and still match.
+
+- **What they are:** the same level square under the sun alone, turned by 0, 90, 180 and 270 degrees. Five squares have a normal map of one colour,
+  (125, 129, 255). Ten have the four maps Roblox's materials page lists for Metal, uploaded images with relief.
+- **How they were recorded:** as the eight below, two sessions with these squares at the same places among other plates. The two sessions are the same in
+  every pixel of the 60 frames, so nothing these scenes miss is Roblox's own noise.
+- **What fails:** the one-colour scenes all match; at the map's own slopes 12 of the 20 were off by 2 or 3 levels, the brightness of the whole square.
+  All 40 with uploaded maps are off in the fine grain of the shine: 12 to 35 % of a frame past the limit, by 4 to 19 levels at most.
+- **How r-object gets uploaded maps:** a script may not write them to a SurfaceAppearance, only a saved place holds them, so the board gives them as `--set`.
+
+## 2026-12-27: eight scenes of a SurfaceAppearance's normal map, cut from an earlier recording
+
+The board grows by eight scenes with its next score, from 3,995 to 4,003. The scenes it had keep their keys, takes and results.
+
+- **What they are:** a level square under the sun alone, its SurfaceAppearance made of one-colour EditableImages, the normal map (127, 127, 255). A client leans such
+  a square by 1/255 where Roblox's page calls the map flat. Two squares, each turned by 0, 90, 180 and 270 degrees.
+- **How they were recorded:** two sessions held these two squares at the same place, with other plates around them. Take 1 comes from the first session, take 2 from the
+  second one's pass in the opposite order. All four pictures of a scene (two passes in each session) are the same in every pixel of the frame.
+- **A new kind of frame:** the squares do not lie in the middle of their recording, so a case may now name the view it is cut from and the frame's corner in it
+  (`view` and `at`). r-object draws that whole view and is cut the same way.
+- **What they hold:** drawn with 127.5 as no slope, all eight match. With 127, as before, all eight differ.
+- **What they don't hold:** an uploaded normal map with relief. Ten such squares were in the second session only; they follow as scenes of their own once a second session has them.
+
+## 2026-12-27: 209 more scenes are measured, 50 of them match
+
+These scenes had no recording whose textures were known to be loaded. Each now has two, from separate sessions of one Roblox build. 911 of 3,995 match, against
+861 before: 2,869 differ (2,710 before) and 215 aren't measured (424 before). It is the same r-object (f441afcc). No other scene moves and no limit changes, so
+the 50 more matches come from measuring, not from better drawing.
+
+- **Scenes with Plastic (122):** 6 match, 116 differ. 59 of the misses have no tile that is far off.
+  - Names over heads (58 differ): the letters are slightly bolder than Roblox's and sit a fraction of a pixel off. Health bars look the same. Four of the 58 show no
+    name; in those only the character's edges are off.
+  - Two models of one name (name-tags/two-overlapping, three-depths): r-object writes "Hamburgefonstiv~2" over the second. The
+    "~2" is how the recording it draws from tells them apart; it isn't part of the name.
+  - Plastic's fine grain sits in the right place with about the right strength in the three blocks measured, but isn't the same pixel for pixel. In decals/fuzz-15, a
+    block with a Texture on its top, r-object draws no grain at all.
+  - avatars/fuzz-14: a glowing ball worn at the waist is missing.
+- **Materials from before 2022 (63):** 41 match, 22 differ. DiamondPlate and Foil are too light, and Foil sparkles where Roblox's doesn't. Plastic's grain has the right
+  strength on an opaque block but a different pattern, and is too strong on a reflecting one.
+- **Terrain and sky (15):** sky/horizon matches. The 14 terrain and water scenes differ: r-object's ground is smaller at its edges than Roblox's, and a ball of terrain is
+  much smaller. Terrain's textures can't be confirmed one by one, so these pictures count because they agree with earlier ones from Studio.
+- **Glass at lower quality levels (8):** levels 16 and 18 match, levels 1 to 13 differ.
+- **One more:** sorting/crossed-from-place, which is recorded from its place file, differs by a few pixels where the two panes meet the floor.
+- **Held back (3):** name-tags/name-at-6, characters/composited-white and composited-orange. One picture shows a character that hadn't finished loading, and a lone R6 torso
+  is dark in some sessions and coloured in others. They are recorded again.
+
+## 2026-12-27: 85 scenes with random particles get a verdict
+
+Fires, smoke, sparkles and explosions look different each time Roblox draws them, so most of these scenes had no verdict. They are now judged by many pictures
+of each side instead of pixel by pixel (README.md "Random scenes"). 861 of 3,995 match, against 862 before: 2,710 differ (2,661 before) and 424 aren't measured
+(472 before). It is the same r-object (f441afcc). No other scene moves, and no limit of the pixel rule changes.
+
+- **Of the 85:** 1 matches, 78 differ, 6 have no verdict. Until now 2 matched, 29 differed and 54 had no verdict.
+- **Gained:** effects/fuzz-15, narrowly (0.98 of the limit).
+- **Lost:** effects/fire-size-0.5 and effects/fire-size-2. They matched because the pixel rule allows more wherever Roblox's own two pictures vary, and that
+  covered all of r-object's difference. Over 24 pictures their flames have too little of the brightest part, and their colours are off.
+- **No verdict:** in effects/fire-night, fire-bloom-night, fuzz-03 and explosions/fog-age-9 Roblox's own sessions disagree with each other by more than the
+  limits. effects/smoke-rise-25 and fire-size1-heat0 are too faint for the rule to tell a wrong picture. fog-age-9 and fire-size1-heat0 counted as differing before.
+- **What is off** in all 85, with the largest of a scene's three figures (1 is the limit):
+  - Explosions (24 scenes, 1.3 to 32, half of them above 9): much too pale and pink where Roblox's are yellow and orange, and from age 18 a thin ring instead of
+    a dark, full cloud.
+  - ForceField shields (2, 117 and 130): r-object draws no shield.
+  - Fires (26, 1.6 to 21, half above 7): the brightest part of the flame is too dim and the colours are shifted, more so on large fires.
+  - Smoke (11, 1.1 to 5.5): darker than Roblox's in most.
+  - Sparkles (6, 2.8 to 4.7): round glows where Roblox draws stars.
+  - The mixed scenes (16, 0.98 to 27) miss for the same reasons.
+- **The limits** were fixed on Roblox's pictures alone on 2026-12-24, before r-object's were judged, and stay as they are.
+
+## 2026-12-26: 38 scenes of materials under Soft lighting
+
+The board grows by 38 scenes, from 3,957 to 3,995. None of the 38 matches yet, so the share goes from 21.78 % to 21.58 % with the same 862 matches. 862 match,
+2,661 differ, 472 not measured. No other scene moves: it is the same r-object (f441afcc), and the rules and limits are the same.
+
+- **What they are:** one 3-stud block of a material on a SmoothPlastic floor, as in the materials group. 23 have LightingStyle Soft and the 2022 textures, 12 have
+  Soft and the older textures (Use2022Materials off), and 3 are Basalt, CrackedLava and Glacier with the older textures under the board's usual light. None
+  repeats a scene the board had.
+- **How they were recorded:** each scene in two sessions of one simulator build, the block made anew 12 times in each, so its texture's place varies. The
+  recordings also serve r-object's documentation tests.
+- **What fails.** On the material itself 33 of the 38 fit Roblox's recordings. The other five are DiamondPlate-soft (its brightness or colour) and, with the older
+  textures, Basalt-old-set, Basalt-soft-old-set, Concrete-soft-old-set and Slate-soft-old-set (their detail). All 38 miss on the floor beside the block: the soft
+  shading next to it and the edge of its shadow are off, most by 1 to 3 levels of 255 and none by more than 7, on 0.3 % of the picture. The materials scenes with
+  the same block under the usual light miss there too.
+
+## 2026-12-26: drawn again on r-object f441afcc
+
+757 match, 2,739 differ, 461 not measured → 862 match, 2,623 differ, 472 not measured. The share goes from 19.13 % to 21.78 % (862 of 3,957).
+Every scene is drawn with r-object f441afcc (was ded576b0). The recordings, the rules and the limits are the same.
+
+- **111 scenes start matching:** 28 in grazing, 19 materials, 8 edges, 7 sun, 6 characters, 5 pairs, 4 each in color and banding, 3 each in materials-legacy,
+  surfaces, mesh-parts and ambient, 2 each in glass, decals, lights, sky and particles, and one each in lighting-style, atmosphere, world-text, avatars, quality,
+  composite, cross and tricks. In grazing it is mostly the floors with an image seen at a low angle, in materials the 13 blocks lit by a lamp at night.
+- **Closer on average.** Over the 3,485 scenes scored both times, the pixels past the floor fall from 3.26 % to 2.84 % on average. 305 scenes are better by a
+  point or more, most of them in materials, grazing, characters and composite. 14 are worse. Nine of those are floors of one material seen at a low angle
+  (Glass 10.5 to 20.2 %, Ice 13.6 to 17.2, Limestone 6.0 to 9.5, CrackedLava 10.3 to 12.9, Rock 9.9 to 12.3, Slate 16.5 to 18.5, Marble 6.7 to 8.4,
+  CorrodedMetal 8.5 to 10.2, Glacier 13.3 to 14.7), the others particles/fuzz-12 (41.2 to 49.6), composite/arena-day (4.5 to 6.3),
+  sky/clouds-0.6-0.7-clock-17.8 (35.2 to 36.7) and decals/fuzz-26 and -27 (12.7 to 13.7, 1.6 to 2.9).
+- **6 scenes stop matching:**
+
+| Scene | What fails now | What moved it |
+|---|---|---|
+| materials/Rock-floor-grazing | the mean colour of 2 of its 60 tiles | the floor's texture starts at another place; with the place the recording shows, it matches |
+| coplanar/fuzz-06 | the textures' median fit, 1.26 of 1.2 allowed (was 1.19) | the start of a texture as well, with small parts from the common highlight and the texture filter; with the recording's place, it matches |
+| coplanar/decal-on-flush-plate | 35 wrong pixels of 16, in two tiles, each off by 1 level of 255 | the highlight's one width and strength for every surface |
+| glass/Glass-Cylinder-t0.6 | 655 wrong pixels of 631, in one tile (2,019 to 2,023 in the picture) | no single change to the shaders |
+| glass/fuzz-23 | 543 of 529, in one tile (the picture as a whole is closer: 1,642 to 1,521) | not the shaders |
+| pairs/row16 | 73 of 68, in one tile (350 to 408 in the picture) | no single change to the shaders |
+
+  They were traced by drawing them with one change taken out at a time.
+- **11 that differed aren't measured now:** six of the fires in effects, avatars/fuzz-15 and -16, banding/sun-glare-floor-Glass, pairs/single-material-glass
+  and cross/neon-behind-glass-t0. r-object fits now wherever their recordings agree with each other, and those differ on too many pixels to say more.
+
+## 2026-12-24: drawn again on r-object ded576b0
+
+658 match, 2,829 differ, 470 not measured → 757 match, 2,739 differ, 461 not measured. The share goes from 16.63 % to 19.13 % (757 of 3,957).
+Every scene is drawn with r-object ded576b0 (was 45d763ea). The recordings, the rules and the limits are the same.
+
+- **104 scenes start matching:** 23 in color, 12 lights, 10 tricks, 8 sky, 7 post, 5 cross, 4 each in glass, surfaces and coplanar, 3 each in particles, edges,
+  grazing and banding, 2 each in shadows, world-text, characters, crowds and pairs, and one each in shapes, sorting, sun, quality and leaks. In color it is
+  Marble, Foil, Ice and Glass with a Reflectance, in tricks very bright lamps, and in sky larger moons.
+- **Closer on average.** Over the 3,485 scenes scored both times, the pixels past the floor fall from 3.62 % to 3.25 % on average. 185 scenes are better by a
+  point or more. Four are worse: effects/smoke-on-attachment (41.0 to 48.0 %), camera/far-y-1000000 (15.5 to 20.9), effects/smoke-opacity-0.5 (38.6 to 43.9)
+  and characters/fuzz-25 (5.3 to 7.8).
+- **5 scenes stop matching:**
+
+| Scene | Wrong pixels in the worst tile, of those allowed | What moved it |
+|---|---|---|
+| banding/fuzz-03 | 47 of 16, in 15 of its 60 tiles | how the sun's light passes through the light grid; each pixel is off by at most 2 levels of 255 |
+| decals/fuzz-02, decals/fuzz-19 | 23 of 16, in one tile | the edge of the sun's shadow on the floor, from the new sizes and blur of the shadow maps; the picture as a whole is closer (4.65 to 4.55 %, 5.15 to 4.99 %) |
+| color/fuzz-32 | 17 of 16, in one tile | the same (1.29 to 1.11 %) |
+| composite/room-outside-night | 397 of 388.3, in one tile | the edges of the room under its lamp, from the lamps' new shadow maps |
+
+  The last four were traced by drawing them with the builds before and after, and by where the pixels changed; they aren't traced to one commit.
+- **Nine that weren't measured differ now:** eight effects scenes and sky/clouds-0.6-0.7-clock-17.8. r-object used to fit wherever their recordings agree with
+  each other, and no longer does. In effects/forcefield-shield-visible and avatars/R15-acc-back-plate it is the other way round.
+
+## 2026-12-24: 249 more scenes that waited for proven textures are scored
+
+648 match, 2,590 differ, 719 not measured → 658 match, 2,829 differ, 470 not measured. The share goes from 16.38 % to 16.63 % (658 of 3,957).
+It is the same r-object (45d763ea), and the rules and limits are the same. 10 of the 249 match and 239 differ. No other scene moves.
+
+- **By group:** tricks 82 (6 match), ambient 76, not-emulated 23, technology 18, cross 16 (3), sorting 9, avatars 9, pairs 6, material-variants 5,
+  lighting-style 3, color 1 and edges 1 (1).
+- **The ten that match:** tricks/caster-hidden-decal-bottom, caster-hidden-texture-bottom, caster-hidden-texture-t-0.9, spot-brightness--5-night,
+  decal-plate-t-1-from-front and decal-plate-t-1-from-back, cross/neon-inside-glass-ball, neon-behind-glass-bloom and particle-in-front-of-glass, and
+  edges/zoo-333x187.
+- **How far the others are.** 94 of the 249 miss on 1 % of the pixels or less. The furthest are the terrain scenes of not-emulated (54 to 79 %) and
+  ambient/ColorShift_Top-1-0-0 and -0.2-0.4-1 (60 %).
+- **What was missing.** Their older recordings don't show that the textures were loaded. All 249 have two new takes from separate sessions: 131 from the
+  recorder, and 118 from Studio's Edit mode, which has Plastic's textures. In 13 scenes the older take did lack a texture: ambient/fuzz-28 to -39 and
+  not-emulated/terrain-Cobblestone. 65 scenes had been asked for a Plastic texture they don't draw, as the recorder had counted an empty Terrain as a
+  Plastic part.
+- **Still not measured:** not-emulated/water-deep, water-shallow-over-rock and water-from-below have new takes too, but the water moves, so the takes differ
+  from each other on most pixels.
+- **Drawn again.** 244 pictures on the same r-object, at the size of their new recordings.
+
+## 2026-12-24: drawn again on r-object 45d763ea
+
+488 match, 2,758 differ, 711 not measured → 648 match, 2,590 differ, 719 not measured. The share goes from 12.33 % to 16.38 % (648 of 3,957).
+Every scene is drawn with r-object 45d763ea (was c446bbfb). The recordings, the rules and the limits are the same.
+
+- **171 scenes start matching:** 35 in lights, 16 glass, 15 banding, 14 color, 11 animated-textures, 9 coplanar, 8 edges, 7 shadows, 7 beams, 6 particles,
+  5 mesh-parts, 5 characters, 4 decals, 4 leaks, 3 post, 3 world-text, 2 each in shapes, neon, effects, pairs and tricks, and one each in
+  materials-legacy, sorting, sky, gui, avatars, quality, grazing, composite and cross.
+- **Closer on average.** Over the 3,232 scenes scored both times, the pixels past the floor fall from 5.27 % to 3.31 % on average. 1,649 scenes are better by
+  a point or more and 35 are worse, 16 of them the room scenes of composite and lighting-style. The worst are composite/room-morning (by 6.3 points),
+  tricks/head-mesh-texture-description (6.1) and grazing/texture-floor-circle-h1 (5.1).
+- **11 scenes stop matching,** each by one to four of its 60 tiles:
+
+| Scene | Wrong pixels in the worst tile, of those allowed | What moved it |
+|---|---|---|
+| sky/default-6.3, sky/sky-object-6.3 | 145 of 70 | surfaces mirror a little less sky at a low angle (16235ceb), for most of it |
+| characters/R15-scale-0.2 | 51 of 16 | the daytime sun is a fraction of a percent brighter (cacd6be5) |
+| characters/R6-scale-0.2 | 32 of 16 | the same |
+| post/fuzz-01 | 25 of 16 | depth of field drawn as in Studio (0073fa21); each pixel is off by at most 2 levels of 255 |
+| post/fuzz-32 | 17 of 16 | the same |
+| edges/bar-grey-on-grey-30deg | 32 of 16 | the new ambient occlusion (74ac69de) |
+| edges/fence-d10 | 30 of 16 | where occlusion starts on a face (3e4c1ae6) |
+| edges/bar-white-on-black-1deg | 19 of 16 | the same |
+| particles/fuzz-16 | 36 of 35.3 | 2,408 pixels moved by 1 level; it came with the 22 changes to light, shadow, occlusion and particles that landed together (7bd26b8e to 3e4c1ae6), not traced further |
+| composite/shop-day | 3,635 of 3,535 | the same 22, not traced further; the recordings themselves differ on 55 % of this picture |
+
+- **Eight more aren't measured.** In 12 scenes that differed, r-object now fits wherever the recordings agree with each other, and the rest of the picture is
+  different in every recording: effects/smoke-opacity-1, smoke-rise--4, fire-in-fog and fuzz-15, explosions/age-6, animated-textures/beam-wrap-speed-1 and
+  beam-grid-texture, mesh-parts/mesh-quad-Wood, mesh-sphere-Wood and mesh-sliver-Wood, and coplanar/order-equal-red-first and -blue-first. In 6 it
+  is the other way round, and they differ now: effects/fire-size1-heat25, fire-color-black, fire-bloom-night, five-fires-row and
+  forcefield-shield-visible, and crowds/fuzz-05. leaks/light-hair-above-floor and point-thin-pole-0.3 are right but for their stars, and their recordings
+  show too few stars to judge.
+
+## 2026-12-24: the last eight textured scenes that waited for a recording are scored
+
+488 match, 2,750 differ, 719 not measured → 488 match, 2,758 differ, 711 not measured. The share stays 12.33 % (488 of 3,957). All eight differ, and no
+other scene moves. It is the same r-object (c446bbfb), and the rules and limits are the same.
+
+- **What was missing.** Only an ordinary Studio showed these scenes' textures loaded, so they were recorded in Studio's Edit mode, in separate sessions, with
+  every texture proven.
+- **CorrodedMetal, CorrodedMetal-ball-red, -low-sun, -night-pointlight and fuzz-26** are judged by the rule for textures that move, from 22 recordings each. 105 of
+  Roblox's own 110 pictures pass it, and all 30 wrong ones are marked as different.
+- **RoofShingles-ball-red, RoofShingles-low-sun and Leather-ball-red** hold still and are judged by their pixels.
+- **Where the pattern lies.** On the three CorrodedMetal blocks the place is all that is wrong with the pattern, and CorrodedMetal-night-pointlight would match
+  with the place put right. Counted again with these, and with Brick and WoodPlanks let go from the places Roblox keeps them in, that makes 94 of the 168 scenes
+  whose textures move, and ten that would match. The entry for the 163 below says at least 85, and nine.
+- **Drawn again.** Five scenes on the same r-object, at the size of their new recordings.
+
+## 2026-12-24: 181 textured scenes that nobody had recorded are scored
+
+428 match, 2,629 differ, 900 not measured → 488 match, 2,750 differ, 719 not measured. The share goes from 10.82 % to 12.33 % (488 of 3,957).
+It is the same r-object (c446bbfb), and the rules are the same. 59 of the 181 match and 122 differ. No scene that matched before stops matching.
+
+- **What was missing.** 171 had no recording whose log shows the textures loaded. The other 10 (tricks/caster-*) had been asked for proof of a texture they
+  don't draw. All 181 have two new takes with every texture proven.
+- **By group:** composite 56 (15 match), grazing 49 (28), color 44 (6), pairs 11 (0), tricks 10 (7), crowds 3 (2), edges 2 (0), banding 2 (1), and one
+  each in meshes, lighting-style, quality and coplanar (0).
+- **decals/fuzz-12 matches now.** It was scored as differing on older takes and has two new ones with its Metal proven.
+- **A shorter wait.** In the new takes the client waits 300 frames between two pictures instead of 1,800. On 31 scenes recorded both ways, 29 agree to
+  within 1 level in 255 on every pixel. The other two are grazing/far-Fabric-600 and decals/fuzz-12, whose texture lies differently in every session at either wait.
+- **Drawn again.** 108 scenes on the same r-object, at the size of their new recordings.
+- **Recorded but still not measured.** crowds/fuzz-05 and crowds/fuzz-10, whose takes differ on most pixels, and color/Marble-reflectance-0.1, whose takes
+  disagree on how much detail the Marble has and which is recorded again.
+
+## 2026-12-24: 163 textured scenes that Roblox draws differently every time are scored
+
+428 match, 2,466 differ, 1,063 not measured → 428 match, 2,629 differ, 900 not measured. The share stays 10.82 % (428 of 3,957). 107 of the 163 are
+in Materials (2022) and 56 in Materials (pre-2022). No other scene's verdict, reason or count of wrong pixels changed.
+
+- **What was missing.** Roblox places these materials' textures anew every time a part is made, so two of its own pictures never agree, and the scenes waited
+  for a rule that allows for that. README.md "Textures that move" has it, and `textures.py` works it out.
+- **The rule.** The part's texture has to be the one on Roblox's Materials page, at Roblox's size and direction and in one of the places Roblox uses. How
+  strongly it shows, its detail at three sizes and its brightness have to lie as close to Roblox's average as Roblox's own pictures do. The rest of
+  the picture is judged by its pixels, as in any scene.
+- **Where the limits come from.** 3,894 of Roblox's own pictures of 177 scenes, built anew for each picture in two sessions. The limits were set on 81 of
+  the scenes and written down before r-object's pictures were scored. In the other 96 scenes 96.2 % of Roblox's own pictures pass.
+- **It can fail.** 1,246 of 1,265 pictures with a flat, turned, wrongly sized or shifted texture are marked as different. The other 19 are on the
+  red balls of Sand and Glacier, whose texture is too faint, so a match doesn't count there.
+- **Results.** All 163 differ. In 150 the pattern doesn't fit Roblox's texture in any of the places Roblox uses. In at least 85 of those the place is all that
+  is wrong with the pattern: r-object picks it by a rule of its own. In 54 a part is too bright or too dark, and in 139 the picture round the textured
+  parts is off as well. Nine would match with the place alone put right: Cobblestone, Concrete, Granite, Ice, Marble, Rock, Sand, Slate and Wood, each with
+  its -night-pointlight.
+- **Night skies.** Stars aren't looked for on textured parts any more, where bright flecks had passed for some. materials-legacy/colored-black and
+  materials-legacy/fuzz-05 are daylight scenes and leave the list, which holds 421 scenes now. 19 of the 163 are night scenes and differ there too. The 68 matches are the
+  same.
+- **Drawn again.** 107 of the 163 on the same r-object, c446bbfb, at the view the new recordings have.
+- **Still waiting.** 7 textured scenes wait for Studio's recordings: the four of CorrodedMetal and fuzz-26 in Materials (2022), RoofShingles-ball-red and
+  RoofShingles-low-sun.
+
+## 2026-12-24: 175 scenes that waited for recordings with proven textures are scored
+
+405 match, 2,314 differ, 1,238 not measured → 428 match, 2,466 differ, 1,063 not measured. The share goes from 10.24 % to 10.82 % (428 of 3,957).
+No picture of r-object's was changed by this: it is the same r-object (c446bbfb), and the rules are the same. Only which recordings count has changed.
+23 of the 175 match and 152 differ. No scene that matched before stops matching.
+
+- **152 had both recordings since 12-21.** Their second takes came in after the list of takes with proven textures was last made, and the list was not
+  made again until now.
+- **17 waited for a texture they don't draw** (tricks/caster-*). The recorder had counted the empty terrain every place has as a Plastic part, so
+  their first takes asked for proof of a texture that isn't there. They have two new takes.
+- **1 draws Glass** (gui/surfacegui-on-glass) and has two new takes that show it loaded, with Roblox's top bar in the picture.
+- **5 are lit scenes under Soft lighting** (lighting-style/shiny-*), recorded on 12-23.
+
+18 of the 175 were drawn again, by the same r-object, at the size of their new recordings.
+
+## 2026-12-23: a scene whose recordings can't judge it isn't measured
+
+405 match, 2,470 differ, 1,082 not measured → 405 match, 2,314 differ, 1,238 not measured. The share is 10.24 % before and after (405 of 3,957):
+the same 405 scenes match, no picture was drawn again, and no scene's count of wrong pixels changed. This is a change of labels only.
+
+The share counts every scene, as the page does. The entry below gives 10.84 %, which leaves out the 222 scenes that were set apart.
+
+156 scenes were listed as differing although their own reason said the recordings can't show it:
+
+- **91 whose recordings may lack a texture**: 83 in tricks, two each in surfaces, decals and lighting-style, materials/Leather-ball-red and edges/zoo-333x187.
+  They wait for recordings whose log shows the textures loaded.
+- **65 whose recordings differ from each other on most pixels**, for a reason other than where a texture is placed: 39 in effects, 17 in explosions,
+  7 in animated-textures and 2 in sky. Particles, explosions and clouds are drawn anew every time, so comparing pixels can't decide these. Seven of the
+  65 had been marked for drawing more or less fine detail than the recordings (effects/sparkles-from-above, forcefield-shield-visible and
+  forcefield-shield-in-model, explosions/age-18, age-24, exposure-minus-2-age-9 and quality-10-age-9). That was seen only in the pixels that vary, so
+  it doesn't count as a miss any more.
+- **48 more of that second kind still differ**, because r-object also misses where the recordings agree with each other: 19 in effects, 7 in explosions,
+  6 in animated-textures, 4 in materials, 3 each in mesh-parts, sky and avatars, 2 in coplanar and 1 in surfaces.
+
+Until now a miss with unproven textures stayed a miss, so that leaving it out couldn't raise the share. A scene that isn't measured counts in the total
+now, so that reason is gone. A match whose textures aren't proven was never counted, and still isn't. 20 scenes that matched that way were set apart and are
+listed with the other unproven textures now (19 in tricks and sky/horizon).
+
+Under Night skies 5 scenes that differed aren't measured: effects/fire-bloom-night, smoke-night-lamp and sparkles-night, explosions/night-age-6 and
+night-age-18. Its 68 matches are the same.
+
+## 2026-12-23: a night scene has one verdict, on a newer r-object, and 31 more scenes are scored
+
+Scenes: 382 match, 2,464 differ, 887 wait → 405 match, 2,470 differ, 860 wait. 222 scenes are set apart, down from 224. The share goes from
+10.23 % to 10.84 % (405 of 3,735). Three things changed, and each is counted apart from the others:
+
+| | match | differ | wait | set apart |
+|---|---|---|---|---|
+| before | 382 | 2,464 | 887 | 224 |
+| drawn with the newer r-object | 419 | 2,427 | 887 | 224 |
+| more scenes with usable takes | 419 | 2,458 | 860 | 220 |
+| one verdict for a night scene | 405 | 2,470 | 860 | 222 |
+
+- **A newer r-object.** Every scene is drawn with r-object c446bbfb (was e3455a0f). On the same takes and by the same rules 37 more match and none
+  stops: lights/point-brightness-0.1, lights/point-color-1-0-0, -0-1-0.5 and -1-0.8-0.4, lights/surface-shadows-False, lights/spot-angle-0, -10 and -120,
+  lights/surface-angle-0, -45 and -90, lights/spot-face-Back, -Right, -Top and -Bottom, lights/surface-face-Top, post/fuzz-08, -10, -14, -32 and -39,
+  beams/fuzz-00, -12, -22, -26 and -28, animated-textures/beam-wrap-speed-1.7, beam-stretch-speed-0.5, beam-wrap-slowed-speed-1 and beam-curved,
+  leaks/leak-spot-wall-0.05, leak-spot-wall-1, seam-corner-point and seam-corner-gap-0.02, highlight/adorn-sphere-front and adorn-line-4-far, and
+  edges/zoo-q17. Over the 2,846 scenes scored both times, the pixels past the floor fall from 5.15 % to 5.03 % on average: 38 scenes are better by a point
+  or more, and 5 are worse (post/fuzz-23, post/fuzz-33, post/bloom-0.5-56-0.5, tricks/glass-before-neon-t-0 and -t-0.5).
+- **More scenes are scored.** 31 scenes have takes now that can judge them, and all 31 differ. 27 waited for takes with checked textures: 9 in
+  sorting, 11 in technology (ShadowMap-*) and 7 in lighting-style (shiny-*). Four were set apart: shadows/Cylinder-floating-0 and -1, where
+  Studio's current takes agree with the simulator's, and animated-textures/flipbook-Grid2x2-OneShot and flipbook-Grid8x8-Loop.
+- **One verdict for a night scene: a change of scoring.** The page listed 371 night scenes twice, and 73 of them had one result under Scenes and another
+  under Night skies. Now a scene's ordinary pixels and its stars both have to pass, and both lists show that one result. On one and the same drawing this
+  takes Scenes from 419 matches to 405. No scene starts matching by it.
+  - Three differ by their stars: sky/default-17.9 and sky/sky-object-17.9 (too many to the left) and crowds/lights-16 (too few bright ones).
+  - Nine differ by their ordinary pixels: lights/spot-angle-180, lights/surface-face-Top, sky/moon-size-1, sky/fuzz-15, sky/fuzz-17,
+    particles/lightemission-0.5-lightinfluence-0.5, particles/lightemission-1-lightinfluence-0, particles/fuzz-00 and crowds/lights-256. The recordings'
+    stars moved between takes, and the old rule allowed r-object that many more wrong pixels anywhere in the tile.
+  - Two are set apart, leaks/leak-closed-box and leaks/leak-light-in-solid. Their takes show 13 to 31 stars, too few to tell a wrong sky from chance.
+- **One rule for stars: a change of scoring.** Two rules decided the stars before, one for scenes whose two takes happened to agree and one for the
+  rest. One rule replaces both. Its limits come from half of Roblox's recording sessions and were fixed before the other half was looked at, where
+  168 of 175 recordings pass (96.0 %). Eight wrong skies all fail it. On this drawing Night skies goes from 33 matches to 68:
+  - 37 start matching: beams/lightemission-0-lightinfluence-0, -0-lightinfluence-1, -1-lightinfluence-0 and -1-lightinfluence-1, neon/cyan-far, dim-far,
+    red-far and white-far, banding/near-black-neon-night, lights/point-brightness-0.1, point-color-0-1-0.5, point-color-1-0-0, point-inside-part,
+    point-range-8, -16 and -60, point-shadows-False, spot-face-Back, -Bottom, -Right and -Top, and surface-angle-45, particles/fuzz-06, -09, -11,
+    -16 and -21, particles/lightemission-0.5-lightinfluence-0 and -1-lightinfluence-0.5, sky/default-0, -5.8 and -21, sky/sky-object-0, -5.8 and -21,
+    and sky/stars-500 and -5000. All 37 match under Scenes by the old rule and by the new one, so they add nothing to its count.
+  - Two stop: sky/default-17.9 and sky/sky-object-17.9.
+- **The list of night scenes** holds 423, up from 371. The 52 new ones had been scored under Scenes only.
+- **Scenes whose recordings differ on most pixels.** They count as differing, as before, because nothing can show that they match. Their reason now
+  says so when r-object also misses where the recordings agree, or draws more or less fine detail than any of them: 55 of the 113.
+
+## 2026-12-23: 12 textured scenes whose texture holds still are scored
+
+Scenes: 382 match, 2,452 differ, 887 wait → 382 match, 2,464 differ, 887 wait. 224 scenes are set apart, down from 236. The share goes from
+10.27 % to 10.23 % (382 of 3,733), because the 12 count now.
+
+- **What was wrong.** All 182 textured scenes waited for a rule about where Roblox places a texture, which moves from take to take. In 14 of them it
+  doesn't move: Studio's two takes, from separate sessions, differ on 0.07 % of the pixels or less. The next scene is at 2.6 %. They had been listed as
+  moving because one of the simulator's two takes was captured before its textures had loaded.
+- **The rule.** None of its own. A scene whose two Studio takes differ on at most 0.1 % of the pixels is judged by the scene rule every other scene
+  has, against those takes. This was written down before r-object's pictures of them were looked at.
+- **Loaded textures.** For 12 of the 14, a take from a third session equals Studio's, so the textures had loaded in all three. The other two,
+  materials/RoofShingles-ball-red and materials/RoofShingles-low-sun, wait for a take that shows it.
+- **Results.** All 12 differ: WoodPlanks, ClayRoofTiles and Leather with their -ball-red, WoodPlanks-low-sun, ClayRoofTiles-low-sun,
+  CeramicTiles-ball-red, CeramicTiles-low-sun, RoofShingles and Rubber-low-sun. On blocks the pattern has the right place, size, direction and strength;
+  what is left is 1 to 3 levels of fine grain over the whole face. On balls the pattern also sits up to 0.03 studs off and blends across the
+  seams, where Roblox changes sharply from one side of the ball to the next.
+
+## 2026-12-23: drawn again on r-object e3455a0f, and scenes that waited without need are scored
+
+Scenes: 261 match, 2,404 differ, 800 wait → 382 match, 2,452 differ, 887 wait. The share rises from 7.53 % to 10.27 % (382 of 3,721). 236
+scenes are set apart, down from 362, and none waits for a second take, down from 60.
+
+- **A newer r-object.** Every scene is drawn with r-object e3455a0f (was eedca84e). 119 scenes that differed match now, most of them in sky,
+  banding and particles. Five stop matching: mesh-parts/mesh-sphere-Glass, coplanar/plate-above-0.001-far, coplanar/plate-sheet-0.001-far,
+  edges/checker-d120 and banding/point-wall-r40-b2, each on one to three tiles. Over the 2,648 scenes scored both times, the pixels past the
+  floor fall from 6.7 % to 4.6 % on average: 746 scenes are better by a point or more, 16 are worse (atmosphere/fuzz-00 by 23.5 points, pairs/row03 by 9.1).
+- **Second takes.** The 60 scenes with fewer than two takes have both now: 3 match, 57 differ.
+- **Transparency sorting.** The simulator agrees with Studio 0.751.0.7511587 on 39 of the 40 scenes recorded in both, above the 95 % a group needs
+  (37 of 40 on the older Studio). The miss is sorting/fuzz-06, one level off in one tile. Of the 66 scenes, 3 match, 24 differ and 39
+  wait for takes whose textures are checked.
+- **Lighting style Soft.** These 72 waited for a recording of a running client. The simulator's takes are that: it runs the Studio client in
+  play. 8 of them have two takes from it and two from Studio's Edit mode, and 14 of the 16 Edit takes match the simulator's by the scene rule.
+  The other two are Edit's second takes of yard-Voxel and dusk-Voxel, which miss on the same patch of about 60 x 16 pixels; Edit's first takes
+  of both agree with the simulator there. So the scenes no longer wait for another kind of recording: 49 differ and 23 wait for checked textures.
+- **Shadows and sun.** shadows/Ball-floating-0, shadows/Ball-floating-1, shadows/Ball-low-sun and sun/clock-17.8 were set apart because an older
+  Studio differed from the simulator; the current one agrees. sun/clock-18 differed only by its stars. All five differ.
+- **Night sky.** 142 scenes were set apart because the two takes' stars disagree. Roblox places stars anew in every session, so more takes
+  would not have settled it. Now the picture without its stars is judged first, and a scene that fails there differs. One that passes is
+  held to how far the client's own star counts vary between sessions, from 726 of its takes, and only if a sky with no stars, twice the stars or one brightness
+  for all of them would fail. 122 differ, 18 match and 2 have too few stars to decide. The scenes the older rule decided keep it.
+- **New.** The 70 rendering-tricks scenes added on 12-21 are scored for the first time: 1 matches, 44 differ, 25 wait. 17 others in the group
+  now draw what the client does, but its takes cannot show that their textures had loaded, so they are set apart until they are recorded again.
+
 ## 2026-12-21: drawn again on r-object eedca84e
 
 Scenes: 252 match, 2,413 differ, 800 wait → 261 match, 2,404 differ, 800 wait. The share rises from 7.27 % to 7.53 % (261 of 3,465).

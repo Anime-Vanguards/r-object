@@ -2,47 +2,34 @@
 //! built on the CPU for every view (FaceCamera and ZOffset depend on the camera) and drawn with the
 //! transparent geometry into the √-space scene target.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 
-use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
-use super::resources::TextureUse;
-use crate::scene::{Beam, Scene};
+use crate::scene::{Beam, turns};
 
-const COMMON: &str = include_str!("../../shaders/common.wgsl");
+#[doc(hidden)]
+pub use r_object_draw::render::beams::in_draw;
+pub use in_draw::{BeamVertex, extent};
+use in_draw::control;
+
 const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 
-/// An unlit beam shows Color² · Brightness at this radiance, like a sky texel (beam-shape: a white
-/// Brightness-1 beam displays 223 of 255).
-pub const BEAM_RADIANCE: f32 = 1.935;
+/// An unlit beam shows Color² · Brightness at this radiance, a particle's (beam-shape: a white Brightness-1 beam displays 223 of 255).
+pub const BEAM_RADIANCE: f32 = super::particles::PARTICLE_RADIANCE;
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
-pub struct BeamVertex {
-	pub position: [f32; 3],
-	/// (u, v) times q, and q (the local width): u runs along the beam (the image's y), v across it
-	/// (the image's x), projectively over each segment's trapezoid (beam-texture: taper)
-	pub uvq: [f32; 3],
-	/// sRGB Color and opacity (1 - Transparency) here
-	pub color: [f32; 4],
-	/// the ribbon's normal, for LightInfluence
-	pub normal: [f32; 3],
-	/// x emission (Brightness · BEAM_RADIANCE), y LightInfluence, z LightEmission, w unused
-	pub params: [f32; 4],
-}
+/// A segment's two triangles, for beams and trails: corners 0 and 1 are one row's sides, 2 and 3 the next row's. They meet along
+/// the line from the first row's second side to the next row's first, which shows wherever a segment's two ends aren't
+/// parallel: its image is bent there (recorded_segment_split_tests).
+pub(super) const SEGMENT: [usize; 6] = [0, 1, 2, 1, 3, 2];
 
-impl BeamVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3, 4 => Float32x4];
-
-	fn layout() -> wgpu::VertexBufferLayout<'static> {
-		wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<BeamVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &Self::ATTRIBUTES }
-	}
+/// The triangles of `segments` segments, as indices into a strip of rows of two vertices each: [`SEGMENT`]'s corners from vertex `2s` on,
+/// as [`triangles`] has them.
+#[doc(hidden)]
+pub fn strip_indices(segments: u32) -> Vec<u32> {
+	(0..segments).flat_map(|s| SEGMENT.map(|corner| s * 2 + corner as u32)).collect()
 }
 
 /// The beam pipelines (per MSAA sample count, each made the first time a beam or a trail draws with
@@ -84,21 +71,16 @@ impl BeamPipelines {
 			mipmap_filter: wgpu::FilterMode::Linear,
 			..Default::default()
 		});
-		let source = format!("{}\n{}\n{}", super::pipelines::shader_source("common.wgsl", COMMON), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
+		let source = format!("{}\n{}\n{}\n{}", super::pipelines::common(maker.software), super::pipelines::shader_source("shadow.wgsl", super::pipelines::SHADOW), super::pipelines::shader_source("beam.wgsl", BEAM), super::pipelines::shader_source("voxel_read.wgsl", super::pipelines::VOXEL_READ));
 		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("beam"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("beam"), bind_group_layouts: &[frame_layout, &layout], push_constant_ranges: &[] });
 		Self { layout, sampler, module, pipeline_layout, pipelines: Default::default(), strip_ib: std::sync::OnceLock::new(), maker }
 	}
 
 	/// Shared static quad-strip `u32` index buffer covering up to 1024 beam segments (`6,144` indices = 24 KB).
-	/// Exact triangle vertex order per segment `s`: `(2s, 2s+1, 2s+3)` and `(2s, 2s+3, 2s+2)` matching `[a, b, d, a, d, c]`.
 	pub fn strip_ib(&self) -> &wgpu::Buffer {
 		self.strip_ib.get_or_init(|| {
-			let mut indices = Vec::with_capacity(1024 * 6);
-			for s in 0..1024u32 {
-				let base = s * 2;
-				indices.extend_from_slice(&[base, base + 1, base + 3, base, base + 3, base + 2]);
-			}
+			let indices = strip_indices(1024);
 			self.maker.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
 				label: Some("beam strip ib"),
 				contents: bytemuck::cast_slice(&indices),
@@ -148,14 +130,16 @@ impl BeamPipelines {
 	}
 }
 
-/// The box the vertices with LightInfluence span (beams and trails read the voxels where they are).
-pub(super) fn lit_bounds(vertices: &[BeamVertex]) -> Option<(Vec3, Vec3)> {
-	super::voxel_field::bounds(vertices.iter().filter(|vertex| vertex.params[1] > 0.0).map(|vertex| Vec3::from(vertex.position)), 0.0)
+/// The box the vertices with LightInfluence span where they stand, before a ZOffset along `back` (beams and trails read the voxels there).
+#[doc(hidden)]
+pub fn lit_bounds(vertices: &[BeamVertex], back: Vec3) -> Option<(Vec3, Vec3)> {
+	super::voxel_field::bounds(vertices.iter().filter(|vertex| vertex.params[1] > 0.0).map(|vertex| Vec3::from(vertex.position) - back * vertex.params[3]), 0.0)
 }
 
 /// A view's beam geometry: one vertex buffer, each beam's vertex range and the point it sorts by.
 pub struct ViewBeams {
-	pub(super) buffer: Option<wgpu::Buffer>,
+	#[doc(hidden)]
+	pub buffer: Option<wgpu::Buffer>,
 	pub draws: Vec<BeamDraw>,
 	/// The box where its beams with LightInfluence read the lights' voxels (render::voxel_field).
 	pub lit: Option<(Vec3, Vec3)>,
@@ -180,271 +164,8 @@ pub struct BeamDraw {
 	pub cap_slot: Option<u32>,
 }
 
-impl super::Renderer {
-	/// Each beam's texture bind group: white without a texture (a solid ribbon), `None` while its
-	/// texture cannot be loaded, as Studio then draws no ribbon (texture-missing "beam-*": a texture
-	/// missing, refused (HTTP 403) or no image).
-	pub(super) fn beam_textures(&self, scene: &Scene, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
-		self.beam_textures_with(scene, &HashMap::new(), missing)
-	}
-
-	pub(super) fn beam_textures_with(&self, scene: &Scene, preloaded: &HashMap<String, Arc<super::resources::GpuTexture>>, missing: &mut Vec<String>) -> Vec<Option<Arc<wgpu::BindGroup>>> {
-		let mut groups: HashMap<Option<String>, Option<Arc<wgpu::BindGroup>>> = HashMap::new();
-		scene
-			.beams
-			.iter()
-			.map(|beam| {
-				groups
-					.entry(beam.texture.clone())
-					.or_insert_with(|| {
-						let texture = match beam.texture.as_ref().map(|uri| {
-							let key = uri.to_string();
-							match preloaded.get(&key) {
-								Some(tex) => Ok(tex.clone()),
-								None => self.effect_image(&key, TextureUse::Color),
-							}
-						}) {
-							None => None,
-							Some(Ok(texture)) => {
-								// one drawn in place of another: drawn, and reported
-								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", beam.path)));
-								Some(texture)
-							}
-							Some(Err(error)) => {
-								if !error.is::<super::streaming::Pending>() {
-									missing.push(format!("{}: {error:#} (drawn without its texture)", beam.path));
-								}
-								None
-							}
-						};
-						let view = texture.as_ref().map_or_else(|| self.defaults.white.view.clone(), |texture| texture.view());
-						Some(Arc::new(self.beams.texture_group(&self.gpu.device, &view)))
-					})
-					.clone()
-			})
-			.collect()
-	}
-
-	/// The beams' triangles seen from `camera`, of those the view holds where they stand ([`extent`]).
-	pub(super) fn beam_geometry(&self, scene: &Scene, camera: &Camera, aspect: f32, lease: &super::reuse::Lease) -> ViewBeams {
-		let view_proj = camera.view_projection(aspect);
-		let mut vertices = Vec::new();
-		let mut draws = Vec::new();
-		let back = Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z);
-		let frustum = super::culling::Frustum::new(view_proj);
-		for (index, beam) in scene.beams.iter().enumerate() {
-			// a Roblox client tests a beam against the view where it stands, before its ZOffset moves it: one off the
-			// view's side or behind the eye that a negative ZOffset would bring into view is not drawn
-			// (`fixtures/draw-order.luau` "zoff", "zedge" in a client: beams 1 wide 8 studs out at ZOffset -24 whose
-			// near end lies 0.2, 0.4 and 0.6 studs past the view's side draw 32 out, one 1 past does not, as the box
-			// round its ends and half its width puts them against the view's tilted side, which it leaves at 0.84)
-			if !frustum.intersects(super::culling::Bounds::new(extent(beam), glam::Affine3A::IDENTITY)) {
-				continue;
-			}
-			let start = vertices.len() as u32;
-			let center = triangles(beam, camera.eye, back, &mut vertices);
-			if vertices.len() as u32 > start {
-				let screen = super::particles::clip_box(vertices[start as usize..].iter().map(|vertex| Vec3::from(vertex.position)), &view_proj);
-				draws.push(BeamDraw {
-					beam: index,
-					vertices: start..vertices.len() as u32,
-					indexed: false,
-					base_vertex: 0,
-					index_count: 0,
-					center,
-					adds: beam.light_emission > 0.0,
-					over: beam.light_emission < 1.0,
-					screen,
-					indirect_slot: None,
-					cap_slot: None,
-				});
-			}
-		}
-		let buffer = (!vertices.is_empty()).then(|| lease.buffer("beams", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)));
-		ViewBeams { buffer, draws, lit: lit_bounds(&vertices) }
-	}
-
-	/// Fast bit-exact indexed CPU beam builder: locks `IndirectScene` ONCE per frame, reuses cached
-	/// camera-independent curve rows + pre-built static strip vertices + static screen-rect cache,
-	/// emitting indexed ribbon vertices (`2*(segs+1)` instead of `6*segs`, 3x smaller upload) into a
-	/// persistent GPU vertex buffer with literal 0-ULP parity vs `beam_geometry`.
-	pub(super) fn beam_geometry_fast(&self, scene: &Scene, indirect_scene: &super::indirect::IndirectScene, camera: &Camera, aspect: f32) -> ViewBeams {
-		if scene.beams.is_empty() {
-			return ViewBeams { buffer: None, draws: Vec::new(), lit: None };
-		}
-		let view_proj = camera.view_projection(aspect);
-		let vp_bits: [u32; 16] = bytemuck::cast(view_proj.to_cols_array());
-		let back = Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z);
-		let planes: [(Vec3, Vec3, f32); 6] = super::indirect::frustum_planes(view_proj).map(|p| {
-			let n = Vec3::new(p[0], p[1], p[2]);
-			(n, n.abs(), p[3])
-		});
-		let mut draws: Vec<BeamDraw> = Vec::with_capacity(scene.beams.len());
-		let mut lit_min = Vec3::splat(f32::INFINITY);
-		let mut lit_max = Vec3::splat(f32::NEG_INFINITY);
-		let mut any_lit = false;
-
-		let (_, buffer) = indirect_scene.build_beams(&self.gpu, |curves, vertices| {
-			for (index, beam) in scene.beams.iter().enumerate() {
-				let (low, high) = extent(beam);
-				let center = (low + high) * 0.5;
-				let half = (high - low) * 0.5;
-				let margin = 1e-4 + (center.abs().max_element() + half.max_element()) * 2e-6;
-				let ext = half + Vec3::splat(margin);
-				if planes.iter().any(|&(n, abs_n, w)| n.dot(center) + w + abs_n.dot(ext) < 0.0) {
-					continue;
-				}
-				let start_pt = Vec3::from(beam.attachment0.translation);
-				let end_pt = Vec3::from(beam.attachment1.translation);
-				let segs = lod_segments(beam.segments, start_pt, end_pt, camera.stand());
-				let key = beam_curve_hash(beam, segs as u32);
-				let curve = curves.entry(key).or_insert_with(|| build_cached_beam_curve(beam, segs));
-				if curve.empty {
-					continue;
-				}
-				let v_start = vertices.len() as u32;
-				let z_shift = back * beam.z_offset;
-				let z_zero = beam.z_offset == 0.0;
-				let tex_off = beam.texture_offset;
-				let params = curve.params;
-				let has_lit = params[1] > 0.0;
-				let seg_count = (curve.rows.len() - 1) as u32;
-
-				let (screen, screen_behind) = if !beam.face_camera {
-					// Pre-built static ribbon: copy `base_verts` and patch only `position` (if z_offset != 0) & `uvq[0]` (if tex_off != 0).
-					let base_len = curve.base_verts.len();
-					vertices.extend_from_slice(&curve.base_verts);
-					let dst = &mut vertices[v_start as usize..v_start as usize + base_len];
-					if !z_zero {
-						for v in dst.iter_mut() {
-							v.position[0] += z_shift.x;
-							v.position[1] += z_shift.y;
-							v.position[2] += z_shift.z;
-						}
-					}
-					if tex_off != 0.0 {
-						for (ri, row) in curve.rows.iter().enumerate() {
-							let uq = (row.u_base - tex_off) * row.q;
-							dst[ri * 2].uvq[0] = uq;
-							dst[ri * 2 + 1].uvq[0] = uq;
-						}
-					}
-					if has_lit && let Some((lmin, lmax)) = curve.lit_bounds {
-						if z_zero {
-							lit_min = lit_min.min(lmin);
-							lit_max = lit_max.max(lmax);
-						} else {
-							for v in dst.iter() {
-								let p = Vec3::from(v.position);
-								lit_min = lit_min.min(p);
-								lit_max = lit_max.max(p);
-							}
-						}
-						any_lit = true;
-					}
-					let z_bits = beam.z_offset.to_bits();
-					if let Some((c_vp, c_z, c_scr, c_beh)) = curve.screen_cache
-						&& c_vp == vp_bits
-						&& c_z == z_bits
-					{
-						(c_scr, c_beh)
-					} else {
-						let mut scr = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-						let mut beh = false;
-						for v in dst.iter() {
-							let clip = view_proj * Vec3::from(v.position).extend(1.0);
-							if clip.w <= 1e-4 {
-								beh = true;
-								break;
-							}
-							let inv_w = 1.0 / clip.w;
-							let nx = clip.x * inv_w;
-							let ny = clip.y * inv_w;
-							scr[0] = scr[0].min(nx);
-							scr[1] = scr[1].min(ny);
-							scr[2] = scr[2].max(nx);
-							scr[3] = scr[3].max(ny);
-						}
-						curve.screen_cache = Some((vp_bits, z_bits, scr, beh));
-						(scr, beh)
-					}
-				} else {
-					// FaceCamera ribbon: emit 2*(segs+1) indexed vertices directly (zero `dyn FnMut`, 3x fewer verts).
-					let mut scr = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-					let mut beh = false;
-					let y0 = curve.y0;
-					let mut previous = None;
-					for row in &curve.rows {
-						let side = face_camera_side(camera.eye, row.point, row.tangent, y0, previous);
-						previous = Some(side);
-						let normal = row.tangent.cross(side).normalize_or(Vec3::Y);
-						let half = side * row.half_width;
-						let pos_a = (row.point + half) + z_shift;
-						let pos_b = (row.point - half) + z_shift;
-						if has_lit {
-							lit_min = lit_min.min(pos_a).min(pos_b);
-							lit_max = lit_max.max(pos_a).max(pos_b);
-							any_lit = true;
-						}
-						if !beh {
-							let ca = view_proj * pos_a.extend(1.0);
-							let cb = view_proj * pos_b.extend(1.0);
-							if ca.w <= 1e-4 || cb.w <= 1e-4 {
-								beh = true;
-							} else {
-								let ax = ca.x / ca.w;
-								let ay = ca.y / ca.w;
-								let bx = cb.x / cb.w;
-								let by = cb.y / cb.w;
-								scr[0] = scr[0].min(ax).min(bx);
-								scr[1] = scr[1].min(ay).min(by);
-								scr[2] = scr[2].max(ax).max(bx);
-								scr[3] = scr[3].max(ay).max(by);
-							}
-						}
-						let uq = (row.u_base - tex_off) * row.q;
-						let q = row.q;
-						let n: [f32; 3] = normal.into();
-						vertices.push(BeamVertex { position: pos_a.into(), uvq: [uq, 0.0, q], color: row.color, normal: n, params });
-						vertices.push(BeamVertex { position: pos_b.into(), uvq: [uq, q, q], color: row.color, normal: n, params });
-					}
-					(scr, beh)
-				};
-
-				let center = (start_pt + end_pt) * 0.5 + z_shift;
-				draws.push(BeamDraw {
-					beam: index,
-					vertices: v_start..vertices.len() as u32,
-					indexed: true,
-					base_vertex: v_start as i32,
-					index_count: seg_count * 6,
-					center,
-					adds: beam.light_emission > 0.0,
-					over: beam.light_emission < 1.0,
-					screen: if screen_behind { [-1.0, -1.0, 1.0, 1.0] } else { screen },
-					indirect_slot: None,
-					cap_slot: None,
-				});
-			}
-		});
-		let lit = any_lit.then_some((lit_min, lit_max));
-		ViewBeams { buffer, draws, lit }
-	}
-
-	/// Draws one beam of `view` into the main pass (the frame bind group is set).
-	#[allow(dead_code)]
-	pub(super) fn draw_beam(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewBeams, draw: &BeamDraw, groups: &[Option<Arc<wgpu::BindGroup>>], samples: u32) {
-		let (Some(buffer), Some(group)) = (&view.buffer, &groups[draw.beam]) else {
-			return;
-		};
-		pass.set_pipeline(self.beams.pipeline(samples));
-		pass.set_vertex_buffer(0, buffer.slice(..));
-		pass.set_bind_group(1, group.as_ref(), &[]);
-		pass.draw(draw.vertices.clone(), 0..1);
-	}
-}
-
-fn beam_curve_hash(beam: &Beam, segs: u32) -> u64 {
+#[doc(hidden)]
+pub fn beam_curve_hash(beam: &Beam, segs: u32) -> u64 {
 	#[inline]
 	fn mix(h: &mut u64, v: u32) {
 		*h ^= v as u64;
@@ -483,10 +204,11 @@ fn beam_curve_hash(beam: &Beam, segs: u32) -> u64 {
 	h
 }
 
-fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::CachedBeamCurve {
+#[doc(hidden)]
+pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::CachedBeamCurve {
 	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
 	let ctrl = control(beam);
-	let (rotation0, rotation1) = (rotation(a0), rotation(a1));
+	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
 	let y0 = rotation0 * Vec3::Y;
 	let points: Vec<Vec3> = (0..=segments).map(|index| bezier(ctrl, index as f32 / segments as f32)).collect();
 	let mut along = Vec::with_capacity(points.len());
@@ -511,42 +233,35 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 		};
 	}
 	let texture_length = if beam.texture_length.abs() > 1e-6 { beam.texture_length } else { 1e-6 };
-	let max_width = beam.width0.max(beam.width1);
 	let colors: [Vec3; SEQUENCE_SAMPLES] = std::array::from_fn(|k| beam.color_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32));
 	let transparencies: [f32; SEQUENCE_SAMPLES] = std::array::from_fn(|k| beam.transparency_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32));
 	let mut rows = Vec::with_capacity(points.len());
 	let mut base_verts = if beam.face_camera { Vec::new() } else { Vec::with_capacity(points.len() * 2) };
 	let mut lit_min = Vec3::splat(f32::INFINITY);
 	let mut lit_max = Vec3::splat(f32::NEG_INFINITY);
-	for (index, &point) in points.iter().enumerate() {
-		let t = index as f32 / segments as f32;
-		let f = if length > 1e-6 { along[index] / length } else { t };
-		let mut tangent = bezier_tangent(ctrl, t);
-		if tangent.length_squared() < 1e-10 {
-			tangent = if index + 1 < points.len() { points[index + 1] - point } else { point - points[index - 1] };
-		}
-		let tangent = tangent.normalize_or(Vec3::X);
+	for index in kept_rows(&points) {
+		let point = points[index];
+		let f = along[index] / length;
+		let tangent = row_tangent(ctrl, index, segments);
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
-		let (pos_a_base, pos_b_base, normal) = if beam.face_camera {
-			(Vec3::ZERO, Vec3::ZERO, Vec3::Y)
+		let (pos_a_base, pos_b_base) = if beam.face_camera {
+			(Vec3::ZERO, Vec3::ZERO)
 		} else {
 			let side = twist(rotation0, rotation1, f);
-			let normal = tangent.cross(side).normalize_or(Vec3::Y);
-			(point + side * half_width, point - side * half_width, normal)
+			(point + side * half_width, point - side * half_width)
 		};
 		let u_base = match beam.texture_mode {
 			0 => f * beam.texture_length,
 			_ => along[index] / texture_length,
 		};
-		let color = resampled(&colors, f, |a, b, w| a.lerp(b, w));
+		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
-		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
-		let col = [color.x, color.y, color.z, opacity];
+		let q = (half_width * 2.0).max(LEAST_WEIGHT);
+		let col = vertex_color(color, opacity);
 		if !beam.face_camera {
 			let uq = u_base * q;
-			let n: [f32; 3] = normal.into();
-			base_verts.push(BeamVertex { position: pos_a_base.into(), uvq: [uq, 0.0, q], color: col, normal: n, params });
-			base_verts.push(BeamVertex { position: pos_b_base.into(), uvq: [uq, q, q], color: col, normal: n, params });
+			base_verts.push(BeamVertex { position: pos_a_base.into(), uvq: [uq, 0.0, q], color: col, params });
+			base_verts.push(BeamVertex { position: pos_b_base.into(), uvq: [uq, q, q], color: col, params });
 			lit_min = lit_min.min(pos_a_base).min(pos_b_base);
 			lit_max = lit_max.max(pos_a_base).max(pos_b_base);
 		}
@@ -563,62 +278,53 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 	super::indirect::CachedBeamCurve { empty: false, y0, params, rows, base_verts, lit_bounds, screen_cache: None }
 }
 
-/// A beam's box for the occlusion culling, where it stands before its ZOffset: its ends, widened by half its width
-/// and half its CurveSize either way (cost::Analysis's).
-pub(super) fn bounds(beam: &Beam) -> (Vec3, Vec3) {
+/// A beam's box for the occlusion culling, where it stands before its ZOffset: its ends, widened either way by half the largest of its
+/// widths and CurveSizes, one below 0 not counted (`cost::beam_box`'s; notes/cost.md has the measurement).
+#[doc(hidden)]
+pub fn bounds(beam: &Beam) -> (Vec3, Vec3) {
 	let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
-	let reach = (beam.width0.abs().max(beam.width1.abs()) + beam.curve_size0.abs().max(beam.curve_size1.abs())) * 0.5;
+	let reach = beam.width0.max(beam.width1).max(beam.curve_size0).max(beam.curve_size1).max(0.0) * 0.5;
 	(a.min(b) - Vec3::splat(reach), a.max(b) + Vec3::splat(reach))
 }
 
-/// The box holding every point of a beam where it stands, before its ZOffset: its curve's control points (the curve
-/// stays within them), widened by half its width; for a straight beam its ends and half its width.
-fn extent(beam: &Beam) -> (Vec3, Vec3) {
-	let points = control(beam);
-	let reach = Vec3::splat(beam.width0.abs().max(beam.width1.abs()) * 0.5);
-	let (low, high) = points.iter().fold((points[0], points[0]), |(low, high), point| (low.min(*point), high.max(*point)));
-	(low - reach, high + reach)
-}
-
-/// A beam's cubic Bézier: P1 CurveSize0 along Attachment0's X axis, P2 CurveSize1 against Attachment1's (beam-shape:
-/// curve); a straight beam is cut evenly (beam-color: gradient3-s10 keeps a vertex at 0.3).
-fn control(beam: &Beam) -> [Vec3; 4] {
-	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
-	let (start, end) = (Vec3::from(a0.translation), Vec3::from(a1.translation));
-	if beam.curve_size0 == 0.0 && beam.curve_size1 == 0.0 {
-		[start, start.lerp(end, 1.0 / 3.0), start.lerp(end, 2.0 / 3.0), end]
+/// A curved FaceCamera beam has one width direction across the plane of the eye and the two
+/// attachments. Only the row centres trace the curve. Turning the width with each tangent instead
+/// swings the ends and changes which parts of the ribbon pass through the floor.
+#[doc(hidden)]
+pub fn face_camera_side(beam: &Beam, eye: Vec3, y0: Vec3) -> impl FnMut(Vec3, Vec3) -> Vec3 {
+	let fixed = if beam.face_camera && (beam.curve_size0 != 0.0 || beam.curve_size1 != 0.0) {
+		// Subtract in double precision too. Rounding the two vectors separately can give an
+		// exactly end-on view a spurious width direction when the cross product cancels.
+		let start = Vec3::from(beam.attachment0.translation).as_dvec3();
+		let end = Vec3::from(beam.attachment1.translation).as_dvec3();
+		(eye.as_dvec3() - start).cross(end - start).try_normalize().map(|side| side.as_vec3())
 	} else {
-		[start, start + Vec3::from(a0.matrix3.x_axis).normalize_or_zero() * beam.curve_size0, end - Vec3::from(a1.matrix3.x_axis).normalize_or_zero() * beam.curve_size1, end]
+		None
+	};
+	let mut previous = None;
+	move |point: Vec3, tangent: Vec3| {
+		if let Some(side) = fixed {
+			return side;
+		}
+		// Keep the straight path, also used where the attachments and eye define no plane.
+		// Where a loop doubles back, keep successive sides aligned so the strip never twists.
+		let side = (eye - point).cross(tangent).normalize_or(y0);
+		let side = match previous {
+			Some(last) if side.dot(last) < 0.0 => -side,
+			_ => side,
+		};
+		previous = Some(side);
+		side
 	}
 }
 
 /// The width direction a fraction `f` of the way from Attachment0 to Attachment1: the Y axis of
-/// their rotations slerped, not a normalised lerp of the axes (beam-shape: twist), nor a slerp of
-/// the Y axes alone (beam-misc: twist-diagonal, Attachment1 turned about the diagonal).
-/// A FaceCamera row's width direction: across the view, (camera - point) x tangent, kept on the side of the
-/// row before it. Where the curve doubles back (a CurveSize that overshoots an attachment) the tangent turns
-/// round between two rows, and the side flipping with it would twist the quad between them into a bow tie that
-/// leaves a sliver and a notch along the fold. Studio's fold is a clean edge with the beam twice over inside it
-/// (studio-public-api 3d-draw/beams-particles/2026-12-16-175757-c46e4e: CurveSize0 3, CurveSize1 -3).
-fn face_camera_side(eye: Vec3, point: Vec3, tangent: Vec3, y0: Vec3, previous: Option<Vec3>) -> Vec3 {
-	let side = (eye - point).cross(tangent).normalize_or(y0);
-	match previous {
-		Some(previous) if side.dot(previous) < 0.0 => -side,
-		_ => side,
-	}
-}
-
+/// their rotations slerped ([`turns`]), not a normalised lerp of the axes (beam-shape: twist), nor a slerp of
+/// the Y axes alone (beam-misc: twist-diagonal, Attachment1 turned about the diagonal). Where they are half a
+/// turn apart, as the two ends of a flat arch are, one way round the arch keeps its width and the other it is
+/// pinched twice (recorded_beam_half_turn_tests).
 fn twist(rotation0: Quat, rotation1: Quat, f: f32) -> Vec3 {
-	rotation0.slerp(rotation1, f) * Vec3::Y
-}
-
-/// An attachment's rotation (its CFrame may carry scale from an odd parent; only the axes count).
-fn rotation(cframe: &glam::Affine3A) -> Quat {
-	let m = cframe.matrix3;
-	let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
-	let y = Vec3::from(m.y_axis);
-	let z = x.cross(y).normalize_or(Vec3::Z);
-	Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z))
+	turns::lerp(rotation0, rotation1, f) * Vec3::Y
 }
 
 fn bezier(p: [Vec3; 4], t: f32) -> Vec3 {
@@ -626,17 +332,76 @@ fn bezier(p: [Vec3; 4], t: f32) -> Vec3 {
 	p[0] * (u * u * u) + p[1] * (3.0 * u * u * t) + p[2] * (3.0 * u * t * t) + p[3] * (t * t * t)
 }
 
-fn bezier_tangent(p: [Vec3; 4], t: f32) -> Vec3 {
+#[doc(hidden)]
+pub fn row_tangent(p: [Vec3; 4], index: usize, segments: usize) -> Vec3 {
+	let t = index as f32 / segments as f32;
 	let u = 1.0 - t;
-	(p[1] - p[0]) * (3.0 * u * u) + (p[2] - p[1]) * (6.0 * u * t) + (p[3] - p[2]) * (3.0 * t * t)
+	let tangent = (p[1] - p[0]) * (3.0 * u * u) + (p[2] - p[1]) * (6.0 * u * t) + (p[3] - p[2]) * (3.0 * t * t);
+	if tangent.length_squared() >= 1e-10 {
+		return tangent.normalize_or(Vec3::X);
+	}
+
+	// At a fold or a zero CurveSize end, use the neighbouring segment. Subtracting two
+	// rounded world positions can tilt a very short segment even on a single axis.
+	let first = index.min(segments - 1);
+	let [_, a, b, c] = p.map(|v| v.as_dvec3() - p[0].as_dvec3());
+	let local = |row: usize| {
+		let t = row as f64 / segments as f64;
+		let u = 1.0 - t;
+		a * (3.0 * u * u * t) + b * (3.0 * u * t * t) + c * (t * t * t)
+	};
+	(local(first + 1) - local(first)).normalize_or(glam::DVec3::X).as_vec3()
+}
+
+/// A vertex reads the beam's sequences this far (of the beam's length) before its place: a channel rising through a whole
+/// 255th shows the one below it, a falling one keeps it, and the last vertex of a channel that ends at 1 shows 254
+/// (beams/color-gradient on the board, red to green to blue over ten segments: its vertices ask for 0, 50, 101, 152, 203 on
+/// the way up, 255, 204, 153, 102, 51 on the way down and 254 at the end, each within 0.15).
+const READ_BEFORE: f32 = 1e-5;
+
+/// A beam's vertex holds its colour and opacity (1 - Transparency) in whole 255ths, cut down, as a particle does
+/// ([`super::particles::cut_to_255ths`]): seven flat beams on the board of colours and transparencies between them (fuzz-00, -03,
+/// -06, -08, -18, -19, -22) are 0.39 levels of 255 off Roblox's with both cut, 0.55 with neither, 0.64 rounded.
+/// The hair over is a tenth of a particle's: [`READ_BEFORE`] takes only 5e-4 of a 255th from a channel that rises by 0.2 along the
+/// beam, and a particle's 1e-3 gave it back (banding/beam-gradient-color on the board, blue 0.1 to 0.3: the middle vertex asks for 50,
+/// not 51, in all three takes). The arithmetic itself is within 2e-5 of a whole 255th.
+fn vertex_color(color: Vec3, opacity: f32) -> [f32; 4] {
+	let cut = |value: f32| (value * 255.0 + 1e-4).floor() / 255.0;
+	[cut(color.x), cut(color.y), cut(color.z), cut(opacity)]
+}
+
+/// A row of a beam's curve nearer than this to the row before it (studs) is left out: 19 beams that turn back on themselves,
+/// recorded from 30 and from 120 studs with FaceCamera on and off, end at the row before the turn while that is 0.0146 to 0.0484
+/// studs short of it and at the turn from 0.0585 on, whatever that is in pixels.
+const ROW_GAP: f32 = 0.05;
+
+/// What a row's texture coordinates weigh at least, in studs of width: a beam that narrows to nothing keeps its image almost to
+/// the tip, one stripe after the other, where a weight of nothing would leave the whole segment to what the other end shows
+/// (recorded_beam_tip_tests).
+const LEAST_WEIGHT: f32 = 0.1;
+
+/// Which rows of a beam's curve its ribbon has: its first, its last and between them each at least [`ROW_GAP`] from the last one kept.
+/// (Measured from the last one kept: straight beams of rows 0.02 and 0.03 studs apart, coloured row by row, show the colours of every
+/// third and every second row, within 2 levels of 255.)
+fn kept_rows(points: &[Vec3]) -> impl Iterator<Item = usize> + '_ {
+	let mut last = points[0];
+	(0..points.len()).filter(move |&index| {
+		let keep = index == 0 || index + 1 == points.len() || points[index].distance(last) >= ROW_GAP;
+		if keep {
+			last = points[index];
+		}
+		keep
+	})
 }
 
 /// How many evenly spaced values a beam's Color and Transparency sequences are sampled into.
-const SEQUENCE_SAMPLES: usize = 32;
+#[doc(hidden)]
+pub const SEQUENCE_SAMPLES: usize = 32;
 
 /// A resampled sequence at `f` (0..1), linear between its samples.
-fn resampled<T: Copy>(samples: &[T], f: f32, lerp: impl Fn(T, T, f32) -> T) -> T {
-	let position = f.clamp(0.0, 1.0) * (samples.len() - 1) as f32;
+#[doc(hidden)]
+pub fn resampled<T: Copy>(samples: &[T], f: f32, lerp: impl Fn(T, T, f32) -> T) -> T {
+	let position = (f - READ_BEFORE).clamp(0.0, 1.0) * (samples.len() - 1) as f32;
 	let index = (position.floor() as usize).min(samples.len() - 2);
 	lerp(samples[index], samples[index + 1], position - index as f32)
 }
@@ -664,13 +429,23 @@ pub fn lod_segments(segments: u32, start: Vec3, end: Vec3, eye: Vec3) -> usize {
 /// the point it sorts by among transparent geometry: midway between its attachments, not the curve's
 /// middle (beam-sort: a U-shaped beam sorts behind glass in front of its bulge), moved by ZOffset.
 pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) -> Vec3 {
+	triangles_seen(beam, eye, (eye, back), out)
+}
+
+/// [`triangles`] before `camera`: its segments by the distance from where it stands, which an orthographic one's eye is far
+/// behind.
+pub fn triangles_before(beam: &Beam, camera: &super::camera::Camera, out: &mut Vec<BeamVertex>) -> Vec3 {
+	triangles_seen(beam, camera.stand(), (camera.eye, camera.world.matrix3.z_axis.into()), out)
+}
+
+fn triangles_seen(beam: &Beam, stand: Vec3, (eye, back): (Vec3, Vec3), out: &mut Vec<BeamVertex>) -> Vec3 {
 	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
 	let start = Vec3::from(a0.translation);
 	let end = Vec3::from(a1.translation);
 	let control = control(beam);
-	let (rotation0, rotation1) = (rotation(a0), rotation(a1));
+	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
 	let y0 = rotation0 * Vec3::Y;
-	let segments = lod_segments(beam.segments, start, end, eye);
+	let segments = lod_segments(beam.segments, start, end, stand);
 	let points: Vec<Vec3> = (0..=segments).map(|index| bezier(control, index as f32 / segments as f32)).collect();
 	// distance along the polyline from Attachment0
 	let mut along = Vec::with_capacity(points.len());
@@ -689,33 +464,24 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		return (start + end) * 0.5 + back * beam.z_offset;
 	}
 	let emission = beam.brightness.max(0.0) * BEAM_RADIANCE;
-	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, 0.0];
+	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, beam.z_offset];
 	let texture_length = if beam.texture_length.abs() > 1e-6 { beam.texture_length } else { 1e-6 };
-	let max_width = beam.width0.max(beam.width1);
 	// Color and Transparency as Studio samples them: 32 values at k / 31, linear in between
 	// (beam-sequence: keypoints between those times lose their corners)
 	let colors: Vec<Vec3> = (0..SEQUENCE_SAMPLES).map(|k| beam.color_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
 	let transparencies: Vec<f32> = (0..SEQUENCE_SAMPLES).map(|k| beam.transparency_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
 	let mut rows = Vec::with_capacity(points.len());
-	let mut previous = None;
-	for (index, &point) in points.iter().enumerate() {
+	let mut camera_side = face_camera_side(beam, eye, y0);
+	for index in kept_rows(&points) {
+		let point = points[index];
 		let t = index as f32 / segments as f32;
 		// width, twist, Color and Transparency follow the distance along the beam, not the curve's
 		// parameter (beam-shape: pitch's twist; beam-color: curve-gradient)
 		let f = if length > 1e-6 { along[index] / length } else { t };
-		let mut tangent = bezier_tangent(control, t);
-		if tangent.length_squared() < 1e-10 {
-			// a zero CurveSize at an end: the direction to the neighbouring point
-			tangent = if index + 1 < points.len() { points[index + 1] - point } else { point - points[index - 1] };
-		}
-		let tangent = tangent.normalize_or(Vec3::X);
-		// the width runs along the attachments' Y axes, slerped, not made perpendicular to the curve
-		// (beam-shape: pitch, twist); FaceCamera turns it across the view, v = 0 on the side of
-		// (camera - point) x tangent (beam-texture: facecamera from the front, back and top)
-		let side = if beam.face_camera { face_camera_side(eye, point, tangent, y0, previous) } else { twist(rotation0, rotation1, f) };
-		previous = Some(side);
+		let tangent = row_tangent(control, index, segments);
+		// Without FaceCamera the width follows the attachments' slerped Y axes (beam-shape: pitch, twist).
+		let side = if beam.face_camera { camera_side(point, tangent) } else { twist(rotation0, rotation1, f) };
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
-		let normal = tangent.cross(side).normalize_or(Vec3::Y);
 		// ZOffset moves the whole beam towards the camera along its view axis, so it also grows on
 		// screen (beam-order: zoffset-oblique, 3 studs at 42 studs is 7.5 % larger)
 		let toward = |position: Vec3| position + back * beam.z_offset;
@@ -727,147 +493,16 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 			0 => f * beam.texture_length,
 			_ => along[index] / texture_length,
 		} - beam.texture_offset;
-		let color = resampled(&colors, f, |a, b, w| a.lerp(b, w));
+		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
-		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
-		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], normal: normal.into(), params };
+		let q = (half_width * 2.0).max(LEAST_WEIGHT);
+		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: vertex_color(color, opacity), params };
 		rows.push((vertex(point + side * half_width, 0.0), vertex(point - side * half_width, 1.0)));
 	}
 	for pair in rows.windows(2) {
-		let ((a, b), (c, d)) = (pair[0], pair[1]);
-		out.extend_from_slice(&[a, b, d, a, d, c]);
+		let corners = [pair[0].0, pair[0].1, pair[1].0, pair[1].1];
+		out.extend(SEGMENT.map(|corner| corners[corner]));
 	}
 	(start + end) * 0.5 + back * beam.z_offset
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// A FaceCamera beam whose curve doubles back past Attachment1 (CurveSize0 3, CurveSize1 -3: the second
-	/// control point a stud past the end) keeps each row's sides where the row before had them, so no quad
-	/// twists at the fold (studio-public-api 3d-draw/beams-particles/2026-12-16-175757-c46e4e: Studio's fold
-	/// is a clean edge, where r-object's bow tie left a 3-layer sliver at its top and a notch at its bottom).
-	#[test]
-	fn face_camera_beams_do_not_twist_where_the_curve_doubles_back() {
-		let at = |x: f32| glam::Affine3A::from_translation(Vec3::new(x, 8.2, 0.0));
-		let beam = Beam {
-			path: "Beam".into(),
-			referent: rbx_dom_weak::types::Ref::none(),
-			attachment0: at(-12.0),
-			attachment1: at(-2.0),
-			color: vec![(0.0, Vec3::new(1.0, 0.78, 0.24)), (1.0, Vec3::new(1.0, 0.78, 0.24))],
-			transparency: vec![(0.0, 0.5, 0.0), (1.0, 0.5, 0.0)],
-			brightness: 1.0,
-			light_emission: 0.0,
-			light_influence: 0.0,
-			texture: None,
-			texture_length: 1.0,
-			texture_mode: 0,
-			texture_speed: 0.0,
-			texture_offset: 0.0,
-			width0: 1.0,
-			width1: 1.0,
-			curve_size0: 3.0,
-			curve_size1: -3.0,
-			segments: 20,
-			face_camera: true,
-			z_offset: 0.0,
-		};
-		let mut out = Vec::new();
-		triangles(&beam, Vec3::new(0.0, 6.0, 18.0), Vec3::Z, &mut out);
-		assert_eq!(out.len(), 20 * 6);
-		let position = |vertex: &BeamVertex| Vec3::from(vertex.position);
-		let middles: Vec<f32> = out.chunks(6).map(|quad| (position(&quad[0]) + position(&quad[1])).x * 0.5).collect();
-		// the curve does turn back before its end
-		assert!(middles.windows(2).any(|pair| pair[1] < pair[0]), "{middles:?}");
-		for (index, quad) in out.chunks(6).enumerate() {
-			// [a, b, d, a, d, c]: a and b one row's sides, c and d the next row's
-			let (a, b, d, c) = (position(&quad[0]), position(&quad[1]), position(&quad[2]), position(&quad[5]));
-			assert!((a - b).dot(c - d) > 0.0, "quad {index} twists: {a} {b} / {c} {d}");
-		}
-	}
-
-	#[test]
-	fn sequences_lose_corners_between_samples() {
-		// a transparency spike down to 0 at 0.5 (1 at 0.45 and 0.55), between the samples at 15 / 31
-		// and 16 / 31: Studio tops out at 0.318 (beam-sequence)
-		let spike = |t: f32| ((t - 0.5).abs() * 20.0).min(1.0);
-		let samples: Vec<f32> = (0..SEQUENCE_SAMPLES).map(|k| spike(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
-		let lerp = |a: f32, b: f32, w: f32| a + (b - a) * w;
-		let tip = resampled(&samples, 0.5, lerp);
-		assert!((tip - 0.3226).abs() < 1e-3, "{tip}");
-		assert_eq!(resampled(&samples, 0.0, lerp), 1.0);
-		assert_eq!(resampled(&samples, 1.0, lerp), 1.0);
-	}
-
-	/// A Roblox client tests a beam against the view where it stands, before its ZOffset (`fixtures/draw-order.luau`
-	/// "zoff" in a client: of three red beams 1.5 long at ZOffset -24 and -20, the one in view 8 studs out draws 32 out,
-	/// one past the view's side 8 out and one 4 studs behind the eye, which the offset would bring into view, draw
-	/// nothing).
-	#[test]
-	fn a_beam_out_of_view_where_it_stands_is_not_drawn_for_its_zoffset() {
-		use crate::render::camera::CameraSpec;
-		use crate::render::{Background, Renderer, ViewRequest};
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-beam-view-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
-		const SIZE: (u32, u32) = (160, 120);
-		let spec = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 1.0], fov: 50.0 };
-		let project = spec.place(None, SIZE.0, SIZE.1).view_projection(SIZE.0 as f32 / SIZE.1 as f32);
-		// (where the beam's middle stands, its ZOffset)
-		let beams = [(Vec3::new(3.0, 1.0, 8.0), -24.0), (Vec3::new(7.25, -1.0, 8.0), -24.0), (Vec3::new(0.0, -1.0, -4.0), -20.0)];
-		let mut model = ModelBuilder::new("Beams");
-		let red = Color3::new(1.0, 0.0, 0.0);
-		for (middle, z_offset) in beams {
-			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: glam::Affine3A::from_translation(middle), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
-			let end = |x: f32| InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(glam::Affine3A::from_translation(Vec3::new(x, 0.0, 0.0))));
-			let (a, b) = (model.child(holder, end(-0.75)), model.child(holder, end(0.75)));
-			model.child(
-				holder,
-				InstanceBuilder::new("Beam")
-					.with_property("Attachment0", a)
-					.with_property("Attachment1", b)
-					.with_property("Color", ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, red), ColorSequenceKeypoint::new(1.0, red)] })
-					.with_property("FaceCamera", true)
-					.with_property("Segments", 1i32)
-					.with_property("LightInfluence", 0.0f32)
-					.with_property("ZOffset", z_offset),
-			);
-		}
-		let scene = crate::scene::extract::extract(&model.into_document());
-		let view = ViewRequest { width: SIZE.0, height: SIZE.1, camera: spec.clone(), background: Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() };
-		let (images, _) = renderer.render(&scene, &[view]).unwrap();
-		// each beam's middle where its offset puts it: 24 or 20 studs further along the view
-		let red_at = |(middle, z_offset): (Vec3, f32)| {
-			let clip = project * (middle - Vec3::Z * z_offset).extend(1.0);
-			let (column, row) = (((clip.x / clip.w * 0.5 + 0.5) * SIZE.0 as f32) as usize, ((0.5 - clip.y / clip.w * 0.5) * SIZE.1 as f32) as usize);
-			let pixel = &images[0].rgba[(row * SIZE.0 as usize + column) * 4..][..3];
-			pixel[0] > 120 && pixel[1] < 60
-		};
-		assert!(red_at(beams[0]), "the beam in view, drawn where its offset puts it");
-		assert!(!red_at(beams[1]), "the beam past the view's side where it stands");
-		assert!(!red_at(beams[2]), "the beam behind the eye where it stands");
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	#[test]
-	fn far_beams_lose_segments() {
-		// beam-lod-edges: the last distance each count kept 2 segments at and the first it had one
-		let eye = Vec3::ZERO;
-		let at = |distance: f32| Vec3::new(0.0, 0.0, distance);
-		for (segments, kept, lost) in [(2, 199.2, 202.1), (3, 465.0, 470.0), (4, 596.7, 603.3), (5, 676.7, 683.3)] {
-			assert_eq!(lod_segments(segments, at(kept), at(10.0), eye), 2, "Segments {segments} at {kept}");
-			assert_eq!(lod_segments(segments, at(10.0), at(lost), eye), 1, "Segments {segments} at {lost}");
-		}
-		// a tenth of them however far
-		assert_eq!(lod_segments(20, at(2000.0), at(2000.0), eye), 2);
-		assert_eq!(lod_segments(18, at(2000.0), at(2000.0), eye), 1);
-		assert_eq!(lod_segments(10, at(150.0), at(190.0), eye), 10);
-	}
-}

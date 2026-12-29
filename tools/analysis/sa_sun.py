@@ -28,7 +28,7 @@ from scipy.optimize import least_squares
 from ibl import split_sum_table
 from tone import GRID as _xs, TONED as _ys
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
 ROOT = os.path.join("out", "calibrate")
 LUT = np.interp((np.arange(256) / 255.0) ** 2, _ys, _xs)
 BRIGHTNESS = 2.0
@@ -120,15 +120,6 @@ def law(p, rough, ndh, ndv, ndl):
 	return (distribution * visibility * F0 * g * (1 + c * a * a) * energy * math.pi * BRIGHTNESS * ndl).mean()
 
 
-def old_law(rough, ndh, ndv, ndl):
-	"""r-object before the law: GGX of width r^2, Schlick-GGX with k = a / 2, F0 alone."""
-	a = rough * rough
-	d = ndh * ndh * (a * a - 1) + 1
-	k = a / 2
-	visibility = 0.25 / ((ndv * (1 - k) + k) * (ndl * (1 - k) + k))
-	return (a * a / (math.pi * d * d) * visibility * F0 * math.pi * BRIGHTNESS * ndl).mean()
-
-
 def report(data, errors):
 	print(f"   log ratio rms {math.sqrt(np.mean(np.square(errors))):.4f} over {len(errors)} bins; Studio / law per band:")
 	by = {}
@@ -151,8 +142,6 @@ def command_law(params=None):
 	data = [b for b in bins() if not b[0].startswith("mesh")]
 	print(f"law {p}")
 	report(data, [math.log(law(p, r, ndh, ndv, ndl) / s) for _, r, _, _, ndh, ndv, ndl, s in data])
-	print("before (GGX of width r^2, k = a / 2, F0 alone; SmoothPlastic 0.43)")
-	report(data, [math.log(old_law(0.43 if name.endswith("272") else r, ndh, ndv, ndl) / s) for name, r, _, _, ndh, ndv, ndl, s in data])
 
 
 def command_material():

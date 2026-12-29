@@ -104,6 +104,22 @@ impl ModelBuilder {
 		}
 	}
 
+	/// Takes instances out of the model, each named after what holds it (`doomed`). What hangs under one and is not named
+	/// itself stays where it is, the one above it a Folder of its name, which draws nothing.
+	#[doc(hidden)]
+	pub fn take_out(&mut self, doomed: Vec<Ref>) {
+		for referent in doomed.into_iter().rev() {
+			match self.dom.get_by_ref_mut(referent) {
+				Some(instance) if instance.children().is_empty() => self.dom.destroy(referent),
+				Some(instance) => {
+					instance.class = rbx_dom_weak::ustr("Folder");
+					instance.properties.clear();
+				}
+				None => {}
+			}
+		}
+	}
+
 	pub fn to_rbxm(&self) -> anyhow::Result<Vec<u8>> {
 		let mut bytes = Vec::new();
 		rbx_binary::to_writer(&mut bytes, &self.dom, &[self.model]).map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -115,5 +131,27 @@ impl ModelBuilder {
 		let mut document = Document::new(self.dom);
 		document.roots = vec![model];
 		document
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Effects nested in each other are taken out without a panic, and one that stays keeps its place.
+	#[test]
+	fn what_hangs_under_an_instance_taken_out_stays() {
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		let add = |model: &mut ModelBuilder, parent, name: &str| model.child(parent, InstanceBuilder::new("ParticleEmitter").with_name(name));
+		let outer = add(&mut model, part, "Outer");
+		let inner = add(&mut model, outer, "Inner");
+		let other = add(&mut model, part, "Other");
+		let below = add(&mut model, other, "Below");
+		model.take_out(vec![outer, other, below]);
+		assert!(model.dom.get_by_ref(other).is_none() && model.dom.get_by_ref(below).is_none());
+		assert_eq!(model.dom.get_by_ref(outer).unwrap().class, "Folder");
+		assert_eq!(model.dom.get_by_ref(inner).unwrap().class, "ParticleEmitter");
+		assert_eq!(model.into_document().path_of(inner), "Fx.Arm.Outer.Inner");
 	}
 }

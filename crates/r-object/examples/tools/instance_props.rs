@@ -21,23 +21,13 @@ pub fn main() -> anyhow::Result<()> {
 			continue;
 		}
 		shown += 1;
-		// the instance's path from the root, as `--select` takes it
-		let mut names = Vec::new();
-		let mut parent = instance.parent();
-		while let Some(ancestor) = dom.get_by_ref(parent) {
-			if ancestor.referent() == dom.root_ref() {
-				break;
-			}
-			names.push(ancestor.name.clone());
-			parent = ancestor.parent();
-		}
-		names.reverse();
-		println!("{} {:?} in {}", instance.class, instance.name, names.join("."));
+		// (its parent's path, as `--select` takes it)
+		println!("{} {:?} in {}", instance.class, instance.name, document.path_of(instance.parent()));
 		let mut properties: Vec<_> = instance.properties.iter().collect();
 		properties.sort_by_key(|(name, _)| name.as_str());
 		for (name, value) in properties {
 			let text = format!("{value:?}");
-			println!("  {name} = {}", if text.len() > 160 { &text[..160] } else { &text });
+			println!("  {name} = {}", crate::clipped(&text, 160));
 		}
 		for &child in instance.children() {
 			if let Some(child) = dom.get_by_ref(child) {

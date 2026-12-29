@@ -14,7 +14,6 @@ static FIRE_SMOKE_SPARKLES: Shot = Shot::installed("audit-fire-smoke-sparkles", 
 /// (studio-harness 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d) reads the same points within 0.8. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [1789, 1047]: [24.0, 34.0, 54.5], Studio [26.4375, 36.0, 55.5625]"]
 fn fire_smoke_sparkles_forcefield_visible_true() {
 	FIRE_SMOKE_SPARKLES.shows(&[
 		([1839, 1036], [192.875, 204.0, 215.3125]),

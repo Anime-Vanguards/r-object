@@ -57,7 +57,8 @@ pub struct Tuning {
 	pub density_power: f32,
 }
 
-mod generic;
+#[doc(hidden)]
+pub mod generic;
 mod own;
 pub use generic::{TUNING, sun_cover};
 
@@ -66,14 +67,8 @@ fn tuned() -> Tuning {
 	static TUNED: std::sync::OnceLock<Tuning> = std::sync::OnceLock::new();
 	*TUNED.get_or_init(|| {
 		let mut tuning = TUNING;
-		for pair in std::env::var("R_OBJECT_TUNE_CLOUDS").unwrap_or_default().split(',') {
-			let Some((key, value)) = pair.split_once('=') else {
-				continue;
-			};
-			let Ok(value) = value.trim().parse::<f32>() else {
-				continue;
-			};
-			let field = match key.trim() {
+		crate::in_base::tune("R_OBJECT_TUNE_CLOUDS", |key, value| {
+			let field = match key {
 				"steps" => &mut tuning.steps,
 				"detail" => &mut tuning.detail,
 				"detail_scale" => &mut tuning.detail_scale,
@@ -92,19 +87,21 @@ fn tuned() -> Tuning {
 				"t90" => &mut tuning.thresholds[5],
 				"extinction" => &mut tuning.extinction,
 				"density_power" => &mut tuning.density_power,
-				_ => continue,
+				_ => return false,
 			};
 			*field = value;
-		}
+			true
+		});
 		tuning
 	})
 }
 
 /// The sky pass's six rows of cloud parameters (sky.wgsl `SkyParams`): `clouds` (x 1 when drawn, y the threshold, z
 /// Density, w the steps), `cloud_color` (Color, w the detail's amplitude), `cloud_shape_params` (the detail's scale, the
-/// march's start, the cutoff, the blend), `cloud_light` (sun, sky, spread, shadow), `cloud_sky` (w the extinction) and
-/// `cloud_spare` (x the blur between rays, z and w what an Atmosphere leaves of them: [`atmosphere_fade`]).
-pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>, output: [u32; 2]) -> [[f32; 4]; 6] {
+/// march's start, the cutoff, the blend), `cloud_light` (sun, sky, spread, shadow), `cloud_sky` (the share of the scene's
+/// sun they are lit by, `sun`; w the extinction) and `cloud_spare` (x the blur between rays, z and w what an Atmosphere leaves of them: [`atmosphere_fade`]).
+#[doc(hidden)]
+pub fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>, sun: glam::Vec3, output: [u32; 2]) -> [[f32; 4]; 6] {
 	let Some(clouds) = clouds else {
 		return [[0.0; 4]; 6];
 	};
@@ -118,7 +115,7 @@ pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmospher
 		[color.x, color.y, color.z, tuning.detail],
 		[tuning.detail_scale, tuning.jitter, tuning.cutoff, tuning.blend],
 		[tuning.sun, tuning.sky, tuning.spread, tuning.shadow],
-		[0.0, 0.0, 0.0, tuning.extinction],
+		[sun.x, sun.y, sun.z, tuning.extinction],
 		[blur, 0.0, fade, fade_power],
 	]
 }
@@ -176,6 +173,10 @@ fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
 	Some(([width, height, depth], out))
 }
 
+/// More than r-object's own two volumes take with their mips (0.6 MB), which are the ones a browser draws.
+#[doc(hidden)]
+pub const VOLUME_BYTES: u64 = 1 << 20;
+
 /// A volume and its mips as an R8 3D texture.
 fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], levels: &[Vec<u8>]) -> wgpu::TextureView {
 	let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -197,6 +198,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 			wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] },
 		);
 	}
+	gpu.count_upload(levels.iter().map(|level| level.len() as u64).sum());
 	texture.create_view(&Default::default())
 }
 
@@ -204,6 +206,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 pub struct Volumes {
 	pub shape: wgpu::TextureView,
 	pub detail: wgpu::TextureView,
+	_counted: Option<std::sync::Arc<super::gpu::HeldBytes>>,
 }
 
 /// The file of a cloud volume: the install's, or without one its stand-in.
@@ -218,7 +221,9 @@ fn load_volume(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets, path: &s
 
 /// The cloud volumes with their mips (the install's, or r-object's own without one), or why not.
 pub fn load(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets) -> Result<Volumes, String> {
-	Ok(Volumes { shape: load_volume(gpu, assets, "sky/clouds.dds")?, detail: load_volume(gpu, assets, "sky/cloudDetail3D.dds")? })
+	let (shape, detail) = (load_volume(gpu, assets, "sky/clouds.dds")?, load_volume(gpu, assets, "sky/cloudDetail3D.dds")?);
+	let owned = [&shape, &detail].map(|view| super::gpu::Owned::Texture(view.texture().clone()));
+	Ok(Volumes { _counted: gpu.count_held(VOLUME_BYTES, owned), shape, detail })
 }
 
 /// A volume's first level on the CPU: its size (x, y, z) and texels, x fastest.
@@ -255,20 +260,24 @@ impl CpuVolume {
 	}
 }
 
-/// The shape and detail volumes on the CPU, read once.
-fn cpu_volumes(assets: &r_object_assets::Assets) -> Option<&'static (CpuVolume, CpuVolume)> {
-	static VOLUMES: std::sync::OnceLock<Option<(CpuVolume, CpuVolume)>> = std::sync::OnceLock::new();
-	VOLUMES.get_or_init(|| Some((CpuVolume::read(assets, "sky/clouds.dds")?, CpuVolume::read(assets, "sky/cloudDetail3D.dds")?))).as_ref()
-}
+/// The shape and detail volumes on the CPU, read once for each renderer, whose assets may be another folder's.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct CpuVolumes(std::sync::OnceLock<Option<(CpuVolume, CpuVolume)>>);
 
+impl CpuVolumes {
+	fn get(&self, assets: &r_object_assets::Assets) -> Option<&(CpuVolume, CpuVolume)> {
+		self.0.get_or_init(|| Some((CpuVolume::read(assets, "sky/clouds.dds")?, CpuVolume::read(assets, "sky/cloudDetail3D.dds")?))).as_ref()
+	}
+}
 
 /// r-object's own volume ([`own`]) for the install's file at `path` (in small letters), where no install has it: a DX10 DDS
 /// file of an R8 3D texture with its levels, as [`read_volume`] reads it.
 pub(super) fn stand_in(path: &str) -> Option<Vec<u8>> {
-	let (shape, detail) = own::volumes();
+	// (by the file's name first: this is asked about every built-in file, and making the volumes takes a fast computer's browser 40 ms)
 	let volume = match path {
-		"sky/clouds.dds" => shape,
-		"sky/clouddetail3d.dds" => detail,
+		"sky/clouds.dds" => &own::volumes().0,
+		"sky/clouddetail3d.dds" => &own::volumes().1,
 		_ => return None,
 	};
 	let [width, height, depth] = volume.size;
@@ -303,7 +312,7 @@ mod tests {
 	#[test]
 	fn small_skies_keep_the_gaps_between_clouds() {
 		let clouds = Clouds { cover: 0.6, density: 0.7, color: glam::Vec3::ONE };
-		let blur = |size| sky_uniform(Some(&clouds), None, size)[5][0];
+		let blur = |size| sky_uniform(Some(&clouds), None, glam::Vec3::ONE, size)[5][0];
 		assert_eq!(buffer_size(96, 72, 1), (96, 72));
 		assert_eq!(buffer_size(192, 144, 2), (96, 72));
 		assert_eq!(blur([96, 72]), 0.0);
@@ -330,9 +339,9 @@ mod tests {
 	#[test]
 	fn the_uniform_carries_the_clouds() {
 		let clouds = Clouds { cover: 0.6, density: 0.7, color: glam::Vec3::ONE };
-		let rows = sky_uniform(Some(&clouds), None, [640, 360]);
+		let rows = sky_uniform(Some(&clouds), None, glam::Vec3::ONE, [640, 360]);
 		assert_eq!(rows[0], [1.0, threshold(0.6), 0.7, TUNING.steps]);
-		assert_eq!(sky_uniform(None, None, [640, 360]), [[0.0; 4]; 6]);
+		assert_eq!(sky_uniform(None, None, glam::Vec3::ONE, [640, 360]), [[0.0; 4]; 6]);
 	}
 
 	#[test]
@@ -350,7 +359,14 @@ mod tests {
 			let (size, levels) = read_volume(&stand_in(path).expect("a stand-in")).expect("an R8 volume");
 			assert_eq!((size, &levels), (volume.size, &volume.levels), "{path}");
 		}
+	}
+
+	/// The volumes are made for their own two files alone, not for any other built-in file that is asked for.
+	#[test]
+	fn another_file_makes_no_volumes() {
+		let before = own::ASKED.get();
 		assert!(stand_in("sky/other.dds").is_none());
+		assert_eq!(own::ASKED.get(), before);
 	}
 
 	#[test]

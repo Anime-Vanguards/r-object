@@ -1,12 +1,13 @@
 //! ParticleEmitters: where particles spawn and every property of their look and motion (notes/render.md
 //! "Particles"). The renderer simulates them; nothing here is random.
 
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Mat3, Vec2, Vec3, Vec3A};
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{Ref, Variant};
 
 use super::load::Document;
 use super::props;
+use crate::render::particles::in_scene::Flight;
 
 /// A NumberSequence's keypoints: (time 0..1, value, envelope).
 pub type NumberKeys = Vec<(f32, f32, f32)>;
@@ -15,14 +16,68 @@ pub type NumberKeys = Vec<(f32, f32, f32)>;
 /// (vfx-emitter: an effect's interior at Rate 400, 2000 and 11250 for 0.3 s leaves the same
 /// 1,344 / 1,356 / 1,522 dark pixels in Studio, where r-object drew 1,304 / 6,447 / 20,818; at 200, 300,
 /// 400, 500 and 800 Studio's grow to 400-500 and stop). 238 of one game's running emitters ask for more.
-const MAX_RATE: f32 = 400.0;
+#[doc(hidden)]
+pub const MAX_RATE: f32 = 400.0;
+
+/// An emitter's Lifetime where its file has none.
+const LIFETIME: (f32, f32) = (5.0, 10.0);
 
 /// The most columns or rows a Custom flipbook grid is read with.
 const MAX_FLIPBOOK_SIZE: i32 = 1024;
 
-/// The most light a ParticleEmitter's particle emits per channel, as transparent Neon's
-/// (notes/render.md "Particles": particle-bright).
-pub const EMISSION_CAP: f32 = 7.84;
+/// How far a box of [`ParticleEmitter::reach`] comes at least, each way: an emitter of Size 0.999 on an Attachment ties with any smaller one, one
+/// of Size 1 lies under them.
+#[doc(hidden)]
+pub const LEAST: f32 = 0.9995;
+
+/// How far `point` is from the box from `low` to `high`, 0 within it.
+pub fn from_box((low, high): (Vec3, Vec3), point: Vec3) -> f32 {
+	(low - point).max(point - high).max(Vec3::ZERO).length()
+}
+
+/// The most light a ParticleEmitter's particle emits per channel, as every surface: what Roblox's scene target holds
+/// (shaders/common.wgsl EXPOSED_CAP; notes/render.md "Particles": particle-bright).
+pub const EMISSION_CAP: f32 = crate::render::scene_scale::SCENE_CAP;
+
+/// What an emitter takes of a view's room for 16,000 particles (render::particles::crowded_out). A legacy effect's systems are fits with other
+/// numbers of particles than a client's, but take its room (legacy.rs `System::room`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+	pub takes: Takes,
+	/// How many places after its own among the emitters its turn comes when several are as near (below 0: before). Systems of one effect with
+	/// the same turn stay or go together.
+	pub later: i32,
+	/// The half side of the box that says when its turn comes, in place of `reach`'s.
+	pub half: Option<f32>,
+}
+
+/// How many particles an emitter takes of that room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Takes {
+	/// This many for each of its own.
+	Each(f32),
+	/// This many as long as it has any: for a system of so few that how many are out goes up and down by a third.
+	All(f32),
+}
+
+impl Room {
+	/// A ParticleEmitter's.
+	pub const OWN: Room = Room { takes: Takes::Each(1.0), later: 0, half: None };
+
+	/// What it takes with `rated` particles of its Rate out, of which a view draws this `share`, and `sent` of its bursts.
+	pub fn taken(&self, [rated, sent]: [usize; 2], share: f32) -> f32 {
+		match self.takes {
+			Takes::Each(each) => ((rated as f32 * share).round() as usize + sent) as f32 * each,
+			Takes::All(all) => {
+				if rated + sent > 0 {
+					all * share
+				} else {
+					0.0
+				}
+			}
+		}
+	}
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
@@ -104,7 +159,7 @@ pub struct ParticleEmitter {
 	/// A legacy effect's system: the part, attachment or bone whose world CFrame it emits from in a
 	/// playback (`Ref::none()`: a fixed place in the world); a ParticleEmitter's parent when None.
 	pub mount: Option<Ref>,
-	/// The most light a particle emits per channel: transparent Neon's 7.84 for a ParticleEmitter
+	/// The most light a particle emits per channel: transparent Neon's 7.75 for a ParticleEmitter
 	/// (particle-bright); a legacy effect's flames go beyond it (legacy-fire-blend).
 	pub cap: f32,
 	/// Blends in linear light over what is behind it, as Studio's legacy effects do (a
@@ -113,12 +168,20 @@ pub struct ParticleEmitter {
 	/// The share by which its texel's colour is mixed towards white before it tints the particle (Fire's
 	/// sparks: their texel's black still glows; 0 for a ParticleEmitter).
 	pub white_share: f32,
+	/// What it takes of a view's room for 16,000 particles.
+	pub room: Room,
 	/// A legacy effect's Size sequence runs over this many seconds of a particle's age, whatever its
 	/// life (Fire's flames and sparks shrink by their age while their lives differ); None: over its life.
 	pub size_seconds: Option<f32>,
 	/// A legacy effect's texels show where their alpha is above a threshold, over a width: (threshold,
 	/// width), the alpha as is for a width 0.
 	pub alpha_ramp: (f32, f32),
+	/// The box a legacy effect is ordered by in place of its flights' (`reach`), along its own axes from where it emits, as recorded (legacy.rs
+	/// `reckon`): its systems are fits, not the numbers a client has. None for a ParticleEmitter.
+	pub reckoned: Option<(Vec3, Vec3)>,
+	/// A legacy effect's system's, before its instance's properties
+	#[doc(hidden)]
+	pub reference: Option<super::legacy::in_scene::Reference>,
 	/// A legacy effect's rotation turns its texture within the quad, which keeps facing the camera
 	/// upright (the ForceField's rings spin flattened).
 	pub spin_texture: bool,
@@ -127,9 +190,16 @@ pub struct ParticleEmitter {
 	pub wind: Vec3,
 	/// Its Detail and Warp layers and AlphaErosion (Studio 0.749's beta), None where it uses none of them.
 	pub layers: Option<Box<Layers>>,
-	/// What particles took over at their birth, where a script changed it since: from which moment of the particles' clock each holds.
+	/// What particles took over at their birth, where a script changed it since: from which of the recording's moments each holds
+	/// ([`Birth::at`](super::playback::Birth::at)).
 	pub born_with: Option<std::sync::Arc<[(f32, BornWith)]>>,
+	/// How the particles have come along that were out as a script changed its Acceleration, Drag or LockedToPart, by the frame they
+	/// were emitted in ([`Birth::at`](super::playback::Birth::at)). The others go by the properties as they are.
+	pub flights: Option<Flights>,
 }
+
+/// The flights of an emitter's particles by the frame they were emitted in, in its order.
+pub type Flights = std::sync::Arc<[(f32, Flight)]>;
 
 /// The properties a particle keeps as they were when it was emitted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +211,22 @@ pub struct BornWith {
 	/// Studs added to the particle's size, where the size its emitter draws changed since (Smoke.Size: "this property will not change the
 	/// size of existing particles").
 	pub size_add: f32,
+	pub launch: Launch,
+}
+
+/// Where and which way an emitter sends its particles out. One already out keeps to what it was at its birth: in a Roblox 0.751 client
+/// particles out for a second when each of these changes stay and move on as those of an emitter left alone (studio-automation
+/// ro-issues-1223/loose aside-frozen and aside-on, two takes; ShapeStyle is taken to go with them, the discs recorded for it look the same
+/// in both styles).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Launch {
+	pub spread_angle: Vec2,
+	pub emission_direction: u32,
+	pub shape: u32,
+	pub shape_in_out: u32,
+	pub shape_style: u32,
+	pub shape_partial: f32,
+	pub velocity_inheritance: f32,
 }
 
 /// A ParticleEmitter's Detail and Warp layers and AlphaErosion (Studio 0.749's beta "Particle Emitter Detail & Warp
@@ -211,10 +297,12 @@ pub struct Layer {
 	pub rot_speed: (f32, f32),
 }
 
-/// A new emitter's DetailContent: the default cloud.
-pub(crate) const DEFAULT_DETAIL_CONTENT: &str = "rbxassetid://122825750317644";
+/// A new emitter's DetailContent: the default cloud (this and the noise below: Studio 0.751, studio-automation new_instance_defaults).
+#[doc(hidden)]
+pub const DEFAULT_DETAIL_CONTENT: &str = "rbxassetid://114817445425875";
 /// A new emitter's WarpContent: the default noise.
-pub(crate) const DEFAULT_WARP_CONTENT: &str = "rbxassetid://109051681185542";
+#[doc(hidden)]
+pub const DEFAULT_WARP_CONTENT: &str = "rbxassetid://136564188360271";
 
 /// An emitter's layers: a layer draws where it is enabled and its Content names a texture, a property the file leaves
 /// out read as a new emitter has it (see [`Layers`]); None where neither draws and AlphaErosion is 0 throughout.
@@ -263,7 +351,203 @@ pub fn number_integral(keys: &[(f32, f32, f32)], t: f32, offsets: &[f32]) -> f32
 	total + value(keys.len() - 1) * (t - keys[keys.len() - 1].0).max(0.0)
 }
 
+/// The steps in which Roblox follows a particle's way for its emitter's box ([`Way`]).
+const WAY_STEPS: u32 = 5;
+
+/// The way an emitter's particles may take, of which Roblox makes the box it culls the emitter by ([`Way::bounds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+	/// The least and the most of the directions they are sent in, on each of the emitter's axes, times Speed's Max.
+	least: Vec3,
+	most: Vec3,
+	/// The largest Size they ever have, envelope included.
+	largest: f32,
+	/// A step's seconds, and the share of its speed Drag leaves a particle over one.
+	step: f32,
+	kept: f32,
+	/// Acceleration, and whether it goes by the emitter's own axes (LockedToPart) or the world's.
+	acceleration: Vec3,
+	own_axes: bool,
+}
+
+/// What an emitter's [`Way`] is made of: these of its properties.
+#[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
+pub struct Sends {
+	pub spread_angle: Vec2,
+	pub emission_direction: u32,
+	/// Speed's Max
+	pub speed: f32,
+	/// The longest Lifetime
+	pub lifetime: f32,
+	/// The largest Size, envelope included
+	pub largest: f32,
+	pub drag: f32,
+	pub acceleration: Vec3,
+	pub locked_to_part: bool,
+}
+
+/// The properties of a ParticleEmitter that [`Sends`] holds.
+#[doc(hidden)]
+pub const SENT_BY: [&str; 8] = ["SpreadAngle", "EmissionDirection", "Speed", "Lifetime", "Size", "Drag", "Acceleration", "LockedToPart"];
+
+impl Sends {
+	/// Of a ParticleEmitter, as [`read`] reads it.
+	#[doc(hidden)]
+	pub fn of(instance: &Instance) -> Self {
+		Self {
+			spread_angle: spread_angle(instance),
+			emission_direction: props::enum_value(instance, "EmissionDirection", 1),
+			speed: range(instance, "Speed", (5.0, 5.0)).1,
+			lifetime: longest_lifetime(instance),
+			largest: largest(&number_keys(instance, "Size", 1.0)),
+			drag: props::f32(instance, "Drag", 0.0),
+			acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),
+			locked_to_part: props::bool(instance, "LockedToPart", false),
+		}
+	}
+
+	#[doc(hidden)]
+	pub fn way(&self) -> Way {
+		// SpreadAngle's X turns the direction about the first axis across it, its Y about the second (render::particles)
+		let normal = crate::render::particles::emission_normal(self.emission_direction);
+		let first = if normal.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
+		let second = normal.cross(first);
+		let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+		for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+			for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+				let turned = glam::Quat::from_axis_angle(first, (self.spread_angle.x * x).to_radians()) * normal;
+				let way = glam::Quat::from_axis_angle(second, (self.spread_angle.y * y).to_radians()) * turned;
+				(least, most) = (least.min(way), most.max(way));
+			}
+		}
+		let step = self.lifetime.max(0.0) / WAY_STEPS as f32;
+		Way {
+			least: least * self.speed,
+			most: most * self.speed,
+			largest: self.largest,
+			step,
+			kept: (-self.drag * step).exp2(),
+			acceleration: self.acceleration,
+			own_axes: self.locked_to_part,
+		}
+	}
+}
+
+/// The largest of a Size's keys, envelopes included.
+fn largest(size: &NumberKeys) -> f32 {
+	size.iter().map(|key| key.1 + key.2.abs()).fold(0.0, f32::max)
+}
+
+fn spread_angle(instance: &Instance) -> Vec2 {
+	match props::get(instance, "SpreadAngle") {
+		Some(Variant::Vector2(value)) => Vec2::new(value.x, value.y),
+		_ => Vec2::ZERO,
+	}
+}
+
+impl Way {
+	/// The same way under another acceleration.
+	#[doc(hidden)]
+	pub fn accelerated(self, acceleration: Vec3) -> Self {
+		Self { acceleration, ..self }
+	}
+
+	/// The box Roblox culls the emitter by, in the world, as it stands at `cframe` in a part of `size`, whatever particles it holds
+	/// at the moment (client 0.751: where 80 emitters left the view, each to four sides; notes/cost.md "Effects"). In the emitter's own
+	/// axes: a stud each way round its place, and the box of its part grown by the largest Size, at each of [`WAY_STEPS`] steps along
+	/// the way of a particle of the longest Lifetime and Speed's Max, sent in 25 directions: the emission direction turned by none,
+	/// half and all of each SpreadAngle to either side. Drag takes its share after each step, and Acceleration moves all of them, by
+	/// the emitter's axes when it is LockedToPart (the emitters of two maps, in and out of 32 views). TimeScale changes nothing.
+	/// While no part of it is in the view the emitter gives no particles ([`super::playback::ViewerKey`]).
+	pub fn bounds(&self, cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
+		let half = size * 0.5 + Vec3::splat(self.largest);
+		let turn = cframe.matrix3;
+		let acceleration = if self.own_axes {
+			self.acceleration
+		} else if self.acceleration != Vec3::ZERO && turn.determinant().abs() > 1e-9 {
+			Vec3::from(turn.inverse() * glam::Vec3A::from(self.acceleration))
+		} else {
+			Vec3::ZERO
+		};
+		let (mut low, mut high) = (Vec3::NEG_ONE, Vec3::ONE);
+		self.steps(|run, drift| {
+			let (one, other, drift) = (self.least * run, self.most * run, acceleration * drift);
+			low = low.min(one.min(other) + drift - half);
+			high = high.max(one.max(other) + drift + half);
+		});
+		let middle = cframe.transform_point3((low + high) * 0.5);
+		let reach = Vec3::from(glam::Mat3A::from_cols(turn.x_axis.abs(), turn.y_axis.abs(), turn.z_axis.abs()) * glam::Vec3A::from((high - low) * 0.5));
+		(middle - reach, middle + reach)
+	}
+
+	/// At least as far as any corner of that box stands from the emitter's place, however the emitter is turned.
+	#[doc(hidden)]
+	pub fn reach(&self, size: Vec3) -> f32 {
+		let (mut far, mut drifted) = (0.0f32, 0.0f32);
+		self.steps(|run, drift| (far, drifted) = (far.max(run), drifted.max(drift)));
+		size.length() * 0.5 + 2.0 * (1.0 + self.largest) + self.least.abs().max(self.most.abs()).length() * far + self.acceleration.length() * drifted
+	}
+
+	/// How far a particle of speed 1 has gone after each step, and how far an acceleration of 1 has moved it.
+	fn steps(&self, mut each: impl FnMut(f32, f32)) {
+		let (mut run, mut pace, mut drift, mut drift_speed) = (0.0f32, 1.0f32, 0.0f32, 0.0f32);
+		for _ in 0..WAY_STEPS {
+			run += pace * self.step;
+			pace *= self.kept;
+			drift += drift_speed * self.step + 0.5 * self.step * self.step;
+			drift_speed = (drift_speed + self.step) * self.kept;
+			each(run, drift);
+		}
+	}
+
+	/// All of it, bit for bit.
+	#[doc(hidden)]
+	pub fn bits(&self) -> [u32; 13] {
+		let [least, most, acceleration] = [self.least, self.most, self.acceleration].map(|v| v.to_array().map(f32::to_bits));
+		let mut bits = [0; 13];
+		bits[..3].copy_from_slice(&least);
+		bits[3..6].copy_from_slice(&most);
+		bits[6..9].copy_from_slice(&acceleration);
+		bits[9..].copy_from_slice(&[self.largest, self.step, self.kept, f32::from(u8::from(self.own_axes))].map(f32::to_bits));
+		bits
+	}
+}
+
 impl ParticleEmitter {
+	/// How many particles a client's graphics level takes its stream to hold ([`StreamShare`]): Rate × the mean Lifetime, of which it
+	/// counts ten seconds at most (levels 1 and 3). None for a legacy effect's system, whose particles no limit was read for.
+	///
+	/// [`StreamShare`]: super::playback::StreamShare
+	#[doc(hidden)]
+	pub fn stream_stock(&self) -> f64 {
+		if self.mount.is_some() {
+			return 0.0;
+		}
+		let mean = 0.5 * (f64::from(self.lifetime.0) + f64::from(self.lifetime.1));
+		let stock = f64::from(self.rate) * mean.min(10.0);
+		if stock.is_finite() { stock.max(0.0) } else { 0.0 }
+	}
+
+	/// The way its particles may take.
+	pub fn way(&self) -> Way {
+		self.sends().way()
+	}
+
+	#[doc(hidden)]
+	pub fn sends(&self) -> Sends {
+		Sends {
+			spread_angle: self.spread_angle,
+			emission_direction: self.emission_direction,
+			speed: self.speed.1,
+			lifetime: self.lifetime.0.max(self.lifetime.1),
+			largest: largest(&self.size_keys),
+			drag: self.drag,
+			acceleration: self.acceleration,
+			locked_to_part: self.locked_to_part,
+		}
+	}
+
 	/// The URIs of the textures its detail and warp read, where it has them.
 	pub fn layer_textures(&self) -> (Option<&str>, Option<&str>) {
 		let Some(layers) = self.layers.as_deref() else {
@@ -277,14 +561,43 @@ impl ParticleEmitter {
 		(self.clocks.0 - birth.born).max(0.0)
 	}
 
-	/// A birth's age by the spawning clock (its death test): as [`Self::age`] but for the frame a TimeScale changes in,
-	/// which still spawns and kills at the old TimeScale (particle-rate-edges front).
-	/// What a particle born at `born` on the particles' clock was emitted with.
-	pub fn born_with(&self, born: f32) -> BornWith {
-		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= born + 1e-6)].last());
-		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0 }, |(_, with)| *with)
+	/// What a particle emitted at `at`, by the recording's time, was emitted with.
+	pub fn born_with(&self, at: f32) -> BornWith {
+		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= at + 1e-6)].last());
+		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0, launch: self.launch() }, |(_, with)| *with)
 	}
 
+	/// How the particles emitted at `at` have come along, where what moves them changed since.
+	pub fn flight(&self, at: f32) -> Option<&Flight> {
+		let flights = self.flights.as_deref()?;
+		flights.binary_search_by(|(from, _)| from.total_cmp(&at)).ok().map(|index| &flights[index].1)
+	}
+
+	/// Where and which way it sends its particles out now.
+	pub fn launch(&self) -> Launch {
+		Launch {
+			spread_angle: self.spread_angle,
+			emission_direction: self.emission_direction,
+			shape: self.shape,
+			shape_in_out: self.shape_in_out,
+			shape_style: self.shape_style,
+			shape_partial: self.shape_partial,
+			velocity_inheritance: self.velocity_inheritance,
+		}
+	}
+
+	/// The widest ShapePartial, either way from 0, any of its particles was emitted with.
+	pub fn widest_partial(&self) -> f32 {
+		self.born_with.as_deref().unwrap_or_default().iter().map(|(_, with)| with.launch.shape_partial).chain([self.shape_partial]).fold(0.0, |most, partial| most.max(partial.abs()))
+	}
+
+	/// The most studs per second any of its particles was emitted at, before a script changed its Speed as after.
+	pub fn fastest(&self) -> f32 {
+		self.born_with.as_deref().unwrap_or_default().iter().map(|(_, with)| with.speed).chain([self.speed]).fold(0.0, |most, (least, greatest)| most.max(least.abs()).max(greatest.abs()))
+	}
+
+	/// A birth's age by the spawning clock (its death test): as [`Self::age`] but for the frame a TimeScale changes in,
+	/// which still spawns and kills at the old TimeScale (particle-rate-edges front).
 	pub fn lived(&self, birth: &super::playback::Birth) -> f32 {
 		(self.clocks.1 - birth.spawned).max(0.0)
 	}
@@ -312,25 +625,72 @@ impl ParticleEmitter {
 		(0..32).map(|k| number_at(&self.size_keys, k as f32 / 31.0, &envelopes)).fold(0.0, f32::max)
 	}
 
-	/// How far beyond its part's half diagonal (`size`) the emitter's particles can start: a Cylinder
-	/// past ShapePartial 1 or below 0 carries on past its wider end ([`cylinder_beyond`]), wider as it
-	/// goes; 0 for every other emitter.
-	pub fn spawn_spill(&self, size: glam::Vec3) -> f32 {
-		let partial = self.shape_partial;
-		if self.attachment || self.shape != 2 || (0.0..=1.0).contains(&partial) {
-			return 0.0;
+	/// The box Studio orders emitters at one distance by (recorded_emitter_order_tests), along the world's axes from where this one
+	/// emits. It holds where the properties as they are now could take a particle: its part's box, no less than 2 studs across (all an
+	/// Attachment has), and that part's box grown by its largest Size round each of five even steps of a flight over its longest
+	/// Lifetime, at either end of Speed, in every direction SpreadAngle allows round EmissionDirection, laid along the emitter's own
+	/// axes and turned with it. And it holds the places of the particles `alive`, whatever their Size. Shape, TimeScale, LockedToPart
+	/// and Squash leave it as it is; WindAffectsDrag and VelocityInheritance were not measured.
+	pub fn reach(&self, alive: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
+		let turned = self.turned(self.reckoned.unwrap_or_else(|| self.flights()));
+		if self.reckoned.is_some() {
+			return turned;
 		}
-		// the Cylinder's axis by EmissionDirection (render::particles' SHAPE_FRAMES: Right and Left run
-		// along Z, the others along X), round across the other two sides
-		let axis = if matches!(self.emission_direction, 0 | 3) { 2 } else { 0 };
-		let length = size[axis];
-		let across = (0..3).filter(|&side| side != axis).map(|side| size[side] * 0.5).fold(0.0, f32::max);
-		let surface = self.shape_style == 1;
-		let reach = [cylinder_beyond(partial, surface, 0.0), cylinder_beyond(partial, surface, 1.0), 0.0, 1.0]
-			.iter()
-			.map(|&along| ((along - 0.5) * length).hypot((1.0 + (partial - 1.0) * along).abs() * across))
-			.fold(0.0, f32::max);
-		(reach - size.length() * 0.5).max(0.0)
+		let from = Vec3::from(self.cframe.translation);
+		alive.into_iter().fold(turned, |(min, max), place| (min.min(place - from), max.max(place - from)))
+	}
+
+	/// The box along the world's axes round one along the emitter's own, both from where it emits, which it holds.
+	fn turned(&self, (low, high): (Vec3, Vec3)) -> (Vec3, Vec3) {
+		let axes = Mat3::from(self.cframe.matrix3);
+		let sides = [(axes.x_axis, low.x, high.x), (axes.y_axis, low.y, high.y), (axes.z_axis, low.z, high.z)];
+		sides.into_iter().fold((Vec3::ZERO, Vec3::ZERO), |(min, max), (axis, low, high)| (min + (axis * low).min(axis * high), max + (axis * low).max(axis * high)))
+	}
+
+	/// The flights' part of [`reach`](Self::reach), along the emitter's own axes from where it emits.
+	pub fn flights(&self) -> (Vec3, Vec3) {
+		self.flights_of(self.largest_size())
+	}
+
+	/// The box along the world's axes, from where it emits, that holds the flights of particles of a largest Size of `largest`.
+	#[doc(hidden)]
+	pub fn flown(&self, largest: f32) -> (Vec3, Vec3) {
+		self.turned(self.flights_of(largest))
+	}
+
+	fn flights_of(&self, largest: f32) -> (Vec3, Vec3) {
+		const STEPS: usize = 5;
+		// (a negative Drag speeds a flight up past what an f32 holds)
+		const FAR: f32 = 1e15;
+		let half = self.size * 0.5;
+		let grown = half + largest;
+		let (mut low, mut high) = (-half.max(Vec3::splat(LEAST)), half.max(Vec3::splat(LEAST)));
+		// the directions' box: each angle's least cosine and largest sine
+		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());
+		let ((least_x, side_x), (least_y, side_y)) = (turned(self.spread_angle.x), turned(self.spread_angle.y));
+		// (without the hair a card's direction leans by, so that opposite faces' boxes mirror each other to the last bit)
+		let forward = crate::render::particles::NORMALS[self.emission_direction.min(5) as usize].round();
+		let first = if forward.x.abs() > 0.5 { Vec3::Z } else { Vec3::X };
+		let sideways = forward.cross(first).abs() * side_x + first * side_y;
+		let back = forward * least_x.min(least_y).min(least_x * least_y);
+		let (from, to) = (forward.min(back) - sideways, forward.max(back) + sideways);
+		let acceleration = Vec3::from(self.cframe.matrix3.transpose() * Vec3A::from(self.acceleration));
+		let step = self.lifetime.0.max(self.lifetime.1) / STEPS as f32;
+		let kept = (-self.drag * step).exp2();
+		// how far a flight has gone, and its speed, for each stud a second it left at and for each of its acceleration
+		let (mut gone, mut pulled, mut speed, mut pull) = (0.0, 0.0, 1.0, 0.0);
+		for _ in 0..STEPS {
+			gone += speed * step;
+			pulled += (pull + 0.5 * step) * step;
+			speed = (speed * kept).min(FAR);
+			pull = ((pull + step) * kept).min(FAR);
+			for way in [self.speed.0 * gone, self.speed.1 * gone] {
+				let middle = acceleration * pulled;
+				low = low.min((from * way).min(to * way) + middle - grown);
+				high = high.max((from * way).max(to * way) + middle + grown);
+			}
+		}
+		(low, high)
 	}
 }
 
@@ -453,8 +813,8 @@ fn path_hash(path: &str) -> u64 {
 /// fire is three copies of one emitter on one attachment, three times the flames in Studio where r-object drew
 /// the copies on top of each other (an auto run's Dragon, only Fire, still and
 /// bare: 0.65 / 0.57 / 0.41 of Studio's light at 0.1 / 0.3 / 0.6 s; a copy alone, 1.24).
-fn seed(document: &Document, referent: Ref) -> u64 {
-	let path = document.path_of(referent);
+#[doc(hidden)]
+pub fn seed(document: &Document, referent: Ref) -> u64 {
 	let instance = document.dom.get_by_ref(referent);
 	let siblings = instance.and_then(|instance| document.dom.get_by_ref(instance.parent())).map(|parent| parent.children()).unwrap_or_default();
 	let copy = siblings
@@ -462,6 +822,12 @@ fn seed(document: &Document, referent: Ref) -> u64 {
 		.take_while(|&&sibling| sibling != referent)
 		.filter(|&&sibling| document.dom.get_by_ref(sibling).zip(instance).is_some_and(|(sibling, instance)| sibling.class == instance.class && sibling.name == instance.name))
 		.count();
+	seed_for_copy(document, referent, copy)
+}
+
+#[doc(hidden)]
+pub fn seed_for_copy(document: &Document, referent: Ref, copy: usize) -> u64 {
+	let path = document.path_of(referent);
 	// a playback's salt draws every emitter again (how far one draw strays from another: notes/render.md "Particles")
 	let salt = &document.salt;
 	if copy == 0 { path_hash(&format!("{path}{salt}")) } else { path_hash(&format!("{path}#{copy}{salt}")) }
@@ -486,7 +852,7 @@ pub fn color_keys(instance: &Instance, name: &str) -> Vec<(f32, Vec3)> {
 	keys
 }
 
-fn number_keys(instance: &Instance, name: &str, fallback: f32) -> NumberKeys {
+pub(super) fn number_keys(instance: &Instance, name: &str, fallback: f32) -> NumberKeys {
 	match props::get(instance, name) {
 		Some(Variant::NumberSequence(sequence)) => sequence.keypoints.iter().map(|key| (key.time, key.value, key.envelope)).collect(),
 		Some(Variant::Float32(value)) => vec![(0.0, *value, 0.0), (1.0, *value, 0.0)],
@@ -500,6 +866,13 @@ fn range(instance: &Instance, name: &str, fallback: (f32, f32)) -> (f32, f32) {
 		Some(Variant::Float32(value)) => (*value, *value),
 		_ => fallback,
 	}
+}
+
+/// The longest a particle of this emitter may live.
+#[doc(hidden)]
+pub fn longest_lifetime(instance: &Instance) -> f32 {
+	let (least, most) = range(instance, "Lifetime", LIFETIME);
+	least.max(most)
 }
 
 /// FlipbookFramerate goes no higher.
@@ -522,10 +895,6 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 	props::fade_keys(&mut transparency, props::local_transparency(instance));
 	let framerate = range(instance, "FlipbookFramerate", (1.0, 1.0));
 	let drag = props::f32(instance, "Drag", 0.0);
-	let spread = match props::get(instance, "SpreadAngle") {
-		Some(Variant::Vector2(value)) => Vec2::new(value.x, value.y),
-		_ => Vec2::ZERO,
-	};
 	Some(ParticleEmitter {
 		path,
 		cframe,
@@ -533,9 +902,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		attachment,
 		enabled: props::bool(instance, "Enabled", true),
 		rate: props::f32(instance, "Rate", 20.0).min(MAX_RATE),
-		lifetime: range(instance, "Lifetime", (5.0, 10.0)),
+		lifetime: range(instance, "Lifetime", LIFETIME),
 		speed: range(instance, "Speed", (5.0, 5.0)),
-		spread_angle: spread,
+		spread_angle: spread_angle(instance),
 		acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),
 		drag,
 		velocity_inheritance: props::f32(instance, "VelocityInheritance", 0.0),
@@ -577,26 +946,38 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		cap: EMISSION_CAP,
 		linear: false,
 		white_share: 0.0,
+		room: Room::OWN,
 		size_seconds: None,
 		alpha_ramp: (0.0, 0.0),
+		reckoned: None,
+		reference: None,
 		spin_texture: false,
-		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
+		wind: if drag > 0.0 { wind_on(document, instance) } else { Vec3::ZERO },
 		layers: layers(instance),
 		born_with: None,
+		flights: None,
 	})
 }
 
 /// The wind a recorder wrote onto a recording's Terrain (a Terrain has no such property in a place)
-pub(super) fn recorded_wind(terrain: &Instance) -> Option<Vec3> {
+#[doc(hidden)]
+pub fn recorded_wind(terrain: &Instance) -> Option<Vec3> {
 	match terrain.properties.get(&rbx_dom_weak::ustr("GlobalWind")) {
 		Some(Variant::Vector3(wind)) => Some(Vec3::new(wind.x, wind.y, wind.z)),
 		_ => None,
 	}
 }
 
+/// The wind an emitter's Drag, where it has any, pulls its particles towards.
+#[doc(hidden)]
+pub fn wind_on(document: &Document, emitter: &Instance) -> Vec3 {
+	if props::bool(emitter, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO }
+}
+
 /// The wind of a document: Workspace.GlobalWind of a place, or the one a recorder wrote onto the Terrain at the top of a recording,
 /// whatever Workspace a playback gave that to hold its clouds ([`Document::give_lighting`]). A model file has neither: no wind.
-pub(super) fn global_wind(document: &Document) -> Vec3 {
+#[doc(hidden)]
+pub fn global_wind(document: &Document) -> Vec3 {
 	let dom = &document.dom;
 	let mut wind = Vec3::ZERO;
 	for instance in dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)) {
@@ -636,8 +1017,8 @@ mod tests {
 		assert_eq!(read(emitter()), None);
 		assert_eq!(read(emitter().with_property("DetailContent", Content::from_uri("rbxassetid://1"))), None, "a layer not enabled");
 		let defaults = read(emitter().with_property("DetailEnabled", true).with_property("WarpEnabled", true)).expect("enabled layers with nothing else");
-		assert_eq!(defaults.detail.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://122825750317644", constant(1.0))));
-		assert_eq!(defaults.warp.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://109051681185542", constant(1.0))));
+		assert_eq!(defaults.detail.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://114817445425875", constant(1.0))));
+		assert_eq!(defaults.warp.as_ref().map(|layer| (layer.texture.as_str(), layer.size.clone())), Some(("rbxassetid://136564188360271", constant(1.0))));
 		assert_eq!((defaults.base_warp.clone(), defaults.detail_warp.clone()), (constant(1.0), constant(1.0)));
 		let detail = read(emitter().with_property("DetailEnabled", true).with_property("DetailContent", Content::from_uri("rbxassetid://1"))).expect("an enabled detail");
 		assert_eq!(detail.detail.as_ref().map(|layer| layer.texture.as_str()), Some("rbxassetid://1"));
