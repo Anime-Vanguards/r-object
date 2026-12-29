@@ -3,8 +3,8 @@
 // light, and a Roblox client takes that light not from the pixel but from a copy of the unshaded picture at half its size: each texel the mean of
 // 2 x 2 pixels as the scene stores them, read bilinearly. So the last pixels before something dark take more of the shade and those before something
 // bright less. Nothing is fitted: on four greys behind black bars (studio-public-api 3d-surface/ao-greys-*) the first pixel beside a bar comes out
-// 0.40 of 255 off (rms), as far from the bar 0.46; by the pixel's own light 5.7, by a copy of the light instead of its root 1.9, by one whose
-// texels start a pixel later 1.5.
+// 0.29 of 255 off (rms), those after it 0.23; by the pixel's own light 5.7, by a copy of the light instead of its root 1.9, by one whose texels
+// start a pixel later 1.4. The occlusion itself is read a little beside the pixel (OCCLUSION_PLACE).
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var occlusion: texture_2d<f32>;
@@ -13,6 +13,12 @@
 @group(0) @binding(4) var depth_single: texture_depth_2d;
 // read as a float texture, as ao.wgsl's depth_samples
 @group(0) @binding(5) var depth_samples: texture_multisampled_2d<f32>;
+
+// Where the pass reads the occlusion, in pixels to the right and down from the pixel's middle, bilinearly: a client's Soft picture has the shade
+// that much further up and to the left than its Realistic picture of the same scene. Measured by the shade beside the four greys' bars (across) and
+// at a block's foot (down; studio-public-api 3d-surface/ao-foot-*): 0.23 and 0.13 of 255 off, with no offset 0.31 and 0.19, with twice this one
+// 0.29 and 0.19. The light above is read with no such offset
+const OCCLUSION_PLACE: f32 = 0.125;
 
 // A texel of the half-size copy, 1 where the scene stores the most it can. `side`: the render's pixels along one of the picture's
 fn half_texel(texel: vec2<f32>, side: u32) -> vec3<f32> {
@@ -28,12 +34,11 @@ fn half_texel(texel: vec2<f32>, side: u32) -> vec3<f32> {
 
 // `depth`: the pixel's reversed depth, for the fog
 fn soft_shade(clip: vec2<f32>, depth: f32) -> vec4<f32> {
-	// (as mesh.wgsl kept_light reads it)
-	let seen = textureSampleLevel(occlusion, smooth_sampler, clip * frame.viewport.zw, 0.0).r;
+	let side = max((frame.counts.w >> 8u) & 255u, 1u);
+	let seen = textureSampleLevel(occlusion, smooth_sampler, (clip + OCCLUSION_PLACE * f32(side)) * frame.viewport.zw, 0.0).r;
 	if (seen >= 1.0) {
 		discard;
 	}
-	let side = max((frame.counts.w >> 8u) & 255u, 1u);
 	let at = clip / (2.0 * f32(side)) - 0.5;
 	let first = floor(at);
 	let part = at - first;

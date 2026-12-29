@@ -837,6 +837,16 @@ fn soft_contact_shade_goes_by_the_picture_at_half_its_size_as_recorded() {
 	let off = recorded.map(|(x, lighter): (usize, f32)| level(&soft, x - 840) - level(&realistic, x - 840) - lighter);
 	let mean = off.iter().sum::<f32>() / off.len() as f32;
 	assert!(off.iter().all(|off| off.abs() < 2.5) && mean.abs() < 0.8, "Soft less Realistic is {off:?} of 255 off the recording's, {mean} in the mean");
+	// and beside the two bars, over the 3rd to the 14th pixel from each edge: a client's Soft reads the shade an eighth of a pixel to the right,
+	// so what lies to the right of a bar is lighter for it and what lies to the left darker. Read at the pixel itself, the right sides come out
+	// 0.8 too dark against the left ones
+	let beside = [(1104, -1, 10.12), (1189, 1, 10.07), (1689, -1, 15.99), (1774, 1, 15.80)];
+	let [left, right, next_left, next_right] = beside.map(|(edge, way, lighter): (i32, i32, f32)| {
+		let columns = (3..15).map(|i| (edge + way * i - 840) as usize);
+		columns.map(|x| level(&soft, x) - level(&realistic, x)).sum::<f32>() / 12.0 - lighter
+	});
+	let apart = (right - left + next_right - next_left) / 2.0;
+	assert!(apart.abs() < 0.4, "Soft less Realistic is {apart} of 255 more off to the right of the bars than to the left: {left} {right} {next_left} {next_right}");
 }
 
 /// Under LightingStyle Soft a Neon block's own light takes contact shade at its foot, as any light does; under Realistic it takes none. Its light is
