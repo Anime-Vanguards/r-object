@@ -189,10 +189,14 @@ fn highlight_lobe(n_dot_h: f32, v_dot_h: f32, roughness: f32) -> f32 {
 // The highlight on a SurfaceLight's own face, which its light reaches from straight behind (lights.wgsl `LightShare.behind`): as strong
 // from everywhere, masked by v·h, the sine of half the angle of view (studio-automation 3d-light/lane-own-faces and -s1: black, grey
 // and white plates of 0.3 to 6 studs under Brightness 0.5 to 4, seen 0 to 29 degrees from straight ahead, at EnvironmentSpecularScale
-// 0 and 1). On SmoothPlastic; how it goes with the roughness was not recorded
-const BEHIND_HIGHLIGHT: f32 = 0.2;
-fn behind_lobe(v_dot_h: f32) -> f32 {
-	return BEHIND_HIGHLIGHT / PI * 0.25 / mix(HIGHLIGHT_MASK, 1.0, v_dot_h);
+// 0 and 1). By the roughness it goes as `highlight_lobe` does where n·h is 0, GGX's alpha² and the same rise in strength: fitted to keep
+// SmoothPlastic's 0.2, it gives a Plastic face seen straight on 239 of 255 in the middle and 224, 212 and 205 beside it where Studio
+// 0.751.0.7511598 shows 238, 224, 212 and 205 (studio-public-api own-front-plastic). On 2022 Metal, in no fit, it is within 5 (own-front-metal). Rougher materials were not recorded
+const BEHIND_HIGHLIGHT: f32 = 4.56;
+fn behind_lobe(v_dot_h: f32, roughness: f32) -> f32 {
+	let r = mix(HIGHLIGHT_LEAST, 1.0, roughness);
+	let alpha = r * r;
+	return BEHIND_HIGHLIGHT * (1.0 + HIGHLIGHT_ROUGH * alpha * alpha) * alpha * alpha / PI * 0.25 / mix(HIGHLIGHT_MASK, 1.0, v_dot_h);
 }
 
 // Schlick's rise, (1 - v·h)⁵
@@ -1047,7 +1051,7 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * f) * surface.albedo / PI * diffuse_cos;
 	var lobe = 0.0;
 	if (behind) {
-		lobe = behind_lobe(v_dot_h) * diffuse_cos;
+		lobe = behind_lobe(v_dot_h, surface.roughness) * diffuse_cos;
 	} else {
 		lobe = highlight_lobe(max(dot(n, h), 0.0), v_dot_h, surface.roughness) * diffuse_cos;
 	}

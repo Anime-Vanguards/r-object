@@ -7,13 +7,13 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::Color3;
 
-struct Views {
+pub(super) struct Views {
 	renderer: Renderer,
 	state: FixtureState,
 }
 
 impl Views {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
 		let state = FixtureState::new("local light");
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
@@ -21,7 +21,7 @@ impl Views {
 	}
 
 	/// A Sky of one colour of the test's own (no Roblox install needed), no sun or moon drawn
-	fn sky(&self) -> crate::scene::environment::Sky {
+	pub(super) fn sky(&self) -> crate::scene::environment::Sky {
 		let path = self.state.path().join("sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
 		let uri = file_uri(&path);
@@ -29,7 +29,7 @@ impl Views {
 	}
 
 	/// The mean level (0-255) of the pixels round `point` seen from `eye`, in a view a degree wide
-	fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
+	pub(super) fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
 		let view = ViewRequest { width: 8, height: 8, camera: CameraSpec::LookAt { eye: eye.to_array(), target: point.to_array(), fov: 0.2 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 		let (images, _) = self.renderer.render(scene, &[view]).unwrap();
 		let image = &images[0];
