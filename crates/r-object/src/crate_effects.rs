@@ -137,7 +137,7 @@ pub mod render {
     pub use r_object_light::render::voxel_field;
     pub use r_object_draw::render::wang_index;
     #[allow(unused_imports)]
-    pub(crate) use r_object_draw::render::in_draw::{DrawItem, InstanceData, MESH_FLAT_EXTENT, MeshVariant, ShadowLight, SunCascade, SunPlace, TEX_MATERIAL, WANG_INDEX, content_key, decal_tiling, head_mesh, loaded_mesh_local, inner_pool, light_grid_enabled, local_snapshot_for, lod0_distinct_positions, names_local_file, pack_maps, smooth_union, smoothed_key, transformed_bounds, unclamped_opacity};
+    pub(crate) use r_object_draw::render::in_draw::{DrawItem, InstanceData, MESH_FLAT_EXTENT, MeshVariant, ShadowLight, SunCascade, SunPlace, TEX_MATERIAL, WANG_INDEX, content_key, decal_tiling, head_mesh, loaded_mesh_local, plain_head, inner_pool, light_grid_enabled, local_snapshot_for, lod0_distinct_positions, names_local_file, pack_maps, smooth_union, smoothed_key, transformed_bounds, unclamped_opacity};
     #[allow(unused_imports)]
     pub(crate) use r_object_draw::render::resources::GpuMesh;
     #[allow(unused_imports)]

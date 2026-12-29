@@ -25,7 +25,7 @@ pub(crate) use in_draw::{
     DrawFamilies, ShadowLight, SunPlace, content_key, content_key_checked, inner_pool, local_snapshot_for,
     names_local_file,
 };
-use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, loaded_mesh_local, thin_mesh_scale, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, sun_caster_side, sun_texel, transformed_bounds, unclamped_opacity, view_focus};
+use in_draw::{DrawItem, HEAD_MESH, InstanceData, LOCAL_LIGHT_FAR_START, MaterialBinding, MaterialKey, MeshVariant, POINT_SHADOW_ACROSS, PartMaterial, SKY_RADIANCE, SUN_BLUR_WIDTH, SUN_DEPTH_AHEAD, SUN_WARP, SunCascade, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, WANG_INDEX, decal_runs, decal_tiling, draw_lod, head_mesh, loaded_mesh_local, plain_head, thin_mesh_scale, light_grid_enabled, lod0_distinct_positions, normal_matrix, pack_maps, smooth_union, smoothed_key, sort_point, sun_caster_side, sun_texel, transformed_bounds, unclamped_opacity, view_focus};
 pub(crate) use in_light::{SpecularChain, SpecularLevel, view_quality};
 use in_light::{EffectBindings, LightData, LiveGrid, Prepared, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, SkyAlpha, SkyFaceImages, SkyImages, ViewLight, build_specular_chain, cube_to_halves, decode_fetched_sky_face, decode_sky_face, environment_cache_key, fetch_sky_face, first_sky_level, grid_sun_for, linear, shared_sky_size, sky_stretch_bytes, sky_texels, sun_reach, view_planes};
 pub use in_light::EnvironmentMaps;
@@ -5667,6 +5667,10 @@ impl Renderer {
 						(primitive(shape), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false)
 					}
 					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
+					kind::HEAD if plain_head(size * abs_scale) => {
+						let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
+						(primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, size.y * abs_scale.y, horizontal))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
+					}
 					kind::HEAD => {
 						match self.load_mesh(&head_mesh(part, *scale).0) {
 							Ok(mesh) => {
@@ -6825,6 +6829,7 @@ impl Renderer {
 					// (a head whose mesh did not load is drawn as a cylinder: part_mesh)
 					if let Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } = &part.geometry
 						&& Arc::ptr_eq(&mesh.0, &self.primitives[&Primitive::Cylinder])
+						&& !plain_head(part.size * scale.abs())
 					{
 						match self.load_mesh(&head_mesh(part, *scale).0) {
 							Ok(_) => stable = false,
@@ -6942,7 +6947,8 @@ impl Renderer {
 			let mut face_layer = None;
 			// how an image without maps of its own shines on the part, once one asks
 			let mut substance: Option<(f32, f32)> = None;
-			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && decal.transparency < 1.0) {
+			let bare_head = matches!(&part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } if plain_head(part.size * scale.abs()));
+			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && !bare_head && decal.transparency < 1.0) {
 				use crate::scene::extract::mesh_type;
 				// without the head mesh (a cylinder) a classic head shows its Front decal only
 				if !mesh_uv && matches!(special_mesh, Some(mesh_type::HEAD | mesh_type::FILE_MESH)) && decal.face != 5 {

@@ -530,6 +530,15 @@ pub const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
 #[doc(hidden)]
 pub const HEAD_SCALE: f32 = 0.8;
 
+/// Whether a SpecialMesh Head whose box (Size times Scale) is `size` is drawn as a plain cylinder: taller than twice the diagonal of
+/// the box's X and Z, Studio shows no head mesh but a cylinder as tall as the box and as wide as its smaller side, and none of the
+/// part's Decals and Textures (recorded_tall_heads_tests: 1 x 1 studs rounded up to 2.8 tall and plain from 2.85, 1 x 0.5 between 2.2
+/// and 2.5, 1 x 0.25 between 1.85 and 2.2, 1 x 2 between 4.4 and 5).
+#[doc(hidden)]
+pub fn plain_head(size: Vec3) -> bool {
+	size.y > 2.0 * size.x.hypot(size.z)
+}
+
 /// Limit the travel to a quarter mesh unit per end so the two innermost rings
 /// stay apart. Flatter heads keep the affine transform.
 const MAX_HEAD_INSET: f32 = 0.25;
