@@ -10,8 +10,8 @@
 //! - A map that meets the boxes of enough groups at rest ([`COPIED`]) keeps a copy of those and draws the recent groups over it. As a group comes
 //!   to rest or stirs again, those at rest are drawn once more.
 //! - A map takes a draw for each mesh and look, one for a Humanoid's model, and two that blur it.
-//! - It costs the client's CPU by the parts of the groups whose box it meets, casting or not, copied or not, a little by itself and next to nothing by its
-//!   draws; and a light that is due and waits its turn costs some too ([`Lit`]).
+//! - It costs the client's CPU by the groups whose box it meets, casting or not, copied or not, a little by their parts and by what stands near the light
+//!   without being met ([`NEAR`]), and next to nothing by its draws; and a light that is due and waits its turn costs some too ([`Lit`]).
 //! - A light's maps have one of three sizes, by how large what it lights looks ([`Lamp::looks`], [`Size`]): the smaller the maps, the larger a
 //!   caster has to be and the coarser a mesh is drawn. When their size changes all of them are drawn again, and what
 //!   rests stays at rest.
@@ -30,6 +30,9 @@ const BLUR: Count = Count { draws: 2, triangles: 4 };
 const COPY: Count = Count { draws: 1, triangles: 1 };
 /// The most lights whose maps one frame draws again.
 const MOST: usize = 8;
+/// How near a light a group's box comes for its parts and emitters to count for each of the light's maps (client 0.751: those at 64 studs do, and in one
+/// fit of 32 readings the ones within 128 tell as much as those within 512).
+pub(super) const NEAR: f32 = 128.0;
 /// How far beyond its Range a light's maps are still drawn (Range 12: 608 studs off, not 614; Range 50: 645, not 655).
 const FARTHEST: f32 = 600.0;
 /// Frames still drawing a light after a wall covers it (client 0.751 drew three frames in six of eight trials, two in the others).
@@ -173,9 +176,14 @@ impl Lamp {
 		self.covered = !culler.visible(bounds);
 	}
 
+	/// Whether a box comes within `reach` of it.
+	fn nears(&self, (low, high): Bounds, reach: f32) -> bool {
+		self.place.distance_squared(self.place.clamp(low, high)) < reach * reach
+	}
+
 	/// Whether a group's box is one it looks at.
-	fn meets(&self, (low, high): Bounds) -> bool {
-		self.ways.len() == 1 || self.place.distance_squared(self.place.clamp(low, high)) < self.range * self.range
+	fn meets(&self, bounds: Bounds) -> bool {
+		self.ways.len() == 1 || self.nears(bounds, self.range)
 	}
 
 	/// Whether a box reaches into the map of one way. (It is looked at by each plane of the pyramid, so a large one beside its tip counts too.)
@@ -316,7 +324,8 @@ impl Own {
 struct Layer {
 	/// Those with anything that casts whose box the map meets.
 	groups: HashSet<u64>,
-	/// The parts of all whose box it meets, casting or not.
+	/// All whose box it meets, casting or not, and their parts.
+	met: u64,
 	parts: u64,
 	batches: HashSet<u64>,
 	triangles: u64,
@@ -386,11 +395,19 @@ impl Held {
 		let waiting = due.len() as f64 - shares.iter().sum::<f64>();
 		let (mut draws, mut triangles, mut lit) = (0.0, 0.0, Lit { waiting, ..Lit::default() });
 		for (share, (_, lamp)) in shares.into_iter().zip(due) {
-			let (maps, parts) = self.maps(lamp, now.0, at);
+			let (maps, met, copies) = self.maps(lamp, now.0, at);
 			draws += share * maps.draws as f64;
 			triangles += share * maps.triangles as f64;
-			lit.maps += share * parts.len() as f64;
-			lit.parts += share * parts.iter().sum::<u64>() as f64;
+			let each = share * met.len() as f64;
+			lit.maps += each;
+			lit.copies += share * copies as f64;
+			for group in now.0.0.values().filter(|group| group.bounds.is_some_and(|bounds| lamp.nears(bounds, NEAR))) {
+				lit.near += each * group.lively as f64;
+			}
+			for (groups, parts) in met {
+				lit.groups += share * groups as f64;
+				lit.parts += share * parts as f64;
+			}
 		}
 		lit.draws = draws.round();
 		self.lit = lit;
@@ -429,10 +446,10 @@ impl Held {
 		}
 	}
 
-	/// The maps of a light that are due, drawn; and the parts of the groups that each of them meets.
-	fn maps(&mut self, lamp: &Lamp, groups: &Groups, at: f32) -> (Count, Vec<u64>) {
-		let (mut drawn, mut parts) = (Count::default(), Vec::new());
-		let Some(own) = self.lamps.get_mut(&lamp.key) else { return (drawn, parts) };
+	/// The maps of a light that are due, drawn; the groups that each of them meets, with their parts; and how many are drawn over a copy.
+	fn maps(&mut self, lamp: &Lamp, groups: &Groups, at: f32) -> (Count, Vec<(u64, u64)>, u64) {
+		let (mut drawn, mut met, mut copied) = (Count::default(), Vec::new(), 0);
+		let Some(own) = self.lamps.get_mut(&lamp.key) else { return (drawn, met, copied) };
 		let size = own.size.size;
 		let least = lamp.least(size);
 		// (what each map holds, by whether it is at rest; and by whether it was in the frame before, for copies not known)
@@ -446,6 +463,7 @@ impl Held {
 			for (index, way) in lamp.ways.iter().enumerate().filter(|(_, way)| lamp.holds(way, bounds)) {
 				for (maps, rests) in [(&mut maps, rests), (&mut were, rested)].into_iter().take(if known { 1 } else { 2 }) {
 					let layer = &mut maps[index][usize::from(!rests)];
+					layer.met += 1;
 					layer.parts += group.all;
 					if group.casters.is_empty() {
 						continue;
@@ -466,8 +484,9 @@ impl Held {
 			drawn.add(BLUR.draws, BLUR.triangles);
 			let recent_alone = recent.count();
 			// (client 0.751: six maps in the frames that draw over copies cost no less than in those before)
-			parts.push(recent.parts + resting.parts);
+			met.push((recent.met + resting.met, recent.parts + resting.parts));
 			if copy.is_some() {
+				copied += 1;
 				drawn.add(COPY.draws + recent_alone.draws, COPY.triangles + recent_alone.triangles);
 				if copy != *held {
 					let resting = resting.count();
@@ -479,7 +498,7 @@ impl Held {
 			*held = copy;
 		}
 		own.waited = 0;
-		(drawn, parts)
+		(drawn, met, copied)
 	}
 }
 
@@ -919,7 +938,8 @@ mod tests {
 			};
 			let (mut held, lamp, view) = (Held::default(), [corner_lamp()], view(CORNER + Vec3::Z * 70.0));
 			let drawn = held.drawn((&groups(1), &lamp), (&groups(0), &lamp), &view, &view, 1.0);
-			assert_eq!(held.lit, Lit { draws: drawn.draws as f64, maps: 6.0, parts: 6.0 * (1 + things) as f64, waiting: 0.0 }, "{things} things");
+			assert_eq!(held.lit, Lit { draws: drawn.draws as f64, maps: 6.0, groups: held.lit.groups, parts: 6.0 * (1 + things) as f64, near: held.lit.near, copies: held.lit.copies, waiting: 0.0 }, "{things} things");
+			assert!(held.lit.groups >= 6.0 && held.lit.groups <= held.lit.parts, "{} groups", held.lit.groups);
 			assert_eq!(drawn.draws > 12, casts, "the blur alone where nothing casts");
 			held.drawn((&groups(1), &lamp), (&groups(1), &lamp), &view, &view, 1.0 + FRAME);
 			assert_eq!(held.lit, Lit::default(), "at rest");

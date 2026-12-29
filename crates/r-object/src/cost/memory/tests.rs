@@ -7,14 +7,32 @@
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::{ContentId, Enum, Vector3};
 
-	/// Views in which these parts stand this large, by index.
+	/// Views in which a picture a stud wide stands this large on these parts, by index.
 	fn parts(parts: impl IntoIterator<Item = (usize, f32)>) -> Seen {
-		Seen { parts: parts.into_iter().collect(), ..Default::default() }
+		let sight = |(index, pixels)| (index, Sight { pixels, size: Vec3::ONE, spans: Some(1.0) });
+		Seen { parts: parts.into_iter().map(sight).collect(), ..Default::default() }
 	}
 
-	/// A view that shows all of `scene`'s effects.
+	/// A view that shows all of `scene`'s effects, from as near as can be.
 	fn effects(scene: &Scene) -> Seen {
-		Seen { effects: scene.particles.iter().map(|emitter| emitter.path.clone()).collect(), ..Default::default() }
+		Seen { effects: scene.particles.iter().map(|emitter| (emitter.path.clone(), f32::INFINITY)).collect(), ..Default::default() }
+	}
+
+	/// The bytes a client has of one image of 1,024 x 1,024 on a part, seen as `seen` says.
+	fn image_bytes(scene: &Scene, has_alpha: bool, seen: &Seen) -> u64 {
+		let mut memory = MemoryCollector::default();
+		memory.add_seen(0.0, scene, seen);
+		let key = memory.sets[0].0.maps[0].clone().unwrap();
+		let info = TextureInfo { source: TextureSource::Upload, width: 1024, height: 1024, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha, file_bytes: 0 };
+		client_textures(&memory.sets, 1_398_128, &TextureInfos::from([(key, Some(info))])).seen_bytes
+	}
+
+	/// A part of 4 x 1 x 2 studs with one image as a Decal on it, or tiled.
+	fn pictured(class: &str) -> Scene {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new(class).with_property("Texture", ContentId::from("rbxassetid://1")));
+		crate::scene::extract::extract(&model.into_document())
 	}
 
 	fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: bool) -> u64 {
@@ -129,7 +147,8 @@
 		assert_eq!(report.meshes.unique, 1);
 		assert_eq!(report.meshes.instances, 2);
 		assert_eq!(report.meshes.file_bytes, mesh_file_bytes);
-		assert_eq!(report.meshes.gpu_bytes, 408);
+		// (12 vertices and 12 indices)
+		assert_eq!((report.meshes.gpu_bytes, report.meshes.spare_bytes), (2_464, 528));
 
 		assert_eq!(report.textures.unique, 3);
 		assert_eq!(report.textures.references, 4);
@@ -138,16 +157,16 @@
 		assert_eq!(report.textures.rgba8_mip_bytes, 21_844 + 43_692 + 5_460);
 		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 10_960 + 696);
 		assert_eq!(report.textures.mobile_etc2_mip_bytes, 2_744 + 10_960 + 696);
-		assert_eq!(report.total_gpu_bytes.rgba8, 408 + 21_844 + 43_692 + 5_460);
-		assert_eq!(report.total_gpu_bytes.desktop_bc, 408 + 2_744 + 10_960 + 696);
-		assert_eq!(report.total_gpu_bytes.mobile_etc2, 408 + 2_744 + 10_960 + 696);
+		assert_eq!(report.total_gpu_bytes.rgba8, 2_464 + 528 + 21_844 + 43_692 + 5_460);
+		assert_eq!(report.total_gpu_bytes.desktop_bc, 2_464 + 528 + 2_744 + 10_960 + 696);
+		assert_eq!(report.total_gpu_bytes.mobile_etc2, 2_464 + 528 + 2_744 + 10_960 + 696);
 		assert!(report.textures.top.iter().all(|e| e.desktop_bc_format != "bc7"));
 		assert!(report.textures.top.iter().any(|e| e.has_alpha && e.desktop_bc_format == "bc3"));
 
 		let json = serde_json::to_value(&report).unwrap();
 		assert_eq!(json["kind"], "upper-bound-estimate");
 		assert_eq!(json["textures"]["mobileEtc2MipBytes"], 2_744 + 10_960 + 696);
-		assert_eq!(json["totalGpuBytes"]["mobileEtc2"], 408 + 2_744 + 10_960 + 696);
+		assert_eq!(json["totalGpuBytes"]["mobileEtc2"], 2_464 + 528 + 2_744 + 10_960 + 696);
 		assert!(json["textures"].get("mobileAstc4x4MipBytes").is_none());
 		assert!(json["textures"].get("mobileAstc6x6MipBytes").is_none());
 		assert!(json["totalGpuBytes"].get("mobileAstc4x4").is_none());
@@ -436,46 +455,63 @@
 		assert!(memory.moments.shows(0));
 	}
 
+	/// Two battles' maps swapped in one moment: the second one's parts have come, though the world has no more of them than before.
+	#[test]
+	fn a_map_that_takes_anothers_place_has_come() {
+		let map = |name: &str, picture: u32| {
+			let mut model = ModelBuilder::new("Mem");
+			for at in 0..3 {
+				let part = model.part(&PartSpec { name: format!("{name}{at}"), ..Default::default() });
+				model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(format!("rbxassetid://{picture}"))));
+			}
+			crate::scene::extract::extract(&model.into_document())
+		};
+		let mut memory = MemoryCollector::default();
+		for (time, scene, came) in [(0.0, map("Town", 1), 3), (1.0, map("Arena", 2), 3), (2.0, map("Arena", 3), 0)] {
+			memory.add_seen(time, &scene, &Seen::default());
+			assert_eq!(memory.moments.came(), came, "at {time}");
+		}
+	}
+
 	/// Six 1024 square Decals with alpha, client 0.751. The 200 px view added 2,088,960 bytes
 	/// (six chains from 512 down, less the six tails from 32), the 600 px view another 6,291,456.
 	#[test]
-	fn a_plain_decal_loads_the_level_covering_twice_its_size() {
-		let mut model = ModelBuilder::new("Mem");
-		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
-		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1")));
-		let scene = crate::scene::extract::extract(&model.into_document());
-		let info = TextureInfo { source: TextureSource::Upload, width: 1024, height: 1024, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
-		let bytes = |pixels: f32| {
-			let mut memory = MemoryCollector::default();
-			memory.add_seen(0.0, &scene, &parts([(0, pixels)]));
-			let key = memory.sets[0].0.maps[0].clone().unwrap();
-			let infos = TextureInfos::from([(key, Some(info.clone()))]);
-			client_textures(&memory.sets, 1_398_128, &infos).seen_bytes
-		};
-		assert_eq!(bytes(0.0), 0);
+	fn a_picture_loads_in_the_smallest_version_half_as_large_again_as_it_stands() {
+		let scene = pictured("Decal");
+		let bytes = |pixels: f32| image_bytes(&scene, true, &parts([(0, pixels)]));
+		assert_eq!(bytes(0.0), 1_392, "what no view draws, and never less");
 		assert_eq!(6 * (bytes(200.0) - 1_392), 2_088_960);
 		assert_eq!(6 * (bytes(600.0) - bytes(200.0)), 6_291_456);
-		// Another eight in two rows of four. Their positions put the nearer face half a side less
-		// half the thickness beyond the distance for the named size (a 720 px view at 70 degrees).
+		// Two on plates of 10 studs in the middle of a 720 px view at 70 degrees, brought nearer by a sixth of an octave at a time: versions of 256 pixels
+		// up to 32 studs, of 512 from 28.5 to 16 and the whole picture from 14.3 on.
 		let camera = Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, 0.1);
-		let focal = 360.0 / 35.0_f32.to_radians().tan();
-		let wall = |size: f32| -> u64 {
-			let step = 10.0 / size * (size * 1.05).min(260.0);
-			(0..8)
-				.map(|i| {
-					let x = (((i % 4) as f32 - 1.5).abs() * step - 5.0).max(0.0);
-					let y = (0.5 * step - 5.0).max(0.0);
-					let z = 10.0 * focal / size * (1.0 + (i + 1) as f32 * 0.002) + 4.975;
-					bytes(pixels_on_screen(&camera, focal, Vec3::new(x, y, -z), 10.0, super::super::Kind::Decal))
-				})
-				.sum()
-		};
-		assert_eq!(wall(181.0) - wall(128.0), 2 << 20);
-		assert_eq!(wall(256.0), wall(181.0));
-		assert_eq!(wall(362.0) - wall(256.0), 8 << 20);
-		assert_eq!(wall(512.0), wall(362.0));
+		let at = |studs: f32| bytes(10.0 * reach(&camera, (1280, 720)) / studs);
+		assert_eq!([50.8, 32.0, 28.5, 16.0, 14.3].map(at), [87_408, 87_408, 349_552, 349_552, 1_398_128]);
 	}
 
+	/// From where client 0.751 loaded an opaque image of 1,024 pixels whole that spans 16 studs, and the versions half and a quarter as large: 24.7,
+	/// 49.4 and 98.8 studs in a window of 1280 x 720. A larger window asks for more by its area, a zoom for less than it enlarges.
+	#[test]
+	fn a_picture_loads_by_the_windows_area_and_the_field_of_view() {
+		let scene = pictured("Decal");
+		let from = |fov: f32, size: (u32, u32), studs: f32| {
+			let reach = reach(&Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, fov, 0.1), size);
+			image_bytes(&scene, false, &parts([(0, 16.0 * reach / studs)]))
+		};
+		// (BC1 chains down from 1,024, 512, 256 and 128 pixels)
+		let chains = [699_064, 174_776, 43_704, 10_936];
+		for (window, studs) in [((1280, 720), 24.7), ((1688, 780), 29.5), ((1920, 1080), 37.0)] {
+			for (at, chain) in chains.windows(2).enumerate() {
+				let studs = studs * (1 << at) as f32;
+				assert_eq!([from(70.0, window, studs * 0.99), from(70.0, window, studs * 1.01)], chain, "{window:?} {studs}");
+			}
+		}
+		// at 24 degrees the picture stands 3.3 times as large, and came whole from 2.05 to 2.17 times as far
+		assert_eq!([from(24.0, (1280, 720), 24.7 * 2.05), from(24.0, (1280, 720), 24.7 * 2.17)], chains[..2]);
+	}
+
+	/// Each reference to one image is a set of its own, as large as one picture of it stands: a Texture's tile 2 studs wide by default, a Decal's as
+	/// wide as the part's face. What the game preloads in the world counts whole, whether a view shows it or not.
 	#[test]
 	fn tiles_pixelated_images_and_multi_map_decals_keep_their_own_size() {
 		let mut model = ModelBuilder::new("Mem");
@@ -485,14 +521,20 @@
 		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("ResampleMode", Enum::from_u32(1)));
 		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("RoughnessMap", ContentId::from("rbxassetid://2")));
 		let scene = crate::scene::extract::extract(&model.into_document());
-		let mut memory = MemoryCollector::default();
-		memory.add_seen(0.0, &scene, &parts([(0, 110.0)]));
-		assert_eq!(memory.sets.len(), 3);
-		assert!(memory.sets.iter().all(|(_, pixels)| *pixels == 110.0));
+		let sizes = |mut memory: MemoryCollector, seen: &Seen| {
+			memory.add_seen(0.0, &scene, seen);
+			let mut sizes: Vec<f32> = memory.sets.iter().map(|(_, pixels)| *pixels).collect();
+			sizes.sort_by(f32::total_cmp);
+			sizes
+		};
+		assert_eq!(sizes(MemoryCollector::default(), &parts([(0, 110.0)])), [110.0, 110.0, 220.0]);
+		for (path, pixels) in [("Mem", f32::INFINITY), ("Mem.Host", f32::INFINITY), ("Mem.Ho", 0.0)] {
+			assert_eq!(sizes(MemoryCollector::preloading(&[path.to_string()]), &Seen::default()), [pixels; 3], "{path}");
+		}
 	}
 
 	/// A look's maps are one set: BC1 colour, BC3 normal, and metalness and roughness in one BC1 texture, where the upper bound counts both. Two
-	/// parts that wear it take it once, from the level nearest the larger of the two on the screen; a clear part takes none.
+	/// parts that wear it take it once, by the larger of the two on the screen; a clear part takes none.
 	#[test]
 	fn a_client_loads_a_looks_maps_as_one_set_at_the_level_its_size_asks_for() {
 		let dir = std::env::temp_dir().join(format!("r-object-memory-sets-test-{}", std::process::id()));
@@ -523,11 +565,12 @@
 		let whole = client(64.0, 4.0);
 		assert_eq!((whole.sets, whole.seen_sets), (1, 1));
 		assert_eq!((whole.seen_bytes, whole.world_bytes), (2_744 + 5_488 + 2_744, 2_744 + 5_488 + 2_744));
-		// 32 pixels: the 32 x 32 level and those below, 696 bytes in BC1; 24 is nearer to that than to 16
-		for pixels in [32.0, 24.0] {
-			assert_eq!(client(pixels, 4.0).seen_bytes, 696 + 1_392 + 696, "{pixels} px");
+		assert_eq!(client(4.0, 21.0).seen_bytes, whole.seen_bytes, "32 pixels are not one and a half times as many");
+		// of each map no less than what fits in 4 KB, all of a BC1 one here: a client's first step to a look of four such maps was these 6,880 bytes
+		for (near, far) in [(20.8, 4.0), (4.0, 0.0), (0.0, 0.0)] {
+			assert_eq!(client(near, far).seen_bytes, 2_744 + 1_392 + 2_744, "{near} and {far} px");
 		}
-		assert_eq!(client(32.0, 4.0).world_bytes, whole.world_bytes);
+		assert_eq!(client(20.8, 4.0).world_bytes, whole.world_bytes);
 		let unseen = measure(&scene, &meshes, &assets);
 		assert!(unseen.client.is_none(), "no views, no figure for them");
 		assert!(unseen.textures.desktop_bc_mip_bytes >= 2_744 + 5_488 + 2 * 2_744, "the upper bound counts metalness and roughness each");

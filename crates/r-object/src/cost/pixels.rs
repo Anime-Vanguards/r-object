@@ -14,7 +14,11 @@ use crate::render::camera::Camera;
 use crate::render::Layers;
 use crate::scene::{LightKind, Part, Scene};
 
-const NEON: u32 = 288;
+pub(super) const NEON: u32 = 288;
+
+/// How many layers of a tree's leaves at a pixel a card shades: those behind are hidden by what it has drawn before them, whatever the order. Client
+/// 0.751 takes as long for the leaves of 16 views of a map, 56 to 190 of these layers a pixel, as for ten see-through ones (notes/cost.md "Desktop GPU").
+pub const SHADED_LAYERS: f64 = 10.0;
 
 /// One view's pixel work.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +34,12 @@ pub struct ViewPixels {
 	pub part_blended_units: HashMap<usize, f64>,
 	/// Per part: light evaluations on its opaque pixels (each local light holding one, once).
 	pub part_light_pixels: HashMap<usize, u64>,
+	/// Per part: light evaluations on its blended fragments, by the lights that hold the opaque surface behind each (before the sky none).
+	pub part_blended_light: HashMap<usize, f64>,
+	/// Per solid part that its SurfaceAppearance's alpha cuts out: of `part_blended`, no more than [`SHADED_LAYERS`] a pixel. It is not in `part_blended_light`.
+	pub part_cut: HashMap<usize, f64>,
+	/// The lights (indices in `Scene::lights`) whose reach is in the view, whatever they light.
+	pub lamps: Vec<usize>,
 	/// Per item (index in `Analysis::items`) of an emitter, beam or trail: its blended fragments.
 	pub effect_blended: HashMap<usize, u64>,
 	pub effect_units: HashMap<usize, f64>,
@@ -65,6 +75,11 @@ pub fn shading_weight(part: &Part) -> f64 {
 /// What one blended fragment of a part (or its decal) costs.
 fn blended_weight(part: &Part) -> f64 {
 	if part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY) { weight::BLENDED_TEXTURED } else { weight::BLENDED }
+}
+
+/// Whether the alpha of its SurfaceAppearance cuts holes in a solid part, which hides what is behind the rest of it.
+fn cut_out(part: &Part) -> bool {
+	part.transparency <= 0.0 && part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY)
 }
 
 /// A light's volume: where it shades.
@@ -465,6 +480,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			x <= reach * tan * aspect * 1.05 && y <= reach * tan * 1.05
 		})
 		.collect();
+	out.lamps = lights.iter().map(|light| light.index).collect();
 	let light_charge = if quality.per_pixel_lights { weight::LIGHT } else { 0.0 };
 	let shadow_charge = if sun_shadows { weight::SUN_SHADOW } else { 0.0 };
 	let shade = |part: usize| scene.parts.get(part).map_or(weight::PLAIN, |part| shading_weight(part)) + shadow_charge;
@@ -472,11 +488,21 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 	let across = (0..width).map(|x| (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * tan * aspect).collect();
 	let rays = Rays { eye: camera.eye, right, up, look, near: camera.near, across };
 	let rise_of = |y: usize| (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
+	// (a pixel's layers are counted together: how many of them are cut out goes by how many of the view's are)
+	let cut_out = |part: usize| scene.parts.get(part).is_some_and(|part| cut_out(part));
+	let count_of = |only_cut: bool| layers.part_blended.iter().take(scene.parts.len()).enumerate().filter(|&(part, _)| !only_cut || cut_out(part)).map(|(_, &count)| count as u64).sum::<u64>();
+	let (all, cuts) = (count_of(false), count_of(true));
+	let share = cuts as f64 / all.max(1) as f64;
+	let (mut shaded, mut lit) = (0.0, 0.0);
 	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, |y, shown, reached| {
+		let from = y * width as usize;
+		for (&layers, &reached) in layers.blended.get(from..).unwrap_or_default().iter().zip(reached).filter(|(layers, _)| **layers > 0) {
+			shaded += (f64::from(layers) * share).min(SHADED_LAYERS);
+			lit += f64::from(layers) * (1.0 - share) * f64::from(reached);
+		}
 		if !maps {
 			return;
 		}
-		let from = y * width as usize;
 		for (((&part, &reached), lights), cost) in shown.iter().zip(reached).zip(&mut out.lights[from..]).zip(&mut out.cost[from..]) {
 			if part == 0 {
 				*cost = weight::SKY as f32;
@@ -514,6 +540,13 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			if layers > 0 {
 				out.cost[index] += (weight::BLENDED * layers as f64) as f32;
 			}
+		}
+	}
+	for (&part, &count) in &out.part_blended {
+		if cut_out(part) {
+			out.part_cut.insert(part, shaded * count as f64 / cuts as f64);
+		} else if lit > 0.0 {
+			out.part_blended_light.insert(part, lit * count as f64 / (all - cuts) as f64);
 		}
 	}
 	// effects: their quads and ribbons against the opaque depth
@@ -786,6 +819,34 @@ mod tests {
 				sum += step;
 			}
 		}
+	}
+
+	/// Of a tree's leaves a pixel shades [`SHADED_LAYERS`] layers, of the see-through part among them every one, each under every light there.
+	#[test]
+	fn a_card_shades_ten_layers_of_leaves_and_no_more() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::Enum};
+		let mut model = ModelBuilder::new("Map");
+		let floor = model.part(&PartSpec { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
+		let leaves = model.child(model.model, InstanceBuilder::new("MeshPart").with_property("Size", rbx_dom_weak::types::Vector3::new(4.0, 4.0, 4.0)));
+		model.child(leaves, InstanceBuilder::new("SurfaceAppearance").with_property("AlphaMode", Enum::from_u32(ALPHA_TRANSPARENCY)));
+		model.part(&PartSpec { transparency: 0.5, ..Default::default() });
+		model.child(floor, InstanceBuilder::new("PointLight").with_property("Range", 60.0f32).with_property("Brightness", 1.0f32));
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let state = std::env::temp_dir().join(format!("r-object-leaves-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let analysis = Analysis::new(&scene, &document, &assets, &Default::default());
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 20.0, 20.0], target: [0.0; 3], fov: 70.0 }.place(None, 4, 1);
+		// two pixels of floor 25 studs away, one under 40 layers and one under 4, then the sky under 20: of each four, three are leaves
+		let near = camera.near / 25.0;
+		let layers = Layers { width: 4, height: 1, opaque: vec![1, 1, 0, 0], depth: vec![near, near, 0.0, 0.0], blended: vec![40, 4, 20, 0], part_blended: vec![0, 48, 16] };
+		let counted = view(&scene, &analysis, &[], &camera, &layers, &Quality::of_scale(21, None, false), false, true);
+		let _ = std::fs::remove_dir_all(&state);
+		assert_eq!(scene.parts.iter().map(|part| cut_out(part)).collect::<Vec<_>>(), [false, true, false]);
+		assert_eq!(counted.part_cut, HashMap::from([(1, 10.0 + 3.0 + 10.0)]));
+		assert_eq!((counted.lamps.as_slice(), &counted.lights[..]), (&[0][..], &[1, 1, 0, 0][..]));
+		assert_eq!(counted.part_blended_light, HashMap::from([(2, 10.0 + 1.0)]));
 	}
 
 	#[test]

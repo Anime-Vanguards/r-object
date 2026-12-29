@@ -5,8 +5,8 @@
 //! - Each of the four maps serves a slice of the view ([`MAPS`]). It holds the groups whose way to the light passes through the ball round
 //!   that slice, if their shadow may meet the view ([`Sight`]), and of those the single parts within its window.
 //! - A change has the maps that hold its group drawn again in its frame, a part that comes to a group or leaves it in the next one too. The
-//!   group is recent for 300 frames after that and after a map first took it in ([`rested`]). While [`LAYERED`] looks are at rest round a map, the
-//!   recent groups alone are drawn, over a copy of the others; else all of it.
+//!   group is recent for 300 frames after that and after a map first took it in ([`rested`]). While enough of those in a map are at rest, three in
+//!   the nearest and three more in each farther one ([`LAYERED`]), the recent groups alone are drawn, over a copy of the others; else all of it.
 //! - All of a map is drawn again when its window moves: the first map's with the camera, the farther ones' in steps, all of them with the field
 //!   of view and as the light turns ([`Window`]). After a turn of the light nothing is at rest: every group is recent for 300 frames.
 //! - The first map is blurred and copied as one piece, a farther one by those of its tiles that changed and may show ([`Ball::tiles`]).
@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use glam::{BVec2, Vec2, Vec3, Vec3Swizzles};
 
 use super::groups::{Caster, FRAME, Group, Groups, rested};
-use super::{Bounds, View};
+use super::{Bounds, Skylit, View};
 use crate::cost::Count;
 
 /// A map, by the slice of the view it serves.
@@ -48,14 +48,16 @@ const TILES: f32 = 16.0;
 const FARTHEST: f32 = 600.0;
 /// How far a shadow is taken to fall.
 const FALL: f32 = 2000.0;
-/// How many looks have to be at rest round a map for the recent groups to be drawn over a copy of the others, each counted once in every
-/// group. Fourteen are too few.
-const LAYERED: usize = 15;
+/// How many groups in a map have to be at rest for the recent ones to be drawn over a copy of the others, for each step of its distance: 3, 6, 9 and 12.
+/// Each counts once, whatever it holds, seen or not, casting or not.
+const LAYERED: usize = 3;
 /// Trial half-width of the last map across the light, in radii. Two rows of casters put it between 1.00803 and 1.00963.
 const LAST_SIDE: f32 = 1.009;
 /// The height of the light above which its maps lie by the world's Z: by the recordings one of 0.73 does, of 0.65, 0.60 and less not. (The lights' ways turn
 /// at 0.7, `lamps::Way`.)
 const STEEP: f32 = 0.7;
+/// The tiles of a map. The nearest one is gone over in one piece as large.
+pub(super) const WHOLE: u64 = 64;
 /// How far the light turns before the maps are drawn for it: 0.036 degrees redraws nothing, 0.3 does.
 const TURN: f32 = 1e-3;
 /// The triangles of a tile in a draw that blurs a map or copies one.
@@ -105,11 +107,6 @@ impl Laid {
 	/// How far it stands from the light's ray through `place`.
 	fn beside(&self, place: Vec3) -> f32 {
 		((self.middle - place).xy().abs() - self.half.xy()).max(Vec2::ZERO).length()
-	}
-
-	/// Whether a ball lies on its way along the light, before it or behind it.
-	fn passes(&self, ball: &Ball) -> bool {
-		self.beside(ball.middle) <= ball.reach
 	}
 
 	/// Whether its shadow or the box itself meets a ball.
@@ -235,6 +232,8 @@ pub(super) struct Held {
 	turned: Option<f32>,
 	/// The frame drawn last.
 	at: Option<f32>,
+	/// What the maps drawn again in it went through.
+	pub lit: Skylit,
 }
 
 struct Kept {
@@ -243,14 +242,11 @@ struct Kept {
 	/// When any of it changed last, and when a part came or left.
 	changed: f32,
 	came: f32,
-	/// When a map first took it in, and when a map's ball first lay on its way along the light, whether its shadow may show or not.
+	/// When a map first took it in.
 	met: Option<f32>,
-	near: Option<f32>,
 	/// Whether the maps that hold it are drawn in this frame.
 	due: bool,
 	recent: bool,
-	/// Whether it counts as at rest for the maps on its way.
-	still: bool,
 	/// Whether it has a casting look or a caster, even one too small for a map.
 	casting: bool,
 	/// Whether passing into or out of the recent layer affects the copy in this frame.
@@ -281,6 +277,7 @@ impl Held {
 			self.note(before, was, at - 2.0 * FRAME);
 		}
 		self.at = Some(at);
+		self.lit = Skylit { casts: now.light.is_some(), ..Skylit::default() };
 		let redraw = self.turn(now.light, at) || before.light.is_none();
 		self.note(now, view, at);
 		let mut drawn = Count::default();
@@ -293,9 +290,8 @@ impl Held {
 		let eye = axes.along(view.eye);
 		let planes = view.planes.map(|plane| axes.along(plane));
 		let sight = Sight::of(view, &axes);
-		let world: Vec<(&Group, Laid, &Kept)> =
-			now.groups.0.iter().filter_map(|(key, group)| Some((group, axes.lay(group.bounds?), self.groups.get(key)?))).filter(|(_, laid, _)| sight.frames(laid)).collect();
-		let groups: Vec<&(&Group, Laid, &Kept)> = world.iter().filter(|(_, laid, _)| sight.shows(laid)).collect();
+		let laid = now.groups.0.iter().filter_map(|(key, group)| Some((group, axes.lay(group.bounds?), self.groups.get(key)?)));
+		let groups: Vec<(&Group, Laid, &Kept)> = laid.filter(|(_, laid, _)| sight.shows(laid)).collect();
 		// (what changed or left has its shadow taken out where it was)
 		let changed = before.groups.0.iter().filter(|(key, group)| now.groups.0.get(*key).is_none_or(|now| now.state != group.state));
 		let left: Vec<Laid> = changed.filter_map(|(_, group)| Some(axes.lay(group.bounds?))).filter(|laid| sight.shows(laid)).collect();
@@ -305,10 +301,12 @@ impl Held {
 			if whole {
 				*held = Some(window);
 			}
-			let inside: Vec<&(&Group, Laid, &Kept)> = groups.iter().copied().filter(|(_, laid, _)| laid.meets(&ball)).collect();
+			let inside: Vec<&(&Group, Laid, &Kept)> = groups.iter().filter(|(_, laid, _)| laid.meets(&ball)).collect();
 			if !whole && !inside.iter().any(|(_, _, kept)| kept.due) && !left.iter().any(|laid| laid.meets(&ball)) {
 				continue;
 			}
+			self.lit.maps += 1;
+			self.lit.parts += inside.iter().map(|(group, ..)| group.all).sum::<u64>();
 			let mut showing = Vec::new();
 			let tiles = if map.near == 0.0 {
 				1
@@ -322,6 +320,7 @@ impl Held {
 				let changed: Vec<&Laid> = due.chain(left.iter().filter(|laid| laid.meets(&ball))).collect();
 				ball.tiles(eye, &planes, Some(&changed))
 			};
+			let ground = if map.near == 0.0 { WHOLE } else { tiles };
 			let side = if step + 1 == MAPS.len() { LAST_SIDE } else { map.window };
 			// (only the first map was seen to go past its ball along the light: a caster at 1.024 R in it, none at 1.001 to 1.019 in the others)
 			let end = map.window;
@@ -338,9 +337,13 @@ impl Held {
 					}
 				}
 			}
-			if world.iter().filter(|(_, laid, kept)| kept.still && laid.passes(&ball)).map(|(group, _, _)| group.copies()).sum::<usize>() >= LAYERED {
+			if inside.iter().filter(|(_, _, kept)| !kept.recent).count() >= LAYERED * (step + 1) {
 				// (a draw copies the others, two blur the map)
-				drawn.add(recent.batches.len() as u64 + 3, recent.triangles + 3 * QUAD * tiles);
+				// (the nearest map is copied by one triangle, as a lamp's is)
+				let copy = if map.near == 0.0 { 1 } else { QUAD * tiles };
+				drawn.add(recent.batches.len() as u64 + 3, recent.triangles + 2 * QUAD * tiles + copy);
+				self.lit.blurred += 2 * ground;
+				self.lit.copied += ground;
 				// With every tile already due, try keeping the copy through a wider view on the same grid.
 				// Keep the regular redraw rules for relights, turns, zooms and layer changes.
 				let covered = !redraw && map.near > 0.0 && view.tall == was.tall && view.wide == was.wide
@@ -353,11 +356,13 @@ impl Held {
 					whole
 				};
 				if refresh || inside.iter().any(|(_, _, kept)| kept.turned) {
+					self.lit.remade += ground;
 					drawn.add(others.batches.len() as u64, others.triangles);
 				}
 			} else {
 				let blur = if inside.is_empty() { 1 } else { 2 };
 				drawn.add(others.batches.union(&recent.batches).count() as u64 + blur, others.triangles + recent.triangles + blur * QUAD * tiles);
+				self.lit.blurred += blur * ground;
 			}
 		}
 		drawn
@@ -381,7 +386,7 @@ impl Held {
 		let axes = sky.light.map(Axes::of);
 		let taken = axes.as_ref().map(|axes| (axes, Sight::of(view, axes), MAPS.each_ref().map(|map| map.ball(view, axes))));
 		for (&key, group) in &sky.groups.0 {
-			let kept = self.groups.entry(key).or_insert(Kept { state: group.state, parts: group.parts, changed: first, came: first, met: None, near: None, due: false, recent: false, still: false, casting: false, turned: false });
+			let kept = self.groups.entry(key).or_insert(Kept { state: group.state, parts: group.parts, changed: first, came: first, met: None, due: false, recent: false, casting: false, turned: false });
 			if kept.state != group.state {
 				(kept.state, kept.changed) = (group.state, at);
 			}
@@ -392,18 +397,13 @@ impl Held {
 				&& let (Some((axes, sight, balls)), Some(bounds)) = (&taken, group.bounds)
 			{
 				let laid = axes.lay(bounds);
-				if kept.near.is_none() && sight.frames(&laid) && balls.iter().any(|ball| laid.passes(ball)) {
-					kept.near = Some(first);
-				}
 				if sight.shows(&laid) && balls.iter().any(|ball| laid.meets(ball)) {
 					kept.met = Some(first);
 				}
 			}
 			kept.due = kept.changed == at || at - kept.came < 1.5 * FRAME;
 			let changed = kept.changed.max(kept.came + FRAME);
-			let rests = |since: Option<f32>| !fresh && rested(at, since.unwrap_or(at).max(changed));
-			kept.still = rests(kept.near);
-			let recent = !rests(kept.met);
+			let recent = fresh || !rested(at, kept.met.unwrap_or(at).max(changed));
 			// A noncasting cell still dirties tiles. Keep the old look for a frame so losing the last caster clears its shadow.
 			let casting = !group.looks.is_empty() || !group.casters.is_empty();
 			kept.turned = recent != kept.recent && (kept.casting || casting);
@@ -518,6 +518,12 @@ mod tests {
 		sky.groups.take(Part { referent, rig: None, cell: crate::lod::group_cell(place).unwrap(), bounds, state, shown: true, look: Some(triangles), casters: vec![caster] });
 	}
 
+	/// A part that nobody sees and that casts nothing.
+	fn bare(sky: &mut Sky, referent: Ref, place: Vec3) {
+		let bounds = (place - 1.0, place + 1.0);
+		sky.groups.take(Part { referent, rig: None, cell: crate::lod::group_cell(place).unwrap(), bounds, state: 0, shown: false, look: None, casters: Vec::new() });
+	}
+
 	fn lit(light: Vec3) -> Sky {
 		Sky { light: Some(light), ..Sky::default() }
 	}
@@ -630,17 +636,18 @@ mod tests {
 	}
 
 	#[test]
-	fn a_copy_takes_fifteen_looks_at_rest_round_a_map() {
-		// (client 0.751: fourteen cells in the last map's view, two beside it and five blocks 3,000 studs below. As the block that moves has been
-		// in one or two of the cells the last map is a copy, once it has been in three not. Its balls are too small to draw in that map, and the
-		// third map's 7 cells are too few)
+	fn a_copy_of_the_last_map_takes_twelve_cells_at_rest_in_it() {
+		// (client 0.751: fourteen cells in the last map, two beside it and five blocks 3,000 studs below. As the block that moves has been in one or two
+		// of the cells the last map is a copy, once it has been in three not. Its balls are too small to draw in that map, and the third map's 7 cells are
+		// too few)
 		let mut field = Field::new(0.8, 2, 4, &NEAR);
 		field.idle = (0..5).map(|_| Ref::new()).collect();
 		assert_eq!(field.shaken((0.0, -2.0), 320)[1..], [(6, 23_780), (7, 23_782)]);
 		for (cell, drawn) in [((1.0, -2.0), (7, 23_782)), ((1.0, -3.0), (2, 4)), ((0.0, -2.0), (6, 23_780))] {
 			assert_eq!(field.shaken(cell, 20).last(), Some(&drawn), "{cell:?}");
 		}
-		// (sixteen cells 448 studs ahead and a block that trembles behind them, the cells taken away one by one: few balls or many, they count alike)
+		// (sixteen cells 448 studs ahead, the four outer ones beside the map, and a block that trembles behind them, the cells taken away one by one: few
+		// balls or many, they count alike)
 		let mut field = sixteen_cells();
 		let (level, block) = (view(SPOT, 0.0, 0.0, 70.0), (0.0, -634.0 / 128.0));
 		for _ in 0..330 {
@@ -726,30 +733,43 @@ mod tests {
 		assert!(held.groups.values().next().unwrap().turned);
 	}
 
+	/// A tower of cells over the eye taken down from its top, a block that trembles in the eye's own cell (copy_rule, client 0.751): each cell holds a
+	/// ball for the last map, two more for the third, four more for the second and eight more for the first.
 	#[test]
-	fn a_look_counts_once_in_every_group() {
-		// (standing replays of a battle: maps with 7 to 13 cells at rest were copies, each cell of many meshes)
-		let copied = |cells: usize, looks: u64| {
-			let balls: Vec<(Ref, usize, u64)> = (0..cells).flat_map(|cell| (0..looks).map(move |look| (Ref::new(), cell, look))).collect();
-			let (block, level) = (Ref::new(), view(SPOT, 0.0, 0.0, 70.0));
+	fn a_map_takes_a_copy_by_the_cells_at_rest_in_it() {
+		let eye = SPOT + Vec3::X * 4_160.0;
+		let (level, ahead) = (view(eye, 0.0, 0.0, 70.0), eye - Vec3::Z * 28.0);
+		let balls: Vec<f32> = [(1, 2.0), (2, 0.7), (4, 0.24), (8, 0.19)].into_iter().flat_map(|(count, size)| std::iter::repeat_n(size, count)).collect();
+		let tower: Vec<Vec<Ref>> = (0..12).map(|_| balls.iter().map(|_| Ref::new()).collect()).collect();
+		let (block, beside) = (Ref::new(), Ref::new());
+		let drawn = |cells: usize, also: bool| {
 			let world = |state: u64| {
 				let mut sky = lit(Vec3::NEG_Y);
-				for &(referent, cell, look) in &balls {
-					cube(&mut sky, referent, SPOT + Vec3::new(cell as f32 * 128.0 - 192.0, 6.0, -448.0), 2.0, BALL + look, 0);
+				for (cell, held) in tower[..cells].iter().enumerate() {
+					for (n, (&referent, &size)) in held.iter().zip(&balls).enumerate() {
+						let place = Vec3::new((n % 5) as f32 * 2.4 - 4.8, (cell + 2) as f32 * 64.0, (n / 5) as f32 * 2.4 - 2.4);
+						cube(&mut sky, referent, ahead + place, size, BALL, 0);
+					}
 				}
-				cube(&mut sky, block, SPOT + Vec3::new(64.0, 12.0, -576.0), 2.0, 12, state);
+				if also {
+					bare(&mut sky, beside, ahead + Vec3::Y * 64.0);
+				}
+				cube(&mut sky, block, ahead + Vec3::Y * 4.0, 2.0, 12, state);
 				sky
 			};
-			// The first move takes the block out of the stored layer. Only the next move can reuse that layer.
-			let mut held = Held::default();
-			let first = world(1);
-			let changed = held.drawn(&first, &world(0), &level, &level, 1.0);
-			assert!(changed.triangles >= BALL);
+			let (first, mut held) = (world(1), Held::default());
+			held.drawn(&first, &world(0), &level, &level, 1.0);
 			let count = held.drawn(&world(2), &first, &level, &level, 1.0 + FRAME);
-			assert!(count.triangles >= 12);
-			count.triangles < BALL
+			(count.draws, count.triangles)
 		};
-		assert_eq!([copied(3, 5), copied(2, 7), copied(1, 15), copied(1, 14)], [true, false, true, false]);
+		let read = [(12, (16, 71)), (11, (16, 4_821)), (9, (16, 3_957)), (8, (16, 13_891)), (6, (16, 10_435)), (5, (16, 23_825)), (3, (16, 14_321)), (2, (16, 22_528)), (0, (12, 64))];
+		for (cells, client) in read {
+			assert_eq!(drawn(cells, false), client, "{cells} cells");
+		}
+		// (with ten blocks that nobody sees and that cast nothing in a cell of their own each map goes over to a copy a cell sooner)
+		for (cells, client) in [(11, (16, 71)), (10, (16, 4_389)), (8, (16, 3_525)), (7, (16, 12_163)), (5, (16, 8_707)), (4, (16, 19_073)), (2, (16, 9_569)), (1, (16, 11_296))] {
+			assert_eq!(drawn(cells, true), client, "{cells} cells and one that casts nothing");
+		}
 	}
 
 	#[test]
@@ -826,16 +846,17 @@ mod tests {
 		// Five resting casters in four batches. Change the mover once before panning.
 		let parts = [4_854, 2_584, 2_584, 536, 464].map(|n| (Ref::new(), n));
 		let mover = Ref::new();
+		let rest: Vec<Ref> = (0..LAYERED * MAPS.len()).map(|_| Ref::new()).collect();
 		let price = |eye: Vec3, fov: f32, size: f32, add: bool| {
 			let world = |state: u64| {
 				let mut sky = lit(Vec3::NEG_Y);
 				for (id, triangles) in parts {
 					cube(&mut sky, id, SPOT + Vec3::new(1.0, 6.0, -12.0), 4.0, triangles, 0);
 				}
-				let group = sky.groups.0.values_mut().next().unwrap();
-				let more = LAYERED - group.copies();
-				group.looks.extend(0..more as u64);
-				assert_eq!(group.copies(), LAYERED);
+				// (enough cells at rest over it for a copy of every map)
+				for (cell, &referent) in rest.iter().enumerate() {
+					bare(&mut sky, referent, SPOT + Vec3::new(1.0, 64.0 * (cell + 2) as f32, -12.0));
+				}
 				cube(&mut sky, mover, SPOT + Vec3::new(-1.0, 6.0, -12.0), size, 12, state);
 				sky
 			};
@@ -856,7 +877,7 @@ mod tests {
 		// and a mover over a few tiles, a zoom (which has two more maps drawn again) or a new caster has them drawn as ever.
 		let [kept, stepped] = [pan, rise].map(|eye| price(eye, 70.0, 256.0, false));
 		let (few, zoomed, new) = (price(pan, 70.0, 2.0, false), price(pan, 69.9, 256.0, false), price(pan, 70.0, 256.0, true));
-		assert_eq!([kept, stepped, few, zoomed, new], [(20, 11_490), (24, 22_518), (24, 22_416), (32, 45_054), (36, 46_284)]);
+		assert_eq!([kept, stepped, few, zoomed, new], [(20, 11_489), (24, 22_517), (24, 22_415), (32, 45_053), (36, 46_283)]);
 	}
 
 	#[test]
@@ -1013,6 +1034,10 @@ mod tests {
 		assert_eq!(since(turned(0.0), turned(0.036)), Count::default());
 		// (157 of the maps' tiles may show)
 		assert_eq!(since(turned(0.0), turned(0.3)), Count { draws: 4 * 3, triangles: 4 * 12 + 4 * 157 });
+		// (two blurs go over the 156 of the three farther maps, and over all of the nearest)
+		let mut held = Held::default();
+		held.drawn(&world(turned(0.3), block), &world(turned(0.0), block), &level, &level, 1.0);
+		assert_eq!((held.lit.maps, held.lit.blurred, held.lit.copied), (4, 2 * (156 + WHOLE), 0));
 		assert_eq!(since(turned(0.0), None), Count::default());
 	}
 }

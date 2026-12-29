@@ -253,7 +253,7 @@ pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds
 		.zip(pixels.par_iter())
 		.map(|((cost, (camera, _, _)), counted)| attribute::view(scene, &analysis, &owners, ids, cost, camera, counted.as_ref(), &setup.preset, &setup.quality))
 		.collect();
-	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, &setup.renderer.assets, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, _, height), cost)| (camera, *height, cost)))));
+	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, &setup.renderer.assets, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 	Ok(Costed { analysis, owners, costs, pixels, works, frames, shown, memory })
 }
 
@@ -417,7 +417,7 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		if let Some(worst) = worst {
 			lines.push(format!("worst view: {} {} ({:.2} gpuUnits, {:.0} draws, {:.0}k triangles)", worst.name, ms(worst.total.ms), worst.total.gpu_units, worst.total.draws, worst.total.triangles / 1000.0));
 		}
-		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and eight recordings (5.1 % off a view at the median, 6.0 % on a map left out of the fit); desktop GPU ms is one fast desktop card's at full clock (8.1 % off a view on average) and is not in ms; findings rank by combined CPU + gpuUnits share".into());
+		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms; findings rank by combined CPU + gpuUnits share".into());
 	}
 	if let Some(memory) = memory {
 		lines.push(memory::summary_line(memory, !desktop));

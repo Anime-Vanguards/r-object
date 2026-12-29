@@ -85,6 +85,7 @@ r-object video Effect.rbxm \
 ### Top-level fields
 
 - **`time`:** Target render timestamp in seconds (for `r-object render`).
+- **`preloaded`:** Paths of what a script gave `ContentProvider:PreloadAsync` while it was in the world: its pictures load whole, seen or not. Leave out what was preloaded elsewhere, as in `ReplicatedStorage`: its pictures reach the graphics memory only when a view shows them. It changes only the loading and memory figures of `r-object cost`.
 - **`prewarm`:** Seconds to pre-simulate emitters and trails that start enabled in the file before `t = 0`.
 - **`frames`:** When the world updates, in seconds after the start (Studio's rendered frames, as a capture recorded them). Trails take a point at each, and every event happens at the first frame at or after its time. A moment drawn up to 0.1 ms before one of these frames is that frame, its events included: a recording writes its times rounded (0.51667 for frame 31 of 60 a second), and a clip's moment 31/60 s is that frame. `r-object` sorts the times and ignores negative ones. Default: every 1/60 s from 0.
 - **`actions`:** Events firing at `at` seconds on `target` and matching descendants (optionally filtered by `class`, including subclasses):

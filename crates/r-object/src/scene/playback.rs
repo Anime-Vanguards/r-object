@@ -135,6 +135,10 @@ pub struct Playback {
 	/// Empty: every emitter runs all along.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub viewer: Vec<ViewerKey>,
+	/// What the game had `ContentProvider:PreloadAsync` load while it stood in the world, by path, with all under it: a client then holds its
+	/// pictures whole and not as large as they are seen (a desktop timeline's `loading`; nothing else reads it).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub preloaded: Vec<String>,
 	/// Where the picture is drawn from when there is no `viewer` (a still's camera): trails space their
 	/// points by their distance from it ([`Resolved::apply_history`]). None: as from up close.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4154,6 +4158,9 @@ impl Playback {
 		}
 		if overlay.prewarm != 0.0 {
 			self.prewarm = overlay.prewarm;
+		}
+		if !overlay.preloaded.is_empty() {
+			self.preloaded = overlay.preloaded;
 		}
 	}
 

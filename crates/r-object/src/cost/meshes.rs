@@ -131,18 +131,40 @@ pub struct MeshStats {
 	pub vertices: u32,
 	/// Index count across all LODs (`mesh.indices.len()`).
 	pub indices: u32,
-	/// Vertex buffer bytes estimated from Roblox's recorded FileMesh binary layout (`notes/mesh.md`:
-	/// 12 B position, 12 B normal, 8 B UV, 4 B packed tangent, 4 B RGBA color; 40 B full vertex).
+	/// Distinct vertices for each triangle at full detail: how often a card runs a vertex for one it draws.
+	pub vertices_a_triangle: f32,
+	/// How many of its pictures lie along a unit of its surface at full detail, in the mesh's own size: the root of the UVs' area over the
+	/// surface's (0: no UVs).
+	pub pictures: f32,
+	/// What a client's memory holds of its vertices and of its indices, of all levels ([`mesh_bytes`]).
 	pub vertex_bytes: u64,
-	/// Assumed index buffer GPU bytes (u16 when `vertices <= 65535`, else u32; FileMesh stores u32).
 	pub index_bytes: u64,
 	/// Skinning bytes estimated from FileMesh packed envelopes (`4 B` joints + `4 B` weights per
 	/// vertex) plus an assumed `64 B` per bone matrix counted once per unique mesh (a client poses
 	/// each skinned instance separately).
 	pub skinning_bytes: u64,
-	/// Upper-bound estimated GPU geometry bytes (`vertex_bytes + index_bytes + skinning_bytes`;
-	/// client GPU mesh layout is not recorded in `notes/mesh.md`).
+	/// All that a client's memory holds of it (`vertex_bytes + index_bytes + skinning_bytes` and [`MESH_BYTES`]).
 	pub gpu_bytes: u64,
+}
+
+/// What a client keeps of each mesh beside its vertices and indices.
+const MESH_BYTES: u64 = 1_904;
+
+/// The bytes a client's memory holds of a mesh's vertices and of its indices, all levels together (`Stats:GetMemoryUsageMbForTag(GraphicsMeshParts)`,
+/// notes/cost.md "Memory"): 40 a vertex whatever the file leaves out (12 of position, 12 of normal, 8 of UV, 4 of tangent, 4 of colour) and 4 an index,
+/// each in a heap block of its own.
+fn mesh_bytes(vertices: u32, indices: u32) -> [u64; 2] {
+	[40 * u64::from(vertices), 4 * u64::from(indices)].map(block)
+}
+
+/// What a heap block for so many bytes takes: its sizes step as those of mimalloc (open source, MIT) do, four a doubling up to 128 KiB and whole pages of
+/// 4 KiB beyond.
+fn block(bytes: u64) -> u64 {
+	let bytes = bytes.max(8);
+	if bytes > 128 << 10 {
+		return bytes.next_multiple_of(4 << 10);
+	}
+	bytes.next_multiple_of((bytes.next_power_of_two() / 8).max(8))
 }
 
 /// Every mesh, union and file mesh the scene's parts draw, decoded once (in parallel); failures
@@ -352,11 +374,17 @@ pub fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats {
 		})
 		.collect::<std::collections::HashSet<_>>()
 		.len() as u32;
+	let corners = indices.iter().collect::<std::collections::HashSet<_>>().len();
 	let full = positions <= OCCLUDER_POSITIONS;
 	let mut triangles = Vec::with_capacity(if full { indices.len() / 3 } else { 0 });
+	let (mut surface, mut pictured) = (0.0, 0.0);
 	for triangle in indices.chunks_exact(3) {
 		let [a, b, c] = [position(triangle[0]), position(triangle[1]), position(triangle[2])];
 		let normal = (b - a).cross(c - a);
+		if let [Some(u), Some(v), Some(w)] = [0, 1, 2].map(|corner| mesh.uvs.get(triangle[corner] as usize).map(|&uv| glam::Vec2::from(uv))) {
+			surface += f64::from(normal.length());
+			pictured += f64::from((v - u).perp_dot(w - u).abs());
+		}
 		if normal.length_squared() > 0.0 {
 			// NormalId order: Right +X, Top +Y, Back +Z, Left -X, Bottom -Y, Front -Z
 			let normal = normal.normalize();
@@ -381,25 +409,9 @@ pub fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats {
 	}
 	let vertices = mesh.positions.len() as u32;
 	let indices_count = mesh.indices.len() as u32;
-	// Roblox FileMesh binary vertex layout (notes/mesh.md): 12 B pos, 12 B normal, 8 B UV,
-	// 4 B packed tangent, 4 B RGBA color (40 B full vertex). Client GPU layout is unrecorded.
-	let mut stride = 12u64;
-	if !mesh.normals.is_empty() {
-		stride += 12;
-	}
-	if !mesh.uvs.is_empty() {
-		stride += 8;
-	}
-	if !mesh.tangents.is_empty() {
-		stride += 4;
-	}
-	if !mesh.colors.is_empty() {
-		stride += 4;
-	}
-	let vertex_bytes = u64::from(vertices) * stride;
-	let index_bytes = u64::from(indices_count) * if vertices > 65_535 { 4 } else { 2 };
+	let [vertex_bytes, index_bytes] = mesh_bytes(vertices, indices_count);
 	let skinning_bytes = mesh.skinning.as_ref().map_or(0, |skin| skin.joints.len() as u64 * 4 + skin.weights.len() as u64 * 4 + skin.bones.len() as u64 * 64);
-	let gpu_bytes = vertex_bytes + index_bytes + skinning_bytes;
+	let gpu_bytes = vertex_bytes + index_bytes + skinning_bytes + MESH_BYTES;
 	MeshStats {
 		lods,
 		performance: Vec::new(),
@@ -415,6 +427,8 @@ pub fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats {
 		file_bytes,
 		vertices,
 		indices: indices_count,
+		vertices_a_triangle: corners as f32 / (indices.len() / 3).max(1) as f32,
+		pictures: if surface > 0.0 { (pictured / surface).sqrt() as f32 } else { 0.0 },
 		vertex_bytes,
 		index_bytes,
 		skinning_bytes,
@@ -535,7 +549,7 @@ mod tests {
 		let stats = stats_of(&flat, 0);
 		assert_eq!(stats.facing, [0, 2, 0, 0, 0, 0]);
 		assert_eq!(stats.facing_positive, [0, 2, 0, 0, 0, 0]);
-		assert_eq!((stats.vertices, stats.indices, stats.vertex_bytes, stats.index_bytes, stats.gpu_bytes), (6, 6, 72, 12, 84));
+		assert_eq!((stats.vertices, stats.indices, stats.vertex_bytes, stats.index_bytes, stats.gpu_bytes), (6, 6, 256, 24, 2_184));
 
 		// Asymmetric tilted mesh: distinct triangle count per NormalId face (Right=1, Top=2, Back=3,
 		// Left=4, Bottom=5, Front=6) so swapping any two faces fails, and tilted normals ensure
@@ -635,22 +649,43 @@ mod tests {
 		assert_eq!(detail(&arrow).faces, 2);
 	}
 
+	/// Uploaded meshes put into an empty place one at a time, Studio 0.751: what its GraphicsMeshParts grew by, to the byte.
 	#[test]
-	fn full_vertex_layout_matches_recorded_40_byte_filemesh_stride() {
-		let mut mesh = mesh_from_tris(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
-		mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
-		mesh.uvs = vec![[0.0, 0.0]; 3];
-		mesh.tangents = vec![[1.0, 0.0, 0.0, 1.0]; 3];
-		mesh.colors = vec![[255, 255, 255, 255]; 3];
-		let stats = stats_of(&mesh, 200);
-		// 12 + 12 + 8 + 4 + 4 = 40 B/vertex (FileMesh packed tangent), 3*2 = 6 B u16 indices
-		assert_eq!(stats.vertex_bytes, 3 * 40);
-		assert_eq!(stats.index_bytes, 6);
-		assert_eq!(stats.gpu_bytes, 126);
+	fn a_mesh_takes_what_the_client_counted_of_it() {
+		let read = [
+			(24, 36, 3_088),
+			(52, 132, 5_104),
+			(66, 348, 6_512),
+			(340, 384, 17_776),
+			(392, 2_610, 30_576),
+			(396, 2_850, 30_576),
+			(557, 4_701, 46_960),
+			(574, 5_076, 46_960),
+			(604, 2_106, 36_720),
+			(871, 2_184, 53_104),
+			(897, 8_940, 83_824),
+			(7_383, 15_105, 366_448),
+		];
+		for (vertices, indices, bytes) in read {
+			assert_eq!(mesh_bytes(vertices, indices).iter().sum::<u64>() + MESH_BYTES, bytes, "{vertices} vertices, {indices} indices");
+		}
 	}
 
 	#[test]
-	fn skinned_mesh_and_large_index_buffer_bytes_follow_recorded_layout() {
+	fn a_file_that_leaves_vertex_data_out_takes_as_much_as_a_full_one() {
+		let bare = mesh_from_tris(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
+		let mut full = bare.clone();
+		full.normals = vec![[0.0, 0.0, 1.0]; 3];
+		full.uvs = vec![[0.0, 0.0]; 3];
+		full.tangents = vec![[1.0, 0.0, 0.0, 1.0]; 3];
+		full.colors = vec![[255, 255, 255, 255]; 3];
+		for stats in [stats_of(&bare, 200), stats_of(&full, 200)] {
+			assert_eq!((stats.vertex_bytes, stats.index_bytes, stats.gpu_bytes), (128, 16, 2_048));
+		}
+	}
+
+	#[test]
+	fn skinned_and_large_meshes_take_their_bytes() {
 		let mut skinned = mesh_from_tris(&[
 			[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
 			[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -666,14 +701,9 @@ mod tests {
 		});
 		let stats = stats_of(&skinned, 512);
 		assert!(stats.skinned);
-		// 6 verts * (12+12+8 = 32 B) = 192 B; 6 indices * 2 B = 12 B;
-		// skinning: 6*4 B joints + 6*4 B weights + 5*64 B bone matrices = 368 B.
-		assert_eq!(stats.vertex_bytes, 192);
-		assert_eq!(stats.index_bytes, 12);
-		assert_eq!(stats.skinning_bytes, 6 * 4 + 6 * 4 + 5 * 64);
-		assert_eq!(stats.gpu_bytes, 192 + 12 + 368);
+		// (skinning: 6*4 B joints + 6*4 B weights + 5*64 B bone matrices = 368 B)
+		assert_eq!((stats.vertex_bytes, stats.index_bytes, stats.skinning_bytes, stats.gpu_bytes), (256, 24, 368, 2_552));
 
-		// Meshes over 65,535 vertices use 4-byte u32 indices.
 		let mut large = r_object_mesh::Mesh::default();
 		large.positions = vec![[0.0, 0.0, 0.0]; 65_536];
 		large.positions[1] = [1.0, 0.0, 0.0];
@@ -681,7 +711,6 @@ mod tests {
 		large.indices = vec![0, 1, 2];
 		let large_stats = stats_of(&large, 1024);
 		assert_eq!(large_stats.vertices, 65_536);
-		assert_eq!(large_stats.index_bytes, 3 * 4);
-		assert_eq!(large_stats.gpu_bytes, 65_536 * 12 + 12);
+		assert_eq!((large_stats.vertex_bytes, large_stats.index_bytes, large_stats.gpu_bytes), (65_536 * 40, 16, 65_536 * 40 + 16 + 1_904));
 	}
 }

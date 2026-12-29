@@ -45,10 +45,15 @@ pub(super) const STEPS: usize = 3;
 pub(crate) struct Motion {
 	/// The parts moved, resized, recoloured, faded, come or gone.
 	pub moved: Vec<Ref>,
+	/// How many Decals and Textures stand on each of them that has any: the client moves those one by one too.
+	pub carried: Vec<(Ref, u32)>,
+	/// How many of them have a Transparency of 1 and lie in the view.
+	pub clear_moves: u64,
 	/// The shadow maps drawn again: Stats.ShadowsDrawcallCount and ShadowsTriangleCount.
 	pub shadows: Count,
-	/// What of those are the lights'.
+	/// What of those are the lights', and the sky's light's.
 	pub lit: Lit,
+	pub skylit: Skylit,
 	/// What costs more than a part that moves ([`Moment::changes`]).
 	pub changes: Vec<(Ref, Change)>,
 	/// What each ScreenGui among them that drew holds, even where it shared a draw.
@@ -62,10 +67,31 @@ pub(crate) struct Motion {
 pub(crate) struct Lit {
 	pub draws: f64,
 	pub maps: f64,
+	/// Those of them that are drawn over a copy of what rests.
+	pub copies: f64,
 	/// The parts of the groups whose box each of them meets, casting or not, once for each map; a copy of what rests saves none.
 	pub parts: f64,
+	/// Those groups, once for each map.
+	pub groups: f64,
+	/// The parts that show and the emitters of every group whose box comes within [`lamps::NEAR`] of the light, met or not, once for each map.
+	pub near: f64,
 	/// The lights with a map due that wait for another frame's turn.
 	pub waiting: f64,
+}
+
+/// What the sky's light's maps drawn again cost by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Skylit {
+	/// Whether anything has a shadow of it at all.
+	pub casts: bool,
+	pub maps: u64,
+	/// The tiles gone over in them ([`sun::WHOLE`] a map): by the draws that blur them, once for each; by those that copy what rests; and those whose copy
+	/// is made again.
+	pub blurred: u64,
+	pub copied: u64,
+	pub remade: u64,
+	/// The parts of the groups in each of them, casting or not.
+	pub parts: u64,
 }
 
 /// A change that costs the client's render time more than a part that moves (`super::prices::DESKTOP`).
@@ -77,8 +103,18 @@ pub(crate) enum Change {
 	Picture,
 	/// A SpecialMesh scaled or changed.
 	Mesh,
-	/// A part given another Transparency.
+	/// A part given another Transparency, and a MeshPart.
 	Fade,
+	MeshFade,
+	/// A part given another Size, and a MeshPart.
+	Size,
+	MeshSize,
+	/// A part given another Color.
+	Color,
+	/// A MeshPart whose SurfaceAppearance was put in, taken out or changed for another.
+	Look,
+	/// A ParticleEmitter that came into the world or left it.
+	Came,
 	/// A ScreenGui with anything in it given a property.
 	Screen,
 	/// A BillboardGui or SurfaceGui, the same.
@@ -142,11 +178,34 @@ pub(crate) struct Moment {
 
 /// A part of the world, drawn or not.
 struct Body {
+	middle: Vec3,
 	/// What of it a frame may change.
 	state: u64,
 	/// Its Humanoid's model, else its mesh and its cell of the world.
 	group: u64,
 	transparency: f32,
+	size: Vec3,
+	color: Vec3,
+	/// Its SurfaceAppearance.
+	appearance: Option<Ref>,
+	is_mesh: bool,
+	/// Its Decals and Textures.
+	pictures: u32,
+}
+
+impl Body {
+	/// What another state of the part than it `was` costs beside a move.
+	fn changes(&self, was: &Body) -> impl Iterator<Item = Change> + use<> {
+		let of_mesh = |mesh: Change, part: Change| if self.is_mesh { mesh } else { part };
+		[
+			(self.transparency != was.transparency).then_some(of_mesh(Change::MeshFade, Change::Fade)),
+			(self.size != was.size).then_some(of_mesh(Change::MeshSize, Change::Size)),
+			(self.color != was.color).then_some(Change::Color),
+			(self.appearance != was.appearance).then_some(Change::Look),
+		]
+		.into_iter()
+		.flatten()
+	}
 }
 
 /// What the shadow maps keep from the frames before, over a timeline.
@@ -266,9 +325,9 @@ impl Moment {
 			}
 		}
 		// of a part that is seen through or not at all, the Decals cast by themselves, one without an image too (client 0.751: an unseen torso with one
-		// under a Highlight, 12 triangles and 2)
+		// under a Highlight, 12 triangles and 2; a block at 0.5 with one, 12 and 2 a map of the sun's, one at 1 2 alone, nothing more a seen one)
 		if let Some(analysis) = analysis {
-			for part in scene.parts.iter().chain(analysis.unseen.values()).filter(|part| part.cast_shadow && part.transparency > 0.0) {
+			for part in scene.parts.iter().chain(analysis.unseen.values()).chain(&analysis.blank).filter(|part| part.cast_shadow && part.transparency > 0.0) {
 				let Some(referent) = part.referent else { continue };
 				if excluded(&referent) {
 					continue;
@@ -289,6 +348,7 @@ impl Moment {
 		let mut rigs: HashMap<Ref, Option<Ref>> = HashMap::new();
 		// (what the Highlights are over is known once all of the world was gone through)
 		let (mut parts, mut over) = (Vec::new(), HashSet::new());
+		let mut emitters: HashMap<Ref, u64> = HashMap::new();
 		let mut stack = document.held_roots();
 		while let Some(referent) = stack.pop() {
 			let Some(instance) = document.dom.get_by_ref(referent) else { continue };
@@ -301,6 +361,9 @@ impl Moment {
 			};
 			if let Some(thing) = thing {
 				things.insert(referent, thing);
+			}
+			if class == "ParticleEmitter" {
+				*emitters.entry(stands_on(document, instance)).or_default() += 1;
 			}
 			if class == "Highlight" && props::bool(instance, "Enabled", true) {
 				let adornee = match props::get(instance, "Adornee") {
@@ -340,24 +403,27 @@ impl Moment {
 				let shown = transparency < 1.0 || !casters.is_empty();
 				let loose = rig.is_none();
 				let casts = props::bool(instance, "CastShadow", true);
-				// (a loose part that casts nothing, seen or not, counts towards a copy of the sun's map too: client 0.751, sun_rest2 and sun-look)
-				let look = (casts || loose).then(|| worn(document, instance, loose));
+				let look = casts.then(|| worn(document, instance, loose));
 				// (changing just the mesh can take a caster out of both sets of maps or bring it back)
 				let shadow_state = hashed(&(state, mesh, dress(document, instance), excluded(&referent)));
-				let part = groups::Part { referent, rig, cell, bounds, state: shadow_state, shown, look: look.filter(|_| casts), casters };
-				parts.push((part, look.filter(|_| !casts)));
-				bodies.insert(referent, Body { state, group, transparency });
+				let part = groups::Part { referent, rig, cell, bounds, state: shadow_state, shown, look, casters };
+				parts.push(part);
+				let appearance = instance.children().iter().copied().find(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "SurfaceAppearance"));
+				let color = props::color(instance, "Color", Vec3::ZERO);
+				let pictures = instance.children().iter().filter(|&&child| document.dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "Decal" | "Texture"))).count() as u32;
+				bodies.insert(referent, Body { state, group, transparency, middle: Vec3::from(cframe.translation), size, color, appearance, is_mesh: class == "MeshPart", pictures });
 			}
 			if !crate::scene::extract::walk_stops(document, referent, class) {
 				stack.extend(instance.children().iter().copied());
 			}
 		}
 		let mut covered = HashMap::new();
-		for (mut part, extra) in parts {
+		for mut part in parts {
 			if !over.is_empty() && (over.contains(&part.referent) || under(document, part.referent, &over, &mut covered)) {
 				part.state = hashed(&(part.state, "under a Highlight"));
 			}
-			sky.groups.take_with_extra(part, extra);
+			let on = emitters.get(&part.referent).copied().unwrap_or_default();
+			sky.groups.add(part, on);
 		}
 		let environment = &scene.environment;
 		// (a Sky that hides its sun and moon keeps their light: notes/cost.md)
@@ -373,8 +439,9 @@ impl Moment {
 	pub fn since(&self, before: &Moment, held: &mut Held, at: f32, sun: bool, lights: bool) -> Motion {
 		let mut moved: Vec<Ref> = self.bodies.iter().filter(|&(referent, body)| before.bodies.get(referent).is_none_or(|was| was.state != body.state || was.group != body.group)).map(|(referent, _)| *referent).collect();
 		moved.extend(before.bodies.keys().filter(|referent| !self.bodies.contains_key(*referent)));
+		let carried: Vec<(Ref, u32)> = moved.iter().filter_map(|part| Some((*part, self.bodies.get(part).or(before.bodies.get(part))?.pictures))).filter(|(_, pictures)| *pictures > 0).collect();
 		let (mut shadows, mut lit) = (Count::default(), Lit::default());
-		let Some(view) = self.view else { return Motion { moved, shadows, ..Default::default() } };
+		let Some(view) = self.view else { return Motion { moved, carried, shadows, ..Default::default() } };
 		let was = before.view.unwrap_or(view);
 		if sun {
 			shadows = held.sky.drawn(&self.sky, &before.sky, &view, &was, at);
@@ -384,11 +451,14 @@ impl Moment {
 			shadows.add(lamps.draws, lamps.triangles);
 			lit = held.lamps.lit;
 		}
-		Motion { moved, shadows, lit, ..Default::default() }
+		let clear = moved.iter().filter_map(|part| self.bodies.get(part)).filter(|body| body.transparency >= 1.0);
+		let clear_moves = clear.filter(|body| view.sees_ball(body.middle, body.size.length() * 0.5)).count() as u64;
+		Motion { moved, carried, clear_moves, shadows, lit, skylit: if sun { held.sky.lit } else { Skylit::default() }, ..Default::default() }
 	}
 
 	/// What changed since the frame `before` that costs more than a part that moves, each instance once: `set` holds those given another value
-	/// of a property since ([`crate::scene::playback::Resolved::changed_since`]). What came into the world since is not among them.
+	/// of a property since ([`crate::scene::playback::Resolved::changed_since`]). Of what came into the world since or left it only the emitters
+	/// are among them, those that left under no instance.
 	pub fn changes(&self, before: &Moment, set: &HashSet<Ref>) -> Vec<(Ref, Change)> {
 		let of_things = self.things.iter().filter_map(|(&referent, thing)| {
 			let was = before.things.get(&referent)?;
@@ -400,8 +470,12 @@ impl Moment {
 			};
 			(mounted || set.contains(&referent)).then_some((referent, change))
 		});
-		let faded = self.bodies.iter().filter(|(referent, body)| before.bodies.get(*referent).is_some_and(|was| was.transparency != body.transparency));
-		of_things.chain(faded.map(|(&referent, _)| (referent, Change::Fade))).collect()
+		let of_bodies = self.bodies.iter().filter_map(|(&referent, body)| Some((referent, body, before.bodies.get(&referent)?))).flat_map(|(referent, body, was)| body.changes(was).map(move |change| (referent, change)));
+		let emitters = |here: &Moment, there: &Moment| -> Vec<Ref> {
+			here.things.iter().filter(|&(referent, thing)| matches!(thing, Thing::Emitter(_)) && !there.things.contains_key(referent)).map(|(&referent, _)| referent).collect()
+		};
+		let came = emitters(self, before).into_iter().chain(emitters(before, self).into_iter().map(|_| Ref::none())).map(|emitter| (emitter, Change::Came));
+		of_things.chain(of_bodies).chain(came).collect()
 	}
 }
 
@@ -419,7 +493,16 @@ fn decal_lamp_side(part: &crate::scene::Part, meshes: &super::Meshes) -> Option<
 		.then(|| super::drawn_block(part, meshes).1.max_element())
 }
 
-fn hashed(value: &impl Hash) -> u64 {
+/// The part that an effect is on, by itself or on an Attachment in it.
+fn stands_on(document: &Document, effect: &Instance) -> Ref {
+	let mut holder = effect.parent();
+	while let Some(instance) = document.dom.get_by_ref(holder).filter(|instance| props::is_a(instance, "Attachment")) {
+		holder = instance.parent();
+	}
+	holder
+}
+
+pub(super) fn hashed(value: &impl Hash) -> u64 {
 	let mut hasher = DefaultHasher::new();
 	value.hash(&mut hasher);
 	hasher.finish()
@@ -609,7 +692,12 @@ mod tests {
 				let after = Analysis::new(&moved_scene, &moved_document, &assets, &options);
 				let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
 				let mut next = Moment::of(&moved_document, &moved_scene, Some(&after), Some(&camera), 1280.0 / 720.0);
-				assert_eq!(next.since(&now, &mut Held::default(), 1.0, false, false).moved, [part]);
+				let motion = next.since(&now, &mut Held::default(), 1.0, false, false);
+				// (the card takes note of one that can't be seen where it lies in the view)
+				assert_eq!((motion.moved, motion.carried, motion.clear_moves), (vec![part], vec![(part, 1)], u64::from(transparency == 1.0)));
+				let away = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 1.0], fov: 70.0 }.place(None, 1280, 720);
+				let behind = Moment::of(&moved_document, &moved_scene, Some(&after), Some(&away), 1280.0 / 720.0);
+				assert_eq!(behind.since(&now, &mut Held::default(), 1.0, false, false).clear_moves, 0);
 				assert!(next.sky.groups.0.values().all(|group| group.casters.is_empty()));
 				if class == "Part" && transparency < 1.0 {
 					// The same host now wears a primitive. Its old file id no longer applies.
@@ -801,7 +889,8 @@ mod tests {
 	#[test]
 	fn a_world_at_rest_draws_no_shadows_and_a_part_that_moves_the_maps_it_casts_into() {
 		let (near, far) = (Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, -400.0));
-		assert_eq!(redrawn(&[near, far], None, true, |_, _| ()), Motion::default());
+		let lit = Skylit { casts: true, ..Default::default() };
+		assert_eq!(redrawn(&[near, far], None, true, |_, _| ()), Motion { skylit: lit, ..Default::default() });
 		// (a wide view's farther balls hold the camera itself: a near part is in all four maps, a far one in the last alone; its box lies
 		// over two tiles of each map but the first, and two draws blur them)
 		let all = redrawn(&[near, far], None, true, moved(0, near + Vec3::X));
@@ -822,11 +911,11 @@ mod tests {
 		// what stands left of the lamp is in a cell of its own: one way, the part and the blur
 		let one = redrawn(&[right, left], Some((lamp, 20.0)), false, moved(1, left - Vec3::X));
 		assert_eq!((one.moved.len(), one.shadows), (1, Count { draws: 3, triangles: 4 + 12 }));
-		assert_eq!(one.lit, Lit { draws: 3.0, maps: 1.0, parts: 3.0, waiting: 0.0 }, "that map meets the box of the lamp's own cell too, of its holder and a part");
+		assert_eq!(one.lit, Lit { draws: 3.0, maps: 1.0, groups: 2.0, parts: 3.0, near: one.lit.near, ..Lit::default() }, "that map meets the box of the lamp's own cell too, of its holder and a part");
 		// what stands right of it shares the lamp's holder's: the box round both is all about the lamp, and an empty map has its blur
 		let all = redrawn(&[right, left], Some((lamp, 20.0)), false, moved(0, right + Vec3::X));
 		assert_eq!((all.moved.len(), all.shadows), (1, Count { draws: 6 * 2 + 2, triangles: 6 * 4 + 2 * 12 }));
-		assert_eq!(all.lit, Lit { draws: 14.0, maps: 6.0, parts: 6.0 * 2.0 + 1.0, waiting: 0.0 });
+		assert_eq!(all.lit, Lit { draws: 14.0, maps: 6.0, groups: 6.0 + 1.0, parts: 6.0 * 2.0 + 1.0, near: all.lit.near, ..Lit::default() });
 		assert_eq!(redrawn(&[right, left], Some((lamp, 8.0)), false, moved(1, left - Vec3::X)).shadows, Count::default(), "beyond its Range");
 		let unseen = Vec3::new(0.0, 0.0, 60.0);
 		assert_eq!(redrawn(&[unseen + Vec3::X * 12.0], Some((unseen, 20.0)), false, moved(0, unseen + Vec3::X * 13.0)).shadows, Count::default(), "out of the view");
@@ -843,7 +932,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_decal_without_an_image_casts_from_a_part_seen_through_or_unseen_under_a_highlight() {
+	fn a_decal_without_an_image_casts_from_a_part_seen_through_or_unseen() {
 		let lamp = Vec3::new(0.0, 0.0, -40.0);
 		let drawn = |transparency: f32, covered: bool, decal: bool| {
 			let change = |document: &mut Document, parts: &[Ref]| {
@@ -857,6 +946,7 @@ mod tests {
 		let (block, with_decal) = (Count { draws: 3, triangles: 4 + 12 }, Count { draws: 4, triangles: 4 + 12 + 2 });
 		assert_eq!([drawn(0.5, false, false), drawn(0.5, false, true)], [block, with_decal]);
 		assert_eq!([drawn(1.0, true, false), drawn(1.0, true, true)], [block, with_decal]);
+		assert_eq!(drawn(1.0, false, true), Count { draws: 3, triangles: 4 + 2 }, "under no Highlight the Decal alone");
 		assert_eq!(drawn(0.0, false, true), block, "on a seen part");
 	}
 
@@ -899,10 +989,27 @@ mod tests {
 			changes
 		};
 		assert!(change(part, "CFrame", at(Vec3::X).into(), &[]).is_empty(), "carried along");
-		assert_eq!(change(part, "Size", rbx_dom_weak::types::Vector3::new(5.0, 4.0, 4.0).into(), &[]), [(on_part, Change::Emitter)]);
+		assert_eq!(change(part, "Size", rbx_dom_weak::types::Vector3::new(5.0, 4.0, 4.0).into(), &[]), [(on_part, Change::Emitter), (part, Change::Size)]);
 		assert_eq!(change(attachment, "CFrame", at(Vec3::Y).into(), &[]), [(on_attachment, Change::Emitter)]);
 		assert!(change(attachment, "CFrame", at(Vec3::Y * 1.0005).into(), &[]).is_empty(), "a recording's rounding");
 		assert_eq!(change(part, "Transparency", 0.5f32.into(), &[on_attachment, decal]), [(on_attachment, Change::Emitter), (decal, Change::Picture), (part, Change::Fade)]);
+	}
+
+	#[test]
+	fn a_mesh_with_another_look_and_emitters_that_come_or_go_are_changes_of_their_own() {
+		let mut model = ModelBuilder::new("World");
+		let mesh = model.child(model.model, InstanceBuilder::new("MeshPart").with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)));
+		let emitter = model.child(mesh, InstanceBuilder::new("ParticleEmitter"));
+		let look = model.child(mesh, InstanceBuilder::new("SurfaceAppearance"));
+		let mut document = model.into_document();
+		let moment = |document: &Document| Moment::of(document, &crate::scene::extract::extract(document), None, None, 1.0);
+		let whole = moment(&document);
+		document.dom.destroy(look);
+		let bare = moment(&document);
+		assert_eq!(bare.changes(&whole, &HashSet::new()), [(mesh, Change::Look)]);
+		document.dom.destroy(emitter);
+		let alone = moment(&document);
+		assert_eq!((alone.changes(&bare, &HashSet::new()), bare.changes(&alone, &HashSet::new())), (vec![(Ref::none(), Change::Came)], vec![(emitter, Change::Came)]));
 	}
 
 	#[test]

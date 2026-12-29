@@ -529,6 +529,8 @@ pub struct Analysis {
 	/// The emitters' items (by index into `items`) with their particles, for the share of each view
 	/// they cover, and the `CameraFollow` part each rides on (scene::follow).
 	emitters: HashMap<usize, EmitterItem>,
+	/// The emitters without a particle at this moment, switched off or not: where theirs would be, and which they are.
+	idle_emitters: Vec<((Vec3, Vec3), Option<rbx_dom_weak::types::Ref>)>,
 	/// The beams' and trails' items, for what their ribbons shade from each view.
 	beams: HashMap<usize, crate::scene::beams::Beam>,
 	trails: HashMap<usize, crate::scene::trails::Trail>,
@@ -543,12 +545,14 @@ pub struct Analysis {
 	tall: f32,
 	/// Each ScreenGui's, BillboardGui's and SurfaceGui's items ([`Quads`]).
 	gui_items: HashMap<usize, GuiItem>,
-	/// Each ScreenGui that drew, including those whose quads all joined another one's draw, and how many looks its quads have ([`GuiTexture::look`]).
-	screen_areas: HashMap<rbx_dom_weak::types::Ref, (crate::scene::guis::ScreenArea, u32)>,
+	/// Each ScreenGui that drew, including those whose quads all joined another one's draw, and the looks its quads have, hashed ([`GuiTexture::look`]).
+	screen_areas: HashMap<rbx_dom_weak::types::Ref, (crate::scene::guis::ScreenArea, Vec<u64>)>,
 	/// The name tags' items (the name's, and apart the health bar's), for what a camera shows of them.
 	name_tags: HashMap<usize, (crate::scene::guis::NameTag, bool)>,
 	/// The parts under a Highlight that the scene leaves out as unseen, by their items.
 	unseen: HashMap<usize, std::sync::Arc<Part>>,
+	/// Those under none that have a Decal or Texture without an image, which draws and casts all the same.
+	blank: Vec<std::sync::Arc<Part>>,
 	/// Hosts left out of the replay's geometry, including the separate Decal pass in motion.
 	excluded_parts: HashSet<rbx_dom_weak::types::Ref>,
 }
@@ -1102,16 +1106,17 @@ impl GuiTexture {
 			GuiTexture::Plain | GuiTexture::Break => QuadKind::Plain,
 			GuiTexture::Image(_) | GuiTexture::ScrollBar(_) => QuadKind::Picture,
 			GuiTexture::Glyphs | GuiTexture::LargeGlyphs | GuiTexture::LargeOutlines => QuadKind::Letters,
-			GuiTexture::Own(_) => QuadKind::Own,
+			GuiTexture::Ring(_) | GuiTexture::Own(_) => QuadKind::Own,
 			GuiTexture::Shadow => QuadKind::Shadow,
 			GuiTexture::Rounded(of, _) => of.kind(),
 		}
 	}
 
-	/// What makes a draw's look, by which one after another of the same costs little: what joins no other draw looks alike all the same.
+	/// What makes a draw's look, by which one after another of the same costs little: what joins no other draw looks alike all the same, and so do
+	/// UIStrokes round frames of any size.
 	fn look(&self) -> &GuiTexture {
 		static OWN: GuiTexture = GuiTexture::Own(0);
-		if matches!(self, GuiTexture::Own(_)) { &OWN } else { self }
+		if matches!(self, GuiTexture::Ring(_) | GuiTexture::Own(_)) { &OWN } else { self }
 	}
 }
 
@@ -1139,7 +1144,8 @@ struct GuiItem {
 #[derive(Clone, Copy, Debug)]
 struct ScreenDraw {
 	kind: QuadKind,
-	/// Whether one of the two draws before it looks the same, whatever ScreenGui they are of.
+	/// Whether no draw before it looks the same, whatever ScreenGui they are of, and whether one of the last two does.
+	first: bool,
 	again: bool,
 	/// Whether its corners are rounded.
 	rounded: bool,
@@ -1344,7 +1350,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	});
 	let soft = !shaded && corner.is_none() && softened(turned);
 	let drawn = |texture: GuiTexture| match &corner {
-		Some(corner) => GuiTexture::Rounded(format!("{texture:?} {corner}")),
+		Some(corner) => GuiTexture::Rounded(Box::new(texture), corner.clone()),
 		None => texture,
 	};
 	for _ in 0..shadows(document, object) {
@@ -1626,6 +1632,17 @@ fn visible_glyphs(object: &rbx_dom_weak::Instance) -> (u32, u32) {
 	}
 }
 
+/// Gives each of the ScreenGuis made again in one frame its share of the looks their draws have: one costs once, however many of them have it.
+fn share_looks(screens: &mut HashMap<rbx_dom_weak::types::Ref, prices::GuiContent>, areas: &HashMap<rbx_dom_weak::types::Ref, (crate::scene::guis::ScreenArea, Vec<u64>)>) {
+	let mut holders: HashMap<u64, u32> = HashMap::new();
+	for &look in screens.keys().flat_map(|gui| &areas[gui].1) {
+		*holders.entry(look).or_default() += 1;
+	}
+	for (gui, content) in screens {
+		content.looks = areas[gui].1.iter().map(|look| 1.0 / f64::from(holders[look])).sum();
+	}
+}
+
 /// What the client goes through as it makes a ScreenGui again ([`prices::Remake`]). It visits what lies outside the view too,
 /// but the pictures and letters there cost it little. A child can be in view even where its parent is not.
 fn gui_content(document: &Document, gui: rbx_dom_weak::types::Ref, area: &Area, changed: &HashSet<rbx_dom_weak::types::Ref>) -> prices::GuiContent {
@@ -1797,6 +1814,7 @@ impl Analysis {
 		// the label of a part of the world by its geometry's, its appearance's and whether it is see-through
 		let mut static_labels: HashMap<(u32, u32, bool), u32> = HashMap::new();
 		let mut unseen = HashMap::new();
+		let mut blank = Vec::new();
 		let mut excluded_parts = HashSet::new();
 
 		// the characters whose body is [`painted`]: what they wear without one draws apart (client 0.751: a hat and hair alone two draws)
@@ -2034,6 +2052,7 @@ impl Analysis {
 			let cell = cells.add(center, bounds);
 			standing.push((center, bounds));
 			let Some((part, instance)) = left_out.part.as_ref().filter(|part| !meshes.nowhere(&part.geometry)).and_then(|part| Some((part, document.dom.get_by_ref(part.referent?)?))) else { continue };
+			blank.push(part.clone());
 			for (face, tiled) in blank_decals(document, instance) {
 				let triangles = decal_triangles(part, face, &meshes);
 				if triangles == 0 {
@@ -2097,11 +2116,14 @@ impl Analysis {
 
 		// effects: each ParticleEmitter with live particles, each Beam and each Trail draws alone
 		// (p1, tr1); a Beam at Transparency 1 or width 0 still does
-		let mut emitter_items = HashMap::new();
+		let (mut emitter_items, mut idle_emitters) = (HashMap::new(), Vec::new());
 		let (mut beam_items, mut trail_items) = (HashMap::new(), HashMap::new());
 		for emitter in &scene.particles {
 			let particles = if scene.live { crate::render::particles::simulate(emitter) } else { crate::render::particles::for_cost(emitter) };
 			if particles.is_empty() {
+				let place = Vec3::from(emitter.cframe.translation);
+				let bounds = Some(emitter.way().bounds(&emitter.cframe, emitter.size)).filter(|(low, high)| low.is_finite() && high.is_finite()).unwrap_or((place, place));
+				idle_emitters.push((bounds, emitter.referent));
 				continue;
 			}
 			// (and where its particles are, which may fly out of that box; a legacy effect's alone, whose box is not known)
@@ -2188,16 +2210,18 @@ impl Analysis {
 		let quads = screens.iter().enumerate().flat_map(|(screen, &(_, referent, _, covers))| {
 			let ordered = ordered_quads(document, referent, true, 0.0, &area(covers));
 			if !ordered.is_empty() {
-				let looks: HashSet<_> = ordered.iter().map(|(_, texture, _)| texture.look()).filter(|&look| *look != GuiTexture::Break).collect();
-				screen_areas.insert(referent, (covers, looks.len() as u32));
+				let looks: std::collections::BTreeSet<_> = ordered.iter().map(|(_, texture, _)| texture.look()).filter(|&look| *look != GuiTexture::Break).map(motion::hashed).collect();
+				screen_areas.insert(referent, (covers, looks.into_iter().collect()));
 			}
 			ordered.into_iter().map(move |quad| (screen, quad))
 		});
 		let runs = texture_runs(quads);
+		let mut looks = HashSet::new();
 		for (at, &(screen, ref texture, quads)) in runs.iter().enumerate() {
 			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
 			let again = runs[at.saturating_sub(2)..at].iter().any(|(_, before, _)| before.look() == texture.look());
-			let draw = ScreenDraw { kind: texture.kind(), again, rounded: matches!(texture, GuiTexture::Rounded(..)), gradients: quads.gradients };
+			let first = looks.insert(texture.look());
+			let draw = ScreenDraw { kind: texture.kind(), first, again, rounded: matches!(texture, GuiTexture::Rounded(..)), gradients: quads.gradients };
 			gui_items.insert(items.len(), GuiItem { gui: screens[screen].1, soft: quads.soft * 2, viewports: quads.viewports, screen: Some(draw) });
 			items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads.all * 2, base, false, f32::INFINITY, true));
 		}
@@ -2349,6 +2373,7 @@ impl Analysis {
 			warnings,
 			mesh_streaming,
 			emitters: emitter_items,
+			idle_emitters,
 			beams: beam_items,
 			trails: trail_items,
 			surface_faces,
@@ -2359,6 +2384,7 @@ impl Analysis {
 			screen_areas,
 			name_tags,
 			unseen,
+			blank,
 			excluded_parts,
 		}
 	}
@@ -2457,6 +2483,8 @@ pub struct Visible {
 	pub unions: u64,
 	pub decals: u64,
 	pub emitters: u64,
+	/// Emitters in the view without a particle at this moment, most of them switched off.
+	pub idle_emitters: u64,
 	pub particles: u64,
 	/// How many viewports' worth of pixels the particles in view cover (each particle's square on
 	/// screen, overlaps counted each time): the blending work they give the GPU, which on phones is
@@ -2631,6 +2659,9 @@ pub struct ViewCost {
 	/// Each item in view that occlusion culling hides, for `items.json`.
 	#[serde(skip)]
 	pub hidden: Vec<u32>,
+	/// The emitters without particles in it ([`Visible::idle_emitters`]).
+	#[serde(skip)]
+	pub(crate) idle_emitters: Vec<u32>,
 }
 
 /// One entry of `items.json`'s table (`r-object cost --items`): a thing the scene draws, where it is and
@@ -3275,6 +3306,9 @@ impl Analysis {
 			fills.truncate(FULLEST);
 		}
 		visible.fullest = fills;
+		let in_reach = |(low, high): (Vec3, Vec3)| culler.in_frustum((low, high)) && crate::lod::box_distance(camera.eye, low, high) <= self.level.effects;
+		let idle_emitters: Vec<u32> = self.idle_emitters.iter().enumerate().filter(|(_, (bounds, _))| in_reach(*bounds)).map(|(index, _)| index as u32).collect();
+		visible.idle_emitters = idle_emitters.len() as u64;
 		// each list back to front, neighbours of one batch sharing a draw (m10). Its things come cell of the world by cell, in the order
 		// they came into the world, a file's from the top down, a part with its decals. What lies equally deep draws with the decals
 		// after the rest, a few in that order (client 0.751: a block, a ball, a block and a ball side by side are four draws, and two put
@@ -3431,7 +3465,7 @@ impl Analysis {
 			groups.truncate(12);
 			occlusion.groups = groups;
 		}
-		(ViewCost { name: name.to_string(), total, passes, visible, culled, occlusion, batches, opportunities, level_gains, breakdown, drawn, hidden }, culler)
+		(ViewCost { name: name.to_string(), total, passes, visible, culled, occlusion, batches, opportunities, level_gains, breakdown, drawn, hidden, idle_emitters }, culler)
 	}
 
 	/// What the whole scene holds, whatever a view sees.
@@ -3564,7 +3598,7 @@ pub fn run(
 		let analysis = Analysis::new(scene, document, &renderer.assets, options);
 		// each view on every core (a map's 20-stud grid, 440 views: 4.6 s one after another)
 		let costs: Vec<ViewCost> = views.par_iter().zip(shots.par_iter()).map(|(view, (camera, width, height))| analysis.view(&view.name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
-		let memory = options.memory.then(|| memory::measure_seen(scene, &analysis.meshes, &renderer.assets, &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, _, height), cost)| (camera, *height, cost)))));
+		let memory = options.memory.then(|| memory::measure_seen(scene, &analysis.meshes, &renderer.assets, &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 		(analysis, costs, memory, Vec::new(), 0)
 	};
 	let mut grid_lines = Vec::new();
@@ -4629,8 +4663,8 @@ mod tests {
 		assert_eq!(view(&analysis).passes[&Pass::Ui2d], Count { draws: 1, triangles: 2200 });
 	}
 
-	/// What each draw of a screen costs by: frames alike but for their corners, strokes, a gradient, letters and shadows, each looked at beside the two draws
-	/// before it, on through the next ScreenGui.
+	/// What each draw of a screen costs by: frames alike but for their corners, strokes, a gradient, letters and shadows, each looked at beside the draws
+	/// before it, the last two of them first (`None`), on through the next ScreenGui.
 	#[test]
 	fn a_screens_draws_are_told_apart_by_their_looks() {
 		use rbx_dom_weak::types::{UDim, UDim2};
@@ -4645,27 +4679,38 @@ mod tests {
 		]));
 		let label = InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Size", UDim2::new(side, side)).with_property("Text", "ab");
 		let second = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_property("DisplayOrder", 1i32).with_children([
-			frame().with_child(InstanceBuilder::new("UIGradient")), frame().with_child(InstanceBuilder::new("UIShadow")), label,
+			frame().with_child(InstanceBuilder::new("UIGradient")), frame().with_child(InstanceBuilder::new("UIShadow")), label, round(8),
 		]));
 		let (analysis, _) = analyze(model);
 		let mut draws: Vec<_> = analysis.gui_items.iter().map(|(&at, item)| (at, item)).collect();
 		draws.sort_by_key(|&(at, _)| at);
-		let told: Vec<_> = draws.iter().map(|(_, item)| (item.gui == first, item.screen.unwrap())).map(|(first, draw)| (first, draw.kind, draw.again, draw.rounded, draw.gradients)).collect();
+		let told: Vec<_> = draws.iter().map(|(_, item)| (item.gui == first, item.screen.unwrap())).map(|(gui, draw)| {
+			assert!(!(draw.first && draw.again));
+			(gui, draw.kind, (!draw.again).then_some(draw.first), draw.rounded, draw.gradients)
+		}).collect();
 		assert_eq!(told, [
-			(true, QuadKind::Plain, false, true, 0),
-			(true, QuadKind::Plain, false, true, 0),
-			(true, QuadKind::Plain, true, true, 0),
-			(true, QuadKind::Plain, true, true, 0),
-			(true, QuadKind::Plain, false, false, 0),
-			(true, QuadKind::Own, false, false, 0),
-			(true, QuadKind::Plain, true, false, 0),
-			(true, QuadKind::Own, true, false, 0),
-			(false, QuadKind::Plain, true, false, 1),
-			(false, QuadKind::Shadow, false, false, 0),
-			(false, QuadKind::Plain, true, false, 0),
-			(false, QuadKind::Letters, false, false, 0),
+			(true, QuadKind::Plain, Some(true), true, 0),
+			(true, QuadKind::Plain, Some(true), true, 0),
+			(true, QuadKind::Plain, None, true, 0),
+			(true, QuadKind::Plain, None, true, 0),
+			(true, QuadKind::Plain, Some(true), false, 0),
+			(true, QuadKind::Own, Some(true), false, 0),
+			(true, QuadKind::Plain, None, false, 0),
+			(true, QuadKind::Own, None, false, 0),
+			(false, QuadKind::Plain, None, false, 1),
+			(false, QuadKind::Shadow, Some(true), false, 0),
+			(false, QuadKind::Plain, None, false, 0),
+			(false, QuadKind::Letters, Some(true), false, 0),
+			(false, QuadKind::Plain, Some(false), true, 0),
 		]);
-		assert_eq!((analysis.screen_areas[&first].1, analysis.screen_areas[&second].1), (4, 3));
+		assert_eq!((analysis.screen_areas[&first].1.len(), analysis.screen_areas[&second].1.len()), (4, 4));
+		// made again together they share the looks they both have, a plain frame's and a rounded one's
+		let mut screens = HashMap::from([first, second].map(|gui| (gui, prices::GuiContent::default())));
+		share_looks(&mut screens, &analysis.screen_areas);
+		assert_eq!((screens[&first].looks, screens[&second].looks), (3.0, 3.0));
+		screens.remove(&first);
+		share_looks(&mut screens, &analysis.screen_areas);
+		assert_eq!(screens[&second].looks, 4.0);
 	}
 
 	/// Draw and remake use the same positions and slice margins. An object outside the view may have a child in it.

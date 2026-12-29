@@ -138,7 +138,7 @@ impl Inputs<'_> {
 	fn draws_saved(&self, per_view: &[f64]) -> Saving {
 		let mut saving = Saving::default();
 		for (work, &draws) in self.works.iter().zip(per_view) {
-			let ms = draws * (self.profile.draw_ms + self.profile.part_draw_ms);
+			let ms = draws * self.profile.draw_ms;
 			if draws > 0.0 {
 				saving.views.insert(work.name.clone(), round_ms(ms));
 				if ms > saving.worst_ms {
@@ -658,7 +658,7 @@ fn levels_of_detail(inputs: &Inputs) -> Vec<Finding> {
 	for (mesh, gains) in by_mesh {
 		let mut saving = Saving::default();
 		for (view, triangles, batches) in &gains {
-			let ms = triangles / 1000.0 * inputs.profile.kilo_triangle_ms - batches * (inputs.profile.draw_ms + inputs.profile.part_draw_ms);
+			let ms = triangles / 1000.0 * inputs.profile.kilo_triangle_ms - batches * inputs.profile.draw_ms;
 			let name = &inputs.works[*view].name;
 			saving.views.insert(name.clone(), round_ms(ms));
 			if ms > saving.worst_ms {

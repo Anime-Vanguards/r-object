@@ -38,10 +38,10 @@ pub(super) struct Group {
 	pub parts: u64,
 	/// How many they are.
 	pub all: u64,
+	/// Those of them that show, and the ParticleEmitters on all of them, running or not.
+	pub lively: u64,
 	/// The looks of the parts with CastShadow, seen or not.
 	pub looks: HashSet<u64>,
-	/// Noncasting looks can change whether a layer is worth copying without invalidating its contents.
-	pub extra: HashSet<u64>,
 	/// A Humanoid's model: its parts are too small for a map of the sky's light together or not at all, and draw as one in a lamp's.
 	pub character: bool,
 	pub casters: Vec<Caster>,
@@ -75,19 +75,14 @@ pub(super) struct Part {
 	pub casters: Vec<Caster>,
 }
 
-impl Group {
-	pub fn copies(&self) -> usize {
-		self.looks.len() + self.extra.difference(&self.looks).count()
-	}
-}
-
 impl Groups {
 	#[cfg(test)]
 	pub fn take(&mut self, part: Part) {
-		self.take_with_extra(part, None);
+		self.add(part, 0);
 	}
 
-	pub fn take_with_extra(&mut self, part: Part, extra: Option<u64>) {
+	/// `emitters`: the ParticleEmitters on it.
+	pub fn add(&mut self, part: Part, emitters: u64) {
 		let (low, high) = part.bounds;
 		let large = (high - low).cmpgt(crate::lod::LARGEST).any();
 		let key = match part.rig {
@@ -100,8 +95,8 @@ impl Groups {
 		group.character = part.rig.is_some();
 		group.parts = group.parts.wrapping_add(hashed(&part.referent));
 		group.all += 1;
+		group.lively += u64::from(part.shown) + emitters;
 		group.looks.extend(part.look);
-		group.extra.extend(extra);
 		group.bounds = Some(group.bounds.map_or((low, high), |bounds| (bounds.0.min(low), bounds.1.max(high))));
 		group.casters.extend(part.casters);
 	}
@@ -111,16 +106,6 @@ impl Groups {
 mod tests {
 	use super::*;
 
-	#[test]
-	fn an_extra_look_counts_once_without_adding_a_caster() {
-		let mut group = Group::default();
-		group.extra.extend([26, 26, 14]);
-		assert_eq!(group.copies(), 2);
-		assert!(group.looks.is_empty() && group.casters.is_empty());
-		group.looks.extend([14, 8]);
-		assert_eq!(group.copies(), 3);
-		assert_eq!(group.looks.len(), 2);
-	}
 	use glam::Vec3;
 
 	fn part(rig: Option<Ref>, size: Vec3, shown: bool) -> Part {

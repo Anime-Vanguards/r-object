@@ -12,11 +12,12 @@
 //! per-instance posed skinning buffers are excluded.
 //!
 //! Beside them [`ClientTextures`] says what a desktop client has loaded of the textures: the maps of a SurfaceAppearance
-//! or a MaterialVariant as one set, metalness and roughness together, at the level its size on the screen asks for.
+//! or a MaterialVariant as one set, metalness and roughness together, each in the version its size on the screen asks for.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use glam::Vec3;
 use rayon::prelude::*;
 use r_object_assets::{Assets, ContentId, Download};
 use r_object_image::PixelFormat;
@@ -26,11 +27,15 @@ use super::loading::{self, Loaded, LoadingReport, Moments};
 use super::meshes::{self, MeshStats, Meshes};
 use super::{Analysis, ViewCost};
 use crate::render::camera::Camera;
-use crate::scene::{Scene, props};
+use crate::scene::guis::in_scene::face_size;
+use crate::scene::{Geometry, Part, Scene, props};
 
 /// Heaviest entries kept in `top` for meshes and textures.
 #[doc(hidden)]
 pub const TOP_LIST: usize = 20;
+/// How many meshes a client holds the data of twice: over three passes of 319 meshes, a batch at a time, its counter stood above the sum of their own
+/// bytes by about what the five largest of those in the place so far take. With five 18 of 21 totals come within 5 % (four too), with six 14.
+const SPARE_MESHES: usize = 5;
 
 /// Built-in default Sky textures (left out when a place has a default Sky unchanged from Roblox's).
 const DEFAULT_SKY_PREFIX: &str = "rbxasset://textures/sky/sky512_";
@@ -69,9 +74,9 @@ impl Default for MemoryBasis {
 				settle_with: None,
 			},
 			mesh_gpu_bytes: BasisNote {
-				basis: "assumed",
-				detail: "from the recorded FileMesh binary layout (notes/mesh.md: 12 B pos + 12 B normal + 8 B UV + 4 B tangent + 4 B color = 40 B full vertex, 8 B/vertex skinning envelopes) with assumed u16/u32 indices and 64 B/bone matrices counted once per unique mesh (not per posed instance). No upper bound: over seven batches of 309 uploaded meshes Studio 0.751's GraphicsMeshParts grew 1.06 to 1.75 times as much, 1.43 times over all, with the levels of detail its MeshStreamingAndImprovedLods adds",
-				settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsMeshParts) of a client whose place has MeshStreamingAndImprovedLods Disabled."),
+				basis: "measured",
+				detail: "what the GraphicsMeshParts memory of Studio 0.751 grew by: of each unique mesh, all levels together, 40 B a vertex and 4 B an index, each in a heap block that rounds them up, and 1,904 B, which is 12 of 14 meshes to the byte; and once more the vertices and indices of the five largest (spareBytes), as the buffers that meshes come in through stay. Skinning is assumed: 8 B a vertex, and 64 B/bone matrices counted once per unique mesh (not per posed instance)",
+				settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsMeshParts) of a place with skinned meshes, in Studio (a signed-out client reads 0)."),
 			},
 			texture_file_bytes: BasisNote {
 				basis: "measured",
@@ -217,10 +222,11 @@ pub struct MemoryReport {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientTextures {
-	/// Sets of maps the world shows, and those of them in one of the views (a timeline's frames).
+	/// Sets of maps the world shows, and those of them one of the views draws (a timeline's frames).
 	pub sets: u64,
 	pub seen_sets: u64,
-	/// Those in view, each from the level its largest size on the screen asks for: nothing is dropped while it stays in the world.
+	/// What these views load of them all: each in the version its largest size on the screen asks for, for nothing is dropped while it stays in the
+	/// world, and what no view draws in the smallest one.
 	pub seen_bytes: u64,
 	/// Every set at full size, a timeline's at the moment that has the most in the world: what a client holds at most, and did hold of a battle map.
 	pub world_bytes: u64,
@@ -254,11 +260,11 @@ pub struct TotalGpuBytes {
 	pub partial: bool,
 	/// Distinct meshes + textures whose bytes could not be counted.
 	pub uncounted_assets: u64,
-	/// Assumed mesh GPU bytes + derived uncompressed RGBA8 full mip-chain bytes.
+	/// Mesh bytes with their spare ones + derived uncompressed RGBA8 full mip-chain bytes.
 	pub rgba8: u64,
-	/// Assumed mesh GPU bytes + derived desktop BC1/BC3 full mip-chain bytes.
+	/// Mesh bytes with their spare ones + derived desktop BC1/BC3 full mip-chain bytes.
 	pub desktop_bc: u64,
-	/// Assumed mesh GPU bytes + derived mobile ETC2 full mip-chain bytes (`notes/image.md` vkFormat 147/151 at desktop/upload dimensions).
+	/// Mesh bytes with their spare ones + derived mobile ETC2 full mip-chain bytes (`notes/image.md` vkFormat 147/151 at desktop/upload dimensions).
 	pub mobile_etc2: u64,
 }
 
@@ -279,8 +285,11 @@ pub struct MeshMemory {
 	pub index_bytes: u64,
 	/// Skinning GPU bytes across unique loaded meshes.
 	pub skinning_bytes: u64,
-	/// Total packed GPU geometry bytes (`vertexBytes + indexBytes + skinningBytes`).
+	/// Total bytes across unique loaded meshes: those three and what a client keeps of each beside them.
 	pub gpu_bytes: u64,
+	/// What stays, beside `gpuBytes`, of the buffers that meshes came in through: the vertices and indices of the largest ones once more
+	/// ([`SPARE_MESHES`]).
+	pub spare_bytes: u64,
 	/// Distinct meshes that failed to load or decode (their bytes are uncounted).
 	pub missing: u64,
 	/// Part instances referencing missing meshes.
@@ -404,63 +413,167 @@ impl MapSet {
 		maps.iter().any(Option::is_some).then_some(Self { maps, uncompressed, gui: false })
 	}
 
-	/// The level a client loads for a thing `pixels` large on the screen, the nearest in size: 0 is the image as uploaded.
-	fn level(&self, infos: &TextureInfos, pixels: f32) -> u32 {
-		let side = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| info.width.max(info.height)).max().unwrap_or(1);
-		(side as f32 / pixels.max(1.0)).log2().round().clamp(0.0, 16.0) as u32
-	}
-
-	/// The bytes of each of its textures on a desktop from `level` down. Metalness and roughness share one opaque texture.
-	fn images(&self, infos: &TextureInfos, level: u32) -> [u64; 4] {
+	/// The bytes of each of its textures on a desktop where one picture stands `pixels` large on the screen (infinity: whole, 0: no view draws it).
+	/// Metalness and roughness share one opaque texture.
+	fn images(&self, infos: &TextureInfos, pixels: f32) -> [u64; 4] {
 		let bytes = |key: &Option<String>, is_normal: bool, opaque: bool| {
 			let Some(info) = key.as_ref().and_then(|key| infos.get(key)?.as_ref()) else { return 0 };
-			let info = TextureInfo { width: (info.width >> level).max(1), height: (info.height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
 			let wanted = TextureWanted { uri: String::new(), is_normal, uncompressed: self.uncompressed, gui: self.gui, references: 1 };
-			build_texture_entry(String::new(), &wanted, &info).desktop_bc_mip_bytes
+			let from = |level: u32| {
+				let info = TextureInfo { width: (info.width >> level).max(1), height: (info.height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
+				build_texture_entry(String::new(), &wanted, &info).desktop_bc_mip_bytes
+			};
+			let level = level(info.width.max(info.height), pixels);
+			(0..level).map(from).find(|&bytes| bytes <= TAIL_BYTES).unwrap_or_else(|| from(level))
 		};
 		let [color, normal, metalness, roughness, emissive] = &self.maps;
 		[bytes(color, false, false), bytes(normal, true, false), bytes(metalness, false, true).max(bytes(roughness, false, true)), bytes(emissive, false, false)]
 	}
 
 	/// All of [`Self::images`].
-	fn bytes(&self, infos: &TextureInfos, level: u32) -> u64 {
-		self.images(infos, level).iter().sum()
+	fn bytes(&self, infos: &TextureInfos, pixels: f32) -> u64 {
+		self.images(infos, pixels).iter().sum()
 	}
+
+	/// [`Self::images`] at every size of a picture that changes them: from more than how many pixels on, the smallest first.
+	fn steps(&self, infos: &TextureInfos) -> Vec<(f32, Vec<u64>)> {
+		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| info.width.max(info.height));
+		// (where `level` goes from one version to the next)
+		let mut from: Vec<f32> = sides.flat_map(|side| (1..=16).map(move |level| side as f32 / (MARGIN * (1u32 << level) as f32))).collect();
+		from.sort_by(f32::total_cmp);
+		from.dedup();
+		let mut out = vec![(0.0, self.images(infos, 0.0).to_vec())];
+		for from in from {
+			let images = self.images(infos, from * 1.0001).to_vec();
+			if out.last().is_some_and(|(_, last)| *last != images) {
+				out.push((from, images));
+			}
+		}
+		out
+	}
+}
+
+/// A client loads the smallest version of a picture that is this many times as large as one of it stands on the screen (client 0.751: 1.527 to 1.543,
+/// of Decals, Textures, meshes and beams in three window sizes; notes/cost.md "What a client has loaded of the textures").
+const MARGIN: f32 = 1.535;
+
+/// And never less of one than what fits in these bytes: from 64 x 64 down in BC1 (2,744 B), from 32 x 32 in BC3 (1,392 B).
+const TAIL_BYTES: u64 = 4_096;
+
+/// The version a client loads of a picture `side` pixels wide that stands `pixels` large on the screen: 0 is the image as uploaded, each after it half
+/// as large.
+fn level(side: u32, pixels: f32) -> u32 {
+	(side as f32 / (MARGIN * pixels)).log2().floor().clamp(0.0, 16.0) as u32
 }
 
 /// What the views of a moment show.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
-	/// How large each part in view stands on the screen, pixels, the most over the views, by its index in the scene.
-	pub parts: HashMap<usize, f32>,
-	/// The emitters, beams and trails in view, by path. One out of view loads nothing: a battle map that came back 20 times behind the camera brought
-	/// back its looks and not the 1.1 MB of its effects.
-	pub effects: HashSet<String>,
+	/// The parts the views draw, by their index in the scene. One a wall hides is as good as out of view: a client loads the smallest version of its
+	/// pictures and the rest at once when the wall goes.
+	pub parts: HashMap<usize, Sight>,
+	/// The emitters, beams and trails in view, by path, each with how large one of its pictures stands on the screen, the most over the views (0: hidden).
+	/// One out of view loads nothing: a battle map that came back 20 times behind the camera brought back its looks and not the 1.1 MB of its effects.
+	pub effects: HashMap<String, f32>,
 }
 
+/// A part some view draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight {
+	/// The pixels a stud takes on the screen where its box is nearest the camera, the most over the views.
+	pub pixels: f32,
+	/// The size of what it draws.
+	pub size: Vec3,
+	/// The studs one picture spans on its mesh (None: no mesh, or one without UVs).
+	pub spans: Option<f32>,
+}
+
+/// Pixels a stud one stud from `camera` takes, as a client weighs its pictures by them in a window of `size`: by the window's area, as if it were 16:9,
+/// and by less than a zoom enlarges.
 #[doc(hidden)]
-pub fn pixels_on_screen(camera: &Camera, focal: f32, nearest: glam::Vec3, side: f32, kind: super::Kind) -> f32 {
-	// Pictures side by side at the same depth grow to the next level together. Range would leave
-	// the outer ones smaller, though each covers the same number of pixels.
-	let distance = if kind == super::Kind::Decal { (camera.eye - nearest).dot(camera.world.matrix3.z_axis.into()) } else { camera.eye.distance(nearest) };
-	side * focal / distance.max(0.1)
+pub fn reach(camera: &Camera, size: (u32, u32)) -> f32 {
+	/// Half the field of view the prices were read at.
+	const WIDE: f32 = 35.0;
+	/// At 24 and at 40 degrees .606 to .65 of the octaves a picture grows by.
+	const ZOOM: f32 = 0.63;
+	let height = (size.0 as f32 * size.1 as f32 * 9.0 / 16.0).sqrt();
+	let wide = WIDE.to_radians().tan();
+	// (an orthographic camera is no client's: its pictures as large as they stand)
+	let zoom = if camera.pull > 0.0 { 1.0 } else { ZOOM };
+	height / (2.0 * wide) * (wide / (camera.fov.to_radians() * 0.5).tan()).powf(zoom)
 }
 
-/// [`Seen`] for `views`: each one's camera, height in pixels and what it costs. What a wall hides counts too: a client loads that as well.
-pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Item = (&'a Camera, u32, &'a ViewCost)>) -> Seen {
+/// The studs one picture spans on a part's mesh: the root of its surface over the UVs' on it, so what a picture spreads over on average.
+fn picture_studs(part: &Part, meshes: &Meshes) -> Option<f32> {
+	let scale = match &part.geometry {
+		Geometry::MeshPart { initial_size, .. } => part.size / initial_size.max(Vec3::splat(1e-6)),
+		Geometry::Special { scale, .. } => scale.abs(),
+		_ => return None,
+	};
+	let stats = meshes.of(&part.geometry).filter(|stats| stats.pictures > 0.0)?;
+	// (a surface grows by the two of its scales that lie along it: their products' mean)
+	Some(((scale.x * scale.y + scale.y * scale.z + scale.z * scale.x) / 3.0).sqrt() / stats.pictures)
+}
+
+/// The studs one picture spans along a ribbon `length` long and `width` wide: its area's root.
+fn ribbon_studs(length: f32, width: f32, mode: u32, texture_length: f32) -> f32 {
+	const STRETCH: u32 = 0;
+	let along = if mode == STRETCH { length / texture_length.abs().max(1e-3) } else { texture_length.abs() };
+	(along * width).sqrt()
+}
+
+/// How many studs one picture of an effect spans, and how near `eye` it comes.
+fn effect_picture(analysis: &Analysis, item: usize, eye: Vec3) -> Option<(f32, f32)> {
+	let to_edge = |a: Vec3, b: Vec3| eye.distance(a + (b - a) * ((eye - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0));
+	if let Some(held) = analysis.emitters.get(&item) {
+		/// Particles ask for less than a Decal as large as their square, which is twice their Size: at 720 lines a Size of 8 for 1,024 pixels
+		/// somewhere from 6.35 to 8 studs away, one of 2 at a quarter of that.
+		const PARTICLES: f32 = 0.32;
+		let emitter = &held.emitter;
+		let (columns, rows) = emitter.flipbook_grid();
+		// from where they leave; a flipbook's sheet counts whole
+		let (from, half) = (emitter.cframe.inverse().transform_point3(eye), emitter.size.abs() * 0.5);
+		return Some((PARTICLES * 2.0 * emitter.largest_size() * columns.max(rows) as f32, from.distance(from.clamp(-half, half))));
+	}
+	if let Some(beam) = analysis.beams.get(&item) {
+		let width = beam.width0.abs().max(beam.width1.abs());
+		let studs = ribbon_studs(super::beam_length(beam), width, beam.texture_mode, beam.texture_length);
+		return Some((studs, to_edge(beam.attachment0.translation.into(), beam.attachment1.translation.into())));
+	}
+	let trail = analysis.trails.get(&item)?;
+	let points = &trail.points;
+	let length = points.windows(2).map(|ends| ((ends[1].position0 + ends[1].position1) * 0.5).distance((ends[0].position0 + ends[0].position1) * 0.5)).sum();
+	let width = points.iter().map(|point| point.position0.distance(point.position1)).fold(0.0, f32::max);
+	let near = points.iter().map(|point| to_edge(point.position0, point.position1)).fold(f32::INFINITY, f32::min);
+	Some((ribbon_studs(length, width, trail.texture_mode, trail.texture_length), near))
+}
+
+/// [`Seen`] for `views`: each one's camera, width and height in pixels, and what it costs.
+pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Item = (&'a Camera, (u32, u32), &'a ViewCost)>) -> Seen {
+	/// Nothing counts as nearer than this, studs.
+	const NEAREST: f32 = 0.1;
 	let mut out = Seen::default();
-	for (camera, height, cost) in views {
-		let focal = height as f32 / (2.0 * (camera.fov.to_radians() * 0.5).tan());
-		for item in cost.drawn.iter().map(|(item, _, _)| item).chain(&cost.hidden) {
-			let item = &analysis.items[*item as usize];
-			if matches!(item.kind, super::Kind::Emitter | super::Kind::Beam | super::Kind::Trail) {
-				out.effects.insert(item.path.clone());
+	for (camera, size, cost) in views {
+		let reach = reach(camera, size);
+		for &(index, _, _) in &cost.drawn {
+			let item = &analysis.items[index as usize];
+			if let Some((studs, distance)) = effect_picture(analysis, index as usize, camera.eye) {
+				let most = out.effects.entry(item.path.clone()).or_insert(0.0);
+				*most = most.max(studs * reach / distance.max(NEAREST));
 			}
-			let Some((index, part)) = item.part.and_then(|index| Some((index, scene.parts.get(index)?))) else { continue };
-			let nearest = camera.eye.clamp(item.bounds.0, item.bounds.1);
-			let pixels = pixels_on_screen(camera, focal, nearest, part.size.max_element(), item.kind);
-			let most = out.parts.entry(index).or_insert(0.0);
-			*most = most.max(pixels);
+			// (a Highlight shows through walls and wears no picture)
+			let Some((index, part)) = item.part.filter(|_| item.kind != super::Kind::Highlight).and_then(|index| Some((index, scene.parts.get(index)?))) else { continue };
+			let (at, size) = super::drawn_block(part, &analysis.meshes);
+			let from = at.inverse().transform_point3(camera.eye);
+			let distance = from.distance(from.clamp(size * -0.5, size * 0.5));
+			let sight = out.parts.entry(index).or_insert_with(|| Sight { pixels: 0.0, size, spans: picture_studs(part, &analysis.meshes) });
+			sight.pixels = sight.pixels.max(reach / distance.max(NEAREST));
+		}
+		for &index in &cost.hidden {
+			let item = &analysis.items[index as usize];
+			if matches!(item.kind, super::Kind::Emitter | super::Kind::Beam | super::Kind::Trail) {
+				out.effects.entry(item.path.clone()).or_insert(0.0);
+			}
 		}
 	}
 	out
@@ -504,15 +617,26 @@ pub struct MemoryCollector {
 	wanted: BTreeMap<String, TextureWanted>,
 	pack_cache: HashMap<String, Option<PackMaps>>,
 	warmed_packs: std::collections::HashSet<String>,
-	/// The sets of maps shown, each with its largest size on the screen (0: never in view).
+	/// The sets of maps shown, each with how large one picture of it stood on the screen at most (0: no view drew it).
 	#[doc(hidden)]
 	pub sets: Vec<(MapSet, f32)>,
 	set_ids: HashMap<MapSet, usize>,
+	/// Those an effect has loaded.
+	of_effects: HashSet<usize>,
+	/// The paths whose looks the game had loaded whole ([`crate::scene::playback::Playback::preloaded`]).
+	preloaded: Vec<String>,
+	/// The parts of the latest moment, by their paths.
+	parts: HashSet<u64>,
 	#[doc(hidden)]
 	pub moments: Moments,
 }
 
 impl MemoryCollector {
+	/// One for a world whose instances at `paths` the game preloads.
+	pub fn preloading(paths: &[String]) -> Self {
+		Self { preloaded: paths.to_vec(), ..Self::default() }
+	}
+
 	/// Records one scene's mesh and texture references into the collector.
 	pub fn add_scene(&mut self, scene: &Scene, assets: &Assets) {
 		let mut frame_counts: HashMap<String, u64> = HashMap::new();
@@ -560,10 +684,10 @@ impl MemoryCollector {
 
 	/// Records which sets of maps the world shows at `time`, and how large those in view are. After [`Self::add_scene`] of the same scene, which reads its packs.
 	pub fn add_seen(&mut self, time: f64, scene: &Scene, seen: &Seen) {
-		let mut shown = std::collections::BTreeSet::new();
+		let mut shown: BTreeMap<usize, f32> = BTreeMap::new();
 		// Once an effect has used its texture, switching it off alone does not take the texture out of the world.
-		let loaded = |set: &MapSet| self.set_ids.get(set).is_some_and(|&id| self.sets[id].1.is_infinite() && self.moments.shows(id));
-		for (set, pixels) in map_sets(scene, &self.pack_cache, seen, loaded) {
+		let loaded = |set: &MapSet| self.set_ids.get(set).is_some_and(|id| self.of_effects.contains(id) && self.moments.shows(*id));
+		for Shown { set, pixels, effect } in map_sets(scene, &self.pack_cache, seen, &self.preloaded, loaded) {
 			let id = match self.set_ids.get(&set) {
 				Some(&id) => id,
 				None => {
@@ -572,10 +696,20 @@ impl MemoryCollector {
 					self.sets.len() - 1
 				}
 			};
-			self.sets[id].1 = self.sets[id].1.max(pixels);
-			shown.insert(id);
+			if effect {
+				self.of_effects.insert(id);
+			}
+			let most = shown.entry(id).or_insert(0.0);
+			*most = most.max(pixels);
 		}
-		self.moments.add(time, shown.into_iter().collect(), scene.parts.len());
+		for (&id, &pixels) in &shown {
+			self.sets[id].1 = self.sets[id].1.max(pixels);
+			self.moments.size(time, id, pixels);
+		}
+		let parts: HashSet<u64> = scene.parts.iter().map(|part| super::motion::hashed(&part.path)).collect();
+		let came = parts.difference(&self.parts).count();
+		self.parts = parts;
+		self.moments.add(time, shown.into_keys().collect(), came);
 	}
 
 	/// Inspects collected textures once and produces the honest upper-bound [`MemoryReport`].
@@ -590,6 +724,7 @@ impl MemoryCollector {
 
 		let mut mesh_mem = MeshMemory { unique: mesh_instances.len() as u64, ..Default::default() };
 		let mut mesh_entries = Vec::with_capacity(mesh_instances.len());
+		let mut mesh_data: Vec<u64> = Vec::with_capacity(mesh_instances.len());
 		let mut missing_mesh_ids = Vec::new();
 		for (id, instances) in mesh_instances {
 			mesh_mem.instances += instances;
@@ -600,6 +735,7 @@ impl MemoryCollector {
 				mesh_mem.index_bytes += stats.index_bytes;
 				mesh_mem.skinning_bytes += stats.skinning_bytes;
 				mesh_mem.gpu_bytes += stats.gpu_bytes;
+				mesh_data.push(40 * u64::from(stats.vertices) + 4 * u64::from(stats.indices));
 				mesh_entries.push(MeshEntry {
 					id,
 					instances,
@@ -622,6 +758,8 @@ impl MemoryCollector {
 		mesh_entries.sort_by(|a, b| b.gpu_bytes.cmp(&a.gpu_bytes).then_with(|| a.id.cmp(&b.id)));
 		mesh_entries.truncate(TOP_LIST);
 		mesh_mem.top = mesh_entries;
+		mesh_data.sort_unstable_by(|a, b| b.cmp(a));
+		mesh_mem.spare_bytes = mesh_data.iter().take(SPARE_MESHES).sum();
 
 		// Phase 1: inspect every texture from disk/memory once, without the network.
 		let mut infos = TextureInfos::new();
@@ -700,19 +838,20 @@ impl MemoryCollector {
 			mesh_ids: missing_mesh_ids,
 			texture_ids: missing_tex_ids,
 		};
+		let mesh_total = mesh_mem.gpu_bytes + mesh_mem.spare_bytes;
 		let total_gpu_bytes = TotalGpuBytes {
 			partial,
 			uncounted_assets,
-			rgba8: mesh_mem.gpu_bytes + tex_mem.rgba8_mip_bytes,
-			desktop_bc: mesh_mem.gpu_bytes + tex_mem.desktop_bc_mip_bytes,
-			mobile_etc2: mesh_mem.gpu_bytes + tex_mem.mobile_etc2_mip_bytes,
+			rgba8: mesh_total + tex_mem.rgba8_mip_bytes,
+			desktop_bc: mesh_total + tex_mem.desktop_bc_mip_bytes,
+			mobile_etc2: mesh_total + tex_mem.mobile_etc2_mip_bytes,
 		};
-		let bytes: Vec<u64> = sets.iter().map(|(set, _)| set.bytes(&infos, 0)).collect();
+		let bytes: Vec<u64> = sets.iter().map(|(set, _)| set.bytes(&infos, f32::INFINITY)).collect();
 		let client = moments.peak(&bytes).map(|(_, world_bytes)| client_textures(&sets, world_bytes, &infos));
-		// a map that comes back is priced whole, as the one measured was loaded (what a GUI's image does when it leaves was not measured)
+		// (what a GUI's image does when it leaves was not measured)
 		let named: Vec<Loaded> = sets
 			.iter()
-			.map(|(set, _)| Loaded { name: set.maps.iter().flatten().next().cloned().unwrap_or_default(), images: if set.gui { Vec::new() } else { set.images(&infos, 0).to_vec() } })
+			.map(|(set, _)| Loaded { name: set.maps.iter().flatten().next().cloned().unwrap_or_default(), steps: if set.gui { Vec::new() } else { set.steps(&infos) } })
 			.collect();
 		let report = MemoryReport {
 			partial,
@@ -729,16 +868,15 @@ impl MemoryCollector {
 
 #[doc(hidden)]
 pub fn client_textures(sets: &[(MapSet, f32)], world_bytes: u64, infos: &TextureInfos) -> ClientTextures {
-	let seen = || sets.iter().filter(|(_, pixels)| *pixels > 0.0);
 	ClientTextures {
 		sets: sets.len() as u64,
-		seen_sets: seen().count() as u64,
-		seen_bytes: seen().map(|(set, pixels)| set.bytes(infos, set.level(infos, *pixels))).sum(),
+		seen_sets: sets.iter().filter(|(_, pixels)| *pixels > 0.0).count() as u64,
+		seen_bytes: sets.iter().map(|(set, pixels)| set.bytes(infos, *pixels)).sum(),
 		world_bytes,
 		kept_limit_bytes: loading::KEPT_BYTES,
 		basis: BasisNote {
 			basis: "derived",
-			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains, metalness and roughness in one. The nearest level to the size on the screen, a plain Decal rounded up from twice that size. Effects count whole once used. View estimates can miss by over 20 percent: what loads out of view varies, so plan for worldBytes",
+			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles. What no view draws loads its smallest version, an effect out of view nothing. Everything seen from near loads whole, so plan for worldBytes",
 			settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsTexture) of a client that has the place's images, at the same views."),
 		},
 	}
@@ -752,9 +890,9 @@ pub fn summary_line(memory: &MemoryReport, phone: bool) -> String {
 	let tot = &memory.total_gpu_bytes;
 	let kind_label = if memory.partial { "PARTIAL upper-bound estimate" } else { "upper-bound estimate" };
 	let mesh_part = if m.missing > 0 {
-		format!("{} unique meshes ({} loaded, {} missing — bytes uncounted; {:.2} MB est GPU, {:.2} MB files)", m.unique, m.loaded, m.missing, mb(m.gpu_bytes), mb(m.file_bytes))
+		format!("{} unique meshes ({} loaded, {} missing — bytes uncounted; {:.2} MB est GPU, {:.2} MB files)", m.unique, m.loaded, m.missing, mb(m.gpu_bytes + m.spare_bytes), mb(m.file_bytes))
 	} else {
-		format!("{} unique meshes ({:.2} MB est GPU, {:.2} MB files)", m.unique, mb(m.gpu_bytes), mb(m.file_bytes))
+		format!("{} unique meshes ({:.2} MB est GPU, {:.2} MB files)", m.unique, mb(m.gpu_bytes + m.spare_bytes), mb(m.file_bytes))
 	};
 	let (format_tag, tex_compressed, tot_compressed) = if phone {
 		("ETC2", t.mobile_etc2_mip_bytes, tot.mobile_etc2)
@@ -1037,9 +1175,17 @@ fn collect_scene_textures(
 	}
 }
 
-/// The sets of maps `scene` shows, each with how large what wears it stands on the screen: effects in view, skies and GUIs have no size here and count in
-/// full.
-fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &Seen, loaded: impl Fn(&MapSet) -> bool) -> Vec<(MapSet, f32)> {
+/// A set of maps the world shows.
+struct Shown {
+	set: MapSet,
+	/// How large one picture of it stands on the screen (0: no view draws it, infinity: loaded whole).
+	pixels: f32,
+	/// An effect's.
+	effect: bool,
+}
+
+/// The sets of maps `scene` shows. Skies and GUIs count whole, and what the parts under the paths `preloaded` wear.
+fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &Seen, preloaded: &[String], loaded: impl Fn(&MapSet) -> bool) -> Vec<Shown> {
 	fn packed(maps: [&Option<String>; 5], pack: Option<&str>, packs: &HashMap<String, Option<PackMaps>>, uncompressed: bool) -> Option<MapSet> {
 		let explicit = maps.map(Option::as_deref);
 		if explicit.iter().any(Option::is_some) {
@@ -1051,67 +1197,78 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 	let image = |uri: &str| MapSet::new([Some(uri), None, None, None, None], false);
 	let mut out = Vec::new();
 	for (index, part) in scene.parts.iter().enumerate() {
-		let pixels = seen.parts.get(&index).copied().unwrap_or(0.0);
+		let sight = seen.parts.get(&index);
+		let under = |path: &String| part.path.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+		let whole = preloaded.iter().any(under);
+		// a picture that spans so many studs of the part
+		let mut wear = |set: Option<MapSet>, studs: f32| {
+			let pixels = if whole { f32::INFINITY } else { sight.map_or(0.0, |sight| sight.pixels * studs) };
+			out.extend(set.map(|set| Shown { set, pixels, effect: false }));
+		};
+		let size = sight.map_or(part.size, |sight| sight.size);
 		for decal in part.decals.iter().filter(|decal| decal.transparency < 1.0) {
 			let surface = &decal.surface;
 			let maps = [Some(decal.texture.as_str()), surface.normal_map.as_deref(), surface.metalness_map.as_deref(), surface.roughness_map.as_deref(), surface.emissive_mask.as_deref()];
-			// A plain Decal at 200 px loaded the 512 level, at 600 the 1024. Ask for twice the side, rounding up
-			// in size: half a level more (sqrt 2) turns MapSet::level's nearest into that, without splitting a shared set.
-			let plain = decal.tiling.is_none() && !surface.pixelated && maps[1..].iter().all(Option::is_none);
-			let wanted = if plain { pixels * 2.0 * std::f32::consts::SQRT_2 } else { pixels };
-			out.extend(MapSet::new(maps, surface.pixelated).map(|set| (set, wanted)));
+			let area = match &decal.tiling {
+				Some(tiling) => tiling.studs_per_tile_u * tiling.studs_per_tile_v,
+				None => face_size(size, decal.face).iter().zip(decal.uv_scale).map(|(studs, pictures)| studs / pictures.abs().max(1e-3)).product(),
+			};
+			wear(MapSet::new(maps, surface.pixelated), area.abs().sqrt());
 		}
 		if part.transparency >= 1.0 || part.shadow_only {
 			continue;
 		}
+		let longest = size.max_element();
+		let on_mesh = sight.and_then(|sight| sight.spans).unwrap_or(longest);
 		if let Some(look) = &part.surface_appearance {
 			let maps = [&look.color_map, &look.normal_map, &look.metalness_map, &look.roughness_map, &look.emissive_mask];
-			out.extend(packed(maps, look.texture_pack.as_deref(), packs, look.pixelated).map(|set| (set, pixels)));
+			wear(packed(maps, look.texture_pack.as_deref(), packs, look.pixelated), on_mesh);
 		} else {
-			out.extend(part.texture.as_deref().and_then(image).map(|set| (set, pixels)));
+			wear(part.texture.as_deref().and_then(image), on_mesh);
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				let maps = [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask];
-				out.extend(packed(maps, variant.texture_pack.as_deref(), packs, false).map(|set| (set, pixels)));
+				wear(packed(maps, variant.texture_pack.as_deref(), packs, false), variant.studs_per_tile);
 			}
 		}
 		if let Some(composite) = &part.composite {
 			for layer in composite.layers() {
-				out.extend(image(&layer.image).map(|set| (set, pixels)));
+				wear(image(&layer.image), longest);
 			}
 		}
 	}
+	let whole = |set: MapSet| Shown { set, pixels: f32::INFINITY, effect: false };
 	for emitter in &scene.particles {
 		// A disabled emitter can still show particles, including an explicit Emit. Its idle images still
 		// count in the authored inventory (collect_scene_textures), but need not be loaded for the client.
-		let active = seen.effects.contains(&emitter.path)
-			&& (emitter.enabled || emitter.births.as_ref().is_some_and(|births| !births.is_empty()) || emitter.bursts.iter().any(|&(_, count)| count > 0));
+		let pixels = seen.effects.get(&emitter.path).copied();
+		let active = pixels.is_some() && (emitter.enabled || emitter.births.as_ref().is_some_and(|births| !births.is_empty()) || emitter.bursts.iter().any(|&(_, count)| count > 0));
 		let (detail, warp) = emitter.layer_textures();
 		for texture in emitter.texture.as_deref().into_iter().chain(detail).chain(warp) {
 			if let Some(set) = image(texture)
 				&& (active || loaded(&set))
 			{
-				out.push((set, f32::INFINITY));
+				out.push(Shown { set, pixels: pixels.unwrap_or(0.0), effect: true });
 			}
 		}
 	}
 	let beams = scene.beams.iter().filter_map(|beam| Some((&beam.path, beam.texture.as_deref()?)));
 	for (path, texture) in beams.chain(scene.trails.iter().filter_map(|trail| Some((&trail.path, trail.texture.as_deref()?)))) {
 		if let Some(set) = image(texture)
-			&& (seen.effects.contains(path) || loaded(&set))
+			&& (seen.effects.contains_key(path) || loaded(&set))
 		{
-			out.push((set, f32::INFINITY));
+			out.push(Shown { set, pixels: seen.effects.get(path).copied().unwrap_or(0.0), effect: true });
 		}
 	}
 	if let Some(sky) = &scene.environment.sky {
 		for texture in sky.skybox.iter().chain([&sky.sun_texture, &sky.moon_texture]).filter(|texture| !is_default_sky_texture(texture)) {
-			out.extend(image(texture).map(|set| (set, f32::INFINITY)));
+			out.extend(image(texture).map(whole));
 		}
 	}
 	let mut images = BTreeMap::new();
 	for gui in scene.guis.iter().filter_map(|gui| gui.dom.as_ref()) {
 		add_gui_images(&mut images, &gui.dom, gui.root);
 	}
-	out.extend(images.into_keys().map(|key| (MapSet { maps: [Some(key), None, None, None, None], uncompressed: true, gui: true }, f32::INFINITY)));
+	out.extend(images.into_keys().map(|key| whole(MapSet { maps: [Some(key), None, None, None, None], uncompressed: true, gui: true })));
 	out
 }
 
