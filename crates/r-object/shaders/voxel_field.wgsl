@@ -40,12 +40,15 @@ fn kept(box: Seen, voxel: vec3<i32>) -> f32 {
 // What of its light the blur of `voxel` takes the neighbour `at` cells from it to keep (the light itself is the neighbour's
 // own); `home`: the light's chunk. Roblox keeps the voxels in chunks of 32 x 16 x 32: past a side of its chunk that faces the
 // light's own a voxel takes the neighbour's share, past any other side the share it has itself in the neighbour's place along that
-// axis, and past more than one side at once the mean of what it takes past each of them alone. (studio-automation
+// axis, and past more than one side at once the mean of what it takes past each of them alone: past all three first that of the two
+// beside it, then of that and the one above or below. (studio-automation
 // 3d-light/lane-voxel-spread, lamps just above a border and 4-stud blocks there, across X, Y, and X and Z: the light lost on the floor
 // off by 0.0028 to 0.0035 of the lamp's, as away from the borders. lane-voxel-room-lamp, a room round the corner of eight chunks with
 // its lamp below the border along Z: 13 voxels' light in two colours off by 0.31 of a step; with the neighbour's share past every upper
-// side and the light starting past the border 1.40. r-object's soft-lamp recordings, a block on a floor at a border across all three:
-// 38 patches of its faces within about 1 %; with its own share past every side, their feet were 4 to 9 % too dark.)
+// side and the light starting past the border 1.40. Of 64 of that room's voxels in three colours the one round the corner of the eight
+// chunks came out a step short with a third for each side: it asks for 0.48 to 0.74 for the one below, and no other voxel changes.
+// r-object's soft-lamp recordings, a block on a floor at a border across all three: 38 patches of its faces within about 1 %; with its own
+// share past every side, their feet were 4 to 9 % too dark. The block's face that the corner's voxel lights: 0.04 of 255 off, with thirds 0.38.)
 fn kept_near(box: Seen, voxel: vec3<i32>, at: vec3<i32>, home: vec3<i32>) -> f32 {
 	let own = voxel >> VOXEL_CHUNK;
 	let other = (voxel + at) >> VOXEL_CHUNK;
@@ -56,17 +59,17 @@ fn kept_near(box: Seen, voxel: vec3<i32>, at: vec3<i32>, home: vec3<i32>) -> f32
 		return kept(box, voxel + select(at, past, crossed));
 	}
 	let inside = voxel + select(at, vec3<i32>(0), crossed);
-	var sum = 0.0;
+	var beside = 0.0;
 	if (crossed.x) {
-		sum += kept(box, inside + vec3<i32>(past.x, 0, 0));
-	}
-	if (crossed.y) {
-		sum += kept(box, inside + vec3<i32>(0, past.y, 0));
+		beside += kept(box, inside + vec3<i32>(past.x, 0, 0));
 	}
 	if (crossed.z) {
-		sum += kept(box, inside + vec3<i32>(0, 0, past.z));
+		beside += kept(box, inside + vec3<i32>(0, 0, past.z));
 	}
-	return sum / f32(sides);
+	if (!crossed.y) {
+		return beside * 0.5;
+	}
+	return (beside / f32(sides - 1) + kept(box, inside + vec3<i32>(0, past.y, 0))) * 0.5;
 }
 
 @compute @workgroup_size(64)

@@ -595,7 +595,18 @@ fn a_soft_lamps_light_spreads_from_its_own_chunk_as_recorded() {
 		(Vec3::new(-1.2, 6.0, -1.4), [137.75, 91.5625, 44.875]),
 		(Vec3::new(5.75, 2.6, -1.6), [190.0, 143.0, 80.0]),
 	];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 70.0, recorded.into_iter());
+	let shown = Picture::of(&drawn, VIEW.0);
+	assert_levels(&shown, eye, target, 70.0, recorded.into_iter());
+	// where the voxel at the corner of the eight chunks lights the ceiling and a wall's foot, means of 16 x 16 pixels: with a third
+	// for each side it is past, its green came out a whole step short, 1.2 to 1.7 of 255 here
+	let corner = vec![
+		(Vec3::new(0.0, 6.0, 2.0), [142.18, 97.26, 44.01]),
+		(Vec3::new(0.0, 6.0, 1.0), [145.82, 100.14, 46.96]),
+		(Vec3::new(1.0, 6.0, 1.0), [154.94, 108.29, 52.04]),
+		(Vec3::new(-5.75, 0.5, 2.0), [155.46, 108.87, 50.91]),
+		(Vec3::new(-5.75, 0.5, 3.0), [144.26, 98.53, 45.24]),
+	];
+	assert_means(0.9, &shown, 16, eye, target, 70.0, corner);
 }
 
 /// Under LightingStyle Soft a voxel past the end of the lamp's chunk weighs its nearer neighbours' light by its own distance
