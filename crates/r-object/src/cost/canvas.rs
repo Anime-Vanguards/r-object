@@ -118,6 +118,40 @@ impl<'a> Area<'a> {
 		[middle[0] - half[0], middle[1] - half[1], middle[0] + half[0], middle[1] + half[1]]
 	}
 
+	/// How many screen pixels a quad covers. For a turned object use the fraction of its bounding box inside the clip.
+	/// A layout may give the object's size without saying exactly where it stands.
+	pub(super) fn covered(&self, reach: Reach) -> f64 {
+		let [Some(width), Some(height)] = self.lengths else { return 0.0 };
+		let area = width.max(0.0) * height.max(0.0);
+		let pixels = area * self.fraction(reach);
+		if pixels.is_finite() { f64::from(pixels) } else { 0.0 }
+	}
+
+	fn fraction(&self, reach: Reach) -> f32 {
+		[0, 1].map(|axis| {
+			let (from, to) = self.clip[axis];
+			let (a, b) = (reach[axis], reach[axis + 2]);
+			if b <= a || from >= to {
+				0.0
+			} else if !a.is_finite() || !b.is_finite() {
+				1.0
+			} else {
+				((b.min(to) - a.max(from)) / (b - a)).clamp(0.0, 1.0)
+			}
+		}).into_iter().product()
+	}
+
+	/// The pixels of a typical glyph quad, before counting the glyphs and their outlines.
+	pub(super) fn letter_pixels(&self, document: &Document, object: &Instance, reach: Reach) -> f64 {
+		let size = if props::bool(object, "TextScaled", false) {
+			fitted_text(object, self.lengths).unwrap_or_default()
+		} else {
+			self.text_size(document, object)
+		};
+		let pixels = LETTER * size * size * self.fraction(reach);
+		if pixels.is_finite() { f64::from(pixels) } else { 0.0 }
+	}
+
 	/// The box Roblox culls the text of an object that stands here by, in a BillboardGui ([`PAST`]).
 	pub(super) fn text_reach(&self, document: &Document, object: &Instance) -> Reach {
 		let whole = self.reach(0.0);
@@ -388,6 +422,19 @@ mod tests {
 
 	fn frame(name: &str, at: (i32, i32), size: (i32, i32)) -> InstanceBuilder {
 		InstanceBuilder::new("Frame").with_name(name).with_property("Position", offset(at.0, at.1)).with_property("Size", offset(size.0, size.1))
+	}
+
+	#[test]
+	fn only_the_part_on_screen_costs_pixels() {
+		let pictures = Pictures::default();
+		let mut place = Area::canvas([80.0, 40.0], &pictures);
+		let reach = place.reach(0.0);
+		assert_eq!(place.covered(reach), 3_200.0);
+		place.clip = [(20.0, 60.0), (12.0, 32.0)];
+		assert_eq!(place.covered(reach), 800.0);
+		place.clip[0] = (120.0, 140.0);
+		assert_eq!(place.covered(reach), 0.0);
+		assert_eq!(Area::unknown(&pictures).covered(reach), 0.0);
 	}
 
 	/// The names of the objects of a 200 x 50 canvas that draw, in the tree's order.

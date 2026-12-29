@@ -122,6 +122,13 @@ which `guiTriangle` is not charged), `rounded` (draws with rounded corners), `gr
 `plainTriangles`, `pictureTriangles` (scroll bars too), `letterTriangles`, `ownTriangles` (UIStrokes, CanvasGroups, ViewportFrames, sliced
 pictures with corners) and `shadows` (UIShadows). The soft edges of turned objects cost nothing. The draw and triangle totals still include them all.
 
+On desktop, `card.interface` counts the pixels of ScreenGui layers and `card.letters` the estimated pixels of their glyphs. Overlapping objects
+count separately even when they share a draw. `card.interfaceGradient` counts the pixels in those draws that begin an object with a UIGradient.
+The GPU pays `gpuInterface` once if a screen draws, `gpuInterfaceDraw` and `gpuInterfaceTriangle` for its draws and triangles, `gpuInterfacePixel`
+or `gpuLetterPixel` for the layer, and `gpuGradientPixel` extra for a gradient. See `prices` for units. The count clips each layer to its visible area.
+For turned objects it uses the visible fraction of the bounding box. It uses a typical glyph width and counts a sliced picture once. It leaves out
+scroll bars, strokes round frames, UIShadows and any layer whose size is unknown. These objects still contribute draws and triangles.
+
 `card` counts what only the graphics card is charged for, each at a price of its own (`gpu...`): `copies` (parts drawn, sharing a draw or not) and `vertices` of what
 they draw; the fragments in `blended` by kind, `clear` (see-through parts and pictures on parts), `neon`, `glass`, `cut` (parts that a SurfaceAppearance's alpha
 cuts out, as leaves, no more than ten layers a pixel), `particles` and `ribbons`; `quads` (particles drawn, whatever their size); `lit` (the lights over `clear`);

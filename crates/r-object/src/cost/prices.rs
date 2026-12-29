@@ -343,6 +343,12 @@ pub const DESKTOP_CARD: Card = Card {
 	name: "one fast desktop card",
 	frame_ms: 0.0664,
 	screen_ms: 0.0691,
+	interface_ms: 0.0043,
+	interface_pixel_ms: 0.0045,
+	letter_pixel_ms: 0.0025,
+	gradient_pixel_ms: 0.0013,
+	interface_draw_ms: 0.016,
+	interface_triangle_ms: 2.25,
 	opaque_ms: 0.0266,
 	triangle_ms: 0.0252,
 	vertex_ms: 0.116,
@@ -383,6 +389,15 @@ pub struct Card {
 	pub frame_ms: f64,
 	/// A million pixels of the window, whatever is on them (the sky and the full-screen passes).
 	pub screen_ms: f64,
+	/// Showing ScreenGuis, once per view.
+	pub interface_ms: f64,
+	/// A million pixels of their layers, a lower price for the estimated area of letters, and extra for a gradient on either.
+	pub interface_pixel_ms: f64,
+	pub letter_pixel_ms: f64,
+	pub gradient_pixel_ms: f64,
+	/// A thousand ScreenGui draws and a million triangles, above the price shared by all triangles.
+	pub interface_draw_ms: f64,
+	pub interface_triangle_ms: f64,
 	/// A million opaque pixels in front.
 	pub opaque_ms: f64,
 	/// A million triangles, a million vertices and a thousand copies drawn, however many draws they take.
@@ -449,6 +464,10 @@ impl Card {
 	pub fn ms(&self, work: &super::attribute::Work) -> f64 {
 		let card = &work.card;
 		let by_the_million = work.screen_pixels * self.screen_ms
+			+ card.interface * self.interface_pixel_ms
+			+ card.letters * self.letter_pixel_ms
+			+ card.interface_gradient * self.gradient_pixel_ms
+			+ work.screen_draws.triangles * self.interface_triangle_ms
 			+ work.pixels * self.opaque_ms
 			+ work.triangles * self.triangle_ms
 			+ card.vertices * self.vertex_ms
@@ -464,6 +483,8 @@ impl Card {
 			+ card.rays * self.rays_ms
 			+ card.map_triangles * self.map_triangle_ms;
 		by_the_million / 1e6
+			+ work.screens * self.interface_ms
+			+ work.screen_draws.draws * self.interface_draw_ms / 1e3
 			+ (card.copies * self.copy_ms + work.groups * self.group_ms + card.quads * self.quad_ms) / 1e3
 			+ work.frames * self.frame_ms
 			+ card.lamps * self.lamp_ms
@@ -814,6 +835,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 	let whole_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 21 such grids and 59 stacks of six or twelve copies of a game's screens: 2.8 % and 5.4 % off at the median";
 	let gpu_source = "Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21, with so many of its kind put in and out of a view of nothing; other cards are faster or slower";
 	let gpu_views = "the same counter over 80 views of five maps, each kind of thing hidden in turn";
+	let gpu_interface = "Stats.RenderGPUFrameTime in client 0.751 above the empty view, with ScreenGui layers and stacks of game screens at two window sizes";
 	vec![
 		Price { key: "frame", value: Some(profile.frame_ms), unit: "desktop CPU render ms a frame, whatever is drawn", basis: Basis::Fitted, source: cpu_source },
 		Price { key: "sunlit", value: Some(profile.sunlit_ms), unit: "desktop CPU render ms more of a view under a sun or a moon that has shadows, drawn again or not", basis: Basis::Fitted, source: cpu_source },
@@ -890,6 +912,12 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuToFrame", value: None, unit: "uncalibrated on desktop (gpuMs is given beside ms, not in it)", basis: Basis::Uncalibrated, source: "how much of the GPU's time a desktop frame waits for is not measured" },
 		Price { key: "gpuFrame", value: Some(DESKTOP_CARD.frame_ms), unit: "GPU ms a frame, whatever is drawn", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuScreen", value: Some(DESKTOP_CARD.screen_ms), unit: "GPU ms per million pixels of the window", basis: Basis::Measured, source: "the same counter over an empty view at two window sizes" },
+		Price { key: "gpuInterface", value: Some(DESKTOP_CARD.interface_ms), unit: "GPU ms per view with ScreenGuis drawn", basis: Basis::Fitted, source: gpu_interface },
+		Price { key: "gpuInterfacePixel", value: Some(DESKTOP_CARD.interface_pixel_ms), unit: "GPU ms per million pixels of ScreenGui layers other than text", basis: Basis::Fitted, source: gpu_interface },
+		Price { key: "gpuLetterPixel", value: Some(DESKTOP_CARD.letter_pixel_ms), unit: "GPU ms per million pixels of ScreenGui glyphs", basis: Basis::Fitted, source: gpu_interface },
+		Price { key: "gpuGradientPixel", value: Some(DESKTOP_CARD.gradient_pixel_ms), unit: "extra GPU ms per million pixels of ScreenGui layers with UIGradient", basis: Basis::Fitted, source: gpu_interface },
+		Price { key: "gpuInterfaceDraw", value: Some(DESKTOP_CARD.interface_draw_ms), unit: "GPU ms per thousand ScreenGui draws", basis: Basis::Fitted, source: gpu_interface },
+		Price { key: "gpuInterfaceTriangle", value: Some(DESKTOP_CARD.interface_triangle_ms), unit: "extra GPU ms per million ScreenGui triangles", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuOpaque", value: Some(DESKTOP_CARD.opaque_ms), unit: "GPU ms per million opaque pixels", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuTriangle", value: Some(DESKTOP_CARD.triangle_ms), unit: "GPU ms per million triangles drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuVertex", value: Some(DESKTOP_CARD.vertex_ms), unit: "GPU ms per million vertices of the parts drawn", basis: Basis::Fitted, source: gpu_source },
@@ -1103,6 +1131,44 @@ mod tests {
 		let d_unm = unmodeled(&desktop, &Quality::of_scale(21, None, false));
 		assert!(d_unm.iter().any(|item| item["kind"] == "desktopGpuToFrame"));
 		assert!(!unmodeled(&custom, &Quality::of_scale(21, None, false)).iter().any(|item| item["kind"] == "desktopGpuToFrame"));
+	}
+
+	#[test]
+	fn screen_layers_cost_the_card_even_when_their_quads_share_a_draw() {
+		use crate::cost::attribute::{CardWork, ScreenWork, Work};
+		let card = DESKTOP_CARD;
+		assert_eq!(card.ms(&Work::default()), 0.0);
+		// 2,000 faint full-screen frames keep the card busy for the measurements. The client read 4.15 us per layer.
+		let mut work = Work {
+			screens: 1.0,
+			triangles: 4_000.0,
+			screen_draws: ScreenWork { draws: 1.0, triangles: 4_000.0, ..Default::default() },
+			card: CardWork { interface: 2_000.0 * 1280.0 * 720.0, ..Default::default() },
+			..Default::default()
+		};
+		let batched = card.ms(&work);
+		assert!((batched / 8.3 - 1.0).abs() < 0.05);
+		work.screen_draws.draws = 16.0;
+		assert!((card.ms(&work) - batched - 15.0 * card.interface_draw_ms / 1e3).abs() < 1e-12);
+	}
+
+	#[test]
+	fn gradients_cost_by_the_area_they_cover() {
+		use crate::cost::attribute::{CardWork, ScreenWork, Work};
+		let pixels = 16.0 * 1920.0 * 1080.0;
+		let mut work = Work {
+			screens: 1.0,
+			triangles: 32.0,
+			screen_draws: ScreenWork { draws: 16.0, triangles: 32.0, ..Default::default() },
+			card: CardWork { interface: pixels, interface_gradient: pixels, ..Default::default() },
+			..Default::default()
+		};
+		// 16 full-window layers over the same empty view, with and without gradients, client 0.751 at a high clock.
+		let ms = DESKTOP_CARD.ms(&work);
+		assert!((ms / 0.19725 - 1.0).abs() < 0.05);
+		work.card.interface_gradient = 0.0;
+		work.screen_draws.draws = 1.0;
+		assert!((DESKTOP_CARD.ms(&work) / 0.1513 - 1.0).abs() < 0.05);
 	}
 
 	#[test]

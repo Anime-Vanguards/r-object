@@ -451,6 +451,15 @@ impl ScreenWork {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardWork {
+	/// Pixels covered by ScreenGui layers before those with the same texture join a draw. Letters are counted separately.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub interface: f64,
+	/// Pixels of ScreenGui glyphs, repeated for each outline.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub letters: f64,
+	/// Of both counts above, pixels in a draw that begins an object with a UIGradient.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub interface_gradient: f64,
 	/// The parts drawn, each copy by itself, and the vertices of what they draw.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub copies: f64,
@@ -523,6 +532,9 @@ impl CardWork {
 	/// Each count with the other's.
 	fn with(&self, other: &CardWork, of: impl Fn(f64, f64) -> f64) -> CardWork {
 		CardWork {
+			interface: of(self.interface, other.interface),
+			letters: of(self.letters, other.letters),
+			interface_gradient: of(self.interface_gradient, other.interface_gradient),
 			copies: of(self.copies, other.copies),
 			vertices: of(self.vertices, other.vertices),
 			clear: of(self.clear, other.clear),
@@ -1012,6 +1024,14 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 			entry.gui_triangles += hard;
 			entry.viewports += f64::from(gui.viewports);
 			if preset.uses_desktop_pricing() && let Some(draw) = gui.screen {
+				if draw.kind == QuadKind::Letters {
+					entry.card.letters += draw.pixels;
+				} else {
+					entry.card.interface += draw.pixels;
+				}
+				if draw.gradients > 0 {
+					entry.card.interface_gradient += draw.pixels;
+				}
 				entry.screen_draws = entry.screen_draws.with(&ScreenWork::of(draw, hard, gui.soft.into()), |a, b| a + b);
 			}
 		}
@@ -1827,6 +1847,10 @@ mod tests {
 		assert_eq!(work.by_instance[&turned].screen_draws, ScreenWork { guis: 1.0, draws: 1.0, first: 1.0, triangles: 2.0, picture_triangles: 2.0, ..Default::default() });
 		assert_eq!(work.by_instance[&repeated].screen_draws, ScreenWork { guis: 1.0, draws: 3.0, again: 3.0, triangles: 6.0, plain_triangles: 2.0, picture_triangles: 4.0, ..Default::default() });
 		assert!(work.by_instance[&billboard].screen_draws.is_empty());
+		assert_eq!(work.by_instance[&billboard].card.interface, 0.0);
+		assert_eq!(work.by_instance[&plain].card.interface, 3_600.0);
+		assert_eq!(work.by_instance[&repeated].card.interface, 10_800.0);
+		assert_eq!(work.total.card.interface, work.by_instance[&turned].card.interface + 14_400.0);
 	}
 
 	/// A wall takes the draws of what stands behind it, not the CPU time of its emitters, beams and groups of parts; and the copies of one batch are a
