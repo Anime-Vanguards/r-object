@@ -241,38 +241,43 @@
 		assert!(side < 3.0, "its side, behind the face's plane: {side}");
 	}
 
-	/// A white cube on a white floor under Ambient alone, seen straight down. The light-grid
-	/// fixture's "contacts" in the engine (0.747): LightingStyle Soft darkens it by 0.874 of Realistic's darkening.
+	/// Use the parts, Ambient and downward camera of the light-grid contact fixture (fixtures/light-grid.luau).
+	/// The existing regression target is 0.874 of Realistic's darkening. Soft depends on the light the floor shows,
+	/// so the floor and Ambient matter. We use a 1024 by 1024 view to reduce rounding noise.
 	#[test]
 	fn soft_lighting_style_darkens_contacts_less() {
 		let (_state, renderer) = offline_renderer("soft-occlusion");
-		let scene = |soft: bool, cube: bool| {
+		let scene = |soft: bool, contacts: bool| {
 			let mut model = ModelBuilder::new("Contact");
-			model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(40.0, 1.0, 40.0), color: [255; 3], material: 272, ..Default::default() });
-			if cube {
-				model.part(&PartSpec { name: "Cube".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), color: [255; 3], material: 272, ..Default::default() });
+			let part = |name: &str, at: Vec3, size: Vec3, color: u8| PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [color; 3], material: 272, ..Default::default() };
+			model.part(&part("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 1.0, 60.0), 200));
+			if contacts {
+				model.part(&part("Wall", Vec3::new(0.0, 4.0, 10.5), Vec3::new(30.0, 8.0, 1.0), 200));
+				model.part(&PartSpec { shape: Some(0), ..part("Ball", Vec3::new(-8.0, 2.0, 0.0), Vec3::splat(4.0), 255) });
+				model.part(&part("Cube", Vec3::new(0.0, 2.0, 0.0), Vec3::splat(4.0), 255));
+				model.part(&part("Plate", Vec3::new(8.0, 3.0, 0.0), Vec3::new(6.0, 0.5, 6.0), 255));
+				model.part(&part("Pole", Vec3::new(0.0, 4.0, 6.0), Vec3::new(1.0, 8.0, 1.0), 255));
 			}
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			let environment = &mut scene.environment;
-			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::splat(0.5), Vec3::ZERO, 0.0, 0.0, 0.0);
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::splat(120.0 / 255.0), Vec3::ZERO, 0.0, 0.0, 0.0);
 			environment.global_shadows = false;
 			environment.lighting_style = if soft { crate::scene::environment::LIGHTING_STYLE_SOFT } else { 0 };
 			scene
 		};
-		// straight down over the cube: the floor round it and its top, as lit as the open floor but for the occlusion
-		let view = |linear_scale: f32| ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 12.0, -0.05], target: [0.0; 3], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, linear_scale: Some(linear_scale), ..Default::default() };
+		// the floor round them, as lit as the open floor but for the occlusion; their white tops are lighter
+		let view = |linear_scale: f32| ViewRequest { width: 1024, height: 1024, camera: CameraSpec::LookAt { eye: [0.0, 30.0, 1.95], target: [0.0, 0.0, 2.0], fov: 50.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, linear_scale: Some(linear_scale), ..Default::default() };
 		// each pixel's radiance (green's): without the tone curve the image is the square root of the exposed radiance
 		// times the view's scale
-		let draw = |soft: bool, cube: bool, linear_scale: f32| -> Vec<f32> {
-			let (images, _) = renderer.render(&scene(soft, cube), &[view(linear_scale)]).unwrap();
-			images[0].rgba.chunks(4).map(|pixel| (pixel[1] as f32 / 255.0).powi(2)).collect()
+		let draw = |soft: bool, contacts: bool, linear_scale: f32| -> Vec<f64> {
+			let (images, _) = renderer.render(&scene(soft, contacts), &[view(linear_scale)]).unwrap();
+			images[0].rgba.chunks(4).map(|pixel| (f64::from(pixel[1]) / 255.0).powi(2)).collect()
 		};
-		// read in radiance, the open floor near the top of the 8 bits: through the tone curve the darkening is 1 to 4
-		// levels of 255 and Soft's smaller share of it is lost in the rounding (a GPU read 0.82 of Realistic's, the
-		// software adapter 0.78, the two a level apart on a tenth of the pixels)
-		let floor = draw(false, false, 1.0).iter().sum::<f32>() / (64 * 64) as f32;
+		// Measure radiance with the open floor near the top of the range. The tone curve leaves only a few
+		// levels of darkening and rounding can hide the difference between lighting styles.
+		let floor = draw(false, false, 1.0).iter().sum::<f64>() / f64::from(1024 * 1024);
 		assert!(floor > 0.001 && floor < 1.0, "the open floor's radiance read unclipped ({floor})");
-		let linear_scale = 0.8 / floor;
+		let linear_scale = (0.8 / floor) as f32;
 		let (open, realistic, soft) = (draw(false, false, linear_scale), draw(false, true, linear_scale), draw(true, true, linear_scale));
 		assert!(open.iter().all(|&open| (0.7..0.9).contains(&open)), "the open floor near the top of the range");
 		// over the pixels Realistic's occlusion darkens by 2 % or more
@@ -284,9 +289,11 @@
 				by_soft += open - soft;
 			}
 		}
-		assert!(darkened > 20, "Realistic darkens the cube's foot ({darkened} pixels)");
+		assert!(darkened > 20, "Realistic darkens the floor ({darkened} pixels)");
 		let ratio = by_soft / by_realistic;
-		assert!((0.8..0.95).contains(&ratio), "Soft darkens it {ratio} as much");
+		// (0.880 on a graphics card and 0.862 on the software adapter, which round the open floor's level differently; 1.003 and 1.001 where
+		// Soft is given Realistic's shade)
+		assert!((ratio - 0.874).abs() < 0.02, "Soft darkens it {ratio} as much, regression target 0.874");
 	}
 
 	/// A white floor under a 48-stud roof whose bottom is 8 studs up, lit by the sky's specular light alone at EV +2,
