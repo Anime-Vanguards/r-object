@@ -141,6 +141,8 @@ scroll bars, strokes round frames, UIShadows and any layer whose size is unknown
 they draw; the fragments in `blended` by kind, `clear` (see-through parts and pictures on parts), `neon`, `glass`, `cut` (parts that a SurfaceAppearance's alpha
 cuts out, as leaves, no more than ten layers a pixel), `particles` and `ribbons`; `quads` (particles drawn, whatever their size); `lit` (the lights over `clear`);
 `lamps` (lights whose reach is in the view), `field`, `nearField` and `rays` (the window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity and under a SunRaysEffect).
+Each pixel counts cutouts separately. The ten-layer limit applies to cutouts alone. Only the remaining
+layers count toward the light work. Each part gets a share of its group's total in proportion to its fragments.
 `fieldHalf` is the part of `field` blurred at half width and height. The corresponding parts of `nearField` at half and quarter size are `nearFieldHalf` and `nearFieldQuarter`.
 Each blur reaches half size at intensity 0.22. The near blur goes to quarter size at 0.36 if the window is taller than 540 pixels.
 Price the remaining pixels at full size. Add the fixed cost of `fieldFullPasses` and `fieldSmallPasses` once per pass in the corresponding size range. The window height for choosing a level is the requested height, even when pixels are counted at a smaller size. A timeline also reports

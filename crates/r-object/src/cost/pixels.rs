@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use glam::{Vec3, Vec4};
 
+use super::in_draw::cut_out;
 use super::prices::{Quality, weight};
 use super::{ALPHA_TRANSPARENCY, Analysis, GLASS, Kind, PLASTIC, SMOOTH_PLASTIC};
 use crate::render::camera::Camera;
@@ -75,11 +76,6 @@ pub fn shading_weight(part: &Part) -> f64 {
 /// What one blended fragment of a part (or its decal) costs.
 fn blended_weight(part: &Part) -> f64 {
 	if part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY) { weight::BLENDED_TEXTURED } else { weight::BLENDED }
-}
-
-/// Whether the alpha of its SurfaceAppearance cuts holes in a solid part, which hides what is behind the rest of it.
-fn cut_out(part: &Part) -> bool {
-	part.transparency <= 0.0 && part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY)
 }
 
 /// A light's volume: where it shades.
@@ -488,17 +484,22 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 	let across = (0..width).map(|x| (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * tan * aspect).collect();
 	let rays = Rays { eye: camera.eye, right, up, look, near: camera.near, across };
 	let rise_of = |y: usize| (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
-	// (a pixel's layers are counted together: how many of them are cut out goes by how many of the view's are)
 	let cut_out = |part: usize| scene.parts.get(part).is_some_and(|part| cut_out(part));
 	let count_of = |only_cut: bool| layers.part_blended.iter().take(scene.parts.len()).enumerate().filter(|&(part, _)| !only_cut || cut_out(part)).map(|(_, &count)| count as u64).sum::<u64>();
 	let (all, cuts) = (count_of(false), count_of(true));
-	let share = cuts as f64 / all.max(1) as f64;
+	// Only a mix needs its own readback. With cutouts alone the total already counts them.
+	let cut_layers = if cuts == all { Some(layers.blended.as_slice()) } else { layers.cut.as_deref() };
+	debug_assert!(cuts == 0 || cut_layers.is_some());
 	let (mut shaded, mut lit) = (0.0, 0.0);
 	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, |y, shown, reached| {
 		let from = y * width as usize;
-		for (&layers, &reached) in layers.blended.get(from..).unwrap_or_default().iter().zip(reached).filter(|(layers, _)| **layers > 0) {
-			shaded += (f64::from(layers) * share).min(SHADED_LAYERS);
-			lit += f64::from(layers) * (1.0 - share) * f64::from(reached);
+		for (x, (&total, &reached)) in layers.blended.get(from..).unwrap_or_default().iter().zip(reached).enumerate() {
+			if total == 0 {
+				continue;
+			}
+			let cut = cut_layers.map_or(0, |counts| counts[from + x]);
+			shaded += f64::from(cut).min(SHADED_LAYERS);
+			lit += f64::from(total - cut) * f64::from(reached);
 		}
 		if !maps {
 			return;
@@ -542,6 +543,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			}
 		}
 	}
+	// Share each class's pixel sum among its parts by their fragment counts.
 	for (&part, &count) in &out.part_blended {
 		if cut_out(part) {
 			out.part_cut.insert(part, shaded * count as f64 / cuts as f64);
@@ -840,13 +842,36 @@ mod tests {
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 20.0, 20.0], target: [0.0; 3], fov: 70.0 }.place(None, 4, 1);
 		// two pixels of floor 25 studs away, one under 40 layers and one under 4, then the sky under 20: of each four, three are leaves
 		let near = camera.near / 25.0;
-		let layers = Layers { width: 4, height: 1, opaque: vec![1, 1, 0, 0], depth: vec![near, near, 0.0, 0.0], blended: vec![40, 4, 20, 0], part_blended: vec![0, 48, 16] };
-		let counted = view(&scene, &analysis, &[], &camera, &layers, &Quality::of_scale(21, None, false), false, true);
+		let mut layers = Layers { width: 4, height: 1, opaque: vec![1, 1, 0, 0], depth: vec![near, near, 0.0, 0.0], blended: vec![40, 4, 20, 0], cut: Some(vec![30, 3, 15, 0]), part_blended: vec![0, 48, 16] };
+		let count = |layers: &Layers, maps| view(&scene, &analysis, &[], &camera, layers, &Quality::of_scale(21, None, false), false, maps);
+		let counted = count(&layers, true);
 		let _ = std::fs::remove_dir_all(&state);
 		assert_eq!(scene.parts.iter().map(|part| cut_out(part)).collect::<Vec<_>>(), [false, true, false]);
 		assert_eq!(counted.part_cut, HashMap::from([(1, 10.0 + 3.0 + 10.0)]));
 		assert_eq!((counted.lamps.as_slice(), &counted.lights[..]), (&[0][..], &[1, 1, 0, 0][..]));
 		assert_eq!(counted.part_blended_light, HashMap::from([(2, 10.0 + 1.0)]));
+		// The same part totals and depth, now with twelve clear layers over the sky.
+		layers.cut = Some(vec![40, 0, 8, 0]);
+		let moved = count(&layers, true);
+		assert_eq!(moved.layers, counted.layers);
+		assert_eq!(moved.part_cut, HashMap::from([(1, 18.0)]));
+		assert_eq!(moved.part_blended_light, HashMap::from([(2, 4.0)]));
+		// Overlap beyond 16 bits in each class. Only the cutouts are capped.
+		layers.blended = vec![160_000, 0, 0, 0];
+		layers.cut = Some(vec![70_000, 0, 0, 0]);
+		layers.part_blended = vec![0, 70_000, 90_000];
+		let overlap = count(&layers, false);
+		assert_eq!(overlap.part_cut, HashMap::from([(1, 10.0)]));
+		assert_eq!(overlap.part_blended_light, HashMap::from([(2, 90_000.0)]));
+		layers.cut = None;
+		layers.part_blended = vec![0, 160_000, 0];
+		let leaves = count(&layers, false);
+		assert!(leaves.part_blended_light.is_empty());
+		assert_eq!(leaves.part_cut, overlap.part_cut);
+		layers.part_blended = vec![0, 0, 160_000];
+		let clear = count(&layers, false);
+		assert!(clear.part_cut.is_empty());
+		assert_eq!(clear.part_blended_light, HashMap::from([(2, 160_000.0)]));
 	}
 
 	#[test]

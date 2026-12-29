@@ -85,6 +85,7 @@ struct LayerRows {
 	opaque: MappedRows,
 	depth: MappedRows,
 	pixels: MappedRows,
+	cut: Option<MappedRows>,
 	parts: MappedRows,
 	part_count: u32,
 }
@@ -129,6 +130,7 @@ impl<'a> PendingView<'a> {
 			opaque: MappedRows::new(layers.opaque, height),
 			depth: MappedRows::new(layers.depth, height),
 			pixels: MappedRows::new(layers.pixels, height),
+			cut: layers.cut.map(|readback| MappedRows::new(readback, height)),
 			parts: MappedRows::new(layers.parts, 1),
 			part_count: layers.part_count,
 		});
@@ -285,6 +287,7 @@ impl<'a> PendingView<'a> {
 				opaque: layers.opaque.read(gpu, submission, width)?,
 				depth: self.image.camera.nearness(layers.depth.read(gpu, submission, width)?),
 				blended: layers.pixels.read(gpu, submission, width)?,
+				cut: layers.cut.as_mut().map(|pixels| pixels.read(gpu, submission, width)).transpose()?,
 				part_blended: layers.parts.read(gpu, submission, layers.part_count)?,
 			});
 		}

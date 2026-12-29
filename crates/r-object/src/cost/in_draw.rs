@@ -8,6 +8,12 @@ use glam::Vec3;
 #[doc(hidden)]
 pub const ALPHA_TRANSPARENCY: u32 = 1;
 
+/// Whether the alpha of its SurfaceAppearance cuts holes in a solid part, which hides what is behind the rest of it.
+#[doc(hidden)]
+pub fn cut_out(part: &Part) -> bool {
+	part.transparency <= 0.0 && part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == ALPHA_TRANSPARENCY)
+}
+
 /// A part that hides what is behind it.
 #[doc(hidden)]
 pub struct Occluder {

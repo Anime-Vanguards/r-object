@@ -60,10 +60,27 @@
 			assert_eq!((a.width, a.height), (b.width, b.height), "{what}");
 			assert!(a.opaque == b.opaque, "{what}: the opaque parts differ");
 			assert!(a.depth.iter().map(|depth| depth.to_bits()).eq(b.depth.iter().map(|depth| depth.to_bits())), "{what}: the depths differ");
-			assert!(a.blended == b.blended && a.part_blended == b.part_blended, "{what}: the see-through layers differ");
+			assert!(a.blended == b.blended && a.cut == b.cut && a.part_blended == b.part_blended, "{what}: the see-through layers differ");
 			a.opaque.iter().filter(|id| **id > 0).count()
 		};
 		assert!(same(&scene, &view, "the wall") > 500);
+		assert!(layers.cut.is_none());
+		// Give the left sheet a solid cutout owner. It still draws in the blended pass,
+		// alongside the full sheet and the decal, all at the same depths as before.
+		let mut mixed = scene.clone();
+		let sheet = Arc::make_mut(&mut mixed.parts[left]);
+		sheet.transparency = 0.0;
+		sheet.blends_opaque = true;
+		sheet.surface_appearance = Some(crate::scene::SurfaceAppearance { alpha_mode: 1, ..Default::default() });
+		let (images, _) = renderer.render(&mixed, std::slice::from_ref(&view)).expect("mixed layers");
+		let both = images[0].layers.as_ref().unwrap();
+		let cut = both.cut.as_ref().expect("cutouts counted separately");
+		assert_eq!((cut[left_half], cut[right_half], cut[sky]), (1, 0, 0));
+		assert_eq!(cut.iter().sum::<u32>(), both.part_blended[left]);
+		assert!(cut.iter().zip(&both.blended).all(|(cut, total)| cut <= total));
+		assert_eq!(both.blended, layers.blended);
+		assert_eq!(both.part_blended, layers.part_blended);
+		same(&mixed, &view, "the cutout");
 		let inside = ViewRequest { camera: CameraSpec::LookAt { eye: [1.0, 0.5, 2.5], target: [-3.0, 0.0, -8.0], fov: 70.0 }, width: 128, height: 72, ..view.clone() };
 		same(&scene, &inside, "between the sheets");
 		let detailed = ViewRequest { lod: Some(crate::lod::Lod { quality: 3, cull: true }), ..view.clone() };

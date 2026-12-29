@@ -7986,7 +7986,7 @@ impl Renderer {
 	/// one made from what its maps hold.
 	/// A view's layers ([`ViewRequest::layers`]) into its encoder: each instance owned by its part (a decal's
 	/// by the part it is on), drawn under `frame_group`'s camera.
-	fn encode_view_layers(&self, prepared: &Prepared, encoder: &mut wgpu::CommandEncoder, frame_group: &wgpu::BindGroup, (width, height): (u32, u32), profile: &profile::Profile) -> ids::LayersReadback {
+	fn encode_view_layers(&self, scene: &Scene, prepared: &Prepared, encoder: &mut wgpu::CommandEncoder, frame_group: &wgpu::BindGroup, (width, height): (u32, u32), profile: &profile::Profile) -> ids::LayersReadback {
 		let device = &self.gpu.device;
 		let mut owners = vec![0u32; prepared.instance_count.max(1)];
 		for (part, draw) in prepared.part_draws.iter().enumerate() {
@@ -8005,7 +8005,7 @@ impl Renderer {
 			let _making = pipelines::making(&self.gpu.pipelines_made, &"layers");
 			ids::LayerPipelines::new(&self.gpu, &self.pipelines.frame_layout)
 		});
-		ids::encode_layers(device, encoder, id_pipelines, pipelines, &owners, prepared.part_draws.len(), frame_group, &prepared.draws, width, height, profile)
+		ids::encode_layers(device, encoder, id_pipelines, pipelines, &owners, prepared.part_draws.len(), scene, frame_group, &prepared.draws, width, height, profile)
 	}
 
 	fn shadow_cutouts<'a>(&self, groups: &residency::ViewGroups, casters: impl Iterator<Item = &'a DrawItem>) -> Vec<(&'a DrawItem, wgpu::BindGroup)> {
@@ -8781,7 +8781,7 @@ impl Renderer {
 			frame.line_scale = line_scale;
 			let frame_buffer = lease.buffer("layers frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 			let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
-			let layers = self.encode_view_layers(prepared, &mut encoder, &frame_group, (width, height), &profile);
+			let layers = self.encode_view_layers(scene, prepared, &mut encoder, &frame_group, (width, height), &profile);
 			let profile_readback = profile.resolve(device, &mut encoder);
 			let submission = self.gpu.submit([encoder.finish()]);
 			if let Some(capture) = capture {
@@ -11301,7 +11301,7 @@ impl Renderer {
 			let (group, _) = id_pipelines.bind_group(device, &ids);
 			ids::encode_part_ids(device, &mut encoder, id_pipelines, (&frame_group, &group), &prepared.draws, (width, height), &profile)
 		});
-		let layers = (request.layers && !keep).then(|| self.encode_view_layers(prepared, &mut encoder, &frame_group, (width, height), &profile));
+		let layers = (request.layers && !keep).then(|| self.encode_view_layers(scene, prepared, &mut encoder, &frame_group, (width, height), &profile));
 		let bytes_per_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 		let readback_size = bytes_per_row as u64 * height as u64;
 		// Highlights and AlwaysOnTop GUIs finish on the CPU; convert their fully composited RGBA there.

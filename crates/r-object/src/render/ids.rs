@@ -207,6 +207,7 @@ pub struct LayersReadback {
 	pub opaque: Readback,
 	pub depth: Readback,
 	pub pixels: Readback,
+	pub cut: Option<Readback>,
 	pub parts: Readback,
 	pub part_count: u32,
 }
@@ -224,6 +225,8 @@ pub struct Layers {
 	/// Per pixel: fragments of see-through parts and of decals in front of the opaque surface (or of
 	/// the sky), each shaded and blended once.
 	pub blended: Vec<u32>,
+	/// Of `blended`, the fragments owned by solid cutout parts. Only needed with both kinds of draw.
+	pub cut: Option<Vec<u32>>,
 	/// Per part (index in `Scene::parts`): the fragments counted in `blended` that it and its decals
 	/// shade.
 	pub part_blended: Vec<u32>,
@@ -240,6 +243,7 @@ pub fn encode_layers(
 	layers: &LayerPipelines,
 	owners: &[u32],
 	part_count: usize,
+	scene: &crate::scene::Scene,
 	frame_group: &wgpu::BindGroup,
 	draws: &[super::DrawItem],
 	width: u32,
@@ -291,9 +295,24 @@ pub fn encode_layers(
 			wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
 		],
 	});
-	{
+	let read = |label: &str, source: &wgpu::Buffer, bytes: u64, encoder: &mut wgpu::CommandEncoder| {
+		let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, bytes);
+		buffer
+	};
+	let pixel_bytes = width as u64 * height as u64 * 4;
+	// These draws only add to the counters. When both kinds occur, snapshot the pixel
+	// counts between them to keep full u32 counts without another storage buffer.
+	let see_through = draws.iter().filter(|item| !item.highlight_only && (item.transparent || item.decal));
+	let cut_out = |item: &super::DrawItem| {
+		let owner = owners[item.instance as usize];
+		owner != 0 && scene.parts.get(owner as usize - 1).is_some_and(|part| crate::cost::in_draw::cut_out(part))
+	};
+	let mixed = see_through.clone().any(cut_out) && see_through.clone().any(|item| !cut_out(item));
+	let draw = |encoder: &mut wgpu::CommandEncoder, cuts: bool| {
+		let label = if cuts { "layers cutouts" } else { "layers see-through" };
 		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-			label: Some("layers see-through"),
+			label: Some(label),
 			color_attachments: &[Some(wgpu::RenderPassColorAttachment {
 				view: &ids_view,
 				depth_slice: None,
@@ -301,12 +320,12 @@ pub fn encode_layers(
 				ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
 			})],
 			depth_stencil_attachment: None,
-			timestamp_writes: profile.pass("layers see-through"),
+			timestamp_writes: profile.pass(label),
 			occlusion_query_set: None,
 		});
 		pass.set_bind_group(0, frame_group, &[]);
 		pass.set_bind_group(1, &group, &[]);
-		for item in draws.iter().filter(|item| !item.highlight_only && (item.transparent || item.decal)) {
+		for item in see_through.clone().filter(|item| !mixed || cut_out(item) == cuts) {
 			pass.set_pipeline(if item.double_sided { &layers.double } else { &layers.single });
 			pass.set_vertex_buffer(0, item.mesh.vertex_buffer.slice(..));
 			pass.set_index_buffer(item.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -319,19 +338,18 @@ pub fn encode_layers(
 				None => pass.draw_indexed(item.indices.clone(), 0, item.instance..item.instance + 1),
 			}
 		}
-	}
+	};
+	let cut = mixed.then(|| {
+		draw(encoder, true);
+		Readback { buffer: read("layers cutout readback", &pixels, pixel_bytes, encoder), bytes_per_row: width * 4 }
+	});
+	draw(encoder, false);
 	copy_out(encoder, &ids_texture, &opaque, width, height);
 	let depth = copy_depth_out(device, encoder, "layers depth", &depth, width, height);
-	let read = |label: &str, source: &wgpu::Buffer, bytes: u64, encoder: &mut wgpu::CommandEncoder| {
-		let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-		encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, bytes);
-		buffer
-	};
-	let pixel_bytes = width as u64 * height as u64 * 4;
 	let part_bytes = part_count.max(1) as u64 * 4;
 	let pixels = Readback { buffer: read("layers pixels readback", &pixels, pixel_bytes, encoder), bytes_per_row: width * 4 };
 	let parts = Readback { buffer: read("layers parts readback", &parts, part_bytes, encoder), bytes_per_row: part_bytes as u32 };
-	LayersReadback { opaque, depth, pixels, parts, part_count: part_count as u32 }
+	LayersReadback { opaque, depth, pixels, cut, parts, part_count: part_count as u32 }
 }
 
 /// The part ids pass being copied out ([`encode_part_ids`]): its ids, and the depth they were kept by.
