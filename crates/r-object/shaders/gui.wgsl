@@ -57,6 +57,9 @@ struct GuiInput {
 	@location(3) params: vec4<f32>,
 	// the colour and opacity of a letter drawn from its distance field, or of one draw of a name over a head (fs_gui_name)
 	@location(4) letter: vec4<f32>,
+	// where a billboard's letter starts in the view's pixels and in its sheet, and how much of the sheet a pixel goes on by (letter_place)
+	@location(5) start: vec4<f32>,
+	@location(6) step: vec2<f32>,
 }
 
 struct GuiOutput {
@@ -66,6 +69,8 @@ struct GuiOutput {
 	@location(2) @interpolate(flat) params: vec4<f32>,
 	@location(3) world_position: vec3<f32>,
 	@location(4) @interpolate(flat) letter: vec4<f32>,
+	@location(5) @interpolate(flat) start: vec4<f32>,
+	@location(6) @interpolate(flat) step: vec2<f32>,
 }
 
 // A SurfaceGui lies on its part's face: drawn a hair nearer (relative depth), it passes the depth test
@@ -147,6 +152,8 @@ fn vs_gui(input: GuiInput) -> GuiOutput {
 	output.params = input.params;
 	output.world_position = input.position;
 	output.letter = input.letter;
+	output.start = input.start;
+	output.step = input.step;
 	return output;
 }
 
@@ -488,6 +495,16 @@ fn field_share(value: f32, change: f32) -> f32 {
 	return t * t * (3.0 - 2.0 * t);
 }
 
+// Where in its sheet a letter is read at this pixel's centre. A billboard's letters are counted from the pixel they start at, not taken
+// from the corners of a quad in the world, whose rounding moves an edge where the letter's distance field is almost flat
+// (render::guis Placed). A quarter of a texel apart the two aren't the same place (a picture drawn elsewhere than its view says), and
+// the quad's counts.
+fn letter_place(input: GuiOutput) -> vec2<f32> {
+	let place = input.start.zw + (input.clip.xy - input.start.xy) * input.step;
+	let apart = abs(place - input.uv) * vec2<f32>(textureDimensions(gui_texture, 0));
+	return select(input.uv, place, input.step.x > 0.0 && max(apart.x, apart.y) < 0.25);
+}
+
 // A client filters a letter's texture once, at the pixel's centre, where a frame is geometry. `texel` is the image read
 // as geometry, `whole` when it is opaque under every sample. On an opaque panel (params.w 1) the samples stay at the
 // panel's edge, including where the filter reaches its clear margin; letters on nothing (2) have no such edge.
@@ -500,7 +517,7 @@ fn field_share(value: f32, change: f32) -> f32 {
 // params.w - 3 further out, and the letter's own share is left out of it (r-interface's `field_letter`, measured on billboards of
 // whole pixels; the view's own pixels and blocks: scene board world-text billboard-px-at-40).
 fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
-	let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
+	let centre = textureSampleLevel(gui_texture, gui_sampler, letter_place(input), 0.0);
 	let change = max(fwidthCoarse(centre.a), 1e-6);
 	if (input.params.w > 2.5) {
 		let further = input.params.w - 3.0;

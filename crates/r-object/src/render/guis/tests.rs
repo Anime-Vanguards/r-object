@@ -147,6 +147,25 @@ use crate::render::gui_letters::Look;
 	/// grid's own pixels they are 46, 68 and 27.
 	#[test]
 	fn a_billboards_letter_is_read_at_the_views_own_pixels_as_recorded() {
+		let shown = letter_on_a_billboard(Vec3::ZERO);
+		let across: Vec<i32> = (400..408).map(|x| shown(x, 300)).collect();
+		let foot: Vec<i32> = (312..315).map(|y| shown(404, y)).collect();
+		let near = |ours: &[i32], client: &[i32]| ours.iter().zip(client).all(|(ours, client)| (ours - client).abs() <= 2);
+		assert!(near(&across, &[0, 26, 255, 255, 255, 255, 93, 0]), "across the stem: {across:?}");
+		assert!(near(&foot, &[255, 62, 0]), "down its foot: {foot:?}");
+	}
+
+	/// The same billboard before the same camera 4,000 studs from the world's origin, where a float32 is a quarter of a thousandth of a stud:
+	/// its letter is read from the pixels it lies on, not from corners in the world, and looks the same to the byte.
+	#[test]
+	fn a_billboards_letter_is_the_same_far_from_the_worlds_origin() {
+		let (here, far) = (letter_on_a_billboard(Vec3::ZERO), letter_on_a_billboard(Vec3::new(4001.3, 1200.7, -3999.1)));
+		let apart: Vec<_> = (200..320).flat_map(|y| (380..430).map(move |x| (x, y))).filter(|&(x, y)| here(x, y) != far(x, y)).map(|(x, y)| (x, y, here(x, y), far(x, y))).collect();
+		assert!(here(404, 300) == 255 && apart.is_empty(), "{} pixels apart: {:?}", apart.len(), &apart[..apart.len().min(12)]);
+	}
+
+	/// The red of each pixel (x, y) of a view of a billboard with one letter drawn from its distance field, all of it moved `by` studs.
+	fn letter_on_a_billboard(by: Vec3) -> impl Fn(usize, usize) -> i32 {
 		use super::super::gui_letters::{Letter, Letters};
 		use crate::render::camera::CameraSpec;
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -158,7 +177,7 @@ use crate::render::gui_letters::Look;
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let size = |x: (f32, i32), y: (f32, i32)| UDim2::new(UDim::new(x.0, x.1), UDim::new(y.0, y.1));
 		let mut model = ModelBuilder::new("Board");
-		let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(-1.71, 0.71, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+		let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(-1.71, 0.71, 0.0) + by), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
 		let label = InstanceBuilder::new("TextLabel").with_property("Size", size((1.0, 0), (1.0, 0))).with_property("BackgroundTransparency", 1.0f32).with_property("Text", "i");
 		model.child(holder, InstanceBuilder::new("BillboardGui").with_property("Size", size((0.0, 180), (0.0, 60))).with_property("AlwaysOnTop", true).with_child(label));
 		let scene = crate::scene::extract::extract(&model.into_document());
@@ -166,7 +185,7 @@ use crate::render::gui_letters::Look;
 			width: 644,
 			height: 404,
 			gui_scale: Some(1.5),
-			camera: CameraSpec::LookAt { eye: [0.0, 2.5, -7.5], target: [0.0, 2.5, 0.0], fov: 55.246_2 },
+			camera: CameraSpec::LookAt { eye: (Vec3::new(0.0, 2.5, -7.5) + by).into(), target: (Vec3::new(0.0, 2.5, 0.0) + by).into(), fov: 55.246_2 },
 			background: super::super::Background::Color([0.0; 3]),
 			bloom: false,
 			..Default::default()
@@ -188,12 +207,7 @@ use crate::render::gui_letters::Look;
 		assert!(warnings.is_empty(), "{warnings:?}");
 		let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
 		let view = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
-		let shown = |x: usize, y: usize| i32::from(view.rgba[(644 * y + x) * 4]);
-		let across: Vec<i32> = (400..408).map(|x| shown(x, 300)).collect();
-		let foot: Vec<i32> = (312..315).map(|y| shown(404, y)).collect();
-		let near = |ours: &[i32], client: &[i32]| ours.iter().zip(client).all(|(ours, client)| (ours - client).abs() <= 2);
-		assert!(near(&across, &[0, 26, 255, 255, 255, 255, 93, 0]), "across the stem: {across:?}");
-		assert!(near(&foot, &[255, 62, 0]), "down its foot: {foot:?}");
+		move |x, y| i32::from(view.rgba[(644 * y + x) * 4])
 	}
 
 	/// Text drawn letter by letter: each one's rect of the GUI's image shows its piece of the sheet, a later one over an earlier one,
@@ -1217,6 +1231,7 @@ use crate::render::gui_letters::Look;
 				tag: None,
 				name: None,
 				numbers: None,
+				placed: None,
 			};
 			assert_eq!(draw.corners_for(&key.fit_reaching([0.0; 4])), draw.corners, "a GUI that fits: the quad as planned");
 			for side in 0..4 {

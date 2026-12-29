@@ -1462,7 +1462,7 @@ impl Renderer {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter: [0.0; 4] };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params, letter: [0.0; 4], start: [0.0; 4], step: [0.0; 2] };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
@@ -1478,7 +1478,7 @@ impl Renderer {
 				let [left, top, right, bottom] = place.rect(extent);
 				let uvs = [[left, top], [right, top], [left, bottom], [right, bottom]];
 				let corners = draw.corners_in(extent);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], letters], letter: [0.0; 4] };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], letters], letter: [0.0; 4], start: [0.0; 4], step: [0.0; 2] };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32

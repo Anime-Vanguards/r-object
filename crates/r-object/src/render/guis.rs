@@ -182,10 +182,17 @@ pub struct GuiVertex {
 	/// The colour and opacity of a letter drawn from its distance field, or of one draw of a name over a head ([`name_quads`]).
 	#[doc(hidden)]
 	pub letter: [f32; 4],
+	/// Where a billboard's letter starts in the view's pixels (x, y) and in the sheet of letters (z, w: 0 to 1), and how much of the
+	/// sheet a pixel of the view goes on by (`step`): its texels are read there and not at `uv`, which the card works out from corners in
+	/// the world. 0: at `uv` ([`Placed`]).
+	#[doc(hidden)]
+	pub start: [f32; 4],
+	#[doc(hidden)]
+	pub step: [f32; 2],
 }
 
 impl GuiVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4];
+	const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x2];
 
 	fn layout() -> wgpu::VertexBufferLayout<'static> {
 		wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GuiVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &Self::ATTRIBUTES }
@@ -1006,6 +1013,35 @@ pub struct GuiDraw {
 	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
 	#[doc(hidden)]
 	pub numbers: Option<Vec<Option<usize>>>,
+	/// Where the view's own pixels show a billboard; `None` for every other GUI.
+	#[doc(hidden)]
+	pub placed: Option<Placed>,
+}
+
+/// Where a billboard's canvas lies in the pixels it is drawn in: whole ones from the view's middle, in the grid the view is stretched
+/// over ([`whole_gui_rows`]). Its corners in the world give the same place but for some ten-thousandths of a pixel, more far from the
+/// world's origin, which is enough to move what a letter's edge reads where its distance field is almost flat.
+#[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
+pub struct Placed {
+	/// Its left and top on the grid.
+	pub corner: [f32; 2],
+	/// Its width and height there.
+	pub size: [f32; 2],
+	/// The view's middle.
+	pub middle: [f32; 2],
+	/// How many of the view's pixels one of the grid's is.
+	pub share: f32,
+}
+
+impl Placed {
+	/// Along `axis`: where a texel starts in the view's pixels, `at` of them from the canvas's own corner in an image that holds the canvas
+	/// in `texels`, and how many pixels a texel is.
+	fn texel(&self, axis: usize, at: i32, texels: f32) -> (f64, f64) {
+		let (corner, middle, share) = (f64::from(self.corner[axis]), f64::from(self.middle[axis]), f64::from(self.share));
+		let wide = f64::from(self.size[axis]) / f64::from(texels).round().max(1.0);
+		((corner + f64::from(at) * wide - middle) * share + middle, wide * share)
+	}
 }
 
 /// A framed ViewportFrame of a GUI draw (scene::guis::Framed): its world drawn by its own camera at
@@ -1275,7 +1311,24 @@ pub fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_l
 		}
 		let corners = draw.corners_in([x0, y0, x1, y1]);
 		let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], how], letter: color };
+		let (mut first, mut on) = ([0.0; 4], [0.0; 2]);
+		if let Some(placed) = draw.placed.filter(|_| letter.look != Look::Solid) {
+			for axis in 0..2 {
+				let (at, wide) = placed.texel(axis, letter.at[axis] - texture.fit.margins[axis] as i32, draw.key.canvas()[axis] * texture.fit.scale);
+				let across = f64::from(sheet[axis]);
+				(first[axis], first[axis + 2]) = (at as f32, (f64::from(letter.from[axis]) / across) as f32);
+				on[axis] = (f64::from(letter.texels[axis]) / (f64::from(letter.size[axis]) * wide * across)) as f32;
+			}
+		}
+		let vertex = |index: usize| GuiVertex {
+			position: corners[index].into(),
+			uv: uvs[index],
+			normal: draw.normal.into(),
+			params: [params[0], params[1], params[2], how],
+			letter: color,
+			start: first,
+			step: on,
+		};
 		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 	}
 	start..vertices.len() as u32
@@ -1292,7 +1345,7 @@ pub fn name_quads(draw: &GuiDraw, texture: &GuiTexture, [letters, edge]: [[f32; 
 	for ([right, down], letter) in [([-1.0, -1.0], edge), ([1.0, -1.0], edge), ([-1.0, 1.0], edge), ([1.0, 1.0], edge), ([0.0, 0.0], letters)] {
 		let (left, top) = (-right * texel[0], -down * texel[1]);
 		let uvs = [[left, top], [left + u, top], [left, top + v], [left + u, top + v]];
-		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [0.0; 4], letter };
+		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [0.0; 4], letter, start: [0.0; 4], step: [0.0; 2] };
 		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 	}
 	start..vertices.len() as u32
@@ -1612,6 +1665,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					tag: None,
 					name: None,
 					numbers: None,
+					placed: None,
 				});
 			}
 			GuiKind::Billboard(billboard) => {
@@ -1620,7 +1674,8 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				let grid = if overlay { 1 } else { supersample };
 				let (grid_width, grid_height) = ((width * grid) as f32, (height * grid) as f32);
 				// pixels per stud at one stud of depth, on the grid it is sized and placed on ([`whole_gui_rows`])
-				let focal = grid_height * 0.5 / tan * whole_gui_rows(height, request.gui_scale);
+				let share = whole_gui_rows(height, request.gui_scale);
+				let focal = grid_height * 0.5 / tan * share;
 				// (in the key's 1/1024 steps, so the canvas at this scale is the whole pixels drawn)
 				let gui_scale = (request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT) * grid as f32 * 1024.0).floor().max(1.0) / 1024.0;
 				// StudsOffset and ExtentsOffset in the camera's axes, z towards it (gui-billboard-basics:
@@ -1701,6 +1756,12 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					tag: None,
 					name: None,
 					numbers: None,
+					placed: Some(Placed {
+						corner: [left + margin_x, top + margin_y],
+						size: [pixel_width, pixel_height],
+						middle: [grid_width * 0.5, grid_height * 0.5],
+						share: 1.0 / share,
+					}),
 				});
 			}
 			GuiKind::Screen(screen) => {
@@ -1756,6 +1817,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					tag: None,
 					name: None,
 					numbers: None,
+					placed: None,
 				});
 			}
 
@@ -1817,6 +1879,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 						tag: Some((size, part)),
 						name: (part == TagPart::Name).then(|| crate::scene::guis::in_scene::name_look(tag.color, opacity)),
 						numbers: None,
+						placed: None,
 					});
 				}
 			}
@@ -1846,6 +1909,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					tag: None,
 					name: None,
 					numbers: None,
+					placed: None,
 				});
 			}
 		}
