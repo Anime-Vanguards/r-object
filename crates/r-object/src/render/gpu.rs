@@ -25,6 +25,8 @@ use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 pub struct Gpu {
+	/// Windows' software renderer draws for one device at a time (before the queue: it ends first)
+	pub turns: super::software_turns::SoftwareTurns,
 	pub instance: wgpu::Instance,
 	pub adapter: wgpu::Adapter,
 	pub device: wgpu::Device,
@@ -1069,6 +1071,16 @@ impl Gpu {
 		})
 	}
 
+	/// A device of Windows' software renderer, whatever graphics card this machine has.
+	#[cfg(all(test, windows))]
+	pub(super) fn software() -> Result<Self> {
+		pollster::block_on(async {
+			let instance = wgpu::Instance::new(&instance_descriptor(wgpu::Backends::DX12));
+			let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, ..Default::default() }).await?;
+			Self::create(instance, adapter, small_blocks(), None).await
+		})
+	}
+
 	/// Whether an image drawn here is one: false on [`Gpu::counting`]'s device.
 	pub fn draws(&self) -> bool {
 		self.adapter_info.backend != wgpu::Backend::Noop
@@ -1253,6 +1265,7 @@ impl Gpu {
 			panic!("wgpu error: {error}\n");
 		}));
 		Ok(Self {
+			turns: super::software_turns::SoftwareTurns::of(&adapter_info, &device),
 			adapter_info,
 			instance,
 			adapter,
@@ -1548,7 +1561,7 @@ impl Gpu {
 		let buffers: Vec<wgpu::CommandBuffer> = buffers.into_iter().collect();
 		let ran = super::gpu_lost::record(site, buffers.len(), self.pending_uploads.load(Ordering::Relaxed));
 		let writes = sync_queue_writes_enabled().then(|| self.queue_lock.write());
-		let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.queue.submit(buffers)));
+		let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.turns.submit(&self.queue, buffers)));
 		drop(writes);
 		if let Err(panic) = submitted {
 			// its signal may be left for the next batch: the poller stops trusting the semaphore

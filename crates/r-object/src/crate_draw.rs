@@ -119,6 +119,7 @@ pub mod render {
     #[doc(hidden)]
     pub mod runs;
     pub mod shader_dir;
+    pub mod software_turns;
     pub mod skinning {
         #[doc(hidden)]
         pub mod in_draw;

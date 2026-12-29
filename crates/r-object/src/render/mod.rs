@@ -228,6 +228,7 @@ pub use r_object_draw::render::geometry;
 pub use r_object_draw::render::gpu;
 pub use r_object_draw::render::gpu_lost;
 pub use r_object_draw::render::gpu_scene;
+pub use r_object_draw::render::software_turns;
 #[doc(hidden)]
 pub mod live_gpu;
 pub mod guis {

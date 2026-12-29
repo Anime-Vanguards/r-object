@@ -487,7 +487,7 @@ pub fn read_grid(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
 		wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size.height) } },
 		size,
 	);
-	gpu.queue.submit([encoder.finish()]);
+	gpu.turns.submit(&gpu.queue, [encoder.finish()]);
 	readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
 	gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("GPU wait");
 	let mapped = readback.slice(..).get_mapped_range();

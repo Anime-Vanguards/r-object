@@ -36,7 +36,7 @@
 				let lease = reuse.lease(&gpu);
 				let mut encoder = gpu.device.create_command_encoder(&Default::default());
 				let readback = conversion.encode(&mut encoder, &lease, &texture.create_view(&Default::default()), (width, height), flatten, &Profile::new(&gpu));
-				let submission = gpu.queue.submit([encoder.finish()]);
+				let submission = gpu.turns.submit(&gpu.queue, [encoder.finish()]);
 				let (sender, ready) = std::sync::mpsc::channel();
 				let slice = readback.buffer.slice(..readback.bytes_per_row as u64);
 				slice.map_async(wgpu::MapMode::Read, move |result| { sender.send(result).unwrap(); });
