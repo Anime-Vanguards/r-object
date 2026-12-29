@@ -46,7 +46,7 @@ mod unit_test_mark {
 	extern "C" fn mark() {
 		crate::testing::mark();
 	}
-	// SAFETY: each section is the platform's list of `extern "C" fn()` run before `main`; `mark` only stores to an atomic
+	// SAFETY: each section is the platform's list of `extern "C" fn()` run before `main`; `mark` needs nothing `main` sets up
 	#[used]
 	#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 	#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
