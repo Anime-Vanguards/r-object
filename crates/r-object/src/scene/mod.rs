@@ -360,11 +360,25 @@ impl Scene {
 	/// The box of what is at or under an instance (`--focus`): `path` dotted from the file's root, or
 	/// its last names (`Head`, `Armor.Torso`). Its parts' boxes, else (an effect whose parts draw
 	/// nothing) its emitters' places and its beams' and trails' ends, at least a stud across; None
-	/// when nothing is there.
+	/// when nothing is there. Without what is parked out of the world ([`Scene::bounds_near`]) unless all of it is.
 	pub fn bounds_at(&self, path: &str) -> Option<(Vec3, Vec3)> {
+		self.bounds_near(path).or_else(|| self.bounds_under(path, f32::INFINITY))
+	}
+
+	/// [`Scene::bounds_at`] of what is within [`WORLD_REACH`] studs of the origin: games keep the parts and effects they
+	/// aren't showing a million studs away or more, and a box that holds one shows nothing but the sky. A group that stands
+	/// across that line is whole, as long as a camera draws from one end of it to the other.
+	pub fn bounds_near(&self, path: &str) -> Option<(Vec3, Vec3)> {
+		let (near, whole) = (self.bounds_under(path, WORLD_REACH)?, self.bounds_under(path, f32::INFINITY)?);
+		let (low, high) = joined(Some(near), whole);
+		Some(if (high - low).max_element() <= WORLD_REACH { whole } else { near })
+	}
+
+	fn bounds_under(&self, path: &str, reach: f32) -> Option<(Vec3, Vec3)> {
 		let path = path.trim_matches('.');
 		let (under, last, inside) = (format!("{path}."), format!(".{path}"), format!(".{path}."));
 		let at = |other: &str| other == path || other.starts_with(&under) || other.ends_with(&last) || other.contains(&inside);
+		let near = |&(low, high): &(Vec3, Vec3)| ((low + high) * 0.5).length() <= reach;
 		let mut boxes: Vec<(Vec3, Vec3)> = self
 			.parts
 			.iter()
@@ -374,6 +388,7 @@ impl Scene {
 				let center = Vec3::from(part.cframe.translation);
 				(center - extent, center + extent)
 			})
+			.filter(near)
 			.collect();
 		if boxes.is_empty() {
 			let point = |cframe: &Affine3A, half: Vec3| {
@@ -383,6 +398,7 @@ impl Scene {
 			boxes.extend(self.particles.iter().filter(|emitter| at(&emitter.path)).map(|emitter| point(&emitter.cframe, emitter.size * 0.5)));
 			boxes.extend(self.beams.iter().filter(|beam| at(&beam.path)).flat_map(|beam| [point(&beam.attachment0, Vec3::ZERO), point(&beam.attachment1, Vec3::ZERO)]));
 			boxes.extend(self.trails.iter().filter(|trail| at(&trail.path)).flat_map(|trail| [point(&trail.cframe0, Vec3::ZERO), point(&trail.cframe1, Vec3::ZERO)]));
+			boxes.retain(near);
 		}
 		let (low, high) = boxes.into_iter().reduce(|(low, high), (min, max)| (low.min(min), high.max(max)))?;
 		let (middle, half) = ((low + high) * 0.5, ((high - low) * 0.5).max(Vec3::splat(0.5)));
@@ -500,6 +516,9 @@ fn joined(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> (Vec3, Vec3) {
 	let (low, high) = before.unwrap_or((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
 	(low.min(each.0), high.max(each.1))
 }
+
+/// How far from the origin what `--focus` frames may stand, in studs: as far as a camera draws.
+const WORLD_REACH: f32 = 100_000.0;
 
 /// The studs a ground is at least long and wide, and how many times wider than thick (a tilted one's box is thick).
 const GROUND_STUDS: f32 = 256.0;

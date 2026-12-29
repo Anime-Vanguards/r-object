@@ -550,6 +550,62 @@
 		assert_eq!(differ(&read("with", 3), &read("with", 4)), 0, "just before the cut: the frame before it as recorded");
 	}
 
+	/// What a game parks far out of the world while it isn't shown stays out of a `--focus` box: of a still and of every moment of a
+	/// clip, also one that finds all of the focus parked. A focus that is never anywhere else is framed where it is.
+	#[test]
+	fn a_focus_is_framed_without_what_is_parked_out_of_the_world() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use glam::Affine3A;
+		let (fixture, renderer) = offline_renderer("parked-focus");
+		let state = fixture.path();
+		let mut model = ModelBuilder::new("Scene");
+		let parked = Vec3::new(1e6, 0.0, -1e6);
+		for (name, place) in [("Shown", Vec3::new(3.0, 4.0, 5.0)), ("Parked", parked), ("Pooled", parked)] {
+			model.part(&PartSpec { name: name.into(), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(place), ..Default::default() });
+		}
+		let input = state.join("scene.rbxm");
+		std::fs::write(&input, model.to_rbxm().unwrap()).unwrap();
+		let near = (Vec3::new(2.0, 3.0, 4.0), Vec3::new(4.0, 5.0, 6.0));
+		let scene = scene::extract::extract(&scene::load::read_bytes(&std::fs::read(&input).unwrap()).unwrap());
+		assert_eq!(scene.bounds_at("Scene"), Some(near));
+		let (low, high) = scene.bounds_at("Pooled").unwrap();
+		assert_eq!((low + high) * 0.5, parked);
+		// a group across the line where the world ends for a focus stays whole; effects near it are framed, not parts far from it
+		let mut edge = ModelBuilder::new("Edge");
+		for x in [99_990.0, 100_010.0] {
+			edge.part(&PartSpec { name: "Side".into(), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(Vec3::X * x), ..Default::default() });
+		}
+		let edge = scene::extract::extract(&edge.into_document());
+		assert_eq!(edge.bounds_at("Edge"), Some((Vec3::new(99_989.0, -1.0, -1.0), Vec3::new(100_011.0, 1.0, 1.0))));
+		let mut effect = ModelBuilder::new("Effect");
+		effect.part(&PartSpec { name: "Debris".into(), cframe: Affine3A::from_translation(parked), ..Default::default() });
+		let carrier = effect.part(&PartSpec { name: "Carrier".into(), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+		effect.child(carrier, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_name("Smoke"));
+		let effect = scene::extract::extract(&effect.into_document());
+		assert_eq!(effect.bounds_at("Effect"), Some((Vec3::splat(-2.0), Vec3::splat(2.0))));
+		// `Pooled` comes to the shown part at 0.5 and `Shown` leaves at 0.6
+		let job = |out: &str, focus: &str| VideoJob {
+			out: Some(state.join(out)),
+			view: ViewRequest { width: 32, height: 32, ..Default::default() },
+			playback: Some(serde_json::from_value(serde_json::json!({ "actions": [
+				{ "at": 0.5, "target": "Scene.Pooled", "set": { "Position": [13.0, 4.0, 5.0] } },
+				{ "at": 0.6, "target": "Scene.Shown", "set": { "Position": [1e6, 0.0, 0.0] } },
+			] })).unwrap()),
+			focus: Some(focus.into()),
+			..clip(&input.display().to_string())
+		};
+		let scenes = SceneCache::default();
+		let framed = |focus: &str| {
+			let summary = run(&renderer, &scenes, &job(focus, focus), None).unwrap();
+			let [low, high] = summary.framed.expect("a box");
+			(Vec3::from(low), Vec3::from(high))
+		};
+		assert_eq!(framed("Scene"), (near.0, Vec3::new(14.0, 5.0, 6.0)));
+		assert_eq!(framed("Pooled"), (Vec3::new(12.0, 3.0, 4.0), Vec3::new(14.0, 5.0, 6.0)));
+		let (low, high) = framed("Parked");
+		assert_eq!((low + high) * 0.5, parked);
+	}
+
 	/// A camera track key's `fov` is the vertical field of view, Roblox's Camera.FieldOfView, which r-engine's camera.json records
 	/// and its WorldToViewportPoint projects with: a 1-stud cube 4 studs above the view's axis and 20 ahead is drawn centred
 	/// within a pixel of `(0.5 - 0.2 / (2 tan(fov / 2)))` of the way down, 0.2586 of the frame at 45 degrees and 0.3572 at 70, the rows r-engine's
