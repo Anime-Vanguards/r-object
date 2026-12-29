@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { depsCrate, depsManifest } from "./deps-crate.mjs";
+import { hostLock, lockedPackages, otherVersions } from "./host-lock.mjs";
 import { refresh, testSeconds } from "./refresh-weights.mjs";
 import { RUN_MS, chunks, parseTestList, readWeights, run, shares, unmeasured } from "./test-shard.mjs";
 import { builtLines, calls, cratesOf, webCalls } from "./web-calls.mjs";
@@ -257,6 +258,28 @@ shared = { workspace = true, features = ["b"] }
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "27", default-features = false }
 `));
+});
+
+test("the depending program's lock names crates.io for what is in vendor/, and nothing else changes", () => {
+	const entry = (name, version, source) => `[[package]]\nname = "${name}"\nversion = "${version}"\n${source ? `source = "${source}"\nchecksum = "00"\n` : ""}dependencies = [\n "ahash",\n]\n`;
+	const registry = "registry+https://github.com/rust-lang/crates.io-index";
+	const lock = ["# by cargo\nversion = 4\n", entry("r-object", "0.1.0"), entry("rbx_binary", "3.0.1"), entry("rbx_types", "3.2.0", registry)].join("\n");
+	const made = hostLock(lock.replaceAll("\n", "\r\n"), (name) => name.startsWith("rbx_"));
+	assert.equal(made, lock.replace('version = "3.0.1"\n', `version = "3.0.1"\nsource = "${registry}"\n`));
+	assert.deepEqual(lockedPackages(made).map(({ source }) => source), [null, registry, registry]);
+	// a version that the workspace doesn't have is named, the program's own package isn't
+	const host = `${made}\n${entry("host", "0.1.0")}`;
+	assert.deepEqual(otherVersions(lock, host, ["host"]), []);
+	assert.deepEqual(otherVersions(lock, host.replace("3.0.1", "3.1.0"), ["host"]), ["rbx_binary 3.1.0 is not a version of the workspace's Cargo.lock"]);
+});
+
+test("the program that depends on r-object is tested at the workspace's versions as its lock file has them, then with the newest", () => {
+	const locked = WORKFLOW.indexOf("node tools/ci/host-lock.mjs\n          cargo test --locked --manifest-path tests/host/Cargo.toml --lib\n");
+	assert.ok(locked > 0);
+	assert.ok(WORKFLOW.indexOf("cargo update --manifest-path tests/host/Cargo.toml") > locked);
+	// every crate of the workspace that has a folder in vendor/ is in the lock the tool reads
+	const names = lockedPackages(fs.readFileSync(new URL("../../Cargo.lock", import.meta.url), "utf8")).filter(({ source }) => !source).map(({ name }) => name);
+	for (const name of ["rbx_binary", "rbx_dom_weak"]) assert.ok(names.includes(name), name);
 });
 
 test("nothing the browser build is made of calls a clock or a thread that would end the page, but for the known places", () => {

@@ -66,12 +66,8 @@ jobs:
       - name: Test r-object in a program that depends on it, at the workspace's versions
         shell: bash
         run: |
-          cp Cargo.lock tests/host/Cargo.lock
-          version=$(sed -n '/^name = "rbx_dom_weak"/{n;s/^version = "\([^"]*\)".*/\1/p;}' Cargo.lock)
-          # (the workspace's lock names the crate in vendor/: cargo puts the newest of crates.io in its place, then this version)
-          cargo metadata --manifest-path tests/host/Cargo.toml --format-version 1 > /dev/null
-          cargo update --manifest-path tests/host/Cargo.toml rbx_dom_weak --precise "$version"
-          cargo test --manifest-path tests/host/Cargo.toml --lib
+          node tools/ci/host-lock.mjs
+          cargo test --locked --manifest-path tests/host/Cargo.toml --lib
       # What a new program gets, which has no lock file yet
       - name: Test it with the newest rbx-dom crates its requirements allow
         shell: bash
