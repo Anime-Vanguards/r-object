@@ -3,6 +3,8 @@
 //! without waves under a black sky, lit by the ambient light or the sun alone, seen from above. Each value is the median of a patch,
 //! which leaves out the glints of the ripples. Without an install the water is smooth and has none.
 
+use std::ops::Range;
+
 use glam::{IVec3, Vec3};
 use rbx_dom_weak::types::{CFrame, Color3, Content, ContentId, Enum, Matrix3, Variant, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
@@ -516,15 +518,113 @@ fn green_post() -> InstanceBuilder {
 	plate(Vec3::new(0.0, 20.0, -22.0), Color3::new(0.0, 1.0, 0.0)).with_property("Size", Vector3::new(8.0, 40.0, 4.0)).with_property("Material", Enum::from_u32(288))
 }
 
-/// Water mirrors the parts the picture shows, where the ray off it to them is no longer than 1.4 times the water's way to the camera: posts 70 and
-/// 160 studs from Studio's camera end there in the water, at 1.37 and 1.43 (studio-automation water-mirror, level, down and low).
+/// One of the recording's pictures: smooth black water seen from `height` studs over it, looking along -Z and `drop` studs down in 80, at a field of
+/// view of 60, with the pool's middle `middle` studs to the right of the camera and ahead of it, and `parts`, whose places are told from the pool's
+/// middle. Gives the picture's colour where a point of the water shows, told as the pool's middle is.
+fn recorded_view(studio: &Studio, [height, drop]: [f32; 2], middle: [f32; 2], parts: InstanceBuilder) -> impl Fn([f32; 2]) -> [u8; 4] {
+	let scene = pool(studio, [0.0; 3], 0.0, 1.0, Some(parts), ambient, 0.0);
+	let eye = Vec3::new(-middle[0], height, middle[1]);
+	let ahead = Vec3::new(0.0, -drop, -80.0);
+	let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + ahead).to_array(), fov: 60.0 };
+	let (images, _) = studio.renderer.render(&scene, &[ViewRequest { width: 1200, height: 900, camera, ..above(70.0, Some(21)) }]).unwrap();
+	let ahead = ahead.normalize();
+	let to_pixels = 450.0 / 30f32.to_radians().tan();
+	move |[right, far]| {
+		let there = Vec3::new(right, -height, -far);
+		let (x, y) = (600.0 + to_pixels * right / there.dot(ahead), 450.0 - to_pixels * there.dot(Vec3::X.cross(ahead)) / there.dot(ahead));
+		images[0].rgba.as_chunks::<4>().0[y as usize * 1200 + x as usize]
+	}
+}
+
+/// Water mirrors the parts the picture shows as far up as Studio's: posts 81, 173 and 338 studs from the camera, seen from 16 studs over the water at
+/// two angles and from 3, end in it where the ray off the water is so many times as long over the ground as the water's way to the camera. Studio's
+/// water shows them in 0.78 and more of the pixels at the first number and in 0.05 and less at the second (studio-automation water-mirror, level, low
+/// and down, two takes; of the farthest post the first number is r-object's own from 16 studs up, where a nearer one hides it).
 #[test]
 fn water_mirrors_a_post_as_far_up_as_studios() {
 	let studio = Studio::without_an_install("water-mirror");
-	let shown = mirrored(&studio, green_post(), 0.0, 1.0, 21, 30.0, &[0.1, 0.5, 1.0, 1.3, 1.5, 1.8, 2.2]);
-	let green: Vec<bool> = shown.iter().map(|pixel| pixel[1] > 60 && pixel[0] < 40 && pixel[2] < 40).collect();
-	assert_eq!(green, [true, true, true, true, false, false, false], "{shown:?}");
-	assert!(shown[4..].iter().all(|pixel| pixel[..3].iter().all(|&value| value < 8)), "the sky past it: {shown:?}");
+	const LEVEL: [f32; 2] = [16.0, 12.0];
+	const LOW: [f32; 2] = [3.0, 2.0];
+	const DOWN: [f32; 2] = [16.0, 39.0];
+	let (near, middle, far) = (([-40.0, 70.0], 6.0), ([-66.0, 160.0], 12.0), ([134.0, 310.0], 24.0));
+	for (camera, (post, wide), shown, gone) in
+		[(LEVEL, near, 1.45, 1.72), (LEVEL, middle, 1.38, 1.53), (LEVEL, far, 1.1, 1.37), (LOW, middle, 1.37, 1.53), (LOW, far, 1.12, 1.4), (DOWN, middle, 1.36, 1.5)]
+	{
+		let water = |ratio: f32| [post[0] / (1.0 + ratio), post[1] / (1.0 + ratio)];
+		let centre = water(0.5 * (shown + gone));
+		let part = green_post()
+			.with_property("Size", Vector3::new(wide, 8.0 * wide, 4.0))
+			.with_property("CFrame", CFrame::new(Vector3::new(post[0] - centre[0], 4.0 * wide, centre[1] - post[1] - 2.0), Matrix3::identity()));
+		let colour = recorded_view(&studio, camera, centre, part);
+		let (shows, past) = (colour(water(shown)), colour(water(gone)));
+		assert!(shows[1] > 60 && shows[0] < 40 && shows[2] < 40, "a post {post:?} from {camera:?} at {shown}: {shows:?}");
+		assert!(past[..3].iter().all(|&value| value < 8), "the sky past a post {post:?} from {camera:?} at {gone}: {past:?}");
+	}
+}
+
+/// The rows of a [`recorded_view`] from 16 studs over the water that show it `water` studs ahead, before a thing `back` studs ahead and `across` to the
+/// right: how high over the water the ray off a flat mirror comes to it there, and whether the water shows green.
+fn rows_before(colour: impl Fn([f32; 2]) -> [u8; 4], drop: f32, water: Range<f32>, [across, back]: [f32; 2]) -> Vec<(f32, bool)> {
+	let ahead = Vec3::new(0.0, -drop, -80.0).normalize();
+	(0..900)
+		.filter_map(|row| {
+			let to = ahead + 30f32.to_radians().tan() / 450.0 * (449.5 - row as f32) * Vec3::X.cross(ahead);
+			let far = 16.0 * to.z / to.y;
+			(to.y < 0.0 && water.contains(&far)).then(|| (16.0 * (back - far) / far, colour([across * far / back, far])[1] > 30))
+		})
+		.collect()
+}
+
+/// The ray off the water looks at few places, as Studio's does, so a thin thing is missed by most of the rays that would meet it: Studio's water shows
+/// bars 0.25 studs high, 100 studs from the camera and 6.4 over one another, in 0.04 of them, bars of 1 stud in 0.27, of 2 in 0.55 and of 4 in all
+/// (studio-automation water-ladder, two takes, over the rays its ripples send up and down). Here the water is smooth, where a bar shows whole or not at
+/// all, so the bars stand at 28 heights instead. The water nearest the pool's rim, where its surface bends down, is left out.
+#[test]
+fn water_misses_thin_things_as_studios_does() {
+	const AHEAD: f32 = 66.0;
+	let studio = Studio::without_an_install("water-ladder");
+	for (thick, studios) in [(0.25f32, 0.04), (1.0, 0.27), (2.0, 0.55), (4.0, 1.0)] {
+		let mut shows = Vec::new();
+		for picture in 0..4 {
+			// seven columns side by side, each 0.92 studs higher than the one before
+			let columns: Vec<(f32, Vec<f32>)> = (0..7)
+				.map(|column| {
+					let low = 4.3 + 0.23 * (4 * column + picture) as f32;
+					(12.0 * (column as f32 - 3.0), [low, low + 6.4].into_iter().filter(|low| low + thick < 14.7).collect())
+				})
+				.collect();
+			let bars = columns.iter().flat_map(|(across, lows)| lows.iter().map(move |low| Vector3::new(*across, low + 0.5 * thick, AHEAD - 100.25))).fold(InstanceBuilder::new("Model"), |model, at| {
+				model.with_child(green_post().with_property("Size", Vector3::new(8.0, thick, 0.5)).with_property("CFrame", CFrame::new(at, Matrix3::identity())))
+			});
+			let colour = recorded_view(&studio, [16.0, 12.0], [0.0, AHEAD], bars);
+			for (across, lows) in &columns {
+				let rows = rows_before(&colour, 12.0, 52.0..80.0, [*across, 100.0]);
+				shows.extend(rows.into_iter().filter(|(height, _)| lows.iter().any(|low| (*low..low + thick).contains(height))).map(|(_, shows)| shows));
+			}
+		}
+		let share = shows.iter().filter(|shows| **shows).count() as f32 / shows.len() as f32;
+		assert!(shows.len() >= 60 && (share - studios).abs() < 0.08, "bars {thick} studs high show in {share} of {} rows, in Studio in {studios}", shows.len());
+	}
+}
+
+/// Seen steeply, 40 studs from the camera, a post that goes on under the water shows in it whole, and one whose foot is at the water's top only as far
+/// up as the first place the ray looks at still sees it: the rows of a picture 900 high in which Studio's water shows each, past its height too, as
+/// the ripples move its end both ways (studio-automation water-steep, steep, the mean of two takes at two picture sizes). Here the water is smooth;
+/// r-object's own ripples add 1 to 4 rows to each.
+#[test]
+fn water_mirrors_near_things_from_the_foot_up_as_studios() {
+	const AHEAD: f32 = 30.0;
+	let studio = Studio::without_an_install("water-steep");
+	// (foot and top over the water, in studs, and Studio's rows)
+	let posts = [(-7.0f32, 1.0f32, 16.8), (-7.0, 2.0, 34.2), (-7.0, 3.0, 50.4), (-7.0, 4.0, 62.8), (0.0, 3.0, 17.2)];
+	let across = |post: usize| 5.0 * (post as f32 - 2.0);
+	let all = posts.iter().enumerate().fold(InstanceBuilder::new("Model"), |model, (post, (foot, top, _))| {
+		let at = Vector3::new(across(post), 0.5 * (foot + top), AHEAD - 41.0);
+		model.with_child(green_post().with_property("Size", Vector3::new(3.0, top - foot, 2.0)).with_property("CFrame", CFrame::new(at, Matrix3::identity())))
+	});
+	let colour = recorded_view(&studio, [16.0, 36.0], [0.0, AHEAD], all);
+	let shown: Vec<f32> = (0..posts.len()).map(|post| rows_before(&colour, 36.0, 26.0..40.0, [across(post), 40.0]).iter().filter(|(_, shows)| *shows).count() as f32).collect();
+	assert!(shown.iter().zip(posts).all(|(rows, (_, _, studios))| (rows - studios).abs() < 5.0), "rows that show each: {shown:?}");
 }
 
 /// It does so from graphics quality level 16, not at 15 or 10, and at a WaterTransparency of 0 as at 0.3; without WaterReflectance not at

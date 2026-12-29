@@ -775,7 +775,8 @@ fn plan_water_mirror(
 
 	let rw = render_width as f32;
 	let rh = render_height as f32;
-	let reach_limit = mirror_reach + 200.0;
+	// (past the farthest water: its ray, 166 studs at most, and what shows at its end, up to 11 studs and 0.07 of 350 behind that)
+	let reach_limit = mirror_reach + 202.0;
 	let turn = camera.world.matrix3.transpose();
 	let orthonormal = (turn * camera.world.matrix3).abs_diff_eq(glam::Mat3A::IDENTITY, 1e-4);
 	let mut y_valid = orthonormal && camera.pull == 0.0 && min_water_z > camera.near * 1.05;
