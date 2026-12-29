@@ -3151,7 +3151,12 @@ impl Analysis {
 				culled.distance += 1;
 				continue;
 			}
-			if let Some((middle, size)) = item.cull
+			// Too small on screen takes the emitter's own draw, but leaves its particles in the shared pass above.
+			let cull = item.cull.or_else(|| {
+				let (low, high) = item.bounds;
+				(self.level.effects.is_finite() && matches!(item.kind, Kind::Emitter | Kind::Beam)).then_some(((low + high) * 0.5, high - low))
+			});
+			if let Some((middle, size)) = cull
 				&& !lod.drawn(camera, middle, size)
 			{
 				culled.quality += 1;
@@ -6149,6 +6154,52 @@ mod tests {
 		assert_eq!(sample(8, false, &[20.0; 8], false).visible.particles, 8 * one);
 		near(sample(8, false, &[20.0; 12], false).passes[&Pass::Particles].triangles, 2.0 * 6_600.0);
 		assert_eq!(sample(1, true, &[20.0; 6], false).visible.particles, 6 * one);
+		assert_eq!(sample(1, true, &[60_000.0], false).passes[&Pass::Transparent].draws, 1);
+	}
+
+	#[test]
+	fn distant_beams_leave_by_the_size_of_their_box() {
+		for (half, near, far) in [(0.5, 1200.0, 1600.0), (20.0, 50_000.0, 55_000.0)] {
+			// Depth, even when the beam is much further from the eye off to the side.
+			for (distance, aside, expected) in [(near, 0.0, 1), (near, near * 0.6, 1), (far, 0.0, 0)] {
+				let mut model = ModelBuilder::new("Beam");
+				let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(along(distance, aside)), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+				let [a, b] = [-half, half].map(|x| {
+					model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::X * x))))
+				});
+				let beam = InstanceBuilder::new("Beam")
+					.with_property("Attachment0", a)
+					.with_property("Attachment1", b)
+					.with_property("Width0", half)
+					.with_property("Width1", half)
+					.with_property("FaceCamera", true);
+				model.child(holder, beam);
+				let counts = view(&analyze(model).0).passes.get(&Pass::Transparent).copied().unwrap_or_default();
+				assert_eq!(counts.draws, expected, "half {half}, distance {distance}, aside {aside}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_distant_stream_leaves_its_particles_in_the_shared_pass() {
+		for (size, near, far) in [(0.5, 2000.0, 3000.0), (20.0, 50_000.0, 55_000.0)] {
+			for (distance, own_draw) in [(near, true), (far, false), (110_000.0, false)] {
+				let mut model = ModelBuilder::new("Emitter");
+				let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(along(distance, 0.0)), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+				let keypoints = vec![NumberSequenceKeypoint::new(0.0, size, 0.0), NumberSequenceKeypoint::new(1.0, size, 0.0)];
+				let emitter = InstanceBuilder::new("ParticleEmitter")
+					.with_property("Rate", 32.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0))
+					.with_property("Speed", rbx_dom_weak::types::NumberRange::new(0.0, 0.0))
+					.with_property("Size", NumberSequence { keypoints });
+				model.child(holder, emitter);
+				let costs = view(&analyze(model).0);
+				for (pass, drawn) in [(Pass::Transparent, own_draw), (Pass::Particles, distance < 100_000.0)] {
+					let expected = if drawn { Count { draws: 1, triangles: 128 } } else { Count::default() };
+					assert_eq!(costs.passes.get(&pass).copied().unwrap_or_default(), expected, "size {size}, distance {distance}, {pass:?}");
+				}
+			}
+		}
 	}
 
 	#[test]
