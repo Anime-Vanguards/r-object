@@ -7,8 +7,9 @@ in `src/dom.rs` and the `Clone` of `src/instance.rs`. The rest of this file is t
 
 An instance's `properties` are a `Properties` (`src/properties.rs`): a `UstrMap` as before, with each value behind an `Arc`.
 Reading a document gives an instance the value another one has under that name when the two are the same bit for bit (the
-first and the last one met of each name are looked at), and a value is an instance's own once it is changed. It has the map's
-methods, so programs build with either. `RBX_DOM_WEAK_SHARED_VALUES=off`: every instance has its own values.
+first and the last one met of each name are looked at), and a value is an instance's own once it is handed out for writing
+(`get_mut`, `iter_mut`). It has the map's methods, so programs build with either, but for `extract_if` and a `retain` whose
+closure writes. `RBX_DOM_WEAK_SHARED_VALUES=off`: every instance has its own values.
 
 r-object also builds with the crate from crates.io, as every program that depends on r-object does: Cargo takes a `[patch]`
 only from the workspace it builds. A copy of a place is then a whole second one. Such a program shares instances too with

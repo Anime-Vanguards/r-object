@@ -2,19 +2,26 @@
 
 use std::borrow::Borrow;
 use std::cell::RefCell;
-use std::collections::hash_map;
+use std::collections::{hash_map, TryReserveError};
+use std::fmt;
 use std::hash::Hash;
-use std::iter::FromIterator;
+use std::iter::{FromIterator, FusedIterator};
 use std::ops::Index;
 use std::sync::{Arc, OnceLock};
 
 use rbx_types::{CFrame, Color3, Matrix3, PhysicalProperties, UDim, Variant, Vector2, Vector3};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ustr::{Ustr, UstrMap};
+
+use crate::HashMapExt;
 
 /// The properties of an [`Instance`][crate::Instance]: a map from names to values that reads, iterates and changes as a
 /// `UstrMap<Variant>` does, in the same order. Its values are shared with other instances whose value is the same, bit for
 /// bit, until one of them changes it.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// It has the methods of that map but for the two that hand every value out for writing whether it is written or not:
+/// [`retain`][Self::retain] gives its values to read, and there is no `extract_if`.
+#[derive(Clone, Default, PartialEq)]
 pub struct Properties {
     values: UstrMap<Arc<Variant>>,
 }
@@ -23,6 +30,16 @@ pub struct Properties {
 pub struct Entry<'a>(hash_map::Entry<'a, Ustr, Arc<Variant>>);
 
 impl<'a> Entry<'a> {
+    /// The name of the property.
+    pub fn key(&self) -> &Ustr {
+        self.0.key()
+    }
+
+    /// Has `change` change the value there, if there is one.
+    pub fn and_modify<F: FnOnce(&mut Variant)>(self, change: F) -> Self {
+        Self(self.0.and_modify(|value| change(Arc::make_mut(value))))
+    }
+
     /// The value there, or `value` put in its place where there is none.
     pub fn or_insert(self, value: Variant) -> &'a mut Variant {
         Arc::make_mut(self.0.or_insert_with(|| Arc::new(value)))
@@ -31,6 +48,11 @@ impl<'a> Entry<'a> {
     /// The value there, or what `value` makes put in its place where there is none.
     pub fn or_insert_with<F: FnOnce() -> Variant>(self, value: F) -> &'a mut Variant {
         Arc::make_mut(self.0.or_insert_with(|| Arc::new(value())))
+    }
+
+    /// The value there, or what `value` makes of the name put in its place where there is none.
+    pub fn or_insert_with_key<F: FnOnce(&Ustr) -> Variant>(self, value: F) -> &'a mut Variant {
+        Arc::make_mut(self.0.or_insert_with_key(|name| Arc::new(value(name))))
     }
 }
 
@@ -56,6 +78,30 @@ impl Properties {
         self.values.get_mut(name).map(Arc::make_mut)
     }
 
+    /// The values of several properties at once, to change: this instance's own from now on. Panics when two names are the
+    /// same property.
+    pub fn get_disjoint_mut<Q: ?Sized + Hash + Eq, const N: usize>(
+        &mut self,
+        names: [&Q; N],
+    ) -> [Option<&mut Variant>; N]
+    where
+        Ustr: Borrow<Q>,
+    {
+        self.values
+            .get_disjoint_mut(names)
+            .map(|value| value.map(Arc::make_mut))
+    }
+
+    /// A property's name as the map has it, and its value.
+    pub fn get_key_value<Q: ?Sized + Hash + Eq>(&self, name: &Q) -> Option<(&Ustr, &Variant)>
+    where
+        Ustr: Borrow<Q>,
+    {
+        self.values
+            .get_key_value(name)
+            .map(|(name, value)| (name, &**value))
+    }
+
     /// Whether the property has a value.
     #[inline]
     pub fn contains_key<Q: ?Sized + Hash + Eq>(&self, name: &Q) -> bool
@@ -78,12 +124,23 @@ impl Properties {
         self.values.remove(name).map(owned)
     }
 
+    /// Takes a property away, and gives its name and the value it had.
+    pub fn remove_entry<Q: ?Sized + Hash + Eq>(&mut self, name: &Q) -> Option<(Ustr, Variant)>
+    where
+        Ustr: Borrow<Q>,
+    {
+        self.values
+            .remove_entry(name)
+            .map(|(name, value)| (name, owned(value)))
+    }
+
     /// The place of a property, to fill where it has no value.
     pub fn entry(&mut self, name: Ustr) -> Entry<'_> {
         Entry(self.values.entry(name))
     }
 
-    /// Keeps the properties `keep` says yes to.
+    /// Keeps the properties `keep` says yes to. (`HashMap::retain` lets `keep` change them too. Here that would make every one of
+    /// them this instance's own: change them with [`get_mut`][Self::get_mut].)
     pub fn retain<F: FnMut(&Ustr, &Variant) -> bool>(&mut self, mut keep: F) {
         self.values.retain(|name, value| keep(name, value));
     }
@@ -98,9 +155,19 @@ impl Properties {
         self.values.is_empty()
     }
 
+    /// How many properties there is room for.
+    pub fn capacity(&self) -> usize {
+        self.values.capacity()
+    }
+
     /// Takes every property away.
     pub fn clear(&mut self) {
         self.values.clear();
+    }
+
+    /// Takes every property away and gives them.
+    pub fn drain(&mut self) -> Drain<'_> {
+        Drain(self.values.drain())
     }
 
     /// Makes room for `additional` more.
@@ -108,9 +175,19 @@ impl Properties {
         self.values.reserve(additional);
     }
 
+    /// Makes room for `additional` more, or says why it can't.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.values.try_reserve(additional)
+    }
+
     /// Gives back the room the properties don't need.
     pub fn shrink_to_fit(&mut self) {
         self.values.shrink_to_fit();
+    }
+
+    /// Gives back the room the properties don't need, but for `least` of them.
+    pub fn shrink_to(&mut self, least: usize) {
+        self.values.shrink_to(least);
     }
 
     /// Every property and its value.
@@ -118,20 +195,35 @@ impl Properties {
         Iter(self.values.iter())
     }
 
+    /// Every property and its value, to change. Each value it gives is this instance's own from then on, changed or not:
+    /// where few change, find their names with [`iter`][Self::iter] and change those with [`get_mut`][Self::get_mut].
+    pub fn iter_mut(&mut self) -> IterMut<'_> {
+        IterMut(self.values.iter_mut())
+    }
+
     /// Every property's name.
-    pub fn keys(&self) -> impl Iterator<Item = &Ustr> {
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &Ustr> + FusedIterator + Clone {
         self.values.keys()
     }
 
     /// Every value.
-    pub fn values(&self) -> impl Iterator<Item = &Variant> {
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Variant> + FusedIterator + Clone {
         self.values.values().map(|value| &**value)
     }
 
-    /// Every value, to change. Each is this instance's own from now on, changed or not: where few change, find their names
-    /// with [`iter`][Self::iter] and change those with [`get_mut`][Self::get_mut].
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Variant> {
+    /// Every value, to change: each this instance's own from then on, as with [`iter_mut`][Self::iter_mut].
+    pub fn values_mut(&mut self) -> impl ExactSizeIterator<Item = &mut Variant> + FusedIterator {
         self.values.values_mut().map(Arc::make_mut)
+    }
+
+    /// The names the properties had.
+    pub fn into_keys(self) -> impl ExactSizeIterator<Item = Ustr> + FusedIterator {
+        self.values.into_keys()
+    }
+
+    /// The values the properties had.
+    pub fn into_values(self) -> impl ExactSizeIterator<Item = Variant> + FusedIterator {
+        self.values.into_values().map(owned)
     }
 
     /// Changes the values `change` gives another for.
@@ -157,6 +249,48 @@ impl Properties {
     }
 }
 
+impl fmt::Debug for Properties {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self).finish()
+    }
+}
+
+impl HashMapExt for Properties {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            values: HashMapExt::with_capacity(capacity),
+        }
+    }
+}
+
+impl From<UstrMap<Variant>> for Properties {
+    fn from(values: UstrMap<Variant>) -> Self {
+        values.into_iter().collect()
+    }
+}
+
+impl From<Properties> for UstrMap<Variant> {
+    fn from(properties: Properties) -> Self {
+        properties.into_iter().collect()
+    }
+}
+
+impl Serialize for Properties {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Properties {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        UstrMap::<Variant>::deserialize(deserializer).map(Self::from)
+    }
+}
+
 impl Index<&Ustr> for Properties {
     type Output = Variant;
 
@@ -166,7 +300,7 @@ impl Index<&Ustr> for Properties {
 }
 
 /// Every property of [`Properties`] and its value.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Iter<'a>(hash_map::Iter<'a, Ustr, Arc<Variant>>);
 
 impl<'a> Iterator for Iter<'a> {
@@ -183,6 +317,48 @@ impl<'a> Iterator for Iter<'a> {
 }
 
 impl ExactSizeIterator for Iter<'_> {}
+
+impl FusedIterator for Iter<'_> {}
+
+/// Every property of [`Properties`] and its value, to change.
+pub struct IterMut<'a>(hash_map::IterMut<'a, Ustr, Arc<Variant>>);
+
+impl<'a> Iterator for IterMut<'a> {
+    type Item = (&'a Ustr, &'a mut Variant);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0
+            .next()
+            .map(|(name, value)| (name, Arc::make_mut(value)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for IterMut<'_> {}
+
+impl FusedIterator for IterMut<'_> {}
+
+/// The properties and values taken out of [`Properties`]; those not asked for go with it.
+pub struct Drain<'a>(hash_map::Drain<'a, Ustr, Arc<Variant>>);
+
+impl Iterator for Drain<'_> {
+    type Item = (Ustr, Variant);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(name, value)| (name, owned(value)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Drain<'_> {}
+
+impl FusedIterator for Drain<'_> {}
 
 /// The properties and values that were in [`Properties`].
 pub struct IntoIter(hash_map::IntoIter<Ustr, Arc<Variant>>);
@@ -201,12 +377,23 @@ impl Iterator for IntoIter {
 
 impl ExactSizeIterator for IntoIter {}
 
+impl FusedIterator for IntoIter {}
+
 impl<'a> IntoIterator for &'a Properties {
     type Item = (&'a Ustr, &'a Variant);
     type IntoIter = Iter<'a>;
 
     fn into_iter(self) -> Iter<'a> {
         self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Properties {
+    type Item = (&'a Ustr, &'a mut Variant);
+    type IntoIter = IterMut<'a>;
+
+    fn into_iter(self) -> IterMut<'a> {
+        self.iter_mut()
     }
 }
 

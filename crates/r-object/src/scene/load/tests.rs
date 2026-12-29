@@ -791,6 +791,101 @@
 		assert!(shared.keys().eq(plain.keys()) && shared.values().zip(plain.values()).all(|(ours, theirs)| format!("{ours:?}") == format!("{theirs:?}")));
 	}
 
+	/// A program written for the published crate's map of properties (`UstrMap<Variant>`) builds with ours, and gets the same.
+	#[test]
+	fn the_property_map_does_what_the_published_one_does() {
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{HashMapExt, Properties, UstrMap, ustr};
+
+		let [anchored, locked, material, missing] = ["Anchored", "Locked", "Material", "Missing"].map(ustr);
+		let values = [(anchored, Variant::Bool(true)), (locked, Variant::Bool(false)), (material, Variant::String("Wood".into()))];
+		macro_rules! said {
+			($map:ty) => {{
+				let made = || values.iter().cloned().collect::<$map>();
+				let mut said = Vec::new();
+				let mut map = made();
+				for (name, value) in map.iter_mut() {
+					if *name == locked {
+						*value = Variant::Bool(true);
+					}
+				}
+				said.push(format!("{map:?}"));
+				for (name, value) in &mut map {
+					*value = Variant::String(name.to_string());
+				}
+				said.push(format!("{map:?} {}", map.iter_mut().len()));
+				map.values_mut().for_each(|value| *value = Variant::Int32(1));
+				said.push(format!("{map:?} {} {}", map.keys().len(), map.values().clone().count()));
+				let [first, none] = map.get_disjoint_mut([&anchored, &missing]);
+				let none = none.is_none();
+				*first.unwrap() = Variant::Int32(2);
+				said.push(format!("{none} {map:?} {:?} {:?}", map.get_key_value(&anchored), map[&anchored]));
+				said.push(format!("{:?}", map.entry(anchored).key()));
+				map.entry(anchored).and_modify(|value| *value = Variant::Int32(3)).or_insert(Variant::Int32(4));
+				map.entry(missing).and_modify(|value| *value = Variant::Int32(3)).or_insert_with_key(|name| Variant::String(name.to_string()));
+				said.push(format!("{map:?}"));
+				let taken = [map.remove_entry(&missing), map.remove_entry(&missing)];
+				said.push(format!("{taken:?} {map:?}"));
+				map.try_reserve(100).unwrap();
+				let room = map.capacity();
+				map.shrink_to(10);
+				said.push(format!("{room} {}", map.capacity()));
+				let drained = map.drain().collect::<Vec<_>>();
+				said.push(format!("{drained:?} {}", map.is_empty()));
+				said.push(format!("{:?} {:?}", made().into_keys().collect::<Vec<_>>(), made().into_values().collect::<Vec<_>>()));
+				let text = serde_json::to_string(&made()).unwrap();
+				said.push(format!("{} {:?}", serde_json::from_str::<$map>(&text).unwrap() == made(), <$map>::new()));
+				said.push(format!("{text} {}", <$map>::with_capacity(50).capacity()));
+				said
+			}};
+		}
+		assert_eq!(said!(Properties), said!(UstrMap<Variant>));
+		let map: UstrMap<Variant> = Properties::from(values.iter().cloned().collect::<UstrMap<_>>()).into();
+		assert_eq!(map, values.iter().cloned().collect());
+	}
+
+	/// A value handed out for writing is that instance's own first: a write to it doesn't reach another instance that had the same
+	/// value, whichever way it was asked for. The values that were not handed out stay shared.
+	#[test]
+	fn a_write_through_the_property_map_reaches_one_instance() {
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{InstanceBuilder, Properties, WeakDom, ustr};
+
+		let ways: [(&str, fn(&mut Properties) -> &mut Variant); 8] = [
+			("iter_mut", |map| map.iter_mut().find(|(name, _)| **name == "Locked").unwrap().1),
+			("&mut", |map| map.into_iter().find(|(name, _)| **name == "Locked").unwrap().1),
+			("values_mut", |map| map.values_mut().find(|value| matches!(value, Variant::Bool(false))).unwrap()),
+			("get_mut", |map| map.get_mut(&ustr("Locked")).unwrap()),
+			("get_disjoint_mut", |map| map.get_disjoint_mut([&ustr("Locked")])[0].take().unwrap()),
+			("or_insert", |map| map.entry(ustr("Locked")).or_insert(Variant::Int32(0))),
+			("or_insert_with", |map| map.entry(ustr("Locked")).or_insert_with(|| Variant::Int32(0))),
+			("or_insert_with_key", |map| map.entry(ustr("Locked")).or_insert_with_key(|_| Variant::Int32(0))),
+		];
+		let made = || {
+			let part = || InstanceBuilder::new("Part").with_property("Anchored", true).with_property("Locked", false).with_property("Material", "Wood");
+			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_children([part(), part()]));
+			let parts = [dom.root().children()[0], dom.root().children()[1]];
+			(dom, parts)
+		};
+		let shared = |dom: &WeakDom, parts: [_; 2]| {
+			let [one, other] = parts.map(|part| &dom.get_by_ref(part).unwrap().properties);
+			one.iter().filter(|(name, value)| std::ptr::eq(*value, &other[name])).count()
+		};
+		let locked = |dom: &WeakDom, part| dom.get_by_ref(part).unwrap().properties[&ustr("Locked")].clone();
+		for (way, write) in ways {
+			let (mut dom, parts) = made();
+			assert_eq!(shared(&dom, parts), 3, "{way}");
+			*write(&mut dom.get_by_ref_mut(parts[0]).unwrap().properties) = Variant::Bool(true);
+			assert_eq!(parts.map(|part| locked(&dom, part)), [Variant::Bool(true), Variant::Bool(false)], "{way}");
+		}
+		let (mut dom, parts) = made();
+		dom.get_by_ref_mut(parts[0]).unwrap().properties.entry(ustr("Locked")).and_modify(|value| *value = Variant::Bool(true));
+		assert_eq!(parts.map(|part| locked(&dom, part)), [Variant::Bool(true), Variant::Bool(false)]);
+		assert_eq!(shared(&dom, parts), 2);
+		assert!(dom.get_by_ref_mut(parts[1]).unwrap().properties.iter_mut().next().is_some());
+		assert!(shared(&dom, parts) >= 1, "only what iter_mut gave is the instance's own");
+	}
+
 	/// A copy shares every instance with the document it was made from until one of the two changes it, and a change to
 	/// either is never the other's.
 	#[test]
