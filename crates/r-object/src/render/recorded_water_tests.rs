@@ -627,6 +627,22 @@ fn water_mirrors_near_things_from_the_foot_up_as_studios() {
 	assert!(shown.iter().zip(posts).all(|(rows, (_, _, studios))| (rows - studios).abs() < 5.0), "rows that show each: {shown:?}");
 }
 
+/// The side of a post, seen slantwise, shows in the water without specks: 40 studs from the camera Studio's water shows the sides of six posts in 0.70 to
+/// 0.95 of the pixels in which a flat mirror would, 0.83 in all (studio-automation water-steep, steep, two takes at two picture sizes; its water has
+/// ripples, here it is smooth).
+#[test]
+fn water_mirrors_a_posts_side_without_specks() {
+	const AHEAD: f32 = 30.0;
+	const SIDE: f32 = 15.0;
+	let studio = Studio::without_an_install("water-steep-side");
+	let post = green_post().with_property("Size", Vector3::new(3.0, 10.0, 2.0)).with_property("CFrame", CFrame::new(Vector3::new(SIDE + 1.5, -2.0, AHEAD - 41.0), Matrix3::identity()));
+	let colour = recorded_view(&studio, [16.0, 36.0], [0.0, AHEAD], post);
+	// the water that mirrors the side at a height, so far ahead of the camera
+	let seen = (0..30).flat_map(|up| (0..30).map(move |along| (0.1 + 2.8 * up as f32 / 29.0, 40.1 + 1.8 * along as f32 / 29.0)));
+	let shown = seen.filter(|(height, back)| colour([SIDE, *back].map(|to| to * 16.0 / (16.0 + height)))[1] > 30).count();
+	assert!(shown > 720, "{shown} of 900 places on the side");
+}
+
 /// It does so from graphics quality level 16, not at 15 or 10, and at a WaterTransparency of 0 as at 0.3; without WaterReflectance not at
 /// all (studio-automation water-mirror, levels 10, 15, 16, 17, 18, 19 and 21, trans and half).
 #[test]

@@ -2251,17 +2251,18 @@ fn water_overhead(water: Water) -> vec3<f32> {
 
 // What the water mirrors besides the sky (as far ahead of the camera as crate::quality::Quality::water_mirror, frame.counts.w's upper half): the ray it
 // reflects is followed through the picture of the opaque parts. How far along the ray is told in the water's own depth, how far ahead of the camera it
-// lies, of which WATER_SCENE_FAR studs count at most. The ray is looked at every WATER_SCENE_STEP from WATER_SCENE_FIRST on, and ends at WATER_SCENE_END.
-// Where it lies behind the picture, or behind what the picture showed at the look before, or less than WATER_SCENE_NEAR of its depth before either, the
-// stretch since that look is searched in WATER_SCENE_PARTS steps for the first place where the ray goes behind the picture, to WATER_SCENE_EXACT of the
-// depth; a ray that only passed behind something goes on. (Seen steeply, a post's front is nearer the higher up it is, hence WATER_SCENE_NEAR; any more
-// fits the recordings as well, where all else is sky.) So a post that goes on under the water shows whole, and one whose foot is at the water's top only
-// as far up as the first look still sees it; a bar 4 studs high 100 studs from the camera shows whole, but no look meets most of a bar of 1 stud there.
-// A ray that met nothing shows what the picture holds where it ends, if that lies less than WATER_SCENE_PAST studs and WATER_SCENE_PAST_PART of the
-// water's depth behind its end, or at most WATER_SCENE_SHORT studs before it. What a part hides from the camera is not in the picture, and a ray that
-// leaves the picture shows the sky. A ray a ripple turns down is turned up again. The light it meets takes the sky's place; a is 0 where it meets nothing.
-// (Studio 0.752: bars and standing posts 40 and 100 studs and posts 80 to 340 studs from the camera, alike at 1200 x 900 and 2880 x 1620,
-// studio-automation water-steep, water-ladder and water-mirror)
+// lies, of which WATER_SCENE_FAR studs count at most. The ray is looked at every WATER_SCENE_STEP from WATER_SCENE_FIRST on, and ends at
+// WATER_SCENE_END. Where it lies behind the picture, or behind what the picture showed at the look before, or less than WATER_SCENE_NEAR of its depth
+// before either, the stretch since that look is searched in WATER_SCENE_PARTS steps for the first place where the ray goes behind the picture, to
+// WATER_SCENE_EXACT of the depth (a post's side seen slantwise jumps by nearly that much from one pixel to the next); a ray that only passed behind
+// something goes on. (Seen steeply, a post's front is nearer the higher up it is, hence WATER_SCENE_NEAR; any more fits the recordings as well, where
+// all else is sky.) So a post that goes on under the water shows whole, and one whose foot is at the water's top only as far up as the first look still
+// sees it; a bar 4 studs high 100 studs from the camera shows whole, but no look meets most of a bar of 1 stud there. A ray that met nothing shows what
+// the picture holds where it ends, if that lies less than WATER_SCENE_PAST studs and WATER_SCENE_PAST_PART of the water's depth behind its end, or at
+// most WATER_SCENE_SHORT studs before it. What a part hides from the camera is not in the picture, and a ray that leaves the picture shows the sky. A
+// ray a ripple turns down is turned up again. The light it meets takes the sky's place; a is 0 where it meets nothing. (Studio 0.752: bars and standing
+// posts 40 and 100 studs and posts 80 to 340 studs from the camera, alike at 1200 x 900 and 2880 x 1620, studio-automation water-steep, water-ladder
+// and water-mirror)
 const WATER_SCENE_FAR: f32 = 128.0;
 const WATER_SCENE_FIRST: f32 = 0.025;
 const WATER_SCENE_STEP: f32 = 0.2;
@@ -2269,7 +2270,7 @@ const WATER_SCENE_LAST: i32 = 6;
 const WATER_SCENE_END: f32 = 1.3;
 const WATER_SCENE_NEAR: f32 = 0.03;
 const WATER_SCENE_PARTS: i32 = 16;
-const WATER_SCENE_EXACT: f32 = 0.001;
+const WATER_SCENE_EXACT: f32 = 0.004;
 const WATER_SCENE_PAST: f32 = 11.0;
 const WATER_SCENE_PAST_PART: f32 = 0.07;
 const WATER_SCENE_SHORT: f32 = 5.0;
