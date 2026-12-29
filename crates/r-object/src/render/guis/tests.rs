@@ -164,6 +164,55 @@ use crate::render::gui_letters::Look;
 		assert!(here(404, 300) == 255 && apart.is_empty(), "{} pixels apart: {:?}", apart.len(), &apart[..apart.len().min(12)]);
 	}
 
+	/// One horizontal bar at different heights in a sheet. The same 75 texels across 118 pixels as the "f" in
+	/// ui-world/billboard-text-sizes at both scales. Pixel 55 reads (55.5 * 75 / 118 - 34.5) * 256 = 198.508...
+	/// steps into the white, pixel 62 as far from the other side. Both should read 199/256 of white (byte 198).
+	#[test]
+	fn a_billboards_letter_reads_the_same_filter_step_anywhere_in_its_sheet() {
+		use super::super::gui_letters::{Letter, Letters};
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let state = FixtureState::new("gui-billboard-filter");
+		let renderer = state.renderer();
+		let mut model = ModelBuilder::new("Board");
+		let holder = model.part(&PartSpec { size: Vec3::ONE, transparency: 1.0, ..Default::default() });
+		let size = UDim2::new(UDim::new(0.0, 128), UDim::new(0.0, 118));
+		let label = InstanceBuilder::new("TextLabel").with_property("Size", size).with_property("BackgroundTransparency", 1.0f32).with_property("Text", "-");
+		model.child(holder, InstanceBuilder::new("BillboardGui").with_property("Size", size).with_property("AlwaysOnTop", true).with_child(label));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let request = ViewRequest {
+			width: 128,
+			height: 128,
+			gui_scale: Some(1.0),
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 },
+			background: super::super::Background::Color([0.0; 3]),
+			bloom: false,
+			..Default::default()
+		};
+		let key = plan(&scene, &request.camera.place(None, request.width, request.height), &request)[0].key;
+		let (columns, rows) = r_interface::image_size(key.canvas(), key.scale(), key.margin());
+		let [left, top] = key.margin().map(|side| side as i32);
+		let mut rgba = Vec::with_capacity(4093 * 4 * 4);
+		for y in 0..4093 {
+			let value = if (35..40).contains(&(y % 128)) { 255 } else { 0 };
+			for _ in 0..4 {
+				rgba.extend_from_slice(&[value, value, value, 255]);
+			}
+		}
+		let mut image = GuiImage::from_rgba(4, 4093, rgba).unwrap();
+		let letters = (0..32).map(|i| Letter { at: [left + 4 * i, top], size: [4, 118], from: [0, 128 * i], texels: [4, 75], pad: 0, look: Look::Bitmap }).collect();
+		image.letters = Some(Arc::new(Letters { image: [columns, rows], letters }));
+		let (view, _) = view_with_images(&renderer, &scene, &request, vec![(key, Arc::new(image), false)]);
+		for y in [55, 62] {
+			for i in 0..32 {
+				assert_eq!(view.rgba[((5 + y) * 128 + 4 * i + 2) * 4], 198, "pixel {y} of bar {i}");
+			}
+		}
+	}
+
 	/// The red of each pixel (x, y) of a view of a billboard with one letter drawn from its distance field, all of it moved `by` studs.
 	fn letter_on_a_billboard(by: Vec3) -> impl Fn(usize, usize) -> i32 {
 		use super::super::gui_letters::{Letter, Letters};

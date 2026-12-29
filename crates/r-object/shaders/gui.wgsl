@@ -500,8 +500,13 @@ fn field_share(value: f32, change: f32) -> f32 {
 // (render::guis Placed). A quarter of a texel apart the two aren't the same place (a picture drawn elsewhere than its view says), and
 // the quad's counts.
 fn letter_place(input: GuiOutput) -> vec2<f32> {
-	let place = input.start.zw + (input.clip.xy - input.start.xy) * input.step;
-	let apart = abs(place - input.uv) * vec2<f32>(textureDimensions(gui_texture, 0));
+	let sheet = vec2<f32>(textureDimensions(gui_texture, 0));
+	let offset = (input.clip.xy - input.start.xy) * input.step;
+	let apart = abs(input.start.zw + offset - input.uv) * sheet;
+	// Take the filter's 1/256 texel steps within the letter first. On a sheet of uneven height the sampler can read
+	// the step below even at 55.5 * 75 / 118 texels, just above the half step (ui-world/billboard-text-sizes).
+	let local = floor(offset * sheet * 256.0 + 0.5) / 256.0;
+	let place = (round(input.start.zw * sheet) + local) / sheet;
 	return select(input.uv, place, input.step.x > 0.0 && max(apart.x, apart.y) < 0.25);
 }
 
