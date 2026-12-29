@@ -362,6 +362,7 @@ pub const DESKTOP_CARD: Card = Card {
 	cut_ms: 0.0291,
 	particle_ms: 0.0095,
 	quad_ms: 0.0246,
+	pass_only_ms: 0.0175,
 	ribbon_ms: 0.0111,
 	field_ms: 0.056,
 	near_field_ms: 0.056,
@@ -422,6 +423,7 @@ pub struct Card {
 	/// A million fragments of particles, a thousand particles, and a million fragments of beams and trails.
 	pub particle_ms: f64,
 	pub quad_ms: f64,
+	pub pass_only_ms: f64,
 	pub ribbon_ms: f64,
 	/// A million window pixels blurred at the full size, half the width and height, or a quarter.
 	pub field_ms: f64,
@@ -502,7 +504,7 @@ impl Card {
 			+ card.field_small_passes * self.field_small_pass_ms
 			+ work.screens * self.interface_ms
 			+ work.screen_draws.draws * self.interface_draw_ms / 1e3
-			+ (card.copies * self.copy_ms + work.groups * self.group_ms + card.quads * self.quad_ms) / 1e3
+			+ (card.copies * self.copy_ms + work.groups * self.group_ms + card.quads * self.quad_ms + card.pass_only * self.pass_only_ms) / 1e3
 			+ work.frames * self.frame_ms
 			+ card.lamps * self.lamp_ms
 			+ card.lamp_maps * self.lamp_map_ms
@@ -948,6 +950,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuCut", value: Some(DESKTOP_CARD.cut_ms), unit: "GPU ms per million fragments of parts that a SurfaceAppearance's alpha cuts out, no more than ten a pixel", basis: Basis::Fitted, source: "the same counter over 16 views of a map with 270 trees" },
 		Price { key: "gpuParticle", value: Some(DESKTOP_CARD.particle_ms), unit: "GPU ms per million fragments of particles", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuQuad", value: Some(DESKTOP_CARD.quad_ms), unit: "GPU ms per thousand particles drawn, whatever their size", basis: Basis::Measured, source: gpu_source },
+		Price { key: "gpuPassOnly", value: Some(DESKTOP_CARD.pass_only_ms), unit: "GPU ms per thousand particles in the shared pass alone", basis: Basis::Measured, source: "Stats.RenderGPUFrameTime in client 0.751 at quality 21, 4096 particles behind a wall at 720p and 1080p" },
 		Price { key: "gpuRibbon", value: Some(DESKTOP_CARD.ribbon_ms), unit: "GPU ms per million fragments of beams and trails", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuField", value: Some(DESKTOP_CARD.field_ms), unit: "GPU ms per million window pixels of far blur at full size", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuNearField", value: Some(DESKTOP_CARD.near_field_ms), unit: "GPU ms per million window pixels of near blur at full size", basis: Basis::Measured, source: gpu_source },
@@ -1172,6 +1175,17 @@ mod tests {
 		assert!((batched / 8.3 - 1.0).abs() < 0.05);
 		work.screen_draws.draws = 16.0;
 		assert!((card.ms(&work) - batched - 15.0 * card.interface_draw_ms / 1e3).abs() < 1e-12);
+	}
+
+	#[test]
+	fn particles_behind_a_wall_still_cost_the_card_time() {
+		use crate::cost::attribute::{CardWork, Work};
+		let work = Work { card: CardWork { pass_only: 4096.0, ..Default::default() }, ..Default::default() };
+		let added = DESKTOP_CARD.ms(&work);
+		// Added ms over the wall alone, two sizes at 720p and at 1080p.
+		for read in [0.0725, 0.07455, 0.0709, 0.06995] {
+			assert!((added - read).abs() <= 0.05 * read, "{added} ms for {read}");
+		}
 	}
 
 	#[test]

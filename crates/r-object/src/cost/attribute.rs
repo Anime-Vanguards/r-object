@@ -483,6 +483,9 @@ pub struct CardWork {
 	/// The particles drawn, whatever their size.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub quads: f64,
+	/// Particles left in the shared pass when the emitter loses its own draw.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub pass_only: f64,
 	/// The lights over `clear`, as `light_pixels` has them over the opaque pixels.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub lit: f64,
@@ -580,6 +583,7 @@ impl CardWork {
 			particles: of(self.particles, other.particles),
 			ribbons: of(self.ribbons, other.ribbons),
 			quads: of(self.quads, other.quads),
+			pass_only: of(self.pass_only, other.pass_only),
 			lit: of(self.lit, other.lit),
 			lamps: of(self.lamps, other.lamps),
 			field: of(self.field, other.field),
@@ -1143,6 +1147,10 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		let entry = work.entry(owner).or_default();
 		entry.draws += count.draws as f64;
 		entry.triangles += count.triangles as f64;
+		if *pass == Pass::Particles && preset.uses_desktop_pricing() {
+			// The emitter's own quads already pay for both passes.
+			entry.card.pass_only = (count.triangles / 2).saturating_sub(view.visible.particles) as f64;
+		}
 	}
 	// every part in the place, each frame
 	for index in 0..scene.parts.len() {
@@ -1980,6 +1988,7 @@ mod tests {
 		assert_eq!((open.emitters, open.particles, open.beams, open.groups.round()), (1.0, 200.0, 1.0, 2.0));
 		// (and the wall's own group)
 		assert_eq!((walled.emitters, walled.particles, walled.beams, walled.groups.round()), (1.0, 200.0, 1.0, 3.0));
+		assert_eq!((open.card.pass_only, walled.card.pass_only), (0.0, 200.0));
 		assert!(walled.draws < open.draws, "{} {}", walled.draws, open.draws);
 	}
 

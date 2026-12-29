@@ -88,6 +88,10 @@ Every unit of work in each view is billed back to the instance responsible (`att
 | Environment & post FX | Sky pixels and each enabled full-screen effect pass (`Sky`, `Clouds`, `Atmosphere`, post effects) | The `Lighting` child (or `(shared passes)` if lent via `--lighting-from`) |
 | Legacy effects | Particle draws and fill from `Fire`, `Smoke`, `Sparkles`, and `Explosion` | The effect instance |
 
+On desktop, `work.card.quads` counts particles in the emitter's own draw. Their price includes the shared particle pass.
+When the emitter loses that draw, particles still in the shared pass count as `work.card.passOnly` under `(shared passes)`.
+A particle outside both passes adds no GPU work.
+
 `tree.json` rolls costs up through parent models and folders so you can drill down from the top of the hierarchy. Raw counts (draws, triangles, blended pixels) are kept alongside milliseconds so findings can be checked against Studio's counters with `r-object cost --check`.
 
 ## Pricing model
