@@ -369,7 +369,9 @@ pub const DESKTOP_CARD: Card = Card {
 	map_triangle_ms: 0.2,
 	moving_ms: 0.104,
 	grid_made_ms: 0.0525,
-	grid_stirred_ms: 0.0125,
+	grid_stirred_ms: 0.025,
+	grid_four_ms: 0.035,
+	grid_eight_ms: 0.1125,
 	loading_ms: 0.21,
 };
 
@@ -418,18 +420,28 @@ pub struct Card {
 	pub map_triangle_ms: f64,
 	/// Motion with no known block, such as a change to a light alone.
 	pub moving_ms: f64,
-	/// A new block in the camera's light grid and one reached by a change in the world.
+	/// A new block in the camera's light grid.
 	pub grid_made_ms: f64,
+	/// The whole pass when the changed groups reach one, four or eight blocks.
 	pub grid_stirred_ms: f64,
+	pub grid_four_ms: f64,
+	pub grid_eight_ms: f64,
 	/// A frame just after a map came into the world, including the grid work ([`super::loading`]).
 	pub loading_ms: f64,
 }
 
 impl Card {
-	/// New blocks and changes to what is already there share a pass. In held views the latter cost about one block to start and
-	/// one per block reached, levelling off around eight. A camera cut takes the whole pass even where nothing moves.
+	/// New blocks and changes to what is already there share a pass. Crossing a face or an edge of a block costs little more
+	/// than moving inside one. A group straddling a corner reaches eight blocks and takes most of the pass.
 	pub(super) fn grid_ms(&self, card: &super::attribute::CardWork) -> f64 {
-		let changed = if card.grid_stirred > 0.0 { (1.0 + card.grid_stirred.min(8.0)) * self.grid_stirred_ms } else { card.moving * self.moving_ms };
+		let blocks = card.grid_stirred;
+		let changed = if blocks <= 0.0 {
+			card.moving * self.moving_ms
+		} else if blocks <= 4.0 {
+			self.grid_stirred_ms + (self.grid_four_ms - self.grid_stirred_ms) * ((blocks - 1.0).max(0.0) / 3.0)
+		} else {
+			self.grid_four_ms + (self.grid_eight_ms - self.grid_four_ms) * ((blocks.min(8.0) - 4.0) / 4.0)
+		};
 		changed.max(card.grid_made * self.grid_made_ms).max(card.loading * self.loading_ms)
 	}
 
@@ -904,7 +916,9 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuMapTriangle", value: Some(DESKTOP_CARD.map_triangle_ms), unit: "GPU ms per million triangles in those (timelines)", basis: Basis::Fitted, source: "the same" },
 		Price { key: "gpuMoving", value: Some(DESKTOP_CARD.moving_ms), unit: "GPU ms for motion with no known light grid block (timelines)", basis: Basis::Measured, source: "the same counter over two maps and two moments of a game, with one to seventy things moved" },
 		Price { key: "gpuGridMade", value: Some(DESKTOP_CARD.grid_made_ms), unit: "GPU ms per new light grid block, up to four a frame (timelines)", basis: Basis::Measured, source: "the same counter after camera moves of up to 4096 studs" },
-		Price { key: "gpuGridStirred", value: Some(DESKTOP_CARD.grid_stirred_ms), unit: "GPU ms per changed light grid block, up to eight plus one to start, only the larger of this and gpuGridMade counts (timelines)", basis: Basis::Fitted, source: "the same counter with one to 64 parts moving across one to nine blocks" },
+		Price { key: "gpuGridStirred", value: Some(DESKTOP_CARD.grid_stirred_ms), unit: "GPU ms for one changed light grid block, interpolated to gpuGridFour (timelines)", basis: Basis::Measured, source: "the same counter with one part moving within one block" },
+		Price { key: "gpuGridFour", value: Some(DESKTOP_CARD.grid_four_ms), unit: "GPU ms for four changed light grid blocks, interpolated to gpuGridEight (timelines)", basis: Basis::Fitted, source: "the same counter in held views and recorded attacks" },
+		Price { key: "gpuGridEight", value: Some(DESKTOP_CARD.grid_eight_ms), unit: "GPU ms for eight or more changed light grid blocks (timelines)", basis: Basis::Fitted, source: "the same counter in held views and with up to 64 parts moving" },
 		Price { key: "gpuLoading", value: Some(DESKTOP_CARD.loading_ms), unit: "GPU ms a frame in the first 0.8 s after a map comes into the world, including light grid work (timelines)", basis: Basis::Fitted, source: "the same counter over fights" },
 		Price { key: "weights", value: Some(1.0), unit: "relative per-pixel weights in gpuUnits (textured 1.4, neon 0.8, glass 1.2, sky 0.3, blended 1.6, alpha SurfaceAppearance 2.0, particle 1.3, light 0.25, sun shadow 0.2)", basis: Basis::Estimated, source: "relative shading work, not measured per shader" },
 		Price { key: "shadowRedraw", value: Some(super::attribute::SHADOW_REDRAW_SHARE), unit: "share of the casters' shadow triangles charged a frame", basis: Basis::Estimated, source: "Roblox caches shadow maps and redraws them as the camera moves" },
@@ -941,7 +955,7 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 				serde_json::json!({
 					"card": DESKTOP_CARD.name,
 					"meanMissPercent": 4.7,
-					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), from prices read one at a time and a fit to 78 views of five maps at 1280 x 720 (4.7 % off on average, 5.3 % on a map left out of the fit) and 48 at 1920 x 1080 (6.9 %). With the light grid priced on saved counts, 127 of 328 half seconds of fights are within 5 %, with a median error of 6.5 % and a mean of 9.9 %. Two pairs of recordings differ by 4.3 % at the median. Motion and the time after a cut vary with the scene. A card with little to do clocks down and can take several times as long. The frame's ms counts CPU time alone.",
+					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), from prices read one at a time and a fit to 78 views of five maps at 1280 x 720 (4.7 % off on average, 5.3 % on a map left out of the fit) and 48 at 1920 x 1080 (6.9 %). With the light grid priced on saved counts, 134 of 328 half seconds of fights are within 5 %, with a median error of 6.2 % and a mean of 9.6 %. Two pairs of recordings differ by 4.3 % at the median. Motion and the time after a cut vary with the scene. A card with little to do clocks down and can take several times as long. The frame's ms counts CPU time alone.",
 					"settleWith": "The same views on other players' graphics cards.",
 				}),
 			);
@@ -1043,9 +1057,13 @@ mod tests {
 		work.moving = 1.0;
 		assert_eq!(card.grid_ms(&work), card.moving_ms);
 		work.grid_stirred = 1.0;
-		assert_eq!(card.grid_ms(&work), 2.0 * card.grid_stirred_ms);
+		assert_eq!(card.grid_ms(&work), card.grid_stirred_ms);
+		work.grid_stirred = 4.0;
+		assert_eq!(card.grid_ms(&work), card.grid_four_ms);
+		work.grid_stirred = 6.0;
+		assert!((card.grid_ms(&work) - (card.grid_four_ms + card.grid_eight_ms) / 2.0).abs() < 1e-12);
 		work.grid_stirred = 256.0;
-		assert_eq!(card.grid_ms(&work), 9.0 * card.grid_stirred_ms);
+		assert_eq!(card.grid_ms(&work), card.grid_eight_ms);
 		work.grid_made = 4.0;
 		assert_eq!(card.grid_ms(&work), 4.0 * card.grid_made_ms);
 		work.loading = 1.0;
