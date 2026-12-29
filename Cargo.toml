@@ -168,6 +168,8 @@ rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
 ustr = { path = "vendor/ustr" }
 # (it reserves no more memory than a chunk can fill: vendor/rbx_binary/README.md)
 rbx_binary = { path = "vendor/rbx_binary" }
+# (nor more than an instance's attributes fill: vendor/rbx_types/README.md)
+rbx_types = { path = "vendor/rbx_types" }
 
 # Slower whole-program build for distribution and benchmarks
 [profile.dist]

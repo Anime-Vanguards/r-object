@@ -198,6 +198,10 @@
 		let most = u32::MAX.to_le_bytes();
 		let class = |count: [u8; 4]| [&[0; 4][..], &text("ParticleEmitter"), &[0], &count, &[0; 4]].concat();
 		let property = |name: &str, kind: u8, value: &[u8]| (b"PROP", [&[0; 4][..], &text(name), &[kind], value].concat());
+		let attributes = |first: &[u8]| {
+			let bytes = [&1u32.to_le_bytes()[..], first].concat();
+			property("AttributesSerialize", 0x01, &[&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat())
+		};
 		let parents = |count: [u8; 4]| [&[0][..], &count, &[0; 4], &[0, 0, 0, 1]].concat();
 		let one = 1u32.to_le_bytes();
 		let whole = |claims: Vec<(&'static [u8; 4], Vec<u8>)>| {
@@ -213,6 +217,15 @@
 			("parents", file(&[(b"INST", class(one)), (b"PRNT", parents(most)), (b"END\0", b"</roblox>".to_vec())])),
 		] {
 			assert!(super::read_bytes(&bytes).is_err(), "{what}");
+		}
+		// Attributes that can't be read stay the bytes they are, and the file opens
+		for (what, first) in [
+			("an attribute's name", most.to_vec()),
+			("an attribute's text", [&text("a")[..], &[0x02], &most].concat()),
+			("an attribute's sizes", [&text("a")[..], &[0x17], &most].concat()),
+			("an attribute's colours", [&text("a")[..], &[0x19], &most].concat()),
+		] {
+			assert!(super::read_bytes(&whole(vec![attributes(&first)])).is_ok(), "{what}");
 		}
 	}
 

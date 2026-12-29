@@ -38,10 +38,11 @@ rbx_dom_weak = "4.2.0"
 # answered by ruzstd, which is Rust alone (MIT).
 [patch.crates-io]
 zstd = { path = "zstd" }
-# The same three as in r-object's own workspace (vendor/*/README.md)
+# The same four as in r-object's own workspace (vendor/*/README.md)
 rbx_dom_weak = { path = "../../vendor/rbx_dom_weak" }
 ustr = { path = "../../vendor/ustr" }
 rbx_binary = { path = "../../vendor/rbx_binary" }
+rbx_types = { path = "../../vendor/rbx_types" }
 
 [profile.release]
 # (one unit, or link-time optimisation over all of it, keeps one core at it for over ten minutes)

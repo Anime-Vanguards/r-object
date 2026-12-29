@@ -1959,8 +1959,6 @@ dependencies = [
 [[package]]
 name = "rbx_types"
 version = "3.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf99bc212b2b11397e607f0f57302a181fc432b445010228dd47db472239fda2"
 dependencies = [
  "base64 0.13.1",
  "bitflags",
