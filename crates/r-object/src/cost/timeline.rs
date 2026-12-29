@@ -922,7 +922,15 @@ pub fn run(
 	if !tl.all_emitters_running && !options.studio {
 		owned_playback.streams = super::levels::Level::client(options.quality()).streams;
 	}
-	let mut resolved = owned_playback.resolve_at(document, times[0] as f32)?;
+	let mut resolved = owned_playback.resolve_owned(document, times[0] as f32)?;
+	let (recorded, streams_set) = (owned_playback.frames.clone(), owned_playback.streams.is_some());
+	// (a long fight's actions and tweens as the file has them: tens of MB nothing reads once they are resolved)
+	let holds = resolved.holds_to(times.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32);
+	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded));
+	let mut unresolved = Some(owned_playback);
+	let read_again = |playback: &Option<crate::scene::playback::Playback>, document: &Document, at: f32| {
+		playback.as_ref().with_context(|| format!("the playback was resolved for every moment, but not for {at} s"))?.resolve_owned(document, at)
+	};
 	// the playback a frame earlier, and the world of the moment counted last: what a frame moved
 	let mut earlier: Option<crate::scene::playback::Resolved<'_>> = None;
 	let mut last: Option<(f32, Moment)> = None;
@@ -931,7 +939,6 @@ pub fn run(
 	let profile = prices::Profile::for_preset(&preset).counted(options.pixels);
 	let mut mesh_cache = MeshCache::new();
 	let mut pictures = super::slices::Pictures::default();
-	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded));
 	// (without --memory only what is on disk is measured: the frames' ms alone are no reason to download)
 	let measured = if options.memory { renderer.assets.clone() } else { renderer.assets.with_offline(true) };
 	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
@@ -950,13 +957,13 @@ pub fn run(
 		// them (video::track_camera)
 		let (track_spec, t_f32) = match normalized_track.as_deref() {
 			Some(track) => {
-				let (spec, moment) = crate::video::track_camera(track, t as f32, owned_playback.frames.as_deref());
+				let (spec, moment) = crate::video::track_camera(track, t as f32, recorded.as_deref());
 				(Some(spec), moment)
 			}
 			None => (None, t as f32),
 		};
 		if !resolved.at(t_f32) {
-			resolved = owned_playback.resolve_at(document, t_f32)?;
+			resolved = read_again(&unresolved, document, t_f32)?;
 		}
 		let before = match last.take() {
 			// (a timeline of every frame has it)
@@ -965,10 +972,10 @@ pub fn run(
 				let at = t_f32 - CLIENT_FRAME;
 				let resolved = match earlier.take().map(|mut resolved| (resolved.at(at), resolved)) {
 					Some((true, resolved)) => resolved,
-					_ => owned_playback.resolve_at(document, at)?,
+					_ => read_again(&unresolved, document, at)?,
 				};
 				let undo = resolved.apply_state(document)?;
-				let viewer = normalized_track.as_deref().map(|track| crate::video::track_camera(track, at, owned_playback.frames.as_deref()).0.place(None, preset.width.max(1), preset.height.max(1)));
+				let viewer = normalized_track.as_deref().map(|track| crate::video::track_camera(track, at, recorded.as_deref()).0.place(None, preset.width.max(1), preset.height.max(1)));
 				let mut scene = crate::scene::extract::extract(document);
 				// (in the frame's own light, or its sun would seem to turn)
 				let lent = lend(&mut scene);
@@ -980,6 +987,10 @@ pub fn run(
 			}
 			_ => None,
 		};
+		// (a desktop's frames apart still need one resolved for the moments a frame earlier)
+		if holds && (!desktop || tl.every_frame || earlier.is_some()) {
+			unresolved = None;
+		}
 		let undo = resolved.apply_state(document)?;
 		let step = (|| -> Result<()> {
 			let mut scene = match &mut roots {
@@ -1025,7 +1036,7 @@ pub fn run(
 			pictures.add(document, &renderer.assets);
 			let screen = options.preset.as_ref().map(|_| preset.gui_size());
 			let mut analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, &pictures, options, &HashMap::new(), screen, &mut kept);
-			if owned_playback.streams.is_some() {
+			if streams_set {
 				analysis.level.streams = None;
 			}
 			if frame_idx == 0 {

@@ -867,8 +867,8 @@ struct PartFacts {
 	occluder: std::sync::OnceLock<OccluderFacts>,
 }
 
-/// What [`occluder_shape`] gives, its triangles shared by the frames that keep them.
-type KeptShape = Result<(Arc<Vec<[Vec3; 3]>>, Option<(u32, meshes::Detail)>), Option<String>>;
+/// What [`occluder_shape`] gives.
+type KeptShape = Result<(cull::Shape, Option<(u32, meshes::Detail)>), Option<String>>;
 
 #[derive(Debug, PartialEq)]
 struct OccluderFacts {
@@ -899,7 +899,7 @@ impl PartFacts {
 
 	fn occluder(&self, part: &Part, meshes: &Meshes) -> &OccluderFacts {
 		self.occluder.get_or_init(|| OccluderFacts {
-			shape: occluder_shape(part, meshes).map(|(triangles, detail)| (Arc::new(triangles), detail)),
+			shape: occluder_shape(part, meshes),
 			mesh: match &part.geometry {
 				Geometry::MeshPart { mesh, .. } => Some(short(mesh)),
 				_ => None,
@@ -1982,11 +1982,11 @@ impl Analysis {
 				if !transparent && !part.blends_opaque && !facts.cuts_out && cluster == Cluster::Static && !forcefield {
 					let OccluderFacts { shape, mesh } = facts.occluder(part, &meshes);
 					match shape {
-						Ok((triangles, detail)) => {
+						Ok((shape, detail)) => {
 							let (positions, detail) = detail.unzip();
 							let block = if part.class == "Part" && matches!(part.geometry, Geometry::Block) { index.zip(part.referent) } else { None };
-							let (triangles, mesh) = (triangles.clone(), mesh.clone());
-							occluders.push(Occluder { block, bounds, cframe: drawn_at, inv_cframe: facts.inverse, size: drawn_size, triangles, positions, detail, path: part.path.clone(), mesh });
+							let (shape, mesh) = (shape.clone(), mesh.clone());
+							occluders.push(Occluder { block, bounds, cframe: drawn_at, inv_cframe: facts.inverse, size: drawn_size, shape, positions, detail, path: part.path.clone(), mesh });
 						}
 						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason: reason.clone(), path: part.path.clone() }),
 						Err(None) => {}
@@ -2432,7 +2432,7 @@ pub(crate) fn occluding(occluders: &[Occluder], camera: &Camera, aspect: f32) ->
 	let mut culler = Culler::new(camera, aspect);
 	let ranked: Vec<&Occluder> = ranked_occluders(occluders, &culler, camera, |_, _, _| {}).into_iter().map(|(_, occluder)| occluder).collect();
 	for (rank, occluder) in ranked.into_iter().enumerate() {
-		culler.occlude_as(&occluder.triangles, rank.min(u16::MAX as usize - 1) as u16);
+		culler.occlude_as(&occluder.shape.triangles(), rank.min(u16::MAX as usize - 1) as u16);
 	}
 	culler
 }
@@ -2998,7 +2998,7 @@ impl Analysis {
 			for (_, occluder) in &ranked {
 				if occluder.positions.is_some() {
 					occlusion.candidate_meshes += 1;
-					occlusion.candidate_mesh_triangles += occluder.triangles.len() as u64;
+					occlusion.candidate_mesh_triangles += occluder.shape.count() as u64;
 				}
 			}
 			if let Some(now) = history.as_deref_mut() {
@@ -3012,7 +3012,7 @@ impl Analysis {
 				}
 			}
 			let late = |wall: &Occluder| wall.block.is_some_and(|(_, id)| previous.unavailable.contains(&id));
-			culler.occlude_all(ranked.iter().enumerate().filter(|(_, (_, wall))| !late(wall)).map(|(rank, (_, wall))| (&wall.triangles[..], rank as u16)));
+			culler.occlude_all(ranked.iter().enumerate().filter(|(_, (_, wall))| !late(wall)).map(|(rank, (_, wall))| (&wall.shape, rank as u16)));
 			let mut deferred = Vec::new();
 			for (rank, (_, occluder)) in ranked.into_iter().enumerate() {
 				let pixels = culler.screen_extent(occluder.bounds).0;
@@ -3020,12 +3020,12 @@ impl Analysis {
 				occlusion.occluder_positions += occluder.positions.unwrap_or(8) as u64;
 				occlusion.mesh_occluders += occluder.positions.is_some() as u64;
 				occlusion.occluder_pixels += pixels as f64;
-				occlusion.occluder_triangles += occluder.triangles.len() as u64;
+				occlusion.occluder_triangles += occluder.shape.count() as u64;
 				occlusion.used.push(OccluderUse {
 					path: occluder.path.clone(),
 					mesh_id: occluder.mesh.clone(),
 					positions: occluder.positions.unwrap_or(8),
-					triangles: occluder.triangles.len() as u32,
+					triangles: occluder.shape.count() as u32,
 					mesh: occluder.positions.is_some(),
 					pixels,
 					hidden: 0,
@@ -3041,9 +3041,7 @@ impl Analysis {
 			if deferred.iter().any(|(_, wall)| culler.visible_box(cull::box_corners(&wall.cframe, wall.size))) {
 				solid_depth = Some(culler.clone());
 			}
-			for (rank, wall) in deferred {
-				culler.occlude_as(&wall.triangles, rank as u16);
-			}
+			culler.occlude_all(deferred.into_iter().map(|(rank, wall)| (&wall.shape, rank as u16)));
 		}
 		// tested objects drawn, for the missed occluders below; tested objects by group
 		let mut shown: Vec<(usize, u64)> = Vec::new();
@@ -3782,7 +3780,7 @@ mod tests {
 					(Affine3A::from_rotation_translation(rotation, place), Vec3::new(random() * 12.0 + 0.2, random() * 12.0 + 0.2, random() * 12.0 + 0.2))
 				})
 				.collect();
-			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { block: None, bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, triangles: cull::block_triangles(cframe, *size).to_vec().into(), positions: None, detail: None, path: String::new(), mesh: None };
+			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { block: None, bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, shape: cull::Shape::block(cframe, *size), positions: None, detail: None, path: String::new(), mesh: None };
 			let all: Vec<Occluder> = blocks.iter().map(occluder).collect();
 			let paired: Vec<(Occluder, (Vec3, Vec3))> = blocks.iter().map(occluder).map(|occluder| {
 				let shape = triangles_box(&occluder);
@@ -6267,7 +6265,7 @@ mod tests {
 
 	/// A mesh's occluder as the limit on its detail sees it: its flat faces, how much of its box they fill along each axis, its box.
 	fn detailed(faces: u32, fill: [f32; 3], cframe: Affine3A, size: Vec3) -> Occluder {
-		Occluder { block: None, bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, triangles: Arc::default(), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
+		Occluder { block: None, bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, shape: cull::Shape::block(&cframe, size), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
 	}
 
 	/// The cells of the occlusion buffer that meshes' boxes took on screen, faced straight on, when they began to hide a block
@@ -6294,8 +6292,8 @@ mod tests {
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
 		let hides = |positions: Option<u32>, detail: Option<meshes::Detail>| {
 			// (a plate 10 studs ahead in a box 40 studs wide that holds the camera, 5 studs off its middle)
-			let plate = cull::block_triangles(&Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), Vec3::new(12.0, 12.0, 1.0)).to_vec();
-			let mesh = Occluder { triangles: plate.into(), positions, detail, ..detailed(6, [1.0; 3], Affine3A::from_translation(Vec3::new(0.0, 0.0, -5.0)), Vec3::splat(40.0)) };
+			let plate = cull::Shape::block(&Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), Vec3::new(12.0, 12.0, 1.0));
+			let mesh = Occluder { shape: plate, positions, detail, ..detailed(6, [1.0; 3], Affine3A::from_translation(Vec3::new(0.0, 0.0, -5.0)), Vec3::splat(40.0)) };
 			let culler = occluding(&[mesh], &camera, 1920.0 / 1080.0);
 			[0.0, 30.0].map(|x| !culler.visible((Vec3::new(x - 1.0, -1.0, -31.0), Vec3::new(x + 1.0, 1.0, -29.0))))
 		};

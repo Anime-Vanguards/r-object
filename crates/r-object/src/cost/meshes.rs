@@ -118,7 +118,7 @@ pub struct MeshStats {
 	/// Distinct vertex positions at full detail: what Roblox's occlusion counts of a mesh.
 	pub positions: u32,
 	/// The full-detail triangles of a mesh cheap enough to occlude ([`OCCLUDER_POSITIONS`]).
-	pub occluder: Option<Arc<Vec<[Vec3; 3]>>>,
+	pub occluder: Option<Arc<super::cull::Hull>>,
 	/// What such a mesh must be large enough on screen for (None: too detailed at any size).
 	pub detail: Option<Detail>,
 	pub skinned: bool,
@@ -421,7 +421,7 @@ pub fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats {
 		facing_positive,
 		positions,
 		detail: full.then(|| Detail::of(&triangles, bounds)),
-		occluder: full.then(|| Arc::new(triangles)),
+		occluder: if full { super::cull::Hull::new(&triangles).map(Arc::new) } else { None },
 		skinned: mesh.skinning.is_some(),
 		high_quality: mesh.high_quality_lods,
 		file_bytes,

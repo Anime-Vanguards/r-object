@@ -26,13 +26,22 @@ pub fn work_here() {
 /// shaders and pictures all the while. A second of a recorded clip, six runs each: 408 MB held on average against 455, and
 /// no more processor time (after 10 ms `cost` took a tenth more, for 0 to 20 MB).
 /// `MIMALLOC_PURGE_DELAY` sets another delay (1000 is the allocator's own).
+///
+/// And the allocator asks for the memory of its larger pages (512 KB, 4 MB) as they fill, not whole: a cost report over a
+/// recorded fight had 230 to 360 MB set aside with 145 to 235 in use, and has 95 to 260 (twelve pairs of runs, the same
+/// processor time). `MIMALLOC_PAGE_COMMIT_ON_DEMAND=0` asks for them whole.
 fn give_freed_memory_back() {
 	#[cfg(windows)]
 	{
 		/// `mi_option_purge_delay` (mimalloc.h)
 		const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
-		// SAFETY: sets a number, which the environment's keeps its place before
-		unsafe { libmimalloc_sys::mi_option_set_default(PURGE_DELAY, 100) };
+		/// `mi_option_page_commit_on_demand`
+		const PAGE_COMMIT_ON_DEMAND: libmimalloc_sys::mi_option_t = 40;
+		// SAFETY: sets numbers, which the environment's keep their places before
+		unsafe {
+			libmimalloc_sys::mi_option_set_default(PURGE_DELAY, 100);
+			libmimalloc_sys::mi_option_set_default(PAGE_COMMIT_ON_DEMAND, 1);
+		}
 	}
 }
 

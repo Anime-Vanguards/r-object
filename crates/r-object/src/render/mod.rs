@@ -4700,7 +4700,7 @@ impl Renderer {
 				}
 			};
 			let mesh_stats = Arc::new(crate::cost::meshes::stats_of(&decoded, len));
-			let bytes = mesh_stats.occluder.as_ref().map_or(0, |tris| tris.len() * std::mem::size_of::<[Vec3; 3]>()) as u64 + 256;
+			let bytes = mesh_stats.occluder.as_ref().map_or(0, |hull| hull.bytes()) as u64 + 256;
 			Ok(LoadOutcome { value: CachedCostMesh { stats: mesh_stats, bytes }, keep })
 		})
 	}

@@ -25,7 +25,7 @@ pub struct Occluder {
 	#[doc(hidden)]
 	pub size: Vec3,
 	#[doc(hidden)]
-	pub triangles: std::sync::Arc<Vec<[Vec3; 3]>>,
+	pub shape: cull::Shape,
 	/// A mesh's distinct vertex positions (None: a part's own shape, which any size occludes).
 	#[doc(hidden)]
 	pub positions: Option<u32>,
@@ -86,21 +86,21 @@ pub const OCCLUDER_MIN_PIXELS: f32 = 2.0;
 /// occludes (a missed occluder), or nothing to say.
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
-pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Option<(u32, meshes::Detail)>), Option<String>> {
+pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(cull::Shape, Option<(u32, meshes::Detail)>), Option<String>> {
 	match &part.geometry {
 		// (one that names no mesh draws a block, which hides nothing: notes/cost.md "Parts")
 		Geometry::Block if part.class == "MeshPart" => Err(None),
-		Geometry::Block | Geometry::Wedge | Geometry::CornerWedge => Ok((cull::block_triangles(&part.cframe, part.size).to_vec(), None)),
+		Geometry::Block | Geometry::Wedge | Geometry::CornerWedge => Ok((cull::Shape::block(&part.cframe, part.size), None)),
 		Geometry::Ball => {
 			let side = part.size.min_element() / 3f32.sqrt();
-			Ok((cull::block_triangles(&part.cframe, Vec3::splat(side)).to_vec(), None))
+			Ok((cull::Shape::block(&part.cframe, Vec3::splat(side)), None))
 		}
 		Geometry::Cylinder => {
 			let side = part.size.y.min(part.size.z) / 2f32.sqrt();
-			Ok((cull::block_triangles(&part.cframe, Vec3::new(part.size.x, side, side)).to_vec(), None))
+			Ok((cull::Shape::block(&part.cframe, Vec3::new(part.size.x, side, side)), None))
 		}
 		Geometry::MeshPart { .. } => match meshes.of(&part.geometry) {
-			Some(stats) => mesh_occluder(stats, part).map(|triangles| (triangles, stats.detail.map(|detail| (stats.positions, detail)))).ok_or_else(|| Some(format!("a mesh of {} vertex positions (over 2,048)", stats.positions))),
+			Some(stats) => mesh_occluder(stats, part).map(|shape| (shape, stats.detail.map(|detail| (stats.positions, detail)))).ok_or_else(|| Some(format!("a mesh of {} vertex positions (over 2,048)", stats.positions))),
 			None => Err(None),
 		},
 		Geometry::Union { .. } => Err(Some("a union (unions never occlude)".to_string())),
@@ -108,7 +108,7 @@ pub fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, O
 		// a Brick SpecialMesh hides as a block of its own size does (`fixtures/draw-order.luau` "cull": in a Roblox
 		// client a 10 x 10 one 30 studs off dropped a beam and a square standing behind it, head-on and from aside,
 		// as a block did); other kinds never occlude (staff: cylinder ones)
-		Geometry::Special { mesh_type: mesh_type::BRICK | mesh_type::BLOCK_MESH, scale, offset, .. } => Ok((cull::block_triangles(&(part.cframe * glam::Affine3A::from_translation(*offset)), part.size * scale.abs()).to_vec(), None)),
+		Geometry::Special { mesh_type: mesh_type::BRICK | mesh_type::BLOCK_MESH, scale, offset, .. } => Ok((cull::Shape::block(&(part.cframe * glam::Affine3A::from_translation(*offset)), part.size * scale.abs()), None)),
 		Geometry::Special { .. } => Err(Some("a SpecialMesh".to_string())),
 		_ => Err(None),
 	}
@@ -123,9 +123,9 @@ pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	if part.transparency > 0.0 || cutout || part.material == FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 		return None;
 	}
-	let (triangles, detail) = occluder_shape(part, meshes).ok()?;
+	let (shape, detail) = occluder_shape(part, meshes).ok()?;
 	let (positions, detail) = detail.unzip();
-	Some(Occluder { block: None, bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles: triangles.into(), positions, detail, path: part.path.clone(), mesh: None })
+	Some(Occluder { block: None, bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, shape, positions, detail, path: part.path.clone(), mesh: None })
 }
 
 /// [`occluding`] for testing `boxes` alone ([`Culler::visible`]), each occluder with the box its triangles lie in: only the
@@ -163,10 +163,10 @@ pub fn occluding_for(occluders: &[&(Occluder, (Vec3, Vec3))], camera: &Camera, a
 		ranked.push((area / (distance * distance), occluder));
 	}
 	ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-	let rasterized: Vec<(&[[Vec3; 3]], u16)> = ranked
+	let rasterized: Vec<(&cull::Shape, u16)> = ranked
 		.into_iter()
 		.enumerate()
-		.map(|(rank, (_, occluder))| (&occluder.triangles[..], rank.min(u16::MAX as usize - 1) as u16))
+		.map(|(rank, (_, occluder))| (&occluder.shape, rank.min(u16::MAX as usize - 1) as u16))
 		.collect();
 	let count = rasterized.len();
 	culler.occlude_all(rasterized);
@@ -176,14 +176,14 @@ pub fn occluding_for(occluders: &[&(Occluder, (Vec3, Vec3))], camera: &Camera, a
 /// The box an occluder's triangles lie in (an empty one when it has none: min above max).
 #[doc(hidden)]
 pub fn triangles_box(occluder: &Occluder) -> (Vec3, Vec3) {
-	occluder.triangles.iter().flatten().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(min, max), point| (min.min(*point), max.max(*point)))
+	occluder.shape.bounds()
 }
 
-fn mesh_occluder(stats: &MeshStats, part: &Part) -> Option<Vec<[Vec3; 3]>> {
-	let triangles = stats.occluder.as_ref()?;
+fn mesh_occluder(stats: &MeshStats, part: &Part) -> Option<cull::Shape> {
+	let hull = stats.occluder.clone()?;
 	let (low, high) = stats.bounds;
 	let extent = (high - low).max(Vec3::splat(1e-4));
 	let middle = (low + high) * 0.5;
 	let scale = part.size / extent;
-	Some(triangles.iter().map(|triangle| triangle.map(|point| part.cframe.transform_point3((point - middle) * scale))).collect())
+	Some(cull::Shape::Mesh { hull, cframe: part.cframe, middle, scale })
 }

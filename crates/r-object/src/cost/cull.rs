@@ -63,6 +63,11 @@ pub struct Test {
 	limit: f32,
 }
 
+/// Whether a triangle, its corners as the view has them, shows the camera its back.
+fn faces_away([a, b, c]: [Vec3; 3]) -> bool {
+	(b - a).cross(c - a).dot(a) >= 0.0
+}
+
 /// The view as the culling sees it: world-to-view transform, projection and the depth buffer.
 #[derive(Clone)]
 pub struct Culler {
@@ -526,14 +531,23 @@ impl Culler {
 		}
 	}
 
-	/// [`Culler::occlude_as`] of each of `occluders` in turn (its triangles and owner), the buffer filled in bands of
-	/// [`SIMD_BAND_ROWS`] rows, one band after another: a pixel is written by the triangles covering it in the same order
-	/// with the same numbers, so the buffer is the same.
-	pub fn occlude_all<'t>(&mut self, occluders: impl IntoIterator<Item = (&'t [[Vec3; 3]], u16)>) {
+	/// [`Culler::occlude_as`] of the triangles of each of `occluders` in turn (its shape and owner), the buffer filled in
+	/// bands of [`SIMD_BAND_ROWS`] rows, one band after another: a pixel is written by the triangles covering it in the same
+	/// order with the same numbers, so the buffer is the same. A corner that triangles share is brought to the screen once.
+	pub fn occlude_all<'t>(&mut self, occluders: impl IntoIterator<Item = (&'t Shape, u16)>) {
 		if self.cells {
-			for (triangles, owner) in occluders {
-				self.occlude_as(triangles, owner);
+			let mut placed = Vec::new();
+			for (shape, owner) in occluders {
+				self.place(shape, &mut placed);
+				self.writer = owner;
+				for triangle in shape.indices() {
+					let (screen, count) = self.placed_screen(&placed, *triangle);
+					for &[a, b, c] in screen.iter().take(count) {
+						self.fill(a, b, c);
+					}
+				}
 			}
+			self.writer = u16::MAX;
 			return;
 		}
 		let words = self.words();
@@ -577,9 +591,11 @@ impl Culler {
 			Vec::new()
 		};
 		let mut band_bins: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
-		for (triangles, owner) in occluders {
-			for triangle in triangles {
-				let (screen, count) = self.screen(*triangle);
+		let mut placed = Vec::new();
+		for (shape, owner) in occluders {
+			self.place(shape, &mut placed);
+			for triangle in shape.indices() {
+				let (screen, count) = self.placed_screen(&placed, *triangle);
 				for &[a, b, c] in screen.iter().take(count) {
 					let Some(fill) = Fill::new(a, b, c, self.width, self.height, self.skips_nearer) else {
 						continue;
@@ -644,14 +660,38 @@ impl Culler {
 		let _ = passed_over;
 	}
 
+	/// Each corner of an occluder as the view has it, and on the screen (read only of those before the near plane)
+	fn place(&self, shape: &Shape, placed: &mut Vec<(Vec3, Corner)>) {
+		placed.clear();
+		shape.corners(|point| {
+			let point = self.view.transform_point3(point);
+			placed.push((point, self.project(point)));
+		});
+	}
+
+	/// [`Culler::screen`] of a triangle between corners already [placed](Culler::place)
+	fn placed_screen(&self, placed: &[(Vec3, Corner)], triangle: [u16; 3]) -> ([[Corner; 3]; 2], usize) {
+		let corners = triangle.map(|corner| placed[corner as usize]);
+		let points = corners.map(|(point, _)| point);
+		if faces_away(points) {
+			([[(0.0, 0.0, 0.0); 3]; 2], 0)
+		} else if points.iter().all(|point| point.z <= -self.near) {
+			([corners.map(|(_, corner)| corner), [(0.0, 0.0, 0.0); 3]], 1)
+		} else {
+			self.clipped(points)
+		}
+	}
+
 	/// The screen triangles of an occluder triangle (world space), pixel x and y and depth at each corner, and how many
 	/// there are: none when it faces away or lies before the near plane, two when the near plane cuts a corner off
 	fn screen(&self, triangle: [Vec3; 3]) -> ([[Corner; 3]; 2], usize) {
-		let mut screen = [[(0.0, 0.0, 0.0); 3]; 2];
 		let points = triangle.map(|point| self.view.transform_point3(point));
-		if (points[1] - points[0]).cross(points[2] - points[0]).dot(points[0]) >= 0.0 {
-			return (screen, 0);
-		}
+		if faces_away(points) { ([[(0.0, 0.0, 0.0); 3]; 2], 0) } else { self.clipped(points) }
+	}
+
+	/// [`Culler::screen`] of a triangle that faces the camera, its corners as the view has them
+	fn clipped(&self, points: [Vec3; 3]) -> ([[Corner; 3]; 2], usize) {
+		let mut screen = [[(0.0, 0.0, 0.0); 3]; 2];
 		// clip against the near plane (view space looks down -Z)
 		let near = -self.near;
 		// at most 4 corners left (one plane cuts one corner off), on the stack: two allocations a
@@ -1040,15 +1080,114 @@ pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
 /// A box's faces as indices of [`box_corners`] (bit 0 x, bit 1 y, bit 2 z).
 pub(crate) const FACES: [[usize; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
 
-/// A block's twelve triangles.
-pub fn block_triangles(cframe: &Affine3A, size: Vec3) -> [[Vec3; 3]; 12] {
-	let c = box_corners(cframe, size);
-	let mut out = [[Vec3::ZERO; 3]; 12];
-	for (index, face) in FACES.iter().enumerate() {
-		out[index * 2] = [c[face[0]], c[face[1]], c[face[2]]];
-		out[index * 2 + 1] = [c[face[0]], c[face[2]], c[face[3]]];
+/// A block's twelve triangles, as indices of [`box_corners`].
+const BLOCK: [[u16; 3]; 12] = {
+	let mut out = [[0; 3]; 12];
+	let mut face = 0;
+	while face < 6 {
+		let [a, b, c, d] = FACES[face];
+		out[face * 2] = [a as u16, b as u16, c as u16];
+		out[face * 2 + 1] = [a as u16, c as u16, d as u16];
+		face += 1;
 	}
 	out
+};
+
+/// A block's twelve triangles.
+pub fn block_triangles(cframe: &Affine3A, size: Vec3) -> [[Vec3; 3]; 12] {
+	let corners = box_corners(cframe, size);
+	BLOCK.map(|triangle| triangle.map(|corner| corners[corner as usize]))
+}
+
+/// The triangles of a mesh cheap enough to occlude, each distinct position once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hull {
+	positions: Vec<Vec3>,
+	triangles: Vec<[u16; 3]>,
+}
+
+impl Hull {
+	/// None when they have more positions than 16 bits count.
+	pub fn new(triangles: &[[Vec3; 3]]) -> Option<Self> {
+		let mut places = std::collections::HashMap::new();
+		let mut positions = Vec::new();
+		let mut indices = Vec::with_capacity(triangles.len());
+		for triangle in triangles {
+			let mut corners = [0u16; 3];
+			for (corner, point) in corners.iter_mut().zip(triangle) {
+				*corner = match places.entry(point.to_array().map(f32::to_bits)) {
+					std::collections::hash_map::Entry::Occupied(place) => *place.get(),
+					std::collections::hash_map::Entry::Vacant(place) => {
+						positions.push(*point);
+						*place.insert(u16::try_from(positions.len() - 1).ok()?)
+					}
+				};
+			}
+			indices.push(corners);
+		}
+		positions.shrink_to_fit();
+		Some(Self { positions, triangles: indices })
+	}
+
+	pub fn bytes(&self) -> usize {
+		std::mem::size_of_val(&self.positions[..]) + std::mem::size_of_val(&self.triangles[..])
+	}
+}
+
+/// What an occluder rasterizes, in the world.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+	/// A box, by its corners ([`box_corners`]).
+	Block([Vec3; 8]),
+	/// A mesh's triangles, which every part showing it shares, as one part places them: `middle` of the mesh at the middle of
+	/// `cframe`, `scale` times as large.
+	Mesh { hull: std::sync::Arc<Hull>, cframe: Affine3A, middle: Vec3, scale: Vec3 },
+}
+
+impl Shape {
+	pub fn block(cframe: &Affine3A, size: Vec3) -> Self {
+		Self::Block(box_corners(cframe, size))
+	}
+
+	/// How many triangles it has.
+	pub fn count(&self) -> usize {
+		self.indices().len()
+	}
+
+	/// Its triangles, as places in what [`Shape::corners`] goes through.
+	fn indices(&self) -> &[[u16; 3]] {
+		match self {
+			Self::Block(_) => &BLOCK,
+			Self::Mesh { hull, .. } => &hull.triangles,
+		}
+	}
+
+	/// Each of its corners in the world, once.
+	fn corners(&self, mut each: impl FnMut(Vec3)) {
+		match self {
+			Self::Block(corners) => corners.iter().copied().for_each(each),
+			Self::Mesh { hull, cframe, middle, scale } => {
+				for &point in &hull.positions {
+					each(cframe.transform_point3((point - *middle) * *scale));
+				}
+			}
+		}
+	}
+
+	/// The box it lies in (an empty one when it has no triangle: min above max).
+	pub fn bounds(&self) -> (Vec3, Vec3) {
+		let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+		self.corners(|point| (min, max) = (min.min(point), max.max(point)));
+		(min, max)
+	}
+
+	/// Its triangles in the world, one by one (tests).
+	#[doc(hidden)]
+	pub fn triangles(&self) -> Vec<[Vec3; 3]> {
+		let mut corners = Vec::new();
+		self.corners(|point| corners.push(point));
+		self.indices().iter().map(|triangle| triangle.map(|corner| corners[corner as usize])).collect()
+	}
 }
 
 #[cfg(test)]
@@ -1128,26 +1267,51 @@ mod tests {
 				one_by_one.tests_only(boxes.iter().copied());
 			}
 			let blocks = if view % 10 == 0 { 1 } else { 60 };
-			let occluders: Vec<([[Vec3; 3]; 12], u16)> = (0..blocks as u16).map(|rank| {
+			let occluders: Vec<(Shape, u16)> = (0..blocks as u16).map(|rank| {
 				// blocks, thin walls, and corners near the eye (depths far apart within a triangle)
 				let place = Vec3::new(random() * 50.0 - 25.0, random() * 10.0, random() * 50.0 - 25.0);
 				let place = if rank % 7 == 0 { eye + (place - eye).normalize_or_zero() * (random() * 2.0 + 0.02) } else { place };
 				let rotation = glam::Quat::from_euler(glam::EulerRot::XYZ, random() * 6.3, random() * 6.3, random() * 6.3);
 				let size = Vec3::new(random() * 15.0 + 0.05, random() * 15.0 + 0.05, if rank % 3 == 0 { 0.05 } else { random() * 15.0 + 0.05 });
-				(block_triangles(&Affine3A::from_rotation_translation(rotation, place), size), rank % 5)
+				let cframe = Affine3A::from_rotation_translation(rotation, place);
+				let shape = if rank % 2 == 0 {
+					Shape::block(&cframe, size)
+				} else {
+					// a mesh of a few triangles between a few points, some of them twice
+					let points: Vec<Vec3> = (0..12).map(|_| Vec3::new(random() - 0.5, random() - 0.5, random() - 0.5)).collect();
+					let mesh: Vec<[Vec3; 3]> = (0..20).map(|_| std::array::from_fn(|_| points[(random() * 12.0) as usize])).collect();
+					let (middle, scale) = (Vec3::new(random(), random(), random()) * 0.2, size / 0.9);
+					let shape = Shape::Mesh { hull: std::sync::Arc::new(Hull::new(&mesh).unwrap()), cframe, middle, scale };
+					// (as each triangle placed by itself)
+					let alone: Vec<[Vec3; 3]> = mesh.iter().map(|triangle| triangle.map(|point| cframe.transform_point3((point - middle) * scale))).collect();
+					assert_eq!(shape.triangles(), alone);
+					shape
+				};
+				(shape, rank % 5)
 			}).collect();
 			// (the tiles read before the occluders, made again after)
 			let probe = (Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0));
 			assert_eq!(bands.visible(probe), one_by_one.visible(probe));
-			for (triangles, owner) in &occluders {
-				one_by_one.occlude_as(triangles, *owner);
+			for (shape, owner) in &occluders {
+				one_by_one.occlude_as(&shape.triangles(), *owner);
 			}
-			bands.occlude_all(occluders.iter().map(|(triangles, owner)| (&triangles[..], *owner)));
+			bands.occlude_all(occluders.iter().map(|(shape, owner)| (shape, *owner)));
 			let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
 			assert!(same(&bands.depth, &one_by_one.depth) && bands.owner == one_by_one.owner, "view {view} from {eye:?}");
 			assert_eq!(bands.passed_over.get(), one_by_one.passed_over.get(), "view {view}");
 			assert_eq!(bands.furthest(), one_by_one.furthest(), "view {view}");
 			assert_eq!(bands.visible(probe), one_by_one.visible(probe), "view {view}");
+			// (and on the grid Roblox tests boxes on, some occluders drawn after the others)
+			let (mut grid, mut apart) = (Culler::measured(&camera, aspect), Culler::measured(&camera, aspect));
+			for (shape, owner) in &occluders {
+				apart.occlude_as(&shape.triangles(), *owner);
+			}
+			let (first, late) = occluders.split_at(occluders.len() / 2);
+			for some in [first, late] {
+				grid.occlude_all(some.iter().map(|(shape, owner)| (shape, *owner)));
+			}
+			assert!(same(&grid.depth, &apart.depth) && grid.owner == apart.owner && grid.writer == apart.writer, "view {view} from {eye:?} on the grid");
+			assert_eq!(grid.visible(probe), apart.visible(probe), "view {view} on the grid");
 			(written, passed) = (written + bands.depth.iter().filter(|depth| depth.is_finite()).count(), passed + bands.passed_over.get());
 			banded += usize::from(blocks > 1);
 		}

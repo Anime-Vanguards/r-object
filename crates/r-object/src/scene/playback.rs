@@ -4687,7 +4687,8 @@ impl Playback {
 
 	/// [`Playback::resolve_at`], holding nothing of the playback: a live scene keeps it while its recording grows
 	/// ([`live`]).
-	pub(crate) fn resolve_owned(&self, document: &Document, time: f32) -> Result<Resolved<'static>> {
+	#[doc(hidden)]
+	pub fn resolve_owned(&self, document: &Document, time: f32) -> Result<Resolved<'static>> {
 		self.resolve_with(document, time, &Paths::new(document))
 	}
 
@@ -5084,6 +5085,13 @@ impl Resolved<'_> {
 			Some("gamepad" | "console") => super::chrome::Device::Gamepad,
 			_ => super::chrome::Device::Desktop,
 		}
+	}
+
+	/// Whether [`Resolved::at`] moves to every moment up to `last`, so nothing resolves the playback again.
+	#[doc(hidden)]
+	pub fn holds_to(&self, last: f32) -> bool {
+		// (the frames' end never falls as the moment moves on: the same at both ends is the same between them)
+		last <= LONGEST && (!self.playback.events || [f32::NEG_INFINITY, last].iter().all(|&time| self.playback.latest(time).to_bits() == self.latest.to_bits()))
 	}
 
 	/// Moves to the moment `time` of the same document, as resolving it there gives, when its frames
