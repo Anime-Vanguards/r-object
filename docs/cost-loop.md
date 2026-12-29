@@ -145,6 +145,10 @@ cuts out, as leaves, no more than ten layers a pixel), `particles` and `ribbons`
 `lamps` (lights whose reach is in the view), `field`, `nearField` and `rays` (the window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity and under a SunRaysEffect).
 Each pixel counts cutouts separately. The ten-layer limit applies to cutouts alone. Only the remaining
 layers count toward the light work. Each part gets a share of its group's total in proportion to its fragments.
+For see-through parts the depth of the solid surface behind them stands in for their own.
+If one plain plastic block accounts for all the clear fragments, its front face gives
+the depth where just one layer draws. `paneLit` counts those light evaluations, already included
+in `lit`. They have their own price, `gpuPaneLight`.
 `fieldHalf` is the part of `field` blurred at half width and height. The corresponding parts of `nearField` at half and quarter size are `nearFieldHalf` and `nearFieldQuarter`.
 Each blur reaches half size at intensity 0.22. The near blur goes to quarter size at 0.36 if the window is taller than 540 pixels.
 Price the remaining pixels at full size. Add the fixed cost of `fieldFullPasses` and `fieldSmallPasses` once per pass in the corresponding size range. The window height for choosing a level is the requested height, even when pixels are counted at a smaller size. A timeline also reports

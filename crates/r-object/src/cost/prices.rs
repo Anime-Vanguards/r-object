@@ -357,6 +357,7 @@ pub const DESKTOP_CARD: Card = Card {
 	copy_ms: 0.122,
 	group_ms: 0.108,
 	light_ms: 0.021,
+	pane_light_ms: 0.007,
 	lamp_ms: 0.00048,
 	clear_ms: 0.029,
 	neon_ms: 0.0091,
@@ -419,6 +420,7 @@ pub struct Card {
 	pub group_ms: f64,
 	/// A million pixels lit by one local light, opaque or see-through, and a light whose reach is in the view.
 	pub light_ms: f64,
+	pub pane_light_ms: f64,
 	pub lamp_ms: f64,
 	/// A million fragments of see-through parts and pictures, however transparent; of Neon and Glass; of leaves ([`super::attribute::CardWork::cut`]).
 	pub clear_ms: f64,
@@ -490,7 +492,8 @@ impl Card {
 			+ work.pixels * self.opaque_ms
 			+ work.triangles * self.triangle_ms
 			+ card.vertices * self.vertex_ms
-			+ (work.light_pixels + card.lit) * self.light_ms
+			+ (work.light_pixels + card.lit - card.pane_lit) * self.light_ms
+			+ card.pane_lit * self.pane_light_ms
 			+ card.clear * self.clear_ms
 			+ card.neon * self.neon_ms
 			+ card.glass * self.glass_ms
@@ -951,7 +954,8 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuTriangle", value: Some(DESKTOP_CARD.triangle_ms), unit: "GPU ms per million triangles drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuVertex", value: Some(DESKTOP_CARD.vertex_ms), unit: "GPU ms per million vertices of the parts drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuCopy", value: Some(DESKTOP_CARD.copy_ms), unit: "GPU ms per thousand parts drawn, sharing a draw or not", basis: Basis::Fitted, source: gpu_source },
-		Price { key: "gpuLight", value: Some(DESKTOP_CARD.light_ms), unit: "GPU ms per million pixels a local light holds, opaque or see-through", basis: Basis::Fitted, source: gpu_views },
+		Price { key: "gpuLight", value: Some(DESKTOP_CARD.light_ms), unit: "GPU ms per million pixels a local light holds at opaque depth", basis: Basis::Fitted, source: gpu_views },
+		Price { key: "gpuPaneLight", value: Some(DESKTOP_CARD.pane_light_ms), unit: "GPU ms per million lit fragments on the face of one clear pane", basis: Basis::Fitted, source: "Stats.RenderGPUFrameTime in client 0.751 at quality 21, adding up to eight point lights to a plain see-through block against the sky at two window sizes" },
 		Price { key: "gpuGroup", value: Some(DESKTOP_CARD.group_ms), unit: "GPU ms per thousand groups in the view, the parts of one batch in one cell of the world, seen or hidden", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuLamp", value: Some(DESKTOP_CARD.lamp_ms), unit: "GPU ms per local light whose reach is in the view", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuClear", value: Some(DESKTOP_CARD.clear_ms), unit: "GPU ms per million fragments of see-through parts and of pictures on parts", basis: Basis::Measured, source: gpu_surfaces },

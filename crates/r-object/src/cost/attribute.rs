@@ -494,6 +494,9 @@ pub struct CardWork {
 	/// The lights over `clear`, as `light_pixels` has them over the opaque pixels.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub lit: f64,
+	/// Of `lit`, evaluations at the pane's own surface.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub pane_lit: f64,
 	/// The lights whose reach is in the view, whatever they light.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub lamps: f64,
@@ -592,6 +595,7 @@ impl CardWork {
 			quads: of(self.quads, other.quads),
 			pass_only: of(self.pass_only, other.pass_only),
 			lit: of(self.lit, other.lit),
+			pane_lit: of(self.pane_lit, other.pane_lit),
 			lamps: of(self.lamps, other.lamps),
 			field: of(self.field, other.field),
 			near_field: of(self.near_field, other.near_field),
@@ -702,7 +706,8 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		} else if part.transparency > 0.0 && part.material == super::GLASS && part.surface_appearance.is_none() {
 			CardWork { glass: fragments, ..Default::default() }
 		} else {
-			CardWork { clear: fragments, lit: pixels.part_blended_light.get(index).copied().unwrap_or(0.0) * as_drawn, ..Default::default() }
+			let lit = pixels.part_blended_light.get(index).copied().unwrap_or(0.0) * as_drawn;
+			CardWork { clear: fragments, lit, pane_lit: pixels.pane_light * as_drawn, ..Default::default() }
 		};
 		cutout |= counts.cut > 0.0;
 		clear |= counts.clear > 0.0;

@@ -35,8 +35,11 @@ pub struct ViewPixels {
 	pub part_blended_units: HashMap<usize, f64>,
 	/// Per part: light evaluations on its opaque pixels (each local light holding one, once).
 	pub part_light_pixels: HashMap<usize, u64>,
-	/// Per part: light evaluations on its blended fragments, by the lights that hold the opaque surface behind each (before the sky none).
+	/// Per part: light evaluations on its blended fragments. The opaque depth behind each stands in for its surface.
+	/// A single plain transparent block supplies its own depth.
 	pub part_blended_light: HashMap<usize, f64>,
+	/// Of the blended evaluations, those at the single clear pane's own depth.
+	pub pane_light: f64,
 	/// Per solid part that its SurfaceAppearance's alpha cuts out: of `part_blended`, no more than [`SHADED_LAYERS`] a pixel. It is not in `part_blended_light`.
 	pub part_cut: HashMap<usize, f64>,
 	/// The lights (indices in `Scene::lights`) whose reach is in the view, whatever they light.
@@ -251,6 +254,53 @@ fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth
 	}
 }
 
+/// The readback has counts by part and by pixel, but no depth or owner for a
+/// blended fragment. Only a single plain block with no decals gives us both.
+struct Pane {
+	local: glam::Affine3A,
+	eye: Vec3,
+	half: Vec3,
+}
+
+impl Pane {
+	fn single(scene: &Scene, layers: &Layers, clear: u64, eye: Vec3) -> Option<Self> {
+		if clear == 0 {
+			return None;
+		}
+		let part = scene.parts.iter().zip(&layers.part_blended).find_map(|(part, &count)| {
+			(u64::from(count) == clear && !cut_out(part)).then_some(part)
+		})?;
+		if part.class != "Part" || !matches!(part.geometry, crate::scene::Geometry::Block) || part.double_sided
+			|| !part.decals.is_empty() || part.surface_appearance.is_some() || !matches!(part.material, PLASTIC | SMOOTH_PLASTIC)
+			|| !(part.transparency > 0.0 && part.transparency < 1.0)
+		{
+			return None;
+		}
+		let local = part.cframe.inverse();
+		Some(Self { local, eye: local.transform_point3(eye), half: part.size * 0.5 })
+	}
+
+	/// Distance along the look direction. An eye inside a single-sided block
+	/// sees no front face, nor does a ray whose entry precedes the near plane.
+	fn front(&self, ray: Vec3, near: f32) -> Option<f32> {
+		let direction = self.local.transform_vector3(ray);
+		let (mut enter, mut exit) = (f32::NEG_INFINITY, f32::INFINITY);
+		for axis in 0..3 {
+			let (eye, half, d) = (self.eye[axis], self.half[axis], direction[axis]);
+			if d == 0.0 {
+				if eye.abs() > half {
+					return None;
+				}
+				continue;
+			}
+			let (a, b) = ((-half - eye) / d, (half - eye) / d);
+			enter = enter.max(a.min(b));
+			exit = exit.min(a.max(b));
+		}
+		(enter >= near && enter <= exit && enter.is_finite()).then_some(enter)
+	}
+}
+
 /// A light's row can be passed over: no point the row shows is within the light's range. The points of a row lie in one
 /// plane through the eye, `normal` its (not unit) normal.
 fn row_misses(light: &LightVolume, eye: Vec3, normal: Vec3) -> bool {
@@ -395,7 +445,14 @@ struct Opaque {
 }
 
 /// Counts a view's opaque pixels, telling `row` each row's parts (index + 1, 0: the sky) and light counts.
-fn opaque_pixels(layers: &Layers, lights: &[LightVolume], rays: &Rays, rise_of: impl Fn(usize) -> f32, mut row: impl FnMut(usize, &[u32], &[u32])) -> Opaque {
+fn opaque_pixels(
+	layers: &Layers,
+	lights: &[LightVolume],
+	rays: &Rays,
+	rise_of: impl Fn(usize) -> f32,
+	pane: bool,
+	mut row: impl FnMut(usize, &[u32], &[u32], &[(usize, &LightVolume)]),
+) -> Opaque {
 	let width = (layers.width as usize).max(1);
 	let mut out = Opaque { lights: vec![0; lights.len()], ..Default::default() };
 	let (mut shown, mut reached, mut near) = (vec![0u32; width], vec![0u32; width], Vec::with_capacity(lights.len()));
@@ -410,11 +467,11 @@ fn opaque_pixels(layers: &Layers, lights: &[LightVolume], rays: &Rays, rise_of: 
 		let (shown, reached) = (&shown[..parts.len()], &mut reached[..parts.len()]);
 		let rise = rise_of(y);
 		near.clear();
-		if any != 0 {
+		if any != 0 || pane {
 			let normal = (rays.up * rise + rays.look).cross(rays.right);
 			near.extend(lights.iter().enumerate().filter(|(_, light)| odd || !row_misses(light, rays.eye, normal)));
 		}
-		if near.is_empty() {
+		if any == 0 || near.is_empty() {
 			reached.fill(0);
 		} else {
 			rays.lights(rise, depth, shown, &near, reached, &mut out.lights);
@@ -438,7 +495,7 @@ fn opaque_pixels(layers: &Layers, lights: &[LightVolume], rays: &Rays, rise_of: 
 			}
 			start = end;
 		}
-		row(y, shown, reached);
+		row(y, shown, reached, &near);
 	}
 	out
 }
@@ -491,7 +548,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 	let cut_layers = if cuts == all { Some(layers.blended.as_slice()) } else { layers.cut.as_deref() };
 	debug_assert!(cuts == 0 || cut_layers.is_some());
 	let (mut shaded, mut lit) = (0.0, 0.0);
-	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, |y, shown, reached| {
+	let pane = if lights.is_empty() { None } else { Pane::single(scene, layers, all - cuts, camera.eye) };
+	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, pane.is_some(), |y, shown, reached, near| {
 		let from = y * width as usize;
 		for (x, (&total, &reached)) in layers.blended.get(from..).unwrap_or_default().iter().zip(reached).enumerate() {
 			if total == 0 {
@@ -499,6 +557,15 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			}
 			let cut = cut_layers.map_or(0, |counts| counts[from + x]);
 			shaded += f64::from(cut).min(SHADED_LAYERS);
+			// Only one owner and one face are unambiguous. Count that face in place of the depth proxy.
+			if let Some(pane) = &pane && !near.is_empty() && total - cut == 1 {
+				let ray = look + right * rays.across[x] + up * rise_of(y);
+				if let Some(distance) = pane.front(ray, camera.near) {
+					let point = camera.eye + ray * distance;
+					out.pane_light += near.iter().filter(|(_, light)| light.holds(point)).count() as f64;
+					continue;
+				}
+			}
 			lit += f64::from(total - cut) * f64::from(reached);
 		}
 		if !maps {
@@ -513,6 +580,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			*cost = (shades.get(part as usize - 1).copied().unwrap_or(weight::PLAIN + shadow_charge) + light_charge * f64::from(reached)) as f32;
 		}
 	});
+	lit += out.pane_light;
 	// (each sum is its pixels' units added one by one)
 	out.sky_units = added(weight::SKY * per_pixel, opaque.sky);
 	for (part, &(pixels, lit)) in opaque.parts.iter().enumerate().filter(|(_, sums)| sums.0 > 0) {
@@ -786,7 +854,7 @@ mod tests {
 				})
 				.collect();
 			let mut seen = 0;
-			let rows = opaque_pixels(&layers, &lights, &rays, rise_of, |y, shown, reached| {
+			let rows = opaque_pixels(&layers, &lights, &rays, rise_of, false, |y, shown, reached, _| {
 				seen += shown.len();
 				assert!(y < height as usize && shown.iter().zip(reached).all(|(part, lights)| *part != 0 || *lights == 0));
 			});
@@ -872,6 +940,79 @@ mod tests {
 		let clear = count(&layers, false);
 		assert!(clear.part_cut.is_empty());
 		assert_eq!(clear.part_blended_light, HashMap::from([(2, 160_000.0)]));
+	}
+
+	#[test]
+	fn a_pane_uses_its_front_face_and_only_when_the_readback_identifies_it() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let mut model = ModelBuilder::new("Pane");
+		let spec = PartSpec { transparency: 0.5, size: Vec3::new(8.0, 4.0, 1.0), ..Default::default() };
+		model.part(&spec);
+		model.part(&spec);
+		let document = model.into_document();
+		let mut scene = crate::scene::extract::extract(&document);
+		let transform = glam::Affine3A::from_rotation_y(0.7);
+		std::sync::Arc::make_mut(&mut scene.parts[0]).cframe = transform;
+		let eye = transform.transform_point3(Vec3::new(0.0, 0.0, 10.0));
+		let layers = Layers { part_blended: vec![3, 0], ..Default::default() };
+		let pane = Pane::single(&scene, &layers, 3, eye).unwrap();
+		let look = transform.transform_vector3(Vec3::NEG_Z);
+		assert!((pane.front(look, 0.1).unwrap() - 9.5).abs() < 1e-4);
+		assert_eq!(pane.front(look, 10.0), None);
+		assert_eq!(pane.front(-look, 0.1), None);
+		assert_eq!(pane.front(look + Vec3::Y, 0.1), None);
+		assert_eq!(pane.front(Vec3::X, 0.1), None);
+		let mixed = Layers { part_blended: vec![2, 1], ..Default::default() };
+		assert!(Pane::single(&scene, &mixed, 3, eye).is_none());
+		std::sync::Arc::make_mut(&mut scene.parts[0]).double_sided = true;
+		assert!(Pane::single(&scene, &layers, 3, eye).is_none());
+	}
+
+	#[test]
+	fn a_light_may_reach_only_part_of_a_pane_against_the_sky() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = ModelBuilder::new("Pane");
+		let pane = model.part(&PartSpec { transparency: 0.5, size: Vec3::new(30.0, 10.0, 1.0), ..Default::default() });
+		for range in [2.0f32, 30.0] {
+			model.child(pane, InstanceBuilder::new("PointLight").with_property("Range", range).with_property("Brightness", 1.0f32));
+		}
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let state = std::env::temp_dir().join(format!("r-object-pane-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let analysis = Analysis::new(&scene, &document, &assets, &Default::default());
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 60.0 }.place(None, 3, 1);
+		let mut layers = Layers { width: 3, height: 1, opaque: vec![0; 3], depth: vec![0.0; 3], blended: vec![1; 3], cut: None, part_blended: vec![3] };
+		let count = |layers: &Layers, maps| view(&scene, &analysis, &[], &camera, layers, &Quality::of_scale(21, None, false), false, maps);
+		let sky = count(&layers, true);
+		assert_eq!(sky.part_blended_light, HashMap::from([(0, 4.0)]));
+		assert_eq!(sky.pane_light, 4.0);
+		assert!(sky.light_pixels.is_empty() && sky.part_light_pixels.is_empty());
+		assert_eq!(sky.lights, [0, 0, 0]);
+		assert_eq!(count(&layers, false).part_blended_light, sky.part_blended_light);
+		layers.blended[1] = 0;
+		layers.part_blended[0] = 2;
+		assert_eq!(count(&layers, false).part_blended_light, HashMap::from([(0, 2.0)]));
+		// With opaque depth the face replaces the proxy without adding a second charge.
+		layers.opaque.fill(1);
+		layers.depth.fill(camera.near / 11.0);
+		let backed = count(&layers, false);
+		assert_eq!(backed.part_blended_light, HashMap::from([(0, 2.0)]));
+		assert_eq!(backed.pane_light, 2.0);
+		assert_eq!(backed.light_pixels.values().sum::<u64>(), 4);
+		layers.opaque[0] = 0;
+		let mixed = count(&layers, false);
+		assert_eq!(mixed.pane_light, 2.0);
+		assert_eq!(mixed.part_blended_light, HashMap::from([(0, 2.0)]));
+		layers.opaque.fill(1);
+		layers.depth.fill(camera.near / 50.0);
+		layers.blended[1] = 1;
+		layers.part_blended[0] = 3;
+		let far_wall = count(&layers, false);
+		assert!(far_wall.light_pixels.is_empty());
+		assert_eq!(far_wall.pane_light, 4.0);
+		assert_eq!(far_wall.part_blended_light, sky.part_blended_light);
 	}
 
 	#[test]
