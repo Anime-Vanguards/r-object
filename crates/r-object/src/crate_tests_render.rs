@@ -285,6 +285,10 @@ pub mod render {
     #[cfg(test)]
     mod surface_light_shadow_tests;
     #[cfg(test)]
+    mod recorded_tall_heads_tests;
+    #[cfg(test)]
+    mod tall_head_tests;
+    #[cfg(test)]
     mod surface_tests;
     pub mod texels {
         #[cfg(test)]
@@ -370,7 +374,7 @@ pub mod render {
     pub(crate) use r_object_draw::render::resources::{GpuMesh, GpuTexture};
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_draw::render::in_draw::{HEAD_MESH, HEAD_SCALE, InstanceData, MaterialKey, MeshVariant, PartMaterial, SKY_RADIANCE, SUN_BLUR_HARD, SunCascade, SunPlace, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, blur_reach, blur_steps, content_key, decal_box_preserves_normal_signs, head_mesh, names_local_file, thin_mesh_scale, transformed_bounds};
+    pub(crate) use r_object_draw::render::in_draw::{HEAD_MESH, HEAD_SCALE, InstanceData, MaterialKey, MeshVariant, PartMaterial, SKY_RADIANCE, SUN_BLUR_HARD, SunCascade, SunPlace, TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_MATERIAL, blur_reach, blur_steps, content_key, decal_box_preserves_normal_signs, head_mesh, names_local_file, plain_head, thin_mesh_scale, transformed_bounds};
     #[cfg(test)]
     #[allow(unused_imports)]
     pub(crate) use r_object_draw::render::pipelines::Key;

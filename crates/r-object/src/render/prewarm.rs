@@ -365,7 +365,7 @@ impl CpuPrewarm {
 						mesh_uris.insert(uri.clone());
 					}
 				}
-				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } => {
+				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } if !super::plain_head(part.size * scale.abs()) => {
 					mesh_uris.insert(super::head_mesh(part, *scale).0.into_owned());
 				}
 				Geometry::Union { asset, mesh_data, smoothing, .. } => {
@@ -846,7 +846,7 @@ pub fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, Sto
 	let of_mesh = |uri: &str| format!("mesh:{}", super::content_key(uri));
 	let key = match &part.geometry {
 		Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh_type: mesh_type::FILE_MESH, mesh: Some(mesh), .. } => of_mesh(mesh),
-		Geometry::Special { mesh_type: mesh_type::HEAD, scale, .. } => of_mesh(&super::head_mesh(part, *scale).0),
+		Geometry::Special { mesh_type: mesh_type::HEAD, scale, .. } if !super::plain_head(part.size * scale.abs()) => of_mesh(&super::head_mesh(part, *scale).0),
 		Geometry::Union { mesh_data: Some(data), smoothing, .. } => super::smoothed_key(format!("union-data:{:016x}", super::fnv1a(data)), *smoothing),
 		Geometry::Union { asset: Some(uri), smoothing, .. } => super::smoothed_key(format!("union:{}", super::content_key(uri)), *smoothing),
 		_ => return None,
