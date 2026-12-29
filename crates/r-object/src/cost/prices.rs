@@ -335,35 +335,37 @@ pub struct Desktop {
 	pub gui_changed_ms: f64,
 }
 
-/// What a frame costs one named graphics card, in ms: [`Card`]. Each price is what Stats.RenderGPUFrameTime of client 0.751 read of so many of its kind,
-/// put in and out of a view of nothing at 1280 x 720 and quality 21 while the card held its full clock; those of what stands still were moved by up to some
-/// 15 % (vertices and copies more) to fit 126 views of maps and ten recorded fights (notes/cost.md "Desktop GPU").
+/// What a frame costs one named graphics card, in ms: [`Card`]. The first fit used 126 views of maps and ten recorded fights.
+/// Separate window, solid and shading prices come from varying resolution and the kinds of surfaces in view at quality 21
+/// and reading Stats.RenderGPUFrameTime of client 0.751 at full clock (notes/cost.md "Desktop GPU").
 /// A card at a lower clock, as one that has little to do, reads several times more.
 pub const DESKTOP_CARD: Card = Card {
 	name: "one fast desktop card",
-	frame_ms: 0.0664,
-	screen_ms: 0.0691,
+	frame_ms: 0.035,
+	screen_ms: 0.090,
 	interface_ms: 0.0043,
 	interface_pixel_ms: 0.0045,
 	letter_pixel_ms: 0.0025,
 	gradient_pixel_ms: 0.0013,
 	interface_draw_ms: 0.016,
 	interface_triangle_ms: 2.25,
-	opaque_ms: 0.0266,
+	opaque_ms: 0.0235,
+	solid_pass_ms: 0.007,
+	shading_pass_ms: 0.0035,
 	triangle_ms: 0.0252,
 	vertex_ms: 0.116,
 	copy_ms: 0.122,
 	group_ms: 0.108,
 	light_ms: 0.021,
 	lamp_ms: 0.00048,
-	clear_ms: 0.0403,
+	clear_ms: 0.029,
 	neon_ms: 0.0091,
 	glass_ms: 0.0058,
 	cut_ms: 0.0291,
 	particle_ms: 0.0095,
 	quad_ms: 0.0246,
 	pass_only_ms: 0.0175,
-	ribbon_ms: 0.0111,
+	ribbon_ms: 0.0095,
 	field_ms: 0.056,
 	near_field_ms: 0.056,
 	field_half_ms: 0.075,
@@ -406,6 +408,9 @@ pub struct Card {
 	pub interface_triangle_ms: f64,
 	/// A million opaque pixels in front.
 	pub opaque_ms: f64,
+	/// One solid pass and one active shading class, whatever area they cover.
+	pub solid_pass_ms: f64,
+	pub shading_pass_ms: f64,
 	/// A million triangles, a million vertices and a thousand copies drawn, however many draws they take.
 	pub triangle_ms: f64,
 	pub vertex_ms: f64,
@@ -500,6 +505,8 @@ impl Card {
 			+ card.rays * self.rays_ms
 			+ card.map_triangles * self.map_triangle_ms;
 		by_the_million / 1e6
+			+ card.solid_passes * self.solid_pass_ms
+			+ card.shading_passes * self.shading_pass_ms
 			+ card.field_full_passes * self.field_full_pass_ms
 			+ card.field_small_passes * self.field_small_pass_ms
 			+ work.screens * self.interface_ms
@@ -854,6 +861,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 	let whole_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 21 such grids and 59 stacks of six or twelve copies of a game's screens: 2.8 % and 5.4 % off at the median";
 	let gpu_source = "Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21, with so many of its kind put in and out of a view of nothing; other cards are faster or slower";
 	let gpu_views = "the same counter over 80 views of five maps, each kind of thing hidden in turn";
+	let gpu_surfaces = "Stats.RenderGPUFrameTime in client 0.751 at quality 21, empty views, solid walls and single and mixed layers at multiple window sizes";
 	let gpu_interface = "Stats.RenderGPUFrameTime in client 0.751 above the empty view, with ScreenGui layers and stacks of game screens at two window sizes";
 	vec![
 		Price { key: "frame", value: Some(profile.frame_ms), unit: "desktop CPU render ms a frame, whatever is drawn", basis: Basis::Fitted, source: cpu_source },
@@ -929,29 +937,31 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "viewportPart", value: Some(profile.viewport_part_ms), unit: "desktop CPU render ms per part of that world, moved or not", basis: Basis::Fitted, source: motion_source },
 		Price { key: "guiChanged", value: Some(profile.gui_changed_ms), unit: "desktop CPU render ms per BillboardGui or SurfaceGui in the view with anything in it changed (timelines)", basis: Basis::Fitted, source: motion_source },
 		Price { key: "gpuToFrame", value: None, unit: "uncalibrated on desktop (gpuMs is given beside ms, not in it)", basis: Basis::Uncalibrated, source: "how much of the GPU's time a desktop frame waits for is not measured" },
-		Price { key: "gpuFrame", value: Some(DESKTOP_CARD.frame_ms), unit: "GPU ms a frame, whatever is drawn", basis: Basis::Fitted, source: gpu_views },
-		Price { key: "gpuScreen", value: Some(DESKTOP_CARD.screen_ms), unit: "GPU ms per million pixels of the window", basis: Basis::Measured, source: "the same counter over an empty view at two window sizes" },
+		Price { key: "gpuFrame", value: Some(DESKTOP_CARD.frame_ms), unit: "GPU ms a frame, whatever is drawn", basis: Basis::Fitted, source: gpu_surfaces },
+		Price { key: "gpuScreen", value: Some(DESKTOP_CARD.screen_ms), unit: "GPU ms per million pixels of the window", basis: Basis::Fitted, source: gpu_surfaces },
 		Price { key: "gpuInterface", value: Some(DESKTOP_CARD.interface_ms), unit: "GPU ms per view with ScreenGuis drawn", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuInterfacePixel", value: Some(DESKTOP_CARD.interface_pixel_ms), unit: "GPU ms per million pixels of ScreenGui layers other than text", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuLetterPixel", value: Some(DESKTOP_CARD.letter_pixel_ms), unit: "GPU ms per million pixels of ScreenGui glyphs", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuGradientPixel", value: Some(DESKTOP_CARD.gradient_pixel_ms), unit: "extra GPU ms per million pixels of ScreenGui layers with UIGradient", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuInterfaceDraw", value: Some(DESKTOP_CARD.interface_draw_ms), unit: "GPU ms per thousand ScreenGui draws", basis: Basis::Fitted, source: gpu_interface },
 		Price { key: "gpuInterfaceTriangle", value: Some(DESKTOP_CARD.interface_triangle_ms), unit: "extra GPU ms per million ScreenGui triangles", basis: Basis::Fitted, source: gpu_interface },
-		Price { key: "gpuOpaque", value: Some(DESKTOP_CARD.opaque_ms), unit: "GPU ms per million opaque pixels", basis: Basis::Measured, source: gpu_source },
+		Price { key: "gpuOpaque", value: Some(DESKTOP_CARD.opaque_ms), unit: "GPU ms per million opaque pixels", basis: Basis::Fitted, source: gpu_surfaces },
+		Price { key: "gpuSolidPass", value: Some(DESKTOP_CARD.solid_pass_ms), unit: "GPU ms per solid pass", basis: Basis::Fitted, source: gpu_surfaces },
+		Price { key: "gpuShadingPass", value: Some(DESKTOP_CARD.shading_pass_ms), unit: "GPU ms per visible class of shading", basis: Basis::Fitted, source: gpu_surfaces },
 		Price { key: "gpuTriangle", value: Some(DESKTOP_CARD.triangle_ms), unit: "GPU ms per million triangles drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuVertex", value: Some(DESKTOP_CARD.vertex_ms), unit: "GPU ms per million vertices of the parts drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuCopy", value: Some(DESKTOP_CARD.copy_ms), unit: "GPU ms per thousand parts drawn, sharing a draw or not", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuLight", value: Some(DESKTOP_CARD.light_ms), unit: "GPU ms per million pixels a local light holds, opaque or see-through", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuGroup", value: Some(DESKTOP_CARD.group_ms), unit: "GPU ms per thousand groups in the view, the parts of one batch in one cell of the world, seen or hidden", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuLamp", value: Some(DESKTOP_CARD.lamp_ms), unit: "GPU ms per local light whose reach is in the view", basis: Basis::Fitted, source: gpu_views },
-		Price { key: "gpuClear", value: Some(DESKTOP_CARD.clear_ms), unit: "GPU ms per million fragments of see-through parts and of pictures on parts", basis: Basis::Measured, source: gpu_source },
+		Price { key: "gpuClear", value: Some(DESKTOP_CARD.clear_ms), unit: "GPU ms per million fragments of see-through parts and of pictures on parts", basis: Basis::Measured, source: gpu_surfaces },
 		Price { key: "gpuNeon", value: Some(DESKTOP_CARD.neon_ms), unit: "GPU ms per million fragments of see-through Neon", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuGlass", value: Some(DESKTOP_CARD.glass_ms), unit: "GPU ms per million fragments of see-through Glass", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuCut", value: Some(DESKTOP_CARD.cut_ms), unit: "GPU ms per million fragments of parts that a SurfaceAppearance's alpha cuts out, no more than ten a pixel", basis: Basis::Fitted, source: "the same counter over 16 views of a map with 270 trees" },
 		Price { key: "gpuParticle", value: Some(DESKTOP_CARD.particle_ms), unit: "GPU ms per million fragments of particles", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuQuad", value: Some(DESKTOP_CARD.quad_ms), unit: "GPU ms per thousand particles drawn, whatever their size", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuPassOnly", value: Some(DESKTOP_CARD.pass_only_ms), unit: "GPU ms per thousand particles in the shared pass alone", basis: Basis::Measured, source: "Stats.RenderGPUFrameTime in client 0.751 at quality 21, 4096 particles behind a wall at 720p and 1080p" },
-		Price { key: "gpuRibbon", value: Some(DESKTOP_CARD.ribbon_ms), unit: "GPU ms per million fragments of beams and trails", basis: Basis::Measured, source: gpu_source },
+		Price { key: "gpuRibbon", value: Some(DESKTOP_CARD.ribbon_ms), unit: "GPU ms per million fragments of beams and trails", basis: Basis::Measured, source: gpu_surfaces },
 		Price { key: "gpuField", value: Some(DESKTOP_CARD.field_ms), unit: "GPU ms per million window pixels of far blur at full size", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuNearField", value: Some(DESKTOP_CARD.near_field_ms), unit: "GPU ms per million window pixels of near blur at full size", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuFieldHalf", value: Some(DESKTOP_CARD.field_half_ms), unit: "GPU ms per million window pixels of far blur at half size", basis: Basis::Measured, source: gpu_source },
@@ -977,6 +987,13 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "shadowRedraw", value: Some(super::attribute::SHADOW_REDRAW_SHARE), unit: "share of the casters' shadow triangles charged a frame", basis: Basis::Estimated, source: "Roblox caches shadow maps and redraws them as the camera moves" },
 	]
 }
+
+/// The desktop summary for a map or recording. GPU time stands beside the CPU estimate.
+pub const DESKTOP_FIDELITY: &str = concat!(
+	"fidelity: desktop CPU ms estimates render time on one PC. In the original fit to 77 views and twelve recordings, ",
+	"median errors were 3.2 % per view and 3.1 % per half second, or 4.1 % and 4.8 % leaving that map or recording out. ",
+	"Desktop GPU ms is separate from ms. At full clock on one fast desktop card, median GPU error was 7.7 % per frame and 6.3 % per pooled half second across ten recorded scenes."
+);
 
 /// Calibration fidelity flags emitted in `analysis.json`.
 pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
@@ -1008,7 +1025,7 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 				serde_json::json!({
 					"card": DESKTOP_CARD.name,
 					"meanMissPercent": 4.7,
-					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), from prices read one at a time and a fit to 78 views of five maps at 1280 x 720 (4.7 % off on average, 5.3 % on a map left out of the fit) and 48 at 1920 x 1080 (6.9 %). With the light grid priced on saved counts, 134 of 328 half seconds of fights are within 5 %, with a median error of 6.2 % and a mean of 9.6 %. Two pairs of recordings differ by 4.3 % at the median. Motion and the time after a cut vary with the scene. A card with little to do clocks down and can take several times as long. The frame's ms counts CPU time alone.",
+					"reason": "GPU ms estimates Stats.RenderGPUFrameTime on one fast card at full clock. meanMissPercent describes the original fit to 78 views of five maps at 1280 x 720. Mean error was 5.3 % on a map left out and 6.9 % on 48 views at 1920 x 1080. With the current prices, 8,341 of 23,700 recorded frames and 139 of 335 pooled half seconds were within 5 %. A card with little to do clocks down and can take several times as long. The frame's ms counts CPU time alone.",
 					"settleWith": "The same views on other players' graphics cards.",
 				}),
 			);
@@ -1240,6 +1257,8 @@ mod tests {
 			let card = crate::cost::attribute::CardWork {
 				copies: copies * 1e3,
 				vertices: million(vertices),
+				solid_passes: f64::from(pixels > 0.0),
+				shading_passes: [clear, cut, particles, ribbons, lit].into_iter().filter(|&count| count > 0.0).count() as f64,
 				lamps,
 				clear: million(clear),
 				cut: million(cut),
@@ -1255,5 +1274,18 @@ mod tests {
 			near += usize::from(off <= 0.05);
 		}
 		assert!(near >= 10, "{near} of 20 views within 5 %");
+	}
+
+	#[test]
+	fn the_wall_and_window_each_pay_for_setup_and_area() {
+		use crate::cost::attribute::{CardWork, Work};
+		// Client 0.751 at quality 21, the median of three rounds at 1088 by 612.
+		let empty = Work { frames: 1.0, screen_pixels: 1088.0 * 612.0, ..Default::default() };
+		let base = DESKTOP_CARD.ms(&empty);
+		assert!((base / 0.096 - 1.0).abs() < 0.05);
+		let card = CardWork { solid_passes: 1.0, copies: 1.0, vertices: 24.0, ..Default::default() };
+		let wall = Work { pixels: empty.screen_pixels, triangles: 12.0, groups: 1.0, card, ..empty };
+		let added = DESKTOP_CARD.ms(&wall) - base;
+		assert!((added / 0.0223 - 1.0).abs() < 0.05);
 	}
 }

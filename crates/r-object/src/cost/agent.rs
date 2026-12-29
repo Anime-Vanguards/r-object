@@ -417,7 +417,7 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		if let Some(worst) = worst {
 			lines.push(format!("worst view: {} {} ({:.2} gpuUnits, {:.0} draws, {:.0}k triangles)", worst.name, ms(worst.total.ms), worst.total.gpu_units, worst.total.draws, worst.total.triangles / 1000.0));
 		}
-		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms; findings rank by combined CPU + gpuUnits share".into());
+		lines.push(format!("{} Findings rank by combined CPU + gpuUnits share.", prices::DESKTOP_FIDELITY));
 	}
 	if let Some(memory) = memory {
 		lines.push(memory::summary_line(memory, !desktop));

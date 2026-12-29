@@ -28,7 +28,7 @@ use super::timeline::{FUTURE, SHADOW_MAP};
 use super::{Analysis, Kind, Pass, QuadKind, SHADOW, ScreenDraw, ViewCost};
 use crate::render::camera::Camera;
 use crate::scene::load::Document;
-use crate::scene::{Scene, props};
+use crate::scene::{Geometry, Scene, props};
 
 /// The share of the casters' shadow triangles charged each frame: Roblox caches its shadow maps and
 /// redraws them as the camera moves (cost-probes sh1: a full redraw of 15 draws after a change, 3 a
@@ -465,6 +465,11 @@ pub struct CardWork {
 	pub copies: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub vertices: f64,
+	/// Setup once for the solid pass and once for each active kind of shading, shared across the view.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub solid_passes: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub shading_passes: f64,
 	/// Of `blended`, the fragments of see-through parts and of the pictures on any part, but those of see-through Neon and Glass.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub clear: f64,
@@ -576,6 +581,8 @@ impl CardWork {
 			interface_gradient: of(self.interface_gradient, other.interface_gradient),
 			copies: of(self.copies, other.copies),
 			vertices: of(self.vertices, other.vertices),
+			solid_passes: of(self.solid_passes, other.solid_passes),
+			shading_passes: of(self.shading_passes, other.shading_passes),
 			clear: of(self.clear, other.clear),
 			neon: of(self.neon, other.neon),
 			glass: of(self.glass, other.glass),
@@ -656,6 +663,9 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		entry.card = entry.card.with(&counts, |a, b| a + b);
 	};
 	let times = |index: usize| times.get(&index).copied().unwrap_or(1.0);
+	let mut solid = pixels.part_pixels.values().any(|&count| count > 0);
+	let mut lit = pixels.light_pixels.values().any(|&count| count > 0);
+	let (mut clear, mut cutout, mut particles, mut ribbons) = (false, false, false, false);
 	// (a see-through part and the pictures on it stand at one depth: they draw as often as each other)
 	let mut part_times: HashMap<usize, f64> = HashMap::new();
 	for &(index, _, triangles) in &view.drawn {
@@ -665,6 +675,8 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		let triangles = triangles as f64 * times;
 		match item.kind {
 			Kind::Part => {
+				// A strip of solid blocks can be thinner than a pixel of the sampled view.
+				solid |= part.is_some_and(|(_, p)| matches!(p.geometry, Geometry::Block) && p.class != "MeshPart" && p.transparency == 0.0 && p.surface_appearance.is_none());
 				let mesh = part.and_then(|(_, part)| analysis.meshes.of(&part.geometry)).map(|stats| f64::from(stats.vertices_a_triangle));
 				let share = mesh.unwrap_or(if item.triangles[0] <= 12 { BLOCK_VERTICES } else { ROUND_VERTICES });
 				add(owner, CardWork { copies: f64::from(item.draws) * times, vertices: triangles * share, ..Default::default() });
@@ -692,6 +704,9 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		} else {
 			CardWork { clear: fragments, lit: pixels.part_blended_light.get(index).copied().unwrap_or(0.0) * as_drawn, ..Default::default() }
 		};
+		cutout |= counts.cut > 0.0;
+		clear |= counts.clear > 0.0;
+		lit |= counts.lit > 0.0;
 		add(owners.part(*index), counts);
 	}
 	let mut effects: Vec<(&usize, &u64)> = pixels.effect_blended.iter().collect();
@@ -699,7 +714,13 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 	for (&index, &count) in effects {
 		let fragments = count as f64 * scale * times(index);
 		let counts = if analysis.items[index].kind == Kind::Emitter { CardWork { particles: fragments, ..Default::default() } } else { CardWork { ribbons: fragments, ..Default::default() } };
+		particles |= counts.particles > 0.0;
+		ribbons |= counts.ribbons > 0.0;
 		add(owners.item(analysis, index), counts);
+	}
+	let shading_passes = [clear, cutout, particles, ribbons, lit].into_iter().filter(|&seen| seen).count() as f64;
+	if solid || shading_passes > 0.0 {
+		add(Ref::none(), CardWork { solid_passes: f64::from(solid), shading_passes, ..Default::default() });
 	}
 	for &light in &pixels.lamps {
 		add(owners.light(light), CardWork { lamps: 1.0, ..Default::default() });
@@ -1869,7 +1890,15 @@ mod tests {
 		assert_eq!(of(3).card, CardWork { cut: 20.0, ..drawn(1.0) });
 		let field = CardWork { field: 1920.0 * 1080.0, near_field: 1920.0 * 1080.0, field_full_passes: 2.0, ..Default::default() };
 		assert_eq!(work.by_instance[&blur].card, field);
-		assert_eq!(work.total.card, CardWork { clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, ..drawn(6.0) }.with(&field, |a, b| a + b));
+		let parts = CardWork { solid_passes: 1.0, shading_passes: 3.0, clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, ..drawn(6.0) };
+		assert_eq!(work.total.card, parts.with(&field, |a, b| a + b));
+		// Two clear parts and a second blur list still share one clear setup.
+		let shared = &work.by_instance[&Ref::none()].card;
+		assert_eq!((shared.solid_passes, shared.shading_passes), (1.0, 3.0));
+		for owner in &at {
+			let card = &work.by_instance[owner].card;
+			assert_eq!((card.solid_passes, card.shading_passes), (0.0, 0.0));
+		}
 		let (profile, before) = (prices::Profile::for_preset(&preset), work.total.gpu_ms.unwrap());
 		let motion = Motion {
 			shadows: crate::cost::Count { draws: 30, triangles: 100_000 },
