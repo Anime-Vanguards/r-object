@@ -164,7 +164,8 @@ It leaves out backgrounds, holders past one per leaf and the visits to objects o
 applies to sibling frames under a Frame whose direct children all stayed unchanged. These are estimates.
 
 On desktop, `frames[].lightGrid` gives the number of blocks the GPU makes after the camera moves (`made`) and how many distinct blocks the groups that
-changed reach into (`stirred`). The first view starts with a settled grid. A cut to a distant view can take 64 frames to fill it again.
+changed reach into (`stirred`). The first view starts with a settled grid. After a cut, `made` counts new blocks starting two updates later.
+A distant view can take 64 frames to fill. Changes to existing blocks count on the current update.
 The same counts appear as `gridMade` and `gridStirred` in `work.card`, where `loading` is 1 while a map coming into the world keeps this pass busy.
 Zeroes in `work.card` are omitted. Only the largest of the following times counts towards `gpuMs`.
 

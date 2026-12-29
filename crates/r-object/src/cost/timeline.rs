@@ -2451,17 +2451,22 @@ mod tests {
 		// A cut between the first two supplied frames, with everything else at rest. The two empty views differ by just the grid.
 		let key = |at, x| crate::video::CameraKey { at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
 		let timeline = TimelineOptions {
-			times: Some(vec![0.0, 1.0, 2.0]),
+			times: Some(vec![0.0, 1.0, 2.0, 3.0, 4.0]),
 			every_frame: true,
-			camera_track: Some(vec![key(0.0, 4096.0), key(1.0, 8192.0), key(2.0, 8192.0)]),
+			camera_track: Some(vec![key(0.0, 4096.0), key(1.0, 8192.0), key(4.0, 8192.0)]),
 			..Default::default()
 		};
 		let options = CostOptions { pixels: true, ..options };
 		run(&renderer, &mut doc, None, &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
 		let frames = told["frames"].as_array().unwrap();
-		assert_eq!(frames[0]["lightGrid"]["made"], 0);
-		for frame in &frames[1..] {
+		assert_eq!(frames.len(), 5);
+		// Count supplied updates even when their timestamps are a second apart.
+		for frame in &frames[..3] {
+			assert_eq!(frame["lightGrid"]["made"], 0);
+			assert_eq!(frame["gpuMs"], frames[0]["gpuMs"]);
+		}
+		for frame in &frames[3..] {
 			assert_eq!(frame["lightGrid"]["made"], 4);
 			assert_eq!(frame["work"]["card"]["gridMade"], 4.0);
 			assert!((frame["gpuMs"].as_f64().unwrap() - frames[0]["gpuMs"].as_f64().unwrap() - 0.21).abs() < 0.0002);

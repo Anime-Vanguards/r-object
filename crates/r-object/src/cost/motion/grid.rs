@@ -1,7 +1,7 @@
 //! The grid of light the client keeps up around the camera (client 0.751, notes/cost.md "The grid of light"): 8 x 4 x 8 blocks of 128 x 64 x 128 studs, whose
 //! middle lies near a point 64 studs ahead of the eye. Once that point is more than one block from the middle, along any axis, the grid takes its place
-//! anew, and the graphics card makes the blocks that came in, [`A_FRAME`] of them in each frame: 64 frames after a cut to another place, 8 after 128 studs
-//! sideways, 16 after 64 studs up, none after a turn on the spot or a small step. As anything of a group
+//! anew. Two frames later the card starts making the new blocks, up to [`A_FRAME`] per frame. A full grid takes 64 frames.
+//! A step of 128 studs sideways can take 8 frames, 64 studs up can take 16. A turn on the spot or a small step takes none. As anything of a group
 //! changes ([`super::groups`]) the card goes over every block that the box round all of the group reaches into.
 
 use glam::{IVec3, Vec3};
@@ -22,8 +22,10 @@ const A_FRAME: u32 = 4;
 pub(super) struct Held {
 	/// The corner between its eight middle blocks, in blocks.
 	middle: Option<IVec3>,
-	/// The blocks it has yet to make.
+	/// Blocks still to schedule.
 	waiting: u32,
+	/// New blocks due on this frame and the next.
+	scheduled: [u32; 2],
 	/// When it was looked at last, seconds.
 	at: f32,
 }
@@ -48,12 +50,26 @@ impl Held {
 		self.drawn(view.eye, view.look, changed.filter(|bounds| view.sees_box(bounds)), at)
 	}
 
+	fn advance(&mut self) -> u32 {
+		let [made, next] = self.scheduled;
+		let blocks = self.waiting.min(A_FRAME);
+		self.waiting -= blocks;
+		self.scheduled = [next, blocks];
+		made
+	}
+
 	fn drawn(&mut self, eye: Vec3, look: Vec3, changed: impl Iterator<Item = Bounds>, at: f32) -> LightGrid {
 		let point = centre(eye, look);
 		let near = point.round().as_ivec3();
 		let middle = *self.middle.get_or_insert(near);
 		let frames = ((at - self.at) / FRAME).round().max(1.0) as u32;
-		self.waiting = self.waiting.saturating_sub((frames - 1).saturating_mul(A_FRAME));
+		// Of the skipped frames, only the last two can still have work due.
+		let skipped = frames - 1;
+		let delay = self.scheduled.len() as u32;
+		self.waiting = self.waiting.saturating_sub(skipped.saturating_sub(delay).saturating_mul(A_FRAME));
+		for _ in 0..skipped.min(delay) {
+			self.advance();
+		}
 		self.at = at;
 		if (point - middle.as_vec3()).abs().max_element() > 1.0 {
 			let shift = (near.as_vec3() - middle.as_vec3()).abs().min(SIZE.as_vec3());
@@ -62,8 +78,7 @@ impl Held {
 			self.middle = Some(near);
 		}
 		let middle = self.middle.unwrap_or(near);
-		let made = self.waiting.min(A_FRAME);
-		self.waiting -= made;
+		let made = self.advance();
 		// One byte for each row along X. The old and new boxes often cover the same blocks.
 		let start = middle.as_vec3() - (SIZE / 2).as_vec3();
 		let mut rows = [[0u8; SIZE.z as usize]; SIZE.y as usize];
@@ -132,15 +147,42 @@ mod tests {
 		assert_eq!([Vec3::X * 120.0, Vec3::X * -136.0, Vec3::Z * 120.0, Vec3::Z * -136.0].map(east), [0, 8, 8, 0]);
 	}
 
+	#[test]
+	fn a_cut_delays_new_blocks_but_not_changes_to_the_grid() {
+		let mut held = Held::default();
+		held.drawn(Vec3::ZERO, NORTH, std::iter::empty(), 0.0);
+		let eye = Vec3::X * 256.0;
+		let changed = (eye + Vec3::ONE, eye + Vec3::splat(2.0));
+		let first = held.drawn(eye, NORTH, [changed].into_iter(), FRAME);
+		assert_eq!(first, LightGrid { made: 0, stirred: 1 });
+		for frame in 2..=19 {
+			let grid = held.drawn(eye, NORTH, std::iter::empty(), frame as f32 * FRAME);
+			assert_eq!(grid.made, if (3..=18).contains(&frame) { A_FRAME } else { 0 });
+		}
+	}
+
 	/// A timeline that takes one frame of several skips the blocks made between.
 	#[test]
 	fn the_blocks_between_two_moments_are_made_too() {
 		let mut held = Held::default();
 		held.drawn(Vec3::ZERO, NORTH, std::iter::empty(), 0.0);
-		assert_eq!(held.drawn(Vec3::X * 5000.0, NORTH, std::iter::empty(), 0.5).made, A_FRAME);
+		assert_eq!(held.drawn(Vec3::X * 5000.0, NORTH, std::iter::empty(), 0.5).made, 0);
 		assert_eq!(held.waiting, 252);
 		assert_eq!(held.drawn(Vec3::X * 5000.0, NORTH, std::iter::empty(), 1.0).made, A_FRAME);
 		assert_eq!(held.waiting, 252 - 29 * 4 - 4);
+		assert_eq!(held.drawn(Vec3::X * 5000.0, NORTH, std::iter::empty(), 2.0).made, 0);
+	}
+
+	#[test]
+	fn skipping_one_frame_keeps_both_ends_of_the_step() {
+		let mut held = Held::default();
+		held.drawn(Vec3::ZERO, NORTH, std::iter::empty(), 0.0);
+		let mut at = |frame: u32| held.drawn(Vec3::X * 256.0, NORTH, std::iter::empty(), frame as f32 * FRAME).made;
+		assert_eq!(at(1), 0);
+		assert_eq!(at(3), A_FRAME);
+		assert_eq!(at(16), A_FRAME);
+		assert_eq!(at(18), A_FRAME);
+		assert_eq!(at(19), 0);
 	}
 
 	#[test]
