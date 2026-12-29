@@ -572,7 +572,10 @@ impl EmitterItem {
 
 	/// The share its stream keeps in a view where one at the camera keeps `at_camera` ([`Analysis::streams_at`]).
 	fn share(&self, at_camera: f64, eye: Vec3, offset: Vec3) -> f64 {
-		if self.emitter.mount.is_some() { 1.0 } else { StreamShare::at(at_camera, self.distance(eye, offset)) }
+		if self.emitter.mount.is_some() {
+			return 1.0;
+		}
+		StreamShare::for_rate(StreamShare::at(at_camera, self.distance(eye, offset)), f64::from(self.emitter.rate))
 	}
 
 	/// How far from a camera it stands, moved by `offset` (a CameraFollow part's).
@@ -6117,6 +6120,20 @@ mod tests {
 		assert!((25..=26).contains(&kept), "{kept}");
 		item.emitter.time_scale = 0.0;
 		assert_eq!(item.stock(), 0.0);
+	}
+
+	#[test]
+	fn small_streams_in_a_still_view_keep_their_minimum_rate() {
+		for (rate, expected) in [(1.0, 2), (2.0, 4), (5.0, 4), (15.0, 6)] {
+			let mut model = ModelBuilder::new("Dust");
+			let holder = model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+			particle_emitter(&mut model, holder, rate, 0.0);
+			let analysis = analyze(model).0;
+			let item = analysis.emitters.values().next().unwrap();
+			let eye = Vec3::Z * 40.0;
+			let share = item.share(0.2 / 0.94, eye, Vec3::ZERO);
+			assert_eq!(item.front_triangles(eye, Vec3::NEG_Z, Vec3::ZERO, share), 2 * expected, "rate {rate}");
+		}
 	}
 
 	#[test]

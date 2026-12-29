@@ -207,6 +207,11 @@ impl StreamShare {
 	pub fn at(at_camera: f64, distance: f32) -> f64 {
 		if at_camera.is_finite() { (at_camera * Self::weight(distance)).clamp(0.02, 1.0) } else { 1.0 }
 	}
+
+	/// Crowding leaves at least two births a second, or the whole stream if it asks for fewer.
+	pub fn for_rate(share: f64, rate: f64) -> f64 {
+		if share >= 1.0 || rate <= 2.0 { 1.0 } else { share.max(2.0 / rate) }
+	}
 }
 
 /// One key of the camera a playback was watched through: from `at` the camera stands at this Roblox
@@ -3616,7 +3621,7 @@ impl RateScan {
 					Some(rate) => rate,
 					None => f64::from(rates.at(prev)),
 				};
-				self.accumulated += rate * share(index) * (self.deferred + counted);
+				self.accumulated += rate * StreamShare::for_rate(share(index), rate) * (self.deferred + counted);
 				self.deferred = rest;
 				let (emitted, left) = whole_particles(self.accumulated);
 				if emitted > 0 {
@@ -7748,6 +7753,18 @@ mod rate_tests {
 			assert_eq!(whole_particles(count), ((1 << 53) - 1, 1.0), "{count}");
 		}
 		assert_eq!(whole_particles(f64::NAN).0, 0);
+	}
+
+	#[test]
+	fn crowding_leaves_two_births_a_second_in_a_small_stream() {
+		let frames: Vec<_> = (0..=216).map(|i| i as f32 / 60.0).collect();
+		let timeline = Timeline { enabled: vec![(0.0, true)], ..Default::default() };
+		// 3.6 seconds beside fifty 80/s streams at 40 studs at level 1 (notes/cost.md, Effects).
+		for (rate, expected) in [(0.0, 0), (0.5, 1), (1.0, 3), (1.75, 6), (2.0, 7), (4.0, 7), (8.0, 7), (12.0, 8), (24.0, 17)] {
+			let mut scan = RateScan::new(0.0, rate, 0.06);
+			scan.step(&frames, |_| 0.2, &timeline, 0.0, 3.6, f32::NEG_INFINITY, 0.06, Rates { channel: None, file: rate }, true, |_, _, _, _| unreachable!());
+			assert_eq!(scan.stream, expected, "rate {rate}");
+		}
 	}
 
 	#[test]

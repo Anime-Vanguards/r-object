@@ -55,6 +55,8 @@ Note: `--grid STUDS` only generates top-down maps ([cost.md](cost.md)) and does 
 
 At client quality levels, a beam or emitter can be too small to draw even inside the view distance. The model tests the diagonal of its box at the depth of its centre, as it does for a part. A stream or burst can still contribute triangles to the shared particle pass after its separate transparent draw disappears. Use the same field of view, camera position and quality level for both measurements.
 
+When continuous emitters compete for room, each keeps at least two particles per second or its full rate if lower. This applies to still views and playback. A short-lived stream can be empty between births, so compare several cycles using recorded frame times. Bursts keep the requested count.
+
 What Roblox renders at each graphics quality level under `Future` lighting (measured in Studio):
 
 | Quality | Sun shadows | Local lights | Bloom |
