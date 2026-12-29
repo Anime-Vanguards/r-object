@@ -26,8 +26,8 @@
 //! ([`job_queue`], [`CONTROL_QUEUE`]) are refused, not kept.
 
 pub mod client;
-pub mod http;
-pub mod token;
+pub use r_object_base::service::http;
+pub use r_object_base::service::token;
 mod warm;
 
 use std::collections::VecDeque;
@@ -46,19 +46,21 @@ use crate::output;
 use crate::render::Renderer;
 use crate::render::gpu::{Gpu, GpuAdapter};
 
+#[doc(hidden)]
+pub use r_object_base::service::in_base;
+#[doc(hidden)]
+pub use r_object_draw::service::in_draw;
+pub(crate) use in_base::GENERATION;
+pub use in_base::build_id;
+pub(crate) use in_draw::{RememberedGpu, remember_discrete_gpu, remembered_gpu, write_remembered_gpu};
+#[cfg(test)]
+pub(crate) use in_draw::REMEMBERED_GPU;
+
 /// The header of a job its client sent without asking `/health` first (the service a state dir records
 /// is sent its jobs unasked, `client::post`). A service that is leaving does not run such a job: it
 /// answers 503 with `"leaving": true`, and the client finds or starts the service that stays. A job
 /// sent after `/health` (another program's) it runs to its end, as before.
 pub(crate) const UNASKED: &str = "X-R-Object-Unasked";
-
-/// The header of a job naming the service its client means to send it to ([`generation_of`]): the
-/// build, process and start a state dir's record gave it. A service that is not that one answers 409
-/// with `"stale": true` before it runs anything of the job, and the client finds or starts the
-/// service of its build. A record outlives its service when the process is killed, and its port is the
-/// next listener's: another build's service, or another state dir's, then drew the job with its own
-/// rules and caches.
-pub(crate) const GENERATION: &str = "X-R-Object-Generation";
 
 /// What [`GENERATION`] carries for the service a record names.
 pub(crate) fn generation_of(build: &str, pid: u32, started: u64) -> String {
@@ -104,58 +106,31 @@ pub fn build_info_path(state_dir: &Path, build: &str) -> PathBuf {
 	services_dir(state_dir).join(format!("{build}.json"))
 }
 
-/// Identifies the running binary: version, size and modification time of the executable.
-pub fn build_id() -> String {
-	let exe = std::env::current_exe().ok();
-	let meta = exe.as_ref().and_then(|exe| std::fs::metadata(exe).ok());
-	let modified = meta.as_ref().and_then(|meta| meta.modified().ok()).and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_millis()).unwrap_or(0);
-	format!("{}-{}-{}", env!("CARGO_PKG_VERSION"), meta.map(|meta| meta.len()).unwrap_or(0), modified)
-}
-
 /// What a service is: its binary and the environment settings its pictures and counts depend on.
 /// Online and `--offline` clients of the same build share one service; offline requests pass
 /// `X-R-Object-Offline: 1` and run on an offline handle sharing the GPU device, pipelines and caches.
+/// `offline`: a service that is offline for every request ([`ServeOptions::offline`]), one of its own.
 pub fn service_id(build: &str, offline: bool) -> String {
 	// (with an r-interface program installed or named since, a command gets a service of its own: the one running has the
 	// environment it was started in, and would go on saying that there is none)
 	let program = crate::render::r_interface::locate().filter(|found| found.is_program()).map(|found| (R_INTERFACE_PROGRAM.to_string(), found.display().to_string()));
-	id_of(build, offline, std::env::vars().chain(program))
+	// (`r-object serve --offline`: everyone's network is off in it, so it is none that a command may find)
+	let offline = offline.then(|| (OFFLINE_SERVICE.to_string(), "1".to_string()));
+	id_of(build, std::env::vars().chain(program).chain(offline))
 }
 
 /// What [`service_id`] calls the r-interface program its service draws GUIs with (render::r_interface), beside the settings.
 const R_INTERFACE_PROGRAM: &str = "r-interface program";
+
+/// What [`service_id`] calls a service started `--offline`, beside the settings.
+const OFFLINE_SERVICE: &str = "offline service";
 
 /// The binary of a [`service_id`].
 pub fn build_of(id: &str) -> &str {
 	id.split('+').next().unwrap_or(id)
 }
 
-/// If `build` carries a legacy `+offline` tag (e.g. spawned as a successor by a pre-unification
-/// `--offline` service after a rebuild), returns the unified service build id without that tag.
-fn unified_build_for_legacy_offline(build: &str) -> Option<String> {
-	let mut parts = build.split('+');
-	let base = parts.next()?;
-	let mut had_offline = false;
-	let mut kept = vec![base];
-	for part in parts {
-		if part == "offline" {
-			had_offline = true;
-		} else {
-			kept.push(part);
-		}
-	}
-	had_offline.then(|| kept.join("+"))
-}
-
-/// Whether `build` is a legacy `+offline` service whose unified service is already live and ready.
-fn legacy_offline_superseded(state_dir: &Path, build: &str) -> bool {
-	let Some(unified) = unified_build_for_legacy_offline(build) else {
-		return false;
-	};
-	client::is_live_ready(state_dir, &unified)
-}
-
-fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String, String)>) -> String {
+fn id_of(build: &str, environment: impl Iterator<Item = (String, String)>) -> String {
 	let mut id = build.to_string();
 	let mut settings: Vec<(String, String)> = environment.filter(|(name, _)| changes_output(name)).collect();
 	if !settings.is_empty() {
@@ -166,12 +141,12 @@ fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String,
 	id
 }
 
-/// The settings that change what a service draws or counts. Those for the command alone (where it finds
-/// things, how long a service lasts, what it logs) leave a service shareable; a job's own go with the job
+/// The settings that change what a service draws or counts, the Roblox content folder it reads among them. Those for the
+/// command alone (where it finds its own things, how long a service lasts, what it logs) leave a service shareable; a job's own go with the job
 /// ([`crate::CALLER_SETTINGS`], `R_OBJECT_PARTICLE_SALT`).
 fn changes_output(name: &str) -> bool {
-	const NAMES: [&str; 12] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_SCENE_REUSE", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264"];
-	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
+	const NAMES: [&str; 17] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_DECAL_SHADOWS", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_ROBLOX_CONTENT", "R_OBJECT_SCENE_REUSE", "R_OBJECT_SCENE_STEPS", "R_OBJECT_VARIANT_REFUSED_MAPS", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264", "ROBLOX_ASSET_DELIVERY_USE_COOKIE"];
+	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || name == OFFLINE_SERVICE || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
 }
 
 pub struct ServeOptions {
@@ -369,74 +344,8 @@ const HANDOVER_GRACE: Duration = Duration::from_secs(2);
 /// The least time between two reliefs of a service short of memory while jobs run.
 const RELIEVE_EVERY: Duration = Duration::from_secs(3);
 
-/// How often the service asks r-interface's render service how it is ([`crate::render::r_interface::keep_alive`]).
-const R_INTERFACE_KEEP_ALIVE: Duration = Duration::from_secs(300);
-
 fn unix_now() -> u64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0)
-}
-
-/// The GPU a service of this state dir started on (`<state dir>/gpu.json`): its Vulkan adapter and the
-/// Vulkan loader's driver manifests of its vendor. The next service is started with only those
-/// drivers loaded (`VK_LOADER_DRIVERS_SELECT`, [`client`]): the loader otherwise starts every GPU's
-/// driver to list its devices, an integrated GPU's for 1.4-2.1 s of a 2.3-3.1 s start beside a
-/// discrete one (`examples/gpu_start.rs`, 2026-10-10; 0.5-1.1 s with the discrete GPU's alone).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct RememberedGpu {
-	pub adapter: String,
-	pub drivers: String,
-	#[serde(default)]
-	pub fallback: bool,
-}
-
-/// Its file in a state dir (and the content store's, which a state dir without one starts from:
-/// output::read_state_file).
-pub(crate) const REMEMBERED_GPU: &str = "gpu.json";
-
-/// The GPU remembered for `state_dir` (else the content store's), if any.
-pub(crate) fn remembered_gpu(state_dir: &Path) -> Option<RememberedGpu> {
-	serde_json::from_slice(&output::read_state_file(state_dir, REMEMBERED_GPU)?).ok()
-}
-
-/// Remembers `gpu` for `state_dir` and the content store.
-pub(crate) fn write_remembered_gpu(state_dir: &Path, gpu: &RememberedGpu) {
-	if let Ok(text) = serde_json::to_string_pretty(gpu) {
-		let _ = output::write_state_file(state_dir, REMEMBERED_GPU, text.as_bytes());
-	}
-}
-
-/// The driver manifests of a vendor's Vulkan driver on Windows (NVIDIA's nv-vk64.json, AMD's
-/// amd-vulkan64.json, Intel's igvk64.json), as the loader's globs take them: a `*` only at the ends
-/// ("nv-vk*.json" matched nothing, "*nv-vk*" NVIDIA's alone).
-pub(crate) fn vendor_drivers(vendor: u32) -> Option<&'static str> {
-	match vendor {
-		0x10de => Some("*nv-vk*"),
-		0x1002 => Some("*amd-vulkan*"),
-		0x8086 => Some("*igvk*"),
-		_ => None,
-	}
-}
-
-/// Remembers a discrete Vulkan adapter for `state_dir` so future processes load only its driver
-/// manifest. Repairs legacy entries that recorded an empty `drivers` string without marking
-/// `fallback = true`, while respecting explicit filter-mismatch tombstones (`fallback = true`).
-pub(crate) fn remember_discrete_gpu(state_dir: &Path, adapter: &wgpu::AdapterInfo) {
-	if remembered_gpu(state_dir).is_some_and(|known| known.adapter == adapter.name && (!known.drivers.is_empty() || known.fallback)) {
-		return;
-	}
-	if adapter.backend == wgpu::Backend::Vulkan
-		&& adapter.device_type == wgpu::DeviceType::DiscreteGpu
-		&& let Some(drivers) = vendor_drivers(adapter.vendor)
-	{
-		write_remembered_gpu(
-			state_dir,
-			&RememberedGpu {
-				adapter: adapter.name.clone(),
-				drivers: drivers.into(),
-				fallback: false,
-			},
-		);
-	}
 }
 
 /// A service started with the remembered GPU's drivers alone (`R_OBJECT_VULKAN_ADAPTER` names the adapter
@@ -510,11 +419,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 	}
 	let info = ServiceInfo { port, pid: std::process::id(), build: state.build.clone(), started: started_at(), source: options.source.clone(), nonce };
 	let mut successor = Successor::watching(options.source.clone(), &options.state_dir);
-	let mut info_files = vec![build_info_path(&options.state_dir, &info.build)];
-	// Avoid clobbering `service.json` when a legacy `+offline` successor is already superseded by a live unified service.
-	if !legacy_offline_superseded(&options.state_dir, &info.build) {
-		info_files.push(info_path(&options.state_dir));
-	}
+	let info_files = [build_info_path(&options.state_dir, &info.build), info_path(&options.state_dir)];
 	std::fs::create_dir_all(services_dir(&options.state_dir))?;
 	for file in &info_files {
 		output::write_atomic(file, serde_json::to_string_pretty(&info)?.as_bytes())?;
@@ -535,7 +440,6 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 		let workers = workers.clone();
 		let idle = options.idle;
 		std::thread::spawn(move || {
-			let mut kept_r_interface = Instant::now();
 			// the job end whose leftovers were collected
 			let mut collected = None;
 			let quiet_release = quiet_release();
@@ -577,26 +481,9 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 						eprintln!("r-object: {} MB free, under the floor of {} MB: let go of {} MB of caches while jobs run", free >> 20, floor >> 20, freed >> 20);
 					}
 				}
-				// r-interface's render service is kept up while this one has jobs, never by a quiet or dormant one: a
-				// keep-alive is a request, and r-interface held 409 MB for as long as r-object lived
-				if kept_r_interface.elapsed() > R_INTERFACE_KEEP_ALIVE {
-					kept_r_interface = Instant::now();
-					if state.running.load(Ordering::SeqCst) > 0 || since_job < quiet_release {
-						crate::render::r_interface::keep_alive();
-					}
-				}
 				// idle means no jobs (a status poller must not keep it up); a recent request still holds it for the job it precedes
 				let quiet = state.last_activity.lock().elapsed();
 				let running = state.running.load(Ordering::SeqCst);
-				// A legacy `+offline` successor spawned by an older service retires once the unified service is live.
-				if running == 0
-					&& !state.shutting_down.load(Ordering::SeqCst)
-					&& state.started.elapsed() >= Duration::from_secs(2)
-					&& legacy_offline_superseded(&state.state_dir, &state.build)
-				{
-					eprintln!("r-object: unified service for {} is already up; retiring legacy offline service", build_of(&state.build));
-					state.shutting_down.store(true, Ordering::SeqCst);
-				}
 				// handed over: a client that asked this one's health a moment before still sends its job here
 				let leaving = state.shutting_down.load(Ordering::SeqCst) && (!state.handed_over.load(Ordering::SeqCst) || quiet > HANDOVER_GRACE);
 				// no job running, and none waiting its turn or being read on a job thread
@@ -623,7 +510,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 		let Ok(stream) = stream else {
 			continue;
 		};
-		let stream = if control_request(&stream) {
+		let stream = if control_request(&stream, CONTROL_LOOK) {
 			match control.try_send(stream) {
 				Ok(()) => continue,
 				// more asking about the service than its thread answers in time: this one is let go (its
@@ -688,11 +575,11 @@ const CONTROL_STARTS: [&[u8]; 3] = [b"GET ", b"POST /shutdown", b"POST /warm"];
 /// Whether the request arriving on `stream` asks about the service itself (`GET /health`,
 /// `POST /shutdown`, `POST /warm`) and not for a job: told from the start of its first line, looked at
 /// without being taken. A first read may hold only a part of that line (`POST /shu`): while what has
-/// come may still become one of them it is looked at again, within [`CONTROL_LOOK`] in all. (One look
+/// come may still become one of them it is looked at again, within `look` in all ([`CONTROL_LOOK`]). (One look
 /// took such a part for a job's, and `/shutdown` waited behind every job.) A connection that has sent
 /// nothing by then counts as a job's.
-fn control_request(stream: &TcpStream) -> bool {
-	let deadline = Instant::now() + CONTROL_LOOK;
+fn control_request(stream: &TcpStream, look: Duration) -> bool {
+	let deadline = Instant::now() + look;
 	let mut start = [0u8; 16];
 	loop {
 		let left = deadline.saturating_duration_since(Instant::now());
@@ -952,8 +839,7 @@ impl Lender for Alone {
 /// limit has room: the first on this thread, which holds the request's place among the job threads
 /// already, the others on helper threads lent from the same limit ([`Workers`]) while it has room and
 /// nothing that came before waits for it, else on this thread in turn. A `/batch` of a hundred jobs so
-/// runs at most `R_OBJECT_SERVICE_JOBS` of them at once, beside the other requests' jobs, where it started
-/// a thread for each before: a hundred loads, draws and encodes side by side whatever the limit said.
+/// runs at most `R_OBJECT_SERVICE_JOBS` of them at once, beside the other requests' jobs.
 /// It never waits for a thread it holds itself: with no helper to be had, its own thread runs every
 /// job. The results in the jobs' order; `None` for a job that panicked.
 #[doc(hidden)]
@@ -1047,19 +933,19 @@ impl Successor {
 			self.over = true;
 			return;
 		}
-		let Some(build) = self.rebuilt(build_of(&state.build)) else {
+		let Some(stamp) = self.rebuilt(build_of(&state.build)) else {
 			return;
 		};
 		self.over = true;
 		let (source, state_dir) = (self.source.clone(), self.state_dir.clone());
-		let _ = std::thread::Builder::new().name("r-object-successor".into()).spawn(move || match client::start_successor(&state_dir, Path::new(&source), &build, false) {
+		let _ = std::thread::Builder::new().name("r-object-successor".into()).spawn(move || match client::start_successor(&state_dir, Path::new(&source), &stamp, false) {
 			Ok(port) => eprintln!("r-object: {source} was rebuilt: its service is on port {port}"),
 			Err(error) => eprintln!("r-object: {source} was rebuilt; starting its service: {error:#}"),
 		});
 	}
 
-	/// The service id of the build the executable now is, once it has been that build, other than
-	/// `running`, at two looks in a row (a build being written is looked at again).
+	/// The size and time that end the id of the build the executable now is ([`build_id`]; its version is the executable's own to say),
+	/// once it has been that build, other than `running`, at two looks in a row (a build being written is looked at again).
 	fn rebuilt(&mut self, running: &str) -> Option<String> {
 		let stamp = |path: &str| -> Option<(u64, u128)> {
 			let meta = std::fs::metadata(path).ok()?;
@@ -1070,8 +956,8 @@ impl Successor {
 			self.seen = None;
 			return None;
 		};
-		let build = format!("{}-{}-{}", env!("CARGO_PKG_VERSION"), now.0, now.1);
-		if build == running {
+		let stamp = format!("{}-{}", now.0, now.1);
+		if running.ends_with(&format!("-{stamp}")) {
 			self.seen = None;
 			return None;
 		}
@@ -1079,7 +965,7 @@ impl Successor {
 			self.seen = Some(now);
 			return None;
 		}
-		Some(service_id(&build, false))
+		Some(stamp)
 	}
 }
 
@@ -1306,11 +1192,7 @@ fn warm_up(state: &State) {
 	let _reset = Reset(&state.warming);
 	match state.awake() {
 		Ok(awake) => {
-			let (batches, took) = warm::burst(&awake.renderer.gpu, &awake.warmer, || state.running.load(Ordering::SeqCst) > 0 || state.shutting_down.load(Ordering::SeqCst));
-			if std::env::var_os("R_OBJECT_WARM_LOG").is_some() {
-				let times: Vec<String> = batches.iter().map(|batch| format!("{:.1}", batch.as_secs_f64() * 1000.0)).collect();
-				eprintln!("r-object: warm-up {:.0} ms, {} batches (ms): {}", took.as_secs_f64() * 1000.0, batches.len(), times.join(" "));
-			}
+			warm::burst(&awake.renderer.gpu, &awake.warmer, || state.running.load(Ordering::SeqCst) > 0 || state.shutting_down.load(Ordering::SeqCst));
 		}
 		Err(error) => eprintln!("r-object: making the GPU device for a warm-up: {error:#}"),
 	}
@@ -1414,10 +1296,64 @@ fn counted(state: &State, offline: bool, run: impl FnOnce(&Renderer) -> Result<s
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::testing::until;
 
 	/// What every test service's requests must prove ([`token`]): its nonce and the proof expected.
-	const TEST_NONCE: &str = "test";
+	static TEST_NONCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| token::nonce().expect("a random nonce"));
 	const TEST_PROOF: &str = "test-proof";
+
+	/// What comes on `stream` until its other end closes, however long a busy PC takes over it.
+	fn heard(mut stream: &TcpStream) -> Vec<u8> {
+		stream.set_nonblocking(true).unwrap();
+		let (mut answer, mut piece) = (Vec::new(), [0u8; 4096]);
+		until("the end of the service's answer", || {
+			loop {
+				match std::io::Read::read(&mut stream, &mut piece) {
+					Ok(0) => return true,
+					Ok(read) => answer.extend_from_slice(&piece[..read]),
+					Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+					Err(error) => return error.kind() != std::io::ErrorKind::WouldBlock,
+				}
+			}
+		});
+		answer
+	}
+
+	/// Keep the port occupied until the check finishes so another test can't start a service on it.
+	pub(super) fn with_non_listening_port(check: impl FnOnce(u16)) {
+		// This also initializes Winsock before bound_socket calls it directly.
+		let _listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+		#[cfg(not(windows))]
+		let stream = TcpStream::connect(_listener.local_addr().unwrap()).unwrap();
+		#[cfg(windows)]
+		let stream = bound_socket();
+		check(stream.local_addr().unwrap().port());
+	}
+
+	// Winsock can give a listener the local port of an implicitly bound outgoing connection.
+	// Bind explicitly and never call listen.
+	#[cfg(windows)]
+	fn bound_socket() -> TcpStream {
+		use std::os::windows::io::{FromRawSocket, RawSocket};
+
+		#[link(name = "ws2_32")]
+		unsafe extern "system" {
+			fn socket(family: i32, kind: i32, protocol: i32) -> RawSocket;
+			fn bind(socket: RawSocket, addr: *const u8, len: i32) -> i32;
+		}
+
+		let mut addr = [0u8; 16]; // sockaddr_in, port zero
+		addr[0] = 2; // AF_INET
+		addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+		// SAFETY: the stream takes sole ownership of the valid socket and addr lives through bind.
+		unsafe {
+			let raw = socket(2, 1, 0); // AF_INET, SOCK_STREAM
+			assert_ne!(raw, RawSocket::MAX);
+			let stream = TcpStream::from_raw_socket(raw);
+			assert_eq!(bind(raw, addr.as_ptr(), addr.len() as i32), 0);
+			stream
+		}
+	}
 
 	/// One request answered on a thread of its own as the service answers a job: the job says `notes`
 	/// and reads its caller's R_OBJECT_MEMORY_WAIT (the thread's result), then the answer goes.
@@ -1446,29 +1382,49 @@ mod tests {
 	/// A job request; its answer and the notes heard before it.
 	fn send(port: u16, header: &str, timeout: Duration) -> (Answer, Vec<String>) {
 		let mut heard = Vec::new();
-		let result = http::request_hearing(port, "POST", "/render", header, b"{}", timeout, &mut |note| heard.push(note.to_string()));
-		(result, heard)
+		let result = http::request_hearing_tagged(port, "POST", "/render", header, b"{}", timeout, &mut |note| heard.push(note.to_string()));
+		(result.map(|(status, _, body)| (status, body)), heard)
+	}
+
+	/// An executable written anew is told by its size and time, whatever version the running one has, at the second look in a row.
+	#[test]
+	fn a_rebuilt_executable_is_told_by_its_size_and_time() {
+		let source = std::env::temp_dir().join(format!("r-object-successor-{}", std::process::id()));
+		std::fs::write(&source, b"one").unwrap();
+		let mut successor = Successor { source: source.display().to_string(), state_dir: PathBuf::new(), seen: None, looked: Instant::now(), over: false };
+		let looks = |successor: &mut Successor, running: &str| [successor.rebuilt(running), successor.rebuilt(running)];
+		let [None, Some(stamp)] = looks(&mut successor, "0.1.0-1-2") else { panic!("another build at the second look") };
+		assert!(stamp.starts_with("3-"), "{stamp}");
+		assert_eq!(looks(&mut successor, &format!("0.1.0-{stamp}")), [None, None], "the one that runs");
+		let _ = std::fs::remove_file(&source);
 	}
 
 	#[test]
 	fn a_service_id_holds_what_the_service_answers_for() {
 		let none = || std::iter::empty();
-		let (online, offline) = (id_of("0.1.0-1-2", false, none()), id_of("0.1.0-1-2", true, none()));
+		let online = id_of("0.1.0-1-2", none());
 		assert_eq!(online, "0.1.0-1-2", "a plain service keeps the id older clients know");
-		assert_eq!(online, offline, "online and offline clients share one service per build");
-		assert_eq!(build_of(&offline), "0.1.0-1-2");
 		let set = |name: &str, value: &str| vec![(name.to_string(), value.to_string())].into_iter();
-		let tuned = id_of("0.1.0-1-2", true, set("R_OBJECT_NO_AO", "1"));
-		assert_ne!(tuned, offline);
-		assert_ne!(tuned, id_of("0.1.0-1-2", true, set("R_OBJECT_NO_AO", "2")));
+		let tuned = id_of("0.1.0-1-2", set("R_OBJECT_NO_AO", "1"));
+		assert_ne!(tuned, online);
+		assert_ne!(tuned, id_of("0.1.0-1-2", set("R_OBJECT_NO_AO", "2")));
 		assert_eq!(build_of(&tuned), "0.1.0-1-2");
 		// the command's own business leaves a service shareable
-		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_STATE_DIR", "x")), online);
-		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_NO_SERVICE", "1")), online);
+		assert_eq!(id_of("0.1.0-1-2", set("R_OBJECT_STATE_DIR", "x")), online);
+		assert_eq!(id_of("0.1.0-1-2", set("R_OBJECT_NO_SERVICE", "1")), online);
 		// another r-interface program draws other GUIs
-		assert_ne!(id_of("0.1.0-1-2", false, set(R_INTERFACE_PROGRAM, "r-interface")), online);
+		assert_ne!(id_of("0.1.0-1-2", set(R_INTERFACE_PROGRAM, "r-interface")), online);
 		// the lean mobile shaders draw differently: a client that sets them gets a service of its own
-		assert_ne!(id_of("0.1.0-1-2", false, set("R_OBJECT_MOBILE_FAST", "1")), online);
+		assert_ne!(id_of("0.1.0-1-2", set("R_OBJECT_MOBILE_FAST", "1")), online);
+		// so is a Roblox content folder named once the running service had found none, and each switch the service reads
+		for name in ["R_OBJECT_ROBLOX_CONTENT", "R_OBJECT_DECAL_SHADOWS", "R_OBJECT_VARIANT_REFUSED_MAPS"] {
+			assert_ne!(id_of("0.1.0-1-2", set(name, "0")), online, "{name}");
+		}
+		// one started `--offline` serves nobody online: no command finds it as its build's
+		assert_ne!(service_id("0.1.0-1-2", true), service_id("0.1.0-1-2", false));
+		assert_eq!(build_of(&service_id("0.1.0-1-2", true)), "0.1.0-1-2");
+		// a service without an account reports private assets as missing, and one with it must not serve a caller without
+		assert_ne!(id_of("0.1.0-1-2", set("ROBLOX_ASSET_DELIVERY_USE_COOKIE", "1")), online);
 	}
 
 	/// One online service answers `X-R-Object-Offline: 1` requests without touching the network, serves
@@ -1487,38 +1443,7 @@ mod tests {
 		rbx_binary::to_writer(&mut file, &doc.dom, doc.dom.root().children()).unwrap();
 		drop(file);
 
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&dir));
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(false),
-			build: "test-build".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: false,
-			source: None,
-			idle: Duration::from_secs(60),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state_with(&dir, "test-build", false, false);
 
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
@@ -1591,30 +1516,23 @@ mod tests {
 				ended.fetch_add(1, Ordering::SeqCst);
 			})
 		};
-		let until = |what: &dyn Fn() -> bool| {
-			let deadline = Instant::now() + Duration::from_secs(20);
-			while !what() {
-				assert!(Instant::now() < deadline, "waited 20 s");
-				std::thread::sleep(Duration::from_millis(2));
-			}
-		};
 		for job in 0..3 {
 			workers.take(job).unwrap();
 		}
-		until(&|| running.load(Ordering::SeqCst) == 2);
+		until("two jobs under way", || running.load(Ordering::SeqCst) == 2);
 		std::thread::sleep(Duration::from_millis(100));
 		assert_eq!(started.load(Ordering::SeqCst), 2, "the third job started beside the two the threads take");
 		assert_eq!(JOBS_WAITING.load(Ordering::Relaxed).min(1), 1, "the third job waits its turn");
 		assert!(!workers.resting());
 		*open.0.lock() = true;
 		open.1.notify_all();
-		until(&|| ended.load(Ordering::SeqCst) == 3);
+		until("the end of 3 jobs", || ended.load(Ordering::SeqCst) == 3);
 		assert_eq!(most.load(Ordering::SeqCst), 2);
 		// the threads stay for the next job, then end; a job after that has a thread again
-		until(&|| workers.resting());
-		until(&|| workers.inner.lock().threads == 0);
+		until("the pool's rest", || workers.resting());
+		until("the end of the idle threads", || workers.inner.lock().threads == 0);
 		workers.take(3).unwrap();
-		until(&|| ended.load(Ordering::SeqCst) == 4);
+		until("the end of 4 jobs", || ended.load(Ordering::SeqCst) == 4);
 
 		// one thread: every job in the order it came
 		let order = Arc::new(Mutex::new(Vec::new()));
@@ -1628,7 +1546,7 @@ mod tests {
 		for job in 0..8 {
 			one.take(job).unwrap();
 		}
-		until(&|| order.lock().len() == 8);
+		until("the start of all eight", || order.lock().len() == 8);
 		assert_eq!(*order.lock(), (0..8).collect::<Vec<_>>());
 		// a job that panics fails alone: the thread goes on to the next
 		let ran = Arc::new(AtomicUsize::new(0));
@@ -1641,7 +1559,7 @@ mod tests {
 		};
 		fails.take(0).unwrap();
 		fails.take(1).unwrap();
-		until(&|| ran.load(Ordering::SeqCst) == 2 && fails.resting());
+		until("the end of both jobs", || ran.load(Ordering::SeqCst) == 2 && fails.resting());
 	}
 
 	/// A service that is leaving does not run a job its client sent unasked ([`UNASKED`]): it says it
@@ -1652,38 +1570,8 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("r-object-service-leaving-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(&dir).unwrap();
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&dir));
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(true),
-			build: "test-build".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: false,
-			source: None,
-			idle: Duration::from_secs(60),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state_with(&dir, "test-build", false, false);
+		state.shutting_down.store(true, Ordering::SeqCst);
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let server_state = state.clone();
@@ -1697,7 +1585,7 @@ mod tests {
 		let batch = br#"{"jobs":[]}"#;
 		let unasked = format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{UNASKED}: 1");
 		let send = |header: &str, route: &str, body: &[u8]| {
-			let (status, answer) = http::request_as(port, "POST", route, header, body, Duration::from_secs(20)).unwrap();
+			let (status, answer) = http::request_as(port, "POST", route, header, body, crate::testing::PATIENCE).unwrap();
 			(status, serde_json::from_slice::<serde_json::Value>(&answer).unwrap())
 		};
 		let (status, refusal) = send(&unasked, "/batch", batch);
@@ -1719,44 +1607,40 @@ mod tests {
 	fn a_request_about_the_service_is_told_from_a_job() {
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// what is sent is waited for, however late a loaded machine runs the thread that writes it
+		let sent = Duration::from_secs(60);
 		let asks = |first_line: &str| {
 			let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-			if !first_line.is_empty() {
-				std::io::Write::write_all(&mut client, format!("{first_line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
-			}
+			std::io::Write::write_all(&mut client, format!("{first_line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
 			let (stream, _) = listener.accept().unwrap();
-			let control = control_request(&stream);
+			let control = control_request(&stream, sent);
 			// looked at, not taken: the request is still there to read
-			if !first_line.is_empty() {
-				let request = http::read_request(&stream).unwrap();
-				assert_eq!(format!("{} {}", request.method, request.path), first_line);
-			}
+			let request = http::read_request(&stream).unwrap();
+			assert_eq!(format!("{} {}", request.method, request.path), first_line);
 			control
 		};
 		assert!(asks("GET /health") && asks("POST /shutdown") && asks("POST /warm"));
 		assert!(!asks("POST /render") && !asks("POST /video") && !asks("POST /batch"));
-		// a connection that says nothing for now is a job's: it is read on a job thread
-		let silent = Instant::now();
-		assert!(!asks(""));
-		assert!(silent.elapsed() < Duration::from_secs(2), "{:?}", silent.elapsed());
+		// a connection that says nothing for now is a job's: it is read on a job thread, after a look that was told to
+		// wait no longer than CONTROL_LOOK (how much later a busy machine wakes its thread is not the look's doing)
+		let silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+		let (stream, _) = listener.accept().unwrap();
+		assert!(!control_request(&stream, CONTROL_LOOK));
+		let look = stream.read_timeout().unwrap().expect("the look had no end");
+		assert!(look <= CONTROL_LOOK, "{look:?}");
+		drop(silent);
 		// a first read that holds a part of the line is looked at again: the rest tells
 		let in_parts = |first: &'static str, rest: &'static str| {
 			let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
 			client.set_nodelay(true).unwrap();
 			std::io::Write::write_all(&mut client, first.as_bytes()).unwrap();
 			let (stream, _) = listener.accept().unwrap();
-			// synchronize thread startup before starting CONTROL_LOOK so OS scheduling jitter
-			// under parallel test load does not expire the peek window before the writer wakes
-			let ready = Arc::new(std::sync::Barrier::new(2));
-			let writer_ready = ready.clone();
 			let writer = std::thread::spawn(move || {
-				writer_ready.wait();
 				std::thread::sleep(Duration::from_millis(10));
 				std::io::Write::write_all(&mut client, format!("{rest} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
 				client
 			});
-			ready.wait();
-			let control = control_request(&stream);
+			let control = control_request(&stream, sent);
 			let _client = writer.join().unwrap();
 			let request = http::read_request(&stream).unwrap();
 			assert_eq!(format!("{} {}", request.method, request.path), format!("{first}{rest}"));
@@ -1768,9 +1652,14 @@ mod tests {
 
 	/// A dormant test service: no device until a job, `build` its build.
 	fn dormant_state(dir: &Path, build: &str) -> Arc<State> {
+		dormant_state_with(dir, build, true, true)
+	}
+
+	/// [`dormant_state`], its assets and the service itself `--offline` or not.
+	fn dormant_state_with(dir: &Path, build: &str, assets_offline: bool, offline: bool) -> Arc<State> {
 		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
 		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: assets_offline, ..r_object_assets::AssetConfig::new(dir) });
 		Arc::new_cyclic(|me| State {
 			me: me.clone(),
 			adapter,
@@ -1793,19 +1682,18 @@ mod tests {
 			build: build.into(),
 			warming: AtomicBool::new(false),
 			state_dir: dir.to_path_buf(),
-			offline: true,
+			offline,
 			source: None,
 			idle: Duration::from_secs(60),
 			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
+			nonce: TEST_NONCE.clone(),
 			proof: TEST_PROOF.into(),
 		})
 	}
 
 	/// A `/batch` runs its jobs within the service's job limit, its own place in it included: with two
 	/// job threads, eight jobs of one batch never run more than two at once, and every one is answered
-	/// in its place. (A thread for each started before: all eight counted running while the first made
-	/// the device.)
+	/// in its place.
 	#[test]
 	fn a_batch_runs_within_the_job_limit() {
 		let dir = std::env::temp_dir().join(format!("r-object-service-batch-limit-{}", std::process::id()));
@@ -1868,11 +1756,7 @@ mod tests {
 		assert_eq!(state.done.load(Ordering::SeqCst), 8);
 		assert!(most_jobs <= 2 && most_threads <= 2, "{most_jobs} jobs on {most_threads} threads ran at once past the limit of 2");
 		assert_eq!(most_jobs, 2, "the batch's jobs ran side by side on the room the limit had");
-		let deadline = Instant::now() + Duration::from_secs(20);
-		while !workers.resting() {
-			assert!(Instant::now() < deadline, "the pool never came to rest");
-			std::thread::sleep(Duration::from_millis(2));
-		}
+		until("the pool's rest", || workers.resting());
 		drop(workers);
 		drop(state);
 		let _ = std::fs::remove_dir_all(&dir);
@@ -1884,10 +1768,17 @@ mod tests {
 	#[test]
 	fn a_batch_s_helpers_are_lent_from_the_limit() {
 		let (running, most, ran) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+		let room = Arc::new(AtomicUsize::new(0));
+		let over = Arc::new(AtomicBool::new(false));
 		let job = {
-			let (running, most, ran) = (running.clone(), most.clone(), ran.clone());
+			let (running, most, ran, room, over) = (running.clone(), most.clone(), ran.clone(), room.clone(), over.clone());
 			move |id: usize| {
 				most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+				// (until every thread there is room for has been in a job at once, however late one starts, or the test
+				// has given up)
+				while most.load(Ordering::SeqCst) < room.load(Ordering::SeqCst) && !over.load(Ordering::SeqCst) {
+					std::thread::sleep(Duration::from_millis(1));
+				}
 				std::thread::sleep(Duration::from_millis(25));
 				ran.lock().push(id);
 				running.fetch_sub(1, Ordering::SeqCst);
@@ -1896,6 +1787,7 @@ mod tests {
 		};
 		for limit in [1usize, 2, 3, 5] {
 			most.store(0, Ordering::SeqCst);
+			room.store(limit, Ordering::SeqCst);
 			ran.lock().clear();
 			let answers = Arc::new(Mutex::new(Vec::new()));
 			let workers = {
@@ -1916,7 +1808,8 @@ mod tests {
 			}
 			let deadline = Instant::now() + Duration::from_secs(60);
 			while !(workers.resting() && ran.lock().len() == 4 + 24) {
-				assert!(Instant::now() < deadline, "limit {limit}: {} of 28 jobs ran", ran.lock().len());
+				over.store(Instant::now() >= deadline, Ordering::SeqCst);
+				assert!(!over.load(Ordering::SeqCst), "limit {limit}: {} of 28 jobs ran, {} at once", ran.lock().len(), most.load(Ordering::SeqCst));
 				std::thread::sleep(Duration::from_millis(2));
 			}
 			assert!(most.load(Ordering::SeqCst) <= limit, "limit {limit}: {} ran at once", most.load(Ordering::SeqCst));
@@ -1955,20 +1848,13 @@ mod tests {
 				}
 			})
 		};
-		let deadline = Instant::now() + Duration::from_secs(20);
 		workers.take(0).unwrap();
-		while workers.running() != 1 || !workers.inner.lock().waiting.is_empty() {
-			assert!(Instant::now() < deadline);
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the first job's start", || workers.running() == 1 && workers.inner.lock().waiting.is_empty());
 		// one runs, two wait, the fourth is given back
 		assert_eq!((workers.take(1), workers.take(2), workers.take(3)), (Ok(()), Ok(()), Err(3)));
 		*open.0.lock() = true;
 		open.1.notify_all();
-		while !workers.resting() {
-			assert!(Instant::now() < deadline);
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the pool's rest", || workers.resting());
 		assert_eq!(workers.take(4), Ok(()));
 
 		// the refusal: a 503 the client reads though its job was never read, taken by r-object's client as a
@@ -1985,7 +1871,7 @@ mod tests {
 		});
 		let body = vec![b'{'; 1 << 16];
 		for _ in 0..3 {
-			let (status, answer) = http::request_hearing(port, "POST", "/render", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &body, Duration::from_secs(10), &mut |_| {}).expect("the refusal is read");
+			let (status, _, answer) = http::request_hearing_tagged(port, "POST", "/render", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &body, crate::testing::PATIENCE, &mut |_| {}).expect("the refusal is read");
 			let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
 			assert_eq!((status, &answer["busy"]), (503, &serde_json::Value::Bool(true)), "{answer}");
 		}
@@ -2015,7 +1901,7 @@ mod tests {
 				Some(generation) => format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{GENERATION}: {generation}"),
 				None => "X-R-Object: 1\r\nX-R-Object-Token: test-proof".to_string(),
 			};
-			let (status, answer) = http::request_as(port, "POST", route, &header, body, Duration::from_secs(20)).unwrap();
+			let (status, answer) = http::request_as(port, "POST", route, &header, body, crate::testing::PATIENCE).unwrap();
 			(status, serde_json::from_slice::<serde_json::Value>(&answer).unwrap())
 		};
 		let batch = br#"{"jobs":[]}"#;
@@ -2029,7 +1915,7 @@ mod tests {
 		assert_eq!(send(Some(mine), "/batch", batch), (200, serde_json::json!({ "results": [] })), "the service meant takes the job");
 		assert_eq!(send(None, "/batch", batch), (200, serde_json::json!({ "results": [] })), "a job that names no service is taken");
 		// what asks about the service is answered whatever it names
-		let (status, _) = http::request_as(port, "GET", "/health", &format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{GENERATION}: other"), b"", Duration::from_secs(20)).unwrap();
+		let (status, _) = http::request_as(port, "GET", "/health", &format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{GENERATION}: other"), b"", crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 200);
 		server.join().unwrap();
 		assert_eq!(state.wakes.load(Ordering::SeqCst), 0);
@@ -2057,15 +1943,12 @@ mod tests {
 				answer(&server_state, &stream);
 			}
 		});
-		// `head` sent, and nothing more: the status the service answers with (0: none within 10 s, as a
-		// service that waits for the body announced)
+		// `head` sent, and nothing more: the status the service answers with (one that waits for the body
+		// announced never answers)
 		let send_head = |head: &str| -> (u16, String) {
 			let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-			stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 			let _ = std::io::Write::write_all(&mut stream, head.as_bytes());
-			let mut answer = Vec::new();
-			let _ = std::io::Read::read_to_end(&mut stream, &mut answer);
-			let answer = String::from_utf8_lossy(&answer).into_owned();
+			let answer = String::from_utf8_lossy(&heard(&stream)).into_owned();
 			(answer.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0), answer)
 		};
 		let huge = 400usize << 20;
@@ -2084,10 +1967,10 @@ mod tests {
 		assert_eq!(status, 431, "{answer:?}");
 		// a job nested past serde_json's recursion limit is an error, not a stack overflow
 		let nested = format!(r#"{{"input":"x","playback":{{"actions":[{{"at":0,"target":"x","set":{{"Transparency":{}{}}}}}]}}}}"#, "[".repeat(100_000), "]".repeat(100_000));
-		let (status, body) = http::request_as(port, "POST", "/render", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", nested.as_bytes(), Duration::from_secs(20)).unwrap();
+		let (status, body) = http::request_as(port, "POST", "/render", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", nested.as_bytes(), crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
 		assert!(String::from_utf8_lossy(&body).contains("recursion limit exceeded"), "{}", String::from_utf8_lossy(&body));
-		let (status, _) = http::request_as(port, "GET", "/health", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", b"", Duration::from_secs(20)).unwrap();
+		let (status, _) = http::request_as(port, "GET", "/health", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", b"", crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 200, "the service answers on");
 		server.join().unwrap();
 		assert_eq!((state.running.load(Ordering::SeqCst), state.done.load(Ordering::SeqCst), state.wakes.load(Ordering::SeqCst)), (0, 0, 0), "nothing of a refused request ran");
@@ -2117,11 +2000,8 @@ mod tests {
 		});
 		let send_head = |head: &str| -> (u16, serde_json::Value) {
 			let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-			stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 			let _ = std::io::Write::write_all(&mut stream, head.as_bytes());
-			let mut answer = Vec::new();
-			let _ = std::io::Read::read_to_end(&mut stream, &mut answer);
-			let answer = String::from_utf8_lossy(&answer).into_owned();
+			let answer = String::from_utf8_lossy(&heard(&stream)).into_owned();
 			let status = answer.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0);
 			(status, answer.split_once("\r\n\r\n").and_then(|(_, body)| serde_json::from_str(body).ok()).unwrap_or_default())
 		};
@@ -2130,8 +2010,8 @@ mod tests {
 		let (status, answer) = send_head(&job(""));
 		assert_eq!(status, 403, "{answer}");
 		assert!(answer["error"].as_str().unwrap().contains("so update it"), "{answer}");
-		assert_eq!(answer["nonce"], TEST_NONCE);
-		for wrong in [token::proof(&"ab".repeat(32), port, TEST_NONCE), "test-proo".to_string()] {
+		assert_eq!(answer["nonce"], TEST_NONCE.as_str());
+		for wrong in [token::proof(&"ab".repeat(32), port, &TEST_NONCE), "test-proo".to_string()] {
 			let (status, answer) = send_head(&job(&format!("{}: {wrong}\r\n", token::HEADER)));
 			assert_eq!(status, 403, "{answer}");
 			assert!(answer["error"].as_str().unwrap().contains("not this render service's"), "{answer}");
@@ -2185,7 +2065,7 @@ mod tests {
 	fn what_a_job_says_reaches_its_client_ahead_of_the_answer() {
 		// a job waiting for memory said so only to serve.log, while its caller saw nothing for minutes
 		let (port, server) = serve_once(&["render of a waits for memory: ...", "render of a starts after 3.0 s in the queue"]);
-		let (answer, heard) = send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nX-R-Object-Notes: 1\r\nX-R-Object-Setting: R_OBJECT_MEMORY_WAIT=5\r\nX-R-Object-Setting: PATH=x", Duration::from_secs(10));
+		let (answer, heard) = send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nX-R-Object-Notes: 1\r\nX-R-Object-Setting: R_OBJECT_MEMORY_WAIT=5\r\nX-R-Object-Setting: PATH=x", crate::testing::PATIENCE);
 		assert_eq!(answer.unwrap(), (200, br#"{"ok":true}"#.to_vec()));
 		assert_eq!(heard, ["render of a waits for memory: ...", "render of a starts after 3.0 s in the queue"]);
 		// the client's settings are its job's (only those a caller may give)
@@ -2193,7 +2073,7 @@ mod tests {
 		// a client that asks for no notes, or a job that says nothing, gets the plain answer
 		for (notes, header) in [(&["unheard"][..], "X-R-Object: 1\r\nX-R-Object-Token: test-proof"), (&[][..], "X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nX-R-Object-Notes: 1")] {
 			let (port, server) = serve_once(notes);
-			let (answer, heard) = send(port, header, Duration::from_secs(10));
+			let (answer, heard) = send(port, header, crate::testing::PATIENCE);
 			assert_eq!(answer.unwrap(), (200, br#"{"ok":true}"#.to_vec()));
 			assert!(heard.is_empty());
 			assert_eq!(server.join().unwrap(), None);
@@ -2205,39 +2085,42 @@ mod tests {
 		// sent, then the service went away (a crash) or gave no answer in time
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// (the second connection stays open until its client has given up, however long that takes)
+		let (gave_up, given_up) = std::sync::mpsc::channel::<()>();
 		let server = std::thread::spawn(move || {
 			let (stream, _) = listener.accept().unwrap();
 			http::read_request(&stream).unwrap();
 			drop(stream);
 			let (stream, _) = listener.accept().unwrap();
 			http::read_request(&stream).unwrap();
-			std::thread::sleep(Duration::from_millis(1500));
+			let _ = given_up.recv();
 		});
-		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(10)).0, Err(http::Unanswered::Closed(_))));
+		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", crate::testing::PATIENCE).0, Err(http::Unanswered::Closed(_))));
 		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_millis(300)).0, Err(http::Unanswered::TimedOut)));
+		drop(gave_up);
 		server.join().unwrap();
-		// nothing listening: not sent, which may be sent again
-		assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(1)).0, Err(http::Unanswered::NotSent(_))));
+		with_non_listening_port(|port| {
+			assert!(matches!(send(port, "X-R-Object: 1\r\nX-R-Object-Token: test-proof", Duration::from_secs(1)).0, Err(http::Unanswered::NotSent(_))));
+		});
 	}
 
 	#[test]
 	fn a_service_sees_its_client_go() {
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// (the client stays until the service has looked for it once, however long that takes)
+		let (seen, leaves) = std::sync::mpsc::channel::<()>();
 		let client = std::thread::spawn(move || {
 			let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
 			std::io::Write::write_all(&mut stream, b"POST /render HTTP/1.1\r\nHost: 127.0.0.1\r\nX-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nContent-Length: 2\r\n\r\n{}").unwrap();
-			std::thread::sleep(Duration::from_millis(300));
+			let _ = leaves.recv();
 		});
 		let (stream, _) = listener.accept().unwrap();
 		http::read_request(&stream).unwrap();
 		assert!(!http::closed(&stream), "the client is there");
+		drop(seen);
 		client.join().unwrap();
-		let deadline = Instant::now() + Duration::from_secs(5);
-		while !http::closed(&stream) {
-			assert!(Instant::now() < deadline, "the client's end was never seen");
-			std::thread::sleep(Duration::from_millis(20));
-		}
+		until("the client's end", || http::closed(&stream));
 	}
 
 	/// A service started with `--offline` keeps every request offline even without `X-R-Object-Offline: 1`,
@@ -2247,38 +2130,7 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("r-object-service-offline-flag-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(&dir).unwrap();
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: false, ..r_object_assets::AssetConfig::new(&dir) });
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(false),
-			build: "test-offline-build".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: true,
-			source: None,
-			idle: Duration::from_secs(60),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state_with(&dir, "test-offline-build", false, true);
 		let plain_request = http::Request { method: "POST".into(), path: "/render".into(), headers: vec![("x-r-object".into(), "1".into())], body: Vec::new() };
 		let offline = request_offline(&state, &plain_request);
 		assert!(offline, "service started with offline=true must treat requests without X-R-Object-Offline as offline");
@@ -2287,38 +2139,6 @@ mod tests {
 		assert_eq!(body["offline"], true, "counted must dispatch to the offline renderer when state.offline is true");
 		drop(state);
 		let _ = std::fs::remove_dir_all(&dir);
-	}
-
-	/// A legacy `+offline` successor detects when the unified service for its build is live and ready,
-	/// and does not mistake a shutting-down or unified service as superseded.
-	#[test]
-	fn legacy_offline_successor_detects_live_unified_service() {
-		assert_eq!(unified_build_for_legacy_offline("0.1.0-1-2+offline").as_deref(), Some("0.1.0-1-2"));
-		assert_eq!(unified_build_for_legacy_offline("0.1.0-1-2+deadbeef+offline").as_deref(), Some("0.1.0-1-2+deadbeef"));
-		assert_eq!(unified_build_for_legacy_offline("0.1.0-1-2"), None);
-
-		let state_dir = std::env::temp_dir().join(format!("r-object-legacy-offline-retire-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state_dir);
-		std::fs::create_dir_all(services_dir(&state_dir)).unwrap();
-
-		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-		let port = listener.local_addr().unwrap().port();
-		let server = std::thread::spawn(move || {
-			for body in [br#"{"ok":true,"shuttingDown":false}"#.as_slice(), br#"{"ok":true,"shuttingDown":true}"#.as_slice()] {
-				let (stream, _) = listener.accept().unwrap();
-				let _ = http::read_request(&stream);
-				let _ = http::write_response(&stream, 200, "application/json", body);
-			}
-		});
-		let info = ServiceInfo { port, pid: std::process::id(), build: "0.1.0-1-2".into(), started: unix_now(), source: None, nonce: String::new() };
-		std::fs::write(build_info_path(&state_dir, &info.build), serde_json::to_string(&info).unwrap()).unwrap();
-
-		assert!(legacy_offline_superseded(&state_dir, "0.1.0-1-2+offline"), "live unified service must supersede legacy +offline");
-		assert!(!legacy_offline_superseded(&state_dir, "0.1.0-1-2"), "unified service must never supersede itself");
-		assert!(!legacy_offline_superseded(&state_dir, "0.1.0-1-2+offline"), "shutting-down unified service must not supersede legacy +offline");
-
-		server.join().unwrap();
-		let _ = std::fs::remove_dir_all(&state_dir);
 	}
 
 	/// Request bodies over the old 64 MiB limit stream cleanly through `http::read_request`, and
@@ -2345,12 +2165,12 @@ mod tests {
 		let mut payload = vec![b'x'; large_len];
 		payload[0] = b'a';
 		payload[large_len - 1] = b'z';
-		let (status, body) = http::request_hearing(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &payload, Duration::from_secs(30), &mut |_| {}).expect("65 MiB request must succeed");
+		let (status, _, body) = http::request_hearing_tagged(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &payload, crate::testing::PATIENCE, &mut |_| {}).expect("65 MiB request must succeed");
 		assert_eq!(status, 200);
 		assert_eq!(body, br#"{"ok":true}"#);
 
 		let big_rejected = vec![b'y'; 4 << 20];
-		let (status, body) = http::request_hearing(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &big_rejected, Duration::from_secs(10), &mut |_| {}).expect("client must read early refusal response");
+		let (status, _, body) = http::request_hearing_tagged(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &big_rejected, crate::testing::PATIENCE, &mut |_| {}).expect("client must read early refusal response");
 		assert_eq!(status, 413);
 		assert!(String::from_utf8_lossy(&body).contains("refused for test"), "{}", String::from_utf8_lossy(&body));
 		server.join().unwrap();
@@ -2375,38 +2195,7 @@ mod tests {
 		});
 		std::fs::write(&playback_path, playback_json.to_string()).unwrap();
 
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(false),
-			build: "test-playback-file".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: true,
-			source: None,
-			idle: Duration::from_secs(60),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state(&dir, "test-playback-file");
 
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
@@ -2470,32 +2259,34 @@ mod tests {
 		// 4. An over-limit request body well above Windows' TCP socket buffers (16 MiB against a
 		//    64 KiB server limit) must still return HTTP 413 with a clear refusal naming `playbackFile`.
 		let oversized = vec![b'a'; 16 * 1024 * 1024];
-		let (status, body) = http::request_hearing(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &oversized, Duration::from_secs(15), &mut |_| {}).expect("client must read 413 refusal even for 16 MiB body");
+		let (status, _, body) = http::request_hearing_tagged(port, "POST", "/video", "X-R-Object: 1\r\nX-R-Object-Token: test-proof", &oversized, crate::testing::PATIENCE, &mut |_| {}).expect("client must read 413 refusal even for 16 MiB body");
 		assert_eq!(status, 413, "expected 413 Payload Too Large, got {status}: {}", String::from_utf8_lossy(&body));
 		let refusal: serde_json::Value = serde_json::from_slice(&body).unwrap();
 		let error = refusal["error"].as_str().unwrap_or("");
 		assert!(error.contains("16777216") && error.contains("65536") && error.contains("playbackFile"), "unexpected 413 message: {error}");
 
-		// 5. A paced oversized body (4 MiB sent over ~750 ms, far past the old 250 ms drain cap)
-		//    must still be drained cleanly without a TCP RST so the client reads HTTP 413.
+		// 5. A paced oversized body (4 MiB sent over 1.3 s, far past the old 250 ms drain cap)
+		//    must still be drained cleanly without a TCP RST so the client reads HTTP 413, also when the
+		//    client pauses halfway for longer than one read waits (250 ms). In few pieces: on a busy PC
+		//    each pause ends up to 0.7 s late, and the server drains for 10 s.
 		{
 			use std::io::{BufRead, BufReader, Read, Write};
 			let total = 4 * 1024 * 1024usize;
 			let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-			stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 			stream.set_nodelay(true).unwrap();
 			let head = format!("POST /video HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-R-Object: 1\r\nX-R-Object-Token: test-proof\r\nContent-Type: application/json\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
 			stream.write_all(head.as_bytes()).unwrap();
-			let chunk = vec![b'b'; 64 * 1024];
+			let chunk = vec![b'b'; 512 * 1024];
 			let chunks = total / chunk.len();
 			for i in 0..chunks {
 				stream.write_all(&chunk).unwrap_or_else(|err| panic!("server reset connection before draining paced 413 body at chunk {i}/{chunks}: {err}"));
 				if i + 1 < chunks {
-					std::thread::sleep(Duration::from_millis(12));
+					std::thread::sleep(Duration::from_millis(if i == chunks / 2 { 700 } else { 100 }));
 				}
 			}
 			stream.flush().unwrap();
-			let mut reader = BufReader::new(stream);
+			let answer = heard(&stream);
+			let mut reader = BufReader::new(answer.as_slice());
 			let mut status_line = String::new();
 			reader.read_line(&mut status_line).expect("client must read 413 status line after slow paced body");
 			assert!(status_line.contains(" 413 "), "expected HTTP 413 status line, got {status_line:?}");
@@ -2539,38 +2330,7 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("r-object-quiet-release-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(&dir).unwrap();
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(false),
-			build: "test-quiet-release".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: true,
-			source: None,
-			idle: Duration::from_secs(600),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state(&dir, "test-quiet-release");
 		let awake = state.awake().unwrap();
 		assert_eq!(state.wakes.load(Ordering::SeqCst), 1);
 		// Simulate 5 s idle (before 10 s `R_OBJECT_QUIET_RELEASE`): stays awake.
@@ -2579,12 +2339,14 @@ mod tests {
 		*state.last_wake.lock() = five_ago;
 		assert!(state.go_dormant_with(Duration::from_secs(10), false).is_none(), "must stay awake before quiet_release elapses");
 		assert!(state.awake_now().is_some());
+		let held = Arc::downgrade(&awake);
 		drop(awake);
-		// Once `quiet_release` elapses, `go_dormant_with(..., false)` drops the GPU device in-process
-		// immediately (no child process spawned, no 90 s handover wait).
-		let started = Instant::now();
+		// Once `quiet_release` elapses, `go_dormant_with(..., false)` drops the GPU device in-process, done
+		// when it returns. No child process is started and waited for (90 s): a start opens its log first.
+		// (How long the driver takes to close the device is its own: 13.8 s once, right after a game.)
 		let note = state.go_dormant_with(Duration::from_secs(1), false).expect("must drop awake device once quiet_release elapses");
-		assert!(started.elapsed() < Duration::from_secs(5), "in-process dormant release took too long: {:?}", started.elapsed());
+		assert_eq!(held.strong_count(), 0, "the renderer is gone once it returns");
+		assert!(!dir.join("serve.log").exists(), "handover=false must not try to start a dormant copy");
 		assert!(note.contains("dormant, the GPU device"), "unexpected dormant note: {note}");
 		assert!(!state.handed_over.load(Ordering::SeqCst), "handover=false must not spawn a dormant copy");
 		assert!(state.awake_now().is_none(), "device should be released once quiet_release elapses");
@@ -2599,38 +2361,7 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("r-object-shutdown-gen-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(&dir).unwrap();
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
-		let state = Arc::new_cyclic(|me| State {
-			me: me.clone(),
-			adapter,
-			adapter_info,
-			assets,
-			awake: RwLock::new(None),
-			waking: Mutex::new(()),
-			wakes: AtomicU64::new(0),
-			wake_ms: AtomicU64::new(0),
-			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
-			gpu: crate::budget::GpuGate::default(),
-			started: Instant::now(),
-			last_activity: Mutex::new(Instant::now()),
-			last_job: Mutex::new(Instant::now()),
-			running: AtomicU64::new(0),
-			done: AtomicU64::new(0),
-			failed: AtomicU64::new(0),
-			shutting_down: AtomicBool::new(false),
-			build: "test-shutdown-gen".into(),
-			warming: AtomicBool::new(false),
-			state_dir: dir.clone(),
-			offline: true,
-			source: None,
-			idle: Duration::from_secs(60),
-			handed_over: AtomicBool::new(false),
-			nonce: TEST_NONCE.into(),
-			proof: TEST_PROOF.into(),
-		});
+		let state = dormant_state(&dir, "test-shutdown-gen");
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let server_state = state.clone();
@@ -2641,7 +2372,7 @@ mod tests {
 			}
 		});
 		let stale_header = format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{GENERATION}: wrong-build-0-0");
-		let (status, body) = http::request_as(port, "POST", "/shutdown", &stale_header, b"{}", Duration::from_secs(5)).unwrap();
+		let (status, body) = http::request_as(port, "POST", "/shutdown", &stale_header, b"{}", crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 409, "stale shutdown must be refused: {}", String::from_utf8_lossy(&body));
 		let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 		assert_eq!(json["stale"], true);
@@ -2649,7 +2380,7 @@ mod tests {
 
 		let mine = generation_of(&state.build, std::process::id(), started_at());
 		let good_header = format!("X-R-Object: 1\r\nX-R-Object-Token: test-proof\r\n{GENERATION}: {mine}");
-		let (status, _) = http::request_as(port, "POST", "/shutdown", &good_header, b"{}", Duration::from_secs(5)).unwrap();
+		let (status, _) = http::request_as(port, "POST", "/shutdown", &good_header, b"{}", crate::testing::PATIENCE).unwrap();
 		assert_eq!(status, 200);
 		assert!(state.shutting_down.load(Ordering::SeqCst));
 		server.join().unwrap();

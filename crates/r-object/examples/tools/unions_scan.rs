@@ -2,8 +2,10 @@
 //! MeshData2, ChildData, ChildData2, AssetId, PhysicalConfigData, ...) and with which flags.
 //!
 //! ```text
-//! cargo run -p r-object --release --example tools -- unions_scan <files...> [--all] [--props]
+//! cargo run -p r-object --release --example tools -- unions_scan <files...> [--all] [--props] [--solids <folder>]
 //! ```
+//!
+//! `--solids` writes the solid that each listed union nobody published keeps into a folder.
 
 use std::collections::BTreeMap;
 
@@ -14,13 +16,10 @@ fn size_of(value: &Variant) -> String {
 	match value {
 		Variant::BinaryString(bytes) => format!("{} B", AsRef::<[u8]>::as_ref(bytes).len()),
 		Variant::SharedString(shared) => format!("{} B shared", shared.data().len()),
-		Variant::String(text) => format!("{:?}", if text.len() > 40 { &text[..40] } else { text }),
+		Variant::String(text) => format!("{:?}", crate::clipped(text, 40)),
 		Variant::ContentId(id) => format!("{:?}", id.as_str()),
 		Variant::Content(content) => format!("{:?}", content),
-		other => {
-			let text = format!("{other:?}");
-			if text.len() > 60 { text[..60].to_string() } else { text }
-		}
+		other => crate::clipped(&format!("{other:?}"), 60).to_string(),
 	}
 }
 
@@ -37,12 +36,15 @@ pub fn main() -> anyhow::Result<()> {
 	let mut files = Vec::new();
 	let (mut all, mut show_props) = (false, false);
 	let mut decode = Vec::new();
+	let mut solids = None;
+	let mut written = 0;
 	let mut args = std::env::args().skip(1);
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
 			"--all" => all = true,
 			"--props" => show_props = true,
-			"--decode" => decode.extend(args.next()),
+			"--decode" => decode.extend(args.next().map(|uri| r_object_assets::typed_uri(&uri))),
+			"--solids" => solids = Some(std::path::PathBuf::from(args.next().expect("a folder after --solids"))),
 			_ => files.push(arg),
 		}
 	}
@@ -96,7 +98,8 @@ pub fn main() -> anyhow::Result<()> {
 		for &referent in unions.iter().take(if all { usize::MAX } else { 6 }) {
 			let instance = document.dom.get_by_ref(referent).expect("union");
 			let path = document.path_of(referent);
-			let short = if path.len() > 70 { format!("...{}", &path[path.len() - 67..]) } else { path };
+			let left_out = path.chars().count().saturating_sub(67);
+			let short = if left_out > 3 { format!("...{}", path.chars().skip(left_out).collect::<String>()) } else { path };
 			let source = if props::binary(instance, "MeshData2").is_some() { "MeshData2" } else if props::content(instance, &["Content", "AssetId"]).is_some() { "Content" } else { "-" };
 			let children: Vec<String> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).map(|child| child.class.to_string()).collect();
 			println!(
@@ -120,14 +123,19 @@ pub fn main() -> anyhow::Result<()> {
 					Err(error) => println!("      ChildData: {error:#}"),
 				}
 			}
-			// an unpublished union keeps its solid in SolidMeshHolder (a NetAssetRef): dump it
+			// an unpublished union keeps its solid in SolidMeshHolder (a NetAssetRef). Numbered: most unions are called Union
 			if let Some(Variant::NetAssetRef(holder)) = instance.properties.get(&rbx_dom_weak::ustr("SolidMeshHolder")) {
 				let data = holder.data();
 				if !data.is_empty() {
-					let name = format!("out/geometry/solid-{}.bin", instance.name);
-					std::fs::create_dir_all("out/geometry")?;
-					std::fs::write(&name, data)?;
-					println!("      SolidMeshHolder: {} bytes -> {name}", data.len());
+					let mut line = format!("      SolidMeshHolder: {} bytes", data.len());
+					if let Some(folder) = &solids {
+						written += 1;
+						let name = folder.join(format!("solid-{written}.bin"));
+						std::fs::create_dir_all(folder)?;
+						std::fs::write(&name, data)?;
+						line += &format!(" -> {}", name.display());
+					}
+					println!("{line}");
 				}
 			}
 			if show_props {

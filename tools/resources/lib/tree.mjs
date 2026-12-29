@@ -57,7 +57,8 @@ export function cpuMask(count) {
 }
 
 // Measures `argv` run in `cwd` with `env`. Its stdout and stderr go to `log`. `onSample` is called about once a second
-// while it runs (the folder watcher's sampling). `cpus` holds the tree to that many CPUs (Windows: the job's
+// while it runs (the folder watcher's sampling). A process still running `lingerMs` after the command ended was left
+// running; one that ends within it was shutting down. `cpus` holds the tree to that many CPUs (Windows: the job's
 // affinity; Linux: taskset when it is installed; macOS has no way to).
 export async function measure({ argv, cwd, env, log, toolsDir, lingerMs = 5000, onSample, cpus = 0 }) {
 	fs.mkdirSync(path.dirname(log), { recursive: true });
@@ -67,9 +68,9 @@ export async function measure({ argv, cwd, env, log, toolsDir, lingerMs = 5000, 
 		if (process.platform === "linux") {
 			const mask = cpuMask(cpus);
 			const taskset = mask && spawnSync("taskset", ["--version"]).status === 0;
-			return await measureLinux({ argv: taskset ? ["taskset", mask.toString(16), ...argv] : argv, cwd, env, log });
+			return await measureLinux({ argv: taskset ? ["taskset", mask.toString(16), ...argv] : argv, cwd, env, log, lingerMs });
 		}
-		if (process.platform === "darwin") return await measureMac({ argv, cwd, env, log });
+		if (process.platform === "darwin") return await measureMac({ argv, cwd, env, log, lingerMs });
 		throw new Error(`tools/resources: no process measurement for ${process.platform}`);
 	} finally {
 		if (ticker) clearInterval(ticker);
@@ -92,7 +93,6 @@ async function measureWindows({ argv, cwd, env, log, toolsDir, lingerMs, mask })
 	const raw = JSON.parse(fs.readFileSync(stats, "utf8"));
 	fs.rmSync(stats, { force: true });
 	return {
-		platform: "win32",
 		exitCode: raw.exitCode,
 		wallMs: raw.wallMs,
 		cpuMs: raw.cpuUserMs + raw.cpuKernelMs,
@@ -103,7 +103,6 @@ async function measureWindows({ argv, cwd, env, log, toolsDir, lingerMs, mask })
 		peakWorkingSetMax: raw.peakWorkingSetMax,
 		peakWorkingSetSum: raw.peakWorkingSetSum,
 		peakPrivateSum: raw.peakPrivateSum,
-		peakPrivateMax: raw.peakPrivateMax,
 		peakHandlesMax: raw.peakHandlesMax,
 		ioReadBytes: raw.ioReadBytes,
 		ioWriteBytes: raw.ioWriteBytes,
@@ -166,9 +165,8 @@ function readTotals(file, ended) {
 	return text;
 }
 
-async function measureLinux({ argv, cwd, env, log }) {
+async function measureLinux({ argv, cwd, env, log, lingerMs }) {
 	const ticks = Number(spawnSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).stdout.trim()) || 100;
-	const pageSize = Number(spawnSync("getconf", ["PAGESIZE"], { encoding: "utf8" }).stdout.trim()) || 4096;
 	const totals = totalsFile();
 	const out = fs.openSync(log, "w");
 	const started = performance.now();
@@ -178,10 +176,10 @@ async function measureLinux({ argv, cwd, env, log }) {
 	const script = '"$@"; status=$?; { cat /proc/$$/stat; echo; cat /proc/$$/io; } > "$RESOURCES_TOTALS" 2>/dev/null; exit $status';
 	const child = spawn("/bin/sh", ["-c", script, "resources", ...argv], { cwd, env: { ...env, RESOURCES_TOTALS: totals }, stdio: ["ignore", out, out] });
 	const seen = new Map();
-	let peakSum = 0, peakFds = 0, peakLive = 0, peakSumFds = 0;
+	let peakSum = 0, peakFds = 0, peakLive = 0;
 	const sample = () => {
 		const tree = descendants(child.pid);
-		let sum = 0, sumFds = 0;
+		let sum = 0;
 		for (const pid of tree) {
 			const status = readProc(pid, "status");
 			if (!status) continue;
@@ -198,10 +196,8 @@ async function measureLinux({ argv, cwd, env, log }) {
 			entry.fds = Math.max(entry.fds, fds);
 			seen.set(pid, entry);
 			sum += rss;
-			sumFds += fds;
 		}
 		peakSum = Math.max(peakSum, sum);
-		peakSumFds = Math.max(peakSumFds, sumFds);
 		peakLive = Math.max(peakLive, tree.length);
 	};
 	const timer = setInterval(sample, INTERVAL_MS);
@@ -216,7 +212,6 @@ async function measureLinux({ argv, cwd, env, log }) {
 	const cpuUser = (num(11) + num(13)) / ticks * 1000, cpuKernel = (num(12) + num(14)) / ticks * 1000;
 	for (const entry of seen.values()) peakFds = Math.max(peakFds, entry.fds);
 	return {
-		platform: "linux",
 		exitCode: code ?? (signal ? 128 : 1),
 		wallMs,
 		cpuMs: cpuUser + cpuKernel,
@@ -231,28 +226,39 @@ async function measureLinux({ argv, cwd, env, log }) {
 		// wchar/rchar: every byte passed to write()/read(), the same thing Windows' I/O accounting counts
 		ioReadBytes: ioField(text, "rchar"),
 		ioWriteBytes: ioField(text, "wchar"),
-		ioStorageWriteBytes: ioField(text, "write_bytes"),
-		leftRunning: endLeftovers(seen),
+		leftRunning: endLeftovers(await lingering([...seen.values()], stillRuns, lingerMs)),
 		missing: ["peakPrivateSum"],
-		pageSize,
 	};
 }
 
-// Processes of the tree still alive after its command ended (the same pid with the same start time), ended now as a job
-// object would end them on Windows
-function endLeftovers(seen) {
-	let left = 0;
-	for (const entry of seen.values()) {
-		const stat = readProc(entry.pid, "stat");
-		if (!stat || statFields(stat)[19] !== entry.start) continue;
-		left++;
+// Those of `processes` that `runs` still finds `lingerMs` from now, given back as soon as there are none
+async function lingering(processes, runs, lingerMs) {
+	const until = performance.now() + lingerMs;
+	let left = processes.filter(runs);
+	while (left.length && performance.now() < until) {
+		await new Promise(resolve => setTimeout(resolve, INTERVAL_MS));
+		left = left.filter(runs);
+	}
+	return left;
+}
+
+// Whether a sampled process is still there: the same pid with the same start time, and not only waiting to be reaped
+function stillRuns(entry) {
+	const stat = readProc(entry.pid, "stat");
+	const fields = stat && statFields(stat);
+	return Boolean(fields) && fields[19] === entry.start && fields[0] !== "Z";
+}
+
+// Ends what was left running, as a job object would on Windows, and says how many there were
+function endLeftovers(left) {
+	for (const entry of left) {
 		try {
 			process.kill(entry.pid, "SIGKILL");
 		} catch {
 			// already gone
 		}
 	}
-	return left;
+	return left.length;
 }
 
 // The processes below `root` now (from each process's parent id)
@@ -288,7 +294,7 @@ function collect(root, parents) {
 	return out;
 }
 
-async function measureMac({ argv, cwd, env, log }) {
+async function measureMac({ argv, cwd, env, log, lingerMs }) {
 	const totals = totalsFile();
 	const out = fs.openSync(log, "w");
 	const started = performance.now();
@@ -317,7 +323,6 @@ async function measureMac({ argv, cwd, env, log }) {
 	const value = label => Number((text.match(new RegExp(`(\\d+)\\s+${label}`)) || [0, 0])[1]);
 	const seconds = label => Number((text.match(new RegExp(`([\\d.]+)\\s+${label}`)) || [0, 0])[1]) * 1000;
 	return {
-		platform: "darwin",
 		exitCode: code ?? (signal ? 128 : 1),
 		wallMs,
 		cpuMs: seconds("user") + seconds("sys"),
@@ -331,9 +336,7 @@ async function measureMac({ argv, cwd, env, log }) {
 		peakHandlesMax: null,
 		ioReadBytes: null,
 		ioWriteBytes: null,
-		blockReads: value("block input operations"),
-		blockWrites: value("block output operations"),
-		leftRunning: [...seen].filter(pid => spawnSync("ps", ["-p", String(pid)], { encoding: "utf8" }).status === 0).length,
+		leftRunning: (await lingering([...seen], pid => spawnSync("ps", ["-p", String(pid)], { encoding: "utf8" }).status === 0, lingerMs)).length,
 		missing: ["peakPrivateSum", "peakHandlesMax", "ioReadBytes", "ioWriteBytes"],
 	};
 }

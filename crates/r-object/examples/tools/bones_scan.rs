@@ -100,7 +100,7 @@ pub fn main() -> anyhow::Result<()> {
 		match arg.as_str() {
 			"--bones" => every_bone = true,
 			"--tree" => tree = args.next(),
-			"--mesh" => meshes.extend(args.next()),
+			"--mesh" => meshes.extend(args.next().map(|uri| r_object_assets::typed_uri(&uri))),
 			_ => files.push(arg),
 		}
 	}

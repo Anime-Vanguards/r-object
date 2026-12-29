@@ -64,14 +64,26 @@ impl Warmer {
 	}
 }
 
+/// Runs `batch` again and again until [`BURST`] has passed by `now`, `stop` says a job began or a batch says it failed;
+/// returns each batch's time and the whole burst's.
+fn repeat(now: impl Fn() -> Instant, stop: impl Fn() -> bool, mut batch: impl FnMut() -> bool) -> (Vec<Duration>, Duration) {
+	let start = now();
+	let mut batches = Vec::new();
+	while now() - start < BURST && !stop() {
+		let began = now();
+		if !batch() {
+			break;
+		}
+		batches.push(now() - began);
+	}
+	(batches, now() - start)
+}
+
 /// Keeps the GPU busy for up to [`BURST`] or until `stop` says a job began; returns each batch's
 /// time and the whole burst's.
 pub(crate) fn burst(gpu: &Gpu, warmer: &OnceLock<Warmer>, stop: impl Fn() -> bool) -> (Vec<Duration>, Duration) {
 	let warmer = warmer.get_or_init(|| Warmer::new(gpu));
-	let start = Instant::now();
-	let mut batches = Vec::new();
-	while start.elapsed() < BURST && !stop() {
-		let batch = Instant::now();
+	repeat(Instant::now, stop, || {
 		let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("r-object warm") });
 		{
 			let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("r-object warm"), timestamp_writes: None });
@@ -81,27 +93,45 @@ pub(crate) fn burst(gpu: &Gpu, warmer: &OnceLock<Warmer>, stop: impl Fn() -> boo
 			pass.dispatch_workgroups(WORKGROUPS, 1, 1);
 		}
 		let submitted = gpu.submit([encoder.finish()]);
-		if gpu.wait_for(submitted).is_err() {
-			break;
-		}
-		batches.push(batch.elapsed());
-	}
-	(batches, start.elapsed())
+		gpu.wait_for(submitted).is_ok()
+	})
 }
 
 #[cfg(test)]
 mod tests {
+	use std::cell::Cell;
+
 	use super::*;
 
+	/// The burst stops between batches, so within one of them past [`BURST`], and with the batch a job starts in. On a
+	/// clock of the test's own, which only the batches move: by the machine's, what a busy one did between two batches
+	/// counted as the burst's.
 	#[test]
-	fn a_burst_is_bounded_and_ends_when_a_job_starts() {
+	fn a_burst_ends_within_a_batch_of_its_time_or_of_a_jobs_start() {
+		let clock = Cell::new(Instant::now());
+		let each = Duration::from_millis(120);
+		let batch = || {
+			clock.set(clock.get() + each);
+			true
+		};
+		assert_eq!(repeat(|| clock.get(), || false, batch), (vec![each; 5], each * 5));
+		assert_eq!(repeat(|| clock.get(), || true, batch), (vec![], Duration::ZERO));
+		let ran = Cell::new(0);
+		let counted = || {
+			ran.set(ran.get() + 1);
+			batch()
+		};
+		assert_eq!(repeat(|| clock.get(), || ran.get() == 2, counted), (vec![each; 2], each * 2));
+		assert_eq!(repeat(|| clock.get(), || false, || false), (vec![], Duration::ZERO), "a batch the GPU lost ends the burst");
+	}
+
+	#[test]
+	fn a_burst_keeps_the_gpu_busy_until_a_job_starts() {
 		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
 		let warmer = OnceLock::new();
 		let (batches, took) = burst(&gpu, &warmer, || false);
 		assert!(!batches.is_empty());
-		// it stops between batches, so within one of them past BURST (a software adapter's takes seconds)
-		let slowest = batches.iter().max().copied().unwrap_or_default();
-		assert!(took < BURST + slowest + Duration::from_millis(250), "{took:?}");
+		assert!(took >= BURST, "the burst ended after {took:?}");
 		let (batches, _) = burst(&gpu, &warmer, || true);
 		assert!(batches.is_empty());
 	}

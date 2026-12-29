@@ -23,6 +23,14 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
 
 ## Code adapted from other projects
 
+- `vendor/rbx_dom_weak`: [rbx_dom_weak](https://github.com/rojo-rbx/rbx-dom) 4.2.0 by Lucien Greathouse, Micah Reid and Ken
+  Loeffler, licensed MIT, with the change its README names.
+- `vendor/rbx_binary`: [rbx_binary](https://github.com/rojo-rbx/rbx-dom) 3.0.1 by Lucien Greathouse, Micah Reid and Ken
+  Loeffler, licensed MIT, with the change its README names.
+- `vendor/rbx_types`: [rbx_types](https://github.com/rojo-rbx/rbx-dom) 3.2.0 by Lucien Greathouse, Micah Reid and Ken
+  Loeffler, licensed MIT, with the change its README names.
+- `vendor/ustr`: [ustr](https://github.com/anderslanglands/ustr) 1.1.0 by Anders Langlands, licensed BSD-2-Clause-Patent
+  (`vendor/ustr/LICENSE.md`), with the change its README names.
 - `crates/r-object-mesh/src/union.rs`: the union mesh data layouts are adapted from
   [rbx_mesh](https://github.com/krakow10/rbx_mesh) by krakow10, licensed MIT OR Apache-2.0; used here
   under its MIT license, below (the license names no holder; the crate's author is krakow10).
@@ -57,9 +65,27 @@ Studio) at run time, and assets are downloaded from Roblox on demand into the us
   2010-2022 NVIDIA Corporation, under the MIT license above. The encoder itself is the installed
   driver's; none of it is distributed with r-object.
 
+- `crates/r-object-image/src/relief.rs`: the alpha half of a normal map's and an image's blocks (`least_error_block`,
+  `least_squares`) follows `QuickCompressDXT.cpp` of the
+  [NVIDIA Texture Tools](https://github.com/castano/nvidia-texture-tools) at aeddd65f81d3, Copyright (c)
+  2009-2011 Ignacio Castano, Copyright (c) 2007-2009 NVIDIA Corporation, under the MIT license above.
+
+- `crates/r-object/src/render/blend_order.rs`: the order of more than 32 see-through things follows the steps of `std::sort` in
+  `stl/inc/algorithm` of [Microsoft's C++ Standard Library](https://github.com/microsoft/STL) at e1ed302683e5, Copyright (c)
+  Microsoft Corporation, licensed Apache-2.0 WITH LLVM-exception (https://llvm.org/LICENSE.txt). It is written anew in Rust,
+  with a stable sort in place of its insertion sort and its heap sort.
+
 - `crates/r-object-image/src/bc.rs`: the BCn decoders follow the arithmetic of
   [bcdec](https://github.com/iOrange/bcdec) by iOrange, licensed MIT OR Unlicense; used here
   under the Unlicense. The tests compare against the `bcdec_rs` crate (MIT), a dev-dependency.
+  Its `drawn_palette`, a BC1 block's colours as an NVIDIA card blends them, follows `evaluatePaletteNV5x` in
+  `src/nvimage/BlockDXT.cpp` of the [NVIDIA Texture Tools](https://github.com/castano/nvidia-texture-tools) at aeddd65f81d3,
+  Copyright NVIDIA Corporation 2007 -- Ignacio Castano, under the MIT license above.
+
+- `crates/r-object/shaders/ao.wgsl`: the ambient occlusion's blur and upsampling have the form of
+  `AoBlurAndUpsampleCS.hlsli` in MiniEngine, part of Microsoft's
+  [DirectX-Graphics-Samples](https://github.com/microsoft/DirectX-Graphics-Samples), Copyright (c) 2015
+  Microsoft, under the MIT license above. The figures in it are r-object's own fits.
 
 ## Distributing a binary
 

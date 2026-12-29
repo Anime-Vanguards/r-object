@@ -2,7 +2,7 @@
 //! chains; BC1-BC5/BC7 kept as blocks, uncompressed formats converted to RGBA8.
 
 use crate::pixel::{self, Uncompressed};
-use crate::{Container, Image, ImageError, PixelFormat, layout};
+use crate::{Container, Declared, Image, ImageError, PixelFormat, layout};
 
 const DDSD_DEPTH: u32 = 0x0080_0000;
 const DDPF_ALPHAPIXELS: u32 = 0x1;
@@ -52,7 +52,20 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 	u32::from_le_bytes(b)
 }
 
-pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageError> {
+/// The format and size a file has.
+struct Shape {
+	resolved: Resolved,
+	width: u32,
+	height: u32,
+	depth: u32,
+	/// A cube map's faces among them
+	layers: u32,
+	cube: bool,
+	data_offset: usize,
+}
+
+/// The header's part of [`decode`], refusing what it refuses.
+fn shape(bytes: &[u8], limit: layout::Limit) -> Result<Shape, ImageError> {
 	if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
 		return Err(corrupt("truncated header"));
 	}
@@ -61,7 +74,6 @@ pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageE
 	let height = header(8);
 	let width = header(12);
 	let depth_field = header(20);
-	let mip_field = header(24);
 	let pf_flags = header(76);
 	let pf_fourcc = header(80);
 	let pf_bits = header(84);
@@ -121,7 +133,21 @@ pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageE
 	if width == 0 || height == 0 {
 		return Err(corrupt("zero size"));
 	}
-	layout::check_dimensions(Container::Dds, width, height, depth, layers)?;
+	limit.check(Container::Dds, width, height, depth, layers)?;
+	Ok(Shape { resolved, width, height, depth, layers, cube, data_offset })
+}
+
+/// What [`decode`] gives, by the header ([`crate::declared`]).
+pub(crate) fn declared(bytes: &[u8], limit: layout::Limit) -> Option<Declared> {
+	let Shape { resolved, width, height, depth, layers, .. } = shape(bytes, limit).ok()?;
+	let format = if let Source::Block(format) = resolved.source { format } else { PixelFormat::Rgba8 };
+	Some(Declared { width, height, depth, layers, bytes: layout::chain_bytes(format, width, height, depth, layers) })
+}
+
+pub(crate) fn decode(bytes: &[u8], container: Container, limit: layout::Limit) -> Result<Image, ImageError> {
+	let Shape { resolved, width, height, depth, layers, cube, data_offset } = shape(bytes, limit)?;
+	let header = |offset: usize| u32_at(bytes, 4 + offset);
+	let (mip_field, pf_flags, pf_fourcc, pf_bits) = (header(24), header(76), header(80), header(84));
 	let full_chain = layout::full_chain_len(width, height, depth);
 	let level_count = mip_field.clamp(1, full_chain);
 
@@ -363,6 +389,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_files_decoded_size_is_read_from_its_header() {
+		// (gray, a byte a texel, is four once decoded; a cube map's six faces count)
+		let gray = |width, height, caps2| legacy_header(width, height, 1, DDPF_LUMINANCE, b"\0\0\0\0", 8, [0xff, 0, 0, 0], caps2);
+		assert_eq!(crate::declared(&gray(4096, 1, 0)).unwrap().bytes, 8191 * 4);
+		let cube = crate::declared(&gray(4, 4, DDSCAPS2_CUBEMAP | DDSCAPS2_CUBEMAP_FACES)).unwrap();
+		assert_eq!((cube.layers, cube.bytes), (6, 21 * 4 * 6));
+		let mut volume = gray(4, 4, DDSCAPS2_VOLUME);
+		volume[24] = 4;
+		let volume = crate::declared(&volume).unwrap();
+		assert_eq!((volume.depth, volume.bytes), (4, (64 + 8 + 1) * 4));
+		// what decoding refuses is no image
+		assert_eq!(crate::declared(&gray(0, 4, 0)), None);
+		assert_eq!(crate::declared(&legacy_header(4, 4, 1, DDPF_FOURCC, b"DX10", 0, [0; 4], 0)), None);
+	}
+
+	#[test]
 	fn bgra8_converts_and_scans_alpha() {
 		let masks = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000];
 		let mut file = legacy_header(2, 1, 1, DDPF_RGB | DDPF_ALPHAPIXELS, b"\0\0\0\0", 32, masks, 0);
@@ -437,6 +479,21 @@ mod tests {
 		let image = crate::decode(&file).unwrap();
 		assert_eq!((image.format, image.srgb), (PixelFormat::Bc7, Some(true)));
 		assert!(image.has_alpha);
+	}
+
+	/// A size past the limit is refused by its header, and one the file doesn't hold before memory is taken for it.
+	#[test]
+	fn a_claimed_size_is_checked_before_the_levels() {
+		let error = |bytes: &[u8]| crate::decode(bytes).unwrap_err().to_string();
+		let claiming = |width: u32, height: u32| legacy_header(width, height, 1, DDPF_FOURCC, b"DXT1", 0, [0; 4], 0);
+		assert_eq!(error(&claiming(16_388, 4)), "unsupported Dds image: too large: 16388x4, at most 16384 a side");
+		assert_eq!(error(&claiming(16_384, 16_384)), "corrupt Dds image: 0 data bytes, 134217728 expected");
+		let mut wide = claiming(8196, 4);
+		wide.extend_from_slice(&[0; 2049 * 8]);
+		assert_eq!(crate::decode(&wide).unwrap().width, 8196);
+		assert_eq!(crate::Origin::Download.decode(&wide).unwrap_err().to_string(), "unsupported Dds image: too large: 8196x4, at most 8192 a side");
+		// a decoder takes it as a file, so what it takes is said whoever asks
+		assert_eq!(crate::declared(&wide).unwrap().bytes, layout::chain_bytes(PixelFormat::Bc1, 8196, 4, 1, 1));
 	}
 
 	#[test]

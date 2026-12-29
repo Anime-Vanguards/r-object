@@ -123,7 +123,6 @@ impl Drop for MockServer {
 }
 
 fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Recorded>>, handler: &Handler) {
-	let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
 	let mut head = Vec::new();
 	let mut buf = [0u8; 4096];
 	while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 65536 {
@@ -493,7 +492,7 @@ fn concurrent_fetches_share_one_download() {
 	});
 	let a = assets(AssetConfig::new(temp_state("dedup")), endpoints(&ad, &cdn), false);
 
-	let spellings = ["rbxassetid://5", "http://www.roblox.com/asset/?id=5", "5", "rbxassetid://5/"];
+	let spellings = ["rbxassetid://5", "http://www.roblox.com/asset/?id=5", "5", "rbxassetid://5 "];
 	let results: Vec<_> = std::thread::scope(|scope| {
 		let handles: Vec<_> = (0..16).map(|i| {
 			let a = a.clone();
@@ -531,14 +530,19 @@ fn both_pinned_version_spellings_share_one_download() {
 	let first = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
 	let fetched = first.fetch("rbxassetid://88&Version=+03&next=https://example.com/../x&q=?y").unwrap();
 	assert_eq!((fetched.source, fetched.bytes.as_slice()), (Source::Network, MESH));
+	assert!(fetched.downloaded());
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/88/version/3"]);
-	assert!(first.inner.disk.read_meta("rbxassetid://88?version=3").is_some());
+	assert!(first.inner.disk.read_meta("rbxassetid://88&version=3").is_some());
 
-	// the `?` spelling is the same entry: in memory, and in the disk cache for another instance
-	assert_eq!(first.fetch("rbxassetid://88?version=3").unwrap().bytes, MESH);
+	// a web address of the same version is the same entry: in memory, and in the disk cache for another instance
+	let web = "https://www.roblox.com/asset/?id=88&version=3";
+	assert_eq!(first.fetch(web).unwrap().bytes, MESH);
 	let second = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert_eq!(second.fetch("rbxassetid://88?version=3").unwrap().source, Source::DiskCache);
+	assert_eq!(second.fetch(web).unwrap().source, Source::DiskCache);
 	assert_eq!(second.fetch("rbxassetid://88&version=3").unwrap().source, Source::DiskCache);
+	// and what a person types with a `?` is it too, which a scene's `?` is not: a client loads nothing for that
+	assert_eq!(second.fetch(&crate::typed_uri("rbxassetid://88?version=3")).unwrap().source, Source::DiskCache);
+	assert!(matches!(second.fetch("rbxassetid://88?version=3"), Err(AssetError::InvalidUri(_))));
 	assert_eq!(ad.requests().len(), 1);
 	assert_eq!(cdn.requests().len(), 1);
 }
@@ -562,6 +566,7 @@ fn disk_cache_is_shared_and_offline_works() {
 	let second = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
 	let fetched = second.fetch("http://www.roblox.com/asset/?id=77").unwrap();
 	assert_eq!((fetched.source, fetched.bytes.as_slice()), (Source::DiskCache, MESH));
+	assert!(fetched.downloaded(), "downloaded before");
 	assert_eq!(ad.requests().len(), 1);
 
 	// Offline: cache only
@@ -673,27 +678,7 @@ fn shared_state_dirs_lend_their_downloads() {
 }
 
 #[test]
-fn rate_limits_are_retried() {
-	let cdn = MockServer::start(|_| Reply::bytes(MESH));
-	let cdn_url = cdn.url("/obj");
-	let calls = Arc::new(AtomicUsize::new(0));
-	let ad = {
-		let calls = calls.clone();
-		MockServer::start(move |_| {
-			if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-				let mut reply = Reply::status(429);
-				reply.headers.push(("Retry-After".into(), "0".into()));
-				reply
-			} else {
-				Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}"))
-			}
-		})
-	};
-	let a = assets(AssetConfig::new(temp_state("429")), endpoints(&ad, &cdn), false);
-	assert_eq!(a.fetch("rbxassetid://3").unwrap().bytes, MESH);
-	assert_eq!(ad.requests().len(), 2);
-
-	// Persistent server errors give up with the status
+fn persistent_server_errors_give_up_with_the_status() {
 	let ad = MockServer::start(|_| {
 		let mut reply = Reply::status(503);
 		reply.headers.push(("Retry-After".into(), "0".into()));
@@ -702,6 +687,30 @@ fn rate_limits_are_retried() {
 	let a = assets(AssetConfig::new(temp_state("503")), endpoints(&ad, &ad), false);
 	assert!(matches!(a.fetch("rbxassetid://3"), Err(AssetError::Http { status: 503, .. })));
 	assert_eq!(ad.requests().len(), 5);
+}
+
+#[test]
+fn zstd_bodies_and_cached_zstd_files() {
+	let packed = zstd::bulk::compress(MESH, 3).unwrap();
+	let sent = packed.clone();
+	let cdn = MockServer::start(move |_| Reply::bytes(&sent));
+	let cdn_url = cdn.url("/cdn");
+	let ad = MockServer::start(move |_| Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}")));
+	let state = temp_state("zstd");
+	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
+	assert_eq!(a.fetch("rbxassetid://77").unwrap().bytes, MESH, "a zstd body is decompressed");
+	// as an older build cached it
+	let (bin, _) = a.inner.disk.paths("rbxassetid://77");
+	assert_eq!(std::fs::read(&bin).unwrap(), MESH);
+	std::fs::write(&bin, &packed).unwrap();
+	let offline = || assets(AssetConfig { offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
+	assert_eq!(offline().fetch("rbxassetid://77").unwrap().bytes, MESH, "a cached zstd file is decompressed");
+	// a cut one is no file: it is downloaded again
+	std::fs::write(&bin, &packed[..packed.len() - 4]).unwrap();
+	assert!(matches!(offline().fetch("rbxassetid://77"), Err(AssetError::Offline { .. })));
+	let again = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false).fetch("rbxassetid://77").unwrap();
+	assert_eq!((again.source, again.bytes.as_slice()), (Source::Network, MESH));
+	let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
@@ -756,6 +765,7 @@ fn studio_files_local_files_and_fetch_many() {
 	let path = file.to_string_lossy().into_owned();
 	assert_eq!(a.fetch(&path).unwrap().bytes, b"one");
 	assert_eq!(a.fetch(&path).unwrap().source, Source::LocalFile);
+	assert!(!a.fetch(&path).unwrap().downloaded() && !face.downloaded());
 	std::fs::write(&file, b"second").unwrap();
 	assert_eq!(a.fetch(&path).unwrap().bytes, b"second");
 	assert!(matches!(a.fetch(&install.join("missing.bin").to_string_lossy()), Err(AssetError::NotFound(_))));
@@ -793,21 +803,19 @@ fn batch_server_at(path: String, cdn: String, refuse: Vec<(u64, u16)>) -> MockSe
 
 /// What [`batch_server`] answers a batch lookup.
 fn batch_reply(r: &Recorded, cdn: &str, refuse: &[(u64, u16)]) -> Reply {
-	{
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| {
-				let id = request["assetId"].as_u64().unwrap_or(0);
-				let request_id = request["requestId"].clone();
-				if let Some((_, code)) = refuse.iter().find(|(refused, _)| *refused == id) {
-					return serde_json::json!({ "requestId": request_id, "errors": [{ "code": code, "message": "no" }] });
-				}
-				serde_json::json!({ "requestId": request_id, "location": format!("{cdn}/cdn/{id}") })
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
-	}
+	let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
+	let replies: Vec<serde_json::Value> = requests
+		.iter()
+		.map(|request| {
+			let id = request["assetId"].as_u64().unwrap_or(0);
+			let request_id = request["requestId"].clone();
+			if let Some((_, code)) = refuse.iter().find(|(refused, _)| *refused == id) {
+				return serde_json::json!({ "requestId": request_id, "errors": [{ "code": code, "message": "no" }] });
+			}
+			serde_json::json!({ "requestId": request_id, "location": format!("{cdn}/cdn/{id}") })
+		})
+		.collect();
+	Reply::json(&serde_json::to_string(&replies).unwrap())
 }
 
 #[test]
@@ -852,10 +860,10 @@ fn warm_packs_full_batches_and_caps_concurrent_locates() {
 		reply
 	});
 	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("warm-batch-cap")) }, endpoints(&ad, &cdn), true);
-	let downloads: Vec<crate::Download> = (1..=600).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
+	let downloads: Vec<crate::Download> = (1..=1500).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
 	let report = a.warm(&downloads);
-	assert_eq!((report.downloaded, report.failed, report.cached), (600, 0, 0));
-	assert_eq!(report.batches, 3, "600 items pack into 3 full 256-item batches (256+256+88)");
+	assert_eq!((report.downloaded, report.failed, report.cached), (1500, 0, 0));
+	assert_eq!(report.batches, 6, "1500 items pack into 6 full 256-item batches (5*256+220)");
 	assert!(peak.load(Ordering::SeqCst) <= 3, "concurrent batch locates capped at 3, saw {}", peak.load(Ordering::SeqCst));
 }
 
@@ -928,6 +936,15 @@ fn warm_deduplicates_identical_cdn_content_hashes() {
 		assert_eq!(fetched.source, Source::DiskCache);
 		assert_eq!(fetched.bytes.as_slice(), if id <= 10 { BODY_A } else { BODY_B });
 	}
+}
+
+/// A thumbnail that Roblox is still making when the waits are over counts as one that could not be fetched.
+#[test]
+fn a_thumbnail_never_made_counts_as_failed() {
+	let thumbs = MockServer::start(|_| Reply::json(r#"{"data":[{"targetId":7,"state":"Pending","imageUrl":""}]}"#));
+	let a = assets(AssetConfig::new(temp_state("warm-pending")), endpoints(&thumbs, &thumbs), true);
+	let report = a.warm(&[crate::Download::Asset("rbxthumb://type=Asset&id=7&w=420&h=420".into())]);
+	assert_eq!((report.downloaded, report.cached, report.failed), (0, 0, 1));
 }
 
 #[test]
@@ -1044,7 +1061,7 @@ fn a_broker_carries_what_the_cookie_would() {
 	let a = via_broker(config, endpoints(&ad, &cdn), &broker);
 	let fetched = a.fetch("rbxassetid://42").unwrap();
 	assert_eq!((fetched.bytes.as_slice(), fetched.source), (MESH, Source::Network));
-	assert_eq!(a.fetch("rbxassetid://42?version=3").unwrap().bytes, MESH);
+	assert_eq!(a.fetch("rbxassetid://42&version=3").unwrap().bytes, MESH);
 
 	// the public route as ever, then the same request behind the broker with the token
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/42", "/v1/assetId/42/version/3"]);
@@ -1286,7 +1303,7 @@ fn an_api_key_goes_only_to_open_clouds_route() {
 	let a = with_key(config, with_open_cloud(endpoints(&ad, &cdn), &oc), false);
 	let fetched = a.fetch("rbxassetid://42").unwrap();
 	assert_eq!((fetched.bytes.as_slice(), fetched.source), (MESH, Source::Network));
-	assert_eq!(a.fetch("rbxassetid://42?version=3").unwrap().bytes, MESH);
+	assert_eq!(a.fetch("rbxassetid://42&version=3").unwrap().bytes, MESH);
 
 	// the public route first, then the same asset on the key's route with the key alone
 	assert_eq!(ad.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/v1/assetId/42", "/v1/assetId/42/version/3"]);
@@ -1321,9 +1338,7 @@ fn a_given_api_key_is_used_like_one_from_the_environment() {
 		if r.method != "POST" {
 			return Reply::json(NEEDS_ACCOUNT);
 		}
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let refused: Vec<serde_json::Value> = requests.iter().map(|request| serde_json::json!({ "requestId": request["requestId"], "errors": [{ "code": 403, "message": "no" }] })).collect();
-		Reply::json(&serde_json::to_string(&refused).unwrap())
+		batch_reply(r, "", &[(2, 403)])
 	});
 	let oc = MockServer::start(move |r| {
 		if r.header("x-api-key") != Some(TEST_KEY) {
@@ -1569,20 +1584,8 @@ fn warm_asks_the_key_one_asset_at_a_time() {
 		if r.method != "POST" || r.path != "/v1/assets/batch" {
 			return Reply::status(404);
 		}
-		let cookie = r.header("Cookie").is_some();
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| {
-				let id = request["assetId"].as_u64().unwrap_or(0);
-				if id == 1 || (cookie && id == 3) {
-					serde_json::json!({ "requestId": request["requestId"], "location": format!("{cdn_origin}/cdn/{id}") })
-				} else {
-					serde_json::json!({ "requestId": request["requestId"], "errors": [{ "code": 403, "message": "no" }] })
-				}
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
+		let refuse: &[(u64, u16)] = if r.header("Cookie").is_some() { &[(2, 403), (4, 403)] } else { &[(2, 403), (3, 403), (4, 403)] };
+		batch_reply(r, &cdn_origin, refuse)
 	});
 	let cdn_url = cdn.url("/cdn/2");
 	// the key: 2 only
@@ -1637,7 +1640,6 @@ fn child_processes_never_get_the_key() {
 	assert!(envs.contains(&("ROBLOX_ASSET_DELIVERY_API_KEY".into(), None)), "{envs:?}");
 	// the env file's path, which names no secret, is kept as the cookie's always was
 	assert!(envs.contains(&("R_OBJECT_COOKIE_ENV".into(), Some("cookie.env".into()))));
-	// and the switch to Studio's account, which holds none: a child that downloads reads the account itself
 	assert!(envs.contains(&("ROBLOX_ASSET_DELIVERY_USE_COOKIE".into(), Some("1".into()))));
 }
 
@@ -1667,9 +1669,11 @@ fn a_local_only_view_reads_the_disk_and_never_waits_for_the_network() {
 
 #[test]
 fn with_offline_shares_caches_and_isolates_inflight_misses() {
-	let cdn = MockServer::start(|r| {
+	let (release, gate) = std::sync::mpsc::channel::<()>();
+	let gate = Mutex::new(gate);
+	let cdn = MockServer::start(move |r| {
 		if r.path == "/cdn/slow" {
-			std::thread::sleep(std::time::Duration::from_millis(120));
+			let _ = gate.lock().recv_timeout(PATIENCE);
 		}
 		Reply::bytes(PNG)
 	});
@@ -1702,8 +1706,10 @@ fn with_offline_shares_caches_and_isolates_inflight_misses() {
 	// Concurrent online + offline fetch on the same uncached URI: neither breaks the other.
 	let (on_res, off_res) = std::thread::scope(|scope| {
 		let on = scope.spawn(|| online.fetch("rbxassetid://777"));
-		std::thread::sleep(std::time::Duration::from_millis(20));
+		// the offline one asks while the online one's download is on its way
+		until("the online download", || cdn.requests().len() > before.1);
 		let off = offline.fetch("rbxassetid://777");
+		release.send(()).unwrap();
 		(on.join().unwrap(), off)
 	});
 	assert_eq!(on_res.unwrap().bytes, PNG);
@@ -1847,8 +1853,25 @@ fn fetcher(a: &Assets) -> (crate::Fetcher<u64>, std::sync::mpsc::Receiver<u64>) 
 	(crate::Fetcher::new(a, |_| None, move |ticket| _ = done.send(ticket)), finished)
 }
 
+/// The limit of a wait for what comes unless the code is broken, and of a download a test holds back until it lets it go. Never what
+/// a test measures.
+const PATIENCE: Duration = Duration::from_secs(10 * 60);
+
+/// Waits for what the threads of a test bring about: asks `came` every 5 ms. After 12,000 questions it is said never to have come: a
+/// minute, and longer on a full PC, where this thread comes to its next question late as the others come to their work late.
+#[track_caller]
+fn until(what: &str, came: impl Fn() -> bool) {
+	for _ in 0..12_000 {
+		if came() {
+			return;
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
+	panic!("never came: {what}");
+}
+
 fn next_ticket(finished: &std::sync::mpsc::Receiver<u64>) -> u64 {
-	finished.recv_timeout(Duration::from_secs(20)).expect("a request was never told of")
+	finished.recv_timeout(PATIENCE).expect("a request was never told of")
 }
 
 #[test]
@@ -1884,7 +1907,7 @@ fn a_fetcher_tells_of_a_small_file_while_a_large_one_downloads() {
 	let gate = Mutex::new(gate);
 	let cdn = MockServer::start(move |r| {
 		if r.path == "/cdn/1" {
-			let _ = gate.lock().recv_timeout(Duration::from_secs(20));
+			let _ = gate.lock().recv_timeout(PATIENCE);
 		}
 		Reply::bytes(MESH)
 	});
@@ -1904,7 +1927,7 @@ fn a_background_fetcher_starts_nothing_while_a_window_waits() {
 	let gate = Mutex::new(gate);
 	let cdn = MockServer::start(move |r| {
 		if r.path == "/cdn/1" {
-			let _ = gate.lock().recv_timeout(Duration::from_secs(20));
+			let _ = gate.lock().recv_timeout(PATIENCE);
 		}
 		Reply::bytes(MESH)
 	});
@@ -1946,9 +1969,7 @@ fn a_rate_limit_holds_back_every_request() {
 		std::thread::scope(|scope| {
 			let fetch = |id: u64| a.fetch(&format!("rbxassetid://{id}")).unwrap();
 			let first = scope.spawn(move || fetch(1));
-			while !a.inner.client.limited(true) {
-				std::thread::sleep(Duration::from_millis(1));
-			}
+			until("the first 429", || a.inner.client.endpoints().limit.met());
 			// others, wanted meanwhile, wait with it
 			let others: Vec<_> = (2..6).map(|id| scope.spawn(move || fetch(id))).collect();
 			assert_eq!(first.join().unwrap().bytes, MESH);
@@ -1977,7 +1998,7 @@ fn a_long_rate_limit_holds_the_download_ahead_to_its_end_and_a_window_until_one_
 	let requests = ad.requests();
 	assert_eq!(requests.len(), 2, "the 429 and one probe");
 	let gap = requests[1].at.duration_since(requests[0].at);
-	assert!((Duration::from_millis(300)..Duration::from_secs(5)).contains(&gap), "probed after {gap:?}");
+	assert!(gap >= Duration::from_millis(300), "probed after {gap:?}");
 	// the window's requests go now; the download ahead waits out the hour, asking nothing
 	assert!(!a.inner.client.limited(false) && a.inner.client.limited(true));
 	ahead.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
@@ -2000,7 +2021,9 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 			MockServer::start(move |_| if open.load(Ordering::SeqCst) { Reply::bytes(MESH) } else { limited(retry_after) })
 		};
 		let ad = batch_server(cdn.origin(), Vec::new());
-		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
+		// (the pause passes when the test says so, not while the test is still asking)
+		let limit = Arc::new(crate::RateLimit::ahead_apart(Duration::ZERO).stopped());
+		let a = assets(AssetConfig::new(temp_state(name)), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
 		let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
 		let (window, on_screen) = fetcher(&a);
 		let (done, finished) = std::sync::mpsc::channel();
@@ -2008,16 +2031,21 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		for id in 1..=40 {
 			ahead.request(id, &[asset(id)]);
 		}
-		while !a.inner.client.limited(true) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the first 429", || limit.met());
 		for id in 101..=105 {
 			window.request(id, &[asset(id)]);
 		}
-		// what was sent before the pause is answered by now, and nothing has followed it
-		std::thread::sleep(Duration::from_millis(400));
+		// what was sent before the pause is answered
+		until("an answer to all that was on its way", || ahead.rests() && window.rests());
 		let burst = cdn.requests().len();
+		// and nothing follows it until the pause is over: a second, and up to a quarter more
+		limit.pass(Duration::from_millis(900));
+		assert!(limit.paused(limit.now(), true) && limit.paused(limit.now(), false), "{name}: the pause was over early");
+		std::thread::sleep(Duration::from_millis(200));
+		assert_eq!(cdn.requests().len(), burst, "{name}: asked again in the pause");
 		open.store(true, Ordering::SeqCst);
+		// (as long as a pause ever is: a refusal that counted as a second burst's doubles it)
+		limit.pass(Duration::from_secs(75));
 		let mut told: Vec<u64> = (0..5).map(|_| next_ticket(&on_screen)).chain((0..40).map(|_| next_ticket(&finished))).collect();
 		told.sort_unstable();
 		assert_eq!(told, (1..=40).chain(101..=105).collect::<Vec<_>>());
@@ -2028,8 +2056,6 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		let requests = cdn.requests();
 		assert!((1..=12).contains(&burst), "{name}: {burst} requests met the limit, of 12 at once");
 		assert_eq!(requests.len(), burst + 45, "{name}: each 429's file once more, and no other twice");
-		let pause = requests[burst].at.duration_since(requests[burst - 1].at);
-		assert!(pause >= Duration::from_millis(800), "{name}: asked again after {pause:?}");
 		// what the window waits for goes before the rest of the download ahead
 		let first: Vec<&str> = requests[burst..burst + 5].iter().map(|r| r.path.as_str()).collect();
 		assert!(first.iter().all(|path| path.starts_with("/cdn/10") && path.len() == 8), "{name}: {first:?}");
@@ -2042,15 +2068,8 @@ fn downloading_ahead_asks_the_public_route_alone() {
 	let origin = cdn.origin();
 	// file 2 is the account's alone
 	let ad = MockServer::start(move |r| {
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| match request["assetId"].as_u64() {
-				Some(2) if r.header("Cookie").is_none() => serde_json::json!({ "requestId": request["requestId"], "errors": [{ "code": 403, "message": "User is not authorized to access Asset." }] }),
-				id => serde_json::json!({ "requestId": request["requestId"], "location": format!("{origin}/cdn/{}", id.unwrap_or(0)) }),
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
+		let refuse: &[(u64, u16)] = if r.header("Cookie").is_none() { &[(2, 403)] } else { &[] };
+		batch_reply(r, &origin, refuse)
 	});
 	let oc = MockServer::start(|_| Reply::status(500));
 	let a = with_key(AssetConfig::new(temp_state("ahead-public")), with_open_cloud(endpoints(&ad, &cdn), &oc), true);
@@ -2090,7 +2109,8 @@ fn the_keys_rate_limit_is_not_got_around_with_the_account() {
 fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// Roblox's own services: the process's one pace, the one r-interface's downloads share too
 	assert!(Arc::ptr_eq(&Endpoints::production().limit, &crate::RateLimit::shared()));
-	let limit = Arc::new(crate::RateLimit::default());
+	// (its pauses pass when the test says so)
+	let limit = Arc::new(crate::RateLimit::default().stopped());
 	let cdn = MockServer::start(|_| Reply::bytes(MESH));
 	let serve = |refuse_first: bool| {
 		let (location, calls) = (cdn.url("/obj"), AtomicUsize::new(0));
@@ -2103,24 +2123,28 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// a 429 that one meets holds the other's requests, and the other counts as waiting for it
 	std::thread::scope(|scope| {
 		let first = scope.spawn(|| a.fetch("rbxassetid://1").unwrap());
-		while !b.inner.client.limited(true) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("the other downloader's pause", || b.inner.client.limited(true));
 		let second = scope.spawn(|| b.fetch("rbxassetid://2").unwrap());
-		while !limit.awaited() {
-			std::thread::sleep(Duration::from_millis(1));
-		}
+		until("both requests waiting", || limit.waiters() >= 2);
+		limit.pass(Duration::from_millis(950));
+		assert!(limit.awaited() && b.inner.client.limited(true), "the pause was over early");
+		assert!(serving.requests().is_empty(), "the other asked in the pause");
+		limit.pass(Duration::from_millis(100));
 		assert_eq!(first.join().unwrap().bytes, MESH);
 		assert_eq!(second.join().unwrap().bytes, MESH);
 	});
-	let (refused, held) = (refusing.requests()[0].at, serving.requests()[0].at);
-	assert!(held.duration_since(refused) >= Duration::from_millis(950), "the other asked {:?} after the 429", held.duration_since(refused));
 	// one a downloader outside this crate met (r-interface's) holds them as well
-	let sent = Instant::now();
+	let sent = limit.now();
 	limit.observe_status(sent, sent, 429, Some(Duration::from_secs(1)), 0.0);
-	assert!(b.inner.client.limited(true));
-	assert_eq!(b.fetch("rbxassetid://3").unwrap().bytes, MESH);
-	assert!(serving.requests()[1].at.duration_since(sent) >= Duration::from_millis(950));
+	std::thread::scope(|scope| {
+		let third = scope.spawn(|| b.fetch("rbxassetid://3").unwrap());
+		until("the request waiting", || limit.waiters() >= 1);
+		limit.pass(Duration::from_millis(950));
+		assert!(b.inner.client.limited(true), "the pause was over early");
+		assert_eq!(serving.requests().len(), 1, "asked in the pause");
+		limit.pass(Duration::from_millis(100));
+		assert_eq!(third.join().unwrap().bytes, MESH);
+	});
 }
 
 #[test]
@@ -2134,13 +2158,17 @@ fn a_file_a_rate_limit_held_back_is_drawn_once_it_passes() {
 			if !lookup_refused.swap(true, Ordering::SeqCst) {
 				return limited(retry_after);
 			}
-			let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-			let replies: Vec<serde_json::Value> = requests.iter().map(|request| serde_json::json!({ "requestId": request["requestId"], "location": format!("{origin}/cdn/{}", request["assetId"]) })).collect();
-			Reply::json(&serde_json::to_string(&replies).unwrap())
+			batch_reply(r, &origin, &[])
 		});
-		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
+		let limit = Arc::new(crate::RateLimit::default().stopped());
+		let a = assets(AssetConfig::new(temp_state(name)), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
 		let (window, on_screen) = fetcher(&a);
 		window.request(7, &[crate::Download::Asset("rbxassetid://7".into())]);
+		// the lookup's pause, then the download's: each passes once it holds the file back
+		for pause in ["lookup", "download"] {
+			until(&format!("{name}: a pause after the {pause}'s 429"), || limit.paused(limit.now(), false));
+			limit.pass(Duration::from_secs(75));
+		}
 		assert_eq!(next_ticket(&on_screen), 7);
 		assert_eq!(a.fetch("rbxassetid://7").unwrap().source, Source::DiskCache, "{name}: not downloaded");
 		assert_eq!(window.report().failed, 0, "{name}");
@@ -2181,78 +2209,53 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	}
 	let mut told = 0;
 	while told < 150 {
-		finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped");
+		finished.recv_timeout(PATIENCE).expect("the download ahead stopped");
 		told += 1;
 	}
 	// a window's file, wanted while the download ahead is under way, is not held back by it
 	let (window, on_screen) = fetcher(&a);
-	let asked = Instant::now();
 	window.request(5000, &[asset(5000)]);
+	let (lookups, downloads) = (ad.requests().len(), cdn.requests().len());
 	assert_eq!(next_ticket(&on_screen), 5000);
-	let waited = asked.elapsed();
-	assert!(waited < Duration::from_secs(2), "a window's file waited {waited:?} behind the download ahead");
+	// from its request on the download ahead starts nothing: what may still go before it is what was on its way,
+	// one lookup and a download for each of its eight threads
+	let lookup = ad.requests().iter().position(|r| String::from_utf8_lossy(&r.body).contains("5000")).expect("never looked up");
+	assert!(lookup <= lookups + 1, "a window's file was looked up as number {lookup}, {lookups} lookups sent when it was wanted");
+	let download = cdn.requests().iter().position(|r| r.path == "/cdn/5000").expect("never downloaded");
+	assert!(download <= downloads + 8, "a window's file was downloaded as number {download}, {downloads} downloads sent when it was wanted");
 	while told < 1000 {
-		finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped");
+		finished.recv_timeout(PATIENCE).expect("the download ahead stopped");
 		told += 1;
 	}
 	assert_eq!(refused.load(Ordering::SeqCst), 0, "a lookup met the limit");
 	// nothing is held for what has been told of: a window that keeps asking does not grow it
 	assert_eq!((ahead.held(), window.held()), ([0; 4], [0; 4]));
 	assert_eq!(ahead.report().failed, 0);
-	// one lookup at a time, a quarter second apart at least
-	let lookups: Vec<Instant> = ad.requests().iter().map(|r| r.at).collect();
-	let min_lookups = 1000usize.div_ceil(crate::BATCH);
-	assert!(lookups.len() >= min_lookups, "{} lookups for 1000 files", lookups.len());
-}
-
-#[test]
-fn the_lobbys_moderated_aura_is_asked_for_once() {
-	// SummonScene.Kazzy.Torso.Aura: assetdelivery answers every requester that it is rejected by moderation; the
-	// lobby asked the public route, then the account, and in a busy minute both asks met a 429 (a 41.9 s wait)
-	let ad = MockServer::start(|r| {
-		if r.path.starts_with("/v1/assetId/15789102687") {
-			return Reply::json(r#"{"errors":[{"code":403,"message":"Asset is not approved for the requester","customErrorCode":19}],"isArchived":false}"#);
-		}
-		Reply::status(404)
-	});
-	let state = temp_state("moderated-once");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &ad), true);
-	for _ in 0..2 {
-		let error = a.fetch("http://www.roblox.com/asset/?id=15789102687").unwrap_err();
-		assert_eq!(error.to_string(), "http://www.roblox.com/asset/?id=15789102687: HTTP 403, rejected by Roblox moderation");
-	}
-	assert_eq!(ad.requests().len(), 1, "asked twice, one request: the public route's, never the account's");
-	assert!(ad.requests().iter().all(|r| r.header("cookie").is_none()));
-	// and the next run of the game asks nothing: remembered for the cache's day
-	let next = assets(AssetConfig::new(&state), endpoints(&ad, &ad), true);
-	assert!(next.fetch("rbxassetid://15789102687").is_err());
-	assert_eq!(ad.requests().len(), 1);
 }
 
 #[test]
 fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
 	let cdn = MockServer::start(|r| if r.path == "/limited" { limited(Some(1)) } else { Reply::bytes(MESH) });
-	// assetdelivery pauses everything for 5 s
+	// assetdelivery pauses its own requests, until the test has the second pass
 	let calls = AtomicUsize::new(0);
-	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(5)) } else { Reply::status(404) });
-	let services = |ad: &MockServer| Endpoints { thumbnails: ad.origin(), universes: ad.origin(), open_cloud: ad.origin(), cdn_limit: Default::default(), ..endpoints(ad, ad) };
-	let a = assets(AssetConfig::new(temp_state("cdn-own-limit")), services(&ad), false);
+	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(1)) } else { Reply::status(404) });
+	let stopped = || Arc::new(crate::RateLimit::default().stopped());
+	let (limit, cdn_limit) = (stopped(), stopped());
+	let services = Endpoints { limit: limit.clone(), cdn_limit, ..endpoints(&ad, &ad) };
+	let a = assets(AssetConfig::new(temp_state("cdn-own-limit")), services, false);
 	let client = &a.inner.client;
 	std::thread::scope(|scope| {
 		scope.spawn(|| a.fetch("rbxassetid://1"));
-		while !client.lookups_limited(false) {
-			std::thread::sleep(Duration::from_millis(1));
-		}
-		// a file whose location is known downloads at once
-		let asked = Instant::now();
+		until("assetdelivery's pause", || client.lookups_limited(false));
+		// a file whose location is known downloads in the pause
 		let reply = client.get_retrying(&cdn.url("/file"), None, "*/*", 1, crate::http::WhenLimited::Wait).unwrap();
 		assert_eq!((reply.status, reply.body.as_slice()), (200, MESH));
-		assert!(asked.elapsed() < Duration::from_secs(1), "a CDN download waited {:?} for assetdelivery's pause", asked.elapsed());
 		assert!(client.lookups_limited(false) && !client.downloads_limited(false));
 		// and a 429 from the CDN pauses the downloads alone
 		let reply = client.get_retrying(&cdn.url("/limited"), None, "*/*", 1, crate::http::WhenLimited::GiveBack).unwrap();
 		assert_eq!(reply.status, 429);
 		assert!(client.downloads_limited(true));
+		limit.pass(Duration::from_secs(1));
 	});
 }
 

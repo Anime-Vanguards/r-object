@@ -2,6 +2,8 @@
 plane (u along the part's -X, v along its -Z, 32 px per stud), matched against the material's
 colour map (or normal map when the colour map is flat), giving the texture coordinate at the
 face's centre. Studio and r-object side by side; r-object puts the corner-origin rule's value there.
+The maps are the 2022 ones the renderer uses (materials.rs), fetched once into .cache/material-maps; a material whose
+maps are missing or flat is named, with "-" for its results.
 
     python tools/analysis/material_phase.py [material ...]
 """
@@ -10,6 +12,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 
 import cv2
@@ -23,24 +26,42 @@ PX = 32
 MATERIALS = ["WoodPlanks", "Marble", "CrackedLava", "Pavement", "Brick", "Pebble", "Cobblestone", "DiamondPlate", "Foil", "Metal", "Fabric", "Salt", "Glass", "Cardboard", "Carpet", "CeramicTiles", "ClayRoofTiles", "RoofShingles", "Leather", "Plaster", "Rubber"]
 
 
-def packs():
+TOOLS = os.path.join("target", "release", "examples", "tools.exe" if os.name == "nt" else "tools")
+MAPS = ".cache/material-maps"
+
+
+def material_maps():
+	"""Every material's colour and normal map: materials.rs's MAPS_2022, `(528, [Some("<colour>"), Some("<normal>"), ...]), // WoodPlanks`."""
 	source = open("crates/r-object/src/render/materials.rs", encoding="utf-8").read()
-	table = {}
-	for value, pack, comment in re.findall(r"\((\d+), \"(\d+)\", (?:true|false)\),\s*// (\w+)", source):
-		table[comment] = pack
+	rows = source.split("const MAPS_2022:", 1)[1].split("\n];", 1)[0]
+	table = {name: re.findall(r'None|Some\("(\d+)"\)', maps)[:2] for maps, name in re.findall(r"\(\d+, \[(.*?)\]\),\s*// (\w+)", rows)}
+	unknown = [material for material in MATERIALS if material not in table]
+	if unknown:
+		sys.exit(f"materials.rs lists no maps for {', '.join(unknown)}: has MAPS_2022 another shape now?")
 	return table
 
 
-def texture(pack):
-	for name in ("color", "normal"):
-		path = f".cache/material-packs/{pack}_{name}_full.png"
+def texture(material, maps):
+	said = []
+	for name, asset in zip(("colour", "normal"), maps):
+		if not asset:
+			said.append(f"no {name} map")
+			continue
+		path = f"{MAPS}/rbxassetid___{asset}.png"
 		if not os.path.exists(path):
-			os.system(f"target\\release\\examples\\tools texture_pack .cache/material-packs --full {pack} > NUL 2>&1")
-		if os.path.exists(path):
-			image = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
-			plane = (image ** 2).mean(axis=2) if name == "color" else image[..., 0]
-			if plane.std() > 0.01:
-				return cv2.resize(plane, (8 * PX, 8 * PX), interpolation=cv2.INTER_AREA).astype(np.float32)
+			try:
+				fetched = subprocess.run([TOOLS, "fetch_image", MAPS, f"rbxassetid://{asset}"], capture_output=True, text=True)
+			except FileNotFoundError:
+				sys.exit(f"no {TOOLS} to fetch the maps with: cargo build -p r-object --release --example tools")
+			if fetched.returncode:
+				said.append(f"{name} map not fetched: {fetched.stderr.strip()[-200:]}")
+				continue
+		image = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
+		plane = (image ** 2).mean(axis=2) if name == "colour" else image[..., 0]
+		if plane.std() > 0.01:
+			return cv2.resize(plane, (8 * PX, 8 * PX), interpolation=cv2.INTER_AREA).astype(np.float32)
+		said.append(f"{name} map flat")
+	print(f"{material}: nothing to match ({'; '.join(said)})", file=sys.stderr)
 	return None
 
 
@@ -73,12 +94,12 @@ def centre_uv(label, who, index, variant, tex):
 
 
 RUNS = {run["label"]: run for run in json.load(open(f"{ROOT}/samples.json"))}
-table = packs()
+table = material_maps()
 only = set(sys.argv[1:])
 for index, material in enumerate(MATERIALS):
 	if only and material not in only:
 		continue
-	tex = texture(table[material]) if material in table else None
+	tex = texture(material, table[material])
 	line = f"{material:13s}"
 	for variant in ("a", "b"):
 		for who in ("studio", "r-object"):

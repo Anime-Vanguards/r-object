@@ -12,9 +12,13 @@ use super::CaptureStudio;
 #[cfg(windows)]
 use super::evidence::{Evidence, Picture, Replay};
 use crate::output;
-use crate::render::{Background, Renderer, ViewRequest};
+use crate::render::{Renderer, ViewRequest};
 use crate::scene::environment::PostEffect;
 use crate::scene::{self, Environment};
+
+#[doc(hidden)]
+pub use r_object_calibrate_scenes::studio::compare::in_calibrate_scenes;
+pub(crate) use in_calibrate_scenes::compared_view;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -836,8 +840,7 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 		scene::load::read_file(&options.input)?
 	} else {
 		let input = options.input.to_string_lossy();
-		let uri = if input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{input}") } else { input.to_string() };
-		let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
+		let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(&input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
 		scene::load::read_bytes(&fetched.bytes)?
 	};
 	if let Some(select) = &options.select {
@@ -880,15 +883,6 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 	let report = CompareReport { input: options.input.display().to_string(), out: options.out.clone(), studio: studio_name, studio_detail: session.detail.clone(), views: reports, missing };
 	output::write_atomic(&options.out.join("report.json"), serde_json::to_string_pretty(&report)?.as_bytes())?;
 	Ok(report)
-}
-
-/// The view r-object draws against a capture: at the capture's size, over the sky, and with GUIs at the capture Studio's
-/// DPI scale (`studio_gui_scale`) unless the view asks for its own. Studio sizes a BillboardGui's offsets and lays a
-/// SurfaceGui out by the DPI scale of the screen its window is on, not by the image's height: r-object's default
-/// (`height / 744`, 1.5 at 1116) drew a 200 x 50 BillboardGui 300 pixels wide against a 96 dpi Studio's 200.
-#[cfg(any(windows, test))]
-pub(super) fn compared_view(view: &ViewRequest, width: u32, height: u32, lod: Option<crate::lod::Lod>, studio_gui_scale: Option<f32>) -> ViewRequest {
-	ViewRequest { width, height, background: Background::Sky, lod: lod.or(view.lod), gui_scale: view.gui_scale.or(studio_gui_scale), ..view.clone() }
 }
 
 /// Each view captured in Studio and drawn by r-object ([`run`]); the assets r-object missed.
@@ -951,16 +945,6 @@ fn compare_views(renderer: &Renderer, options: &CompareOptions, scene: &scene::S
 	Ok((reports, missing))
 }
 
-/// Reads a PNG pair and reports their metrics (for re-checking saved captures).
-pub fn compare_files(a: &Path, b: &Path) -> Result<PixelMetrics> {
-	let (wa, ha, pa) = output::decode_png(a)?;
-	let (wb, hb, pb) = output::decode_png(b)?;
-	if (wa, ha) != (wb, hb) {
-		bail!("sizes differ: {wa}x{ha} vs {wb}x{hb}");
-	}
-	Ok(metrics(&pa, &pb))
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -995,23 +979,6 @@ mod tests {
 		assert!(SETTINGS_BACK.contains("r.MeshPartDetailLevel = _G.RObjectDetail") && SETTINGS_BACK.contains("_G.RObjectDetail, _G.RObjectQuality = nil, nil"));
 		assert_eq!(read_detail("Enum.MeshPartDetailLevel.DistanceBased Enum.QualityLevel.Level12"), "Enum.MeshPartDetailLevel.DistanceBased");
 		assert_eq!(read_detail(""), "");
-	}
-
-	/// Captures taken at another level of detail are kept under other keys: a session counted as a game draws
-	/// ([`CaptureSession::key_quality`] with levels of detail) never reads a full-detail capture of the same model and view.
-	#[cfg(windows)]
-	#[test]
-	fn captures_at_another_level_of_detail_have_their_own_key() {
-		let camera = CameraSpec::LookAt { eye: [10.0, 9.0, -17.7], target: [0.8, 2.1, -1.5], fov: 70.0 }.place(None, 1644, 1116);
-		let mut session = CaptureSession::offline(b"model", "0.750.0.7502041|2022");
-		assert_eq!(session.detail, "offline");
-		let mut lod = CaptureSession::offline(b"model", "0.750.0.7502041|2022");
-		session.key_quality(None);
-		lod.key_quality(Some(crate::lod::Lod { quality: 21, cull: true }));
-		session.set_capture_quality(None).expect("an offline session sets nothing");
-		session.set_environment(&Environment::default()).unwrap();
-		lod.set_environment(&Environment::default()).unwrap();
-		assert_ne!(session.cache_path(&camera), lod.cache_path(&camera));
 	}
 }
 

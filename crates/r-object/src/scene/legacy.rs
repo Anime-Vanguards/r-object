@@ -9,8 +9,13 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 
 use super::load::Document;
-use super::particles::{NumberKeys, ParticleEmitter};
+use super::particles::{LEAST, NumberKeys, ParticleEmitter, Room, Takes};
 use super::props;
+
+#[doc(hidden)]
+pub use r_object_scene::scene::legacy::in_scene;
+pub(crate) use in_scene::SMOKE_LIFE;
+use in_scene::{FIRE_RISE, FIRE_SPEED, Reference, fire_size, shares, smoke_most, smoke_size};
 
 /// One particle system of a legacy effect at the effect's reference settings (Fire Size 5 and Heat
 /// 9, Smoke Size 1 and RiseVelocity 1, ...); `read` scales it by the instance's properties.
@@ -35,6 +40,8 @@ pub struct System {
 	/// Studs per second² along the emitter's up axis, and Drag.
 	pub rise: f32,
 	pub drag: f32,
+	/// Studs per second² in the world, whichever way the emitter faces.
+	pub drift: Vec3,
 	/// Half the quad's side (ParticleEmitter Size) over the particle's life: (time 0..1, size), and its
 	/// Squash (negative: wider than tall).
 	pub size: Vec<(f32, f32)>,
@@ -43,7 +50,9 @@ pub struct System {
 	pub size_seconds: Option<f32>,
 	/// Transparency over life.
 	pub transparency: Vec<(f32, f32)>,
-	/// Emitted light: Brightness (x = 1.935 · Brightness · colour² · texel²), LightEmission,
+	/// Each particle's opacity is drawn within this share of the keys' above or below it.
+	pub opacity_spread: f32,
+	/// Emitted light: Brightness (x = render::WHITE_RADIANCE · Brightness · colour² · texel²), LightEmission,
 	/// LightInfluence.
 	pub brightness: f32,
 	pub light_emission: f32,
@@ -52,19 +61,20 @@ pub struct System {
 	pub rotation: (f32, f32),
 	pub rot_speed: (f32, f32),
 	/// Particles leave outwards, across the emitter's up axis (a ring), instead of along it, or in
-	/// every direction (`sphere`).
+	/// every direction from within a ball of `radius` (`sphere`).
 	pub outwards: bool,
 	pub sphere: bool,
 	/// Colour over life (time 0..1, sRGB), times the effect's colour; none: the effect's colour.
 	pub colors: Vec<(f32, Vec3)>,
 	/// The share by which the texel's colour is mixed towards white (Fire's sparks).
 	pub white_share: f32,
+	/// What it takes of a view's room for 16,000 particles: a client's own numbers (`room`).
+	pub room: Room,
 	/// Texels show above this alpha threshold, over this width (width 0: the alpha as is).
 	pub alpha_ramp: (f32, f32),
-	/// Blends in linear light in the legacy effects' layer (the Explosion, the ForceField's rings and
-	/// stars); else in the √ space with the ParticleEmitters (Fire, Smoke, Sparkles and the ForceField's
-	/// shield: a client's ring-coded flames, legacy-smoke-cover, legacy-sparkles-panel,
-	/// legacy-forcefield-panel).
+	/// Blends in linear light in the legacy effects' layer (no effect does now); else in the √ space with the
+	/// ParticleEmitters: Fire (a client's ring-coded flames), Smoke (legacy-smoke-cover), and, in the recordings of 2026-12-24, Sparkles
+	/// (live4-1), the Explosion (expl-1) and the ForceField (live5-1).
 	pub linear: bool,
 	/// The spin turns the texture within the quad, which stays upright.
 	pub spin_texture: bool,
@@ -88,10 +98,12 @@ impl System {
 			offset: 0.0,
 			rise: 0.0,
 			drag: 0.0,
+			drift: Vec3::ZERO,
 			size: vec![(0.0, 1.0), (1.0, 1.0)],
 			squash: 0.0,
 			size_seconds: None,
 			transparency: vec![(0.0, 0.0), (1.0, 0.0)],
+			opacity_spread: 0.0,
 			brightness: 1.0,
 			light_emission: 0.0,
 			light_influence: 0.0,
@@ -101,6 +113,7 @@ impl System {
 			sphere: false,
 			colors: Vec::new(),
 			white_share: 0.0,
+			room: Room::OWN,
 			alpha_ramp: (0.0, 0.0),
 			linear: true,
 			spin_texture: false,
@@ -111,7 +124,7 @@ impl System {
 
 /// `R_OBJECT_TUNE_LEGACY="fire.flame.rate=50,..."` overrides a system's numbers (keys `<class>.<system>.
 /// <field>`: rate, count, lifetime (both ends), lifetime0, lifetime1, speed, speed0, speed1, spread,
-/// radius, spawnx, spawny, spawnz, offset, rise, drag, brightness, emission, influence, size (scales
+/// radius, spawnx, spawny, spawnz, offset, rise, drag, drift (along Z), brightness, emission, influence, size (scales
 /// every key), start and grow (a two-key size's first value and growth), squash, opacity (scales
 /// every key's opacity), spin, white, threshold, width, linear); the calibration fits read
 /// through it.
@@ -143,6 +156,7 @@ fn tune(class: &str, mut system: System) -> System {
 			"radius" => system.radius = value,
 			"rise" => system.rise = value,
 			"drag" => system.drag = value,
+			"drift" => system.drift.z = value,
 			"brightness" => system.brightness = value,
 			"emission" => system.light_emission = value,
 			"influence" => system.light_influence = value,
@@ -172,9 +186,29 @@ fn tune(class: &str, mut system: System) -> System {
 	system
 }
 
-/// Fire's systems at Size 5, Heat 9, as a Roblox client draws them (0.747 on its exact frame clock, its
-/// own textures swapped for flat and ring-coded ones so each quad shows whole: notes/render.md "Legacy
-/// effects"): one flame (fire_main.dds) and one spark (fire_sparks_main.dds) a
+/// The room of a system whose particles stand for `each` of a client's, its turn `later` places after its own.
+///
+/// How many particles a client's effects take of a view's 16,000, and that each of their systems is an emitter of its own there, left out or
+/// drawn whole (recordings limit3 to limit5 of 2026-12-28, studio-automation, two takes: after one emitter that leaves a known room and
+/// the effect, a row of emitters of 1024, 512 ... 1 particles shows by which of them are drawn what is left; recorded_crowd_tests):
+/// - Fire: 86 in the flame, 148 in the sparks, whatever its Size and Heat. Smoke: 35.
+/// - Sparkles: 39 stars, and 9 of a system of small dots, where ours draws a core on every star.
+/// - ForceField: 40 in the rings, then 16 stars, then 30 in the shield.
+/// - Explosion: two systems of fire and one of sparks, 100 each, then 6 in the ring, 120 in the smoke, 4 in the flash: 430 for 0.35 s, 427 at
+///   0.5 s, 377 at 0.6, 275 from 0.7 to 1, 246 at 1.4, none from 1.5. Ours has one fireball for the two of fire, and its systems' lives are those
+///   of what shows of them: 326 at 0.6 s, 320 from 0.7 to 1.2, then 120 to 1.6.
+fn room(each: f32, later: i32) -> Room {
+	Room { takes: Takes::Each(each), later, half: None }
+}
+
+/// The same of an Explosion's. All of one 160 studs off goes before a ParticleEmitter at 31 and one 200 off after it; 250 off it goes before
+/// emitters at 117 and 300 off after them: its systems' boxes reach from 133 to 169 studs, far more than its particles fly.
+fn blast_room(each: f32, later: i32) -> Room {
+	Room { half: Some(150.0), ..room(each, later) }
+}
+
+/// Fire's systems at Size 5, Heat 9 (notes/render.md "Legacy effects": which of these numbers recording live-1 of
+/// 2026-12-24 confirms): one flame (fire_main.dds) and one spark (fire_sparks_main.dds) a
 /// frame, both blending in the √ space as ParticleEmitters do, the spark after the flame. The flame, of
 /// Color: its texel's stored colour times its alpha gives the light (31.2 (g a)² of Color² at 0 EV for
 /// a white one; the texture's colour is not unpremultiplied), it covers 0.394 a in the √ space
@@ -202,6 +236,7 @@ fn fire_systems() -> Vec<System> {
 		light_emission: 0.606,
 		rot_speed: (-70.0, 70.0),
 		linear: false,
+		room: room(1.17, 0),
 		..System::new("flame", "rbxasset://textures/particles/fire_main.dds")
 	};
 	// the spark's half side by age over 2.6 s; its colour cools a little at mid-life (red and green 0.82
@@ -223,108 +258,106 @@ fn fire_systems() -> Vec<System> {
 		white_share: 0.49,
 		rot_speed: (-65.0, 65.0),
 		linear: false,
+		room: room(1.19, 0),
 		..System::new("sparks", "rbxasset://textures/particles/fire_sparks_main.dds")
 	};
 	vec![flame, sparks]
 }
 
-/// Fire's flames and sparks leave at this many studs a second and rise at this many a second² at Size 5
-/// and Heat 9 (`fire_motion`).
-const FIRE_SPEED: f32 = 0.0894 * 9.0 + 0.0069 * 25.0;
-const FIRE_RISE: f32 = 0.28 * 9.0 + 0.008 * 25.0;
+/// How large a Sparkles star's white core is beside the star (measured with the stars, `sparkles_systems`; it only happens to lie near 1/π).
+#[allow(clippy::approx_constant)]
+#[doc(hidden)]
+pub const SPARKLES_CORE: f32 = 0.318;
 
-/// A Fire's speed and rise for its Size and Heat, as shares of the reference's (a Roblox client, single
-/// particles at Size 2, 5 and 10 and Heat 9, 18 and 25: within 5 % of 0.0894 Heat + 0.0069 Size² studs a
-/// second and 0.28 Heat + 0.008 Size² a second²). A negative Heat sends them the other way as fast: "negative values are in the
-/// downward (-Y) direction" (create.roblox.com/docs/reference/engine/classes/Fire#Heat), so Size's share turns with it.
-fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
-	let way = if heat < 0.0 { -1.0 } else { 1.0 };
-	(way * (0.0894 * heat.abs() + 0.0069 * size * size) / FIRE_SPEED, way * (0.28 * heat.abs() + 0.008 * size * size) / FIRE_RISE)
-}
-
-/// Sparkles' systems (legacy-sparkles-mean): stars thrown outwards from the emitter, mostly across its
-/// up axis (from above the cloud is round, 2.1 studs of spread; from the front 1.4 tall, centred 1.5
-/// studs up), slowing and rising, adding their light in the √ space as ParticleEmitters do
-/// (legacy-sparkles-panel: over a panel as bright as a daytime sky Studio's add 2.0 to 2.4 times what
-/// linear light would), their opacities the square roots of the linear fit's (a star's light goes as
-/// its opacity squared), SparkleColor's (`sparkle_color`); and a small white core over each star that
-/// does not take the colour (the same particles: `System::stream`). In a Roblox client (Sparkles of
-/// SparkleColor white, (144, 25, 255), red and green 12 studs from the camera and legacy-sparkles-mean's
-/// runs, 24 frames each): red and green ones keep 0.051-0.055 of white Sparkles' light in their other
-/// channels, black ones show the whole field of stars as small white stars (35 a frame above 6 of 255
-/// against white's 50, 5 % of the light, peaks 2 / 3 of white ones').
+/// Sparkles' systems: stars in SparkleColor, and a small white core over each that doesn't take the colour (the same particles:
+/// `System::stream`). Read off recordings live3-1 and live4-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace): 15
+/// Sparkles a picture with one star each, 0.08 to 1.33 s old, white, red and blue before black, white and black before gray, so that
+/// each star's light, cover and core show by themselves.
+/// - 510 stars lie where 4.75 to 5.25 studs a second put them, straight on, from a box 0.25 studs either way, in directions spread
+///   evenly over a little more than the upper half of a sphere (100 degrees; 90 and 110 fit clearly worse).
+/// - The sprite is read at the level a graphics card picks for a star's size: read whole, the stars fit as well but come out with a third of
+///   the cores' light and 0.87 of the stars', because this sprite's coarser levels lose light.
+/// - A star grows evenly from 0.5 to 1.2 studs either way over its life of 1.33 s, is turned by any angle, and fades in its last third.
+/// - Its light changes with its age, white at first, then faintly red, green and yellow.
+/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, are drawn with 0.93 to 0.95 of the recorded
+///   light over black, 0.91 to 0.95 over gray and 1.06 of the darkening by black ones.
 fn sparkles_systems() -> Vec<System> {
-	// 36 a second (a client's frames show 50 stars above 6 of 255 at exposure -3 where 22 gave 30),
-	// faster and rising more than first fitted (legacy-sparkles-mean from the front: the light's spread
-	// 0.80-0.85 of Studio's and its centre 0.4 studs low, now 0.89-0.97 and within 0.13)
 	let stars = System {
-		rate: 36.0,
-		lifetime: (1.0, 1.6),
-		speed: (5.2, 9.2),
-		spread: 30.0,
-		rise: 10.5,
-		drag: 1.5,
-		outwards: true,
-		size: vec![(0.0, 0.6), (0.3, 1.0), (1.0, 0.8)],
-		transparency: vec![(0.0, 0.29), (0.2, 0.0), (0.8, 0.16), (1.0, 1.0)],
-		brightness: 0.43,
-		// in part: black stars darken the plate behind them (studio-automation
-		// 3d-draw/sparkles-partial-light-emission/2026-12-18-144153-25d990, black, gray and white Sparkles before black, gray and
-		// white plates, three takes). What each darkens and brightens its plate by is 1.2 times the takes' own spread off at 0.75,
-		// 1.4 to 1.5 at 0.8 and 0.7, 5.1 at 1, where nothing darkens
-		light_emission: 0.75,
-		rot_speed: (-90.0, 90.0),
+		rate: 30.0,
+		lifetime: (1.333, 1.333),
+		speed: (4.75, 5.25),
+		spread: 100.0,
+		radius: 0.25,
+		size: vec![(0.0, 0.462), (1.0, 1.204)],
+		transparency: vec![(0.0, 0.0), (0.614, 0.0), (1.0, 1.0)],
+		brightness: 3.288,
+		// a star covers 0.45 of what is behind it where its texture is whole
+		light_emission: 0.551,
+		colors: [
+			(0.0, 0.954, 0.954, 0.954),
+			(0.1, 0.929, 0.929, 0.929),
+			(0.2, 0.873, 0.827, 0.844),
+			(0.3, 0.739, 0.617, 0.621),
+			(0.4, 0.457, 0.417, 0.431),
+			(0.5, 0.416, 0.396, 0.397),
+			(0.6, 0.495, 0.519, 0.445),
+			(0.7, 0.703, 0.601, 0.569),
+			(0.8, 0.68, 0.669, 0.62),
+			(0.9, 0.941, 0.917, 1.0),
+			(1.0, 0.941, 0.917, 1.0),
+		]
+		.map(|(time, red, green, blue)| (time, Vec3::new(red, green, blue)))
+		.to_vec(),
 		linear: false,
+		room: room(0.975, 0),
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
-	let cores = System { name: "cores", stream: Some("stars"), size: stars.size.iter().map(|&(time, size)| (time, size * 0.35)).collect(), brightness: 0.37, ..stars.clone() };
+	let cores = System {
+		name: "cores",
+		stream: Some("stars"),
+		size: stars.size.iter().map(|&(time, size)| (time, size * SPARKLES_CORE)).collect(),
+		transparency: vec![(0.0, 0.9), (0.1, 0.71), (0.2, 0.66), (0.3, 0.67), (0.4, 0.39), (0.5, 0.0), (0.6, 0.21), (0.7, 0.44), (0.8, 0.62), (0.9, 0.9), (1.0, 1.0)],
+		brightness: 0.368,
+		light_emission: 1.0,
+		colors: Vec::new(),
+		room: room(0.22, 0),
+		..stars.clone()
+	};
 	vec![stars, cores]
 }
 
-/// The colour (sRGB) Sparkles' stars take from SparkleColor, times a warm tint (white ones read
-/// 1 : 0.90 : 0.84 in a Roblox client, their white cores neutral).
-fn sparkle_color(color: Vec3) -> Vec3 {
-	color * Vec3::new(1.0, 0.947, 0.912)
-}
-
-/// Smoke's puffs at RiseVelocity 1 for `size` and `opacity`: white (Color tints them), lit, blending
-/// as ParticleEmitters do (legacy-smoke-cover: the √-space blend, inverted per pixel, gives the same
-/// coverage for white puffs over a dark wall and black ones over a lit panel; in linear light a black
-/// puff would hide 1.9 stud² where it hides 16). In a Roblox client (0.747 on its exact frame clock,
-/// smoke_main.dds swapped for a ring-coded texture, three emitters at RiseVelocity 0, 1, 5 and 10 and Size
-/// 1 and 5 followed puff by puff): a puff leaves at about RiseVelocity studs a second (0.9-1.0 of it)
-/// spread about the emitter's up axis (sideways up to 0.4 of its rise at RiseVelocity 5, 0.69 at 10: the
-/// plume's width) with no rise, turning at up to 10 degrees a second; its spread and slowing are fitted
-/// to the client's steady plumes (solid puffs at RiseVelocity 1 and 5, 8 frames 8 s in: 20 degrees,
-/// Drag 0.2 and 0.95 RiseVelocity give their light 1.04 and 0.99, width 1.01 and 0.96, centre within
-/// 3 and 8 px of 1280 x 720; with r-object's former still puffs rising by Drag 0.79 and 0.86, and 35 degrees
-/// without slowing 1.06 and 1.31 as wide, a stud too high); single puffs at RiseVelocity 1 slow less
-/// than that Drag gives (0.95 studs a second for 4 s);
-/// it starts 2 Size - 0.64 studs across and grows 4.1 studs a second, a little less as it ages (0.05 t²),
-/// whatever its Size and RiseVelocity; its texel's colour times its alpha gives its light, its cover
-/// Opacity times its alpha. Its coverage over life (legacy-smoke-single): 0.52 of its peak at 0.145
-/// s, 0.88 at 0.445 s and all of it from 0.85 to 3.35 s, then fading linearly to none at 5.3 s (0.78,
-/// 0.51 and 0.24 at 3.85, 4.35 and 4.85 s; the client's ring texture 0.43 at 0.12 s, 0.77 at 3.9 s).
-/// Seven a second (legacy-smoke-late: the cover built up over 2 to 6 s within 5 %).
-/// The size a Smoke's puff of this Size starts at; its growth over its life is the same for every Size.
-pub(crate) fn smoke_start(size: f32) -> f32 {
-	(size - 0.32).max(0.5 * size)
-}
-
+/// Smoke's puffs at RiseVelocity 1 for `size` and `opacity`: white (Color tints them), lit, blending as ParticleEmitters do
+/// (legacy-smoke-cover: the √-space blend, inverted per pixel, gives the same coverage for white puffs over a dark wall and black ones
+/// over a lit panel; in linear light a black puff would hide 1.9 stud² where it hides 16). Read off the first puffs of 40 Smokes at a time
+/// (simulator recordings, Roblox Studio 0.751: black before a gray wall, RiseVelocity -4 to 25, Size 0.1 to 5, frozen 0.05 to 5.2 s
+/// after they were switched on), each of them the texture itself:
+/// - The first puff leaves a seventh of a second after the Smoke is switched on, as a ParticleEmitter's would at Rate 7 (their widths give 0.136 s
+///   between Enabled and the puff's first moment), then one every seventh: always-on Smokes all cover the same, 1.04, 5.9 and 16.2 stud² after 1, 2 and 3 s
+///   at Opacity 0.1.
+/// - It leaves within a stud of the emitter each way, evenly, in a box that turns with it: from a point-sized part, an 8 x 2 x 8 and a 2 x 8 x 2
+///   one and from an Attachment alike.
+/// - It leaves at 0.836 to 0.997 of RiseVelocity, up to 27.8 degrees off either way, and slows by a Drag of 0.1: that gives the mean and the scatter
+///   of the puffs at nine velocities and ages (27 numbers, misfit 13.7 in standard errors squared; without the Drag 54.7, with 0.2 44.3).
+/// - It is pulled along the world's +Z by 0.38 studs a second², with no wind and whichever way its part is turned: seen from the side 87 puffs
+///   lay 0.58, 0.80 and 1.98 studs that way at 1.8, 2.4 and 3.3 s (0.38 ± 0.02), and before and behind panels 540 from the front and from
+///   behind showed as much as 0.38 gives, at Sizes 0.1 to 5 and at every age alike. A Fire isn't.
+/// - It starts 2 Size studs across and grows 4 studs a second (a straight line to the end, at Sizes 0.1 to 5).
+/// - Its cover is Opacity times the texel's alpha times 0.2, 0.42, 0.79, 0.84 and 0.97 at 0.01, 0.16, 0.36, 0.46 and 0.86 s, 1 from 1.5 to 3.3 s,
+///   then 0.84, 0.73, 0.51 and 0.24 at 3.66, 3.86, 4.26 and 4.76 s, and none is left at 5.06 s.
+/// - It is turned by up to about 120 degrees either way.
 fn smoke_system(size: f32, opacity: f32) -> System {
-	let alpha = (1.04 * opacity).min(1.0);
-	let fade = |share: f32| 1.0 - alpha * share;
-	// half its side over its 5.3 s: Size - 0.32 + 2.05 t - 0.025 t² (Size 1: 1.36 studs across at birth)
-	let start = smoke_start(size);
-	let grown = |u: f32| start + 2.05 * 5.3 * u - 0.025 * 5.3 * 5.3 * u * u;
+	let fade = |share: f32| 1.0 - opacity * share;
 	System {
 		rate: 7.0,
-		lifetime: (5.3, 5.3),
-		speed: (0.95, 0.95),
-		spread: 20.0,
-		drag: 0.2,
-		size: [0.0, 0.25, 0.5, 0.75, 1.0].iter().map(|&u| (u, grown(u))).collect(),
-		transparency: vec![(0.0, 1.0), (0.0274, fade(0.61)), (0.084, fade(0.91)), (0.1594, fade(1.0)), (0.649, fade(1.0)), (1.0, 1.0)],
+		lifetime: (SMOKE_LIFE, SMOKE_LIFE),
+		speed: (0.836, 0.997),
+		spread: 27.8,
+		drag: 0.1,
+		drift: Vec3::new(0.0, 0.0, 0.38),
+		radius: 1.0,
+		size: vec![(0.0, size), (1.0, smoke_most(size))],
+		transparency: vec![(0.0, fade(0.17)), (0.08, fade(0.82)), (0.2, fade(0.97)), (0.3, fade(1.0)), (0.674, fade(1.0)), (1.0, fade(0.115))],
+		rotation: (-120.0, 120.0),
 		rot_speed: (-10.0, 10.0),
 		light_influence: 1.0,
 		linear: false,
@@ -332,143 +365,168 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 	}
 }
 
-/// The ForceField's systems (legacy-forcefield-mean, Studio's mean over 24 frames of a shield around
-/// an invisible Torso, from the front and above): the shield, forcefield_glow_main's rim-lit blue
-/// disc, its colour its light (the rim's G / B 0.25 is the texture's own; its alpha, under 0.06,
-/// only marks the disc), steady (2 % frame to frame), as two sprites (the mean rim: 0.40 at 3.2 studs
-/// from the centre, none past 4.7; the outer 5.1 studs, the inner 4.4); spinning rings
-/// (forcefield_vortex_main, its light at 0.8 of the quad: flattened 4 : 1, wider than tall from
-/// every side, their light gathering at the ends 2.3 studs out), white above the middle and pink
-/// under it (what the mean adds over the shield: red, green and blue 1 : 0.87 : 1.1 in the upper
-/// half, 1 : 0.48 : 0.47 in the lower); and warm stars rising out of the rings (1 : 0.83 : 0.57).
+/// The ForceField's systems about its middle (`forcefield_mount`), fitted to recording live5-1 of 2026-12-24 (studio-automation, Studio
+/// 0.751 at its normal pace: one shield round an invisible R6 character, 3.3 s after it was put in, 43 pictures from eight sides before
+/// a black wall and a gray one; `notes/render.md` "Legacy effects"). It looks the same from every side at one height, so all of it faces
+/// the camera, and it blends in the root of light, as ParticleEmitters do. The figures are fitted to the mean picture, how many
+/// sprites there are to how much the pictures differ; a still doesn't show how the rings turn and grow in time.
+/// - The shield, forcefield_glow_main as it is, its own faint alpha its cover: the same in every picture within 1 %. It lets 0.84 of
+///   the wall through at the rim, where one disc would let 0.95: 3.6 discs, their light's root 8.05 times their cover. Their sizes give
+///   the soft fringe outside the rim. (Recorded, they also lie up to 0.2 studs apart across the screen, which is not drawn.)
+/// - Two systems of rings (forcefield_vortex_main), 3.3 alive in each: 8 and 7 studs wide, 5 and 4 tall, their texture turning in the
+///   upright quad; white ones above the middle and pink ones under it (1 : 0.70 : 0.72).
+/// - Warm stars rising 4.25 to 4.75 studs a second out of the middle, seen to 6 studs up, 0.28 studs across (their sprite read at the
+///   coarser level a graphics card picks: 0.020 off, read whole 0.030).
+///
 /// Their colours: FORCEFIELD_COLORS.
 fn forcefield_systems() -> Vec<System> {
-	// its light added in the √ space over the disc its alpha marks (legacy-forcefield-panel: over a
-	// panel as bright as a daytime sky the shield adds 3 times what linear light gives)
-	let glow = |name: &'static str, size: f32, brightness: f32| System {
+	// (`later`: a client's one system of rings takes its turn first, then the stars, then its one shield)
+	let all = |all: f32, later: i32| Room { takes: Takes::All(all), later, half: None };
+	let disc = |name: &'static str, size: f32, opacity: f32, later: i32| System {
 		rate: 10.0,
 		lifetime: (0.1, 0.1),
 		size: vec![(0.0, size), (1.0, size)],
-		brightness,
-		light_emission: 1.0,
-		alpha_ramp: (0.003, 0.002),
+		transparency: vec![(0.0, 1.0 - opacity), (1.0, 1.0 - opacity)],
+		brightness: 33.5,
 		linear: false,
+		room: all(7.5, later),
 		..System::new(name, "rbxasset://textures/particles/forcefield_glow_main.dds")
 	};
-	let rings = |name: &'static str, offset: f32| System {
-		rate: 10.0,
+	let rings = |name: &'static str, offset: f32, spawn: Vec3, size: f32, squash: f32, brightness: f32, later: i32| System {
+		rate: 2.75,
 		lifetime: (1.0, 1.4),
-		spawn: Vec3::new(0.15, 0.35, 0.15),
+		spawn,
 		offset,
-		size: vec![(0.0, 1.44), (1.0, 1.44)],
-		squash: -1.0,
-		transparency: vec![(0.0, 0.0), (0.6, 0.0), (0.85, 1.0), (1.0, 1.0)],
-		brightness: 0.18,
-		light_emission: 1.0,
+		size: vec![(0.0, 0.6 * size), (1.0, size)],
+		squash,
+		brightness,
+		light_emission: 0.94,
 		rot_speed: (-180.0, 180.0),
 		spin_texture: true,
+		linear: false,
+		room: all(20.0, later),
 		..System::new(name, "rbxasset://textures/particles/forcefield_vortex_main.dds")
 	};
 	let stars = System {
-		rate: 8.0,
-		lifetime: (1.5, 2.0),
-		// from inside the rings (over a character, only those above it show)
-		spawn: Vec3::new(0.5, 0.5, 0.5),
-		speed: (1.0, 2.0),
-		spread: 10.0,
-		size: vec![(0.0, 0.2), (1.0, 0.2)],
-		transparency: vec![(0.0, 0.3), (0.7, 0.3), (1.0, 1.0)],
-		brightness: 1.5,
-		light_emission: 1.0,
+		rate: 11.0,
+		lifetime: (1.0, 1.4),
+		spawn: Vec3::new(1.1, 0.5, 1.1),
+		offset: 0.36,
+		speed: (4.25, 4.75),
+		spread: 14.0,
+		size: vec![(0.0, 0.14), (1.0, 0.14)],
+		transparency: vec![(0.0, 0.0), (0.8, 0.0), (1.0, 1.0)],
+		brightness: 4.966,
+		light_emission: 0.83,
+		linear: false,
+		room: all(16.0, -5),
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
-	vec![glow("glow", 5.1, 0.29), glow("inner", 4.4, 0.12), rings("rings", 0.2), rings("pink", -0.5), stars]
+	vec![
+		disc("fringe", 5.211, 0.583, 3),
+		disc("rim", 5.016, 1.0, 2),
+		disc("glow", 4.827, 1.0, 1),
+		disc("inner", 4.588, 1.0, 0),
+		rings("rings", 0.82, Vec3::new(0.08, 0.66, 0.08), 3.126, -0.298, 0.18, -4),
+		rings("pink", -0.18, Vec3::new(0.15, 0.83, 0.15), 2.495, -0.386, 0.752, -5),
+		stars,
+	]
 }
 
-/// The colours of `forcefield_systems` (sRGB: the square roots of the measured light's ratios).
-const FORCEFIELD_COLORS: [Vec3; 5] = [Vec3::ONE, Vec3::ONE, Vec3::new(0.96, 0.9, 1.0), Vec3::new(1.0, 0.69, 0.68), Vec3::new(1.0, 0.91, 0.75)];
+/// The colours of `forcefield_systems` (sRGB: the ratios of the measured light's roots).
+const FORCEFIELD_COLORS: [Vec3; 7] = [Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::new(0.97, 1.0, 0.97), Vec3::new(1.0, 0.7, 0.72), Vec3::new(1.0, 0.87, 0.88)];
 
-/// An Explosion's systems (whatever its BlastRadius), all sent at once when it goes off
-/// (legacy-explosion-live: three explosions' frames at 0.02 to 0.6 s at exposure -3, as they play:
-/// frozen with TimeScale 0, Studio draws more than there was, legacy-explosion-ages). A fireball
-/// (explosion01_core_main, its colour straight: the centre 26.6 : 6.9 : 2.0 red, green and blue at
-/// 0.02 s, its edge 3.2 studs out, 4.6 at 0.155 s and fading), a hollow orange shell after it (its
-/// light in a ring 3 to 5 studs out from 0.2 s, peaking 5.7 red, gone by 0.6 s), a bluish halo
-/// (0.54 : 0.84 : 1 at 5 studs, out to 10, gone by 0.15 s), debris thrown out in every direction
-/// (on screen 4, 7 and 11 studs out at 0.067, 0.155 and 0.3 s: 80 to 110 studs a second slowed by
-/// Drag 7.2) and a faint ring rushing out (11 studs at 0.155 s, 14 at 0.2 s).
+/// An Explosion's systems (whatever its BlastRadius), all sent at once when it goes off, back to front, fitted to recording expl-1 of 2026-12-24
+/// (studio-automation, Studio 0.751 at its normal pace, 139 pictures of eight Explosions each, 2 to 110 frames old, before a black wall and a gray one,
+/// at exposure -2 and 0, every picture's age from its own frame's clock; `notes/render.md` "Legacy effects"). They blend in the root of light, as
+/// ParticleEmitters do: so read, the flash and the ring cover nothing and red and blue give one cover. The figures are fitted to the means over all
+/// Explosions of one age of the light and of the cover by distance from the middle, and to how even one Explosion is all round: with 16 and 11
+/// sprites in the fireball and the smoke one Explosion is three times as uneven as recorded (at 18 frames its light differs by 0.34 and 0.47 of the
+/// mean round circles of 1.5 to 3.5 and 4 to 6 studs, recorded 0.07 and 0.15), with 64 and 55 by 0.09 and 0.16. How the sprites move is what fits, not known.
+/// - A flash (explosion01_implosion_main) behind the rest, its light 0.52 : 0.84 : 1, 45 studs across and shrinking, there for 6 to 23 frames (24 %
+///   are gone at 10). Its strength differs by 23 % either way from one to the next.
+/// - A ring (explosion01_shockwave_main) rushing out 191 studs a second, fading over 41 frames, its strength 56 % either way.
+/// - 45 sparks thrown out every way, 59 to 97 studs a second under Drag 3.1, shrinking evenly to nothing at 34 frames.
+/// - A fireball (explosion01_core_main), its light 1 : 0.222 : 0.06 at every age: red 5.75 in the middle at 10 frames, 1.2 at 16, 0.46 at 23, 0.085 at 37.
+/// - Smoke over it (explosion01_smoke_main), black: from 10 frames on the fireball is brighter at its edge than in its middle. It lets 0.04 of the wall
+///   through the middle at 19 frames, 0.12 at 37, 0.28 at 51, 0.46 at 61, 0.79 at 76 and all of it at 110.
 fn explosion_systems() -> Vec<System> {
 	let opacity = |keys: &[(f32, f32)]| keys.iter().map(|&(time, value)| (time, 1.0 - value)).collect::<Vec<_>>();
-	// texels under 0.01 alpha drop out (the textures keep 0.001 to 0.004 out to their corners, which at
-	// these brightnesses would show each quad's edge; Studio's show none)
-	let cutoff = (0.01, 0.99);
-	// four overlapping (the centre flat at 0.155 s), drawn over the rest (its dark rim hides the halo)
-	let core = System {
-		count: 4,
-		lifetime: (0.55, 0.55),
-		radius: 0.8,
-		size: vec![(0.0, 5.0), (0.042, 5.3), (0.12, 6.7), (0.18, 7.8), (0.28, 10.0), (0.55, 11.0), (1.0, 12.0)],
-		// the four sprites' cover 1 - (1 - 0.655 o)^4 through the centre's light: 0.97, 0.76, 0.27, 0.12,
-		// 0.034 and 0.007 of the first at 0.067, 0.1, 0.155, 0.2, 0.3 and 0.5 s
-		transparency: opacity(&[(0.0, 1.0), (0.042, 1.0), (0.12, 0.83), (0.18, 0.45), (0.28, 0.113), (0.36, 0.047), (0.45, 0.025), (0.55, 0.013), (0.73, 0.008), (0.91, 0.003), (1.0, 0.0)]),
-		brightness: 21.0,
-		alpha_ramp: cutoff,
-		..System::new("core", "rbxasset://textures/particles/explosion01_core_main.dds")
-	};
-	let shell = System {
+	let flash = System {
 		count: 1,
-		lifetime: (0.65, 0.65),
-		size: vec![(0.0, 6.0), (0.31, 8.5), (0.38, 9.6), (0.46, 10.5), (0.62, 11.2), (0.77, 12.5), (1.0, 13.0)],
-		transparency: opacity(&[(0.0, 0.0), (0.23, 0.3), (0.31, 1.0), (0.38, 0.6), (0.46, 0.65), (0.62, 0.19), (0.77, 0.06), (0.92, 0.02), (1.0, 0.0)]),
-		brightness: 12.9,
+		lifetime: (0.102, 0.375),
+		size: vec![(0.0, 22.475), (0.25, 21.027), (0.5, 18.69), (0.75, 15.837), (1.0, 12.586)],
+		transparency: opacity(&[(0.0, 0.81), (0.95, 0.81), (1.0, 0.0)]),
+		opacity_spread: 0.235,
+		brightness: 4.602,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("shell", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
+		linear: false,
+		room: blast_room(4.0, 4),
+		..System::new("flash", "rbxasset://textures/particles/explosion01_implosion_main.dds")
 	};
-	let halo = System {
+	let ring = System {
 		count: 1,
-		lifetime: (0.15, 0.15),
-		size: vec![(0.0, 15.0), (1.0, 20.6)],
-		transparency: opacity(&[(0.0, 1.0), (0.45, 0.8), (0.67, 0.4), (1.0, 0.0)]),
-		brightness: 3.75,
+		lifetime: (0.687, 0.687),
+		size: vec![(0.0, 2.258), (0.25, 33.804), (0.5, 62.959), (0.75, 89.903), (1.0, 114.804)],
+		transparency: opacity(&[(0.0, 0.642), (0.025, 0.604), (0.05, 0.577), (0.1, 0.532), (0.2, 0.455), (0.35, 0.354), (0.5, 0.264), (0.75, 0.127), (1.0, 0.0)]),
+		opacity_spread: 0.557,
+		brightness: 2.267,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("halo", "rbxasset://textures/particles/explosion01_implosion_main.dds")
+		linear: false,
+		room: blast_room(6.0, 1),
+		..System::new("ring", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
 	};
-	let debris = System {
-		count: 40,
-		lifetime: (0.4, 0.5),
-		speed: (80.0, 110.0),
-		drag: 7.2,
+	let sparks = System {
+		count: 45,
+		lifetime: (0.57, 0.57),
+		speed: (59.06, 97.07),
+		drag: 3.06,
+		radius: 0.21,
 		sphere: true,
-		size: vec![(0.0, 0.7), (1.0, 0.7)],
-		transparency: opacity(&[(0.0, 0.0), (0.12, 1.0), (0.5, 0.8), (1.0, 0.0)]),
-		brightness: 1.8,
-		// adding their light (Studio's show bright over the fireball, never dark)
+		size: vec![(0.0, 1.3), (1.0, 0.0)],
+		brightness: 0.253,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("debris", "rbxasset://textures/particles/explosion01_core_main.dds")
+		linear: false,
+		room: blast_room(2.22, -1),
+		..System::new("sparks", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
-	let wave = System {
-		count: 1,
-		lifetime: (0.25, 0.25),
-		size: vec![(0.0, 10.0), (1.0, 45.0)],
-		transparency: opacity(&[(0.0, 0.0), (0.4, 0.0), (0.6, 1.0), (1.0, 0.0)]),
-		brightness: 0.25,
-		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("wave", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
+	let fireball = System {
+		count: 64,
+		lifetime: (1.267, 1.267),
+		speed: (9.361, 27.124),
+		drag: 4.317,
+		radius: 1.074,
+		sphere: true,
+		size: vec![(0.0, 5.734), (0.053, 4.504), (0.092, 4.397), (0.132, 5.686), (0.171, 4.829), (0.25, 6.501), (0.355, 7.156), (0.487, 6.944), (0.671, 6.164), (1.0, 4.785)],
+		transparency: opacity(&[(0.0, 0.584), (0.053, 0.584), (0.092, 0.584), (0.132, 0.203), (0.171, 0.275), (0.25, 0.144), (0.355, 0.091), (0.487, 0.098), (0.671, 0.026), (1.0, 0.0)]),
+		brightness: 38.694,
+		colors: [(0.0, 0.833), (0.039, 0.912), (0.053, 1.0), (0.072, 0.817), (0.092, 0.667), (0.112, 0.615), (0.132, 0.567), (0.151, 0.618), (0.171, 0.673), (0.211, 0.625), (0.25, 0.581), (0.303, 0.495), (0.355, 0.421), (0.421, 0.196), (0.487, 0.091), (0.579, 0.11), (0.671, 0.132), (1.0, 0.01)].map(|(time, light): (f32, f32)| (time, Vec3::new(1.0, 1.021, 0.955) * light)).to_vec(),
+		linear: false,
+		room: blast_room(3.125, -3),
+		..System::new("fireball", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
-	// in drawing order (the same centre: back to front as listed)
-	vec![halo, wave, debris, shell, core]
+	let smoke = System {
+		count: 55,
+		lifetime: (1.6, 1.6),
+		speed: (3.139, 16.543),
+		drag: 0.102,
+		radius: 0.0,
+		sphere: true,
+		size: vec![(0.0, 1.0), (0.042, 1.465), (0.073, 1.921), (0.104, 3.023), (0.135, 4.543), (0.198, 5.378), (0.281, 5.189), (0.385, 4.563), (0.531, 3.493), (0.792, 4.939), (1.0, 7.035)],
+		transparency: opacity(&[(0.0, 0.0), (0.042, 0.0), (0.073, 0.0), (0.104, 0.021), (0.135, 0.048), (0.198, 0.09), (0.281, 0.12), (0.385, 0.098), (0.531, 0.478), (0.792, 0.126), (1.0, 0.0)]),
+		brightness: 0.0,
+		linear: false,
+		room: blast_room(2.18, -1),
+		..System::new("smoke", "rbxasset://textures/particles/explosion01_smoke_main.dds")
+	};
+	vec![flash, ring, sparks, fireball, smoke]
 }
 
-/// The colours of `explosion_systems` (sRGB; the debris their texture's own, the fireball a little
-/// redder: its centre's green and blue 0.24 and 0.07 of its red).
-const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.73, 0.92, 1.0), Vec3::new(1.0, 0.95, 0.92), Vec3::ONE, Vec3::new(1.0, 0.47, 0.24), Vec3::new(1.0, 0.92, 0.8)];
+/// The colours of `explosion_systems` (sRGB): the roots of their light's ratios against their textures'.
+const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.72, 0.915, 1.0), Vec3::new(0.97, 0.99, 1.0), Vec3::new(1.0, 0.73, 0.38), Vec3::ONE, Vec3::ONE];
 
-/// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.3 studs under
-/// its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); anywhere else, a part included, at the world's
+/// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.36 studs under
+/// its centre (recording live5-1 of 2026-12-24: the shield's middle from the side; from straight above 0.1 over it on the screen); anywhere else, a part included, at the world's
 /// origin. The part it stands on, or none. The docs say one in a BasePart emits from the part's Position; Studio 0.751 draws its
 /// shield about the origin instead: a ForceField in a 1-stud part at (10, 0.5, 10) shows none about that part and a shield about
 /// the origin, in Edit and from a play test's client (studio-harness 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d,
@@ -482,7 +540,7 @@ fn forcefield_mount(document: &Document, parent: Ref) -> (Vec3, Ref) {
 		children.into_iter().find(|child| child.name == name && props::is_a(child, "BasePart")).map(|torso| torso.referent())
 	});
 	match torso.and_then(|torso| Some((props::cframe(document.dom.get_by_ref(torso)?, "CFrame")?, torso))) {
-		Some((cframe, torso)) => (Vec3::from(cframe.translation) - Vec3::Y * 0.3, torso),
+		Some((cframe, torso)) => (Vec3::from(cframe.translation) - Vec3::Y * 0.36, torso),
 		None => (Vec3::ZERO, Ref::none()),
 	}
 }
@@ -523,12 +581,25 @@ struct Placement {
 	wind: Vec3,
 }
 
+/// The box a system's particles leave from.
+fn spawn_box(system: &System, scale: f32) -> Vec3 {
+	if system.sphere {
+		Vec3::splat((2.0 * system.radius * scale).max(1e-3))
+	} else if system.outwards {
+		Vec3::splat(1e-3)
+	} else if system.spawn != Vec3::ZERO {
+		2.0 * system.spawn * scale
+	} else {
+		Vec3::splat(2.0 * system.radius * scale)
+	}
+}
+
 /// A ParticleEmitter drawing `system` of the effect `referent` at `placement` in `color` (sRGB).
 fn emitter(document: &Document, referent: Ref, class: &str, system: System, placement: &Placement, color: Vec3) -> ParticleEmitter {
 	let system = tune(class, system);
 	let path = format!("{}#{}", document.path_of(referent), system.name);
 	let Placement { frame, mount, scale, speed, rise, enabled, time_scale, faded, wind } = *placement;
-	let mut transparency = keys(&system.transparency);
+	let mut transparency: NumberKeys = system.transparency.iter().map(|&(time, value)| (time, value, (1.0 - value) * system.opacity_spread)).collect();
 	props::fade_keys(&mut transparency, faded);
 	let drag = if wind != Vec3::ZERO && system.drag <= 0.0 { WIND_DRAG } else { system.drag };
 	let up = Vec3::from(frame.matrix3.y_axis).normalize_or(Vec3::Y);
@@ -541,20 +612,14 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 	ParticleEmitter {
 		path,
 		cframe: frame,
-		size: if system.outwards || system.sphere {
-			Vec3::splat(1e-3)
-		} else if system.spawn != Vec3::ZERO {
-			2.0 * system.spawn * scale
-		} else {
-			Vec3::splat(2.0 * system.radius * scale)
-		},
+		size: spawn_box(&system, scale),
 		attachment: system.radius <= 0.0 && system.spawn == Vec3::ZERO && !system.outwards && !system.sphere,
 		enabled,
 		rate: system.rate,
 		lifetime: system.lifetime,
 		speed: (system.speed.0 * speed, system.speed.1 * speed),
 		spread_angle: Vec2::splat(system.spread),
-		acceleration: up * system.rise * rise,
+		acceleration: up * system.rise * rise + system.drift,
 		drag,
 		velocity_inheritance: 0.0,
 		locked_to_part: false,
@@ -599,12 +664,67 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		cap: f32::MAX,
 		linear: system.linear,
 		white_share: system.white_share,
+		room: system.room,
 		size_seconds: system.size_seconds,
 		alpha_ramp: system.alpha_ramp,
+		reckoned: None,
+		reference: Some(Reference { speed: system.speed.1, largest: system.size.iter().map(|&(_, value)| value).fold(0.0, f32::max), rise: system.rise, spawn: spawn_box(&system, 1.0) }),
 		spin_texture: system.spin_texture,
 		wind,
 		layers: None,
 		born_with: None,
+		flights: None,
+	}
+}
+
+/// Gives an effect's emitters the box they are ordered by among the see-through things at their depth (`ParticleEmitter::reach`: the nearest
+/// draws first, under the others). A client orders its effects by such boxes too, but our systems are fits to what shows of them, and their
+/// own flights' boxes end a little beside where its effects change sides. Recording ties-1 of 2026-12-25 (studio-automation, two takes alike,
+/// at most 24 things in view): effects of each kind beside still squares of 1 to 21 studs and beside one another, level and from 45 degrees above
+/// and below. These boxes give 51 of its 52 pairs, the last a tie:
+/// - Fire: flame and sparks go together, the sparks over the flame from either side. A square of Size 1 lies over a Fire of Size 5 and one of 1.4
+///   under it; from above one of 6.6 over it and one of 8 under it. So it is narrow and tall: 0.125 Size either way, 0.36 Size at its foot and
+///   1.3 times its sparks' flight.
+/// - Sparkles: a square of Size 7 lies over them, one of 7.5 under them, where the stars' flights reach 8.45.
+/// - Smoke: at Size 5 squares up to 21 lie over it, at Size 1 up to about 15 (r-object PR 97): its puffs' flights without their drift
+///   (`System::drift`) and Size studs more.
+/// - Explosion: its layers go one by one. The flash, the ring and the fireball lie under squares of 2 to 45, the sparks and the smoke over them. (Of
+///   the fire only the bright part of the first half second does; a dimmer one after it lies over the squares, which one fireball can't show.)
+/// - ForceField: not recorded beside others; its systems go together by the box round all their flights.
+fn reckon(class: &str, size: f32, mut systems: Vec<ParticleEmitter>) -> Vec<ParticleEmitter> {
+	const UNDER: (Vec3, Vec3) = (Vec3::splat(-1e6), Vec3::splat(1e6));
+	const OVER: (Vec3, Vec3) = (Vec3::splat(-LEAST), Vec3::splat(LEAST));
+	let flights: Vec<_> = systems.iter().map(ParticleEmitter::flights).collect();
+	let boxes = match class {
+		"fire" => {
+			let (low, high) = flights[1];
+			let (across, foot) = ((0.125 * size).max(LEAST), (0.36 * size).max(LEAST));
+			vec![(Vec3::new(-across, (1.3 * low.y).min(-foot), -across), Vec3::new(across, (1.3 * high.y).max(foot), across)); systems.len()]
+		}
+		"sparkles" => vec![(flights[0].0 * 0.888, flights[0].1 * 0.888); systems.len()],
+		"smoke" => {
+			let (low, high) = ParticleEmitter { acceleration: Vec3::ZERO, ..systems[0].clone() }.flights();
+			vec![(low - size, high + size)]
+		}
+		"explosion" => vec![UNDER, UNDER, OVER, UNDER, OVER],
+		_ => vec![flights.iter().fold((Vec3::ZERO, Vec3::ZERO), |all, one| (all.0.min(one.0), all.1.max(one.1))); systems.len()],
+	};
+	assert_eq!(boxes.len(), systems.len(), "a box for each system of {class}");
+	for (system, reckoned) in systems.iter_mut().zip(boxes) {
+		system.reckoned = Some(reckoned);
+	}
+	systems
+}
+
+/// How many emitters [`read`] has for an instance of `class` at most.
+pub(super) fn count(class: &str) -> usize {
+	match class {
+		"Fire" => fire_systems().len(),
+		"Sparkles" => sparkles_systems().len(),
+		"Smoke" => 1,
+		"ForceField" => forcefield_systems().len(),
+		"Explosion" => explosion_systems().len(),
+		_ => 0,
 	}
 }
 
@@ -619,15 +739,12 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				warnings.push(format!("{}: Fire outside a part or attachment (not drawn)", document.path_of(referent)));
 				return Vec::new();
 			};
-			// Size scales the particles and where they leave from; Heat and Size their speed and rise
-			// (`fire_motion`)
-			let size = props::f32(instance, "Size", 5.0).clamp(2.0, 30.0);
-			let heat = props::f32(instance, "Heat", 9.0).clamp(-25.0, 25.0);
-			let (speed, rise) = fire_motion(size, heat);
+			let size = fire_size(instance);
+			let (scale, speed, rise) = shares(instance);
 			let placement = Placement {
 				frame,
 				mount: parent,
-				scale: size / 5.0,
+				scale,
 				speed,
 				rise,
 				enabled: props::bool(instance, "Enabled", true),
@@ -636,7 +753,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				wind: super::particles::global_wind(document),
 			};
 			let colors = [props::color(instance, "Color", Vec3::new(236.0, 139.0, 70.0) / 255.0), props::color(instance, "SecondaryColor", Vec3::new(139.0, 80.0, 55.0) / 255.0)];
-			fire_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "fire", system, &placement, color)).collect()
+			reckon("fire", size, fire_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "fire", system, &placement, color)).collect())
 		}
 		"Sparkles" => {
 			let parent = instance.parent();
@@ -656,8 +773,8 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				wind: Vec3::ZERO,
 			};
 			// SparkleColor tints the stars; their cores stay white
-			let colors = [sparkle_color(props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0)), Vec3::ONE];
-			sparkles_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "sparkles", system, &placement, color)).collect()
+			let colors = [props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0), Vec3::ONE];
+			reckon("sparkles", 0.0, sparkles_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "sparkles", system, &placement, color)).collect())
 		}
 		"Smoke" => {
 			let parent = instance.parent();
@@ -665,21 +782,21 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				warnings.push(format!("{}: Smoke outside a part or attachment (not drawn)", document.path_of(referent)));
 				return Vec::new();
 			};
-			// RiseVelocity is the puffs' speed (`smoke_system`)
-			let rise = props::f32(instance, "RiseVelocity", 1.0).clamp(-25.0, 25.0);
+			let (scale, speed, rise) = shares(instance);
 			let placement = Placement {
 				frame,
 				mount: parent,
-				scale: 1.0,
-				speed: rise,
-				rise: 0.0,
+				scale,
+				speed,
+				rise,
 				enabled: props::bool(instance, "Enabled", true),
 				time_scale: props::time_scale(instance),
 				faded: 0.0,
 				wind: super::particles::global_wind(document),
 			};
-			let system = smoke_system(props::f32(instance, "Size", 1.0).clamp(0.1, 100.0), props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
-			vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))]
+			let size = smoke_size(instance);
+			let system = smoke_system(size, props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
+			reckon("smoke", size, vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))])
 		}
 		"ForceField" => {
 			// Visible false draws nothing (legacy-forcefield-look invisible)
@@ -688,7 +805,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 			}
 			let (center, mount) = forcefield_mount(document, instance.parent());
 			let placement = Placement { frame: Affine3A::from_translation(center), mount, scale: 1.0, speed: 1.0, rise: 1.0, enabled: true, time_scale: 1.0, faded: 0.0, wind: Vec3::ZERO };
-			forcefield_systems().into_iter().zip(FORCEFIELD_COLORS).map(|(system, color)| emitter(document, referent, "forcefield", system, &placement, color)).collect()
+			reckon("forcefield", 0.0, forcefield_systems().into_iter().zip(FORCEFIELD_COLORS).map(|(system, color)| emitter(document, referent, "forcefield", system, &placement, color)).collect())
 		}
 		"Explosion" => {
 			// Visible false shows nothing (it still pushes and breaks joints)
@@ -709,8 +826,34 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				faded: props::local_transparency(instance).clamp(0.0, 1.0),
 				wind: Vec3::ZERO,
 			};
-			explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect()
+			reckon("explosion", 0.0, explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect())
 		}
 		_ => Vec::new(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// What a playback goes by for an effect that isn't drawn, and for one set to something else before, is what `read` gives.
+	#[test]
+	fn a_lasting_effects_systems_are_those_a_playback_counts_on() {
+		for class in ["Fire", "Sparkles", "Smoke"] {
+			for (size, other) in [(5.0, 9.0), (2.5, -20.0), (17.0, 25.0)] {
+				let effect = rbx_dom_weak::InstanceBuilder::new(class).with_property("Size", size).with_property("Heat", other).with_property("RiseVelocity", other);
+				let part = rbx_dom_weak::InstanceBuilder::new("Part").with_property("CFrame", rbx_dom_weak::types::CFrame::identity()).with_child(effect);
+				let document = Document::new(rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel").with_child(part)));
+				let instance = document.dom.descendants().find(|instance| instance.class == class).unwrap();
+				let emitters = read(&document, instance.referent(), instance, &mut Vec::new());
+				let systems: Vec<_> = emitters.iter().map(|emitter| (emitter.path.rsplit('#').next().unwrap(), emitter.rate, emitter.lifetime.0.max(emitter.lifetime.1))).collect();
+				assert_eq!(systems, in_scene::lasting(class), "{class}");
+				for emitter in &emitters {
+					let sent = emitter.reference.unwrap().sent(instance);
+					let sends = emitter.sends();
+					assert_eq!((sent.speed, sent.largest, sent.rise, sent.spawn), (sends.speed, sends.largest, sends.acceleration.y, emitter.size), "{}", emitter.path);
+				}
+			}
+		}
 	}
 }

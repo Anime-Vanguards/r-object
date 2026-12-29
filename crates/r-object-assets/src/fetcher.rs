@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -135,6 +135,13 @@ impl<T: Send + 'static> Fetcher<T> {
 	pub(crate) fn held(&self) -> [usize; 4] {
 		let state = self.shared.state.lock();
 		[state.jobs.len(), state.files.len(), state.waiting.len(), state.located.len()]
+	}
+
+	/// Whether none of its files is being looked up or downloaded now: every one waits.
+	#[cfg(test)]
+	pub(crate) fn rests(&self) -> bool {
+		let [_, files, waiting, located] = self.held();
+		files == waiting + located
 	}
 
 	/// Enables or disables busy-gather coalescing of partial follow-up lookup batches while other

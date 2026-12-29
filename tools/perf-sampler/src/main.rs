@@ -106,9 +106,9 @@ fn tidy(name: &str) -> String {
 fn main() {
 	let mut args = std::env::args().skip(1);
 	let pid: u32 = args.next().expect("pid").parse().expect("pid");
-	let seconds: f64 = args.next().map_or(5.0, |value| value.parse().unwrap_or(5.0));
-	let interval: u64 = args.next().map_or(5, |value| value.parse().unwrap_or(5));
-	let top: usize = args.next().map_or(40, |value| value.parse().unwrap_or(40));
+	let seconds: f64 = args.next().map_or(5.0, |value| value.parse().expect("seconds"));
+	let interval: u64 = args.next().map_or(5, |value| value.parse().expect("interval in ms"));
+	let top: usize = args.next().map_or(40, |value| value.parse().expect("top"));
 	unsafe {
 		let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
 		assert!(!process.is_null(), "open process {pid}");

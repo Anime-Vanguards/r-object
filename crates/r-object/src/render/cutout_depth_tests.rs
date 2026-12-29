@@ -2,6 +2,7 @@
 //! with depth, so two of them cannot swap whatever order the see-through draws take; a part at
 //! Transparency 0.02 is a see-through draw and sorts (notes/render.md, "Cut-outs and the blend order").
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::types::{Content, Vector3};
@@ -15,31 +16,26 @@ const OTHER_SIDE: Vec3 = Vec3::new(4.0, -5.0, 0.0);
 
 struct Cards {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 	mesh: String,
 }
 
 impl Cards {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-cutout-depth-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new(name);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let mesh_path = state.join("card.mesh");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let mesh_path = state.path().join("card.mesh");
 		std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: Self::uri(&mesh_path), state }
-	}
-
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: file_uri(&mesh_path), state }
 	}
 
 	/// A colour map of one colour: its left half (u < 0.5) at alpha `left`, its right half at `right`.
 	fn map(&self, color: [u8; 3], left: u8, right: u8) -> String {
-		let path = self.state.join(format!("map-{}-{}-{}-{left}-{right}.png", color[0], color[1], color[2]));
+		let path = self.state.path().join(format!("map-{}-{}-{}-{left}-{right}.png", color[0], color[1], color[2]));
 		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [color[0], color[1], color[2], if index % 64 < 32 { left } else { right }]).collect();
 		crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
-		Self::uri(&path)
+		file_uri(&path)
 	}
 
 	/// Two upright cards 16 x 30 studs facing the eye, 4 studs apart (the near one at z 0), their middles
@@ -80,9 +76,13 @@ impl Cards {
 
 	/// The scene from [`EYE`] looking `pitch` degrees up: the mean colour of the 3 x 3 pixels at each point.
 	fn read(&self, scene: &Scene, pitch: f32, samples: u32, points: &[Vec3]) -> Vec<[f32; 3]> {
+		self.read_at_quality(scene, pitch, samples, None, points)
+	}
+
+	fn read_at_quality(&self, scene: &Scene, pitch: f32, samples: u32, quality: Option<u32>, points: &[Vec3]) -> Vec<[f32; 3]> {
 		let forward = Self::forward(pitch);
 		let spec = CameraSpec::LookAt { eye: EYE.into(), target: (EYE + forward * 10.0).into(), fov: 70.0 };
-		let view = ViewRequest { width: SIZE.0, height: SIZE.1, camera: spec.clone(), background: Background::Color([0.0, 0.0, 0.0]), bloom: false, msaa: samples, ..Default::default() };
+		let view = ViewRequest { width: SIZE.0, height: SIZE.1, camera: spec.clone(), background: Background::Color([0.0, 0.0, 0.0]), bloom: false, msaa: samples, quality, ..Default::default() };
 		let (images, stats) = self.renderer.render(scene, &[view]).unwrap();
 		assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "missing {:?}", stats.missing);
 		let project = spec.place(None, SIZE.0, SIZE.1).view_projection(SIZE.0 as f32 / SIZE.1 as f32);
@@ -112,12 +112,6 @@ impl Cards {
 		let lift = if near_high { 6.0 } else { -6.0 };
 		let (near, far) = (Vec3::new(0.0, lift, 0.0) - EYE, Vec3::new(0.0, -lift, 4.0) - EYE);
 		(near.length() > far.length(), near.dot(Self::forward(pitch)) > far.dot(Self::forward(pitch)))
-	}
-}
-
-impl Drop for Cards {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -166,6 +160,80 @@ fn a_cutouts_soft_texel_blends_over_what_is_behind_it() {
 		let soft = cards.read(&cards.scene(false, 64, 0.0), 0.0, samples, &[OTHER_SIDE])[0];
 		let (share_red, share_blue) = (soft[0] / alone[0][0], soft[2] / alone[1][2]);
 		assert!((0.12..0.6).contains(&share_red) && (0.5..0.97).contains(&share_blue), "{samples} samples: a texel of alpha 64 reads {soft:?}: {share_red} of the near card's red and {share_blue} of the far card's blue, about 0.28 and 0.77 expected");
+	}
+}
+
+/// A half-opaque texel leaves the rear card visible even with only two samples.
+/// Alpha 51/255 rounds to zero samples at two and one at four.
+#[test]
+fn a_cutouts_mask_uses_the_views_sample_count() {
+	let cards = Cards::new("cutout-samples");
+	for (quality, cap) in [(Some(17), 4), (Some(18), 4), (None, 2)] {
+		let read = |alpha| cards.read_at_quality(&cards.scene(false, alpha, 0.0), 0.0, cap, quality, &[OTHER_SIDE])[0];
+		let half = read(128);
+		assert!(half[0] > 40.0 && half[2] > 40.0, "{quality:?} cap {cap}, half: {half:?}");
+		let faint = read(51);
+		if cards.renderer.two_samples && (quality == Some(17) || cap == 2) {
+			assert!(faint[0] < 5.0 && blue(faint), "{quality:?} cap {cap}, clear: {faint:?}");
+		} else {
+			assert!(faint[0] > 15.0 && faint[2] > 80.0, "{quality:?} cap {cap}, one quarter: {faint:?}");
+		}
+	}
+}
+
+/// Two green particles of Size 1, each a quarter stud from a different card. Only the one next to
+/// the card chosen by the depth prepass fades. Both see the same open samples through the red card.
+fn check_soft_particles(cards: &Cards, views: &[(u32, u32, f32)]) {
+	use super::vfx_docs_tests::constant;
+	use rbx_dom_weak::InstanceBuilder;
+	use rbx_dom_weak::types::{ContentId, NumberRange};
+
+	let points = [Vec3::new(4.0, -4.5, 0.25), Vec3::new(4.0, -7.5, 3.75)];
+	let green = cards.map([0, 255, 0], 255, 255);
+	let mut model = ModelBuilder::new("Particles");
+	for point in points {
+		let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(point), transparency: 1.0, ..Default::default() });
+		let anchor = model.child(holder, InstanceBuilder::new("Attachment"));
+		let emitter = InstanceBuilder::new("ParticleEmitter")
+			.with_property("Texture", ContentId::from(green.as_str()))
+			.with_property("Size", constant(1.0))
+			.with_property("LightInfluence", 0.0f32)
+			.with_property("Speed", NumberRange::new(0.0, 0.0))
+			.with_property("Rate", 0.0f32);
+		model.child(anchor, emitter);
+	}
+	let mut particles = crate::scene::extract::extract(&model.into_document()).particles;
+	for emitter in &mut particles {
+		emitter.bursts = vec![(0.0, 1)];
+	}
+
+	// The adjacent 8-bit texels on either side of 0.25 and 0.375.
+	for alpha in [63, 64, 95, 96] {
+		let mut scene = cards.scene(false, alpha, 0.0);
+		scene.particles.clone_from(&particles);
+		for &(quality, cap, threshold) in views {
+			let read = cards.read_at_quality(&scene, 0.0, cap, Some(quality), &points);
+			let (near, far) = (read[0][1], read[1][1]);
+			let (faded, full) = if f32::from(alpha) / 255.0 >= threshold { (near, far) } else { (far, near) };
+			assert!(full > 40.0 && faded > 5.0 && faded < full * 0.6, "quality {quality}, cap {cap}, threshold {threshold}, alpha {alpha}/255: near and far {read:?}");
+		}
+	}
+}
+
+/// At least half the samples select the cut-out for soft depth. The two-sample case follows the
+/// same rule as the four-sample case, with one covered sample enough instead of two.
+#[test]
+fn soft_particles_fade_at_half_the_cutouts_actual_samples() {
+	let cards = Cards::new("cutout-particles");
+	let two = cards.renderer.two_samples;
+	let threshold = if two { 0.25 } else { 0.375 };
+	check_soft_particles(&cards, &[(17, 4, threshold), (18, 4, 0.375), (18, 2, threshold)]);
+
+	if two {
+		// Exercise the four-sample fallback even on a device that can draw two.
+		let mut fallback = Cards::new("cutout-particles-fallback");
+		Arc::get_mut(&mut fallback.renderer.inner).unwrap().two_samples = false;
+		check_soft_particles(&fallback, &[(17, 4, 0.375), (18, 2, 0.375)]);
 	}
 }
 

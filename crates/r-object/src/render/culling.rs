@@ -8,12 +8,14 @@ use glam::{Affine3A, IVec3, Mat4, Vec2, Vec3, Vec4};
 /// (crate::quality::Quality::back_light_radius; the `cluster` station: a ball's far side follows a part of any
 /// material, transparency or kind 68 studs off in its 128 x 64 x 128-stud cell, not one across X = 128 or Y = 64, and a
 /// bar whose middle is in the cell while it reaches past it).
-pub(super) const CLUSTER_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
+#[doc(hidden)]
+pub const CLUSTER_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
 
 /// Each part's cluster box, from the parts' middles and boxes (`(middle, low, high)`, in order): the box round the box of
 /// every part whose middle shares its cell ([`CLUSTER_CELL`]). A part whose middle or box is not finite stands alone, as
 /// wide as the world.
-pub(super) fn cluster_boxes(parts: &[(Vec3, Vec3, Vec3)]) -> Vec<(Vec3, Vec3)> {
+#[doc(hidden)]
+pub fn cluster_boxes(parts: &[(Vec3, Vec3, Vec3)]) -> Vec<(Vec3, Vec3)> {
 	let cells: Vec<Option<IVec3>> =
 		parts.iter().map(|&(middle, low, high)| (middle.is_finite() && low.is_finite() && high.is_finite()).then(|| (middle / CLUSTER_CELL).floor().as_ivec3())).collect();
 	let mut clusters: std::collections::HashMap<IVec3, (Vec3, Vec3)> = std::collections::HashMap::new();
@@ -27,12 +29,14 @@ pub(super) fn cluster_boxes(parts: &[(Vec3, Vec3, Vec3)]) -> Vec<(Vec3, Vec3)> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Bounds {
+#[doc(hidden)]
+pub struct Bounds {
 	center: Vec3,
 	extent: Vec3,
 }
 
 impl Bounds {
+	#[inline]
 	pub fn new((low, high): (Vec3, Vec3), world: Affine3A) -> Self {
 		let center = world.transform_point3((low + high) * 0.5);
 		let half = (high - low) * 0.5;
@@ -81,7 +85,8 @@ impl Bounds {
 /// An orthonormal oriented bounding box enclosing `world * [low, high]` without axis-realignment bloat,
 /// using a Gram-Schmidt basis derived from `world`'s columns (falling back to world axes on degenerate transforms).
 #[derive(Clone, Copy)]
-pub(super) struct OrientedBounds {
+#[doc(hidden)]
+pub struct OrientedBounds {
 	center: Vec3,
 	axes: [Vec3; 3],
 	extent: Vec3,
@@ -170,21 +175,85 @@ pub fn hollow_in((middle, radius): (Vec3, f32), world: Affine3A) -> (Vec3, f32) 
 	(centre, if placed.is_finite() && placed > 0.0 { placed } else { 0.0 })
 }
 
-pub(super) struct Frustum {
+#[doc(hidden)]
+pub struct Frustum {
 	planes: [Vec4; 6],
+	abs_normals: [Vec3; 6],
 }
 
 impl Frustum {
 	pub fn new(projection: Mat4) -> Self {
 		let [x, y, z, w] = std::array::from_fn(|index| projection.row(index));
-		Self { planes: [w + x, w - x, w + y, w - y, z, w - z] }
+		let planes = [w + x, w - x, w + y, w - y, z, w - z];
+		let abs_normals = planes.map(|plane| plane.truncate().abs());
+		Self { planes, abs_normals }
 	}
 
+	/// Bit-exact key of the six frustum planes, for view-level caches.
+	#[doc(hidden)]
+	pub fn bits(&self) -> [u32; 24] {
+		let mut out = [0u32; 24];
+		for (i, plane) in self.planes.iter().enumerate() {
+			let arr = plane.to_array();
+			out[i * 4] = arr[0].to_bits();
+			out[i * 4 + 1] = arr[1].to_bits();
+			out[i * 4 + 2] = arr[2].to_bits();
+			out[i * 4 + 3] = arr[3].to_bits();
+		}
+		out
+	}
+
+	#[inline]
 	pub fn intersects(&self, bounds: Bounds) -> bool {
-		!self.planes.iter().any(|plane| {
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
+			if plane.truncate().dot(bounds.center) + plane.w + abs_n.dot(bounds.extent) < 0.0 {
+				return false;
+			}
+		}
+		true
+	}
+
+	/// Strictly inside `intersects` with generous margin so any box containing `[low, high]`
+	/// is guaranteed to pass [`Frustum::intersects`] even under `Bounds::new` rounding.
+	#[doc(hidden)]
+	#[inline]
+	pub fn strictly_intersects_box(&self, low: Vec3, high: Vec3) -> bool {
+		let center = (low + high) * 0.5;
+		let extent = (high - low) * 0.5;
+		let abs_c = center.abs();
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
 			let normal = plane.truncate();
-			normal.dot(bounds.center) + plane.w + normal.abs().dot(bounds.extent) < 0.0
-		})
+			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
+			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
+			if !matches!(lhs.partial_cmp(&(1e-3 * scale)), Some(std::cmp::Ordering::Greater)) {
+				return false;
+			}
+		}
+		true
+	}
+
+	/// Strictly outside `intersects` with generous margin so any box contained in `[low, high]`
+	/// (including `Bounds::new`'s margin) is guaranteed to fail [`Frustum::intersects`].
+	#[doc(hidden)]
+	#[inline]
+	pub fn strictly_outside_box(&self, low: Vec3, high: Vec3) -> bool {
+		let center = (low + high) * 0.5;
+		let extent = (high - low) * 0.5;
+		let abs_c = center.abs();
+		// Upper bound on `Bounds::new((sub_low, sub_high), IDENTITY)`'s isotropic margin for every
+		// sub-box `[sub_low, sub_high] ⊆ [low, high]`.
+		let max_coord = low.abs().max(high.abs()).max_element();
+		let bounds_margin = 2e-4 + (max_coord + extent.max_element()) * 4e-6;
+		for (&plane, &abs_n) in self.planes.iter().zip(&self.abs_normals) {
+			let normal = plane.truncate();
+			let lhs = normal.dot(center) + plane.w + abs_n.dot(extent);
+			let scale = abs_n.dot(abs_c + extent) + plane.w.abs() + 1.0;
+			let extra = (abs_n.x + abs_n.y + abs_n.z) * bounds_margin;
+			if lhs + extra < -1e-3 * scale {
+				return true;
+			}
+		}
+		false
 	}
 
 	pub fn intersects_oriented(&self, bounds: OrientedBounds) -> bool {
@@ -305,7 +374,6 @@ mod tests {
 	/// A part whose middle or box is not finite stands alone, as wide as the world; the others share their cell's box.
 	#[test]
 	fn a_part_that_is_not_finite_stands_alone() {
-		// a part that is not finite stands alone, as wide as the world
 		let lone = cluster_boxes(&[(Vec3::splat(f32::NAN), Vec3::ZERO, Vec3::ONE), (Vec3::ONE, Vec3::ZERO, Vec3::splat(2.0))]);
 		assert_eq!(lone[0], (Vec3::splat(-1e30), Vec3::splat(1e30)));
 		assert_eq!(lone[1], (Vec3::ZERO, Vec3::splat(2.0)));

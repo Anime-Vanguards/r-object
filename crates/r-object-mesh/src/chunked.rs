@@ -33,7 +33,7 @@ pub fn chunks(body: &[u8]) -> Result<Vec<Chunk<'_>>, MeshError> {
 	Ok(chunks)
 }
 
-pub(crate) fn decode(body: &[u8], major: u8) -> Result<Mesh, MeshError> {
+pub(crate) fn decode(body: &[u8], major: u8, limits: skinning::NameLimits) -> Result<Mesh, MeshError> {
 	let chunks = chunks(body)?;
 	let mut core = None;
 	let mut lods = None;
@@ -95,7 +95,7 @@ pub(crate) fn decode(body: &[u8], major: u8) -> Result<Mesh, MeshError> {
 		let names = reader.sized("bone names")?;
 		let subset_count = reader.u32("subset count")? as usize;
 		let subsets = reader.array(subset_count, SUBSET_SIZE, "subsets")?;
-		mesh.skinning = skinning::build(RawSkinning { envelopes, bones, names, subsets }, vertex_count)?;
+		mesh.skinning = skinning::build(RawSkinning { envelopes, bones, names, subsets }, vertex_count, limits)?;
 	}
 
 	if let Some(chunk) = facs {

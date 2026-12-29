@@ -164,7 +164,7 @@ def main():
 	fit = "--fit" in sys.argv
 	results = measure(directory, args[1:] or None, fit)
 	for entry in results:
-		s, r = entry["studio"], entry["r_object"]
+		s, r = entry["studio"], entry["r-object"]
 		line = (
 			f"{entry['run']:12} {entry['edge']:14} cam {entry['cameraDistance']:6.1f} px/stud {entry['pixelsPerStud']:5.0f}  "
 			f"map width studio {s['mapWidth']:.3f} r-object {r['mapWidth']:.3f}  centre {s['centre']:+.3f} / {r['centre']:+.3f}  "

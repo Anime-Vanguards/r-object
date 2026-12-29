@@ -20,7 +20,7 @@ pub fn main() -> anyhow::Result<()> {
 		properties.sort_by_key(|(name, _)| name.as_str());
 		for (name, value) in properties {
 			let text = format!("{value:?}");
-			println!("  {name} = {}", if text.len() > 160 { &text[..160] } else { &text });
+			println!("  {name} = {}", crate::clipped(&text, 160));
 		}
 	}
 	if let Some(environment) = r_object::scene::extract::environment(&document) {
