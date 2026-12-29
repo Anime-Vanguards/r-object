@@ -366,12 +366,15 @@ impl Scene {
 	}
 
 	/// [`Scene::bounds_at`] of what is within [`WORLD_REACH`] studs of the origin: games keep the parts and effects they
-	/// aren't showing a million studs away or more, and a box that holds one shows nothing but the sky. A group that stands
-	/// across that line is whole, as long as a camera draws from one end of it to the other.
+	/// aren't showing 100,000 studs away or more, and a box that holds one shows nothing but the sky. A group that stands
+	/// across that line is whole where it is no wider than that.
 	pub fn bounds_near(&self, path: &str) -> Option<(Vec3, Vec3)> {
-		let (near, whole) = (self.bounds_under(path, WORLD_REACH)?, self.bounds_under(path, f32::INFINITY)?);
-		let (low, high) = joined(Some(near), whole);
-		Some(if (high - low).max_element() <= WORLD_REACH { whole } else { near })
+		let near = self.bounds_under(path, WORLD_REACH).filter(is_finite)?;
+		let whole = self.bounds_under(path, f32::INFINITY).filter(is_finite).filter(|&whole| {
+			let (low, high) = joined(Some(near), whole);
+			(high - low).max_element() <= WORLD_REACH
+		});
+		whole.or(Some(near))
 	}
 
 	fn bounds_under(&self, path: &str, reach: f32) -> Option<(Vec3, Vec3)> {
@@ -517,8 +520,10 @@ fn joined(before: Option<(Vec3, Vec3)>, each: (Vec3, Vec3)) -> (Vec3, Vec3) {
 	(low.min(each.0), high.max(each.1))
 }
 
-/// How far from the origin what `--focus` frames may stand, in studs: as far as a camera draws.
-const WORLD_REACH: f32 = 100_000.0;
+/// How far from the origin what `--focus` frames may stand, in studs. Games park what they aren't showing out there, some of them at
+/// exactly 100,000 studs, and a group from there to the scene is wider than this. A number, not the rule that leaves outliers out of
+/// [`Scene::framing_drawn`]: that one goes by where nine parts in ten are, and often more is parked than shown.
+const WORLD_REACH: f32 = 50_000.0;
 
 /// The studs a ground is at least long and wide, and how many times wider than thick (a tilted one's box is thick).
 const GROUND_STUDS: f32 = 256.0;

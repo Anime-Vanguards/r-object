@@ -572,11 +572,22 @@
 		assert_eq!((low + high) * 0.5, parked);
 		// a group across the line where the world ends for a focus stays whole; effects near it are framed, not parts far from it
 		let mut edge = ModelBuilder::new("Edge");
-		for x in [99_990.0, 100_010.0] {
+		for x in [49_990.0, 50_010.0] {
 			edge.part(&PartSpec { name: "Side".into(), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(Vec3::X * x), ..Default::default() });
 		}
 		let edge = scene::extract::extract(&edge.into_document());
-		assert_eq!(edge.bounds_at("Edge"), Some((Vec3::new(99_989.0, -1.0, -1.0), Vec3::new(100_011.0, 1.0, 1.0))));
+		assert_eq!(edge.bounds_at("Edge"), Some((Vec3::new(49_989.0, -1.0, -1.0), Vec3::new(50_011.0, 1.0, 1.0))));
+		// parked at exactly 100,000 studs, and nowhere at all
+		for away in [[0.0, 100_000.0, 0.0], [f32::INFINITY, 0.0, 0.0], [0.0, f32::INFINITY, 0.0], [0.0, 0.0, f32::NEG_INFINITY]].map(Vec3::from) {
+			let mut model = ModelBuilder::new("Above");
+			for place in [Vec3::Y * 3.0, away] {
+				model.part(&PartSpec { name: "Ball".into(), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(place), ..Default::default() });
+			}
+			let scene = scene::extract::extract(&model.into_document());
+			assert_eq!(scene.parts.len(), 2);
+			let shown = Some((Vec3::new(-1.0, 2.0, -1.0), Vec3::new(1.0, 4.0, 1.0)));
+			assert_eq!((scene.bounds_near("Above"), scene.bounds_at("Above")), (shown, shown), "{away}");
+		}
 		let mut effect = ModelBuilder::new("Effect");
 		effect.part(&PartSpec { name: "Debris".into(), cframe: Affine3A::from_translation(parked), ..Default::default() });
 		let carrier = effect.part(&PartSpec { name: "Carrier".into(), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });

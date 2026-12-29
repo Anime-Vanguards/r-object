@@ -1713,25 +1713,28 @@ fn cameras<'s>(renderer: &Renderer, builder: &'s Builder, times: &[f32], job: &V
 		(None, focus) => {
 			let samples = spread(times.len(), 9);
 			// on the clip's own document, one moment after another (each spread over the cores)
-			let over = |shown: &dyn Fn(&Scene) -> Drawn| -> Result<_> {
-				let moments: Vec<Result<Drawn>> = samples.iter().map(|&index| Ok(shown(&builder.scene_with(times[index], Some(held))?))).collect();
-				Ok(clip_box(moments.into_iter().collect::<Result<Vec<_>>>()?))
-			};
-			let solid = |solid| Drawn { solid, bare: None, floor: None, particles: Vec::new() };
-			let union = match focus {
+			if let Some(focus) = focus {
+				let moments: Vec<_> = samples
+					.iter()
+					.map(|&index| {
+						let scene = builder.scene_with(times[index], Some(held))?;
+						Ok((scene.bounds_near(focus), scene.bounds_at(focus)))
+					})
+					.collect::<Result<_>>()?;
 				// (a moment whose focus is all parked out of the world frames nothing where another's isn't)
-				Some(focus) => match over(&|scene| solid(scene.bounds_near(focus)))? {
-					None => over(&|scene| solid(scene.bounds_at(focus)))?,
-					near => near,
-				},
-				None => over(&|scene| drawn(renderer, scene.framing_subject().as_ref().unwrap_or(scene)))?,
-			};
-			if union.is_none()
-				&& let Some(focus) = focus
-			{
-				bail!("focus {focus:?}: no part or effect is at or under it at any moment");
+				let (near, any): (Vec<_>, Vec<_>) = moments.into_iter().unzip();
+				let joined = |boxes: Vec<Option<(Vec3, Vec3)>>| boxes.into_iter().flatten().reduce(|(low, high), (min, max)| (low.min(min), high.max(max)));
+				Some(joined(near).or_else(|| joined(any)).with_context(|| format!("focus {focus:?}: no part or effect is at or under it at any moment"))?)
+			} else {
+				let moments: Vec<Result<Drawn>> = samples
+					.iter()
+					.map(|&index| {
+						let scene = builder.scene_with(times[index], Some(held))?;
+						Ok(drawn(renderer, scene.framing_subject().as_ref().unwrap_or(&scene)))
+					})
+					.collect();
+				clip_box(moments.into_iter().collect::<Result<Vec<_>>>()?)
 			}
-			union
 		}
 	};
 	let Some(bounds) = framed else {
