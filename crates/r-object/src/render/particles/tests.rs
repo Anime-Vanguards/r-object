@@ -446,6 +446,56 @@
 		EmitterSim::new(&ParticleEmitter { drag, acceleration, ..emitter() }, false).motion(Vec3::ZERO, velocity, acceleration, wind, age, false)
 	}
 
+	/// A slight Drag leaves a particle under an Acceleration nearly where none does: sent out against it at the speed it turns round
+	/// in `age` seconds, how far each lies from the one without Drag in Studio 0.751 (two sessions' mean; they differ by 0.1 at most).
+	#[test]
+	fn particles_under_a_slight_drag_lie_as_studio_has_them() {
+		const DRAGS: [f32; 11] = [1e-6, 1e-5, 1.5e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, -1e-3];
+		let studio: [(f32, f32, [f32; 11]); 5] = [
+			(100.0, 2.0, [0.02, 0.01, 0.01, 0.03, 0.01, 0.00, -0.02, -0.11, -0.42, -1.31, 0.09]),
+			(20.0, 4.0, [0.00, 0.01, 0.03, 0.03, 0.02, 0.01, -0.06, -0.20, -0.70, -2.07, 0.11]),
+			(20.0, 8.0, [0.01, 0.01, 0.00, 0.00, -0.05, -0.15, -0.54, -1.72, -5.69, -16.24, 0.63]),
+			(400.0, 1.0, [0.01, 0.01, 0.01, 0.03, 0.03, 0.00, -0.01, -0.05, -0.22, -0.64, 0.04]),
+			(100.0, 4.0, [0.00, -0.01, -0.01, 0.00, -0.02, -0.08, -0.35, -1.08, -3.57, -10.50, 0.38]),
+		];
+		for (pull, age, places) in studio {
+			let at = |drag: f32| motion(Vec3::new(pull * age / 2.0, 0.0, 0.0), Vec3::new(-pull, 0.0, 0.0), drag, Vec3::ZERO, age);
+			let (none, falling) = at(0.0);
+			for (drag, place) in DRAGS.into_iter().zip(places) {
+				let (position, velocity) = at(drag);
+				assert!((position.x - none.x - place).abs() < 0.1, "Drag {drag}, pulled {pull} for {age} s: {} studs from where none has it, Studio {place}", position.x - none.x);
+				// (the speed it is sent out at halves every 1 / Drag seconds, and what the Acceleration gives it goes towards pull / (Drag ln 2))
+				let k = f64::from(drag) * std::f64::consts::LN_2;
+				let lost = -(-k * f64::from(age)).exp_m1();
+				let law = f64::from(pull) * (f64::from(age) / 2.0 * (1.0 - lost) - lost / k);
+				assert!((f64::from(velocity.x) / law - 1.0).abs() < 1e-4, "Drag {drag}, pulled {pull} for {age} s: {velocity}, not {law}; without Drag {falling}");
+			}
+		}
+	}
+
+	/// From no Drag up, and down, over the longest life, nothing jumps: with an Acceleration, with none, and with wind, each a thousandth
+	/// more Drag than the last moves the particle by less than a thousandth of a stud and of the way it goes at the greatest speed that Drag
+	/// lets it have (either side of [`SLIGHT_DRAG`] as well).
+	#[test]
+	fn a_drag_a_little_greater_holds_a_particle_back_a_little_more() {
+		for (velocity, pull, wind) in [(40.0f32, 0.0f32, 0.0f32), (0.0, 30.0, 0.0), (100.0, -10.0, 0.0), (5.0, 0.0, 20.0)] {
+			for age in [0.05f32, 1.0, 7.3, 20.0] {
+				let at = |drag: f32| motion(Vec3::X * velocity, Vec3::X * pull, drag, Vec3::X * wind, age).0.x;
+				let way = (velocity.abs() + wind.abs()) * age + pull.abs() * age * age / 2.0;
+				for sign in [1.0f32, -1.0] {
+					let (mut last, mut drag) = (at(0.0), 1.5e-5f32);
+					while drag < 0.2 {
+						let now = at(sign * drag);
+						// (under 0 it doubles the speed every 1 / Drag seconds)
+						let grown = if sign < 0.0 { (drag * age).exp2() } else { 1.0 };
+						assert!((now - last).abs() < 1e-3 * (way * grown + 1.0), "speed {velocity}, pull {pull}, wind {wind}, {age} s: {last}, then {now} at Drag {}", sign * drag);
+						(last, drag) = (now, drag * 1.001);
+					}
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn projected_births_require_supported_spread_only_at_the_eye_plane() {
 		let size = Vec3::splat(8.0);
@@ -2075,7 +2125,7 @@
 					speed: (2.0, 9.0),
 					spread_angle: glam::Vec2::new(if shape % 2 == 0 { 35.0 } else { 0.0 }, 25.0),
 					acceleration: Vec3::new(0.5, -9.8, 0.25),
-					drag: if fb_mode % 2 == 0 { 0.0 } else { 4.5 },
+					drag: [0.0, 4.5, 0.001, 4.5][fb_mode as usize],
 					wind: Vec3::new(3.0, 0.0, -1.5),
 					locked_to_part: locked,
 					rotation: (-45.0, 45.0),

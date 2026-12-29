@@ -14,6 +14,7 @@ Without a playback timeline, a model renders as authored:
 - Particles already out keep the `Lifetime`, `Speed`, `Rotation`, `RotSpeed`, `SpreadAngle`, `EmissionDirection`, `VelocityInheritance` and shape properties their emitter had when it emitted them, as in a Roblox client, when a playback or a live scene changes these. A changed `Rate` leaves them as they are too: it counts for the particles from then on.
 - A changed `Acceleration`, `Drag` or `LockedToPart` acts on the particles out from the frame it changes in, not on the way they have come: each goes on from its place with the velocity it had. A particle goes along with its part, its turns included, only in the frames `LockedToPart` is on, and only there is `Acceleration` along the emitter's own axes.
 - A `ParticleEmitter` outside a part or an attachment draws nothing, with a warning.
+- `Drag` halves a particle's speed every 1 / `Drag` seconds, a slight one too: at 0.0001 a particle lies all but where it does without any, as in Studio.
 - `Fire` and `Smoke` follow `Workspace.GlobalWind`; a `ParticleEmitter` does with `WindAffectsDrag` and a `Drag` over 0.
 - A `Beam` or `Trail` whose texture is missing or still loading draws in its plain colour.
 - `Beam`s render at rest.
