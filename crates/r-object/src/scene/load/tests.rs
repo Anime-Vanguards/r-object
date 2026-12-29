@@ -875,7 +875,8 @@
 			}
 			panic!("no Locked")
 		}
-		let ways: [(&str, fn(&mut Instance) -> &mut Variant); 8] = [
+		type Way = fn(&mut Instance) -> &mut Variant;
+		let ways: [(&str, Way); 8] = [
 			("iter_mut", |part| part.properties.iter_mut().find(|(name, _)| **name == "Locked").unwrap().1),
 			("a loop", by_a_loop),
 			("values_mut", |part| part.properties.values_mut().find(|value| matches!(value, Variant::Bool(false))).unwrap()),
