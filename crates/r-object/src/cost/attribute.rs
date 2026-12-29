@@ -495,6 +495,19 @@ pub struct CardWork {
 	pub field: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub near_field: f64,
+	/// Of `field` and `near_field`, window pixels where the blur uses a level half as wide and tall as the window.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub field_half: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub near_field_half: f64,
+	/// Of `near_field`, window pixels where the level is a quarter as wide and tall.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub near_field_quarter: f64,
+	/// Each direction of the blur starts a pass. Count those at the window's size and on a smaller level separately.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub field_full_passes: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub field_small_passes: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub rays: f64,
 	/// The shadow maps of lights and of the sun or moon drawn again (a timeline's: [`add_motion`]), and the triangles in them.
@@ -529,6 +542,29 @@ pub struct CardWork {
 }
 
 impl CardWork {
+	fn depth_of_field(far: f32, near: f32, window: f64, height: u32) -> Self {
+		use crate::render::post;
+		let field = if far > 0.0 { window } else { 0.0 };
+		let near_field = if near > 0.0 { window } else { 0.0 };
+		// Price the steps seen in client 0.751's timings. They are sharper than the bounds measured from pictures in post.
+		const HALF: f32 = 0.22;
+		const QUARTER: f32 = 0.36;
+		let far_small = far >= HALF;
+		let near_small = near >= HALF;
+		let quarter = near >= QUARTER && height > post::DOF_NEAR_SMALL_VIEW;
+		let passes = |a: bool, b: bool| f64::from(a) + f64::from(b);
+		CardWork {
+			field,
+			near_field,
+			field_half: if far_small { field } else { 0.0 },
+			near_field_half: if near_small && !quarter { near_field } else { 0.0 },
+			near_field_quarter: if quarter { near_field } else { 0.0 },
+			field_full_passes: passes(far > 0.0 && !far_small, near > 0.0 && !near_small),
+			field_small_passes: passes(far_small, near_small),
+			..Default::default()
+		}
+	}
+
 	/// Each count with the other's.
 	fn with(&self, other: &CardWork, of: impl Fn(f64, f64) -> f64) -> CardWork {
 		CardWork {
@@ -548,6 +584,11 @@ impl CardWork {
 			lamps: of(self.lamps, other.lamps),
 			field: of(self.field, other.field),
 			near_field: of(self.near_field, other.near_field),
+			field_half: of(self.field_half, other.field_half),
+			near_field_half: of(self.near_field_half, other.near_field_half),
+			near_field_quarter: of(self.near_field_quarter, other.near_field_quarter),
+			field_full_passes: of(self.field_full_passes, other.field_full_passes),
+			field_small_passes: of(self.field_small_passes, other.field_small_passes),
 			rays: of(self.rays, other.rays),
 			lamp_maps: of(self.lamp_maps, other.lamp_maps),
 			lamp_copies: of(self.lamp_copies, other.lamp_copies),
@@ -596,6 +637,8 @@ struct CardCounts<'a> {
 	pixels: &'a ViewPixels,
 	/// Preset pixels for one counted.
 	scale: f64,
+	/// The height of the window, even if the pixels were counted at a smaller size.
+	height: u32,
 	/// As [`times_drawn`] has them.
 	times: &'a HashMap<usize, f64>,
 	quality: &'a Quality,
@@ -603,7 +646,7 @@ struct CardCounts<'a> {
 
 /// Adds [`CardWork`] to what each instance of a view does.
 fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
-	let &CardCounts { scene, analysis, owners, view, pixels, scale, times, quality } = counts;
+	let &CardCounts { scene, analysis, owners, view, pixels, scale, height, times, quality } = counts;
 	let mut add = |owner: Ref, counts: CardWork| {
 		let entry = work.entry(owner).or_default();
 		entry.card = entry.card.with(&counts, |a, b| a + b);
@@ -662,9 +705,8 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		let effects = &scene.environment.effects;
 		let window = f64::from(pixels.width) * f64::from(pixels.height) * scale;
 		let owner = |class: &str| owners.features.iter().find(|(_, own)| own == class).map_or_else(Ref::none, |&(owner, _)| owner);
-		let of = |intensity: f32| if intensity > 0.0 { window } else { 0.0 };
 		if let Some([_, _, far, near]) = post::depth_of_field(effects).filter(|focus| focus[2] > 0.0 || focus[3] > 0.0) {
-			add(owner("DepthOfFieldEffect"), CardWork { field: of(far), near_field: of(near), ..Default::default() });
+			add(owner("DepthOfFieldEffect"), CardWork::depth_of_field(far, near, window, height));
 		}
 		if post::sun_rays(effects).is_some() {
 			add(owner("SunRaysEffect"), CardWork { rays: window, ..Default::default() });
@@ -1155,7 +1197,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		}
 		*units.entry(owners.sky.unwrap_or_else(Ref::none)).or_default() += pixels.sky_units;
 		if profile.card.is_some() {
-			add_card_work(&mut work, &CardCounts { scene, analysis, owners, view, pixels, scale, times: &times, quality });
+			add_card_work(&mut work, &CardCounts { scene, analysis, owners, view, pixels, scale, height: preset.height, times: &times, quality });
 		}
 	}
 	for (owner, class) in &owners.features {
@@ -1730,6 +1772,45 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn the_price_of_blur_alone_follows_the_level_and_window_size() {
+		// Client 0.751. Median increase on switching each blur on, against the same view at zero intensity.
+		for (far, near, low, high) in [
+			(0.1, 0.0, 0.057, 0.122),
+			(0.35, 0.0, 0.085, 0.172),
+			(0.0, 0.1, 0.058, 0.121),
+			(0.0, 0.3, 0.078, 0.150),
+			(0.0, 0.75, 0.055, 0.102),
+			(0.35, 0.245, 0.160, 0.317),
+			(0.3, 0.21, 0.142, 0.294),
+			(0.22, 0.75, 0.145, 0.278),
+		] {
+			for (width, height, read) in [(1280, 720, low), (1920, 1080, high)] {
+				let card = CardWork::depth_of_field(far, near, f64::from(width * height), height);
+				let ms = prices::DESKTOP_CARD.ms(&Work { card, ..Default::default() });
+				assert!((ms - read).abs() <= 0.05 * read, "{far}, {near} at {height} read {read}, got {ms}");
+			}
+		}
+	}
+
+	#[test]
+	fn blur_levels_follow_the_window_even_when_both_blurs_run() {
+		let wide = 1280.0 * 720.0;
+		let small = 960.0 * 540.0;
+		assert_eq!(CardWork::depth_of_field(0.0, 0.0, wide, 720), CardWork::default());
+		let far = CardWork::depth_of_field(0.35, 0.0, wide, 720);
+		assert_eq!(far, CardWork { field: wide, field_half: wide, field_small_passes: 1.0, ..Default::default() });
+		let near = CardWork::depth_of_field(0.0, 0.245, wide, 720);
+		assert_eq!(near, CardWork { near_field: wide, near_field_half: wide, field_small_passes: 1.0, ..Default::default() });
+		assert_eq!(CardWork::depth_of_field(0.35, 0.245, wide, 720), far.with(&near, |a, b| a + b));
+		assert_eq!(CardWork::depth_of_field(0.219, 0.219, wide, 720).field_full_passes, 2.0);
+		assert_eq!(CardWork::depth_of_field(0.22, 0.22, wide, 720), far.with(&near, |a, b| a + b));
+		assert_eq!(CardWork::depth_of_field(0.0, 0.351, wide, 720), near);
+		let full_and_small = CardWork { field_full_passes: 1.0, field_small_passes: 1.0, ..Default::default() };
+		assert_eq!(CardWork::depth_of_field(0.1, 0.75, wide, 720), CardWork { field: wide, near_field: wide, near_field_quarter: wide, ..full_and_small });
+		assert_eq!(CardWork::depth_of_field(0.1, 0.75, small, 540), CardWork { field: small, near_field: small, near_field_half: small, ..full_and_small });
+	}
+
 	/// Under a far blur the card draws twice what stands between its two lists: a see-through part, its fragments and the lights over them. Leaves count by
 	/// the layers shaded, and what the maps of moving things take is the frame's.
 	#[test]
@@ -1778,8 +1859,9 @@ mod tests {
 		assert_eq!(of(1).card, CardWork { clear: 320.0, lit: 160.0, ..drawn(2.0) });
 		assert_eq!(of(2).card, CardWork { neon: 240.0, ..drawn(2.0) });
 		assert_eq!(of(3).card, CardWork { cut: 20.0, ..drawn(1.0) });
-		assert_eq!(work.by_instance[&blur].card, CardWork { field: 1920.0 * 1080.0, near_field: 1920.0 * 1080.0, ..Default::default() });
-		assert_eq!(work.total.card, CardWork { clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, field: 1920.0 * 1080.0, near_field: 1920.0 * 1080.0, ..drawn(6.0) });
+		let field = CardWork { field: 1920.0 * 1080.0, near_field: 1920.0 * 1080.0, field_full_passes: 2.0, ..Default::default() };
+		assert_eq!(work.by_instance[&blur].card, field);
+		assert_eq!(work.total.card, CardWork { clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, ..drawn(6.0) }.with(&field, |a, b| a + b));
 		let (profile, before) = (prices::Profile::for_preset(&preset), work.total.gpu_ms.unwrap());
 		let motion = Motion {
 			shadows: crate::cost::Count { draws: 30, triangles: 100_000 },

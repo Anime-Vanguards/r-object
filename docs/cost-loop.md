@@ -136,7 +136,10 @@ scroll bars, strokes round frames, UIShadows and any layer whose size is unknown
 `card` counts what only the graphics card is charged for, each at a price of its own (`gpu...`): `copies` (parts drawn, sharing a draw or not) and `vertices` of what
 they draw; the fragments in `blended` by kind, `clear` (see-through parts and pictures on parts), `neon`, `glass`, `cut` (parts that a SurfaceAppearance's alpha
 cuts out, as leaves, no more than ten layers a pixel), `particles` and `ribbons`; `quads` (particles drawn, whatever their size); `lit` (the lights over `clear`);
-`lamps` (lights whose reach is in the view); `field`, `nearField` and `rays` (the window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity and under a SunRaysEffect); and in a timeline
+`lamps` (lights whose reach is in the view), `field`, `nearField` and `rays` (the window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity and under a SunRaysEffect).
+`fieldHalf` is the part of `field` blurred at half width and height. The corresponding parts of `nearField` at half and quarter size are `nearFieldHalf` and `nearFieldQuarter`.
+Each blur reaches half size at intensity 0.22. The near blur goes to quarter size at 0.36 if the window is taller than 540 pixels.
+Price the remaining pixels at full size. Add the fixed cost of `fieldFullPasses` and `fieldSmallPasses` once per pass in the corresponding size range. The window height for choosing a level is the requested height, even when pixels are counted at a smaller size. A timeline also reports
 `lampMaps`, `lampCopies`, `sunMaps`, `sunBlurred`, `sunCopied`, `sunRemade` and `mapTriangles` (the shadow maps drawn again; those of the lights' drawn over a copy; and how much of the sun's is gone over, in tiles of 64 a map: once for each draw that blurs them, by those that copy what rests, and where that copy is made again) and `moving` (1 in a frame in which anything in the view moves, or a mesh, a size or a transparency changes). Where a DepthOfFieldEffect blurs the distance, see-through objects out of focus are drawn
 twice; `triangles` and these counts have both.
 

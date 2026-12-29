@@ -110,7 +110,7 @@ const DOF_NEAR_FINE_REACH: f32 = 21.2 / 1189.0;
 
 /// The tallest view the near layer draws on no coarser a level than 2 pixels a texel: 540 has that one, 541 the one of 4, a view 300 wide
 /// and 1163 tall as well.
-const DOF_NEAR_SMALL_VIEW: u32 = 540;
+pub const DOF_NEAR_SMALL_VIEW: u32 = 540;
 
 /// The pixels a texel of the near layer's level holds in a view `height` pixels tall: 1 to NearIntensity 0.2, 2 to 0.35 (0.22 and 0.36 have
 /// the next one, in views 404, 1080 and 1189 tall) and at any in a small view.
