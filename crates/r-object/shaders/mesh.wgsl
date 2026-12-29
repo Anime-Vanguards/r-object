@@ -1783,13 +1783,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 
 	if (shading == SHADING_NEON) {
 		// 25 · c⁴ per channel (albedo is c²; neon-colors), capped with every surface in `shade`; in a ViewportFrame's
-		// world a share of it and the little light every surface there shows (frame.ambient.w; render::environment::viewport_floor)
+		// world a share of it (render::environment::viewport_neon)
 		// under LightingStyle Soft (frame.counts.w bit 2) the occlusion takes its glow as any light (soft_occlusion)
 		var glow = surface.albedo * surface.albedo * instance.params.w;
 		if (occluded && !adorn && (frame.counts.w & 2u) != 0u) {
 			soft_seen = kept_light(input.clip.xy);
 		}
-		return vec4<f32>(glow + frame.ambient.w, alpha);
+		return vec4<f32>(glow, alpha);
 	}
 	if (shading == SHADING_UNLIT) {
 		if (instance.texture.y < 0.0) {
@@ -1894,9 +1894,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// (outdoor_ambient.w: AmbientOcclusionIntensity)
 		occlusion = mix(1.0, occlusion, frame.outdoor_ambient.w);
 	}
-	// (in a ViewportFrame's world never less than frame.ambient.w in each channel, whatever the colour, as a Roblox client
-	// shows a frame's surfaces: render::environment::viewport_floor; 0 elsewhere)
-	color += max(surface.albedo * flat_ambient * occlusion, vec3<f32>(frame.ambient.w));
+	color += surface.albedo * flat_ambient * occlusion;
 	// the sky specular keeps 0.12 of itself where the grid is closed; with GlobalShadows on the open grid
 	// leaves it what it leaves OutdoorAmbient (ibl-near: spheres of every kind from 3 and 150 studs read
 	// 0.989 of their sky specular with GlobalShadows on, with and without a Sky; 0.12 + 0.88 · 0.986 =
@@ -1982,8 +1980,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// balls at Reflectance 0.5, 0.9 and 1 were 1.3-2.1 % too bright in red, 1.4-2.7 % in green and 3.0-3.8 % in blue without it)
 			let image_kd = vec3<f32>(1.0) - sky_specular * sky_fresnel * sky_loss;
 			image = prefiltered * MIRROR_SHARE * (flat_ambient * occlusion + image_kd * sky_irradiance * (frame.environment.x * occlusion) + sun_light);
-			// (never less than the little light every surface in a frame shows, as its own colour; 0 elsewhere)
-			image = max(image, vec3<f32>(frame.ambient.w));
 		}
 		color = mix(color - direct_spec, image, reflectance) + direct_spec;
 		if (shading == SHADING_GLASS) {
@@ -2352,6 +2348,14 @@ fn grain(input: VertexOutput) -> f32 {
 	return (fract(52.9829189 * fract(dot(input.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) * frame.fog_color.w;
 }
 
+// √light as a ViewportFrame's picture holds it (frame.counts.w bit 7): 8 bits up to 2, cut as the recorded card cuts, which takes 255 x as
+// 256 x less what the upper four bits of x hold. The ladders' brightness rises by 1 in 256 too much and falls back every 16th step so
+// (studio-automation ui-draw/vp-ambient: at each whole 32 of 255, on three greys)
+fn framed_steps(shown: vec3<f32>) -> vec3<f32> {
+	let held = min(shown, vec3<f32>(2.0)) * 127.5;
+	return floor(held + fract(held / 16.0) / 16.0 + 0.4358) / 127.5;
+}
+
 // What a surface writes: its √light with the noise
 fn grained(root: vec3<f32>, input: VertexOutput) -> vec3<f32> {
 	return max(root + grain(input), vec3<f32>(0.0));
@@ -2375,6 +2379,9 @@ fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
 	var shown = grained(sqrt(max(glass_left_sky(input, shaded.rgb), vec3<f32>(0.0))), input);
 	if (instances[input.instance].flags.x == SHADING_GLASS && (frame.counts.w & 8u) != 0u) {
 		shown = framed_glass(input, front_facing, 0.0, vec3<f32>(1.0), vec4<f32>(0.0), 1.0).rgb;
+	}
+	if ((frame.counts.w & 64u) != 0u) {
+		shown = framed_steps(shown);
 	}
 	return vec4<f32>(shown * select(alpha, 1.0, (frame.counts.w & 32u) != 0u) + frame.planes.yzw * (1.0 - alpha), alpha);
 }
@@ -2402,7 +2409,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		if ((frame.counts.w & 2u) != 0u) {
 			soft_seen = kept_light(input.clip.xy);
 		}
-		let c = min(fogged(input, glow + frame.ambient.w), vec3<f32>(EXPOSED_CAP / frame.environment.z));
+		let c = min(fogged(input, glow), vec3<f32>(EXPOSED_CAP / frame.environment.z));
 		return vec4<f32>(grained(sqrt(max(c, vec3<f32>(0.0))), input), 1.0);
 	}
 	var roughness = clamp(instance.params.x, 0.0, 1.0);
@@ -2485,7 +2492,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		occ = 1.0;
 	}
 	occ = mix(1.0, occ, frame.outdoor_ambient.w);
-	color += max(base * flat_amb * occ, vec3<f32>(frame.ambient.w));
+	color += base * flat_amb * occ;
 
 	let sky_reach = LIGHT_GRID_SPECULAR_FLOOR + (1.0 - LIGHT_GRID_SPECULAR_FLOOR) * sky_open * frame.light_grid_scale.w;
 	let lod = min(SPECULAR_LOD_BIAS + SPECULAR_LOD_SCALE * roughness, frame.environment.w);
@@ -2753,8 +2760,8 @@ fn glass_colour(input: VertexOutput) -> vec3<f32> {
 // Its light is the frame's Ambient, the mean of its Sky's six directions (none without a Sky) and its LightColor by vertex
 // (`framed_glass_light`). That light falls on its colour, mixed by Reflectance towards the sky it mirrors (half of what the map holds:
 // white without a Sky), and on that sky again by the share it reflects of it, whose 2 (1 - T) is left past Transparency 0.5. In display
-// values: its surface at 1 - 2T with the reflection and the highlight, premultiplied before the square root and with the little light
-// every surface in a frame shows (frame.ambient.w), over what is behind it at 2T less that share, tinted by its colour mixed towards
+// values: its surface at 1 - 2T with the reflection and the highlight, premultiplied before the square root and in the frame's haze
+// (render::environment::VIEWPORT_FOG), over what is behind it at 2T less that share, tinted by its colour mixed towards
 // white from T 0.5, and white from behind (panels turned 0 to 77 degrees in Studio's edit view, studio-public-api viewport-reflections:
 // notes/render.md "ViewportFrames"). `kept` is what a mesh's vertex alpha leaves of the reflection and the highlight where Glass is see-through:
 // not recorded, but at alpha 0 the mesh shows neither. An emissive mask glows as in the world. Opaque in the frame's picture whatever its Transparency: before
@@ -2782,7 +2789,8 @@ fn framed_glass(input: VertexOutput, front_facing: bool, t: f32, c: vec3<f32>, b
 	// at most EXPOSED_CAP once exposed, as every surface (`shade`): its own light, and with what is behind it
 	let most = EXPOSED_CAP / frame.environment.z;
 	let through = (1.0 - cover) * (1.0 - reflected);
-	let shown = sqrt(clamp(own, vec3<f32>(0.0), vec3<f32>(most)) + frame.ambient.w) + through * tint * behind.rgb;
+	let hazed = linear_fog(frame, input.world_position, clamp(own, vec3<f32>(0.0), vec3<f32>(most)), 0.0);
+	let shown = sqrt(hazed) + through * tint * behind.rgb;
 	return vec4<f32>(min(shown, vec3<f32>(sqrt(most))), select(max(behind.a, 1.0 - through), 1.0, (frame.counts.w & 16u) != 0u));
 }
 

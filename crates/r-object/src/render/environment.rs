@@ -853,38 +853,31 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 /// Hours of the moon's strength curve, also used for atmospheric glare (morning hours past 24).
 const MOON_HOURS: std::ops::Range<f32> = 19.375..28.625;
 
-/// A ViewportFrame's light in Lighting's units (notes/render.md "ViewportFrames"): a white surface
-/// facing a `LightColor` c reaches VIEWPORT_LIGHT · c², its `Ambient` a gives the flat ambient
-/// VIEWPORT_AMBIENT · a² (about half Lighting.Ambient's 1.98 · a²), and the light travels along
-/// `LightDirection`. Fitted to a game's character card images (Studio captures of the cards'
-/// ViewportFrames, shown as √min(1, x) per channel): over the 57 best-aligned cards the ambient's
-/// share 1.034 and the light's 1.001 by medians, one factor of 1.03 for both as good; with the light
-/// coming from `LightDirection` instead its share fits -0.34. `R_OBJECT_TUNE_VIEWPORT="light,ambient,
-/// towards[,neon]"` overrides them for fits (towards -1: the light comes from `LightDirection`). A Roblox
-/// client's frames put the light alone at 1.01 (0.747 at level 21, fixtures/screen-guis.luau "vp-metal" and
-/// "vp-studs": white Plastic and SmoothPlastic faces lit by it alone 196-197 of 255, 198 at 1.03; coloured
-/// Plastic under it and an Ambient of 100 0.986 of r-object's at 1.03, in squared values; the studs' frames within 2
-/// of 255 after a blur 96.8 / 91.0 -> 99.5 / 98.7 %).
-const VIEWPORT_LIGHT: f32 = 1.01;
-const VIEWPORT_AMBIENT: f32 = 1.03;
+/// A ViewportFrame's light in Lighting's units (notes/render.md "ViewportFrames"): a white surface facing a `LightColor` c shows
+/// VIEWPORT_LIGHT · c² of it, one under an `Ambient` a VIEWPORT_LIGHT · a² (about half Lighting.Ambient's 1.98 · a²), and the light
+/// travels along `LightDirection`. Roblox shows √ of the light, in a haze ([`VIEWPORT_FOG`]), cut at white. Read off 3,072 SmoothPlastic faces,
+/// one to a ViewportFrame of 16 pixels: every Ambient on three greys, every colour under three Ambients, every LightColor at 60 degrees
+/// on three greys and a light turned by half degrees on four (studio-automation ui-draw/vp-ambient, vp-colour, vp-lightcolor and
+/// vp-angle, two takes each, alike to the pixel). The share is 1.02367 from the Ambients and from the colours, 258/255 of a colour squared,
+/// to 0.003 of 255 rms, and 1.02362 from the turned light, whose highlight is the world's own (mesh.wgsl `highlight_lobe`): 0.995 of it
+/// fitted. `R_OBJECT_TUNE_VIEWPORT="light,ambient,towards[,neon]"` overrides them for fits (towards -1: the light comes from
+/// `LightDirection`).
+const VIEWPORT_LIGHT: f32 = (258.0 / 255.0) * (258.0 / 255.0);
 const VIEWPORT_TOWARDS: f32 = 1.0;
-/// Neon in a ViewportFrame as a share of its emission in Lighting's world (`NEON_EMISSION`; Roblox
-/// draws Neon "at the lowest quality" there), beside the light every surface there shows,
-/// [`VIEWPORT_FLOOR`]: the cards with Neon fit about half (one card's shiny card: its 39,556 Neon
-/// pixels a mean 2.0 of 255 off at 0.5, 15.8 at 1); a Roblox client (0.747 and 0.748 at level 21,
-/// fixtures/screen-guis.luau "vp-neon-ladder": greys 0.2-0.5 and six colours, lit by the frame's light
-/// or not alike) fits 0.515, its channels below white a mean 0.6 of 255 off (2.3 at 0.5); with the floor
-/// (0.747, "vp-neon-ladder" and "vp-neon-zero": channels at 0 to 0.3 beside others from 0 to 1, two
-/// sessions to the pixel) r-object's 156 channels below white are a mean 0.29 off, all within 1 (0.505 and
-/// 0.51: 0.85 and 0.34 under; without the floor a channel at 0 read 0 where the client reads 5-6).
-const VIEWPORT_NEON: f32 = 0.515;
-/// What every surface in a ViewportFrame's world shows at least of its flat ambient, whatever its colour, and
-/// Neon beside its emission, in Lighting's units (a Roblox client, 0.747 at level 21, fixtures/screen-guis.luau
-/// "vp-floor": SmoothPlastic, Plastic, Metal and Neon of greys 0 to 0.3 read 5-6 of 255 with the frame's light off
-/// and no Ambient, the frame's background 0 or as coloured; under an Ambient of 200 the greys 0, 0.02, 0.05 and
-/// 0.1 read 6, 6, 10.2 and 20 where r-object drew 0, 4, 10 and 20: the larger of the two, not their sum; under the
-/// light alone they gain it, 15 -> 16, 24 -> 24.7 against 16 and 24).
-const VIEWPORT_FLOOR: f32 = 0.00056;
+/// Neon in a ViewportFrame as a share of its emission in Lighting's world (`NEON_EMISSION`; Roblox draws Neon "at the lowest quality"
+/// there): 13.286 · c⁴ of every colour, whatever the Ambient and the LightColor, to 0.003 of 255 rms
+/// (studio-automation ui-draw/vp-neon: 256 colours in no light, in the default one and in white).
+const VIEWPORT_NEON: f32 = 0.516;
+/// The light of the haze in a ViewportFrame, on top of a surface's own: the default fog's, from the camera to 100,000 studs away, whatever
+/// Lighting's own fog says. A face shows 2 of 255 where nothing lights it 5 studs from the camera, 8 at 80, 26 at 1,000 and 88 at 12,000,
+/// Neon and Glass alike, and a lit one goes the same way towards it. 384 faces 4 to 12,000 studs away, black, orange and Neon, are met to
+/// 0.04 of 255 rms, 0.15 at most, by 0.750 and the world's own curve (common.wgsl `linear_fog_share`), and the picture is the same in a
+/// place whose red fog ends at 1,000 studs (studio-automation ui-draw/vp-far and vp-far-fog).
+pub const VIEWPORT_FOG: f32 = 0.75;
+/// The noise's width in a ViewportFrame's picture, in the √light shown. The picture holds √light up to 2 in 8 bits, so a surface shows even
+/// levels of 255 alone (mesh.wgsl `framed_steps`), after the noise of the world's own target (mesh.wgsl `grain`) at 1/1023 of the range, the
+/// share render::SCENE_STEP is of the scene's. 99.7 % of 1.18 million texels of vp-ambient and vp-colour come out as recorded so.
+pub const VIEWPORT_NOISE: f32 = 2.0 / 1023.0;
 
 /// The sky a ViewportFrame without a Sky mirrors, in the environment map's units, of which Reflectance shows half: plain white, lit
 /// as the part's own colour is (Studio's edit view, studio-public-api viewport-reflections: black SmoothPlastic at Reflectance
@@ -894,7 +887,7 @@ pub const VIEWPORT_WHITE: Vec3 = Vec3::splat(2.0);
 fn viewport_tune() -> [f32; 4] {
 	static TUNE: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
 	*TUNE.get_or_init(|| {
-		let mut tuned = [VIEWPORT_LIGHT, VIEWPORT_AMBIENT, VIEWPORT_TOWARDS, VIEWPORT_NEON];
+		let mut tuned = [VIEWPORT_LIGHT, VIEWPORT_LIGHT, VIEWPORT_TOWARDS, VIEWPORT_NEON];
 		if let Ok(text) = std::env::var("R_OBJECT_TUNE_VIEWPORT") {
 			for (slot, value) in tuned.iter_mut().zip(text.split(',').filter_map(|part| part.trim().parse::<f32>().ok())) {
 				*slot = value;
@@ -928,11 +921,6 @@ pub fn viewport_ambient(lighting: &crate::scene::environment::ViewportLighting) 
 /// Neon's emission in a ViewportFrame, as a share of what it emits in Lighting's world.
 pub fn viewport_neon() -> f32 {
 	viewport_tune()[3]
-}
-
-/// The light every surface in a ViewportFrame's world shows at least ([`VIEWPORT_FLOOR`]).
-pub fn viewport_floor() -> f32 {
-	VIEWPORT_FLOOR
 }
 
 /// Where the Atmosphere's glare sits and how bright it is as a share of the day's, per channel, at a
@@ -1620,7 +1608,7 @@ mod tests {
 		// towards where the light comes from: against the way LightDirection says it travels
 		assert!((light.direction + Vec3::new(1.0, 1.0, 0.5).normalize()).length() < 1e-6, "{:?}", light.direction);
 		assert!((light.strength - Vec3::splat((175.0f32 / 255.0).powi(2) * VIEWPORT_LIGHT)).abs().max_element() < 1e-6);
-		assert!((viewport_ambient(&lighting) - Vec3::splat((210.0f32 / 255.0).powi(2) * VIEWPORT_AMBIENT)).abs().max_element() < 1e-6);
+		assert!((viewport_ambient(&lighting) - Vec3::splat((210.0f32 / 255.0).powi(2) * VIEWPORT_LIGHT)).abs().max_element() < 1e-6);
 		// a LightDirection of next to no length, or one that isn't finite: the default (-1, -1, -1); from 0.0031623 along Z the one set
 		let default = Vec3::ONE.normalize();
 		// (the square of 1e20 is past the largest f32)

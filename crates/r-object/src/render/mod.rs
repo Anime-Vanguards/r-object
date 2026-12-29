@@ -8628,7 +8628,7 @@ impl Renderer {
 		// bit 1: every surface from the voxels; bit 2: LightingStyle Soft's ambient occlusion; bit 3: Glass
 		// moves nothing behind it, below quality level 16; bit 4: a ViewportFrame's world, whose Glass blends as a
 		// frame's (mesh.wgsl fs_glass); bit 5: one drawn on its frame's background; bit 6: with none of it under the
-		// picture already (fs_opaque)
+		// picture already (fs_opaque); bit 7: its surfaces in the steps a frame's picture holds (below)
 		let framed = environment.viewport.is_some();
 		let grounded = matches!(request.background, Background::Frame { .. });
 		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3 | u32::from(grounded) << 4;
@@ -8757,9 +8757,7 @@ impl Renderer {
 		// OutdoorAmbient raised to Ambient, not as Ambient alone (studio-public-api 3d-light/fog/2026-12-16-115907-1d33a3:
 		// Ambient 70, OutdoorAmbient 128). A ViewportFrame keeps its own Ambient.
 		let (ambient, outdoor) = if environment.global_shadows || environment.viewport.is_some() { (ambient, outdoor) } else { (ambient.max(outdoor), ambient.max(outdoor)) };
-		// (w: the light every surface shows at least, in a ViewportFrame's world alone)
-		let floor = environment.viewport.as_ref().map_or(0.0, |_| environment::viewport_floor());
-		frame.ambient = Vec4::from((ambient, floor)).into();
+		frame.ambient = ambient.extend(0.0).into();
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
 		// the sky light: Roblox lights with the sky 4.6 % brighter than it shows it (white skies light a white floor and box with
 		// 1.034 of the sky's own light through the open grid's 252 of 255, and the default sky fits the same share: studio-automation
@@ -8810,14 +8808,21 @@ impl Renderer {
 		frame.shadow = [reach.full, SUN_WARP, reach.gone, tuned_sun_shadows().1];
 		// Lighting's fog, also at the default FogEnd of 100000 (atmosphere-explore: black tiles 1024-4096
 		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel
-		// (fog_light). The sky is not fogged.
-		let fog = fog_light(environment.fog_color);
-		// (r-object's scene target holds √light before the exposure. No client draws a transparent background or a supersampled picture, a
-		// ViewportFrame's world is not measured, and linear_scale asks for the light itself: all without)
-		let steps = self.scene_steps && matches!(request.background, Background::Sky | Background::Color(_) | Background::Light(_)) && environment.viewport.is_none() && supersample == 1 && request.linear_scale.is_none();
-		let step = if steps { SCENE_STEP / frame.environment[2].max(1e-6).sqrt() } else { 0.0 };
+		// (fog_light). The sky is not fogged. A ViewportFrame has the default fog, whatever Lighting's, in a light of its own.
+		let fog = if environment.viewport.is_some() { Vec3::splat(environment::VIEWPORT_FOG) } else { fog_light(environment.fog_color) };
+		// (r-object's scene target holds √light before the exposure. No client draws a transparent background or a supersampled picture, and
+		// linear_scale asks for the light itself: all without. A ViewportFrame's picture has steps and a noise of its own)
+		let steps = self.scene_steps && supersample == 1 && request.linear_scale.is_none();
+		let step = match request.background {
+			Background::Sky | Background::Color(_) | Background::Light(_) if steps && !framed => SCENE_STEP / frame.environment[2].max(1e-6).sqrt(),
+			Background::Frame { .. } if steps && framed => {
+				frame.counts[3] |= 1 << 6;
+				environment::VIEWPORT_NOISE
+			}
+			_ => 0.0,
+		};
 		frame.fog_color = [fog.x, fog.y, fog.z, step];
-		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), if environment.viewport.is_some() { 0.0 } else { 1.0 }, camera.pull];
+		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), 1.0, camera.pull];
 		// an Atmosphere with Density replaces the fog; one of Density 0 leaves it (fog: FogEnd 100 with an
 		// Atmosphere of Density 0 fogs as without one, with Density 0.5 not at all)
 		if let Some(atmosphere) = environment.drawn_atmosphere().filter(|atmosphere| atmosphere.density > 0.0) {

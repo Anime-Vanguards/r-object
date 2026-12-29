@@ -884,8 +884,8 @@ use crate::render::gui_letters::Look;
 	}
 
 	/// A 64 x 64 view filled by a ScreenGui's ViewportFrame (transparent background, over black) whose camera at
-	/// (0, 0, 10) looks down -Z with a field of view of 40, of Ambient `ambient` and LightColor `light` (greys,
-	/// sRGB 0..1), holding `parts`: the view's picture.
+	/// (0, 0, 40) looks down -Z with a field of view of 10.5, as in the recordings below (a frame's haze goes by the distance), of Ambient
+	/// `ambient` and LightColor `light` (greys, sRGB 0..1), holding `parts`: the view's picture.
 	fn frame_picture(name: &str, ambient: f32, light: f32, parts: &[crate::scene::build::PartSpec]) -> Vec<u8> {
 		use crate::render::camera::CameraSpec;
 		use crate::scene::build::ModelBuilder;
@@ -911,7 +911,7 @@ use crate::render::gui_letters::Look;
 			let part = model.part(spec);
 			model.dom.transfer_within(part, world);
 		}
-		let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 10.0), Matrix3::identity())).with_property("FieldOfView", 40.0f32));
+		let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 40.0), Matrix3::identity())).with_property("FieldOfView", 10.5f32));
 		model.set(frame, "CurrentCamera", Variant::Ref(camera));
 		let scene = crate::scene::extract::extract(&model.into_document());
 		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 40.0 }, background: super::super::Background::Color([0.0, 0.0, 0.0]), bloom: false, gui_scale: Some(1.0), ..Default::default() };
@@ -929,10 +929,9 @@ use crate::render::gui_letters::Look;
 		[picture[at], picture[at + 1], picture[at + 2]]
 	}
 
-	/// Neon in a ScreenGui's ViewportFrame emits 0.515 of what it emits in the world, and the little light every
-	/// surface there shows beside it: a grey 0.5 plate (stored as 127) reads 230 of 255 and an orange one's blue,
-	/// at 0, 6, as in a Roblox client (fixtures/screen-guis.luau "vp-neon-ladder", "vp-neon-zero"); half read
-	/// 227, and the blue 0 before the floor.
+	/// Neon in a ScreenGui's ViewportFrame emits 0.516 of what it emits in the world, in the frame's haze: a grey 0.5
+	/// plate (stored as 127) reads 230 of 255 and an orange one's blue, at 0, 6, as in a Roblox client
+	/// (fixtures/screen-guis.luau "vp-neon-ladder", "vp-neon-zero"); half read 227, and the blue 0 before the haze.
 	#[test]
 	fn neon_in_a_viewport_frame_glows_as_in_a_client() {
 		let grey = middle(&frame_picture("neon", 0.0, 0.0, &[frame_part(0.0, 20.0, [127, 127, 127], 288, 0.0)]));
@@ -941,17 +940,17 @@ use crate::render::gui_letters::Look;
 		assert!((5..=7).contains(&orange[2]), "an orange Neon plate's blue in a frame reads {orange:?}, a client 6");
 	}
 
-	/// Every surface in a ViewportFrame's world shows a little light whatever its colour, the larger of it and its
-	/// ambient: a black plate unlit reads 6 of 255 where the frame's background stays 0, a grey 0.05 one under an
-	/// Ambient of 200 reads 10, not 12 (fixtures/screen-guis.luau "vp-floor" in a Roblox client: 5-6 and 10.2).
+	/// Every surface in a ViewportFrame's world shows a little light whatever its colour, the haze between it and the
+	/// camera (environment::VIEWPORT_FOG): a black plate unlit reads 5 to 6 of 255 40 studs away where the frame's
+	/// background stays 0, a grey 0.05 one under an Ambient of 200 10.2 (fixtures/screen-guis.luau "vp-floor" in a Roblox client).
 	#[test]
 	fn a_viewport_frames_surfaces_show_a_little_light_whatever_their_colour() {
 		let picture = frame_picture("floor", 0.0, 0.0, &[frame_part(0.0, 2.0, [0, 0, 0], 272, 0.0)]);
 		let black = middle(&picture);
 		assert!((5..=7).contains(&black[0]), "an unlit black plate in a frame reads {black:?}, a client 6");
 		assert_eq!(&picture[..3], &[0, 0, 0], "the frame's background stays as it is");
-		let dark = middle(&frame_picture("floor-ambient", 200.0 / 255.0, 0.0, &[frame_part(0.0, 20.0, [13, 13, 13], 272, 0.0)]));
-		assert!((9..=11).contains(&dark[0]), "a grey 0.05 plate under an Ambient of 200 in a frame reads {dark:?}, a client 10");
+		let dark = middle(&frame_picture("floor-ambient", 200.0 / 255.0, 0.0, &[frame_part(0.0, 20.0, [12, 12, 12], 272, 0.0)]));
+		assert!((9..=11).contains(&dark[0]), "a grey 0.05 plate (stored as 12) under an Ambient of 200 in a frame reads {dark:?}, a client 10");
 	}
 
 	/// Glass in a ViewportFrame blends as a Roblox client draws it at its lowest quality: in display values its lit

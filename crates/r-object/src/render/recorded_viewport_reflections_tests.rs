@@ -2,7 +2,7 @@
 //! What parts reflect in a ViewportFrame's world, against an unmodified Studio, recorded through its documented scripting API and screen
 //! captures (studio-public-api viewport-reflections: light-and-sky.luau, turned.luau, turned-behind.luau, sides.luau, two takes each in Edit mode from
 //! separate sessions and one on a play test's client; Studio 0.751.0.7511605), graphics quality level 21. Each number is the middle of a
-//! panel in the first take, of 255. r-object's lowest light in a frame is 6 where these show 8.
+//! panel in the first take, of 255.
 
 use super::docs_meshes_tests::{mesh_file, square};
 use super::fixture_state::{FixtureState, file_uri};

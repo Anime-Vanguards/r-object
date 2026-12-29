@@ -65,7 +65,7 @@ pub struct ViewportLighting {
 /// light and its reflections alike, metals metallic as at EnvironmentSpecularScale 1: "lighting inside the
 /// ViewportFrame acts similarly to when Lighting.EnvironmentSpecularScale and Lighting.EnvironmentDiffuseScale are
 /// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7). Every light there is about
-/// half of Lighting's, as an Ambient (render::environment VIEWPORT_AMBIENT, 1.03 against 1.98) and Neon (VIEWPORT_NEON): under
+/// half of Lighting's, as an Ambient (render::environment VIEWPORT_LIGHT, 1.02 against 1.98) and Neon (VIEWPORT_NEON): under
 /// Lighting's default sky and under a white one a SmoothPlastic part reads 0.50-0.51 of the light it has in the world, a black
 /// one's and a Metal one's reflections too (Studio's edit view, studio-public-api viewport-reflections).
 /// Only the image Reflectance mirrors keeps all of the sky.
@@ -223,8 +223,8 @@ impl Environment {
 
 	/// What a ViewportFrame draws: one directional light (`LightColor` along `LightDirection`), a flat
 	/// `Ambient`, no sky light (EnvironmentDiffuseScale and EnvironmentSpecularScale 0, Roblox's
-	/// ViewportFrame reference) unless the frame holds a Sky, no shadows, fog, Atmosphere, clouds or
-	/// post effects; the render leaves out its local lights, ambient occlusion and bloom too.
+	/// ViewportFrame reference) unless the frame holds a Sky, the default fog whatever Lighting's
+	/// (render::environment::VIEWPORT_FOG), no shadows, Atmosphere, clouds or post effects; the render leaves out its local lights, ambient occlusion and bloom too.
 	pub fn viewport_frame(lighting: ViewportLighting) -> Self {
 		// with a Sky child its light at [`VIEWPORT_SKY`] (its diffuse light by EnvironmentDiffuseScale, its
 		// reflections in the render: render::Renderer's sky_specular_colour) and metals metallic, as at

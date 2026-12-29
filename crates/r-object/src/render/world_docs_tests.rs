@@ -1534,9 +1534,9 @@ fn viewport_cube(ambient: Color3, light: Color3, direction: Vec3) -> Scene {
 
 const BLACK: Color3 = Color3 { r: 0.0, g: 0.0, b: 0.0 };
 
-// Even without light the frame's surfaces have a minimum brightness (environment::viewport_floor).
+// Even without light the frame's surfaces show a little, the more the further the camera: its haze (environment::VIEWPORT_FOG).
 fn cube_face(studio: &Studio, scene: &Scene, side: Vec3) -> [i32; 3] {
-	view(studio, &scene.guis[0].viewports[0].scene, side).middle()
+	looking(studio, &scene.guis[0].viewports[0].scene, CameraSpec::LookAt { eye: (side * 20.0).into(), target: [0.0; 3], fov: 20.0 }, 0.0).middle()
 }
 
 /// ViewportFrame.Ambient: "the lighting hue applied to the area within the ViewportFrame". With no direct light,

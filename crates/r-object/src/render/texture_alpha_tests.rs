@@ -598,7 +598,6 @@ fn a_characters_parts_cut_their_shadow_by_their_texture_past_0() {
 /// automation/3d-surface/doc-mesh-alpha-viewport/2026-12-25-024928-849c4b and 2026-12-25-040017-3d79ba.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 8 differ: [390, 600]: [6.0, 6.0, 6.0], Studio [2.0, 2.0, 2.0] (the image's stored black at Transparency 0: VIEWPORT_FLOOR; a_viewport_frames_texture_alpha_but_for_its_black holds the other seven)"]
 fn a_viewport_frames_parts_take_their_texture_alpha_past_0() {
 	a_kits_texture_alpha_in_a_viewport_frame();
 	super::plain_frames::draw();
@@ -612,28 +611,6 @@ fn a_viewport_frames_parts_take_their_texture_alpha_past_0() {
 		([2460, 600], [0.0, 150.0, 0.0]), // transparency 0.01, v 0.03
 		([2460, 810], [250.33, 252.11, 250.33]), // transparency 0.01, v 0.5
 	]);
-}
-
-/// The rule above but for its one open point: the image's stored black at Transparency 0 is 6 here and 2 in Roblox, as a surface in a
-/// ViewportFrame shows at least VIEWPORT_FLOOR, measured on untextured parts in an older client. It may get no worse, and once it matches this fails: then this
-/// test and the other's `ignore` go. Needs Roblox's default sky from an install.
-#[test]
-fn a_viewport_frames_texture_alpha_but_for_its_black() {
-	a_kits_texture_alpha_in_a_viewport_frame();
-	super::plain_frames::draw();
-	MESH_ALPHA_VIEWPORT.shows_but_one(
-		&[
-			([390, 810], [254.0, 254.0, 254.1875]), // transparency 0, v 0.5
-			([1080, 600], [0.0, 150.0, 0.0]), // transparency 1e-05, v 0.03
-			([1080, 810], [251.9375, 252.875, 251.9375]), // transparency 1e-05, v 0.5
-			([1770, 600], [0.0, 150.0, 0.0]), // transparency 0.005, v 0.03
-			([1770, 810], [250.5625, 252.4375, 250.875]), // transparency 0.005, v 0.5
-			([2460, 600], [0.0, 150.0, 0.0]), // transparency 0.01, v 0.03
-			([2460, 810], [249.9375, 252.125, 249.9375]), // transparency 0.01, v 0.5
-		],
-		([390, 600], [2.0, 2.0, 2.0]),
-		4.5,
-	);
 }
 
 fn a_kits_texture_alpha_in_a_viewport_frame() {
