@@ -31,6 +31,7 @@ use crate::scene::extract::blank_decals;
 use crate::scene::load::Document;
 use crate::scene::{Scene, SurfaceAppearance, props};
 
+pub(crate) mod grid;
 mod groups;
 mod lamps;
 mod sun;
@@ -54,6 +55,8 @@ pub(crate) struct Motion {
 	/// What of those are the lights', and the sky's light's.
 	pub lit: Lit,
 	pub skylit: Skylit,
+	/// What the grid of light around the camera has the card do.
+	pub grid: grid::LightGrid,
 	/// What costs more than a part that moves ([`Moment::changes`]).
 	pub changes: Vec<(Ref, Change)>,
 	/// What each ScreenGui among them that drew holds, even where it shared a draw.
@@ -208,11 +211,12 @@ impl Body {
 	}
 }
 
-/// What the shadow maps keep from the frames before, over a timeline.
+/// What the shadow maps and the grid of light keep from the frames before, over a timeline.
 #[derive(Default)]
 pub(crate) struct Held {
 	sky: sun::Held,
 	lamps: lamps::Held,
+	grid: grid::Held,
 }
 
 enum Thing {
@@ -275,6 +279,11 @@ impl View {
 		let tall = (camera.fov.to_radians() * 0.5).tan();
 		let wide = tall * aspect;
 		View { eye: camera.eye, look, planes: [look * wide - right, look * wide + right, look * tall - up, look * tall + up, look].map(Vec3::normalize_or_zero), right, up, tall, wide }
+	}
+
+	/// Whether any of a box may be in the view.
+	fn sees_box(&self, (low, high): &Bounds) -> bool {
+		self.planes.iter().all(|plane| (Vec3::select(plane.cmpge(Vec3::ZERO), *high, *low) - self.eye).dot(*plane) >= 0.0)
 	}
 
 	/// Whether any of a ball may be in the view.
@@ -451,9 +460,10 @@ impl Moment {
 			shadows.add(lamps.draws, lamps.triangles);
 			lit = held.lamps.lit;
 		}
+		let grid = held.grid.work(&view, &was, self.sky.groups.changed(&before.sky.groups), at);
 		let clear = moved.iter().filter_map(|part| self.bodies.get(part)).filter(|body| body.transparency >= 1.0);
 		let clear_moves = clear.filter(|body| view.sees_ball(body.middle, body.size.length() * 0.5)).count() as u64;
-		Motion { moved, carried, clear_moves, shadows, lit, skylit: if sun { held.sky.lit } else { Skylit::default() }, ..Default::default() }
+		Motion { moved, carried, clear_moves, shadows, lit, skylit: if sun { held.sky.lit } else { Skylit::default() }, grid, ..Default::default() }
 	}
 
 	/// What changed since the frame `before` that costs more than a part that moves, each instance once: `set` holds those given another value
@@ -693,10 +703,12 @@ mod tests {
 				let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
 				let mut next = Moment::of(&moved_document, &moved_scene, Some(&after), Some(&camera), 1280.0 / 720.0);
 				let motion = next.since(&now, &mut Held::default(), 1.0, false, false);
+				assert!(motion.grid.stirred > 0);
 				// (the card takes note of one that can't be seen where it lies in the view)
 				assert_eq!((motion.moved, motion.carried, motion.clear_moves), (vec![part], vec![(part, 1)], u64::from(transparency == 1.0)));
 				let away = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 1.0], fov: 70.0 }.place(None, 1280, 720);
 				let behind = Moment::of(&moved_document, &moved_scene, Some(&after), Some(&away), 1280.0 / 720.0);
+				assert_eq!(behind.since(&now, &mut Held::default(), 1.0, false, false).grid.stirred, 0);
 				assert_eq!(behind.since(&now, &mut Held::default(), 1.0, false, false).clear_moves, 0);
 				assert!(next.sky.groups.0.values().all(|group| group.casters.is_empty()));
 				if class == "Part" && transparency < 1.0 {

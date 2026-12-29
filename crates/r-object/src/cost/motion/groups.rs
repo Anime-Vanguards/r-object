@@ -76,6 +76,13 @@ pub(super) struct Part {
 }
 
 impl Groups {
+	/// The boxes of the groups that anything changed in since `before`, as they were and as they are.
+	pub fn changed<'a>(&'a self, before: &'a Groups) -> impl Iterator<Item = Bounds> + 'a {
+		let other = |group: &Group, was: Option<&Group>| was.is_none_or(|was| was.state != group.state);
+		let now = self.0.iter().filter(move |(key, group)| other(group, before.0.get(key))).filter_map(|(_, group)| group.bounds);
+		now.chain(before.0.iter().filter(move |(key, group)| other(group, self.0.get(key))).filter_map(|(_, group)| group.bounds))
+	}
+
 	#[cfg(test)]
 	pub fn take(&mut self, part: Part) {
 		self.add(part, 0);

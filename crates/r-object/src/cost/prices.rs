@@ -368,7 +368,9 @@ pub const DESKTOP_CARD: Card = Card {
 	sun_remake_ms: 0.0,
 	map_triangle_ms: 0.2,
 	moving_ms: 0.104,
-	loading_ms: 0.2,
+	grid_made_ms: 0.0525,
+	grid_stirred_ms: 0.0125,
+	loading_ms: 0.21,
 };
 
 /// A graphics card's prices ([`DESKTOP_CARD`]); pixels and fragments by the million, so that they hold at any resolution.
@@ -414,13 +416,23 @@ pub struct Card {
 	pub sun_copy_ms: f64,
 	pub sun_remake_ms: f64,
 	pub map_triangle_ms: f64,
-	/// A frame in which anything of the world moves (a timeline's), however little of it and seen or not.
+	/// Motion with no known block, such as a change to a light alone.
 	pub moving_ms: f64,
-	/// More of a frame just after a map came into the world, its pictures on their way (a timeline's: [`super::loading`]).
+	/// A new block in the camera's light grid and one reached by a change in the world.
+	pub grid_made_ms: f64,
+	pub grid_stirred_ms: f64,
+	/// A frame just after a map came into the world, including the grid work ([`super::loading`]).
 	pub loading_ms: f64,
 }
 
 impl Card {
+	/// New blocks and changes to what is already there share a pass. In held views the latter cost about one block to start and
+	/// one per block reached, levelling off around eight. A camera cut takes the whole pass even where nothing moves.
+	pub(super) fn grid_ms(&self, card: &super::attribute::CardWork) -> f64 {
+		let changed = if card.grid_stirred > 0.0 { (1.0 + card.grid_stirred.min(8.0)) * self.grid_stirred_ms } else { card.moving * self.moving_ms };
+		changed.max(card.grid_made * self.grid_made_ms).max(card.loading * self.loading_ms)
+	}
+
 	/// The GPU ms of a view's or an instance's counts; `frames` is 1 on the view itself alone.
 	pub fn ms(&self, work: &super::attribute::Work) -> f64 {
 		let card = &work.card;
@@ -447,7 +459,7 @@ impl Card {
 			+ card.lamp_copies * self.lamp_copy_ms
 			+ card.sun_maps * self.sun_map_ms
 			+ (card.sun_blurred * self.sun_blur_ms + card.sun_copied * self.sun_copy_ms + card.sun_remade * self.sun_remake_ms) / 1e3
-			+ card.moving * self.moving_ms
+			+ self.grid_ms(card)
 	}
 }
 
@@ -890,8 +902,10 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuSunCopy", value: Some(DESKTOP_CARD.sun_copy_ms), unit: "GPU ms per thousand tiles of the sun's or moon's shadow maps, 64 a map, copied from what rests (timelines)", basis: Basis::Fitted, source: "the same counter over fights" },
 		Price { key: "gpuSunRemake", value: Some(DESKTOP_CARD.sun_remake_ms), unit: "GPU ms per thousand tiles of the sun's or moon's shadow maps, 64 a map, more where that copy is made again (timelines)", basis: Basis::Fitted, source: "the same counter over fights" },
 		Price { key: "gpuMapTriangle", value: Some(DESKTOP_CARD.map_triangle_ms), unit: "GPU ms per million triangles in those (timelines)", basis: Basis::Fitted, source: "the same" },
-		Price { key: "gpuMoving", value: Some(DESKTOP_CARD.moving_ms), unit: "GPU ms a frame in which anything in the view moves, a part with a Transparency of 1 too (timelines)", basis: Basis::Measured, source: "the same counter over two maps and two moments of a game, with one to seventy things moved" },
-		Price { key: "gpuLoading", value: Some(DESKTOP_CARD.loading_ms), unit: "GPU ms more a frame in the first 0.8 s after a map comes into the world, beside gpuMoving (timelines)", basis: Basis::Fitted, source: "the same counter over fights" },
+		Price { key: "gpuMoving", value: Some(DESKTOP_CARD.moving_ms), unit: "GPU ms for motion with no known light grid block (timelines)", basis: Basis::Measured, source: "the same counter over two maps and two moments of a game, with one to seventy things moved" },
+		Price { key: "gpuGridMade", value: Some(DESKTOP_CARD.grid_made_ms), unit: "GPU ms per new light grid block, up to four a frame (timelines)", basis: Basis::Measured, source: "the same counter after camera moves of up to 4096 studs" },
+		Price { key: "gpuGridStirred", value: Some(DESKTOP_CARD.grid_stirred_ms), unit: "GPU ms per changed light grid block, up to eight plus one to start, only the larger of this and gpuGridMade counts (timelines)", basis: Basis::Fitted, source: "the same counter with one to 64 parts moving across one to nine blocks" },
+		Price { key: "gpuLoading", value: Some(DESKTOP_CARD.loading_ms), unit: "GPU ms a frame in the first 0.8 s after a map comes into the world, including light grid work (timelines)", basis: Basis::Fitted, source: "the same counter over fights" },
 		Price { key: "weights", value: Some(1.0), unit: "relative per-pixel weights in gpuUnits (textured 1.4, neon 0.8, glass 1.2, sky 0.3, blended 1.6, alpha SurfaceAppearance 2.0, particle 1.3, light 0.25, sun shadow 0.2)", basis: Basis::Estimated, source: "relative shading work, not measured per shader" },
 		Price { key: "shadowRedraw", value: Some(super::attribute::SHADOW_REDRAW_SHARE), unit: "share of the casters' shadow triangles charged a frame", basis: Basis::Estimated, source: "Roblox caches shadow maps and redraws them as the camera moves" },
 	]
@@ -927,7 +941,7 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 				serde_json::json!({
 					"card": DESKTOP_CARD.name,
 					"meanMissPercent": 4.7,
-					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), from prices read one at a time and a fit to 78 views of five maps at 1280 x 720 (4.7 % off on average, 5.3 % on a map left out of the fit) and 48 at 1920 x 1080 (6.9 %). Half a second of a recorded fight is 8.5 % off at the median and 13 % on average; two pairs of recordings differ by 4.3 % at the median. What a frame takes on top when something moves differs from place to place, .04 to .15 ms, by what is not known. It is that card's, not every player's, a card with little to do clocks down and reads several times more, and ms does not include it.",
+					"reason": "Desktop GPU ms is the GPU time of one card at its full clock (Stats.RenderGPUFrameTime), from prices read one at a time and a fit to 78 views of five maps at 1280 x 720 (4.7 % off on average, 5.3 % on a map left out of the fit) and 48 at 1920 x 1080 (6.9 %). With the light grid priced on saved counts, 127 of 328 half seconds of fights are within 5 %, with a median error of 6.5 % and a mean of 9.9 %. Two pairs of recordings differ by 4.3 % at the median. Motion and the time after a cut vary with the scene. A card with little to do clocks down and can take several times as long. The frame's ms counts CPU time alone.",
 					"settleWith": "The same views on other players' graphics cards.",
 				}),
 			);
@@ -1019,6 +1033,26 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_cut_and_a_map_arriving_share_the_pass_with_moving_parts() {
+		use crate::cost::attribute::CardWork;
+		let card = DESKTOP_CARD;
+		let mut work = CardWork::default();
+		assert_eq!(card.grid_ms(&work), 0.0);
+		work.moving = 1.0;
+		assert_eq!(card.grid_ms(&work), card.moving_ms);
+		work.grid_stirred = 1.0;
+		assert_eq!(card.grid_ms(&work), 2.0 * card.grid_stirred_ms);
+		work.grid_stirred = 256.0;
+		assert_eq!(card.grid_ms(&work), 9.0 * card.grid_stirred_ms);
+		work.grid_made = 4.0;
+		assert_eq!(card.grid_ms(&work), 4.0 * card.grid_made_ms);
+		work.loading = 1.0;
+		assert_eq!(card.grid_ms(&work), card.loading_ms);
+		work.grid_made = 0.0;
+		assert_eq!(card.grid_ms(&work), card.loading_ms);
+	}
 
 	#[test]
 	fn desktop_preset_uses_its_own_cpu_prices_and_card_while_custom_keeps_phone() {

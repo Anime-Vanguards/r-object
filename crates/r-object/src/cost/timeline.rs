@@ -22,6 +22,7 @@ use super::ids::InstanceIds;
 use super::loading::{self, LoadingReport};
 use super::memory::{self, MemoryCollector, MemoryReport};
 use super::meshes::{MeshCache, MeshStats, Meshes};
+pub use super::motion::grid::LightGrid;
 use super::motion::{Change, Held, Moment, Motion, guis_changed};
 use super::pixels;
 use super::prices::{self, Preset, Price, Quality};
@@ -368,9 +369,11 @@ pub struct FrameCost {
 	pub carried: Option<u64>,
 	/// Those of them that draw in the view, or lie in it with a Transparency of 1.
 	pub movers_shown: Option<u64>,
-	/// Whether anything in the view moved, or a mesh, a size or a transparency changed: what a card takes a fixed time for.
+	/// Whether anything in the view moved, or a mesh, a size or a transparency changed.
 	pub moving: Option<bool>,
 	pub shadow_maps: Option<ShadowMaps>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub light_grid: Option<LightGrid>,
 	/// What else changed since then that costs more than a part that moves; `null` as they are.
 	pub changed: Option<Changed>,
 	/// Everything counted in this frame, as a view of `analysis.json` lists it; `null` but on `--preset desktop`.
@@ -1114,8 +1117,8 @@ pub fn run(
 					});
 					super::share_looks(&mut motion.screens, &analysis.screen_areas);
 					motion.changes.extend(now.changes(before, &set));
-					let Motion { moved, carried, clear_moves, shadows, lit, skylit, .. } = now.since(before, &mut held, clock, sun, lamps);
-					Motion { moved, carried, clear_moves, shadows, lit, skylit, ..motion }
+					let Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, .. } = now.since(before, &mut held, clock, sun, lamps);
+					Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, ..motion }
 				}).unwrap_or_default();
 				last = Some((t_f32, now));
 				stirred = Some(attribute::add_motion(&mut view_work, &motion, &profile));
@@ -1141,6 +1144,7 @@ pub fn run(
 				movers_shown: stirred.map(|(shown, _)| shown),
 				moving: stirred.map(|(_, moving)| moving),
 				shadow_maps: motion.as_ref().map(ShadowMaps::of),
+				light_grid: motion.as_ref().map(|motion| motion.grid),
 				changed: motion.as_ref().map(Changed::of),
 				work: desktop.then_some(total),
 				blended: total.blended,
@@ -1253,10 +1257,15 @@ pub fn run(
 				frame.cpu_ms = round4(frame.cpu_ms + ms);
 				frame.ms = round4(frame.ms + ms);
 			}
-			if let Some(gpu) = frame.gpu_ms.filter(|_| loading.busies_card(frame.time)) {
-				// (what comes for a picture takes the fixed time that anything moving does, once)
-				let moving = if frame.moving == Some(true) { 0.0 } else { prices::DESKTOP_CARD.moving_ms };
-				frame.gpu_ms = Some(round4(gpu + moving + prices::DESKTOP_CARD.loading_ms));
+			if let Some(work) = frame.work.as_mut().filter(|_| loading.busies_card(frame.time)) {
+				// The measurement for a map arriving already includes the grid refresh.
+				let card = prices::DESKTOP_CARD;
+				let grid = card.grid_ms(&work.card);
+				work.card.loading = 1.0;
+				if let Some(gpu) = work.gpu_ms {
+					work.gpu_ms = Some(round4(gpu + (card.grid_ms(&work.card) - grid)));
+					frame.gpu_ms = work.gpu_ms;
+				}
 			}
 		}
 	}
@@ -2439,6 +2448,24 @@ mod tests {
 		};
 		assert_eq!(movers(false), [[0, 0]; 2], "all had come to rest a sixtieth of a second before");
 		assert_eq!(movers(true), [[2, 1], [0, 0]], "the mover with its picture and the box that fades did between the first two");
+		// A cut between the first two supplied frames, with everything else at rest. The two empty views differ by just the grid.
+		let key = |at, x| crate::video::CameraKey { at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
+		let timeline = TimelineOptions {
+			times: Some(vec![0.0, 1.0, 2.0]),
+			every_frame: true,
+			camera_track: Some(vec![key(0.0, 4096.0), key(1.0, 8192.0), key(2.0, 8192.0)]),
+			..Default::default()
+		};
+		let options = CostOptions { pixels: true, ..options };
+		run(&renderer, &mut doc, None, &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		let frames = told["frames"].as_array().unwrap();
+		assert_eq!(frames[0]["lightGrid"]["made"], 0);
+		for frame in &frames[1..] {
+			assert_eq!(frame["lightGrid"]["made"], 4);
+			assert_eq!(frame["work"]["card"]["gridMade"], 4.0);
+			assert!((frame["gpuMs"].as_f64().unwrap() - frames[0]["gpuMs"].as_f64().unwrap() - 0.21).abs() < 0.0002);
+		}
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 

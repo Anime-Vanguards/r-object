@@ -509,6 +509,14 @@ pub struct CardWork {
 	/// 1 in a timeline's frame in which anything in the view moves, a part with a Transparency of 1 too, or whose shadow falls into it, however much of it.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub moving: f64,
+	/// New blocks in the camera's grid of light and blocks reached by a group that changed.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub grid_made: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub grid_stirred: f64,
+	/// 1 while a map coming into the world keeps the same pass busy.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub loading: f64,
 }
 
 impl CardWork {
@@ -537,6 +545,9 @@ impl CardWork {
 			sun_remade: of(self.sun_remade, other.sun_remade),
 			map_triangles: of(self.map_triangles, other.map_triangles),
 			moving: of(self.moving, other.moving),
+			grid_made: of(self.grid_made, other.grid_made),
+			grid_stirred: of(self.grid_stirred, other.grid_stirred),
+			loading: of(self.loading, other.loading),
 		}
 	}
 
@@ -667,7 +678,7 @@ fn shadows_ms(drawn: super::Count, lit: &super::motion::Lit, sun: &super::motion
 
 /// Adds to a view's work what its frame changed since the one before ([`super::motion`]): each part, emitter, picture, mesh and GUI that changed its own
 /// share, the shadow maps drawn again and what any motion costs the view itself. How many of the parts that moved lie in the view, and
-/// whether it costs a card its fixed time ([`CardWork::moving`]).
+/// whether the view has motion ([`CardWork::moving`]).
 pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices::Profile) -> (u64, bool) {
 	let one = Work { movers: 1.0, ..Work::empty_for(profile) }.priced(0.0, profile);
 	let in_view = motion.clear_moves + motion.moved.iter().filter(|part| view.by_instance.get(part).is_some_and(|work| work.triangles > 0.0)).count() as u64;
@@ -694,6 +705,8 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 		sun_remade: motion.skylit.remade as f64,
 		map_triangles: motion.shadows.triangles as f64,
 		moving: f64::from(u8::from(moving)),
+		grid_made: motion.grid.made.into(),
+		grid_stirred: motion.grid.stirred.into(),
 		..Default::default()
 	};
 	let card = if profile.card.is_some() { maps } else { CardWork::default() };
